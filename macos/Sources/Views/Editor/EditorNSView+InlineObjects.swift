@@ -293,6 +293,7 @@ extension EditorNSView {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
+            promisedFilesMissing()
             return
         }
         let expected = files.promises.reduce(0) { $0 + max($1.fileTypes.count, 1) }
@@ -323,11 +324,26 @@ extension EditorNSView {
         inlineObjectState.pendingPromises[dropID] = nil
         guard !pending.paths.isEmpty else {
             try? FileManager.default.removeItem(at: pending.folder)
+            promisedFilesMissing()
             return
         }
         inlineObjectState.promiseFolders[dropID] = pending.folder
         if pending.acceptable { inlineObjectState.acceptableDrops.insert(dropID) }
         encoder.send(.dropFiles(dropID: dropID, target: pending.target, paths: pending.paths))
+    }
+
+    /// No promised file arrived (the screenshot went away before the drop resolved), so there is nothing to send:
+    /// the outline flashes and VoiceOver says why, as a refusal from the BEAM would.
+    private func promisedFilesMissing() {
+        dispatcher.guiState.conversationDropState.flashRefusal()
+        announce("Not attached: the dropped file could not be received")
+    }
+
+    private func announce(_ text: String) {
+        NSAccessibility.post(
+            element: self, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue]
+        )
     }
 
     /// The BEAM answered a drop: VoiceOver speaks the result, and a refusal the preview did not foresee flashes the outline once.
@@ -336,14 +352,12 @@ extension EditorNSView {
         if acceptable, result.outcome == .refused {
             dispatcher.guiState.conversationDropState.flashRefusal()
         }
-        if let folder = inlineObjectState.promiseFolders.removeValue(forKey: result.dropID) {
+        // A promised file the BEAM opened in an editor pane is that buffer's file now, so its folder stays.
+        if let folder = inlineObjectState.promiseFolders.removeValue(forKey: result.dropID), result.outcome != .opened {
             try? FileManager.default.removeItem(at: folder)
         }
         guard !result.announcement.isEmpty else { return }
-        NSAccessibility.post(
-            element: self, notification: .announcementRequested,
-            userInfo: [.announcement: result.announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue]
-        )
+        announce(result.announcement)
     }
 
     // MARK: Pointer on a capsule

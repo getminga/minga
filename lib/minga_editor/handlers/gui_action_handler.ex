@@ -1402,18 +1402,49 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
   end
 
+  # The answer says what actually opened, so VoiceOver never reports a file the notice says failed.
   defp drop_files(state, drop_id, {:text, _position}, paths) do
-    state = Enum.reduce(paths, state, &dispatch_action(&2, {:open_file, &1}))
+    {state, opened, failed} =
+      Enum.reduce(paths, {state, [], []}, fn path, {state, opened, failed} ->
+        case open_dropped_path(state, path) do
+          {:ok, state} -> {state, [path | opened], failed}
+          :error -> {state, opened, [path | failed]}
+        end
+      end)
 
-    announcement =
-      case paths do
-        [path] -> "Opened #{Path.basename(path)}"
-        _many -> "Opened #{length(paths)} files"
-      end
+    {outcome, announcement} = dropped_paths_answer(Enum.reverse(opened), Enum.reverse(failed))
 
-    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :opened, announcement)
+    state =
+      if failed == [],
+        do: state,
+        else: MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+
+    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, outcome, announcement)
     state
   end
+
+  @spec open_dropped_path(state(), String.t()) :: {:ok, state()} | :error
+  defp open_dropped_path(state, path) do
+    if File.dir?(path) do
+      {:ok, open_dropped_directory(state, path)}
+    else
+      case BufferRegistry.open_file_by_path_result(state, path) do
+        {:ok, state} -> {:ok, state}
+        {:error, _reason} -> :error
+      end
+    end
+  end
+
+  @spec dropped_paths_answer([String.t()], [String.t()]) :: {:opened | :refused, String.t()}
+  defp dropped_paths_answer([], [path]), do: {:refused, "Could not open #{path}"}
+  defp dropped_paths_answer([], failed), do: {:refused, "Could not open #{length(failed)} files"}
+  defp dropped_paths_answer([path], []), do: {:opened, "Opened #{Path.basename(path)}"}
+  defp dropped_paths_answer(opened, []), do: {:opened, "Opened #{length(opened)} files"}
+
+  defp dropped_paths_answer(opened, failed),
+    do:
+      {:opened,
+       "Opened #{length(opened)} files · could not open #{Enum.map_join(failed, ", ", &Path.basename/1)}"}
 
   @spec open_dropped_directory(state(), String.t()) :: state()
   defp open_dropped_directory(state, dir_path) do

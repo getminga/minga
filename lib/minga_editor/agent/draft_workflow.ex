@@ -490,9 +490,11 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         ) ::
           State.t()
   def attach_images(state, owner, images, attempt) do
-    if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
-      do: report(state, {:images_not_attached, files(images), :not_ready, attempt.drop}),
-      else: update_origin(state, owner, &capture_images(state, &1, owner, images, attempt))
+    # A conversation closed while its files were read still answers the drop and records each file.
+    if Conversations.fetch(state, owner) == :error or
+         MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
+       do: report(state, {:images_not_attached, files(images), :not_ready, attempt.drop}),
+       else: update_origin(state, owner, &capture_images(state, &1, owner, images, attempt))
   end
 
   @spec files([MingaAgent.ImageInput.image()]) :: [%{path: String.t()}]

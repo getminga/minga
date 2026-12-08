@@ -86,16 +86,23 @@ defmodule MingaEditor.State.Frontend do
   @doc """
   Returns whether the frontend runs on the same machine as the editor core, so something the core launches, such as an image viewer, opens on the screen the person is looking at.
 
-  Every frontend today is a Port child of the core's frontend manager, so it is local exactly when that manager is a process on this node. A frontend reached through another node is not.
+  Every frontend today is a Port child of the core's frontend manager, so it is local only when that manager is a process on this node. A terminal frontend is also remote when the core itself runs in an SSH session (`SSH_CONNECTION` or `SSH_TTY` in `env`), because the terminal it draws in is on the machine the person connected from.
   """
-  @spec local_to_core?(t()) :: boolean()
-  def local_to_core?(%__MODULE__{port_manager: pid}) when is_pid(pid), do: node(pid) == node()
-  def local_to_core?(%__MODULE__{port_manager: name}) when is_atom(name) and name != nil, do: true
+  @spec local_to_core?(t(), %{String.t() => String.t()}) :: boolean()
+  def local_to_core?(%__MODULE__{} = frontend, env \\ System.get_env()),
+    do: manager_on_this_node?(frontend.port_manager) and not ssh_terminal?(frontend, env)
 
-  def local_to_core?(%__MODULE__{port_manager: {name, node}}) when is_atom(name),
-    do: node == node()
+  @spec manager_on_this_node?(term()) :: boolean()
+  defp manager_on_this_node?(pid) when is_pid(pid), do: node(pid) == node()
+  defp manager_on_this_node?(name) when is_atom(name) and name != nil, do: true
+  defp manager_on_this_node?({name, node}) when is_atom(name), do: node == node()
+  defp manager_on_this_node?(_none), do: false
 
-  def local_to_core?(%__MODULE__{}), do: false
+  @spec ssh_terminal?(t(), %{String.t() => String.t()}) :: boolean()
+  defp ssh_terminal?(%__MODULE__{capabilities: %Capabilities{frontend_type: :tui}}, env),
+    do: Map.has_key?(env, "SSH_CONNECTION") or Map.has_key?(env, "SSH_TTY")
+
+  defp ssh_terminal?(%__MODULE__{}, _env), do: false
 
   @doc "Returns whether this editor emits rendered frames."
   @spec rendering_enabled?(t()) :: boolean()

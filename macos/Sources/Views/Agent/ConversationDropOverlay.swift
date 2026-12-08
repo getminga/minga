@@ -11,8 +11,6 @@ struct ConversationDropOverlay: View {
 
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Opacity of the error outline that flashes once when the BEAM refuses a drop after release.
-    @State private var flash: Double = 0
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -29,18 +27,32 @@ struct ConversationDropOverlay: View {
             if state.preview == nil, let caret = state.moveCaret {
                 caretBar(caret)
             }
-            if flash > 0 {
-                outline(theme.roleColor(.failure)).opacity(flash)
-            }
+            refusalFlash
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onChange(of: state.refusalFlashes) {
-            guard !reduceMotion else { return }
-            flash = 1
-            withAnimation(.easeOut(duration: 0.16)) { flash = 0 }
-        }
+    }
+
+    /// The error outline that flashes once each time the BEAM refuses a drop after release.
+    ///
+    /// It stays in the tree at zero opacity, and a keyframe run keyed to the refusal count shows it, so the flash is
+    /// its own animation rather than two writes SwiftUI would coalesce. With Reduce Motion it appears and goes without fading.
+    private var refusalFlash: some View {
+        outline(theme.roleColor(.failure))
+            .keyframeAnimator(initialValue: 0.0, trigger: state.refusalFlashes) { content, opacity in
+                content.opacity(opacity)
+            } keyframes: { _ in
+                if reduceMotion {
+                    MoveKeyframe(1.0)
+                    LinearKeyframe(1.0, duration: 0.3)
+                    MoveKeyframe(0.0)
+                } else {
+                    LinearKeyframe(1.0, duration: 0.04)
+                    LinearKeyframe(1.0, duration: 0.12)
+                    CubicKeyframe(0.0, duration: 0.16)
+                }
+            }
     }
 
     /// The 2 pt landing caret, a row tall, in the focus role.

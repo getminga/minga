@@ -145,21 +145,51 @@ defmodule MingaEditor.Frontend.DropProtocolTest do
     end
   end
 
-  describe "local_to_core?/1" do
+  describe "local_to_core?/2 over SSH" do
+    test "a terminal frontend of a core running in an SSH session is not local" do
+      frontend = %FrontendState{port_manager: self()}
+
+      refute FrontendState.local_to_core?(frontend, %{
+               "SSH_CONNECTION" => "10.0.0.2 5000 10.0.0.1 22"
+             })
+
+      refute FrontendState.local_to_core?(frontend, %{"SSH_TTY" => "/dev/ttys003"})
+      assert FrontendState.local_to_core?(frontend, %{})
+    end
+
+    test "a native GUI frontend stays local in an SSH session" do
+      frontend = %FrontendState{
+        port_manager: self(),
+        capabilities: %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui}
+      }
+
+      assert FrontendState.local_to_core?(frontend, %{
+               "SSH_CONNECTION" => "10.0.0.2 5000 10.0.0.1 22"
+             })
+    end
+  end
+
+  describe "local_to_core?/2" do
     test "a frontend whose manager runs on this node is local; one on another node is not" do
-      assert FrontendState.local_to_core?(%FrontendState{port_manager: self()})
+      assert FrontendState.local_to_core?(%FrontendState{port_manager: self()}, %{})
 
-      assert FrontendState.local_to_core?(%FrontendState{
-               port_manager: MingaEditor.Frontend.Manager
-             })
+      assert FrontendState.local_to_core?(
+               %FrontendState{
+                 port_manager: MingaEditor.Frontend.Manager
+               },
+               %{}
+             )
 
-      assert FrontendState.local_to_core?(%FrontendState{port_manager: {:frontend, node()}})
+      assert FrontendState.local_to_core?(%FrontendState{port_manager: {:frontend, node()}}, %{})
 
-      refute FrontendState.local_to_core?(%FrontendState{
-               port_manager: {:frontend, :core@elsewhere}
-             })
+      refute FrontendState.local_to_core?(
+               %FrontendState{
+                 port_manager: {:frontend, :core@elsewhere}
+               },
+               %{}
+             )
 
-      refute FrontendState.local_to_core?(%FrontendState{port_manager: nil})
+      refute FrontendState.local_to_core?(%FrontendState{port_manager: nil}, %{})
     end
   end
 end

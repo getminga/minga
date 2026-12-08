@@ -138,6 +138,51 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert DraftImages.empty?(draft_images(ctx))
     end
 
+    test "on an editor pane, a file that cannot open is answered as refused, not opened", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      missing = Path.join(dir, "gone.txt")
+      window = editor_state(ctx).workspace.windows.active
+
+      position = %{
+        window_id: window,
+        presentation_id: 1,
+        row_index: 0,
+        row_id: 1,
+        utf16_offset: 0
+      }
+
+      drop(ctx, 7, {:text, position}, [missing])
+      await_drop_result(ctx, 7)
+
+      assert drop_results(ctx) == [{7, :refused, "Could not open #{missing}"}]
+    end
+
+    test "a drop whose conversation closed while its files were read is still answered", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      {:ok, image} = MingaAgent.ImageInput.read(write_png(dir, "late.png"))
+
+      attempt = %{
+        owner: "closed-conversation",
+        buffer: self(),
+        mark: "image-attach:test",
+        text: image.path,
+        paths: [image.path],
+        mode: :insert,
+        drop: %{id: 8, skipped: []}
+      }
+
+      :sys.replace_state(ctx.editor, fn state ->
+        MingaEditor.Agent.DraftWorkflow.attach_images(state, attempt.owner, [image], attempt)
+      end)
+
+      await_drop_result(ctx, 8)
+      assert [{8, :refused, _notice}] = drop_results(ctx)
+    end
+
     test "a mixed drop attaches the images, skips the rest and names what it skipped", %{
       editor_ctx: ctx,
       dir: dir
