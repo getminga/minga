@@ -51,6 +51,8 @@ defmodule MingaEditor.Supervisor do
   def init(opts) do
     Minga.Telemetry.StartupTimer.mark(:editor_supervisor_init)
     backend = Keyword.get(opts, :backend, :tui)
+    # Copies of composer images opened for viewing belong to drafts that ended with the last run.
+    :ok = MingaEditor.Agent.ImageOpen.clear()
 
     opts = frontend_options(backend, Resolve.renderer_path(backend))
 

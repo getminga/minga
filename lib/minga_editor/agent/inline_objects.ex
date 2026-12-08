@@ -1,0 +1,199 @@
+defmodule MingaEditor.Agent.InlineObjects do
+  @moduledoc """
+  Runs what a frontend asks of an inline object it drew over the composer's text: today, an image marker.
+
+  A marker is one character in the prompt buffer, so every action here is an ordinary edit of that buffer or a read of the draft's image table:
+
+  - `:remove` deletes the marker as one edit. Its image stays in the table until the draft is sent or cleared, so `u` brings back the marker and its image together.
+  - `{:move, position}` moves the marker to where it was dropped, as one edit, keeping its object id, number and image.
+  - `:open` opens the draft's stored copy in the system's image app (`MingaEditor.Agent.ImageOpen`), only when the frontend runs on the core's machine.
+  - `:menu` opens the act menu with Open image and Remove image, which run the same actions.
+
+  An object id whose marker is not in the draft, because it was deleted or the draft changed, does nothing.
+  """
+
+  alias Minga.Buffer
+  alias MingaAgent.DraftImages
+  alias MingaAgent.DraftImages.Image
+  alias MingaEditor.Agent.DraftSave
+  alias MingaEditor.Agent.ImageOpen
+  alias MingaEditor.Agent.PromptInput
+  alias MingaEditor.Agent.UIState
+  alias MingaEditor.EffectScheduler
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.State
+
+  @typedoc "What a frontend asks of an inline object."
+  @type action ::
+          :open | :remove | :menu | {:move, MingaEditor.Frontend.Protocol.GUI.text_position()}
+
+  @typedoc "Where a marker sits: the text and buffer version it was found in, and its position."
+  @type found :: {String.t(), non_neg_integer(), Buffer.position()}
+
+  @doc "Runs an action on the composer object `object_id`. A stale or unknown object id does nothing."
+  @spec run(State.t(), pos_integer(), action()) :: State.t()
+  def run(%State{} = state, object_id, action) when is_integer(object_id) do
+    with %UIState{panel: %{prompt_buffer: buffer, draft_images: images}} when is_pid(buffer) <-
+           state.workspace.agent_ui,
+         {:ok, image} <- DraftImages.fetch(images, object_id),
+         {:ok, found} <- locate(buffer, object_id) do
+      perform(state, buffer, object_id, image, found, action)
+    else
+      _stale -> state
+    end
+  catch
+    :exit, _reason -> state
+  end
+
+  @spec perform(State.t(), pid(), pos_integer(), Image.t(), found(), action()) :: State.t()
+  defp perform(state, buffer, object_id, _image, {_content, version, position}, :remove) do
+    _ = replace(buffer, version, position, byte_size(DraftImages.marker(object_id)), "")
+    state
+  end
+
+  defp perform(state, buffer, object_id, _image, found, {:move, landing}) do
+    case PromptInput.composer_position(state, landing) do
+      {:ok, ^buffer, to} -> move(buffer, object_id, found, to)
+      _elsewhere -> :ok
+    end
+
+    state
+  end
+
+  defp perform(state, _buffer, _object_id, image, _found, :open), do: open(state, image)
+
+  defp perform(state, _buffer, object_id, image, _found, :menu),
+    do:
+      MingaEditor.Shell.Traditional.ActMenuWorkflow.open_target(
+        state,
+        {:inline_object, object_id, "Image #{image.number}"}
+      )
+
+  # The moved text spans from the earlier of the marker and the landing to the later, and is
+  # rewritten in one replacement, so the move is one undo step. A landing at either edge of the
+  # marker is inside the object itself and changes nothing.
+  @spec move(pid(), pos_integer(), found(), Buffer.position()) :: :ok
+  defp move(buffer, object_id, {content, version, from}, {to_line, to_col} = to) do
+    marker = DraftImages.marker(object_id)
+    from_offset = offset(content, from)
+    marker_end = from_offset + byte_size(marker)
+    to_offset = offset(content, to)
+
+    cond do
+      to_offset in [from_offset, marker_end] ->
+        :ok
+
+      to_offset < from_offset ->
+        between = binary_part(content, to_offset, from_offset - to_offset)
+        # The cursor goes after the moved marker, as it does for a move to the right.
+        if replace(buffer, version, to, marker_end - to_offset, marker <> between) == :ok,
+          do: Buffer.move_to(buffer, {to_line, to_col + byte_size(marker)})
+
+      true ->
+        between = binary_part(content, marker_end, to_offset - marker_end)
+        replace(buffer, version, from, to_offset - from_offset, between <> marker)
+    end
+
+    :ok
+  end
+
+  @spec replace(pid(), non_neg_integer(), Buffer.position(), non_neg_integer(), String.t()) ::
+          :ok | :error
+  defp replace(buffer, version, position, length, text) do
+    case Buffer.replace_byte_range_if_version(buffer, version, position, length, text) do
+      {:ok, _version} -> :ok
+      {:error, _reason} -> :error
+    end
+  end
+
+  # Finds the marker in the current text. The marker character is unique to its object.
+  @spec locate(pid(), pos_integer()) :: {:ok, found()} | :error
+  defp locate(buffer, object_id) do
+    {content, version} = Buffer.content_with_version(buffer)
+
+    case :binary.match(content, DraftImages.marker(object_id)) do
+      {offset, _length} -> {:ok, {content, version, position_at(content, offset)}}
+      :nomatch -> :error
+    end
+  end
+
+  @spec position_at(String.t(), non_neg_integer()) :: Buffer.position()
+  defp position_at(content, offset) do
+    content
+    |> binary_part(0, offset)
+    |> :binary.matches("\n")
+    |> Enum.reduce({0, offset}, fn {newline, 1}, {line, _col} ->
+      {line + 1, offset - newline - 1}
+    end)
+  end
+
+  @spec offset(String.t(), Buffer.position()) :: non_neg_integer()
+  defp offset(content, {line, col}) do
+    content
+    |> String.split("\n")
+    |> Enum.take(line)
+    |> Enum.reduce(col, fn text, total -> total + byte_size(text) + 1 end)
+  end
+
+  # ── Open ─────────────────────────────────────────────────────────────
+
+  @spec open(State.t(), Image.t()) :: State.t()
+  defp open(state, image) do
+    cond do
+      not MingaEditor.State.Frontend.local_to_core?(state.frontend) ->
+        cannot_open(state, image.number, "the editor core runs on another machine")
+
+      match?(%UIState{draft_save: %DraftSave{}}, state.workspace.agent_ui) ->
+        %DraftSave{target: {session, _id}} = state.workspace.agent_ui.draft_save
+        open_off_editor(state, session, image)
+        state
+
+      true ->
+        cannot_open(state, image.number, "its conversation is not running")
+    end
+  end
+
+  @spec open_off_editor(State.t(), pid(), Image.t()) :: :ok
+  defp open_off_editor(%State{effect_scheduler: scheduler}, session, image)
+       when scheduler != nil do
+    editor = self()
+
+    open = fn ->
+      send(editor, {:composer_image_opened, image.number, open_image(session, image)})
+    end
+
+    case Task.Supervisor.start_child(EffectScheduler.task_supervisor(scheduler), open) do
+      {:ok, _worker} ->
+        :ok
+
+      {:error, _reason} ->
+        send(editor, {:composer_image_opened, image.number, {:error, "it could not be started"}})
+        :ok
+    end
+  end
+
+  # Bare test editors have no scheduler; the open happens here.
+  defp open_off_editor(%State{}, session, image) do
+    send(self(), {:composer_image_opened, image.number, open_image(session, image)})
+    :ok
+  end
+
+  @spec open_image(pid(), Image.t()) :: :ok | {:error, String.t()}
+  defp open_image(session, image) do
+    ImageOpen.open(session, image)
+  rescue
+    _error -> {:error, "it could not be opened"}
+  end
+
+  @doc "Takes the answer of an Open image worker. An open that failed says why in a notice and a Warning line."
+  @spec opened(State.t(), pos_integer(), :ok | {:error, String.t()}) :: State.t()
+  def opened(state, _number, :ok), do: state
+  def opened(state, number, {:error, reason}), do: cannot_open(state, number, reason)
+
+  @spec cannot_open(State.t(), pos_integer(), String.t()) :: State.t()
+  defp cannot_open(state, number, reason) do
+    message = "Can't open Image #{number}: #{reason}"
+    Minga.Log.message(:warning, :agent, message)
+    NoticeWorkflow.publish(state, message)
+  end
+end

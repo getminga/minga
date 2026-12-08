@@ -25,6 +25,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
              pos_integer() | nil}
           | {:approval, MingaAgent.ToolApproval.Target.t()}
           | {:task, String.t(), {pid(), MingaAgent.ToolApproval.Target.t(), pos_integer()} | nil}
+          | {:inline_object, pid(), pos_integer()}
   @type action ::
           {:command, atom()}
           | :attach_file_diagnostics
@@ -54,6 +55,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
           | {:prompt, String.t()}
           | {:input, 13 | 27}
           | {:composer, :submit | :newline}
+          | {:inline_object, :open | :remove}
           | {:approval, MingaAgent.Session.approval_decision()}
           | {:task, String.t()}
           | {:task_approval, MingaAgent.Session.approval_decision()}

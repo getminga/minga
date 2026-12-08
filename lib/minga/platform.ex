@@ -25,6 +25,10 @@ defmodule Minga.Platform do
   @spec open_url(String.t()) :: :ok | {:error, String.t()}
   def open_url(url) when is_binary(url), do: impl().open_url(url)
 
+  @doc "Opens a local file in the operating system's default app for its type, such as Preview for an image."
+  @spec open_file(String.t()) :: :ok | {:error, String.t()}
+  def open_file(path) when is_binary(path), do: impl().open_file(path)
+
   @doc """
   Permanently deletes the given path from disk.
 

@@ -568,6 +568,12 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:drop_files, drop_id, target, paths}),
+    do: drop_files(state, drop_id, target, paths)
+
+  defp dispatch_action(state, {:inline_object_action, object_id, action}),
+    do: MingaEditor.Agent.InlineObjects.run(state, object_id, action)
+
   defp dispatch_action(state, {:agent_tool_toggle, message_id}) do
     session = MingaEditor.State.Conversations.session(state)
 
@@ -1372,6 +1378,40 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   # ── File tree helpers ──────────────────────────────────────────────
+
+  # The frontend says where files landed and the BEAM decides what the drop means: on the
+  # conversation it attaches images to the composer, anywhere else it opens the files.
+  @spec drop_files(
+          state(),
+          non_neg_integer(),
+          ProtocolGUI.drop_target(),
+          [String.t(), ...]
+        ) :: state()
+  defp drop_files(state, drop_id, :transcript, paths),
+    do: MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, :cursor)
+
+  defp drop_files(state, drop_id, {:text, %{window_id: 65_534} = position}, paths) do
+    at =
+      case MingaEditor.Agent.PromptInput.composer_position(state, position) do
+        {:ok, _buffer, at} -> at
+        :error -> :cursor
+      end
+
+    MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
+  end
+
+  defp drop_files(state, drop_id, {:text, _position}, paths) do
+    state = Enum.reduce(paths, state, &dispatch_action(&2, {:open_file, &1}))
+
+    announcement =
+      case paths do
+        [path] -> "Opened #{Path.basename(path)}"
+        _many -> "Opened #{length(paths)} files"
+      end
+
+    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :opened, announcement)
+    state
+  end
 
   @spec open_dropped_directory(state(), String.t()) :: state()
   defp open_dropped_directory(state, dir_path) do

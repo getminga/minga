@@ -25,6 +25,15 @@ defmodule Minga.Platform.System do
     end
   end
 
+  @spec open_file(String.t()) :: :ok | {:error, String.t()}
+  def open_file(path) do
+    case :os.type() do
+      {:unix, :darwin} -> launch_url("open", ["--", path])
+      {:unix, _os} -> launch_url("xdg-open", [path])
+      _os -> {:error, "Opening files is not supported on this platform"}
+    end
+  end
+
   @spec launch_url(String.t(), [String.t()]) :: :ok | {:error, String.t()}
   defp launch_url(executable, args) do
     case System.cmd(executable, args, stderr_to_stdout: true) do

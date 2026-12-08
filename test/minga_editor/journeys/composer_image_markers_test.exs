@@ -230,6 +230,18 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     assert DraftImages.labelled(draft_images(ctx), prompt(ctx)) == "see [Image 1] "
   end
 
+  test "a paste in Normal mode goes after the character under the cursor and keeps the rest", %{
+    editor_ctx: ctx,
+    dir: dir
+  } do
+    send_keys_sync(ctx, "abcd<Esc>0l")
+    paste(ctx, write_png(dir, "middle.png"))
+    await_markers(ctx, 1)
+
+    [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+    assert prompt(ctx) == "ab" <> DraftImages.marker(id) <> " cd"
+  end
+
   test "a paste of several images is one undo step", %{editor_ctx: ctx, dir: dir} do
     paste(ctx, "#{write_png(dir, "a.png")} #{write_png(dir, "b.png")}")
     await_markers(ctx, 2)

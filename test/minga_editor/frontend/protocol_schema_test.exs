@@ -301,7 +301,9 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       hover_focus: 0x7E,
       agent_folder_recovery: 0x7F,
       task_review_action: 0x80,
-      agent_open_transcript_source: 0x81
+      agent_open_transcript_source: 0x81,
+      drop_files: 0x84,
+      inline_object_action: 0x85
     )
   end
 

@@ -76,6 +76,20 @@ defmodule MingaEditor.State.Frontend do
     }
   end
 
+  @doc """
+  Returns whether the frontend runs on the same machine as the editor core, so something the core launches, such as an image viewer, opens on the screen the person is looking at.
+
+  Every frontend today is a Port child of the core's frontend manager, so it is local exactly when that manager is a process on this node. A frontend reached through another node is not.
+  """
+  @spec local_to_core?(t()) :: boolean()
+  def local_to_core?(%__MODULE__{port_manager: pid}) when is_pid(pid), do: node(pid) == node()
+  def local_to_core?(%__MODULE__{port_manager: name}) when is_atom(name) and name != nil, do: true
+
+  def local_to_core?(%__MODULE__{port_manager: {name, node}}) when is_atom(name),
+    do: node == node()
+
+  def local_to_core?(%__MODULE__{}), do: false
+
   @doc "Returns whether this editor emits rendered frames."
   @spec rendering_enabled?(t()) :: boolean()
   def rendering_enabled?(%__MODULE__{rendering: :enabled}), do: true
