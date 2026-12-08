@@ -83,7 +83,8 @@ SPC a  Agent
   w  Watch              s  Stop               y  Keep change
   d  Reject change      u  Reject all…        ?  Ask about this
   e  Rewrite selection  W  Why this line      A  Code autobiography
-  q  Queue ›            x  Context ›          S  Session ›
+  h  Hosts              q  Queue ›            x  Context ›
+  S  Session ›
 ```
 
 | Keys | Action | Status |
@@ -103,6 +104,7 @@ SPC a  Agent
 | `SPC a e` | Rewrite selection inline | kept (146) |
 | `SPC a W` | Why is this line like this? | shipped; was `SPC g w` (203) |
 | `SPC a A` | Code autobiography | shipped; was `SPC g a` (204) |
+| `SPC a h` | Remote hosts drawer (`*minga-hosts*`), with live host count in which-key | new (#5334); `SPC a h` was freed when Resume moved to `SPC a S h` |
 | `SPC a p` / `SPC a P` | (retired; approved edits are live, [ADR-0012](../adr/0012-live-edits.md)) | retired (#4720) |
 | `SPC a Q` | (answer a question; answered from the tasks drawer row) | shipped, retired (164) |
 | `SPC a o` | (moved to `SPC f o`) | shipped, retired (161) |

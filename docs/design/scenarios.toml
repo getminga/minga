@@ -1408,6 +1408,8 @@ exits = [
   { key = "r", click = "Review row", to = "minga.review.buffer" },
   { key = "i on a conversation with subagents", click = "Inspect row", to = "minga.subagent.peek", note = "The which-key fixture has no subagents. The seeded peek fixture drives this command from a real parent conversation." },
   { key = "u", click = "Reject all row", to = "minga.reject_all.confirm" },
+  { key = "h", click = "Hosts row", to = "minga.hosts.list" },
+  { key = "h (with no hosts)", click = "Hosts row when no hosts are configured", to = "minga.hosts.empty" },
   { key = "esc", click = "click outside", to = "edit.plain" },
   { key = "backspace", click = "breadcrumb SPC", to = "edit.whichkey.leader" },
 ]
@@ -1649,6 +1651,65 @@ exits = [
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
 ]
 notes = "A long selected waiting goal and a stopped task exercise title priority, the complete retry countdown and distinct state counts in the compact drawer. The state and row-local actions remain attached to the committed task identity."
+
+[[scenario]]
+id = "minga.hosts.list"
+journey = "minga"
+title = "Remote hosts drawer with active, draining, offline, and upgrade-required hosts"
+surfaces = ["editor", "drawer:hosts", "modeline"]
+states = ["working", "waiting", "failed", "done"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch10_minga_hosts.dc.html", tui = "Batch10_minga_hosts.dc.html" }
+transient = true
+list = true
+empty_state = "minga.hosts.empty"
+exits = [
+  { key = "q", click = "drawer close", to = "edit.plain" },
+  { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
+  { key = "u", click = "Upgrade", to = "minga.hosts.list", note = "stages release, drains active work, and restarts the remote daemon" },
+  { key = "m", click = "Messages", to = "minga.hosts.list", note = "opens read-only [host] *Messages* buffer" },
+  { key = "d", click = "Disconnect", to = "minga.hosts.empty", note = "confirms in the minibuffer when remote tasks are running" },
+  { key = "c", click = "Connect", to = "minga.hosts.list", note = "reconnects an offline host" },
+  { key = "s", click = "Setup host", to = "minga.hosts.list", note = "opens Setup remote host minibuffer prompt" },
+]
+notes = "Problems (upgrade required) sort first with inline actions. Healthy or offline hosts never add a permanent modeline pill; only API-incompatible or mid-task disconnects take the persistent problem slot."
+
+[[scenario]]
+id = "minga.hosts.empty"
+journey = "minga"
+title = "Remote hosts drawer with no hosts configured and busy-host disconnect confirmation"
+surfaces = ["editor", "drawer:hosts", "minibuffer", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch10_minga_hosts_empty.dc.html", tui = "Batch10_minga_hosts_empty.dc.html" }
+transient = true
+exits = [
+  { key = "s", click = "Setup a remote host…", to = "minga.hosts.list", note = "opens the SSH host setup prompt" },
+  { key = "q", click = "drawer close", to = "edit.plain" },
+  { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
+]
+notes = "Follows the shared empty-state anatomy with 's Setup a remote host…' preselected, and shows the y/n minibuffer confirmation chips when disconnecting a busy host."
+
+[[scenario]]
+id = "minga.hosts.remote_tasks"
+journey = "minga"
+title = "Tasks drawer with remote host attribution, mixed subagents, and optional update notice"
+surfaces = ["editor", "drawer:tasks", "modeline"]
+states = ["working", "done"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch10_minga_hosts_tasks.dc.html", tui = "Batch10_minga_hosts_tasks.dc.html" }
+reached_by = "SPC a a while a task is routed to a remote host"
+transient = true
+exits = [
+  { key = "SPC a h", click = "Open Hosts (SPC a h)", to = "minga.hosts.list" },
+  { key = "i", click = "Inspect", to = "minga.subagent.peek" },
+  { key = "q", click = "drawer close", to = "edit.plain" },
+  { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
+]
+notes = "Local tasks carry no host suffix. Remote tasks and subagents append muted host attribution ('· on basement', '· basement'). Optional version drift uses one dismissible notification, leaving the resting modeline quiet."
 
 [[scenario]]
 id = "minga.tasks.working"
