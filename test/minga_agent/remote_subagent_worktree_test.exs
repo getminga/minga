@@ -83,6 +83,47 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     refute File.exists?(info.worktree_path)
   end
 
+  test "start_remote_subagent cleans up worktree and branch when session option building fails",
+       %{
+         tmp_dir: dir
+       } do
+    repo = Path.join(dir, "repo-fail")
+    worktree_base = Path.join(dir, "worktrees-fail")
+    File.mkdir_p!(repo)
+    File.mkdir_p!(worktree_base)
+
+    git!(repo, ["init", "-q"])
+    git!(repo, ["config", "user.email", "test@minga.dev"])
+    git!(repo, ["config", "user.name", "Minga Test"])
+    File.write!(Path.join(repo, "README.md"), "hello\n")
+    git!(repo, ["add", "README.md"])
+    git!(repo, ["commit", "-q", "-m", "init"])
+
+    bad_context =
+      MingaAgent.SubagentContext.new(
+        provider_module: MingaAgent.Providers.Native,
+        provider_name: "missing",
+        provider_id: "nonexistent-provider-id",
+        provider_source: {:extension, :missing_ext}
+      )
+
+    assert {:error, {:provider_resolution_failed, _reason}} =
+             RemoteAPI.start_remote_subagent(
+               repo_root: repo,
+               worktree_base_dir: worktree_base,
+               child_id: "agent-fail",
+               task: "Should clean up worktree on opts failure",
+               parent_context: bad_context,
+               worktree_fun: &Minga.Git.System.add_worktree/3,
+               remove_worktree_fun: fn root, wt, opts ->
+                 Minga.Git.System.remove_worktree(root, wt, opts)
+               end
+             )
+
+    assert File.ls!(worktree_base) == []
+    assert String.trim(git!(repo, ["branch", "--list", "minga/subagent/*"])) == ""
+  end
+
   defp git!(cwd, args) do
     env = [
       {"GIT_CONFIG_GLOBAL", "/dev/null"},

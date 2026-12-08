@@ -2,11 +2,7 @@ defmodule MingaAgent.Subagent.Router do
   @moduledoc """
   Selects local or remote execution for subagent tasks using worker capability metadata.
 
-  Under `:auto`, isolated worktree tasks that do not require macOS route to an
-  online, non-draining Linux worker advertising a matching repository. Tasks
-  requiring `:macos`, explicit `:local` targets, `worktree: false` edits, tasks
-  referencing uncommitted local editor buffers, or tasks with no matching online
-  worker stay on the local host.
+  Under `:auto`, isolated worktree tasks that do not require macOS route to an online, non-draining Linux worker advertising a matching repository. Tasks requiring `:macos`, explicit `:local` targets, `worktree: false` edits, tasks referencing uncommitted local editor buffers, or tasks with no matching online worker stay on the local host.
   """
 
   alias Minga.Buffer

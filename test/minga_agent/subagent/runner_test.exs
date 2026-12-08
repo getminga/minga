@@ -10,8 +10,17 @@ defmodule MingaAgent.Subagent.RunnerTest do
 
   defp answer_calls do
     receive do
-      {:"$gen_call", from, {:send_prompt, _prompt}} -> GenServer.reply(from, :ok)
-      {:"$gen_call", from, _request} -> GenServer.reply(from, [])
+      {:"$gen_call", from, {:send_prompt, _prompt}} ->
+        GenServer.reply(from, :ok)
+
+      {:"$gen_call", from, {:subscribe, _pid, _opts}} ->
+        GenServer.reply(from, :ok)
+
+      {:"$gen_call", from, :subagent_context} ->
+        GenServer.reply(from, MingaAgent.SubagentContext.default())
+
+      {:"$gen_call", from, _request} ->
+        GenServer.reply(from, [])
     end
 
     answer_calls()
@@ -229,30 +238,269 @@ defmodule MingaAgent.Subagent.RunnerTest do
       assert message =~ "/srv/worktrees/agent-1"
       assert message =~ "session-1"
     end
+
+    test "falls back to local execution when :start_remote_subagent returns {:exit, reason} under :auto" do
+      test_pid = self()
+      parent = fake_parent(test_pid, stub_subagent_context())
+      local_child = fake_child()
+      local_manager = fake_local_manager(test_pid, local_child)
+
+      remote_worker = %{
+        server_name: "basement",
+        node: :worker@basement,
+        capabilities: %{os: :linux, draining?: false},
+        matched_repo_path: "/srv/minga"
+      }
+
+      runner =
+        start_supervised!(
+          {Runner,
+           parent: parent,
+           id: "agent-3",
+           agent: :task,
+           task: "Fallback on start exit",
+           prompt: "run fallback",
+           host: :auto,
+           session_manager: local_manager,
+           router_opts: [
+             repo_info_fun: fn _ ->
+               %{path: "/local/minga", basename: "minga", remote_url: nil}
+             end,
+             dirty_files_fun: fn _ -> [] end,
+             workers_fun: fn _ -> [remote_worker] end
+           ],
+           remote_call_fun: fn _node, MingaAgent.RemoteAPI, :start_remote_subagent, _args, _t ->
+             exit(:noproc)
+           end}
+        )
+
+      assert_receive {:local_fallback_started, "Fallback on start exit"}, 1_000
+
+      assert_receive {:child_agent_event, "agent-3", ^runner,
+                      {:started, "local-fallback-1", nil}},
+                     1_000
+    end
+
+    test "cleans up remote session and worktree and falls back locally when :attach returns {:exit, reason} under :auto" do
+      test_pid = self()
+      parent = fake_parent(test_pid, stub_subagent_context())
+      local_child = fake_child()
+      local_manager = fake_local_manager(test_pid, local_child)
+      remote_child = fake_remote_child()
+      remote_node = :worker@basement
+
+      remote_worker = %{
+        server_name: "basement",
+        node: remote_node,
+        capabilities: %{os: :linux, draining?: false},
+        matched_repo_path: "/srv/minga"
+      }
+
+      remote_call_fun = fn
+        ^remote_node, MingaAgent.RemoteAPI, :start_remote_subagent, _args, _t ->
+          {:ok,
+           %{
+             session_id: "remote-sess-abort",
+             pid: remote_child,
+             token: "tok-abort",
+             model: "claude-sonnet-4-6",
+             worktree_path: "/srv/worktrees/agent-4",
+             branch: "minga/subagent/agent-4",
+             repo_root: "/srv/minga"
+           }}
+
+        ^remote_node,
+        MingaAgent.RemoteAPI,
+        :attach,
+        ["remote-sess-abort", "tok-abort", _, _],
+        _ ->
+          exit(:shutdown)
+
+        ^remote_node,
+        MingaAgent.RemoteAPI,
+        :stop_session,
+        ["remote-sess-abort", "tok-abort"],
+        _ ->
+          send(test_pid, {:cleaned_remote_session, "remote-sess-abort"})
+          :ok
+
+        ^remote_node,
+        MingaAgent.RemoteAPI,
+        :remove_remote_worktree,
+        ["/srv/minga", "/srv/worktrees/agent-4", [branch: "minga/subagent/agent-4"]],
+        _ ->
+          send(
+            test_pid,
+            {:cleaned_remote_worktree, "/srv/worktrees/agent-4", "minga/subagent/agent-4"}
+          )
+
+          :ok
+      end
+
+      runner =
+        start_supervised!(
+          {Runner,
+           parent: parent,
+           id: "agent-4",
+           agent: :task,
+           task: "Fallback on attach exit",
+           prompt: "run fallback",
+           host: :auto,
+           session_manager: local_manager,
+           router_opts: [
+             repo_info_fun: fn _ ->
+               %{path: "/local/minga", basename: "minga", remote_url: nil}
+             end,
+             dirty_files_fun: fn _ -> [] end,
+             workers_fun: fn _ -> [remote_worker] end
+           ],
+           remote_call_fun: remote_call_fun}
+        )
+
+      assert_receive {:cleaned_remote_session, "remote-sess-abort"}, 1_000
+
+      assert_receive {:cleaned_remote_worktree, "/srv/worktrees/agent-4",
+                      "minga/subagent/agent-4"},
+                     1_000
+
+      assert_receive {:local_fallback_started, "Fallback on attach exit"}, 1_000
+
+      assert_receive {:child_agent_event, "agent-4", ^runner,
+                      {:started, "local-fallback-1", nil}},
+                     1_000
+    end
+
+    test "explicit remote target settles failed without falling back when :attach returns {:exit, reason}" do
+      test_pid = self()
+      parent = fake_parent(test_pid, stub_subagent_context())
+      local_manager = fake_local_manager(test_pid, fake_child())
+      remote_child = fake_remote_child()
+      remote_node = :worker@basement
+
+      remote_worker = %{
+        server_name: "basement",
+        node: remote_node,
+        capabilities: %{os: :linux, draining?: false},
+        matched_repo_path: "/srv/minga"
+      }
+
+      remote_call_fun = fn
+        ^remote_node, MingaAgent.RemoteAPI, :start_remote_subagent, _args, _t ->
+          {:ok,
+           %{
+             session_id: "remote-sess-named",
+             pid: remote_child,
+             token: "tok-named",
+             model: "claude-sonnet-4-6",
+             worktree_path: "/srv/worktrees/agent-5",
+             branch: "minga/subagent/agent-5",
+             repo_root: "/srv/minga"
+           }}
+
+        ^remote_node, MingaAgent.RemoteAPI, :attach, _, _ ->
+          exit(:noproc)
+
+        ^remote_node,
+        MingaAgent.RemoteAPI,
+        :stop_session,
+        ["remote-sess-named", "tok-named"],
+        _ ->
+          send(test_pid, {:cleaned_remote_session, "remote-sess-named"})
+          :ok
+
+        ^remote_node, MingaAgent.RemoteAPI, :remove_remote_worktree, _, _ ->
+          send(test_pid, {:cleaned_remote_worktree, "/srv/worktrees/agent-5"})
+          :ok
+      end
+
+      runner =
+        start_supervised!(
+          {Runner,
+           parent: parent,
+           id: "agent-5",
+           agent: :task,
+           task: "Named attach exit",
+           prompt: "run named",
+           host: {:remote, "basement"},
+           session_manager: local_manager,
+           router_opts: [
+             repo_info_fun: fn _ ->
+               %{path: "/local/minga", basename: "minga", remote_url: nil}
+             end,
+             workers_fun: fn _ -> [remote_worker] end
+           ],
+           remote_call_fun: remote_call_fun}
+        )
+
+      assert_receive {:cleaned_remote_session, "remote-sess-named"}, 1_000
+      assert_receive {:cleaned_remote_worktree, "/srv/worktrees/agent-5"}, 1_000
+      assert_receive {:child_agent_event, "agent-5", ^runner, {:settled, :failed, msg}}, 1_000
+      assert msg =~ "Could not attach to remote child on basement"
+      refute_receive {:local_fallback_started, _}, 50
+    end
   end
 
-  defp fake_parent(test_pid) do
-    spawn_link(fn -> fake_parent_loop(test_pid) end)
+  defp stub_subagent_context do
+    MingaAgent.SubagentContext.new(
+      provider_module: Minga.Test.StubProvider,
+      provider_name: "stub",
+      provider_id: "stub",
+      provider_source: {:test, :stub},
+      project_root: "/local/minga"
+    )
   end
 
-  defp fake_parent_loop(test_pid) do
+  defp fake_local_manager(test_pid, child_pid) do
+    spawn_link(fn -> fake_local_manager_loop(test_pid, child_pid) end)
+  end
+
+  defp fake_local_manager_loop(test_pid, child_pid) do
+    receive do
+      {:"$gen_call", from, {:start_background_subagent, _parent_pid, task, opts}} ->
+        send(test_pid, {:local_fallback_started, task})
+
+        handle =
+          MingaAgent.Subagent.Handle.new(
+            session_id: "local-fallback-1",
+            pid: child_pid,
+            parent_pid: test_pid,
+            task: task,
+            child_id: Keyword.get(opts, :child_id)
+          )
+
+        GenServer.reply(from, {:ok, handle})
+        fake_local_manager_loop(test_pid, child_pid)
+
+      {:"$gen_call", from, _other} ->
+        GenServer.reply(from, :ok)
+        fake_local_manager_loop(test_pid, child_pid)
+    end
+  end
+
+  defp fake_parent(
+         test_pid,
+         ctx \\ %{MingaAgent.SubagentContext.default() | project_root: "/local/minga"}
+       ) do
+    spawn_link(fn -> fake_parent_loop(test_pid, ctx) end)
+  end
+
+  defp fake_parent_loop(test_pid, ctx) do
     receive do
       {:"$gen_call", from, :subagent_context} ->
-        ctx = %{MingaAgent.SubagentContext.default() | project_root: "/local/minga"}
         GenServer.reply(from, ctx)
-        fake_parent_loop(test_pid)
+        fake_parent_loop(test_pid, ctx)
 
       {:"$gen_call", from, :session_id} ->
         GenServer.reply(from, "parent-session-1")
-        fake_parent_loop(test_pid)
+        fake_parent_loop(test_pid, ctx)
 
       {:"$gen_call", from, :list_tool_trust} ->
         GenServer.reply(from, %{})
-        fake_parent_loop(test_pid)
+        fake_parent_loop(test_pid, ctx)
 
       other ->
         send(test_pid, other)
-        fake_parent_loop(test_pid)
+        fake_parent_loop(test_pid, ctx)
     end
   end
 

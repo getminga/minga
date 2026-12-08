@@ -190,9 +190,15 @@ defmodule MingaAgent.RemoteAPI do
     manager = Keyword.get(opts, :session_manager, SessionManager)
 
     with :ok <- check_not_draining(opts),
-         {:ok, worktree_info} <- prepare_remote_worktree(opts),
-         {:ok, session_opts} <- build_remote_subagent_session_opts(opts, worktree_info.workdir) do
-      start_remote_subagent_session(manager, opts, worktree_info, session_opts)
+         {:ok, worktree_info} <- prepare_remote_worktree(opts) do
+      case build_remote_subagent_session_opts(opts, worktree_info.workdir) do
+        {:ok, session_opts} ->
+          start_remote_subagent_session(manager, opts, worktree_info, session_opts)
+
+        {:error, _reason} = error ->
+          cleanup_failed_worktree(worktree_info, opts)
+          error
+      end
     end
   end
 
@@ -547,10 +553,10 @@ defmodule MingaAgent.RemoteAPI do
   end
 
   @doc "Removes a remote subagent worktree when the caller explicitly cleans it up."
-  @spec remove_remote_worktree(String.t(), String.t()) :: :ok | {:error, term()}
-  def remove_remote_worktree(repo_root, worktree_path)
-      when is_binary(repo_root) and is_binary(worktree_path) do
-    Git.remove_worktree(repo_root, worktree_path, force: true)
+  @spec remove_remote_worktree(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def remove_remote_worktree(repo_root, worktree_path, opts \\ [])
+      when is_binary(repo_root) and is_binary(worktree_path) and is_list(opts) do
+    Git.remove_worktree(repo_root, worktree_path, Keyword.merge([force: true], opts))
   end
 
   @doc "Reads original retained tool output for the exact token-authorized live session."
@@ -852,15 +858,26 @@ defmodule MingaAgent.RemoteAPI do
   end
 
   @spec cleanup_failed_worktree(map(), keyword()) :: :ok
-  defp cleanup_failed_worktree(%{created?: true, repo_root: repo_root, worktree_path: wt}, opts)
+  defp cleanup_failed_worktree(
+         %{created?: true, repo_root: repo_root, worktree_path: wt} = info,
+         opts
+       )
        when is_binary(repo_root) and is_binary(wt) do
-    remove_fun =
-      Keyword.get(opts, :remove_worktree_fun, fn root, path ->
-        Git.remove_worktree(root, path, force: true)
-      end)
+    branch = Map.get(info, :branch)
 
-    _ = remove_fun.(repo_root, wt)
-    :ok
+    case Keyword.get(opts, :remove_worktree_fun) do
+      nil ->
+        _ = Git.remove_worktree(repo_root, wt, force: true, branch: branch)
+        :ok
+
+      remove_fun when is_function(remove_fun, 3) ->
+        _ = remove_fun.(repo_root, wt, branch: branch)
+        :ok
+
+      remove_fun when is_function(remove_fun, 2) ->
+        _ = remove_fun.(repo_root, wt)
+        :ok
+    end
   end
 
   defp cleanup_failed_worktree(_worktree_info, _opts), do: :ok

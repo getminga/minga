@@ -324,7 +324,7 @@ defmodule MingaAgent.Subagent.Runner do
       {:error, :draining} ->
         {:error, :draining, "Remote host #{inspect(worker.server_name)} is draining."}
 
-      {:error, reason} ->
+      {kind, reason} when kind in [:error, :exit] ->
         {:error, :start_failed,
          "Could not start remote child on #{worker.server_name}: #{inspect(reason, limit: 5)}"}
     end
@@ -390,11 +390,40 @@ defmodule MingaAgent.Subagent.Runner do
              route: route
          }}
 
-      {:error, reason} ->
-        _ = remote_call(state, worker.node, RemoteAPI, :stop_session, [session_id, token], 5_000)
+      {kind, reason} when kind in [:error, :exit] ->
+        cleanup_failed_remote_attach(state, worker.node, session_id, token, info)
 
         {:error, :attach_failed,
          "Could not attach to remote child on #{worker.server_name}: #{inspect(reason, limit: 5)}"}
+    end
+  end
+
+  @spec cleanup_failed_remote_attach(state(), node(), String.t(), String.t(), map()) :: :ok
+  defp cleanup_failed_remote_attach(state, remote_node, session_id, token, info) do
+    _ = remote_call(state, remote_node, RemoteAPI, :stop_session, [session_id, token], 5_000)
+
+    case {Map.get(info, :repo_root), Map.get(info, :worktree_path)} do
+      {repo_root, worktree_path} when is_binary(repo_root) and is_binary(worktree_path) ->
+        remove_opts =
+          case Map.get(info, :branch) do
+            branch when is_binary(branch) and branch != "" -> [branch: branch]
+            _ -> []
+          end
+
+        _ =
+          remote_call(
+            state,
+            remote_node,
+            RemoteAPI,
+            :remove_remote_worktree,
+            [repo_root, worktree_path, remove_opts],
+            5_000
+          )
+
+        :ok
+
+      _ ->
+        :ok
     end
   end
 

@@ -2,9 +2,7 @@ defmodule Minga.Distribution.WorkerCapabilities do
   @moduledoc """
   Collects and matches runtime capabilities for distributed Minga worker nodes.
 
-  Inspects host OS, CPU architecture, scheduler count, installed toolchains,
-  draining status, and advertised Git repositories without spawning external OS
-  subprocesses so capability discovery stays fast and safe across nodes.
+  Inspects host OS, CPU architecture, scheduler count, installed toolchains, draining status, and advertised Git repositories without spawning external OS subprocesses so capability discovery stays fast and safe across nodes.
   """
 
   @known_toolchains [:elixir, :mix, :go, :zig, :git, :cargo, :rustc, :node, :python3, :swift]
@@ -139,8 +137,7 @@ defmodule Minga.Distribution.WorkerCapabilities do
   @doc """
   Discovers Git repositories from `roots`.
 
-  Each root that is itself a Git repo or worktree is inspected directly; otherwise
-  its immediate child directories containing `.git` are included.
+  Each root that is itself a Git repo or worktree is inspected directly; otherwise its immediate child directories containing `.git` are included.
   """
   @spec discover_repos([String.t()]) :: [repo_info()]
   def discover_repos(roots) when is_list(roots) do

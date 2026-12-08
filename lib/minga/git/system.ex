@@ -61,10 +61,10 @@ defmodule Minga.Git.System do
     args =
       case Keyword.get(opts, :branch) do
         branch when is_binary(branch) and branch != "" ->
-          ["worktree", "add", "-b", branch, worktree_path, base]
+          ["worktree", "add", "-b", branch, "--", worktree_path, base]
 
         _ ->
-          ["worktree", "add", "--detach", worktree_path, base]
+          ["worktree", "add", "--detach", "--", worktree_path, base]
       end
 
     case git_cmd(args, cd: git_root, stderr_to_stdout: true, timeout_ms: 30_000) do
@@ -86,12 +86,12 @@ defmodule Minga.Git.System do
 
     args =
       if force?,
-        do: ["worktree", "remove", "--force", worktree_path],
-        else: ["worktree", "remove", worktree_path]
+        do: ["worktree", "remove", "--force", "--", worktree_path],
+        else: ["worktree", "remove", "--", worktree_path]
 
     case git_cmd(args, cd: git_root, stderr_to_stdout: true, timeout_ms: 15_000) do
       {_output, 0} ->
-        :ok
+        maybe_delete_branch(git_root, Keyword.get(opts, :branch))
 
       {output, _status} ->
         {:error, "git worktree remove failed: #{String.trim(output)}"}
@@ -100,6 +100,20 @@ defmodule Minga.Git.System do
     e in [ErlangError, ArgumentError] ->
       {:error, "git worktree remove error: #{Exception.message(e)}"}
   end
+
+  @spec maybe_delete_branch(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
+  defp maybe_delete_branch(git_root, branch) when is_binary(branch) and branch != "" do
+    case git_cmd(["branch", "-D", "--", branch],
+           cd: git_root,
+           stderr_to_stdout: true,
+           timeout_ms: 15_000
+         ) do
+      {_output, 0} -> :ok
+      {output, _status} -> {:error, "git branch delete failed: #{String.trim(output)}"}
+    end
+  end
+
+  defp maybe_delete_branch(_git_root, _branch), do: :ok
 
   @impl true
   @spec show_head(String.t(), String.t()) :: {:ok, String.t()} | :error
