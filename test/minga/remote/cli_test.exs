@@ -47,6 +47,58 @@ defmodule Minga.Remote.CLITest do
 
     @spec kill_session(Minga.Remote.SessionURL.t()) :: :ok
     def kill_session(_url), do: :ok
+
+    @spec setup(String.t(), keyword()) :: {:ok, map()}
+    def setup(target, _opts) do
+      {:ok,
+       %{
+         server_name: target,
+         node: :"minga_server@100.64.0.12",
+         version: "0.1.0-dev.3442",
+         remote_api_version: 1
+       }}
+    end
+
+    @spec status(String.t() | nil, keyword()) :: {:ok, [map()]}
+    def status(_host, _opts) do
+      {:ok,
+       [
+         %{
+           name: "devbox",
+           node: :"minga_server@100.64.0.12",
+           status: :connected,
+           local_version: Minga.version(),
+           remote_version: "0.1.0-dev.3442",
+           remote_api_version: 1,
+           compatible?: true,
+           active_tasks: 1,
+           session_count: 2,
+           draining?: false,
+           uptime_seconds: 3_665
+         }
+       ]}
+    end
+
+    @spec upgrade(String.t(), keyword()) :: {:ok, map()}
+    def upgrade(target, _opts) do
+      {:ok,
+       %{
+         server_name: target,
+         node: :"minga_server@100.64.0.12",
+         version: "0.1.0-dev.3450",
+         remote_api_version: 1,
+         drained?: true
+       }}
+    end
+
+    @spec restart(String.t(), keyword()) :: :ok
+    def restart(_target, _opts), do: :ok
+
+    @spec stop(String.t(), keyword()) :: :ok
+    def stop(_target, _opts), do: :ok
+
+    @spec logs(String.t(), keyword()) :: :ok
+    def logs(_target, _opts), do: :ok
   end
 
   setup do
@@ -163,5 +215,31 @@ defmodule Minga.Remote.CLITest do
 
     assert output =~ "Stopped remote session"
     assert output =~ "/work/app"
+  end
+
+  test "remote subcommands delegate to bootstrap and format output" do
+    setup_out = capture_io(fn -> assert :ok = CLI.remote({:setup, "devbox", []}) end)
+    assert setup_out =~ "Configured devbox"
+    assert setup_out =~ "remote_api_version 1"
+
+    status_out = capture_io(fn -> assert :ok = CLI.remote({:status, nil, []}) end)
+    assert status_out =~ "devbox"
+    assert status_out =~ "connected"
+    assert status_out =~ "active_tasks=1"
+    assert status_out =~ "1h 1m 5s"
+
+    upgrade_out =
+      capture_io(fn -> assert :ok = CLI.remote({:upgrade, "devbox", [now?: true]}) end)
+
+    assert upgrade_out =~ "Upgraded devbox"
+    assert upgrade_out =~ "drained and started"
+
+    restart_out = capture_io(fn -> assert :ok = CLI.remote({:restart, "devbox", []}) end)
+    assert restart_out =~ "Restarted remote daemon"
+
+    stop_out = capture_io(fn -> assert :ok = CLI.remote({:stop, "devbox", []}) end)
+    assert stop_out =~ "Stopped remote daemon"
+
+    assert :ok = CLI.remote({:logs, "devbox", []})
   end
 end

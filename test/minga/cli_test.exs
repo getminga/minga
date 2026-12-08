@@ -80,8 +80,39 @@ defmodule Minga.CLITest do
       assert CLI.terminal_command?(["sessions"])
       assert CLI.terminal_command?(["kill-session"])
       assert CLI.terminal_command?(["detach", "unexpected"])
+      assert CLI.terminal_command?(["remote", "status"])
+      assert CLI.terminal_command?(["remote", "setup", "devbox"])
       refute CLI.terminal_command?(["attach", "ssh://devbox/work/app"])
       refute CLI.terminal_command?(["README.md"])
+    end
+
+    test "remote subcommands parse setup, status, upgrade, restart, stop, and logs" do
+      assert {:remote, {:setup, "alice@devbox", [version: "0.1.0-dev.1", ip: "100.64.0.1"]}, %{}} =
+               CLI.parse_args([
+                 "remote",
+                 "setup",
+                 "alice@devbox",
+                 "--version",
+                 "0.1.0-dev.1",
+                 "--ip",
+                 "100.64.0.1"
+               ])
+
+      assert {:remote, {:status, nil, []}, %{}} = CLI.parse_args(["remote", "status"])
+
+      assert {:remote, {:status, "devbox", []}, %{}} =
+               CLI.parse_args(["remote", "status", "devbox"])
+
+      assert {:remote, {:upgrade, "devbox", [now?: true, version: "0.2.0"]}, %{}} =
+               CLI.parse_args(["remote", "upgrade", "devbox", "--now", "--version", "0.2.0"])
+
+      assert {:remote, {:restart, "devbox", []}, %{}} =
+               CLI.parse_args(["remote", "restart", "devbox"])
+
+      assert {:remote, {:stop, "devbox", []}, %{}} = CLI.parse_args(["remote", "stop", "devbox"])
+
+      assert {:remote, {:logs, "devbox", [lines: 50, follow?: true]}, %{}} =
+               CLI.parse_args(["remote", "logs", "devbox", "-n", "50", "--follow"])
     end
 
     test "manual login subcommand returns login action" do

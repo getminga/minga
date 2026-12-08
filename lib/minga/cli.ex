@@ -31,6 +31,7 @@ defmodule Minga.CLI do
           | {:kill_session, url :: String.t(), flags()}
           | {:login, flags()}
           | {:mcp, [String.t()]}
+          | {:remote, CLI.remote_action(), flags()}
           | {:error, String.t()}
 
   @typedoc "Opt-in BEAM MCP server mode."
@@ -137,6 +138,15 @@ defmodule Minga.CLI do
       {:mcp, mcp_args} ->
         run_mcp_bridge(mcp_args)
 
+      {:remote, action, flags} ->
+        with :ok <- maybe_start_debug_log(flags),
+             :ok <- maybe_start_remote_action_distribution(action, flags),
+             :ok <- CLI.remote(action) do
+          System.stop(0)
+        else
+          {:error, message} -> abort_startup(message)
+        end
+
       {:error, message} ->
         IO.puts(:stderr, message)
         System.stop(1)
@@ -198,6 +208,7 @@ defmodule Minga.CLI do
       {:kill_session, _url, flags} -> store_startup_flags(flags, nil)
       {:login, flags} -> store_startup_flags(flags, nil)
       {:mcp, _mcp_args} -> :ok
+      {:remote, _action, flags} -> store_startup_flags(flags, nil)
       {:error, _message} -> :ok
     end
   end
@@ -289,6 +300,7 @@ defmodule Minga.CLI do
   defp terminal_command_token?("detach"), do: true
   defp terminal_command_token?("kill-session"), do: true
   defp terminal_command_token?("login"), do: true
+  defp terminal_command_token?("remote"), do: true
   defp terminal_command_token?(_token), do: false
 
   @doc """
@@ -612,6 +624,10 @@ defmodule Minga.CLI do
     {:mcp, rest}
   end
 
+  defp parse_args(["remote" | rest], nil, flags) do
+    parse_remote_action(rest, flags)
+  end
+
   defp parse_args(["--help" | _], _file, _flags), do: {:error, usage()}
   defp parse_args(["-h" | _], _file, _flags), do: {:error, usage()}
   defp parse_args(["--version" | _], _file, _flags), do: {:error, "minga #{Minga.version()}"}
@@ -619,7 +635,8 @@ defmodule Minga.CLI do
 
   # Accepted and ignored for one release: Minga always starts in the editor (#4057).
   defp parse_args([flag | rest], file, flags) when flag in ["--editor", "--no-context"] do
-    parse_args(rest, file, %{flags | deprecated_flags: flags.deprecated_flags ++ [flag]})
+    deprecated = Enum.reverse([flag | Enum.reverse(flags.deprecated_flags)])
+    parse_args(rest, file, %{flags | deprecated_flags: deprecated})
   end
 
   defp parse_args(["--headless" | rest], file, flags) do
@@ -803,6 +820,158 @@ defmodule Minga.CLI do
      "invalid --mcp-server mode #{inspect(value)}: expected off, read_only, or sessions\n\n#{usage()}"}
   end
 
+  @spec parse_remote_action([String.t()], flags()) :: parsed()
+  defp parse_remote_action(["setup", target | rest], flags) when is_binary(target) do
+    case parse_remote_setup_opts(rest, []) do
+      {:ok, opts} -> {:remote, {:setup, target, opts}, flags}
+      {:error, message} -> {:error, "#{message}\n\n#{usage()}"}
+    end
+  end
+
+  defp parse_remote_action(["setup" | _rest], _flags) do
+    {:error, "remote setup requires an ssh target (e.g. user@host)\n\n#{usage()}"}
+  end
+
+  defp parse_remote_action(["status"], flags) do
+    {:remote, {:status, nil, []}, flags}
+  end
+
+  defp parse_remote_action(["status", host], flags) when is_binary(host) do
+    if String.starts_with?(host, "-") do
+      {:error, "unknown option for remote status: #{host}\n\n#{usage()}"}
+    else
+      {:remote, {:status, host, []}, flags}
+    end
+  end
+
+  defp parse_remote_action(["status", _host, extra | _rest], _flags) do
+    {:error, "unexpected argument for remote status: #{extra}\n\n#{usage()}"}
+  end
+
+  defp parse_remote_action(["upgrade", target | rest], flags) when is_binary(target) do
+    case parse_remote_upgrade_opts(rest, []) do
+      {:ok, opts} -> {:remote, {:upgrade, target, opts}, flags}
+      {:error, message} -> {:error, "#{message}\n\n#{usage()}"}
+    end
+  end
+
+  defp parse_remote_action(["upgrade" | _rest], _flags) do
+    {:error, "remote upgrade requires a host or ssh target\n\n#{usage()}"}
+  end
+
+  defp parse_remote_action(["restart", target], flags) when is_binary(target) do
+    {:remote, {:restart, target, []}, flags}
+  end
+
+  defp parse_remote_action(["restart" | _rest], _flags) do
+    {:error, "remote restart requires a host or ssh target\n\n#{usage()}"}
+  end
+
+  defp parse_remote_action(["stop", target], flags) when is_binary(target) do
+    {:remote, {:stop, target, []}, flags}
+  end
+
+  defp parse_remote_action(["stop" | _rest], _flags) do
+    {:error, "remote stop requires a host or ssh target\n\n#{usage()}"}
+  end
+
+  defp parse_remote_action(["logs", target | rest], flags) when is_binary(target) do
+    case parse_remote_logs_opts(rest, []) do
+      {:ok, opts} -> {:remote, {:logs, target, opts}, flags}
+      {:error, message} -> {:error, "#{message}\n\n#{usage()}"}
+    end
+  end
+
+  defp parse_remote_action(["logs" | _rest], _flags) do
+    {:error, "remote logs requires a host or ssh target\n\n#{usage()}"}
+  end
+
+  defp parse_remote_action([unknown | _rest], _flags) do
+    {:error,
+     "unknown remote subcommand: #{unknown} (expected setup, status, upgrade, restart, stop, or logs)\n\n#{usage()}"}
+  end
+
+  defp parse_remote_action([], _flags) do
+    {:error,
+     "remote requires a subcommand (setup, status, upgrade, restart, stop, or logs)\n\n#{usage()}"}
+  end
+
+  @spec parse_remote_setup_opts([String.t()], keyword()) ::
+          {:ok, keyword()} | {:error, String.t()}
+  defp parse_remote_setup_opts([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp parse_remote_setup_opts(["--version", value | rest], acc) when value != "" do
+    parse_remote_setup_opts(rest, [{:version, value} | acc])
+  end
+
+  defp parse_remote_setup_opts(["--archive", value | rest], acc) when value != "" do
+    parse_remote_setup_opts(rest, [{:archive, expand_argument(value)} | acc])
+  end
+
+  defp parse_remote_setup_opts(["--sha256", value | rest], acc) when value != "" do
+    parse_remote_setup_opts(rest, [{:sha256, value} | acc])
+  end
+
+  defp parse_remote_setup_opts(["--ip", value | rest], acc) when value != "" do
+    parse_remote_setup_opts(rest, [{:ip, value} | acc])
+  end
+
+  defp parse_remote_setup_opts(["--name", value | rest], acc) when value != "" do
+    parse_remote_setup_opts(rest, [{:name, value} | acc])
+  end
+
+  defp parse_remote_setup_opts([flag | _rest], _acc) do
+    {:error, "invalid or incomplete option for remote setup: #{flag}"}
+  end
+
+  @spec parse_remote_upgrade_opts([String.t()], keyword()) ::
+          {:ok, keyword()} | {:error, String.t()}
+  defp parse_remote_upgrade_opts([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp parse_remote_upgrade_opts(["--now" | rest], acc) do
+    parse_remote_upgrade_opts(rest, [{:now?, true} | acc])
+  end
+
+  defp parse_remote_upgrade_opts(["--version", value | rest], acc) when value != "" do
+    parse_remote_upgrade_opts(rest, [{:version, value} | acc])
+  end
+
+  defp parse_remote_upgrade_opts(["--archive", value | rest], acc) when value != "" do
+    parse_remote_upgrade_opts(rest, [{:archive, expand_argument(value)} | acc])
+  end
+
+  defp parse_remote_upgrade_opts(["--sha256", value | rest], acc) when value != "" do
+    parse_remote_upgrade_opts(rest, [{:sha256, value} | acc])
+  end
+
+  defp parse_remote_upgrade_opts([flag | _rest], _acc) do
+    {:error, "invalid or incomplete option for remote upgrade: #{flag}"}
+  end
+
+  @spec parse_remote_logs_opts([String.t()], keyword()) ::
+          {:ok, keyword()} | {:error, String.t()}
+  defp parse_remote_logs_opts([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp parse_remote_logs_opts(["-f" | rest], acc),
+    do: parse_remote_logs_opts(rest, [{:follow?, true} | acc])
+
+  defp parse_remote_logs_opts(["--follow" | rest], acc),
+    do: parse_remote_logs_opts(rest, [{:follow?, true} | acc])
+
+  defp parse_remote_logs_opts([flag, value | rest], acc) when flag in ["-n", "--lines"] do
+    case Integer.parse(value) do
+      {lines, ""} when lines > 0 ->
+        parse_remote_logs_opts(rest, [{:lines, lines} | acc])
+
+      _other ->
+        {:error, "#{flag} requires a positive integer"}
+    end
+  end
+
+  defp parse_remote_logs_opts([flag | _rest], _acc) do
+    {:error, "invalid or incomplete option for remote logs: #{flag}"}
+  end
+
   # ── Launch helpers ──────────────────────────────────────────────────────────
 
   @spec launch(flags(), startup_target()) :: :ok
@@ -906,7 +1075,91 @@ defmodule Minga.CLI do
   defp maybe_start_distribution(flags) do
     case Minga.Distribution.Config.load() do
       [] -> :ok
-      _servers -> ensure_distribution_started(:client, flags)
+      servers -> maybe_start_configured_distribution(:client, flags, servers)
+    end
+  end
+
+  @spec maybe_start_remote_action_distribution(CLI.remote_action(), flags()) ::
+          :ok | {:error, String.t()}
+  defp maybe_start_remote_action_distribution({action, _target, _opts}, flags)
+       when action in [:status, :upgrade] do
+    case Minga.Distribution.Config.load() do
+      [] ->
+        case distribution_cookie(flags) do
+          {:ok, _cookie} -> maybe_start_terminal_distribution(flags)
+          {:error, _reason} -> :ok
+        end
+
+      servers ->
+        maybe_start_configured_distribution(:control, flags, servers)
+    end
+  end
+
+  defp maybe_start_remote_action_distribution(_action, _flags), do: :ok
+
+  @spec maybe_start_configured_distribution(
+          :client | :control,
+          flags(),
+          [Minga.Distribution.Config.server_entry()]
+        ) :: :ok | {:error, String.t()}
+  defp maybe_start_configured_distribution(role, flags, servers) do
+    case distribution_cookie(flags) do
+      {:ok, _cookie} ->
+        ensure_distribution_started(role, flags)
+
+      {:error, _reason} ->
+        start_configured_distribution_fallback(role, flags, servers)
+    end
+  end
+
+  @spec start_configured_distribution_fallback(
+          :client | :control,
+          flags(),
+          [Minga.Distribution.Config.server_entry()]
+        ) :: :ok | {:error, String.t()}
+  defp start_configured_distribution_fallback(role, flags, servers) do
+    name = distribution_node_name(role, flags)
+    mode = if flags.short_name, do: :shortnames, else: :longnames
+
+    cond do
+      System.get_env("MINGA_RANDOM_RELEASE_COOKIE") == "1" and
+          Cookie.valid?(System.get_env("RELEASE_COOKIE") || "") ->
+        cookie = System.fetch_env!("RELEASE_COOKIE")
+        start_configured_node(name, mode, cookie, true)
+
+      :init.get_argument(:setcookie) == :error ->
+        cookie = servers |> hd() |> Map.fetch!(:cookie) |> Atom.to_string()
+        start_configured_node(name, mode, cookie, false)
+
+      true ->
+        {:error,
+         "Erlang distribution requires an explicit strong MINGA_COOKIE, RELEASE_COOKIE, or --cookie-file"}
+    end
+  end
+
+  @spec start_configured_node(atom(), :shortnames | :longnames, String.t(), boolean()) ::
+          :ok | {:error, String.t()}
+  defp start_configured_node(name, mode, cookie, preloaded?) do
+    result =
+      if preloaded? do
+        start_node_with_cookie(name, mode, cookie)
+      else
+        case start_node_if_needed(name, mode) do
+          :ok -> :ok
+          {:ok, _pid} = ok -> ok
+          error -> error
+        end
+      end
+
+    case result do
+      :ok ->
+        :ok
+
+      {:ok, _pid} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, "Failed to start Erlang distribution node #{name}: #{inspect(reason)}"}
     end
   end
 
@@ -938,7 +1191,8 @@ defmodule Minga.CLI do
     name = distribution_node_name(role, flags)
     mode = if flags.short_name, do: :shortnames, else: :longnames
 
-    with {:ok, cookie} <- distribution_cookie(flags) do
+    with :ok <- maybe_pin_dist_interface(role),
+         {:ok, cookie} <- distribution_cookie(flags) do
       case start_node_with_cookie(name, mode, cookie) do
         :ok ->
           log_distribution_result(:ok, name)
@@ -1020,6 +1274,35 @@ defmodule Minga.CLI do
     end
   end
 
+  @spec maybe_pin_dist_interface(:server | :client | :control) :: :ok | {:error, String.t()}
+  defp maybe_pin_dist_interface(:server) do
+    case System.get_env("MINGA_DIST_INTERFACE") do
+      nil -> :ok
+      "" -> :ok
+      ip -> pin_dist_interface_ip(ip)
+    end
+  end
+
+  defp maybe_pin_dist_interface(_role), do: :ok
+
+  @spec pin_dist_interface_ip(String.t()) :: :ok | {:error, String.t()}
+  defp pin_dist_interface_ip(ip) do
+    case :inet.parse_address(String.to_charlist(String.trim(ip))) do
+      {:ok, {0, 0, 0, 0}} ->
+        {:error, "MINGA_DIST_INTERFACE must be a private IP, not 0.0.0.0"}
+
+      {:ok, {0, 0, 0, 0, 0, 0, 0, 0}} ->
+        {:error, "MINGA_DIST_INTERFACE must be a private IP, not ::"}
+
+      {:ok, tuple} ->
+        :application.set_env(:kernel, :inet_dist_use_interface, tuple)
+        :ok
+
+      {:error, :einval} ->
+        {:error, "MINGA_DIST_INTERFACE is not a valid IP address: #{ip}"}
+    end
+  end
+
   @spec start_node_if_needed(atom(), :shortnames | :longnames) ::
           :ok | {:ok, pid()} | {:error, term()}
   defp start_node_if_needed(name, mode) do
@@ -1036,7 +1319,7 @@ defmodule Minga.CLI do
       case role do
         :server -> "minga_server"
         :client -> "minga_client"
-        :control -> "minga_control"
+        :control -> "minga_control_#{:os.getpid()}"
       end
 
     hostname = hostname(flags.short_name)
@@ -1362,6 +1645,7 @@ defmodule Minga.CLI do
            minga sessions ssh://[user@]host[:port]
            minga detach
            minga kill-session ssh://[user@]host[:port]/path
+           minga remote <setup|status|upgrade|restart|stop|logs> ...
            minga login --manual
 
     Options:
@@ -1389,6 +1673,10 @@ defmodule Minga.CLI do
       minga attach ssh://devbox/work/app  Attach to a remote server-side checkout
       minga sessions ssh://devbox         List remote sessions without launching the editor
       minga kill-session ssh://devbox/work/app  Stop the remote session for that checkout
+      minga remote setup user@devbox      Install, configure, and start a remote headless daemon
+      minga remote status [host]          Show connection, version, API compatibility, and uptime
+      minga remote upgrade host [--now]   Drain active turns and upgrade the remote daemon
+      minga remote restart|stop|logs host Manage and inspect the remote daemon over SSH
       minga login --manual             Sign in on a headless server by pasting the browser redirect
       RELEASE_COOKIE=$(openssl rand -base64 32 | tr -d '/+=') minga --headless   Start detachable agent server
       minga --config ~/minimal.exs       Use a custom config profile

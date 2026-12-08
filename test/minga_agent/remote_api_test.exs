@@ -520,4 +520,76 @@ defmodule MingaAgent.RemoteAPITest do
                details: {:unavailable, {:noproc, {GenServer, :call, [self(), :metadata]}}}
              })
   end
+
+  test "remote_api_version and status report daemon health and active task count", %{
+    tmp_dir: dir
+  } do
+    assert is_integer(RemoteAPI.remote_api_version())
+    assert RemoteAPI.remote_api_version() >= 1
+
+    baseline = RemoteAPI.status()
+    assert baseline.version == Minga.version()
+    assert baseline.remote_api_version == RemoteAPI.remote_api_version()
+    assert baseline.node == Node.self()
+    assert baseline.draining? == false
+    assert is_integer(baseline.active_tasks) and baseline.active_tasks >= 0
+    assert is_integer(baseline.uptime_ms) and baseline.uptime_ms >= 0
+    assert baseline.uptime_seconds >= 0
+
+    assert {:ok, %SessionInfo{session_id: id, pid: pid}} =
+             RemoteAPI.start_session(
+               provider: Minga.Test.SessionSlowMockProvider,
+               session_store_dir: dir
+             )
+
+    on_exit(fn -> SessionManager.stop_session(id) end)
+
+    assert :ok = Session.send_prompt(pid, "Keep busy while status checks")
+    during_turn = RemoteAPI.status()
+    assert during_turn.active_tasks >= 1
+    assert during_turn.session_count >= 1
+
+    :ok = Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(pid))
+  end
+
+  test "drain refuses new sessions and prompts while letting an active turn settle before stopping",
+       %{tmp_dir: dir} do
+    on_exit(fn ->
+      _ = Supervisor.terminate_child(Minga.Services.Supervisor, MingaAgent.SessionManager)
+      {:ok, _pid} = Supervisor.restart_child(Minga.Services.Supervisor, MingaAgent.SessionManager)
+    end)
+
+    assert {:ok, %SessionInfo{session_id: busy_id, pid: busy_pid}} =
+             RemoteAPI.start_session(
+               provider: Minga.Test.SessionSlowMockProvider,
+               session_store_dir: dir
+             )
+
+    assert {:ok, %SessionInfo{session_id: idle_id, pid: idle_pid}} =
+             RemoteAPI.start_session(
+               provider: Minga.Test.StubProvider,
+               session_store_dir: dir
+             )
+
+    on_exit(fn ->
+      SessionManager.stop_session(busy_id)
+      SessionManager.stop_session(idle_id)
+    end)
+
+    assert :ok = Session.send_prompt(busy_pid, "In-flight prompt")
+
+    test_pid = self()
+
+    assert {:ok, %{draining?: true, mode: :settle}} =
+             RemoteAPI.drain(now?: false, stop_fun: fn -> send(test_pid, :drain_stopped) end)
+
+    assert RemoteAPI.status().draining? == true
+    assert {:error, :draining} = RemoteAPI.start_session(session_store_dir: dir)
+    assert {:error, :draining} = RemoteAPI.start_or_get_for_workdir(dir, session_store_dir: dir)
+    assert {:error, :draining} = Session.send_prompt(idle_pid, "Should be rejected")
+    refute_receive :drain_stopped, 100
+
+    :ok = Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(busy_pid))
+    assert_receive :drain_stopped, 3_000
+  end
 end

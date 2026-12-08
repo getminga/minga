@@ -294,7 +294,7 @@ if [ "$first_command" = "mcp" ]; then
 fi
 
 case "$first_command" in
-  attach|sessions|detach|kill-session|login)
+  attach|sessions|detach|kill-session|login|remote)
     terminal_only=true
     ;;
 esac

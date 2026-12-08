@@ -129,7 +129,7 @@ should_redirect_stdio() {
   done
 
   case "$first" in
-    sessions|detach|kill-session|login)
+    sessions|detach|kill-session|login|remote)
       return 1
       ;;
   esac

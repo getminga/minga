@@ -502,6 +502,12 @@ defmodule MingaEditor.Commands.AgentSession do
           "Remote server #{server_name} is disconnected"
         )
 
+      {:error, :upgrade_required} ->
+        NoticeWorkflow.publish(
+          state,
+          "Remote server #{server_name} requires an upgrade (run: minga remote upgrade #{server_name})"
+        )
+
       {:error, :not_found} ->
         NoticeWorkflow.publish(
           state,

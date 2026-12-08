@@ -11,6 +11,7 @@ defmodule MingaEditor.Commands.RemoteFiles do
   alias Minga.Distribution.ConnectionManager
   alias Minga.Language
   alias MingaEditor.PickerUI
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Remote
 
@@ -27,7 +28,7 @@ defmodule MingaEditor.Commands.RemoteFiles do
         root: root
       })
     else
-      {:error, message} -> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, message)
+      {:error, message} -> NoticeWorkflow.publish(state, message)
     end
   end
 
@@ -40,13 +41,19 @@ defmodule MingaEditor.Commands.RemoteFiles do
         open_remote_file(state, server_name, remote_node, remote_path)
 
       {:error, :disconnected} ->
-        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+        NoticeWorkflow.publish(
           state,
           "Remote server #{server_name} is disconnected"
         )
 
+      {:error, :upgrade_required} ->
+        NoticeWorkflow.publish(
+          state,
+          "Remote server #{server_name} requires an upgrade (run: minga remote upgrade #{server_name})"
+        )
+
       {:error, :not_found} ->
-        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+        NoticeWorkflow.publish(
           state,
           "Unknown remote server #{server_name}"
         )

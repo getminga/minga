@@ -2362,13 +2362,17 @@ defmodule MingaAgent.SessionStore do
   @spec prune(non_neg_integer(), String.t() | nil, keyword()) :: non_neg_integer()
   def prune(days, config_dir \\ nil, opts \\ [])
       when is_integer(days) and days > 0 and is_list(opts) do
+    {skip_ids, artifact_opts} = Keyword.pop(opts, :skip_ids, [])
+    skip_set = MapSet.new(skip_ids)
     cutoff = DateTime.add(DateTime.utc_now(), -days * 86_400, :second)
     cutoff_str = DateTime.to_iso8601(cutoff)
 
     list(config_dir)
-    |> Enum.filter(fn meta -> meta.timestamp < cutoff_str end)
+    |> Enum.filter(fn meta ->
+      meta.timestamp < cutoff_str and not MapSet.member?(skip_set, meta.id)
+    end)
     |> Enum.count(fn meta ->
-      result = prune_one(meta.id, config_dir, cutoff_str, opts)
+      result = prune_one(meta.id, config_dir, cutoff_str, artifact_opts)
       if result != :keep, do: log_delete_failure(meta.id, result)
       result == :ok
     end)

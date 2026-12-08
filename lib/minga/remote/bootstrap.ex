@@ -1,7 +1,12 @@
 defmodule Minga.Remote.Bootstrap do
-  @moduledoc "Bootstraps and controls remote agent sessions over SSH plus the existing RemoteAPI broker."
+  @moduledoc "Bootstraps, upgrades, inspects, and controls remote headless Minga hosts over SSH plus the RemoteAPI broker."
 
+  alias Minga.Distribution.Config
+  alias Minga.Distribution.ConnectionManager
+  alias Minga.Remote.ReleaseResolver
+  alias Minga.Remote.Script
   alias Minga.Remote.SessionURL
+  alias Minga.Remote.Target
   alias MingaAgent.RemoteAPI.SessionInfo
 
   @enforce_keys [:server_name, :remote_node, :session_id, :pid, :token, :workdir]
@@ -28,6 +33,25 @@ defmodule Minga.Remote.Bootstrap do
               availability: :unavailable,
               reason: MingaAgent.SessionListing.unavailable_reason()
             }
+
+  @type ssh_exec_fun :: ([String.t()], String.t(), String.t() | nil -> {String.t(), integer()})
+
+  @type host_status :: %{
+          required(:name) => String.t(),
+          required(:node) => node(),
+          required(:status) => :connected | :disconnected | :upgrade_required,
+          required(:local_version) => String.t(),
+          optional(:remote_version) => String.t(),
+          optional(:remote_api_version) => pos_integer(),
+          optional(:compatible?) => boolean(),
+          optional(:active_tasks) => non_neg_integer(),
+          optional(:session_count) => non_neg_integer(),
+          optional(:draining?) => boolean(),
+          optional(:uptime_seconds) => non_neg_integer(),
+          optional(:reason) => term()
+        }
+
+  @default_drain_wait_timeout_ms 35_000
 
   @doc "Creates or reuses the session for an SSH URL's server-side working directory."
   @spec attach(SessionURL.t()) :: {:ok, attach_result()} | {:error, term()}
@@ -75,6 +99,126 @@ defmodule Minga.Remote.Bootstrap do
     end
   end
 
+  @doc """
+  Bootstraps and starts a headless Minga daemon on a remote host over SSH and registers it in `servers.exs`.
+  """
+  @spec setup(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def setup(target_input, opts \\ []) when is_binary(target_input) and is_list(opts) do
+    config_path = Keyword.get(opts, :config_path)
+
+    with {:ok, target} <- Target.resolve(target_input, config_path),
+         {:ok, probe} <- probe_host(target, opts),
+         {:ok, private_ip} <- resolve_private_ip(probe, opts),
+         {:ok, release} <- ReleaseResolver.resolve(probe, opts),
+         {:ok, handshake} <- run_bootstrap(target, probe, release, private_ip, :setup, opts),
+         server_name = Keyword.get(opts, :name) || target.server_name,
+         entry = %{name: server_name, node: handshake.node, cookie: handshake.cookie},
+         :ok <- upsert_server_entry(config_path, entry) do
+      {:ok,
+       %{
+         server_name: server_name,
+         node: handshake.node,
+         version: handshake.version,
+         remote_api_version: handshake.remote_api_version,
+         private_ip: private_ip,
+         os: probe.os
+       }}
+    end
+  end
+
+  @doc """
+  Inspects connection, version compatibility, active agent tasks, and uptime for one or all configured hosts.
+  """
+  @spec status(String.t() | nil, keyword()) :: {:ok, [host_status()]} | {:error, term()}
+  def status(host_input \\ nil, opts \\ []) when is_list(opts) do
+    config_path = Keyword.get(opts, :config_path)
+
+    case host_input do
+      nil ->
+        entries = load_config_entries(config_path)
+        {:ok, Enum.map(entries, &inspect_server_entry(&1, opts))}
+
+      host when is_binary(host) ->
+        status_for_host(host, config_path, opts)
+    end
+  end
+
+  @spec status_for_host(String.t(), String.t() | nil, keyword()) ::
+          {:ok, [host_status()]} | {:error, term()}
+  defp status_for_host(host, config_path, opts) do
+    with {:ok, target} <- Target.resolve(host, config_path) do
+      case target.server_entry do
+        nil -> {:error, {:host_not_configured, target.server_name}}
+        entry -> {:ok, [inspect_server_entry(entry, opts)]}
+      end
+    end
+  end
+
+  @doc """
+  Stages a new release on a remote host, flips `current`, drains active turns, and restarts the daemon cleanly.
+  """
+  @spec upgrade(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def upgrade(target_input, opts \\ []) when is_binary(target_input) and is_list(opts) do
+    config_path = Keyword.get(opts, :config_path)
+
+    with {:ok, target} <- Target.resolve(target_input, config_path),
+         {:ok, probe} <- probe_host(target, opts),
+         {:ok, private_ip} <- resolve_upgrade_ip(target, probe, opts),
+         {:ok, release} <- ReleaseResolver.resolve(probe, opts),
+         {:ok, handshake} <- run_bootstrap(target, probe, release, private_ip, :upgrade, opts),
+         {:ok, drained?} <- drain_before_restart(target, handshake, opts),
+         :ok <- run_ssh_script_ok(target, Script.start_after_upgrade_script(probe.os), opts),
+         server_name = target.server_name,
+         entry = %{name: server_name, node: handshake.node, cookie: handshake.cookie},
+         :ok <- upsert_server_entry(config_path, entry) do
+      {:ok,
+       %{
+         server_name: server_name,
+         node: handshake.node,
+         version: handshake.version,
+         remote_api_version: handshake.remote_api_version,
+         drained?: drained?
+       }}
+    end
+  end
+
+  @doc "Restarts the remote headless daemon over SSH."
+  @spec restart(String.t(), keyword()) :: :ok | {:error, term()}
+  def restart(target_input, opts \\ []) when is_binary(target_input) and is_list(opts) do
+    config_path = Keyword.get(opts, :config_path)
+
+    with {:ok, target} <- Target.resolve(target_input, config_path) do
+      run_ssh_script_ok(target, Script.restart_script(), opts)
+    end
+  end
+
+  @doc "Stops the remote headless daemon over SSH."
+  @spec stop(String.t(), keyword()) :: :ok | {:error, term()}
+  def stop(target_input, opts \\ []) when is_binary(target_input) and is_list(opts) do
+    config_path = Keyword.get(opts, :config_path)
+
+    with {:ok, target} <- Target.resolve(target_input, config_path) do
+      run_ssh_script_ok(target, Script.stop_script(), opts)
+    end
+  end
+
+  @doc "Streams remote daemon logs over SSH."
+  @spec logs(String.t(), keyword()) :: :ok | {:error, term()}
+  def logs(target_input, opts \\ []) when is_binary(target_input) and is_list(opts) do
+    config_path = Keyword.get(opts, :config_path)
+    stream_fun = Keyword.get(opts, :stream_ssh_fun, &default_stream_ssh/2)
+
+    with {:ok, target} <- Target.resolve(target_input, config_path) do
+      script = Script.logs_script(opts)
+      args = Target.ssh_args(target) ++ ["sh", "-c", script]
+
+      case stream_fun.(args, opts) do
+        0 -> :ok
+        status -> {:error, {:ssh_command_failed, status, "remote logs exited with #{status}"}}
+      end
+    end
+  end
+
   @doc "Ensures the user daemon is running through SSH."
   @spec ensure_daemon(SessionURL.t()) :: :ok | {:error, term()}
   def ensure_daemon(%SessionURL{} = url) do
@@ -82,7 +226,7 @@ defmodule Minga.Remote.Bootstrap do
       :ok
     else
       command =
-        "systemctl --user start minga-headless.service || launchctl kickstart -k gui/$(id -u)/com.minga.headless"
+        "systemctl --user start minga-headless.service || { launchctl print \"gui/$(id -u)/com.minga.headless\" >/dev/null 2>&1 || launchctl bootstrap \"gui/$(id -u)\" \"$HOME/Library/LaunchAgents/com.minga.headless.plist\" 2>/dev/null || true; launchctl kickstart \"gui/$(id -u)/com.minga.headless\"; }"
 
       args = Enum.concat(ssh_args(url), [command])
 
@@ -93,15 +237,406 @@ defmodule Minga.Remote.Bootstrap do
     end
   end
 
-  @doc "Connects to the conventional distributed node for a remote host."
+  @doc "Connects to the conventional or configured distributed node for a remote host."
   @spec connect_remote_node(SessionURL.t()) :: {:ok, node()} | {:error, term()}
-  def connect_remote_node(%SessionURL{host: host}) do
-    node_name = Application.get_env(:minga, :remote_node_name, "minga_server@#{host}")
+  def connect_remote_node(%SessionURL{host: host} = url) do
+    target = Target.from_session_url(url)
 
-    with {:ok, remote_node} <- distribution_atom(node_name) do
+    case Application.get_env(:minga, :remote_node_name) do
+      name when is_binary(name) ->
+        with {:ok, remote_node} <- distribution_atom(name) do
+          connect_remote_node(
+            remote_node,
+            node_connect_attempts(),
+            node_connect_retry_interval_ms()
+          )
+        end
+
+      nil ->
+        connect_configured_or_conventional(target, host)
+    end
+  end
+
+  @spec connect_configured_or_conventional(Target.t(), String.t()) ::
+          {:ok, node()} | {:error, term()}
+  defp connect_configured_or_conventional(
+         %Target{server_entry: %{node: remote_node, cookie: cookie}},
+         _host
+       ) do
+    Node.set_cookie(remote_node, cookie)
+    connect_remote_node(remote_node, node_connect_attempts(), node_connect_retry_interval_ms())
+  end
+
+  defp connect_configured_or_conventional(_target, host) do
+    with {:ok, remote_node} <- distribution_atom("minga_server@#{host}") do
       connect_remote_node(remote_node, node_connect_attempts(), node_connect_retry_interval_ms())
     end
   end
+
+  # ── Private: bootstrap & upgrade helpers ────────────────────────────────────
+
+  @spec probe_host(Target.t(), keyword()) :: {:ok, Script.probe_info()} | {:error, term()}
+  defp probe_host(target, opts) do
+    with {:ok, output} <- run_ssh_script(target, Script.probe_script(), nil, opts) do
+      Script.parse_probe_output(output)
+    end
+  end
+
+  @spec resolve_private_ip(Script.probe_info(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  defp resolve_private_ip(probe, opts) do
+    ip = Keyword.get(opts, :ip) || probe.private_ip
+
+    case ip do
+      value when is_binary(value) and value != "" ->
+        with {:ok, _tuple} <- Script.format_inet_dist_interface(value) do
+          {:ok, String.trim(value)}
+        end
+
+      _missing ->
+        {:error, :no_private_ip_detected}
+    end
+  end
+
+  @spec resolve_upgrade_ip(Target.t(), Script.probe_info(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  defp resolve_upgrade_ip(target, probe, opts) do
+    configured_ip =
+      case target.server_entry do
+        %{node: node} ->
+          node |> Atom.to_string() |> String.split("@", parts: 2) |> List.last()
+
+        nil ->
+          nil
+      end
+
+    resolve_private_ip(%{probe | private_ip: probe.private_ip || configured_ip}, opts)
+  end
+
+  @spec run_bootstrap(
+          Target.t(),
+          Script.probe_info(),
+          ReleaseResolver.resolved_release(),
+          String.t(),
+          :setup | :upgrade,
+          keyword()
+        ) :: {:ok, Script.handshake()} | {:error, term()}
+  defp run_bootstrap(
+         target,
+         probe,
+         %{archive_path: archive_path} = release,
+         private_ip,
+         mode,
+         opts
+       )
+       when is_binary(archive_path) do
+    run_streamed_bootstrap(target, probe, release, archive_path, private_ip, mode, opts)
+  end
+
+  defp run_bootstrap(target, probe, release, private_ip, mode, opts) do
+    params = bootstrap_params(probe, release, private_ip, mode, :download)
+
+    with {:ok, script} <- Script.bootstrap_script(params) do
+      case exec_ssh(target, script, nil, opts) do
+        {output, 0} ->
+          Script.parse_handshake(output)
+
+        {_output, exit_code} ->
+          handle_bootstrap_failure(exit_code, target, probe, release, private_ip, mode, opts)
+      end
+    end
+  end
+
+  @spec handle_bootstrap_failure(
+          integer(),
+          Target.t(),
+          Script.probe_info(),
+          ReleaseResolver.resolved_release(),
+          String.t(),
+          :setup | :upgrade,
+          keyword()
+        ) :: {:ok, Script.handshake()} | {:error, term()}
+  defp handle_bootstrap_failure(exit_code, target, probe, release, private_ip, mode, opts) do
+    if exit_code == Script.download_failed_exit_code() do
+      fallback_to_local_stream(target, probe, release, private_ip, mode, opts)
+    else
+      {:error, {:ssh_bootstrap_failed, exit_code, "remote bootstrap failed"}}
+    end
+  end
+
+  @spec fallback_to_local_stream(
+          Target.t(),
+          Script.probe_info(),
+          ReleaseResolver.resolved_release(),
+          String.t(),
+          :setup | :upgrade,
+          keyword()
+        ) :: {:ok, Script.handshake()} | {:error, term()}
+  defp fallback_to_local_stream(target, probe, release, private_ip, mode, opts) do
+    with {:ok, archive_path} <- ReleaseResolver.download_local(release.url, release.sha256, opts) do
+      try do
+        run_streamed_bootstrap(target, probe, release, archive_path, private_ip, mode, opts)
+      after
+        File.rm(archive_path)
+      end
+    end
+  end
+
+  @spec run_streamed_bootstrap(
+          Target.t(),
+          Script.probe_info(),
+          ReleaseResolver.resolved_release(),
+          String.t(),
+          String.t(),
+          :setup | :upgrade,
+          keyword()
+        ) :: {:ok, Script.handshake()} | {:error, term()}
+  defp run_streamed_bootstrap(target, probe, release, archive_path, private_ip, mode, opts) do
+    params = bootstrap_params(probe, release, private_ip, mode, :stdin)
+
+    with {:ok, script} <- Script.bootstrap_script(params),
+         {:ok, output} <- run_ssh_script(target, script, archive_path, opts) do
+      Script.parse_handshake(output)
+    end
+  end
+
+  @spec bootstrap_params(
+          Script.probe_info(),
+          ReleaseResolver.resolved_release(),
+          String.t(),
+          :setup | :upgrade,
+          :download | :stdin
+        ) :: map()
+  defp bootstrap_params(probe, release, private_ip, mode, source_mode) do
+    %{
+      mode: mode,
+      os: probe.os,
+      version: release.version,
+      sha256: release.sha256,
+      source_mode: source_mode,
+      download_url: release.url,
+      private_ip: private_ip,
+      home: probe.home,
+      data_dir: probe.data_dir,
+      config_dir: probe.config_dir,
+      state_dir: probe.state_dir
+    }
+  end
+
+  @spec run_ssh_script_ok(Target.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  defp run_ssh_script_ok(target, script, opts) do
+    case run_ssh_script(target, script, nil, opts) do
+      {:ok, _output} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec run_ssh_script(Target.t(), String.t(), String.t() | nil, keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  defp run_ssh_script(target, script, stdin_file, opts) do
+    case exec_ssh(target, script, stdin_file, opts) do
+      {output, 0} -> {:ok, output}
+      {output, status} -> {:error, {:ssh_command_failed, status, String.trim(output)}}
+    end
+  end
+
+  @spec exec_ssh(Target.t(), String.t(), String.t() | nil, keyword()) :: {String.t(), integer()}
+  defp exec_ssh(target, script, stdin_file, opts) do
+    ssh_fun = Keyword.get(opts, :ssh_fun, &default_ssh_exec/3)
+    ssh_fun.(Target.ssh_args(target), script, stdin_file)
+  end
+
+  @spec default_ssh_exec([String.t()], String.t(), String.t() | nil) :: {String.t(), integer()}
+  defp default_ssh_exec(ssh_args, script, nil) do
+    System.cmd("ssh", ssh_args ++ ["sh", "-c", script], stderr_to_stdout: true)
+  end
+
+  defp default_ssh_exec(ssh_args, script, stdin_file) when is_binary(stdin_file) do
+    # Stream the local archive bytes over stdin into `sh -c <script>` with escaped ssh arguments.
+    escaped_args = Enum.map_join(ssh_args ++ ["sh", "-c", script], " ", &shell_escape/1)
+    cmd = "exec ssh #{escaped_args} < #{shell_escape(stdin_file)}"
+    System.cmd("sh", ["-c", cmd], stderr_to_stdout: true)
+  end
+
+  @spec default_stream_ssh([String.t()], keyword()) :: integer()
+  defp default_stream_ssh(args, _opts) do
+    {_stream, status} =
+      System.cmd("ssh", args, into: IO.stream(:stdio, :line), stderr_to_stdout: true)
+
+    status
+  end
+
+  @spec shell_escape(String.t()) :: String.t()
+  defp shell_escape(value), do: "'" <> String.replace(value, "'", "'\"'\"'") <> "'"
+
+  @spec drain_before_restart(Target.t(), Script.handshake(), keyword()) ::
+          {:ok, boolean()} | {:error, term()}
+  defp drain_before_restart(target, handshake, opts) do
+    node =
+      case target.server_entry do
+        %{node: existing_node} -> existing_node
+        nil -> handshake.node
+      end
+
+    cookie =
+      case target.server_entry do
+        %{cookie: existing_cookie} -> existing_cookie
+        nil -> handshake.cookie
+      end
+
+    set_cookie_fun = Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2)
+    connect_fun = Keyword.get(opts, :connect_fun, &Node.connect/1)
+    monitor_fun = Keyword.get(opts, :monitor_fun, &Node.monitor/2)
+    drain_fun = Keyword.get(opts, :drain_fun, &default_drain_call/2)
+    wait_timeout = Keyword.get(opts, :drain_wait_timeout_ms, @default_drain_wait_timeout_ms)
+    now? = Keyword.get(opts, :now?, false)
+
+    set_cookie_fun.(node, cookie)
+
+    case connect_fun.(node) do
+      true ->
+        monitor_fun.(node, true)
+
+        with {:ok, _reply} <- drain_fun.(node, now?: now?),
+             :ok <- await_node_down(node, wait_timeout, opts) do
+          {:ok, true}
+        end
+
+      _not_running ->
+        {:ok, false}
+    end
+  end
+
+  @spec default_drain_call(node(), keyword()) :: {:ok, term()} | {:error, term()}
+  defp default_drain_call(node, drain_opts) do
+    case :erpc.call(node, MingaAgent.RemoteAPI, :drain, [drain_opts], 10_000) do
+      {:ok, result} -> {:ok, result}
+      {:error, reason} -> {:error, reason}
+      other -> {:ok, other}
+    end
+  rescue
+    UndefinedFunctionError ->
+      # An older daemon without RemoteAPI.drain/1 will be stopped by systemd/launchd restart.
+      {:ok, :legacy_node}
+
+    error in ErlangError ->
+      case error.original do
+        {:exception, :undef, _stack} -> {:ok, :legacy_node}
+        reason -> {:error, reason}
+      end
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  @spec await_node_down(node(), non_neg_integer(), keyword()) :: :ok | {:error, term()}
+  defp await_node_down(node, timeout_ms, opts) do
+    if Keyword.get(opts, :skip_nodedown_wait, false) do
+      :ok
+    else
+      receive do
+        {:nodedown, ^node} -> :ok
+        {:nodedown, ^node, _reason} -> :ok
+      after
+        timeout_ms -> {:error, {:drain_timeout, node}}
+      end
+    end
+  end
+
+  @spec inspect_server_entry(Config.server_entry(), keyword()) :: host_status()
+  defp inspect_server_entry(%{name: name, node: node, cookie: cookie}, opts) do
+    set_cookie_fun = Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2)
+    connect_fun = Keyword.get(opts, :connect_fun, &Node.connect/1)
+
+    version_check_fun =
+      Keyword.get(opts, :version_check_fun, &ConnectionManager.check_remote_api_version/1)
+
+    status_fun = Keyword.get(opts, :remote_status_fun, &default_remote_status/1)
+    local_version = Minga.version()
+
+    set_cookie_fun.(node, cookie)
+
+    case connect_fun.(node) do
+      true ->
+        inspect_connected_entry(name, node, local_version, version_check_fun, status_fun)
+
+      _other ->
+        %{name: name, node: node, status: :disconnected, local_version: local_version}
+    end
+  end
+
+  @spec inspect_connected_entry(
+          String.t(),
+          node(),
+          String.t(),
+          (node() -> ConnectionManager.version_check_result()),
+          (node() -> {:ok, map()} | {:error, term()})
+        ) :: host_status()
+  defp inspect_connected_entry(name, node, local_version, version_check_fun, status_fun) do
+    case version_check_fun.(node) do
+      :ok ->
+        case status_fun.(node) do
+          {:ok, remote} ->
+            %{
+              name: name,
+              node: node,
+              status: :connected,
+              local_version: local_version,
+              remote_version: Map.get(remote, :version, "unknown"),
+              remote_api_version:
+                Map.get(remote, :remote_api_version, MingaAgent.RemoteAPI.remote_api_version()),
+              compatible?: true,
+              active_tasks: Map.get(remote, :active_tasks, 0),
+              session_count: Map.get(remote, :session_count, 0),
+              draining?: Map.get(remote, :draining?, false),
+              uptime_seconds: Map.get(remote, :uptime_seconds, 0)
+            }
+
+          {:error, reason} ->
+            %{
+              name: name,
+              node: node,
+              status: :disconnected,
+              local_version: local_version,
+              reason: reason
+            }
+        end
+
+      {:upgrade_required, reason} ->
+        %{
+          name: name,
+          node: node,
+          status: :upgrade_required,
+          local_version: local_version,
+          compatible?: false,
+          reason: reason
+        }
+
+      {:error, reason} ->
+        %{
+          name: name,
+          node: node,
+          status: :disconnected,
+          local_version: local_version,
+          reason: reason
+        }
+    end
+  end
+
+  @spec default_remote_status(node()) :: {:ok, map()} | {:error, term()}
+  defp default_remote_status(node) do
+    {:ok, :erpc.call(node, MingaAgent.RemoteAPI, :status, [], 5_000)}
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  @spec load_config_entries(String.t() | nil) :: [Config.server_entry()]
+  defp load_config_entries(nil), do: Config.load()
+  defp load_config_entries(path), do: Config.load(path)
+
+  @spec upsert_server_entry(String.t() | nil, Config.server_entry()) :: :ok | {:error, term()}
+  defp upsert_server_entry(nil, entry), do: Config.upsert(entry)
+  defp upsert_server_entry(path, entry), do: Config.upsert(path, entry)
 
   @spec connect_remote_node(node(), pos_integer(), non_neg_integer()) ::
           {:ok, node()} | {:error, term()}

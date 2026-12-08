@@ -55,6 +55,68 @@ defmodule Minga.Distribution.ConfigTest do
     assert Config.load(path) == []
   end
 
+  describe "upsert/2" do
+    test "creates a mode-0600 servers.exs and preserves existing hosts" do
+      dir =
+        Path.join(System.tmp_dir!(), "minga-config-upsert-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf(dir) end)
+      path = Path.join(dir, "servers.exs")
+
+      cookie1 = :abcdefghijklmnopqrstuvwxyz123456
+      cookie2 = :zyxwvutsrqponmlkjihgfedcba654321
+      cookie3 = :"123456abcdefghijklmnopqrstuvwxyz"
+
+      assert :ok =
+               Config.upsert(path, %{
+                 name: "host-a",
+                 node: :"minga_server@100.64.0.1",
+                 cookie: cookie1
+               })
+
+      assert File.stat!(path).mode |> Bitwise.band(0o777) == 0o600
+
+      assert :ok =
+               Config.upsert(path, %{
+                 name: "host-b",
+                 node: :"minga_server@100.64.0.2",
+                 cookie: cookie2
+               })
+
+      assert [
+               %{name: "host-a", node: :"minga_server@100.64.0.1", cookie: ^cookie1},
+               %{name: "host-b", node: :"minga_server@100.64.0.2", cookie: ^cookie2}
+             ] = Config.load(path)
+
+      # Updating host-a updates in place without clobbering host-b.
+      assert :ok =
+               Config.upsert(path, %{
+                 name: "host-a",
+                 node: :"minga_server@100.64.0.10",
+                 cookie: cookie3
+               })
+
+      assert [
+               %{name: "host-a", node: :"minga_server@100.64.0.10", cookie: ^cookie3},
+               %{name: "host-b", node: :"minga_server@100.64.0.2", cookie: ^cookie2}
+             ] = Config.load(path)
+    end
+
+    test "refuses to clobber malformed existing config" do
+      path = temp_file("bad_upsert.exs", "[%{bad: true}]")
+      cookie = :abcdefghijklmnopqrstuvwxyz123456
+
+      assert {:error, {:malformed_config, _}} =
+               Config.upsert(path, %{
+                 name: "host-a",
+                 node: :"minga_server@100.64.0.1",
+                 cookie: cookie
+               })
+
+      assert File.read!(path) == "[%{bad: true}]"
+    end
+  end
+
   @spec temp_file(String.t(), String.t()) :: String.t()
   defp temp_file(name, content) do
     dir = Path.join(System.tmp_dir!(), "minga-config-test-#{System.unique_integer([:positive])}")
