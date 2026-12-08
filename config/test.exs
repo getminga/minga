@@ -54,6 +54,9 @@ config :minga, sandbox_test_backend: Minga.Test.PassthroughSandboxBackend
 # trash operations. Tests that need real trash behavior override this in setup.
 config :minga, platform_module: Minga.Platform.Stub
 
+# Composer images opened for viewing are written here, never to the user's cache.
+config :minga, draft_image_open_dir: Path.join(System.tmp_dir!(), "minga-test-draft-images")
+
 # Keep generic editor startup tests hermetic. Tests that verify startup root
 # inference opt in with `infer_project_root: true`.
 config :minga, infer_startup_project_root: false

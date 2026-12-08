@@ -198,6 +198,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_search_dismiss Opcodes.gui_action_search_dismiss()
   @gui_action_search_focus Opcodes.gui_action_search_focus()
   @gui_action_file_dialog_result Opcodes.gui_action_file_dialog_result()
+  @gui_action_drop_files Opcodes.gui_action_drop_files()
+  @gui_action_inline_object_action Opcodes.gui_action_inline_object_action()
   @gui_action_semantic_item_activate Opcodes.gui_action_semantic_item_activate()
   @gui_action_agent_prompt_fit Opcodes.gui_action_agent_prompt_fit()
   @gui_action_agent_prompt_scroll Opcodes.gui_action_agent_prompt_scroll()
@@ -252,6 +254,23 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:toggle_subsystem, 0..7}
           | {:query, String.t()}
           | {:resize, 10..60}
+
+  @typedoc """
+  A text position a frontend names exactly as `editor_text_event` does: the window, its presentation, and the row and UTF-16 offset in that presentation.
+  """
+  @type text_position :: %{
+          window_id: non_neg_integer(),
+          presentation_id: non_neg_integer(),
+          row_index: non_neg_integer(),
+          row_id: non_neg_integer(),
+          utf16_offset: non_neg_integer()
+        }
+
+  @typedoc "Where files were dropped: a text position in a pane (the composer is window 65534), or the agent transcript."
+  @type drop_target :: {:text, text_position()} | :transcript
+
+  @typedoc "What to do with an inline object a frontend drew, such as a composer image marker."
+  @type inline_object_action :: :open | :remove | :menu | {:move, text_position()}
 
   @typedoc "A semantic GUI action from the frontend."
   @type gui_action ::
@@ -379,6 +398,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:agent_prompt_scroll, pos_integer(), pos_integer(), integer()}
           | {:file_dialog_result, request_id :: non_neg_integer(),
              :cancel | {:open, [String.t()]} | {:save_as, String.t()}}
+          | {:drop_files, drop_id :: non_neg_integer(), drop_target(), [String.t(), ...]}
+          | {:inline_object_action, object_id :: pos_integer(), inline_object_action()}
 
   # ═══════════════════════════════════════════════════════════════════════════
   # Encoding (BEAM → Frontend)
@@ -1320,6 +1341,40 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   end
 
   def decode_gui_action(
+        @gui_action_drop_files,
+        <<drop_id::32, target_kind::8, rest::binary>>
+      ) do
+    with {:ok, target, <<path_count::16, paths::binary>>} when path_count > 0 <-
+           decode_drop_target(target_kind, rest),
+         {:ok, decoded, <<>>} <- decode_string16_list(paths, path_count),
+         {:ok, decoded} <- dropped_paths(decoded) do
+      {:ok, {:drop_files, drop_id, target, decoded}}
+    else
+      _malformed -> :error
+    end
+  end
+
+  def decode_gui_action(@gui_action_inline_object_action, <<object_id::32, 0>>)
+      when object_id > 0,
+      do: {:ok, {:inline_object_action, object_id, :open}}
+
+  def decode_gui_action(@gui_action_inline_object_action, <<object_id::32, 1>>)
+      when object_id > 0,
+      do: {:ok, {:inline_object_action, object_id, :remove}}
+
+  def decode_gui_action(@gui_action_inline_object_action, <<object_id::32, 2>>)
+      when object_id > 0,
+      do: {:ok, {:inline_object_action, object_id, :menu}}
+
+  def decode_gui_action(@gui_action_inline_object_action, <<object_id::32, 3, position::binary>>)
+      when object_id > 0 do
+    case decode_text_position(position) do
+      {:ok, landing, <<>>} -> {:ok, {:inline_object_action, object_id, {:move, landing}}}
+      _malformed -> :error
+    end
+  end
+
+  def decode_gui_action(
         @gui_action_agent_tool_approval,
         <<session_length::16, session_id::binary-size(session_length), request_length::16,
           request_id::binary-size(request_length), tool_length::16,
@@ -1481,6 +1536,41 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   end
 
   defp decode_file_dialog_result(_request_id, _outcome, _path_count, _paths), do: :error
+
+  # Every dropped path is a non-empty UTF-8 string.
+  @spec dropped_paths([binary()]) :: {:ok, [String.t()]} | :error
+  defp dropped_paths(paths) do
+    if Enum.all?(paths, &(&1 != "" and String.valid?(&1))), do: {:ok, paths}, else: :error
+  end
+
+  @spec decode_drop_target(non_neg_integer(), binary()) ::
+          {:ok, drop_target(), binary()} | :error
+  defp decode_drop_target(0, position) do
+    case decode_text_position(position) do
+      {:ok, position, rest} -> {:ok, {:text, position}, rest}
+      :error -> :error
+    end
+  end
+
+  defp decode_drop_target(1, rest), do: {:ok, :transcript, rest}
+  defp decode_drop_target(_kind, _rest), do: :error
+
+  @spec decode_text_position(binary()) :: {:ok, text_position(), binary()} | :error
+  defp decode_text_position(
+         <<window_id::16, presentation_id::64, row_index::32, row_id::64, utf16_offset::32,
+           rest::binary>>
+       ) do
+    {:ok,
+     %{
+       window_id: window_id,
+       presentation_id: presentation_id,
+       row_index: row_index,
+       row_id: row_id,
+       utf16_offset: utf16_offset
+     }, rest}
+  end
+
+  defp decode_text_position(_payload), do: :error
 
   @spec decode_extension_action(binary()) :: {:ok, gui_action()} | :error
   defp decode_extension_action(

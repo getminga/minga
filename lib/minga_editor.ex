@@ -1899,6 +1899,10 @@ defmodule MingaEditor do
     {:noreply, MingaEditor.Agent.ImageAttach.read(state, attempt, result)}
   end
 
+  def handle_info({:composer_image_opened, number, result}, state) do
+    {:noreply, MingaEditor.Agent.InlineObjects.opened(state, number, result)}
+  end
+
   def handle_info({:composer_mentions_resolved, owner, ref, result}, state) do
     {:noreply, MingaEditor.Agent.DraftWorkflow.mentions_resolved(state, owner, ref, result)}
   end

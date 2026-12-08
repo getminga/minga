@@ -414,6 +414,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
           | {:file_tree, non_neg_integer(), String.t()}
           | {:approval, ApprovalTarget.t()}
           | {:task, String.t(), non_neg_integer()}
+          | {:inline_object, pos_integer(), String.t()}
 
   @spec open_target(State.t(), chrome_target()) :: State.t()
   def open_target(state, target) do
@@ -451,6 +452,19 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         replace(state, ActMenu.new(name, :neutral, nil, {:file_tree, target}, lead, rest))
 
       _removed ->
+        stale(state)
+    end
+  end
+
+  defp open_chrome(state, {:inline_object, object_id, title}) do
+    case state.workspace.agent_ui do
+      %{panel: %{prompt_buffer: buffer}} when is_pid(buffer) ->
+        lead = [{title, "o", "Open image", "", "", false, {:inline_object, :open}}]
+        rows = [{title, "x", "Remove image", "", "", false, {:inline_object, :remove}}]
+        source = {:inline_object, buffer, object_id}
+        replace(state, ActMenu.new(title, :neutral, nil, source, lead, rows))
+
+      _no_composer ->
         stale(state)
     end
   end
@@ -641,6 +655,16 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   defp choose_source(state, {:file_tree, target}, {:file_tree, action}),
     do: GuiActionHandler.dispatch(state, %{target | intent: action})
+
+  defp choose_source(state, {:inline_object, buffer, object_id}, {:inline_object, action}) do
+    case state.workspace.agent_ui do
+      %{panel: %{prompt_buffer: ^buffer}} ->
+        MingaEditor.Agent.InlineObjects.run(state, object_id, action)
+
+      _replaced ->
+        stale(state)
+    end
+  end
 
   defp choose_source(state, {:fold, window, generation, line, buffer, version}, {:fold, :toggle}) do
     case Target.resolve(state, {:window, window, generation}) do

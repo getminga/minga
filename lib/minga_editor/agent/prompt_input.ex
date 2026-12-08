@@ -236,6 +236,52 @@ defmodule MingaEditor.Agent.PromptInput do
     end
   end
 
+  @doc """
+  Resolves a frontend text position in the composer (window 65534) to the prompt buffer position a click there would place the cursor at.
+
+  A position inside an image marker's label resolves to the marker's nearer edge, as a click does. Answers `:error` when the position names another window, a presentation the frontend no longer shows, or a draft that has changed buffers since.
+  """
+  @spec composer_position(state(), MingaEditor.Frontend.Protocol.GUI.text_position()) ::
+          {:ok, pid(), Buffer.position()} | :error
+  def composer_position(
+        %State{render: %{text_interaction_reader: reader}} = state,
+        %{window_id: 65_534} = position
+      )
+      when reader != nil do
+    event =
+      position
+      |> Map.merge(%{
+        button: :left,
+        mods: 0,
+        event_type: :press,
+        click_count: 1,
+        scroll_x: 0,
+        scroll_y: 0
+      })
+      |> MingaEditor.Mouse.TextEvent.new()
+
+    with {:ok, %Text{} = target} <- Reader.resolve(reader, event),
+         {:ok, target} <- current_target(state, target),
+         {:ok, resolved} <-
+           Buffer.resolve_position_if_version(
+             target.buffer,
+             target.source_version,
+             Text.position(target)
+           ) do
+      {:ok, target.buffer, resolved}
+    else
+      _unresolved -> :error
+    end
+  catch
+    :exit, _reason -> :error
+  end
+
+  def composer_position(_state, _position), do: :error
+
+  @spec current_target(state(), Text.t()) :: {:ok, Text.t()} | :error
+  defp current_target(state, target),
+    do: if(current_source?(state, target), do: {:ok, target}, else: :error)
+
   @spec current_source?(state(), Text.t()) :: boolean()
   def current_source?(state, %Text{window_id: 65_534, buffer: buffer}),
     do:

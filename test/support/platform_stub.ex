@@ -33,6 +33,44 @@ defmodule Minga.Platform.Stub do
   @spec open_url(String.t()) :: :ok
   def open_url(_url), do: :ok
 
+  @opened_key :platform_stub_open_file
+
+  @doc """
+  Records an open: the process that called `notify_open_file/1`, directly or as a caller of the opening task, receives `{:platform_open_file, path}`. Answers the configured result, `:ok` by default.
+  """
+  @spec open_file(String.t()) :: :ok | {:error, String.t()}
+  def open_file(path) do
+    case Process.get(@opened_key) || caller_value(@opened_key) do
+      {listener, result} ->
+        send(listener, {:platform_open_file, path})
+        result
+
+      nil ->
+        :ok
+    end
+  end
+
+  @doc """
+  Sends `{:platform_open_file, path}` to `listener` for each open made by the calling process or by a task whose callers include it. `result` is what the open answers.
+
+  An editor runs its tasks with itself as their caller, so a test calls this inside the editor, through `:sys.replace_state/2`.
+  """
+  @spec notify_open_file(pid(), :ok | {:error, String.t()}) :: :ok
+  def notify_open_file(listener, result \\ :ok) do
+    Process.put(@opened_key, {listener, result})
+    :ok
+  end
+
+  @spec caller_value(atom()) :: term()
+  defp caller_value(key) do
+    Enum.find_value(Process.get(:"$callers", []), fn caller ->
+      case Process.info(caller, :dictionary) do
+        {:dictionary, values} -> Keyword.get(values, key)
+        nil -> nil
+      end
+    end)
+  end
+
   @spec task_caller_result() :: response() | nil
   defp task_caller_result do
     Enum.find_value(Process.get(:"$callers", []), fn caller ->

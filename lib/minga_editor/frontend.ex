@@ -165,6 +165,31 @@ defmodule MingaEditor.Frontend do
 
   # ── GUI Chrome ───────────────────────────────────────────────────────────
 
+  @doc """
+  Answers one `drop_files` action with what the drop came to and the sentence a screen reader speaks.
+
+  Only the native window sends drops, so only a frontend that is the native window gets the answer; a terminal never does.
+  """
+  @spec send_drop_result(
+          MingaEditor.State.Frontend.t(),
+          non_neg_integer(),
+          Protocol.drop_outcome(),
+          String.t()
+        ) :: :ok
+  def send_drop_result(
+        %MingaEditor.State.Frontend{port_manager: port, capabilities: capabilities},
+        drop_id,
+        outcome,
+        announcement
+      ) do
+    if port != nil and gui?(capabilities),
+      do: send_commands(port, [Protocol.encode_drop_result(drop_id, outcome, announcement)])
+
+    :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   @doc "Sends a clipboard write command to the GUI frontend."
   @spec clipboard_write(GenServer.server(), String.t(), atom()) ::
           MingaEditor.Frontend.Adapter.admission()
