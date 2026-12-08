@@ -32,7 +32,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
 
       lines = for n <- 1..5_003, do: "+ line #{n}"
       bounded = TasksDrawerBuilder.bound(lines)
-      assert Enum.at(bounded, 5_000) == "… 3 more lines, in the conversation"
+      assert Enum.at(bounded, 5_000) == "… 3 more lines, in the agent view"
       assert Enum.at(bounded, 5_001) == nil
     end
 
@@ -70,8 +70,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert [
              %{
                title: title,
-               detail: ["Open the task to inspect its request."],
-               actions: [{"↩", "Open conversation"}],
+               detail: ["Open the agent to inspect its request."],
+               actions: [{"↩", "Open agent"}],
                approval_offer: 0
              }
            ] =
@@ -322,7 +322,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
 
     assert [%{state: :needs_you, words: words, detail: [], actions: actions}] = drawer.rows
     assert words == "Needs you · Waiting for you to save lib/ledger.ex"
-    assert actions == [{"↩", "Open conversation"}, {"x", "Stop"}]
+    assert actions == [{"↩", "Open agent"}, {"x", "Stop"}]
     assert [{:needs_you, 1}] = drawer.counts
     assert is_binary(TasksDrawerEncoder.encode_command(drawer))
   end

@@ -11,7 +11,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   @impl true
   @spec title() :: String.t()
-  def title, do: "Start agent session"
+  def title, do: "Start agent"
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]

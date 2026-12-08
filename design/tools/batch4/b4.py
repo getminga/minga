@@ -104,11 +104,11 @@ rows='''<div style="padding:4px 0;font-size:12.5px">
 <div style="height:24px;display:flex;align-items:center;gap:10px;padding:0 14px;background:rgba(242,181,68,0.10)">%s<span style="color:#ecebe8;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Add tests for the usage-limit…</span><span style="flex:1"></span><span style="color:#f2b544;white-space:nowrap">Needs you</span></div>
 <div style="height:24px;display:flex;align-items:center;gap:10px;padding:0 14px">%s<span style="color:#dcdce2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Show the plan limit instead of…</span><span style="flex:1"></span><span style="color:#8f8d88;white-space:nowrap">2/3 · 4m</span></div>
 <div style="height:24px;display:flex;align-items:center;gap:10px;padding:0 14px">%s<span style="color:#dcdce2">Update the agent docs</span><span style="flex:1"></span><span style="color:#8f8d88">Done</span></div></div>'''%(B.st("Needs you",12),B.st("Working",12),B.st("Done",12))
-dr=drawer(("*minga-tasks*","Minga Tasks"),'',f'{hint("↩","open")}{sp()}{hint("q","close")}',rows,h=118)
+dr=drawer(("*minga-tasks*","Agents"),'',f'{hint("↩","open")}{sp()}{hint("q","close")}',rows,h=118)
 macn=macwin(editor_area(code(6))+dr+narrow_ml(),title="chrome_state.ex",path="…/session",w=1060,h=380)
 mac=f'<div style="display:flex;gap:22px;align-items:flex-start">{macn}<div class="ex" style="width:300px;padding-top:4px"><h4>Dropped, in order</h4><div>1. filetype (Elixir)</div><div>2. position (240:31)</div><div>3. git (main +11)</div><div>4. Minga\'s words: "Minga here 2/3" becomes the glyph and 2/3</div><div style="margin-top:10px">Mode, needs-you, file identity, change and errors take precedence. If even the compact facts cannot fit, More opens the focused modeline document. The title path shortens from the left with an ellipsis. Drawer rows truncate the goal, never the state word.</div></div></div>'
 g=tgrid(80,20); tcode(g,9,dim=False,width=80)
-d=tbox(g,0,6,80,[("*minga-tasks*",G.SUB),("  Minga Tasks",G.TXT,"b")],[("↩",G.TXT),(" open  ",G.DIM),("q",G.TXT),(" close",G.DIM)])
+d=tbox(g,0,6,80,[("*minga-tasks*",G.SUB),("  Agents",G.TXT,"b")],[("↩",G.TXT),(" open  ",G.DIM),("q",G.TXT),(" close",G.DIM)])
 d.bgrow(1,1,78,"#3a3120"); d.segs(1,2,[("◉ ",G.AMBER,"#3a3120"),("Add tests for the usage-limit…",G.TXT,"#3a3120","b")]); d.put(1,68,"Needs you",G.AMBER,"#3a3120")
 d.segs(2,2,[("◐ ",G.PURPLED),("Show the plan limit instead of…",G.CODE)]); d.put(2,70,"2/3 · 4m",G.DIM)
 d.segs(3,2,[("● ",G.GREEN),("Update the agent docs",G.CODE)]); d.put(3,74,"Done",G.DIM)
@@ -120,11 +120,11 @@ tml(tiny,9,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b")],right="More ›")
 details=tgrid(32,10); tcode(details,9,dim=False,width=32)
 tml(details,9,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b")],right="More ›")
 details.bgrow(1,0,32,SURF); details.put(1,0,"j/k scroll · q close",G.TXT,SURF,"b")
-for row,line in enumerate(["Modeline","Tab selects · Enter activates","Normal mode · SPC","1 task needs you · SPC a a","project_search_retry_timeout_","policy.ex  search, unsaved ·"],2):
+for row,line in enumerate(["Modeline","Tab selects · Enter activates","Normal mode · SPC","1 agent needs you · SPC a l","project_search_retry_timeout_","policy.ex  search, unsaved ·"],2):
     details.bgrow(row,0,32,SURF); details.put(row,0,line,G.CODE,SURF,"bu" if row >= 6 else "u" if row >= 4 else None)
 overflow_example=tterms((g,"TUI 80 × 20","same ladder at 80 columns"),(tiny,"TUI 32 × 10","whole chips and More"),(details,"Inspect modeline","the existing focused document scrolls every continuation"))
 write("Batch4_windows_narrow.dc.html",board("Batch 4: a narrow window",("1280 pt window (drawn at 1060 px)","the modeline drops segments in the fixed order; the drawer truncates goals, not states"),mac,"",overflow_example,
- [("(any key)","unchanged: narrowing changes presentation only"),("SPC h m or More ›","read complete modeline facts and keys; Tab selects an underlined fact, Enter or click acts; j/k scroll, q/esc return"),("SPC a a, SPC ,, SPC o t","the same drawers, at full window width")],
+ [("(any key)","unchanged: narrowing changes presentation only"),("SPC h m or More ›","read complete modeline facts and keys; Tab selects an underlined fact, Enter or click acts; j/k scroll, q/esc return"),("SPC a l, SPC ,, SPC o t","the same drawers, at full window width")],
  "Breakpoints follow measured width, not device. If even compact essentials exceed the row, keep whole chips and use the existing focused hover, without changing the original selection. At 20 columns, the control reads More. The same inline actions and keyboard and pointer routes work on macOS."))
 
 # ===== 2. search empties

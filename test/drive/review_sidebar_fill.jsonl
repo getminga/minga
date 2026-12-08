@@ -24,7 +24,7 @@
 {"action":"waitFrame","quietMs":500}
 {"action":"resize","width":1300,"height":700}
 {"action":"waitFrame","quietMs":500}
-{"action":"key","keys":"<Space>aa"}
+{"action":"key","keys":"<Space>al"}
 {"action":"waitFrame","quietMs":500}
 {"action":"capture","name":"tasks"}
 {"action":"key","keys":"q"}

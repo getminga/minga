@@ -143,7 +143,7 @@ final class DesktopAgentNotifications: NSObject, UNUserNotificationCenterDelegat
         do {
             let content = UNMutableNotificationContent()
             content.title = "Minga needs you"
-            content.body = "A task is waiting for your answer."
+            content.body = "An agent is waiting for your answer."
             content.threadIdentifier = "agent"
             try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
             return true

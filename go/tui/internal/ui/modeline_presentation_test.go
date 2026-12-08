@@ -15,7 +15,7 @@ func TestModelinePresentationRejectsReplacedFacts(t *testing.T) {
 	out := make(chan []byte, 64)
 	model := New(150, 24, out)
 	mode := protocol.StatusSegment{Name: "mode", Text: "NORMAL", Label: "Normal mode · Commands", Key: "SPC", Command: "which_key_open"}
-	attention := protocol.StatusSegment{Name: "needs_you", Text: "Needs you", Label: "1 task needs you", Key: "SPC a a", State: 2, Command: "agent_tasks"}
+	attention := protocol.StatusSegment{Name: "needs_you", Text: "Needs you", Label: "1 agent needs you", Key: "SPC a l", State: 2, Command: "agent_tasks"}
 	file := protocol.StatusSegment{Name: "filename", Text: "a.ex", Label: "a.ex", Key: "SPC ,", Command: "buffer_list"}
 	working := protocol.StatusSegment{Name: "minga", Text: "Minga working", Label: "Minga is working", Command: "toggle_agent_split", State: 1}
 	done := working
@@ -51,11 +51,11 @@ func TestModelinePresentationRejectsReplacedFacts(t *testing.T) {
 	zone := waitForZone(t, model, zoneIDModelineSegment(1))
 	point := tea.Mouse{X: zone.StartX, Y: zone.StartY}
 	shown = hoverAt(shown, point)
-	if !strings.Contains(ansi.Strip(shown.Content), "1 task needs you · SPC a a") {
+	if !strings.Contains(ansi.Strip(shown.Content), "1 agent needs you · SPC a l") {
 		t.Fatal("attention hover missing")
 	}
 	pending := commit(mode, file, working)
-	if strings.Contains(ansi.Strip(pending.Content), "1 task needs you") || strings.Contains(ansi.Strip(pending.Content), "a.ex · SPC ,") {
+	if strings.Contains(ansi.Strip(pending.Content), "1 agent needs you") || strings.Contains(ansi.Strip(pending.Content), "a.ex · SPC ,") {
 		t.Fatal("stationary hover survived removal or retargeted the filename")
 	}
 	assertClick(shown, point, "")
@@ -141,9 +141,9 @@ func TestModelineTaskTargetRemainsExactBesideNoticeAndPendingKeys(t *testing.T) 
 		status := protocol.StatusBar{
 			Left: []protocol.StatusSegment{
 				{Name: "mode", Text: "NORMAL", Command: "which_key_open"},
-				{Name: "needs_you", Text: "Needs you 2", Label: "2 tasks need you", State: 2, HasCompact: true, Compact: "2", Command: "agent_tasks"},
+				{Name: "needs_you", Text: "Needs you 2", Label: "2 agents need you", State: 2, HasCompact: true, Compact: "2", Command: "agent_tasks"},
 				{Name: "filename", Text: "ledger.txt", Command: "buffer_list"},
-				{Name: "minga", Text: "Minga working 1/2", Label: "Minga is working, Task: First goal, step 1 of 2", Key: "SPC a v", State: 1, Drop: 5, HasCompact: true, Compact: "1/2", Command: "toggle_agent_conversation:first"},
+				{Name: "minga", Text: "Minga working 1/2", Label: "Minga is working, Agent: First goal, step 1 of 2", Key: "SPC a v", State: 1, Drop: 5, HasCompact: true, Compact: "1/2", Command: "toggle_agent_conversation:first"},
 			},
 			Message:        "No matches for ledger in this buffer",
 			MessageActions: []generated.EmptyListAction{{ID: "notice_action:1:search_project", Label: "search the project", Key: "SPC s p"}},

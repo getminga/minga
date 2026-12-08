@@ -333,12 +333,12 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     refute projection.text =~ "↩"
   end
 
-  test "an empty review highlights Show tasks and offers New task instead of decisions" do
+  test "an empty review highlights Show agents and offers New background agent instead of decisions" do
     projection = Presentation.build(TaskReview.new("draft-abcdef", "Minga task"))
     %{text: text, cursor_row: row} = projection
 
     assert text =~ "Nothing to review."
-    assert Enum.at(String.split(text, "\n"), row) =~ "SPC a a Show tasks"
+    assert Enum.at(String.split(text, "\n"), row) =~ "SPC a l Show agents"
     assert Presentation.action_at(projection.targets, row, 2) == {:command, :agent_tasks}
     assert Presentation.action_at(projection.targets, row + 1, 2) == {:command, :agent_new_task}
     refute text =~ "Unreviewed"

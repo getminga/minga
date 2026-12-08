@@ -80,7 +80,7 @@ def modeline(mode="NORMAL", modecol="#6cb8f5", modebg="rgba(26,149,242,0.22)", p
     {seg(f'<span style="color:#ecebe8;font-weight:600">{file}</span><span style="color:#6cb8f5">●</span>')}{sep()}
     {seg(f'{branch}<span>main</span><span style="color:#8f8d88">+11 −3</span>')}{sep()}
     {seg(f'{st("Working",13)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">editing chrome_state.ex</span><span style="color:#8f8d88">2/3</span>')}{sep()}
-    {seg(f'{st("Needs you",13)}<span style="color:{A}">Needs you</span><span style="color:#8f8d88;font-family:ui-monospace,monospace;font-size:11px">SPC a a</span>')}{sep()}
+    {seg(f'{st("Needs you",13)}<span style="color:{A}">Needs you</span><span style="color:#8f8d88;font-family:ui-monospace,monospace;font-size:11px">SPC a l</span>')}{sep()}
     {seg(f'<span style="color:{R}">1 error</span><span style="color:#8f8d88">·</span><span style="color:#c9c7c2">1 warning</span>')}'''
     if pending:
         left = f'''<span style="display:flex;align-items:center;padding:0 12px;height:100%;background:{modebg};color:{modecol};font-weight:700;font-size:11px;letter-spacing:0.04em">{mode}</span>{seg(f'<span style="font-family:ui-monospace,monospace;color:#ecebe8">{pending}</span><span style="color:#8f8d88">waiting for a key</span>')}'''
@@ -134,7 +134,7 @@ class Component extends DCLogic {
 </body>
 </html>
 '''
-NAV='''<div style="position:absolute;right:16px;top:40px;display:flex;gap:12px;font-size:11.5px;color:#6cb8f5;opacity:0.8"><a href="V4Edit.dc.html" style="color:#6cb8f5">Editing</a><a href="V4WhichKey.dc.html" style="color:#6cb8f5">SPC a</a><a href="V4Tasks.dc.html" style="color:#6cb8f5">Tasks</a></div>'''
+NAV='''<div style="position:absolute;right:16px;top:40px;display:flex;gap:12px;font-size:11.5px;color:#6cb8f5;opacity:0.8"><a href="V4Edit.dc.html" style="color:#6cb8f5">Editing</a><a href="V4WhichKey.dc.html" style="color:#6cb8f5">SPC a</a><a href="V4Tasks.dc.html" style="color:#6cb8f5">Agents</a></div>'''
 
 # ---------- V4Edit
 edit = HEAD.format(title="V4: editing while Minga works") + titlebar() + NAV + f'''
@@ -167,8 +167,8 @@ panel = f'''
     <span style="color:#8f8d88;font-size:11.5px"><span style="font-family:ui-monospace,monospace">⌫</span> back   <span style="font-family:ui-monospace,monospace">esc</span> cancel</span>
   </div>
   <div style="display:flex;gap:40px">
-    {col("Tasks",[("a","Tasks","act",f'<span style="color:{A}">· 1 needs you</span>'),("n","New task…","act",""),("p","Peek at a task","act",""),("w","Follow Minga","act",""),("s","Stop","red","")])}
-    {col("Conversation",[("v","Conversation split","act",""),("q","Queue next message","act",""),("m","Model…","act",'<span>GPT-6.2 Sol</span>'),("T","Thinking…","act",'<span>medium</span>'),("h","Resume a session…","act","")])}
+    {col("Agents",[("l","Agents","act",f'<span style="color:{A}">· 1 needs you</span>'),("n","New background agent…","act",""),("p","Peek at an agent","act",""),("w","Follow Minga","act",""),("s","Stop","red","")])}
+    {col("Agent",[("v","Agent split","act",""),("q","Queue next message","act",""),("m","Model…","act",'<span>GPT-6.2 Sol</span>'),("T","Thinking…","act",'<span>medium</span>'),("h","Resume an agent…","act","")])}
     {col("Changes",[("r","Review changes","act",'<span style="color:#b98cf0">· 3 to review</span>'),("Y","Keep all","act",""),("u","Reject all","act",""),("e","Rewrite selection","act",""),("?","Ask about this line","act","")])}
     {col("Context",[("b","Attach this buffer","act",""),("F","Attach a file…","act",""),("D","Attach diagnostics","act",f'<span style="color:{R}">· 1 error</span>'),("j","Draft attachments","act","")])}
   </div>
@@ -203,7 +203,7 @@ def row(state,goal,words,wcol,age,action,focused=False):
 drawer = f'''
 <div style="height:372px;flex:none;background:#222329;border-top:1px solid rgba(255,255,255,0.10);display:flex;flex-direction:column;font-size:13px">
   <div style="display:flex;align-items:center;gap:12px;height:34px;padding:0 24px;border-bottom:1px solid rgba(255,255,255,0.06)">
-    <span style="font-weight:700">Minga tasks</span>
+    <span style="font-weight:700">Agents</span>
     <span style="color:#55575f">·</span><span style="display:inline-flex;align-items:center;gap:5px;color:{A}">{st("Needs you",12)}1 needs you</span>
     <span style="display:inline-flex;align-items:center;gap:5px;color:#b98cf0">{st("Working",12)}1 working</span>
     <span style="display:inline-flex;align-items:center;gap:5px;color:{G}">{st("Waiting",12)}1 waiting</span>
@@ -220,7 +220,7 @@ drawer = f'''
       <div style="margin-left:50px;color:#c9c7c2;line-height:20px">Create <span style="font-family:ui-monospace,monospace;font-size:12.5px;color:#ecebe8">test/minga_agent/usage_limit_test.exs</span> <span style="color:{D}">+86</span></div>
       <div style="margin-left:50px;color:#8f8d88;line-height:20px;font-style:italic">"Table tests for the classifier, including the recorded Pro response."</div>
       <div style="margin:10px 0 0 50px;font-size:13px">
-        {act("y","Approve once","#6cb8f5","#ecebe8")}{act("a","Always for this session")}{act("t","This turn")}{act("n","Deny",R)}{act("v","Show diff")}{act("↩","Open conversation")}
+        {act("y","Approve once","#6cb8f5","#ecebe8")}{act("a","Always for this session")}{act("t","This turn")}{act("n","Deny",R)}{act("v","Show diff")}{act("↩","Open agent")}
       </div>
     </div>
     {row("Working","Show the plan limit instead of “rate limited”","Editing chrome_state.ex · step 2 of 3","#b98cf0","4m",act("p","Peek","#ecebe8","#8f8d88"))}
@@ -230,7 +230,7 @@ drawer = f'''
   </div>
   <div style="height:26px;display:flex;align-items:center;padding:0 24px;color:#8f8d88;font-size:11.5px;border-top:1px solid rgba(255,255,255,0.05)"><span style="font-family:ui-monospace,monospace">j/k</span>&nbsp;move · <span style="font-family:ui-monospace,monospace">&nbsp;/</span>&nbsp;filter · <span style="font-family:ui-monospace,monospace">&nbsp;q</span>&nbsp;close</div>
 </div>'''
-tasks = HEAD.format(title="V4: Minga tasks drawer") + titlebar() + NAV + f'''
+tasks = HEAD.format(title="V4: Minga agents drawer") + titlebar() + NAV + f'''
 <div style="flex:1;padding-top:16px;font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:13.5px;color:#c9c7c2;position:relative;overflow:hidden;opacity:0.7">
 {code_lines(n=16, cursor_msg=False)}
 </div>

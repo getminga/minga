@@ -296,12 +296,20 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   defp title(%TaskReview{} = review, paths) do
     title = one_line(review.title)
 
-    if String.downcase(title) in ["", "new task", "minga task", "untitled task"] do
+    if String.downcase(title) in [
+         "",
+         "new agent",
+         "new task",
+         "new background agent",
+         "minga task",
+         "untitled task",
+         "untitled agent"
+       ] do
       if MapSet.size(paths) == 1 do
         path = Enum.at(paths, 0)
         "Changes to #{one_line(Path.basename(path))}"
       else
-        "Task · #{review.task |> one_line() |> String.slice(0, 20)}"
+        "Agent · #{review.task |> one_line() |> String.slice(0, 20)}"
       end
     else
       title
@@ -417,10 +425,10 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   defp outcome(%TaskReview{decisions: []}, _decisions) do
     [
       row("Nothing to review.", :title),
-      row("Minga’s changes appear here when a task finishes or asks you to look.", :meta),
+      row("Minga’s changes appear here when an agent finishes or asks you to look.", :meta),
       blank(),
-      shortcut_row([{"SPC a a", "Show tasks", :primary_key, :agent_tasks, false}], true),
-      shortcut_row([{"SPC a t", "New task", :key, :agent_new_task, false}])
+      shortcut_row([{"SPC a l", "Show agents", :primary_key, :agent_tasks, false}], true),
+      shortcut_row([{"SPC a t", "New background agent", :key, :agent_new_task, false}])
     ]
   end
 

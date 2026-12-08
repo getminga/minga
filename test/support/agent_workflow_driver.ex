@@ -38,7 +38,7 @@ defmodule Minga.Test.AgentWorkflowDriver do
         state.workspace.keymap_scope == :agent and is_pid(session) and
           is_pid(Session.get_provider(session))
       end,
-      message: "expected SPC a a to open an agent view with a ready provider"
+      message: "expected SPC a v to open an agent view with a ready provider"
     )
   end
 

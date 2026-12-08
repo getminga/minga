@@ -95,10 +95,10 @@ panel=f'''
     <span style="flex:1"></span><span style="color:#8f8d88;font-size:11.5px"><span style="font-family:{MONO}">⌫</span> back   <span style="font-family:{MONO}">esc</span> close</span>
   </div>
   <div style="display:flex;gap:40px">
-    {col("Tasks",[("a","Tasks",W,f'<span style="color:{A}">· 1 needs you</span>'),("t","New task",W,""),("i","Inspect subagent",W,""),("s","Stop",W,dim("⌘."))])}
-    {col("Conversation",[("n","New conversation",W,""),("]","Next",W,""),("[","Previous",W,""),("v","Conversation split",W,""),("?","Ask about this",W,""),("e","Rewrite selection",W,""),("q","Queue",W,"",True)])}
-    {col("Changes",[("r","Review task changes",W,dim("· 2")),("y","Keep Minga change",W,""),("d","Reject Minga change",W,""),("u","Reject all…",W,"")])}
-    {col("More",[("x","Context",W,"",True),("S","Session",W,"",True),("W","Why this line",W,""),("A","Code autobiography",W,"")])}
+    {col("Agents",[("l","Agents",W,f'<span style="color:{A}">· 1 needs you</span>'),("t","New background agent",W,""),("i","Inspect subagent",W,""),("s","Stop",W,dim("⌘."))])}
+    {col("Agent",[("n","New agent",W,""),("]","Next",W,""),("[","Previous",W,""),("v","Agent split",W,""),("?","Ask about this",W,""),("e","Rewrite selection",W,""),("q","Queue",W,"",True)])}
+    {col("Changes",[("r","Review agent changes",W,dim("· 2")),("y","Keep Minga change",W,""),("d","Reject Minga change",W,""),("u","Reject all…",W,"")])}
+    {col("More",[("x","Context",W,"",True),("S","Agent",W,"",True),("W","Why this line",W,""),("A","Code autobiography",W,"")])}
   </div>
 </div>'''
 inset=f'''
@@ -133,7 +133,7 @@ hint=lambda k,l: f'<span><span style="font-family:{MONO};color:#c9c7c2">{k}</spa
 drawer=f'''
 <div style="height:356px;flex:none;background:#222329;border-top:1px solid rgba(255,255,255,0.14);display:flex;flex-direction:column;font-size:13px">
   <div style="display:flex;align-items:center;gap:12px;height:36px;padding:0 24px;border-bottom:1px solid rgba(255,255,255,0.06)">
-    <span style="font-weight:700">Minga Tasks</span>
+    <span style="font-weight:700">Agents</span>
     <span style="display:inline-flex;align-items:center;gap:5px;color:{A}">{st("Needs you",12)}1</span>
     <span style="display:inline-flex;align-items:center;gap:5px;color:#b98cf0">{st("Working",12)}1</span>
     <span style="display:inline-flex;align-items:center;gap:5px;color:{G}">{st("Waiting",12)}1 Waiting</span>
@@ -150,7 +150,7 @@ drawer=f'''
         <span style="color:{A};min-width:300px">Needs you · wants to create a file</span><span style="flex:1"></span><span style="color:#8f8d88;width:44px;text-align:right">2m</span>
       </div>
       <div style="margin-left:50px;color:#c9c7c2;line-height:20px">Create <span style="font-family:{MONO};font-size:12.5px;color:#ecebe8">test/minga_agent/usage_limit_test.exs</span> <span style="color:{D}">+86</span></div>
-      <div style="margin:10px 0 0 50px">{act("y","Approve once","#6cb8f5","#ecebe8")}{act("a","Always for this session")}{act("t","This turn")}{act("n","Deny",R)}{act("=","Show diff")}{act("↩","Open conversation")}</div>
+      <div style="margin:10px 0 0 50px">{act("y","Approve once","#6cb8f5","#ecebe8")}{act("a","Always for this session")}{act("t","This turn")}{act("n","Deny",R)}{act("=","Show diff")}{act("↩","Open agent")}</div>
     </div>
     {row("Working","Show the plan limit instead of “rate limited”","Editing chrome_state.ex · step 2 of 3","#b98cf0","4m",act("i","Inspect",W,"#8f8d88")+act("↩","Open",W,"#8f8d88"))}
     {row("Waiting","Refactor the picker sources","Waiting · rate limited, retry in 40 s",G,"9m",act("r","Retry now",W,"#8f8d88"))}
@@ -159,7 +159,7 @@ drawer=f'''
     {row("Done","Update the agent docs for the Spine","Done · 2 files to review",D,"12m",act("↩","Review",W,"#8f8d88"))}
   </div>
 </div>'''
-tasks = HEAD.format(title="V4.1: Minga tasks drawer") + titlebar() + f'''
+tasks = HEAD.format(title="V4.1: Agents drawer") + titlebar() + f'''
 <div style="flex:1;padding-top:16px;font-family:{MONO};font-size:13px;color:#c9c7c2;position:relative;overflow:hidden;opacity:0.7">
 {code41(n=15, you_line=None, minga_line=236)}
 </div>
@@ -180,16 +180,16 @@ def table(title, rows, sub=""):
     s=f'<div style="color:#8f8d88;font-size:11px;margin:-4px 0 6px">{sub}</div>' if sub else ''
     return f'<div style="background:#24252b;border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:12px 14px"><div style="font-weight:700;font-size:13px;margin-bottom:8px">{title}</div>{s}{"".join(trs)}</div>'
 leader=table("Leader SPC",[("SPC SPC","Find file in project","kept",122),(":","Commands, ⌘K","kept",39),("SPC ,","Switch buffer, file switcher","new",""),("SPC g g","Git status (GitExtended)","new",""),("SPC g B","Blame (GitExtended)","new",""),("SPC s u","Edit timeline (undo history)","new",""),("SPC c x","Diagnostics list","changed",""),("SPC c d","Go to definition","changed","")])
-leadera=table("Leader SPC a  (Agent)",[("SPC a a","Tasks drawer","changed",138),("SPC a v","Conversation split","kept",140),("SPC a r","Review task changes","kept",158),("SPC a y  d","Keep / reject change at cursor","new",""),("SPC a s","Stop, ⌘.","kept",141),("SPC a i","Inspect subagent","kept",""),("SPC a u","Reject all, asks first","changed",166),("SPC a q","Queue ›  (q open, f follow-up)","changed",""),("SPC a x","Context ›  (b, f, d, l)","new",""),("SPC a S","Session ›  (h, R, m, t, l, H, k)","new","")],"Watch Minga is planned, not an active binding.")
+leadera=table("Leader SPC a  (Agent)",[("SPC a l","Agents drawer","changed",138),("SPC a v","Agent split","kept",140),("SPC a r","Review agent changes","kept",158),("SPC a y  d","Keep / reject change at cursor","new",""),("SPC a s","Stop, ⌘.","kept",141),("SPC a i","Inspect subagent","kept",""),("SPC a u","Reject all, asks first","changed",166),("SPC a q","Queue ›  (q open, f follow-up)","changed",""),("SPC a x","Context ›  (b, f, d, l)","new",""),("SPC a S","Agent ›  (h, R, m, t, l, H, k)","new","")],"Watch Minga is planned, not an active binding.")
 infile=table("In a file",[("]h  [h","Next / previous Minga change","new",""),("ih  ah","Text object: one Minga change","new",""),("vah SPC a y","Keep every change in the selection","new",""),(".","Repeat keep or reject","new",""),(":'<,'>Minga keep","Keep a range (or reject)","new",""),("]e  [e","Next / previous diagnostic","changed",""),("]d  [d","Next / previous git hunk","",""),("g.","Act on this (⌃. in prompts)","changed",""),("⌃O  ⌃I","Back / forward","",""),("K","Hover: diagnostic or docs","","")],"y n = Y q stay Vim here")
 review=table("*minga-review*",[("y  n","Keep / reject change","",""),("=","Toggle inline diff","",""),("Y","Keep all, asks y/n first","",""),("]h  [h","Next / previous change","",""),("↩","Jump to the change in its file","",""),("q","Close","","")])
-tasksk=table("*minga-tasks*",[("y a t n","Approve once, always, turn, deny","",""),("c","New task","",""),("r","Retry (waiting and failed rows)","",""),("o","Output","",""),("i","Inspect","",""),("x","Stop task, asks first","",""),("↩","Open conversation or review","",""),("j k  /  q","Move, filter, close","","")])
+tasksk=table("*minga-tasks*",[("y a t n","Approve once, always, turn, deny","",""),("c","New background agent","",""),("r","Retry (waiting and failed rows)","",""),("o","Output","",""),("i","Inspect","",""),("x","Stop agent, asks first","",""),("↩","Open agent or review","",""),("j k  /  q","Move, filter, close","","")])
 switch=table("File switcher  SPC ,",[("↩","Open","",""),("⌃V","Open in split","",""),("⌃T","Pin or unpin","",""),("⌃J  ⌃K","Move","",""),("esc","Close","","")],"you type into the prompt, so actions use ⌃")
 comp=table("Composer",[("↩","Newline (Insert)","",""),("↩  ⌘↩","Send or steer (Normal / any mode)","",""),("⌥↩","Queue next message","",""),("⌘.","Stop","","")])
 rules=f'''<div style="display:flex;flex-direction:column;gap:10px">
 <div style="border:1px solid rgba(164,99,230,0.45);border-radius:10px;padding:12px 14px;background:rgba(164,99,230,0.07)"><div style="font-weight:700;margin-bottom:4px">Undo is yours; Reject is for Minga</div><div style="color:#c9c7c2;line-height:18px">u and ⌘Z undo only your own edits. Minga's edits leave only through Reject, one Minga step at a time.</div></div>
 <div style="border:1px solid rgba(26,149,242,0.45);border-radius:10px;padding:12px 14px;background:rgba(26,149,242,0.07)"><div style="font-weight:700;margin-bottom:4px">In a file, y n = Y q are always Vim</div><div style="color:#c9c7c2;line-height:18px">Bare letters act on Minga only in its own buffers, the way magit and fugitive do.</div></div>
-<div style="color:#8f8d88;font-size:11.5px;line-height:17px;padding:0 4px">Notation: Mac glyphs for modifiers (⌃ ⌥ ⌘), leader sequences as SPC a a. Tags compare with lib/minga/keymap/defaults.ex today.</div>
+<div style="color:#8f8d88;font-size:11.5px;line-height:17px;padding:0 4px">Notation: Mac glyphs for modifiers (⌃ ⌥ ⌘), leader sequences as SPC a l. Tags compare with lib/minga/keymap/defaults.ex today.</div>
 </div>'''
 keys = HEAD.format(title="V4.1: keys") + titlebar("Keys","V4.1 reference") + f'''
 <div style="flex:1;padding:18px 24px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-content:start;font-size:12.5px">

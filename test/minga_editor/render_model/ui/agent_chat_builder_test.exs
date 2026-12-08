@@ -898,7 +898,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                  state: :stopped,
                  collapsed: true,
                  step: ^step,
-                 folder_recovery: {<<_::128>> = offer, "New conversation in folder…", _key},
+                 folder_recovery: {<<_::128>> = offer, "New agent in folder…", _key},
                  result: ^line
                } = card}},
              {2, {:tool_call, %ToolCallView{folder_recovery: nil, step: "You denied listing ."}}}

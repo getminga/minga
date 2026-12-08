@@ -130,17 +130,17 @@ def tes_box(d, title, desc, actions, r=2):
             d.put(rr,4,k_,G.PURPLE,None,"b"); d.put(rr,3+kw,l_,G.CODE)
 
 # ===== 1. minga.tasks.empty
-body=es_body("No one's at the table yet.","Give Minga a task. Each one gets its own conversation, review and place in the modeline.",[("c","New task"),("SPC a S h","Resume an earlier session")])
-mac=macwin(editor_area(code(8,dim=True))+drawer(("*minga-tasks*","Minga Tasks"),'',hint("q","close"),body,h=200)+modeline(file="*minga-tasks*",right=None,pos="1:1"))
+body=es_body("No one's at the table yet.","Start an agent. Each one gets its own review and place in the modeline.",[("c","New background agent"),("SPC a S h","Resume an earlier agent")])
+mac=macwin(editor_area(code(8,dim=True))+drawer(("*minga-tasks*","Agents"),'',hint("q","close"),body,h=200)+modeline(file="*minga-tasks*",right=None,pos="1:1"))
 g=G.Grid(TW,TH); tcode(g,8,dim=True)
 d=G.Grid(TW-6,10,bg=G.SURF)
-d.box(0,0,10,TW-6,G.FOCUS,G.SURF,title=[("*minga-tasks*",G.SUB),("  Minga Tasks",G.TXT,"b")],bottom=[("q",G.TXT),(" close",G.DIM)],bottom_right=[("SPC a a",G.FAINT)])
-tes_box(d,"No one's at the table yet.","Give Minga a task. Each one gets its own conversation, review and place in the modeline.",[("c","New task"),("SPC a S h","Resume an earlier session")])
+d.box(0,0,10,TW-6,G.FOCUS,G.SURF,title=[("*minga-tasks*",G.SUB),("  Agents",G.TXT,"b")],bottom=[("q",G.TXT),(" close",G.DIM)],bottom_right=[("SPC a l",G.FAINT)])
+tes_box(d,"No one's at the table yet.","Start an agent. Each one gets its own review and place in the modeline.",[("c","New background agent"),("SPC a S h","Resume an earlier agent")])
 for y in range(10):
     for x in range(TW-6): g.c[8+y][3+x]=list(d.c[y][x])
 tmode(g,18,parts=[(" *minga-tasks* ",G.TXT,"#30313a","b"),("  main +11 ",G.SUB,"#25262c")],right=" 1:1 ")
 g.segs(19,0,[(" ",G.FAINT)])
-write("Batch1_minga_tasks_empty.dc.html",board("Batch 1: tasks drawer, empty",("SPC a a with no tasks","macOS · the drawer keeps its header, so the keys are still taught"),mac,"",tterm(g,"TUI","same drawer, rounded border, help in the bottom border"),
+write("Batch1_minga_tasks_empty.dc.html",board("Batch 1: agents drawer, empty",("SPC a l with no agents","macOS · the drawer keeps its header, so the keys are still taught"),mac,"",tterm(g,"TUI","same drawer, rounded border, help in the bottom border"),
  [("c (preselected)","minga.task.new"),("SPC a S h","minga.session_history"),("q","edit.plain (focus returns to the window you came from)"),("esc","edit.plain")],
  "The voice line appears only here. Description and actions are separated: the most likely action is preselected, so ↩ runs it."))
 
@@ -150,24 +150,24 @@ rows=f'''<div style="padding:6px 0">
 <div style="display:flex;align-items:center;gap:10px;height:26px;padding:0 16px;opacity:0.55">{B.st("Working",13)}<span style="font-weight:600">Show the plan limit instead of “rate limited”</span><span style="color:#b98cf0">Editing chrome_state.ex · step 2 of 3</span><span style="flex:1"></span><span style="color:#7a7c85">4m</span></div></div>'''
 chip=lambda t: f'<span style="padding:1px 8px;border-radius:4px;background:rgba(108,184,245,0.14);color:#6cb8f5;font-family:ui-monospace,monospace;font-size:11.5px">{t}</span>'
 mb=f'''<div style="flex:none;background:#1b1c21;border-top:1px solid #5b9bd5;padding:8px 14px;display:flex;flex-direction:column;gap:7px;font-size:13px">
-<div style="display:flex;align-items:center;gap:8px"><span style="color:#b98cf0;font-weight:600">New task ›</span><span style="color:#ecebe8">Show the reset time next to the needs-you segment in the modeline</span><span style="display:inline-block;width:2px;height:16px;background:#6cb8f5"></span></div>
+<div style="display:flex;align-items:center;gap:8px"><span style="color:#b98cf0;font-weight:600">New background agent ›</span><span style="color:#ecebe8">Show the reset time next to the needs-you segment in the modeline</span><span style="display:inline-block;width:2px;height:16px;background:#6cb8f5"></span></div>
 <div style="display:flex;align-items:center;gap:8px">{chip("@chrome_state.ex")}{chip("@selection 239–241")}<span style="flex:1"></span>{hint("@","add context")}<span style="width:8px"></span>{hint("↩","start")}<span style="width:8px"></span>{hint("esc","cancel")}</div></div>'''
-mac=macwin(editor_area(code(6,minga="unreviewed",dim=True))+drawer(("*minga-tasks*","Minga Tasks"),f'<span style="display:flex;gap:10px;color:#8f8d88;font-size:11.5px"><span>{B.st("Working",11)} 1</span><span>{B.st("Done",11)} 1</span></span>',f'{hint("c","new")}<span style="width:10px"></span>{hint("q","close")}',rows,h=110,focus=False)+mb+modeline(mode="INSERT",file="New task",right=None,pos="1:63"))
+mac=macwin(editor_area(code(6,minga="unreviewed",dim=True))+drawer(("*minga-tasks*","Agents"),f'<span style="display:flex;gap:10px;color:#8f8d88;font-size:11.5px"><span>{B.st("Working",11)} 1</span><span>{B.st("Done",11)} 1</span></span>',f'{hint("c","new")}<span style="width:10px"></span>{hint("q","close")}',rows,h=110,focus=False)+mb+modeline(mode="INSERT",file="New background agent",right=None,pos="1:63"))
 g=G.Grid(TW,TH); tcode(g,6,minga="unreviewed",dim=True)
 d=G.Grid(TW-6,6,bg=G.SURF)
-d.box(0,0,6,TW-6,G.BORDER,G.SURF,title=[("*minga-tasks*",G.SUB),("  Minga Tasks",G.TXT,"b")])
+d.box(0,0,6,TW-6,G.BORDER,G.SURF,title=[("*minga-tasks*",G.SUB),("  Agents",G.TXT,"b")])
 d.segs(2,3,[("● ",G.GREEN),("Update the agent docs for the Spine",G.DIM),("   Done · 2 files to review",G.FAINT)])
 d.segs(3,3,[("◐ ",G.PURPLED),("Show the plan limit instead of “rate limited”",G.DIM),("   Editing chrome_state.ex · step 2 of 3",G.FAINT)])
 for y in range(6):
     for x in range(TW-6): g.c[7+y][3+x]=list(d.c[y][x])
 mbx=G.Grid(TW,4,bg="#1b1c21")
-mbx.box(0,0,4,TW,G.FOCUS,"#1b1c21",title=[("New task",G.PURPLE,"b")],bottom=[("@",G.TXT),(" add context  ",G.DIM),("↩",G.TXT),(" start  ",G.DIM),("esc",G.TXT),(" cancel",G.DIM)])
+mbx.box(0,0,4,TW,G.FOCUS,"#1b1c21",title=[("New background agent",G.PURPLE,"b")],bottom=[("@",G.TXT),(" add context  ",G.DIM),("↩",G.TXT),(" start  ",G.DIM),("esc",G.TXT),(" cancel",G.DIM)])
 mbx.segs(1,2,[("› ",G.PURPLE),("Show the reset time next to the needs-you segment in the modeline",G.TXT),(" ",None,G.BLUE)])
 mbx.segs(2,2,[(" @chrome_state.ex ",G.BLUE,"#203246"),(" ",None),(" @selection 239-241 ",G.BLUE,"#203246")])
 for y in range(4):
     for x in range(TW): g.c[14+y][x]=list(mbx.c[y][x])
-tmode(g,18,mode="INSERT",parts=[(" New task ",G.TXT,"#30313a","b"),("  main +11 ",G.SUB,"#25262c")],right=" 1:63 ")
-write("Batch1_minga_task_new.dc.html",board("Batch 1: new task",("c in the tasks drawer","a minibuffer prompt; the goal becomes the task title; @ adds context"),mac,"",tterm(g,"TUI","the prompt is a bordered textinput at the bottom; keys in its border"),
+tmode(g,18,mode="INSERT",parts=[(" New background agent ",G.TXT,"#30313a","b"),("  main +11 ",G.SUB,"#25262c")],right=" 1:63 ")
+write("Batch1_minga_task_new.dc.html",board("Batch 1: new background agent",("c in the agents drawer","a minibuffer prompt; the goal becomes the agent title; @ adds context"),mac,"",tterm(g,"TUI","the prompt is a bordered textinput at the bottom; keys in its border"),
  [("↩","minga.conversation (the new task beside source)"),("esc","minga.tasks.list (back to the drawer)"),("@","files.switcher (pick a buffer, file or selection as context)")],
  "Opened with the cursor's selection already attached when there is one. The prompt never steals focus from typing: it is where you type."))
 
@@ -177,10 +177,10 @@ rows=f'''<div style="padding:6px 0">
 <div style="display:flex;align-items:center;gap:10px;height:26px;padding:0 16px">{B.st("Working",13)}<span style="font-weight:600">Show the plan limit instead of “rate limited”</span><span style="color:#b98cf0">Editing chrome_state.ex · step 2 of 3</span><span style="flex:1"></span><span style="color:#7a7c85">4m</span></div>
 <div style="display:flex;align-items:center;gap:10px;height:26px;padding:0 16px">{B.st("Done",13)}<span style="font-weight:600">Update the agent docs for the Spine</span><span style="color:#8f8d88">Done · 2 files to review</span><span style="flex:1"></span>{hint("↩","review")}<span style="width:12px"></span><span style="color:#7a7c85">12m</span></div></div>'''
 counts=f'<span style="display:flex;gap:10px;color:#8f8d88;font-size:11.5px"><span>{B.st("Working",11)} 2</span><span>{B.st("Done",11)} 1</span></span>'
-mac=macwin(editor_area(code(8,minga="unreviewed",dim=True))+drawer(("*minga-tasks*","Minga Tasks"),counts,f'{hint("j/k","move")}<span style="width:8px"></span>{hint("/","filter")}<span style="width:8px"></span>{hint("q","close")}',rows,h=150)+minibuf('<span style="color:#8f8d88">Minga started “Show the reset time next to the needs-you segment”.</span>',h=24)+modeline(file="*minga-tasks*",minga=f'{B.st("Working",13)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">working on 2 tasks</span>',right=None,pos="1:1"))
+mac=macwin(editor_area(code(8,minga="unreviewed",dim=True))+drawer(("*minga-tasks*","Agents"),counts,f'{hint("j/k","move")}<span style="width:8px"></span>{hint("/","filter")}<span style="width:8px"></span>{hint("q","close")}',rows,h=150)+minibuf('<span style="color:#8f8d88">Minga started “Show the reset time next to the needs-you segment”.</span>',h=24)+modeline(file="*minga-tasks*",minga=f'{B.st("Working",13)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">working on 2 agents</span>',right=None,pos="1:1"))
 g=G.Grid(TW,TH); tcode(g,8,minga="unreviewed",dim=True)
 d=G.Grid(TW-6,8,bg=G.SURF)
-d.box(0,0,8,TW-6,G.FOCUS,G.SURF,title=[("*minga-tasks*",G.SUB),("  Minga Tasks",G.TXT,"b")],right=[("◐ 2",G.PURPLE),("  ",G.SUB),("● 1",G.GREEN)],bottom=[("j/k",G.TXT),(" move  ",G.DIM),("↩",G.TXT),(" open  ",G.DIM),("i",G.TXT),(" inspect  ",G.DIM),("/",G.TXT),(" filter  ",G.DIM),("q",G.TXT),(" close",G.DIM)])
+d.box(0,0,8,TW-6,G.FOCUS,G.SURF,title=[("*minga-tasks*",G.SUB),("  Agents",G.TXT,"b")],right=[("◐ 2",G.PURPLE),("  ",G.SUB),("● 1",G.GREEN)],bottom=[("j/k",G.TXT),(" move  ",G.DIM),("↩",G.TXT),(" open  ",G.DIM),("i",G.TXT),(" inspect  ",G.DIM),("/",G.TXT),(" filter  ",G.DIM),("q",G.TXT),(" close",G.DIM)])
 SEL="#24303d"; d.bgrow(2,1,TW-8,SEL); d.put(2,1,"▌",G.PURPLED,SEL)
 d.segs(2,3,[("◐ ",G.PURPLED),("Show the reset time next to the needs-you segment",G.TXT,None,"b"),("   Starting · reading chrome_state.ex",G.PURPLE)]); d.put(2,TW-10,"now",G.DIM)
 d.segs(3,3,[("◐ ",G.PURPLED),("Show the plan limit instead of “rate limited”",G.TXT),("   Editing chrome_state.ex · step 2 of 3",G.PURPLE)]); d.put(3,TW-10,"4m",G.DIM)
@@ -287,7 +287,7 @@ write("Batch1_minga_review_confirms.dc.html",board("Batch 1: keep all and reject
 
 # ===== 6. minga.review.empty
 # The empty Review opens in the same left sidebar as a Review with changes, so it never moves when work arrives.
-body=es_body("Nothing to review.","Minga's changes show up here when a task finishes or asks you to look.",[("SPC a a","Show tasks"),("SPC a t","New task")])
+body=es_body("Nothing to review.","Minga's changes appear here when an agent finishes or asks you to look.",[("SPC a l","Show agents"),("SPC a t","New background agent")])
 rev=f'''<div style="width:520px;flex:none;border-right:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;background:#23242a">
 <div style="height:30px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid rgba(255,255,255,0.05);font-size:12px"><span style="color:#8f8d88;font-family:ui-monospace,monospace">*minga-review*</span><span style="flex:1"></span>{hint("q","close")}</div>
 <div style="flex:1;position:relative">{body}</div></div>'''
@@ -295,7 +295,7 @@ mac=macwin(f'<div style="flex:1;min-height:0;display:flex">{rev}<div style="flex
 g=G.Grid(TW,TH)
 rv=G.Grid(60,18,bg=G.SURF)
 rv.box(0,0,18,60,G.FOCUS,G.SURF,title=[("*minga-review*",G.SUB)],bottom=[("q",G.TXT),(" close",G.DIM)],bottom_right=[("SPC a r",G.FAINT)])
-tes_box(rv,"Nothing to review.","Minga's changes show up here when a task finishes or asks you to look.",[("SPC a a","Show tasks"),("SPC a t","New task")])
+tes_box(rv,"Nothing to review.","Minga's changes appear here when an agent finishes or asks you to look.",[("SPC a l","Show agents"),("SPC a t","New background agent")])
 for y in range(18):
     for x in range(60): g.c[y][x]=list(rv.c[y][x])
 tc=G.Grid(66,18); tcode(tc,14,dim=True,width=64)
@@ -303,5 +303,5 @@ for y in range(18):
     for x in range(66): g.c[y][62+x]=list(tc.c[y][x])
 tmode(g,18,parts=[(" *minga-review* ",G.TXT,"#30313a","b"),("  main +11 ",G.SUB,"#25262c")],right=" 1:1 ")
 write("Batch1_minga_review_empty.dc.html",board("Batch 1: nothing to review",("SPC a r with nothing waiting","an empty state that points to where work comes from"),mac,"",tterm(g,"TUI","same sidebar, same words"),
- [("↩ / SPC a a (preselected)","minga.tasks.list (or minga.tasks.empty)"),("j ↩ / SPC a t","minga.task.new"),("q / esc","edit.plain")],
+ [("↩ / SPC a l (preselected)","minga.tasks.list (or minga.tasks.empty)"),("j ↩ / SPC a t","minga.task.new"),("q / esc","edit.plain")],
  "No voice line here: Passt. is reserved for the moment a task completes."))

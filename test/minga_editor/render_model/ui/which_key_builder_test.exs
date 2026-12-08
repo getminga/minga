@@ -63,10 +63,10 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
     assert model.hints == [%{key: "⌫", label: "back"}, %{key: "esc", label: "close"}]
   end
 
-  test "SPC a reads Tasks, Conversation, Changes, More, with a breadcrumb back to SPC" do
+  test "SPC a reads Agents, Agent, Changes, More, with a breadcrumb back to SPC" do
     model = WhichKeyBuilder.build(shown([{?a, 0}]))
 
-    assert [{"Tasks", _}, {"Conversation", _}, {"Changes", _}, {"More", ["x", "S" | _]}] =
+    assert [{"Agents", _}, {"Agent", _}, {"Changes", _}, {"More", ["x", "S" | _]}] =
              sections(model)
 
     assert model.path == "SPC a"

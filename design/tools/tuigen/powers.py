@@ -57,7 +57,7 @@ def mini(focused):
     if focused: m.put(0,23," ",BG,BLUE)
     else: m.put(0,23," ",BLUE,None,"hc")
     bc=FOCUS if focused else "#5a5d66"
-    m.box(4,0,3,37,bc,SURF,title=[("Minga Tasks",TXT if focused else DIM,"b")])
+    m.box(4,0,3,37,bc,SURF,title=[("Agents",TXT if focused else DIM,"b")])
     m.put(5,2,"◉ Needs you · 1 task",AMBER if focused else "#8a7344")
     return m.html("tg small")
 f3=frame("3  The terminal knows when you look away","tea.FocusMsg / tea.BlurMsg",

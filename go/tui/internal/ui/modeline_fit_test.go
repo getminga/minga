@@ -17,7 +17,7 @@ func boardModeline() protocol.StatusBar {
 	return protocol.StatusBar{
 		Left: []protocol.StatusSegment{
 			{Name: "mode", Text: "NORMAL"},
-			{Name: "needs_you", Text: "Needs you", State: 2, Label: "1 task needs you", Key: "SPC a a", Command: "agent_tasks", HasCompact: true, Compact: "1"},
+			{Name: "needs_you", Text: "Needs you", State: 2, Label: "1 agent needs you", Key: "SPC a l", Command: "agent_tasks", HasCompact: true, Compact: "1"},
 			{Name: "filename", Text: "chrome_state.ex ●", Command: "buffer_list"},
 			{Name: "change", Text: "change 1/2"},
 			{Name: "git", Text: "main +11", Drop: 4},
@@ -224,7 +224,7 @@ func TestModelineHoverEchoesMeaningAndKey(t *testing.T) {
 	hover := tea.MouseMotionMsg(tea.Mouse{X: zone.StartX + 1, Y: zone.StartY})
 	updated, _ := updateFromPublishedView(model, view, hover)
 	model = updated.(Model)
-	if footer := ansi.Strip(model.footerLines()[0]); !strings.Contains(footer, "1 task needs you · SPC a a") {
+	if footer := ansi.Strip(model.footerLines()[0]); !strings.Contains(footer, "1 agent needs you · SPC a l") {
 		t.Fatalf("the echo line should show the hover text: %q", footer)
 	}
 
@@ -238,7 +238,7 @@ func TestModelineHoverEchoesMeaningAndKey(t *testing.T) {
 	resolved := boardModeline()
 	resolved.Left = append(resolved.Left[:1:1], resolved.Left[2:]...)
 	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: resolved}
-	if footer := ansi.Strip(model.footerLines()[0]); strings.Contains(footer, "needs you · SPC a a") {
+	if footer := ansi.Strip(model.footerLines()[0]); strings.Contains(footer, "needs you · SPC a l") {
 		t.Fatalf("a stale hover outlived its segment: %q", footer)
 	}
 
@@ -252,7 +252,7 @@ func TestNarrowModelineMakesRoomWithoutMovingTheHoveredSegment(t *testing.T) {
 	status := protocol.StatusBar{
 		Left: []protocol.StatusSegment{
 			{Name: "mode", Text: "NORMAL"},
-			{Name: "needs_you", Text: "Needs you", State: 2, Label: "1 task needs you", Key: "SPC a a", Command: "agent_tasks"},
+			{Name: "needs_you", Text: "Needs you", State: 2, Label: "1 agent needs you", Key: "SPC a l", Command: "agent_tasks"},
 			{Name: "filename", Text: "storyboard.ex ●"},
 			{Name: "git", Text: "main +11", Drop: 4},
 			{Name: "minga", Text: "Minga here", Drop: 5, HasCompact: true, State: 1},
@@ -267,7 +267,7 @@ func TestNarrowModelineMakesRoomWithoutMovingTheHoveredSegment(t *testing.T) {
 		label string
 		cue   string
 	}{
-		{1, "◉ Needs you", "1 task needs you · SPC a a"},
+		{1, "◉ Needs you", "1 agent needs you · SPC a l"},
 		{5, "Elixir", "Select file type · SPC f t"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
@@ -340,8 +340,8 @@ func TestModelineHoverCompactsFactsOnlyWhenThePointerStillFits(t *testing.T) {
 		want   []string
 		absent string
 	}{
-		{"compact target", 1, []string{"◉ 1", "project…rch.ex ●", "change 1/2", "◐ 2/3", "  1 task needs you · SPC a a"}, "SPC h m"},
-		{"pointer outside compact target", 5, []string{"◉ Needs you", "project_search.ex ●", "change 1/2", "◐ 2/3", "SPC h m"}, "1 task needs you"},
+		{"compact target", 1, []string{"◉ 1", "project…rch.ex ●", "change 1/2", "◐ 2/3", "  1 agent needs you · SPC a l"}, "SPC h m"},
+		{"pointer outside compact target", 5, []string{"◉ Needs you", "project_search.ex ●", "change 1/2", "◐ 2/3", "SPC h m"}, "1 agent needs you"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := New(80, 24, nil)

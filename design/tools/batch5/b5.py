@@ -23,11 +23,11 @@ rows=('<div style="padding:4px 0;font-size:12.5px">'
  f'<div style="height:24px;display:flex;align-items:center;gap:10px;padding:0 14px">{B.st("Working",12)}<span style="color:#dcdce2">Show the plan limit instead of “rate limited”</span><span style="flex:1"></span><span style="color:#8f8d88">2/3 · 4m</span></div>'
  '</div>')
 crumb='<span style="color:#8f8d88;font-size:11.5px">terminal 1 hidden · <span style="font-family:ui-monospace,monospace;color:#c9c7c2">q</span> returns</span>'
-tsk=drawer(("*minga-tasks*","Minga Tasks"),crumb,f'{hint("↩","open")}{sp()}{hint("q","back to terminal 1")}',rows,h=128)
+tsk=drawer(("*minga-tasks*","Agents"),crumb,f'{hint("↩","open")}{sp()}{hint("q","back to terminal 1")}',rows,h=128)
 after=macwin(editor_area(code(6,dim=True))+tsk+modeline(file="*minga-tasks*",minga=seg_state("Working",'<span style="color:#c9c7c2">terminal 1: mix phx.server</span>',"#b98cf0"),right=None,pos="1:1"),w=684,h=330)
 mac=(f'<div style="display:flex;gap:24px;align-items:flex-start">'
      f'<div><div class="lab"><b>Before</b>  the terminal drawer is open, the server is running</div>{before}</div>'
-     f'<div><div class="lab"><b>SPC a a</b>  the tasks drawer replaces it; the terminal keeps running underneath</div>{after}</div></div>')
+     f'<div><div class="lab"><b>SPC a l</b>  the agents drawer replaces it; the terminal keeps running underneath</div>{after}</div></div>')
 
 # ---------- TUI: before and after, 62 columns each
 def tui(state):
@@ -42,14 +42,14 @@ def tui(state):
         tmline(g,18,"TERM",[(" *terminal 1* ",G.TXT,"#30313a","b"),(" ◐ mix phx.server ",G.PURPLE,"#25262c")]," zsh 4182 ")
     else:
         d=G.Grid(62,8,bg=SURF)
-        d.box(0,0,8,62,G.FOCUS,SURF,title=[("*minga-tasks*",G.SUB),("  Minga Tasks",G.TXT,"b")],bottom=[("↩",G.TXT),(" open  ",G.DIM),("q",G.TXT),(" back to terminal 1",G.DIM)])
+        d.box(0,0,8,62,G.FOCUS,SURF,title=[("*minga-tasks*",G.SUB),("  Agents",G.TXT,"b")],bottom=[("↩",G.TXT),(" open  ",G.DIM),("q",G.TXT),(" back to terminal 1",G.DIM)])
         d.put(1,2,"terminal 1 hidden · q returns",G.DIM)
         d.bgrow(3,1,60,"#3a3120"); d.segs(3,2,[("◉ ",G.AMBER,"#3a3120"),("Add tests for the usage-limit…",G.TXT,"#3a3120","b")]); d.put(3,50,"Needs you",G.AMBER,"#3a3120")
         d.segs(4,2,[("◐ ",G.PURPLED),("Show the plan limit instead of…",G.CODE)]); d.put(4,52,"2/3 · 4m",G.DIM)
         blit(g,d,10)
         tmline(g,18,"NORMAL",[(" *minga-tasks* ",G.TXT,"#30313a","b"),(" ◐ terminal 1 running ",G.PURPLE,"#25262c")]," 1:1 ")
     return g
-tuih=f'<div style="display:flex;gap:14px">{tterm(tui("before"),"TUI","before")}{tterm(tui("after"),"","after SPC a a")}</div>'
+tuih=f'<div style="display:flex;gap:14px">{tterm(tui("before"),"TUI","before")}{tterm(tui("after"),"","after SPC a l")}</div>'
 
 write("Batch5_windows_drawer_stack.dc.html",board("Batch 5: one drawer at a time",("Two drawers at once","opening a drawer replaces the open one; closing it brings the previous one back"),mac,"",tuih,
  [("q","terminal.drawer (the previous drawer comes back, shell still running)"),("esc","terminal.drawer (same as q)"),("SPC o t","terminal.drawer (toggles straight back to the terminal)")],

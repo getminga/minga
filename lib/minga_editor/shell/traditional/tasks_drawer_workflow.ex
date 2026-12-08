@@ -124,7 +124,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   def focused?(%EditorState{}), do: false
 
   @doc """
-  `SPC a a`: opens the drawer with the keyboard, or closes it when it already has the keyboard.
+  `SPC a l`: opens the drawer with the keyboard, or closes it when it already has the keyboard.
 
   A drawer on screen without the keyboard takes it back instead of closing.
   """

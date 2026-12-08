@@ -50,7 +50,7 @@ defmodule MingaEditor.RenderModel.UI.HoverPopupBuilderTest do
       assert model.focused?
       assert model.scroll_offset == 1
       assert model.offer_id == popup.offer_id
-      assert model.open_label == "Open conversation"
+      assert model.open_label == "Open agent"
       assert model.open_key == "↩"
 
       assert [

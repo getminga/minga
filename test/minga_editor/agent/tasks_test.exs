@@ -244,8 +244,8 @@ defmodule MingaEditor.Agent.TasksTest do
       assert Entry.words(entry(goal_only, pid), 1) == "Starting"
     end
 
-    test "a task is titled by its first goal and keeps it", %{pid: pid, tasks: tasks} do
-      assert Entry.title(entry(tasks, pid)) == "New task"
+    test "an agent is titled by its first goal and keeps it", %{pid: pid, tasks: tasks} do
+      assert Entry.title(entry(tasks, pid)) == "New agent"
 
       named =
         tasks

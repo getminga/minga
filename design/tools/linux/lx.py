@@ -112,19 +112,19 @@ def gnome_banner():
             f'<div style="font-size:12.5px;color:#c9c7c2;margin-top:2px">A task is waiting for your answer.</div></div></div>')
 def corner_popup():
     return (f'<div style="width:320px;padding:10px 12px;border-radius:6px;background:#22232a;border:2px solid #4a4c55;font-family:{UI};font-size:12.5px">'
-            f'<div style="font-weight:700">Minga needs you</div><div style="color:#c9c7c2;margin-top:2px">A task is waiting for your answer.</div></div>')
+            f'<div style="font-weight:700">Minga needs you</div><div style="color:#c9c7c2;margin-top:2px">An agent is waiting for your answer.</div></div>')
 def taskbar():
     seg = lambda t, on=False: f'<span style="padding:0 10px;height:100%;display:flex;align-items:center;{"background:#33343c;color:#ecebe8" if on else "color:#8f8d88"}">{t}</span>'
     return (f'<div style="width:520px;height:26px;display:flex;align-items:center;background:#15161a;border:1px solid #2e3038;font-family:{UI};font-size:12px">'
             f'{seg("1")}{seg("2", True)}{seg("3")}<span style="flex:1"></span><span style="padding:0 12px;color:#c9c7c2">Minga needs you · retry.ex</span></div>')
 ny = row3(
-    ("GNOME", "the portal notification: no buttons; clicking it raises Minga and opens Tasks", gnome_banner()),
+    ("GNOME", "the portal notification: no buttons; clicking it raises Minga and opens Agents", gnome_banner()),
     ("mako, dunst, swaync", "the same two lines; these daemons hide action buttons by default, so the design never needs one", corner_popup()),
     ("Window title", "while a task needs you, the title leads with it, so taskbars and tiling bars show it", taskbar()))
 write("Linux_NeedsYou.dc.html", page(
     "Linux: Minga needs you", ("Minga needs you, on Linux", "the same words as macOS, and nothing to answer outside Minga"),
     [("In the background", "only needs-you escalates, and nothing steals focus", ny)],
-    note("Same rule as macOS", "The notification says “Minga needs you” and “A task is waiting for your answer.” with no project, task, tool or path. Approve and Deny exist only inside Minga, so a notification daemon that drops buttons loses nothing. Answering withdraws the notification. Task completion posts nothing.", 440)
+    note("Same rule as macOS", "The notification says “Minga needs you” and “An agent is waiting for your answer.” with no project, task, tool or path. Approve and Deny exist only inside Minga, so a notification daemon that drops buttons loses nothing. Answering withdraws the notification. Agent completion posts nothing.", 440)
     + note("Instead of the Dock", "Linux has no Dock badge or bounce. The title prefix (“Minga needs you · retry.ex”) is the badge: GNOME's window list, KDE's task manager, Waybar and i3bar all show it. It goes away when nothing needs you. Clicking the notification asks the desktop to raise Minga; GNOME may show “Minga is ready” instead, which is the desktop's call.", 440)
     + note("No hold-to-reveal", "macOS reveals shortcuts while you hold ⌘. Linux has no equivalent: Vim users hold Ctrl constantly, and the desktop owns Super. Which-key and the transient surfaces already show every key.", 380)))
 

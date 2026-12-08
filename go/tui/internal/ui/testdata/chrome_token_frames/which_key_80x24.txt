@@ -1,14 +1,14 @@
 ╭ SPC › a Agent · 1 needs you ─────────────────────────────────────────────────╮
-│ Tasks                   Conversation           Changes                       │
-│ a Tasks · 1 needs you   n New conversation     r Review task changes · 2     │
-│ t New task              v Conversation split   y Keep Minga change           │
-│ i Inspect subagent      ? Ask about this       d Reject Minga change         │
-│ s Stop                  e Rewrite selection    u Reject all…                 │
-│                         q Queue ›                                            │
+│ Agents                   Agent                 Changes                       │
+│ l Agents · 1 needs you   n New agent           r Review agent changes · 2    │
+│ t New background agent   v Agent split         y Keep Minga change           │
+│ i Inspect subagent       ? Ask about this      d Reject Minga change         │
+│ s Stop                   e Rewrite selection   u Reject all…                 │
+│                          q Queue ›                                           │
 │                                                                              │
 │ More                                                                         │
 │ x Context ›                                                                  │
-│ S Session ›                                                                  │
+│ S Agent ›                                                                    │
 │ W Why this line                                                              │
 │ A Code autobiography                                                         │
 ╰────────────────────────────────────────────────────────── ⌫ back  esc close ─╯

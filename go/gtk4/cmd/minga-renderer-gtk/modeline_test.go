@@ -112,7 +112,7 @@ func modelineFixture() protocol.StatusBar {
 		ModelineInspectionKey: "SPC h m",
 		Left: []protocol.StatusSegment{
 			{Name: "mode", Text: "NORMAL", Label: "Normal mode · Commands", Key: "SPC", Command: "which_key_open"},
-			{Name: "needs_you", Text: "Needs you 2", Label: "2 tasks need you", State: 2, Key: "SPC a a", Command: "agent_tasks", HasCompact: true, Compact: "2"},
+			{Name: "needs_you", Text: "Needs you 2", Label: "2 agents need you", State: 2, Key: "SPC a l", Command: "agent_tasks", HasCompact: true, Compact: "2"},
 			{Name: "filename", Text: "project/lib/retry.ex ●", Label: "project/lib/retry.ex, unsaved", Key: "SPC ,", Command: "buffer_list", HasCompact: true, Compact: "lib/retry.ex ●"},
 			{Name: "change", Text: "change 1/2", Label: "Minga's change 1 of 2", Key: "]h", Command: "targeted-change:123"},
 			{Name: "git", Text: "main +11", Drop: 4},
@@ -615,7 +615,7 @@ func TestModelineNoticeEchoGeometry(t *testing.T) {
 				if buttons[attention] == nil {
 					attention = "◉ 2"
 				}
-				checkButton(buttons[attention], attention, "2 tasks need you · SPC a a", "agent_tasks")
+				checkButton(buttons[attention], attention, "2 agents need you · SPC a l", "agent_tasks")
 				if more := buttons["More ›"]; more != nil {
 					checkButton(more, "More ›", "Inspect modeline · SPC h m", "inspect_modeline")
 				}

@@ -13,11 +13,11 @@ import (
 )
 
 func newTaskFixture(generation uint32) protocol.Minibuffer {
-	return protocol.Minibuffer{Visible: true, Mode: 10, Generation: generation, Prompt: "New task › ", Input: "Explain", CursorPos: 7,
+	return protocol.Minibuffer{Visible: true, Mode: 10, Generation: generation, Prompt: "New background agent › ", Input: "Explain", CursorPos: 7,
 		Context: `@project_search.ex selection "nor"`,
 		Items: []protocol.MinibufferCandidate{
-			{ID: "Start", Label: "Start", Description: "Start task with the captured context", Annotation: "↩"},
-			{ID: "Cancel", Label: "Cancel", Description: "Discard this new task", Annotation: "esc"},
+			{ID: "Start", Label: "Start", Description: "Start agent with the captured context", Annotation: "↩"},
+			{ID: "Cancel", Label: "Cancel", Description: "Discard this new background agent", Annotation: "esc"},
 			{ID: "Context", Label: "@ Add context", Description: "Add, inspect or remove snapshots"},
 		}}
 }
@@ -58,7 +58,7 @@ func TestNativeNewTaskPrompt(t *testing.T) {
 		f.scene.chrome = map[byte]protocol.ChromePayload{
 			generated.OPGuiMinibuffer: {Mini: mini},
 			generated.OPGuiFocusOwner: {FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}},
-			generated.OPGuiStatusBar:  {Status: protocol.StatusBar{Left: []protocol.StatusSegment{{Name: "mode", Text: "INSERT"}, {Name: "filename", Text: "New task"}}, Right: []protocol.StatusSegment{{Name: "position", Text: "1:8"}}}},
+			generated.OPGuiStatusBar:  {Status: protocol.StatusBar{Left: []protocol.StatusSegment{{Name: "mode", Text: "INSERT"}, {Name: "filename", Text: "New background agent"}}, Right: []protocol.StatusSegment{{Name: "position", Text: "1:8"}}}},
 		}
 		modelinePresentAt(f, 1200)
 		check := func(stage string, width int, next func()) {
@@ -68,7 +68,7 @@ func TestNativeNewTaskPrompt(t *testing.T) {
 				panel := f.chromeView.newTask
 				goal, texts, buttons := newTaskRows(panel)
 				t.Logf("%s %d px: goal %q, row %q", stage, f.width, goal, texts)
-				if !strings.HasPrefix(goal, "New task › Explain") {
+				if !strings.HasPrefix(goal, "New background agent › Explain") {
 					t.Errorf("%s: the goal is not the first row: %q", stage, goal)
 				}
 				want := []string{`@project_search.ex selection "nor"`, "@ Add context", "↩ Start", "esc Cancel"}

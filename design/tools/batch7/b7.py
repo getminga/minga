@@ -147,14 +147,14 @@ M_CODE=[(232,f'{kw("@spec")} workspace_agent_status({mod("Workspace")}.t()) :: {
 rows="".join(mrow(n,t,m) for n,t,m in M_CODE)
 arrow='<svg width="14" height="20" viewBox="0 0 14 20" style="position:absolute;left:216px;top:43px"><path d="M1 1 L1 15 L5 11 L8 18 L10 17 L7 10 L12 10 Z" fill="#fff" stroke="#000" stroke-width="1"/></svg>'
 attrib=pop(psec(f'<div style="display:flex;align-items:center;gap:8px">{B.st("Working",13)}<span style="color:#b98cf0;font-weight:700">Minga</span><span style="color:#8f8d88">wrote these 4 lines · 4 min ago</span></div><div style="margin-top:5px;color:#c9c7c2">Task: Show the plan limit instead of “rate limited”</div><div style="margin-top:2px;color:#8f8d88">Change 1 of 2 · unreviewed</div>',border=False)
- +afoot(("Open conversation","↩"),("Actions","g.")),236,53,400)
+ +afoot(("Open agent","↩"),("Actions","g.")),236,53,400)
 ma=macwin(area(rows,attrib+arrow)+modeline(file="chrome_state.ex",right="Elixir",pos="233:4"),title="chrome_state.ex",path="lib/minga_editor/session",w=684,h=330)
 def tip(text,left): return f'<div style="position:absolute;left:{left}px;bottom:30px;padding:5px 9px;background:#2a2b32;border:1px solid rgba(255,255,255,0.12);border-radius:6px;box-shadow:0 8px 20px rgba(0,0,0,0.5);font-size:12px;color:#dcdce2;white-space:nowrap">{text}</div>'
 def strip(tipx,tiptext,hl):
     segs=[("needs",f'<span style="display:flex;align-items:center;gap:6px;color:#f2b544">{B.st("Needs you",12)}1 needs you</span>'),("file",'<span style="color:#ecebe8;font-weight:600">chrome_state.ex</span>'),("change",'<span style="color:#b98cf0">change 1/2</span>'),("minga",f'<span style="display:flex;align-items:center;gap:6px;color:#a5a39e">{B.st("Waiting",12)}Minga waiting</span>')]
     inner="".join(seg(h,"background:rgba(255,255,255,0.08);border-radius:5px;" if n==hl else "") for n,h in segs)
     return f'<div style="position:relative;width:684px;height:96px;border-radius:8px;overflow:visible;background:#1e1f24;border:1px solid #2e3038"><div style="position:absolute;left:0;right:0;bottom:0;height:26px;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e;border-radius:0 0 8px 8px">{mode_pill()}{inner}</div>{tip(tiptext,tipx)}</div>'
-s1=strip(70,f'1 task needs you · {mono("SPC a a","#c9c7c2")}',"needs")
+s1=strip(70,f'1 agent needs you · {mono("SPC a l","#c9c7c2")}',"needs")
 s2=strip(250,f'change 1 of 2 from “Show the plan limit…” · {mono("]h","#c9c7c2")} next',"change")
 s3=strip(330,f'{B.st("Waiting",12)} Waiting · rate limited, retry in 40 s',"minga").replace(B.st("Waiting",12)+" Waiting",'<span style="display:inline-flex;align-items:center;gap:6px">'+B.st("Waiting",12)+' Waiting</span>',1)
 right=f'<div style="display:flex;flex-direction:column;gap:8px">{s1}{s2}{s3}</div>'
@@ -164,13 +164,13 @@ TM=[(232,"@spec workspace_agent_status(Workspace.t())","head"),(233,"defp worksp
 for i,(n,t,m) in enumerate(TM): trow(g1,i,n,t,m,bg=("#25262d" if n==233 else None))
 def f3(d):
     d.segs(1,2,[("◐ ",G.PURPLED),("Minga",G.PURPLE,None,"b"),(" wrote these 4 lines · 4m",G.DIM)])
-    d.put(2,2,"Task: Show the plan limit instead of …",G.CODE)
+    d.put(2,2,"Agent: Show the plan limit instead of …",G.CODE)
     d.put(3,2,"Change 1 of 2 · unreviewed",G.DIM)
-tpop(g1,2,12,5,46,[("K",G.SUB),("  Minga",G.PURPLE,"b")],None,f3,bottom_right=tfoot(("Open conversation","↩"),("Actions","g.")))
+tpop(g1,2,12,5,46,[("K",G.SUB),("  Minga",G.PURPLE,"b")],None,f3,bottom_right=tfoot(("Open agent","↩"),("Actions","g.")))
 tmode(g1,TH-2,"NORMAL",[("◉ Needs you",G.AMBER,"#25262c","b"),("chrome_state.ex",G.TXT,"#25262c","b"),("change 1/2",G.PURPLE,"#25262c")],"233:4")
 g2=G.Grid(80,TH)
 for i,(n,t,m) in enumerate(TM): trow(g2,i,n,t,m,bg=("#25262d" if n==233 else None))
-tmode(g2,TH-2,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b"),("project…rch.ex ●",G.TXT,"#25262c","b"),("change 1/2",G.PURPLE,"#25262c"),("◐ 2/3",G.PURPLE,"#25262c"),(" 1 task needs you ·",G.TXT,"#25262c"),("SPC a a",G.PURPLE,"#25262c","b")],"")
+tmode(g2,TH-2,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b"),("project…rch.ex ●",G.TXT,"#25262c","b"),("change 1/2",G.PURPLE,"#25262c"),("◐ 2/3",G.PURPLE,"#25262c"),(" 1 agent needs you ·",G.TXT,"#25262c"),("SPC a l",G.PURPLE,"#25262c","b")],"")
 tui=f'<div style="display:flex;gap:12px">{tterm(g1,"TUI","K on a Minga line")}{tterm(g2,"TUI 80 columns","modeline hover uses the separated echo lane")}</div>'
 write("Batch7_hover_minga_and_chrome.dc.html",board("Batch 7: hover on Minga's lines and the modeline",("Hover beyond code","the same surface explains Minga's work and every piece of chrome"),mac,"",tui,
  [("Minga line: K or dwell","minga.hover.attribution"),("attribution: g.","minga.act_menu (target: this change)"),("attribution: ↩","minga.conversation"),("modeline Needs you: click","minga.tasks.needs_you"),("modeline change 1/2: click","minga.review.in_file (jumps to the change)"),("modeline Minga: click","minga.conversation"),("modeline: esc or move away","edit.working")],
@@ -178,11 +178,11 @@ write("Batch7_hover_minga_and_chrome.dc.html",board("Batch 7: hover on Minga's l
 
 # ===== 3. act menu on a Minga change
 rows="".join(mrow(n,t,m,bg="rgba(164,99,230,0.06)" if m else "") for n,t,m in M_CODE)
-items=[sep("This change"),item("y","Keep","SPC a y","accept 4 lines",sel=True),item("=","Show diff"),item("o","Open conversation"),item("n","Reject","SPC a d","removes 4 lines, restores 1"),
+items=[sep("This change"),item("y","Keep","SPC a y","accept 4 lines",sel=True),item("=","Show diff"),item("o","Open agent"),item("n","Reject","SPC a d","removes 4 lines, restores 1"),
        sep("Anywhere"),item("l","Copy file:line link"),item("a","Ask Minga about this","SPC a ?")]
 GLW=B.st("Waiting",13); META_CH=f'<span style="display:inline-flex;align-items:center;gap:5px">· 4 lines ·{B.st("Waiting",11)}unreviewed</span>'
 DEC_CH=("decision",[("y","Keep","accept 4 lines","SPC a y",True),("n","Reject","removes 4 lines, restores 1","SPC a d",False)])
-GR_CH=[("This change",[("=","Show diff"),("o","Open conversation")]),("This file",[("l","Copy file:line link"),("d","Attach file diagnostics to Agent draft","","SPC a x d")]),("Anywhere",[("a","Ask Minga about this","","SPC a ?")])]
+GR_CH=[("This change",[("=","Show diff"),("o","Open agent")]),("This file",[("l","Copy file:line link"),("d","Attach file diagnostics to Agent draft","","SPC a x d")]),("Anywhere",[("a","Ask Minga about this","","SPC a ?")])]
 menu=menuA(GLW,"Minga's change 1 of 2",META_CH,"minga",DEC_CH,GR_CH,w=470,left=150,top_px=92)
 m1=macwin(area(rows.replace('<span class="code">','<span class="code">',1),menu,h=366)+modeline(file="chrome_state.ex",right="Elixir",pos="232:1"),title="chrome_state.ex",path="lib/minga_editor/session",w=684,h=430)
 menu2=menuA(GLW,"Minga's change 1 of 2",META_CH,"minga",None,[("This change",[("o","Open conversation","","",True)]),("This file",[("l","Copy file:line link")])],w=470,left=150,top_px=92,filt="op")

@@ -279,7 +279,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     model =
       TasksDrawerBuilder.build(selected.agent_connection.tasks, drawers(selected), 0, true, nil)
 
-    assert [%{id: ^row, actions: [{action, "Open conversation"}], approval_offer: 0}] = model.rows
+    assert [%{id: ^row, actions: [{action, "Open agent"}], approval_offer: 0}] = model.rows
 
     opened = TasksDrawerWorkflow.click(selected, row, action)
 
@@ -343,7 +343,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
         TraditionalState.tasks_cover_title(state.shell_runtime.state)
       )
 
-    [%{depth: 0}, %{depth: 1, id: row, actions: [{"i", "Inspect"}, {"↩", "Open conversation"}]}] =
+    [%{depth: 0}, %{depth: 1, id: row, actions: [{"i", "Inspect"}, {"↩", "Open agent"}]}] =
       model.rows
 
     size = byte_size(row)

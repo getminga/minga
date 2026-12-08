@@ -2352,18 +2352,18 @@ defmodule MingaEditor.Commands.Agent do
   @global_agent_commands [
     {:toggle_agent_split, "Toggle agent split", :toggle_agent_split},
     {:agent_abort, "Abort current AI agent turn", :abort_agent},
-    {:agent_stop_session, "Stop AI agent session", :stop_current_session},
-    {:agent_new_session, "New conversation", :new_full_agent_session},
-    {:agent_next_conversation, "Next conversation", :next_conversation},
-    {:agent_prev_conversation, "Previous conversation", :previous_conversation},
-    {:agent_folder_recovery, "New conversation in folder…", :choose_folder_recovery},
-    {:agent_start_session_picker, "Pick agent session location", :start_session_picker},
+    {:agent_stop_session, "Stop AI agent", :stop_current_session},
+    {:agent_new_session, "New agent", :new_full_agent_session},
+    {:agent_next_conversation, "Next agent", :next_conversation},
+    {:agent_prev_conversation, "Previous agent", :previous_conversation},
+    {:agent_folder_recovery, "New agent in folder…", :choose_folder_recovery},
+    {:agent_start_session_picker, "Pick where agent runs", :start_session_picker},
     {:agent_cycle_thinking, "Cycle AI thinking level", :cycle_thinking_level},
     {:agent_thinking_off, "Set AI thinking level to off", :set_thinking_off},
     {:agent_thinking_low, "Set AI thinking level to low", :set_thinking_low},
     {:agent_thinking_medium, "Set AI thinking level to medium", :set_thinking_medium},
     {:agent_thinking_high, "Set AI thinking level to high", :set_thinking_high},
-    {:agent_clear_history, "Clear all saved agent sessions", :clear_session_history},
+    {:agent_clear_history, "Clear all saved agents", :clear_session_history},
     # Input commands shared between editor scope (side panel) and agent scope
     {:agent_scroll_half_down, "Scroll agent chat down", :scroll_chat_down},
     {:agent_scroll_half_up, "Scroll agent chat up", :scroll_chat_up},
@@ -2408,7 +2408,7 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_start_search, "Start agent search", :scope_start_search},
     {:agent_next_search_match, "Next agent search match", :scope_next_search_match},
     {:agent_prev_search_match, "Previous agent search match", :scope_prev_search_match},
-    {:agent_session_switcher, "Agent session switcher", :scope_session_switcher},
+    {:agent_session_switcher, "Switch agent", :scope_session_switcher},
     {:agent_close, "Return to editor", :scope_close},
     {:agent_provenance_return, "Return to provenance source line", :scope_provenance_return},
     {:agent_dismiss_or_noop, "Dismiss agent or no-op", :scope_dismiss_or_noop},
@@ -2499,7 +2499,7 @@ defmodule MingaEditor.Commands.Agent do
       },
       %Minga.Command{
         name: :agent_queued_inputs,
-        description: "Open the conversation queue",
+        description: "Open the agent queue",
         requires_buffer: false,
         execute: &MingaEditor.Agent.QueueWorkflow.open/1
       },
@@ -2529,13 +2529,13 @@ defmodule MingaEditor.Commands.Agent do
       },
       %Minga.Command{
         name: :agent_session_rename,
-        description: "Rename Agent session",
+        description: "Rename agent",
         requires_buffer: false,
         execute: &MingaEditor.UI.Prompt.AgentSessionRename.open/1
       },
       %Minga.Command{
         name: :agent_session_history,
-        description: "Resume agent session",
+        description: "Resume an agent",
         requires_buffer: false,
         execute: fn state ->
           MingaEditor.UI.Picker.AgentSessionSource.open(state, %{persisted_only: true})

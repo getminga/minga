@@ -42,7 +42,7 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
     assert model.path == "SPC a"
 
     assert model.entries |> Enum.map(& &1.section) |> Enum.dedup() ==
-             ["Tasks", "Conversation", "Changes", "More"]
+             ["Agents", "Agent", "Changes", "More"]
 
     send_keys_sync(ctx, "<BS>")
     assert whichkey(ctx).prefix_keys == ["SPC"]

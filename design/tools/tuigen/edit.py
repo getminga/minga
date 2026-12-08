@@ -57,10 +57,10 @@ for i,(n,parts,sign,auth) in enumerate(L):
         g.put(r,x+4,"elixir: undefined function limit_label/1",DIM,None,"i")
 # which-key panel: compact, single-spaced, columns sized to content
 GRP="#a9b1f0"  # which-key group role (astrodark source; re-themes to Frappé lavender)
-cols=[("Tasks",[("a","Tasks",("· 1 needs you",AMBER)),("t","New task",None),("i","Inspect subagent",None),("s","Stop",None)]),
-      ("Conversation",[("n","New conversation",None),("]","Next",None),("[","Previous",None),("v","Conversation split",None),("?","Ask about this",None),("e","Rewrite selection",None),("q","Queue ›",None)]),
-      ("Changes",[("r","Review task changes",("· 2",DIM)),("y","Keep Minga change",None),("d","Reject Minga change",None),("u","Reject all…",None)]),
-      ("More",[("x","Context ›",None),("S","Session ›",None),("W","Why this line",None),("A","Code autobiography",None)])]
+cols=[("Agents",[("l","Agents",("· 1 needs you",AMBER)),("t","New background agent",None),("i","Inspect subagent",None),("s","Stop",None)]),
+      ("Agent",[("n","New agent",None),("]","Next",None),("[","Previous",None),("v","Agent split",None),("?","Ask about this",None),("e","Rewrite selection",None),("q","Queue ›",None)]),
+      ("Changes",[("r","Review agent changes",("· 2",DIM)),("y","Keep Minga change",None),("d","Reject Minga change",None),("u","Reject all…",None)]),
+      ("More",[("x","Context ›",None),("S","Agent ›",None),("W","Why this line",None),("A","Code autobiography",None)])]
 h=8; top=35-h; PX=8; PW=W-18
 wk=Grid(PW,h,bg=SURF)
 wk.box(0,0,h,PW,BORDER,SURF,title=[("SPC",DIM),(" › ",FAINT),("a",PURPLE,"b"),("  Agent",TXT,"b")],

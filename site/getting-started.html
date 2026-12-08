@@ -213,7 +213,7 @@ minga .</code></pre>
 
           <h3>Choose the model</h3>
           <p>Run <code>/model</code> in the composer (press <kbd>i</kbd> first if the cursor is not in it). It lists the models your key can reach. Choose one, and the conversation uses it from then on.</p>
-          <p>The conversation header keeps the model and its controls together. The modeline tells you when Minga is working or needs your answer. Open Tasks to see which task needs you and what it is asking.</p>
+          <p>The agent header keeps the model and its controls together. The modeline tells you when Minga is working or needs your answer. Open Agents to see which agent needs you and what it is asking.</p>
           <p>Terminal alerts are off by default. Set <code>:agent_notify_terminal</code> to <code>:desktop</code> for a generic background notification on a directly connected foot terminal, <code>:bell</code> for the terminal bell, or <code>:bell_and_desktop</code> for both. Run <code>:checkhealth terminal</code> to see if desktop attention is supported. Other terminals keep in-app attention and any bell you enabled; without focus reporting, no background alert is sent.</p>
           <p>To sign in with a ChatGPT subscription instead of an API key, run <code>/login</code>. <a href="/docs/agent-model-selection.html">Choosing a model</a> covers a default model for new conversations and every provider.</p>
         </section>
@@ -260,8 +260,8 @@ minga .</code></pre>
 
         <section class="essay-section" id="review">
           <h2>5. Review it</h2>
-          <p>Open the edited file and look for Minga's mark in the margin. Press <kbd>]h</kbd> to go to the next change, or <kbd>SPC a r</kbd> to see the task's changed files together.</p>
-          <p>At the changed line, press <kbd>SPC a y</kbd> to keep it or <kbd>SPC a d</kbd> to reject it. Keep leaves the bytes as they are. Reject removes Minga's change without removing your own edits. The <a href="/docs/agentic-keymap.html#in-the-task-review">key reference</a> has the review commands.</p>
+          <p>Open the edited file and look for Minga's mark in the margin. Press <kbd>]h</kbd> to go to the next change, or <kbd>SPC a r</kbd> to see the agent's changed files together.</p>
+          <p>At the changed line, press <kbd>SPC a y</kbd> to keep it or <kbd>SPC a d</kbd> to reject it. Keep leaves the bytes as they are. Reject removes Minga's change without removing your own edits. The <a href="/docs/agentic-keymap.html#in-the-agent-review">key reference</a> has the review commands.</p>
         </section>
         <section class="essay-section" id="defaults">
           <h2>Keys and commands for your next session</h2>
@@ -293,8 +293,8 @@ minga .</code></pre>
               <span class="spec-detail"><strong>Focus the conversation queue.</strong> <kbd>dd</kbd> removes the selected message, <kbd>p</kbd> or <kbd>P</kbd> puts it back, and <kbd>↩</kbd> opens it for editing. Removed messages are not sent unless you put them back.</span>
             </li>
             <li class="spec-row">
-              <span class="spec-key"><kbd>SPC a a</kbd></span>
-              <span class="spec-detail"><strong>Tasks drawer.</strong> Every task Minga is working on, needs-you first, with the shell jobs and services each task runs beneath it; <kbd>x</kbd> on one stops it. Filter with <kbd>/</kbd>, clear the filter with <kbd>Esc</kbd>, answer an approval with <kbd>y</kbd>, <kbd>a</kbd>, <kbd>t</kbd>, <kbd>l</kbd> or <kbd>n</kbd> as its card offers, start a task with <kbd>c</kbd>, close with <kbd>q</kbd>. On a failed task, press <kbd>o</kbd> to read the retained output, <kbd>↩</kbd> to visit the offered source location, or <kbd>f</kbd> to ask Minga about that result in its unsent draft.</span>
+              <span class="spec-key"><kbd>SPC a l</kbd></span>
+              <span class="spec-detail"><strong>Agents drawer.</strong> Every agent Minga is running, needs-you first, with the shell jobs and services each agent runs beneath it; <kbd>x</kbd> on one stops it. Filter with <kbd>/</kbd>, clear the filter with <kbd>Esc</kbd>, answer an approval with <kbd>y</kbd>, <kbd>a</kbd>, <kbd>t</kbd>, <kbd>l</kbd> or <kbd>n</kbd> as its card offers, start a background agent with <kbd>c</kbd>, close with <kbd>q</kbd>. On a failed agent, press <kbd>o</kbd> to read the retained output, <kbd>↩</kbd> to visit the offered source location, or <kbd>f</kbd> to ask Minga about that result in its unsent draft.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a r</kbd></span>

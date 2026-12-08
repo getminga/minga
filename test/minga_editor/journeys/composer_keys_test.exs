@@ -561,7 +561,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
 
   for {label, to_front} <- [
         {"the conversation's split is closed", "<Esc><Esc><SPC>av"},
-        {"SPC a a went back to the file", "<Esc><Esc><SPC>aa"},
+        {"SPC a l went back to the file", "<Esc><Esc><SPC>al"},
         {"the file's window has the focus", "<Esc><Esc><C-w>h"}
       ] do
     @tag :rendered
