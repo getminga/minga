@@ -916,6 +916,9 @@ struct WindowContentDecoderTests {
         #expect(content.rows[0].text == "hello")
         #expect(content.rows[0].rowId == 0x1000_0000_0000_0001)
         #expect(content.rows[0].bufLine == 0)
+        #expect(content.rows[1].text == "world")
+        #expect(content.rows[1].rowId == 0x1000_0001_0000_0000)
+        #expect(content.rows[1].bufLine == 1)
     }
 
     @Test("Decode multiple Minga cursors with goal labels across 0x11 and 0x12")
@@ -980,10 +983,6 @@ struct WindowContentDecoderTests {
         )))
         #expect(cleared.mingaCursor == nil)
         #expect(cleared.mingaCursors.isEmpty)
-    }
-        #expect(content.rows[1].text == "world")
-        #expect(content.rows[1].rowId == 0x1000_0001_0000_0000)
-        #expect(content.rows[1].bufLine == 1)
     }
 
     @Test("Decode all row types")
