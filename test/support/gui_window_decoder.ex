@@ -238,6 +238,7 @@ defmodule Minga.Test.GUIWindowDecoder do
          acc
        ) do
     {spans, rest} = decode_spans(rest, span_count, [])
+    {inline_objects, rest} = decode_inline_objects(rest)
 
     row = %{
       row_type: decode_row_type(row_type),
@@ -246,10 +247,37 @@ defmodule Minga.Test.GUIWindowDecoder do
       content_hash: content_hash,
       source_lines: source_lines,
       text: text,
-      spans: spans
+      spans: spans,
+      inline_objects: inline_objects
     }
 
     decode_rows(rest, remaining - 1, [row | acc])
+  end
+
+  @doc "Decodes a row's counted inline objects, such as the composer's image markers, and returns the rest."
+  @spec decode_inline_objects(binary()) :: {[map()], binary()}
+  def decode_inline_objects(<<count::16, rest::binary>>),
+    do: decode_inline_objects(rest, count, [])
+
+  defp decode_inline_objects(rest, 0, acc), do: {Enum.reverse(acc), rest}
+
+  defp decode_inline_objects(
+         <<start_col::16, end_col::16, 1::8, object_id::32, label_len::16,
+           label::binary-size(label_len), spoken_len::16, spoken::binary-size(spoken_len),
+           rest::binary>>,
+         remaining,
+         acc
+       ) do
+    object = %{
+      start_col: start_col,
+      end_col: end_col,
+      kind: :image,
+      object_id: object_id,
+      label: label,
+      accessibility_label: spoken
+    }
+
+    decode_inline_objects(rest, remaining - 1, [object | acc])
   end
 
   defp decode_row_type(0), do: :normal

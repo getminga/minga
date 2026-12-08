@@ -1593,6 +1593,7 @@ defmodule Minga.Test.HeadlessPort do
          acc
        ) do
     {spans, rest} = decode_spans(rest, span_count, [])
+    {inline_objects, rest} = GUIWindowDecoder.decode_inline_objects(rest)
 
     row = %{
       row_type: decode_row_type(row_type),
@@ -1601,7 +1602,8 @@ defmodule Minga.Test.HeadlessPort do
       content_hash: content_hash,
       source_lines: source_lines,
       text: text,
-      spans: spans
+      spans: spans,
+      inline_objects: inline_objects
     }
 
     decode_delta_rows(rest, remaining - 1, window_cache, [row | acc])
