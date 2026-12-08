@@ -25,7 +25,9 @@ defmodule MingaEditor.StatusBar.Data.Common do
           plan_limit: PlanLimit.t() | nil,
           needs_you_count: non_neg_integer(),
           compact_file_name: String.t() | nil,
+          result_list_hint: MingaEditor.ResultListWorkflow.discovery() | nil,
           unreviewed_count: non_neg_integer(),
+          minga_queued_count: non_neg_integer(),
           review:
             {Minga.Design.Tokens.state_id() | nil, non_neg_integer(), :review | :source} | nil,
           minga_id: String.t() | nil,
@@ -34,16 +36,20 @@ defmodule MingaEditor.StatusBar.Data.Common do
           minga_detail: String.t() | nil,
           conversation_focus?: boolean(),
           source_caret?: boolean(),
+          prompt_focus?: boolean(),
           minga_progress: {non_neg_integer(), pos_integer()} | nil,
           minga_file: String.t() | nil,
           minga_here?: boolean(),
           change_position: {pos_integer(), pos_integer()} | nil,
           change_target: Minga.RenderModel.UI.StatusBar.Segment.review_target() | nil,
+          change_key: String.t(),
           failed_language_servers: [String.t()],
           config_problem: String.t() | nil,
+          remote_upgrade_required: [String.t()],
           keymap_server: Minga.Keymap.server(),
           key_hints?: boolean(),
-          commands_key?: boolean()
+          commands_key?: boolean(),
+          mcp_mode: :read_only | :sessions | nil
         }
 
   @enforce_keys [
@@ -64,7 +70,9 @@ defmodule MingaEditor.StatusBar.Data.Common do
               plan_limit: nil,
               needs_you_count: 0,
               compact_file_name: nil,
+              result_list_hint: nil,
               unreviewed_count: 0,
+              minga_queued_count: 0,
               review: nil,
               minga_id: nil,
               minga_state: nil,
@@ -72,15 +80,19 @@ defmodule MingaEditor.StatusBar.Data.Common do
               minga_detail: nil,
               conversation_focus?: false,
               source_caret?: true,
+              prompt_focus?: false,
               minga_progress: nil,
               minga_file: nil,
               minga_here?: false,
               change_position: nil,
               change_target: nil,
+              change_key: "",
               failed_language_servers: [],
               config_problem: nil,
+              remote_upgrade_required: [],
               keymap_server: Minga.Keymap.default_server(),
               key_hints?: true,
-              commands_key?: true
+              commands_key?: true,
+              mcp_mode: nil
             ] ++ @enforce_keys
 end

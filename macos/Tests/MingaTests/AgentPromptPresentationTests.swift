@@ -917,7 +917,9 @@ struct AgentPromptPresentationTests {
         let control = AgentPromptActionButtons(state: state, sendAction: { actions.append($0) })
             .environment(\.themeColors, ThemeColors())
 
-        let button = try control.inspect().findAll(ViewType.Button.self)[0]
+        let buttons = try control.inspect().findAll(ViewType.Button.self)
+        #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Continue"])
+        let button = buttons[0]
         #expect(try button.accessibilityLabel().string() == "Continue")
         #expect(!button.isDisabled())
         try button.tap()

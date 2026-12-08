@@ -364,10 +364,19 @@ defmodule Minga.Conformance.ProductionRenderCorpusTest do
            _text::binary-size(text_len), span_count::16, rest::binary>>,
          count
        ) do
-    span_bytes = span_count * 12
-    <<_spans::binary-size(^span_bytes), tail::binary>> = rest
-    take_rows(tail, count - 1)
+    span_bytes = span_count * 13
+    <<_spans::binary-size(^span_bytes), object_count::16, objects::binary>> = rest
+    take_rows(skip_inline_objects(objects, object_count), count - 1)
   end
+
+  defp skip_inline_objects(rest, 0), do: rest
+
+  defp skip_inline_objects(
+         <<_cols::32, _kind, _id::32, label_len::16, _label::binary-size(label_len),
+           spoken_len::16, _spoken::binary-size(spoken_len), rest::binary>>,
+         count
+       ),
+       do: skip_inline_objects(rest, count - 1)
 
   defp find_section(<<opcode, count, sections::binary>>, id) do
     if opcode in [Opcodes.gui_window_viewport_delta(), Opcodes.gui_window_rows_delta()],

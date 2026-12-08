@@ -71,14 +71,14 @@ def seg(inner, extra=""):
 
 def modeline(parts, focused=True):
     bg = "#25262c" if focused else "#212227"
-    return (f'<div style="height:26px;flex:none;display:flex;align-items:center;background:{bg};border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e;overflow:hidden;white-space:nowrap">'
+    return (f'<div style="height:26px;flex:none;display:flex;align-items:center;background:{bg};font-size:12px;color:#a5a39e;overflow:hidden;white-space:nowrap">'
             + "".join(parts) + '</div>')
 
 def needs_seg():
     return seg(f'<span style="display:flex;align-items:center;gap:6px;color:{A}">{orbit("Needs you")}<span>Needs you</span></span>')
 
 def titlebar(title, sub):
-    return f'''<div style="height:30px;flex:none;display:flex;align-items:center;gap:12px;padding:0 14px;background:#222329;border-bottom:1px solid rgba(255,255,255,0.06);position:relative">
+    return f'''<div style="height:30px;flex:none;display:flex;align-items:center;gap:12px;padding:0 14px;background:#222329;position:relative">
   <div style="display:flex;gap:8px"><span style="width:12px;height:12px;border-radius:6px;background:#ff5f57"></span><span style="width:12px;height:12px;border-radius:6px;background:#febc2e"></span><span style="width:12px;height:12px;border-radius:6px;background:#28c840"></span></div>
   <span style="font-family:'Instrument Serif',serif;font-style:italic;font-size:15px;color:#8f8d88">minga</span>
   <div style="position:absolute;left:0;right:0;text-align:center;pointer-events:none;font-size:12.5px"><span style="font-weight:600">{title}</span>  <span style="color:#8f8d88">{sub}</span></div>

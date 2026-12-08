@@ -35,6 +35,24 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
     end
   end
 
+  test "question actions carry the displayed offer, step and row" do
+    offer = 90_000_000_001
+
+    assert {:ok, {:agent_question_action, ^offer, 2, 0, 3}} =
+             ProtocolGUI.decode_gui_action(0x6C, <<offer::64, 2, 0, 3>>)
+
+    for invalid <- [
+          <<offer::64>>,
+          <<0::64, 2, 0, 3>>,
+          <<offer::64, 5, 0, 3>>,
+          <<offer::64, 2, 9, 3>>,
+          <<offer::64, 2, 0, 9>>,
+          <<offer::64, 2, 0, 3, 0>>
+        ] do
+      assert :error == ProtocolGUI.decode_gui_action(0x6C, invalid)
+    end
+  end
+
   test "retained output read requires the exact displayed offer and a nonzero tool identity" do
     offer = <<1::128>>
 
@@ -119,12 +137,16 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
     row = <<0x1_0000_0000::64, 2::64>>
     removed = <<3::64, 1::64>>
     absent = <<0::128>>
+    # With nothing waiting, put back names only the removed message.
+    absent_row = absent
 
     for {opcode, action, row_bytes, source_bytes, shown, source} <- [
           {0, :select, row, absent, {0x1_0000_0000, 2}, nil},
           {1, :remove, row, absent, {0x1_0000_0000, 2}, nil},
           {2, :paste_after, row, removed, {0x1_0000_0000, 2}, {3, 1}},
           {3, :paste_before, row, removed, {0x1_0000_0000, 2}, {3, 1}},
+          {2, :paste_after, absent_row, removed, nil, {3, 1}},
+          {3, :paste_before, absent_row, removed, nil, {3, 1}},
           {4, :edit, row, absent, {0x1_0000_0000, 2}, nil},
           {5, :close, absent, absent, nil, nil},
           {6, :composer, absent, absent, nil, nil}
@@ -137,6 +159,13 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
 
     for payload <- [
           <<2, target::binary, row::binary, absent::binary>>,
+          <<3, target::binary, absent::binary, absent::binary>>,
+          <<2, target::binary, 23::64, 0::64, removed::binary>>,
+          <<0, target::binary, absent::binary, absent::binary>>,
+          <<1, target::binary, absent::binary, absent::binary>>,
+          <<4, target::binary, absent::binary, absent::binary>>,
+          <<1, target::binary, absent::binary, removed::binary>>,
+          <<4, target::binary, absent::binary, removed::binary>>,
           <<1, target::binary, 23::64, 0::64, absent::binary>>,
           <<5, target::binary, row::binary, absent::binary>>,
           <<0, target::binary, row::binary>>,
@@ -232,6 +261,8 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
             {1, :approve},
             {2, :approve_session},
             {3, :approve_turn},
+            {5, :approve_rule_session},
+            {6, :approve_rule_project},
             {4, :reject}
           ] do
         assert {:ok, {:agent_tool_approval, ^target, ^decision}} =
@@ -246,7 +277,7 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
         <<>>,
         prefix,
         <<prefix::binary, 0>>,
-        <<prefix::binary, 5>>,
+        <<prefix::binary, 7>>,
         <<prefix::binary, 255>>,
         <<0::16, 1::16, "r", 1::16, "t", 1>>,
         <<1::16, "s", 0::16, 1::16, "t", 1>>,
@@ -294,8 +325,8 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
         assert <<0x09, 0, 9::16, "edit_file", 9::16, "lib/é.ex", tool_length::16,
                  card_tool::binary-size(tool_length), session_length::16,
                  card_session::binary-size(session_length), request_length::16,
-                 card_request::binary-size(request_length), 1, 2::16, 4::16, "-旧", 4::16, "+新">> =
-                 body
+                 card_request::binary-size(request_length), 1, 2::16, 4::16, "-旧", 4::16, "+新",
+                 0::16, 0::16, 0>> = body
 
         assert card_tool == tool_call_id
         assert card_session == session_id

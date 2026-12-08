@@ -135,6 +135,13 @@ final class PresentedTextLayout {
         )
     }
 
+    /// A 2 pt caret, a row tall, at a text position this frame drew, in view points; nil when the row is not drawn.
+    func caretRect(for target: EditorTextTarget) -> CGRect? {
+        guard let pane = panes.first(where: { $0.windowID == target.windowID }),
+              let row = pane.rows.first(where: { $0.rowID == target.rowID }) else { return nil }
+        return CGRect(x: row.x(at: target.utf16Offset) - 1, y: row.rect.minY, width: 2, height: row.rect.height)
+    }
+
     func cursor(windowID: UInt16, row: UInt16, utf16: UInt32) -> CGPoint? {
         guard let pane = panes.first(where: { $0.windowID == windowID }),
               let row = pane.rows.first(where: { $0.presentationRow == Int(row) }) else { return nil }

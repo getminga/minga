@@ -14,7 +14,7 @@ public enum ChatMessageEntry: Identifiable {
     case thinking(id: Int, text: String, collapsed: Bool)
     case toolCall(id: Int, name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, result: String, previewKind: UInt8, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, step: Wire.ToolStep = Wire.ToolStep())
     case styledToolCall(id: Int, name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, resultLines: [[Wire.StyledTextRun]], previewKind: UInt8, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, step: Wire.ToolStep = Wire.ToolStep())
-    case approvalToolCall(id: Int, name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String])
+    case approvalToolCall(id: Int, name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String], offer: Wire.ApprovalOffer)
     case system(id: Int, text: String, isError: Bool)
     case usage(id: Int, input: UInt32, output: UInt32, cacheRead: UInt32, cacheWrite: UInt32, costMicros: UInt32)
 
@@ -25,7 +25,7 @@ public enum ChatMessageEntry: Identifiable {
              .thinking(let id, _, _),
              .toolCall(let id, _, _, _, _, _, _, _, _, _, _, _, _, _),
              .styledToolCall(let id, _, _, _, _, _, _, _, _, _, _, _, _, _),
-             .approvalToolCall(let id, _, _, _, _, _, _, _),
+             .approvalToolCall(let id, _, _, _, _, _, _, _, _),
              .system(let id, _, _),
              .usage(let id, _, _, _, _, _):
             return id
@@ -57,13 +57,20 @@ public enum ChatMessageEntry: Identifiable {
             try tally.add(previewLines)
             if let sourceOffer { try tally.add(sourceOffer.label) }
             try step.measureOwnedPayload(into: &tally)
-        case .approvalToolCall(_, let name, let summary, let toolCallId, let sessionId, let requestId, _, let previewLines):
+        case .approvalToolCall(_, let name, let summary, let toolCallId, let sessionId, let requestId, _, let previewLines, let offer):
             try tally.add(name)
             try tally.add(summary)
             try tally.add(toolCallId)
             try tally.add(sessionId)
             try tally.add(requestId)
             try tally.add(previewLines)
+            try tally.add(offer.accessLines)
+            try tally.add(offer.ruleText)
+            try tally.addEntries(offer.actions.count)
+            for action in offer.actions {
+                try tally.add(action.key)
+                try tally.add(action.label)
+            }
         case .usage:
             break
         }
@@ -771,6 +778,13 @@ public final class AgentChatState {
     public func setTitle(_ title: String) {
         if self.title != title { self.title = title }
     }
+
+    /// How full the conversation's context is; nil before it has any context.
+    public private(set) var contextUsage: AgentContextUsage?
+
+    public func setContextUsage(_ usage: AgentContextUsage?) {
+        if contextUsage != usage { contextUsage = usage }
+    }
     public private(set) var conversationRect: GUICellRect?
 
     public func placeConversation(_ rect: GUICellRect?) {
@@ -1072,8 +1086,8 @@ public final class AgentChatState {
             return .toolCall(id: id, name: name, summary: summary, status: st, isError: isError, collapsed: collapsed, autoApprovedScope: autoApprovedScope, durationMs: duration, result: result, previewKind: previewKind, previewLines: previewLines, retainedOutputOffer: msg.retainedOutputOffer, sourceOffer: msg.sourceOffer, step: step)
         case .styledToolCall(let name, let summary, let st, let isError, let collapsed, let autoApprovedScope, let duration, let resultLines, let previewKind, let previewLines, let step):
             return .styledToolCall(id: id, name: name, summary: summary, status: st, isError: isError, collapsed: collapsed, autoApprovedScope: autoApprovedScope, durationMs: duration, resultLines: resultLines, previewKind: previewKind, previewLines: previewLines, retainedOutputOffer: msg.retainedOutputOffer, sourceOffer: msg.sourceOffer, step: step)
-        case .approvalToolCall(let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines):
-            return .approvalToolCall(id: id, name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines)
+        case .approvalToolCall(let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer):
+            return .approvalToolCall(id: id, name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer)
         case .system(let text, let isError):
             return .system(id: id, text: text, isError: isError)
         case .usage(let inp, let outp, let cacheR, let cacheW, let costM):
@@ -1084,6 +1098,7 @@ public final class AgentChatState {
     public func hide() {
         visible = false
         setTitle("")
+        setContextUsage(nil)
         placeConversation(nil)
         promptFocused = false
         lifecycle = .conversation

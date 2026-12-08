@@ -4,8 +4,8 @@ defmodule MingaAgent.Tools do
 
   Each tool is declared once as a `MingaAgent.Tool.Spec` with a name, description,
   JSON Schema parameters, and a context-bound callback factory. Tools are scoped
-  to the project root directory for safety: file operations refuse to escape
-  the project boundary.
+  to the project root and its registered Git worktrees for safety. Each file
+  operation stays inside the selected checkout.
 
   ## Available tools
 
@@ -20,6 +20,7 @@ defmodule MingaAgent.Tools do
   | `grep`            | Search file contents for a pattern                   |
   | `fetch_url`       | Fetch a URL and return readable text content         |
   | `shell`           | Run a shell command in the project root              |
+  | `set_worktree`    | Select a registered Git worktree as the working root |
   | `git_status`      | Show changed files with structured status (read-only)|
   | `git_diff`        | Show unified diff for files or all changes (read-only)|
   | `git_log`         | Show recent commits with structured output (read-only)|
@@ -62,8 +63,10 @@ defmodule MingaAgent.Tools do
   alias MingaAgent.Tools.LspWorkspaceSymbols
   alias MingaAgent.Tools.OutputCapture
   alias MingaAgent.Tools.ReadFile
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
-  alias MingaAgent.Tools.Subagent
+  alias MingaAgent.Tools.SandboxPolicy.Access
   alias Minga.Config
 
   @typedoc "Options passed to `all/1`."
@@ -78,7 +81,11 @@ defmodule MingaAgent.Tools do
           image_tool_result_delivery: Context.image_tool_result_delivery()
         ]
 
-  @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename)
+  # Tools that start an OS process.
+  # The sandbox confines them; when it cannot start they run unconfined, so they need approval even when they only read.
+  @command_backed_tools ~w(shell find grep git_status git_diff git_log git_stage git_commit)
+
+  @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)
   @file_read_tools ~w(read_file list_directory find grep)
   @no_job_session "Jobs are unavailable: this tool call has no owning agent session."
   @read_only_tools ~w(read_file memory_read fetch_output list_directory find grep fetch_url git_status git_diff git_log diagnostics definition references hover document_symbols workspace_symbols describe_runtime describe_tools produce_rewrite job_status job_output)
@@ -102,6 +109,18 @@ defmodule MingaAgent.Tools do
     destructive?(name, args, configured_destructive_tools())
   end
 
+  @doc """
+  Returns true when the call starts or steers a child agent that may change files or run commands.
+
+  A general-purpose child can edit and run commands; scouts and reviewers only read. Plan mode refuses these calls, because the child would not be in plan mode itself.
+  """
+  @spec delegates_changes?(String.t(), map()) :: boolean()
+  def delegates_changes?("task", %{"tasks" => tasks}) when is_list(tasks),
+    do: Enum.any?(tasks, &(not (is_map(&1) and &1["agent"] in ["scout", "reviewer"])))
+
+  def delegates_changes?(name, _args) when name in ["task", "task_message"], do: true
+  def delegates_changes?(_name, _args), do: false
+
   @spec destructive?(String.t(), map(), [String.t()]) :: boolean()
   def destructive?("code_actions", args, _destructive_list) when is_map(args) do
     # code_actions is destructive only when applying an action
@@ -111,9 +130,35 @@ defmodule MingaAgent.Tools do
   def destructive?("list_mcp_tools", _args, _destructive_list), do: true
   def destructive?("call_mcp_tool", _args, _destructive_list), do: true
   def destructive?("mcp_" <> _rest, _args, _destructive_list), do: true
+  def destructive?("set_worktree", _args, _destructive_list), do: true
 
   def destructive?(name, _args, destructive_list) when is_list(destructive_list) do
     name in destructive_list
+  end
+
+  @doc """
+  Like `destructive?/3`, knowing whether the sandbox confines this call.
+
+  With `sandboxed: true` (the sandbox is on and a backend confines the command), a `shell` call that asks for nothing beyond the sandbox's defaults is not destructive, so it runs without asking under `:destructive` approval. This is Claude Code's sandboxed auto-allow and Codex's `workspace-write` sandbox with `on-request` approval: the sandbox decides what is safe. A call that asks for network, extra write paths or to run unconfined is destructive whatever `:agent_destructive_tools` says, sandboxed or not, so it asks first (#5234 AC 3). Trust rules are not consulted here; the Session applies them to the approval that follows.
+  """
+  @spec destructive?(String.t(), map(), [String.t()], keyword()) :: boolean()
+  def destructive?("shell", args, destructive_list, opts) when is_map(args) and is_list(opts) do
+    cond do
+      not default_access?(args) -> true
+      Keyword.get(opts, :sandboxed, false) -> false
+      true -> destructive?("shell", args, destructive_list)
+    end
+  end
+
+  def destructive?(name, args, destructive_list, opts) when is_list(opts),
+    do: destructive?(name, args, destructive_list)
+
+  @spec default_access?(map()) :: boolean()
+  defp default_access?(args) do
+    case Access.from_args(args) do
+      {:ok, {access, _reason}} -> Access.default?(access)
+      {:error, _message} -> false
+    end
   end
 
   @spec configured_destructive_tools() :: [String.t()]
@@ -141,27 +186,31 @@ defmodule MingaAgent.Tools do
       grep(),
       fetch_url(),
       shell(),
+      set_worktree(),
       job_status(),
       job_output(),
-      job_cancel(),
-      subagent(),
-      git_status(),
-      git_diff(),
-      git_log(),
-      git_stage(),
-      git_commit(),
-      memory_read(),
-      lsp_diagnostics(),
-      lsp_definition(),
-      lsp_references(),
-      lsp_hover(),
-      lsp_document_symbols(),
-      lsp_workspace_symbols(),
-      lsp_rename(),
-      lsp_code_actions(),
-      describe_runtime(),
-      describe_tools()
-    ]
+      job_input(),
+      job_cancel()
+    ] ++
+      MingaAgent.Tools.ChildAgents.specs() ++
+      [
+        git_status(),
+        git_diff(),
+        git_log(),
+        git_stage(),
+        git_commit(),
+        memory_read(),
+        lsp_diagnostics(),
+        lsp_definition(),
+        lsp_references(),
+        lsp_hover(),
+        lsp_document_symbols(),
+        lsp_workspace_symbols(),
+        lsp_rename(),
+        lsp_code_actions(),
+        describe_runtime(),
+        describe_tools()
+      ]
   end
 
   @doc "Returns every canonical tool declaration. Options are accepted for source compatibility."
@@ -193,6 +242,10 @@ defmodule MingaAgent.Tools do
   def file_read_name?(%{name: name}), do: file_read_name?(name)
   def file_read_name?(name) when is_binary(name), do: name in @file_read_tools
 
+  @doc "Returns true when the named tool starts an OS process under the command sandbox."
+  @spec command_backed?(String.t()) :: boolean()
+  def command_backed?(name) when is_binary(name), do: name in @command_backed_tools
+
   @doc "Returns true when the tool name is allowed in read-only sessions."
   @spec read_only_name?(Spec.t() | %{required(:name) => String.t()} | String.t()) :: boolean()
   def read_only_name?(%{name: name}), do: read_only_name?(name)
@@ -214,7 +267,8 @@ defmodule MingaAgent.Tools do
         "properties" => %{
           "path" => %{
             "type" => "string",
-            "description" => "Path to the file, relative to the project root"
+            "description" =>
+              "File path relative to the working root, or a path in a registered worktree"
           },
           "offset" => %{
             "type" => "integer",
@@ -235,10 +289,9 @@ defmodule MingaAgent.Tools do
       capabilities: [:read_project],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-
         fn args ->
-          path = checked_tool_path!(root, args["path"], :requested)
+          {context, path} = Context.for_path(context, args["path"])
+          path = checked_tool_path!(context.project_root, path, :requested)
 
           case ReadFile.capture(context, path, build_read_opts(args)) do
             {:error, :ambiguous_file_owner} -> {:error, duplicate_file_buffer(path)}
@@ -344,7 +397,10 @@ defmodule MingaAgent.Tools do
       parameter_schema: %{
         "type" => "object",
         "properties" => %{
-          "path" => %{"type" => "string", "description" => "Path relative to the project root"},
+          "path" => %{
+            "type" => "string",
+            "description" => "Path relative to the working root or in a registered worktree"
+          },
           "mode" => %{"type" => "string", "enum" => ["create", "replace"]},
           "content" => %{"type" => "string", "description" => "Complete new file content"},
           "expected_revision" => revision_schema()
@@ -376,7 +432,10 @@ defmodule MingaAgent.Tools do
       parameter_schema: %{
         "type" => "object",
         "properties" => %{
-          "path" => %{"type" => "string", "description" => "Path relative to the project root"},
+          "path" => %{
+            "type" => "string",
+            "description" => "Path relative to the working root or in a registered worktree"
+          },
           "expected_revision" => revision_schema(),
           "edits" => %{
             "type" => "array",
@@ -421,7 +480,10 @@ defmodule MingaAgent.Tools do
       parameter_schema: %{
         "type" => "object",
         "properties" => %{
-          "path" => %{"type" => "string", "description" => "Path relative to the project root"},
+          "path" => %{
+            "type" => "string",
+            "description" => "Path relative to the working root or in a registered worktree"
+          },
           "expected_revision" => revision_schema()
         },
         "required" => ["path", "expected_revision"]
@@ -458,21 +520,27 @@ defmodule MingaAgent.Tools do
   @spec mutate_file(Context.t(), map(), Minga.Buffer.FileMutation.operation()) ::
           {:ok, String.t() | MingaAgent.Tool.FileMutationResult.t()} | {:error, String.t()}
   defp mutate_file(context, args, operation) do
+    {context, path} = Context.for_path(context, args["path"])
     root = Path.expand(context.project_root)
-    {requested, canonical} = checked_tool_path!(root, args["path"], :both)
-    shown = Path.relative_to(requested, root)
+    {requested, canonical} = checked_tool_path!(root, path, :both)
+    shown = mutation_display_path(context, requested, args["path"])
     fallback_path = if operation == :delete, do: requested, else: canonical
 
     expected =
       if args["expected_revision"] == "absent", do: :absent, else: args["expected_revision"]
 
-    case ToolRouter.conditional_mutate(
-           context.router_context,
-           requested,
-           expected,
-           operation,
-           Context.file_mutation_options(context, shown)
-         ) do
+    result =
+      with :ok <- Minga.Project.WriteTarget.require_writable(root, [requested, canonical]) do
+        ToolRouter.conditional_mutate(
+          context.router_context,
+          requested,
+          expected,
+          operation,
+          Context.file_mutation_options(context, mutation_report_path(context, requested, shown))
+        )
+      end
+
+    case result do
       {:ok, %Minga.Buffer.FileMutation.Receipt{} = receipt} ->
         path = receipt.path || fallback_path
 
@@ -491,6 +559,27 @@ defmodule MingaAgent.Tools do
         {:error, mutation_refusal(fallback_path, shown, operation, reason)}
     end
   end
+
+  @spec mutation_display_path(Context.t(), String.t(), String.t()) :: String.t()
+  defp mutation_display_path(
+         %Context{router_context: %{project_view: %ProjectView{worktree_metadata: {_, _}}}},
+         _requested,
+         path
+       ),
+       do: path
+
+  defp mutation_display_path(context, requested, _path),
+    do: Path.relative_to(requested, context.project_root)
+
+  @spec mutation_report_path(Context.t(), String.t(), String.t()) :: String.t()
+  defp mutation_report_path(
+         %Context{router_context: %{project_view: %ProjectView{worktree_metadata: {_, _}}}},
+         requested,
+         _shown
+       ),
+       do: requested
+
+  defp mutation_report_path(_context, _requested, shown), do: shown
 
   @spec committed_text(
           String.t(),
@@ -529,6 +618,9 @@ defmodule MingaAgent.Tools do
   defp mutation_refusal(_path, shown, _operation, reason)
        when reason in [:changed_while_waiting, :stopped_while_waiting, :buffer_stopped],
        do: wait_refusal(shown, reason)
+
+  defp mutation_refusal(path, _shown, _operation, :git_metadata),
+    do: "Git metadata cannot be modified by file tools: #{path}"
 
   defp mutation_refusal(path, _shown, operation, reason) do
     case reason do
@@ -581,7 +673,7 @@ defmodule MingaAgent.Tools do
           "path" => %{
             "type" => "string",
             "description" =>
-              "Path to the directory, relative to the project root. Use \".\" for the project root."
+              "Directory path relative to the working root or in a registered worktree. Use \".\" for the working root."
           }
         },
         "required" => ["path"]
@@ -594,11 +686,10 @@ defmodule MingaAgent.Tools do
       context_requirements: [:tool_context],
       metadata: %{pack: :read_only_tools},
       build: fn context ->
-        root = context.project_root
-        router_ctx = context.router_context
-
         fn args ->
-          path = resolve_and_validate_path!(root, args["path"])
+          {context, path} = Context.for_path(context, args["path"])
+          path = resolve_and_validate_path!(context.project_root, path)
+          router_ctx = context.router_context
 
           result =
             case ToolRouter.list_directory(router_ctx, path) do
@@ -638,7 +729,7 @@ defmodule MingaAgent.Tools do
           "path" => %{
             "type" => "string",
             "description" =>
-              "Directory to search in, relative to the project root. Defaults to the project root."
+              "Directory to search, relative to the working root or in a registered worktree. Defaults to the working root."
           },
           "type" => %{
             "type" => "string",
@@ -660,12 +751,12 @@ defmodule MingaAgent.Tools do
       context_requirements: [:tool_context],
       metadata: %{pack: :read_only_tools},
       build: fn context ->
-        root = context.project_root
-        router_ctx = context.router_context
         process_backend = Map.get(context.metadata, :process_backend, SystemProcessBackend)
 
         fn args ->
-          path = resolve_and_validate_path!(root, args["path"] || ".")
+          {context, path} = Context.for_path(context, args["path"] || ".")
+          path = resolve_and_validate_path!(context.project_root, path)
+          router_ctx = context.router_context
 
           case ToolRouter.search_context(router_ctx, path) do
             {:ok, search} ->
@@ -706,7 +797,7 @@ defmodule MingaAgent.Tools do
           "path" => %{
             "type" => "string",
             "description" =>
-              "Directory to search in, relative to the project root. Defaults to the project root."
+              "Directory to search, relative to the working root or in a registered worktree. Defaults to the working root."
           },
           "glob" => %{
             "type" => "string",
@@ -731,12 +822,12 @@ defmodule MingaAgent.Tools do
       context_requirements: [:tool_context],
       metadata: %{pack: :read_only_tools},
       build: fn context ->
-        root = context.project_root
-        router_ctx = context.router_context
         process_backend = Map.get(context.metadata, :process_backend, SystemProcessBackend)
 
         fn args ->
-          path = resolve_and_validate_path!(root, args["path"] || ".")
+          {context, path} = Context.for_path(context, args["path"] || ".")
+          path = resolve_and_validate_path!(context.project_root, path)
+          router_ctx = context.router_context
 
           case ToolRouter.search_context(router_ctx, path) do
             {:ok, search} ->
@@ -762,16 +853,36 @@ defmodule MingaAgent.Tools do
     Spec.new!(
       name: "shell",
       description: """
-      Run a shell command in the project root directory. Returns the combined
-      stdout and stderr with a bounded 51KB preview and a stable fetch_output
-      reference to admitted raw output. Quota exhaustion and interruption are
-      explicit incomplete results. Commands time out after 30 seconds.
-      Use this for running tests, linters, git commands, etc.
+      Run a shell command in the session's working root. Returns the combined
+      stdout and stderr: the first 20KB and the last 30KB, with a marker where
+      the middle was left out and lines over 768 bytes cut, plus a stable
+      fetch_output reference to the full retained output (up to 16MB: the first
+      3MB and the last part). Commands time out after 300 seconds by default.
+      A command still running after 60 seconds moves to the background and the
+      call returns its job id; you are told when it ends.
+      Use this for running tests, linters, builds, git commands, etc.
       Use find and grep for broad file discovery and content search.
-      Do not use for interactive commands that require user input.
-      Pass background: true to start the command and return a job handle
-      immediately without waiting for completion. Use job_status and
-      job_output to inspect background jobs.
+      Pass background: true to start the command and return a job id at once.
+      Pass name to start a service (a dev server, a watcher) that runs until
+      it exits or is stopped, with no timeout; add ready with an output
+      pattern, a TCP port, or both, to wait up to 30 seconds for it to be ready.
+      Use job_status and job_output to inspect jobs without waiting,
+      job_input to write to a background job's or service's standard input,
+      and job_cancel to stop one. Foreground commands read no input.
+      To create, edit, delete or rename project files, use write_file,
+      edit_file and delete_file, not shell commands such as sed -i, echo >,
+      cat <<EOF, mv or rm: Minga tracks and attributes changes made through its
+      file tools, and a file a shell command changes shows up only as an
+      untracked change.
+      When the user has turned the command sandbox on, a command can read most
+      of the machine, write only the working root and the temporary directory,
+      and has no network. Such a command runs without asking. If a command
+      needs more, ask for it up front: network: true for network access,
+      write_paths for paths outside the writable ones, or unconfined: true to
+      run without the sandbox, always with a one-line reason. The user is asked
+      to approve that access first. If a command fails with a [sandbox: ...]
+      notice, run it again with the access it was denied and a reason; never
+      try to work around the sandbox another way.
       """,
       parameter_schema: %{
         "type" => "object",
@@ -782,12 +893,52 @@ defmodule MingaAgent.Tools do
           },
           "timeout" => %{
             "type" => "integer",
-            "description" => "Timeout in seconds (default: 30, max: 300)"
+            "description" =>
+              "Timeout in seconds (default: 300, max: 3600). Ignored for a service."
           },
           "background" => %{
             "type" => "boolean",
             "description" =>
-              "When true, start the command in the background and return a stable job handle immediately. Use job_status and job_output to inspect the result. Defaults to false."
+              "When true, start the command in the background and return a stable job id immediately. You are told when it ends. Defaults to false."
+          },
+          "name" => %{
+            "type" => "string",
+            "description" =>
+              "Start the command as a named service that runs until it exits or is stopped (no timeout, no restart). 1 to 48 letters, digits, dots, underscores or hyphens, starting with a letter or digit. Starting a name that is already running replaces it."
+          },
+          "ready" => %{
+            "type" => "object",
+            "description" =>
+              "For a service: what to wait for, up to 30 seconds, before the call returns. Give an output regex, a TCP port on 127.0.0.1, or both (both must pass). A service that is not ready in time keeps running.",
+            "properties" => %{
+              "pattern" => %{"type" => "string", "description" => "Regex matched against output"},
+              "port" => %{
+                "type" => "integer",
+                "description" =>
+                  "TCP port on 127.0.0.1 that accepts a connection. Refused when the sandbox gives the command its own network; use pattern then."
+              }
+            }
+          },
+          "network" => %{
+            "type" => "boolean",
+            "description" =>
+              "Ask for network access for this command when the sandbox is on. The user approves it first. Defaults to false."
+          },
+          "write_paths" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "description" =>
+              "Paths outside the working root and temporary directory this command needs to write, when the sandbox is on: /absolute, ~/home-relative or ./relative, with a trailing /** for a directory. The user approves them first."
+          },
+          "unconfined" => %{
+            "type" => "boolean",
+            "description" =>
+              "Ask to run this command without the sandbox, only when it cannot work inside it even with network or write_paths. The user approves it first, and it can be turned off. Defaults to false."
+          },
+          "reason" => %{
+            "type" => "string",
+            "description" =>
+              "One line saying why the command needs network, write_paths or unconfined. Shown to the user on the approval card."
           }
         },
         "required" => ["command"]
@@ -808,33 +959,172 @@ defmodule MingaAgent.Tools do
           timeout_secs = normalize_shell_timeout(args["timeout"])
           background? = args["background"] == true
 
-          with {:ok, cwd} <- ToolRouter.working_dir_result(router_ctx),
+          with {:ok, service} <- shell_service(args),
+               {:ok, access} <- requested_access(args),
+               {:ok, cwd} <- ToolRouter.working_dir_result(router_ctx),
                {:ok, env} <- ToolRouter.command_env_result(router_ctx) do
             shell_root = cwd || root
 
-            spec = %{
-              command: args["command"],
-              cwd: shell_root,
-              background?: background?,
-              timeout_secs: timeout_secs
-            }
+            spec =
+              Map.merge(
+                %{
+                  command: args["command"],
+                  cwd: shell_root,
+                  background?: background?,
+                  timeout_secs: timeout_secs
+                },
+                service
+              )
 
             shell_opts = [
               process_backend: process_backend,
               env: env,
               artifact_store: context.artifact_store,
-              capture_key: context.capture_key
+              capture_key: context.capture_key,
+              sandbox_access: access
             ]
 
             shell_opts = put_pinned_shell_check(shell_opts, context)
 
-            run_shell_job(job_session, spec,
-              shell_opts: shell_opts,
-              on_output: shell_output_callback,
-              context: context
-            )
+            with :ok <- check_port_observable(spec, process_backend) do
+              run_shell_job(job_session, spec,
+                shell_opts: shell_opts,
+                on_output: shell_output_callback,
+                context: context
+              )
+            end
           else
+            {:error, {:invalid_access, message}} -> {:error, "Command not run: " <> message}
+            {:error, reason} when is_binary(reason) -> {:error, reason}
             {:error, reason} -> {:error, inspect(reason)}
+          end
+        end
+      end
+    )
+  end
+
+  @service_name ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,47}\z/
+
+  # A name makes the call a service; `ready` only means something for a service. Everything is checked before the
+  # command is admitted, so a bad pattern or port never starts anything.
+  @spec shell_service(map()) :: {:ok, map()} | {:error, String.t()}
+  defp shell_service(%{"name" => name} = args) when is_binary(name) and name != "" do
+    with :ok <- check_service_name(name),
+         {:ok, ready} <- ready_condition(Map.get(args, "ready")) do
+      {:ok, %{name: name, ready: ready}}
+    end
+  end
+
+  defp shell_service(%{"ready" => ready}) when is_map(ready) and map_size(ready) > 0,
+    do: {:error, "ready applies only to a service: pass name as well."}
+
+  defp shell_service(_args), do: {:ok, %{}}
+
+  # The readiness probe connects from Minga, outside the sandbox. A confined command that cannot share the host's
+  # loopback would never look ready, so say so before it starts instead of reporting a false timeout.
+  @spec check_port_observable(map(), module()) :: :ok | {:error, String.t()}
+  defp check_port_observable(
+         %{ready: %{port: port}, command: command, cwd: cwd},
+         SystemProcessBackend
+       )
+       when is_integer(port) do
+    if SandboxResolver.enabled?() and hidden_listener?(cwd, command) do
+      {:error,
+       "ready.port cannot be observed: the sandbox gives this command its own network, so Minga cannot connect to port #{port}. Use ready.pattern on the line the server prints when it is ready instead."}
+    else
+      :ok
+    end
+  end
+
+  defp check_port_observable(_spec, _backend), do: :ok
+
+  @spec hidden_listener?(String.t(), String.t()) :: boolean()
+  defp hidden_listener?(cwd, command) do
+    case SandboxPolicy.for_workspace(cwd) do
+      {:ok, policy} -> not SandboxPolicy.host_reaches_listener?(policy, command)
+      {:error, _invalid} -> false
+    end
+  end
+
+  @spec check_service_name(String.t()) :: :ok | {:error, String.t()}
+  defp check_service_name(name) do
+    if Regex.match?(@service_name, name),
+      do: :ok,
+      else:
+        {:error,
+         "Invalid service name: use 1 to 48 letters, digits, dots, underscores or hyphens, starting with a letter or digit."}
+  end
+
+  @spec ready_condition(term()) :: {:ok, JobRecord.ready_condition() | nil} | {:error, String.t()}
+  defp ready_condition(nil), do: {:ok, nil}
+
+  defp ready_condition(ready) when is_map(ready) do
+    pattern = blank_to_nil(Map.get(ready, "pattern"))
+    port = Map.get(ready, "port")
+
+    cond do
+      pattern == nil and port == nil ->
+        {:ok, nil}
+
+      pattern != nil and not is_binary(pattern) ->
+        {:error, "ready.pattern must be a string."}
+
+      port != nil and not (is_integer(port) and port in 1..65_535) ->
+        {:error, "ready.port must be an integer from 1 to 65535."}
+
+      pattern != nil and match?({:error, _}, Regex.compile(pattern)) ->
+        {:error,
+         "ready.pattern is not a valid regex: #{inspect(elem(Regex.compile(pattern), 1))}"}
+
+      true ->
+        {:ok, %{pattern: pattern, port: port}}
+    end
+  end
+
+  defp ready_condition(_ready), do: {:error, "ready must be an object with pattern and/or port."}
+
+  @spec blank_to_nil(term()) :: term()
+  defp blank_to_nil(text) when is_binary(text),
+    do: if(String.trim(text) == "", do: nil, else: text)
+
+  defp blank_to_nil(other), do: other
+
+  @spec requested_access(map()) ::
+          {:ok, Access.t()} | {:error, {:invalid_access, String.t()}}
+  defp requested_access(args) do
+    case Access.from_args(args) do
+      {:ok, {access, _reason}} -> {:ok, access}
+      {:error, message} -> {:error, {:invalid_access, message}}
+    end
+  end
+
+  @spec set_worktree() :: Spec.t()
+  defp set_worktree do
+    Spec.new!(
+      name: "set_worktree",
+      description:
+        "Change this session's tool working directory to a registered Git worktree of the same project. Subsequent relative file paths, shell commands and Git tools use that checkout. Requires approval.",
+      parameter_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "path" => %{"type" => "string", "description" => "Path to the worktree root"}
+        },
+        "required" => ["path"]
+      },
+      source: :builtin,
+      category: :git,
+      approval_level: :ask,
+      capabilities: [:mutate_project],
+      context_requirements: [:tool_context],
+      build: fn context ->
+        fn args ->
+          case Map.get(context.metadata, :select_worktree) do
+            select when is_function(select, 1) ->
+              {_scoped, path} = Context.for_path(context, args["path"])
+              select.(path)
+
+            nil ->
+              {:error, "Changing worktrees is unavailable in this session."}
           end
         end
       end
@@ -886,6 +1176,23 @@ defmodule MingaAgent.Tools do
   end
 
   @spec start_job(pid(), JobRecord.t(), keyword()) :: {:ok, term()} | {:error, term()}
+  defp start_job(owner, %JobRecord{name: name} = record, opts) when is_binary(name) do
+    case JobOwner.start_service(owner, record, Keyword.fetch!(opts, :shell_opts)) do
+      {:running, readiness} ->
+        {:ok, service_started_text(record, readiness)}
+
+      {:settled, result, {outcome, exit_code}} ->
+        {:error,
+         "Service #{name} (#{record.id}) exited: #{outcome}#{exit_words(exit_code)}.\n" <>
+           result_view(result)}
+
+      {:error, reason} ->
+        {:error, "Failed to start service #{name}: #{inspect(reason)}"}
+    end
+  catch
+    :exit, reason -> {:error, "Shell job owner is unavailable: #{inspect(reason)}"}
+  end
+
   defp start_job(owner, %JobRecord{background?: true} = record, opts) do
     # A background job outlives this tool call, so it must not stream into the call's output.
     case JobOwner.start_background(owner, record, Keyword.fetch!(opts, :shell_opts)) do
@@ -907,6 +1214,9 @@ defmodule MingaAgent.Tools do
       {:error, reason} ->
         {:error, "Failed to start shell job: #{inspect(reason)}"}
 
+      {:backgrounded, id} ->
+        backgrounded_output(id)
+
       {:settled, result, verdict} ->
         case retained_process_result(result, Keyword.fetch!(opts, :context)) do
           {tag, %Output{} = output} -> {tag, Output.with_job_verdict(output, verdict)}
@@ -916,6 +1226,46 @@ defmodule MingaAgent.Tools do
   catch
     :exit, reason -> {:error, "Shell job owner is unavailable: #{inspect(reason)}"}
   end
+
+  @spec service_started_text(JobRecord.t(), JobRecord.readiness()) :: String.t()
+  defp service_started_text(%JobRecord{name: name, id: id}, readiness) do
+    state =
+      case readiness do
+        :none -> "running (no readiness condition was given)"
+        :ready -> "running and ready"
+        :timed_out -> "running but not ready after 30 seconds; it was left running"
+      end
+
+    "Service #{name} started as #{id}: #{state}.\n" <>
+      "Use job_output(\"#{id}\") to read its output, job_input to write to it, and job_cancel to stop it. You are told when it exits."
+  end
+
+  # The call's own capture key holds the job's output capture, which keeps streaming, so the handle is returned as an
+  # unretained output instead of being stored under the same key.
+  @spec backgrounded_output(JobRecord.id()) :: {:ok, Output.t()} | {:error, String.t()}
+  defp backgrounded_output(id) do
+    text =
+      "The command was still running after 60 seconds, so it moved to the background as job #{id}. " <>
+        "Use job_output(\"#{id}\") to read its output so far and job_cancel to stop it. You are told when it ends."
+
+    {:ok, range} =
+      MingaAgent.Tool.Output.Range.new(:full, :bytes, 0, byte_size(text), byte_size(text))
+
+    case Output.new(text, :complete, range) do
+      {:ok, output} -> {:ok, output}
+      {:error, :invalid_output} -> {:error, text}
+    end
+  end
+
+  @spec exit_words(integer() | nil) :: String.t()
+  defp exit_words(nil), do: ""
+  defp exit_words(code), do: ", exit #{code}"
+
+  @spec result_view(term()) :: String.t()
+  defp result_view({_tag, %Output{view: view}}), do: view
+  defp result_view({_tag, text}) when is_binary(text), do: text
+  defp result_view({:error, {:incomplete, _reason, text}}) when is_binary(text), do: text
+  defp result_view(_result), do: ""
 
   @spec job_admission_message(admission_error()) :: String.t()
   defp job_admission_message({:job_limit, :session, limit}),
@@ -967,9 +1317,11 @@ defmodule MingaAgent.Tools do
     Spec.new!(
       name: "job_output",
       description: """
-      Retrieve the output of a finished shell job. Returns a bounded preview
-      and, when the output was retained, a reference to pass to fetch_output
-      for exact byte ranges of the full output. The job must have finished.
+      Read a shell job's output. For a running job or service, returns the
+      live view so far (the first 20KB and the last 30KB). For a finished job,
+      returns a bounded preview and, when the output was retained, a reference
+      to pass to fetch_output for the full output. Reading never waits and
+      never consumes the notice you get when a background job ends.
       """,
       parameter_schema: job_id_schema(),
       source: :builtin,
@@ -983,9 +1335,8 @@ defmodule MingaAgent.Tools do
 
         fn args ->
           case fetch_job(job_session, args["job_id"]) do
-            {:ok, %JobRecord{status: :running}} ->
-              {:error,
-               "Job is still running. Wait for completion or use job_status to check progress."}
+            {:ok, %JobRecord{status: :running} = record} ->
+              live_job_output(job_session, record)
 
             {:ok, record} ->
               {:ok, format_job_output(record)}
@@ -998,13 +1349,114 @@ defmodule MingaAgent.Tools do
     )
   end
 
+  @spec live_job_output(GenServer.server(), JobRecord.t()) :: {:ok, String.t()}
+  defp live_job_output(session, %JobRecord{id: id} = record) do
+    view =
+      case MingaAgent.Session.job_live_output(session, id) do
+        {:ok, "", _summary} -> "(no output yet)"
+        {:ok, view, _summary} -> view
+        {:error, :job_not_found} -> "(the job just ended; call job_output again for its result)"
+      end
+
+    {:ok,
+     Enum.join(
+       ["Job: #{id}", "Status: #{live_status(record)} (still running; output so far)", view],
+       "\n"
+     )}
+  catch
+    :exit, _reason -> {:ok, "Job: #{id}\nStatus: running\n(the session is not responding)"}
+  end
+
+  @spec live_status(JobRecord.t()) :: String.t()
+  defp live_status(%JobRecord{readiness: :ready}), do: "running, ready"
+  defp live_status(%JobRecord{readiness: :waiting}), do: "running, waiting to be ready"
+  defp live_status(%JobRecord{readiness: :timed_out}), do: "running, not ready in time"
+  defp live_status(%JobRecord{}), do: "running"
+
+  @spec job_input() :: Spec.t()
+  defp job_input do
+    Spec.new!(
+      name: "job_input",
+      description: """
+      Write text to the standard input of a running background job or
+      service. Pass close: true to close its input afterwards (end of file).
+      Foreground commands read no input. Input sent before the command starts
+      is held until it does. Input waits in a 1 MiB buffer while the command
+      is not reading; input that would overflow it is dropped.
+      """,
+      parameter_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "job_id" => %{"type" => "string", "description" => "The job id returned by shell"},
+          "input" => %{
+            "type" => "string",
+            "description" => "Text to write; include a trailing newline to send a line"
+          },
+          "close" => %{
+            "type" => "boolean",
+            "description" => "Close the job's input after writing. Defaults to false."
+          }
+        },
+        "required" => ["job_id", "input"]
+      },
+      source: :builtin,
+      category: :shell,
+      approval_level: :ask,
+      capabilities: [:run_shell],
+      context_requirements: [:tool_context],
+      build: fn context ->
+        job_session = job_session(context)
+
+        fn args ->
+          send_job_input(job_session, args["job_id"], args["input"], args["close"] == true)
+        end
+      end
+    )
+  end
+
+  @max_job_input_bytes 65_536
+
+  @spec send_job_input(GenServer.server() | nil, term(), term(), boolean()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp send_job_input(nil, _job_id, _input, _close?), do: {:error, @no_job_session}
+
+  defp send_job_input(_session, _job_id, input, _close?)
+       when not is_binary(input) or byte_size(input) > @max_job_input_bytes,
+       do: {:error, "input must be a string of at most #{@max_job_input_bytes} bytes."}
+
+  defp send_job_input(session, job_id, input, close?) when is_binary(job_id) do
+    case MingaAgent.Session.send_job_input(session, job_id, input, close?) do
+      :ok ->
+        closed = if close?, do: " and closed its input", else: ""
+        {:ok, "Wrote #{byte_size(input)} bytes to #{job_id}#{closed}."}
+
+      {:error, :job_not_found} ->
+        {:error, "Job not found: #{job_id}"}
+
+      {:error, :already_terminal} ->
+        {:error, "Job already finished. Use job_output to read its result."}
+
+      {:error, :no_input} ->
+        {:error,
+         "#{job_id} was started in the foreground and reads no input. Start it with background: true or a name to write to it."}
+
+      {:error, :input_closed} ->
+        {:error, "#{job_id} no longer reads input."}
+    end
+  catch
+    :exit, _reason -> {:error, job_admission_message(:session_unavailable)}
+  end
+
+  defp send_job_input(_session, job_id, _input, _close?),
+    do: {:error, "Job not found: #{inspect(job_id)}"}
+
   @spec job_cancel() :: Spec.t()
   defp job_cancel do
     Spec.new!(
       name: "job_cancel",
       description: """
-      Cancel a running shell job. The job's process tree is terminated and
-      the job transitions to the cancelled terminal state.
+      Stop a running shell job or service. Its process group gets TERM, then
+      KILL one second later, and the job ends as cancelled.
       """,
       parameter_schema: job_id_schema(),
       source: :builtin,
@@ -1078,16 +1530,24 @@ defmodule MingaAgent.Tools do
 
     [
       "Job: #{record.id}",
-      "Status: #{JobRecord.status_name(record)}",
+      if(record.name, do: "Service: #{record.name}"),
+      "Status: #{status_words(record)}",
       "Command: #{record.command}",
       "Started: #{DateTime.to_iso8601(record.started_at)}",
       "Elapsed: #{elapsed_ms}ms",
       if(exit_code != nil, do: "Exit code: #{exit_code}"),
-      "Mode: #{mode}"
+      "Mode: #{mode}",
+      if(JobRecord.running?(record),
+        do: "Input: #{if record.input?, do: "open (job_input writes to it)", else: "none"}"
+      )
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n")
   end
+
+  @spec status_words(JobRecord.t()) :: String.t()
+  defp status_words(%JobRecord{status: :running} = record), do: live_status(record)
+  defp status_words(record), do: Atom.to_string(JobRecord.status_name(record))
 
   # The reference is printed in the exact shape fetch_output accepts.
   @spec format_job_output(JobRecord.t()) :: String.t()
@@ -1121,67 +1581,6 @@ defmodule MingaAgent.Tools do
     )
   end
 
-  @spec subagent() :: Spec.t()
-  defp subagent do
-    Spec.new!(
-      name: "subagent",
-      description: """
-      Spawn a child agent to work on a subtask. By default this is foreground:
-      the parent waits and receives the result of the child's first request.
-      Pass background: true for long-running independent work. Background mode
-      returns immediately with a stable session handle, keeps the child chat
-      available, and reports completion or failure through normal agent notifications.
-      """,
-      parameter_schema: %{
-        "type" => "object",
-        "properties" => %{
-          "task" => %{
-            "type" => "string",
-            "description" => "Description of the task for the subagent to complete"
-          },
-          "model" => %{
-            "type" => "string",
-            "description" =>
-              "Model to use for the subagent (e.g., \"anthropic:claude-sonnet-4-20250514\"). Defaults to the parent's model."
-          },
-          "background" => %{
-            "type" => "boolean",
-            "description" =>
-              "When true, return immediately with a stable child session handle instead of waiting for the final response. Defaults to false."
-          },
-          "isolation" => %{
-            "type" => "string",
-            "enum" => ["worktree"],
-            "description" =>
-              "When set to worktree, use a fresh Git worktree for the child. Clean, unchanged worktrees are removed when the child stops."
-          }
-        },
-        "required" => ["task"]
-      },
-      source: :builtin,
-      category: :agent,
-      approval_level: :auto,
-      capabilities: [:spawn_agent],
-      context_requirements: [:tool_context],
-      build: fn context ->
-        root = context.project_root
-        parent_session = Map.get(context.metadata, :parent_session)
-
-        fn args ->
-          Subagent.execute(args["task"],
-            project_root: root,
-            model: args["model"],
-            background: args["background"] == true,
-            isolation: args["isolation"],
-            parent_session: parent_session,
-            session_invocation: context.session_invocation,
-            parent_task_id: context.session_id
-          )
-        end
-      end
-    )
-  end
-
   # ── Git tools ────────────────────────────────────────────────────────────────
 
   @spec git_status() :: Spec.t()
@@ -1203,8 +1602,11 @@ defmodule MingaAgent.Tools do
       capabilities: [:git_read],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-        fn _args -> GitTools.status(root) |> retained_process_result(context) end
+        fn _args ->
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
+            GitTools.status(cwd || context.project_root) |> retained_process_result(context)
+          end
+        end
       end
     )
   end
@@ -1236,13 +1638,16 @@ defmodule MingaAgent.Tools do
       capabilities: [:git_read],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-
         fn args ->
+          {context, path} = git_file_scope!(context, args["path"])
+
           opts = []
-          opts = if args["path"], do: [{:path, args["path"]} | opts], else: opts
+          opts = if path, do: [{:path, path} | opts], else: opts
           opts = if args["staged"], do: [{:staged, args["staged"]} | opts], else: opts
-          GitTools.diff(root, opts) |> retained_process_result(context)
+
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
+            GitTools.diff(cwd || context.project_root, opts) |> retained_process_result(context)
+          end
         end
       end
     )
@@ -1275,13 +1680,15 @@ defmodule MingaAgent.Tools do
       capabilities: [:git_read],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-
         fn args ->
+          {context, path} = git_file_scope!(context, args["path"])
           opts = []
           opts = if args["count"], do: [{:count, args["count"]} | opts], else: opts
-          opts = if args["path"], do: [{:path, args["path"]} | opts], else: opts
-          GitTools.log(root, opts) |> retained_process_result(context)
+          opts = if path, do: [{:path, path} | opts], else: opts
+
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
+            GitTools.log(cwd || context.project_root, opts) |> retained_process_result(context)
+          end
         end
       end
     )
@@ -1311,11 +1718,12 @@ defmodule MingaAgent.Tools do
       capabilities: [:git_mutate],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-
         fn args ->
           paths = args["paths"] || []
-          GitTools.stage(root, paths)
+
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
+            GitTools.stage(cwd || context.project_root, paths)
+          end
         end
       end
     )
@@ -1345,13 +1753,22 @@ defmodule MingaAgent.Tools do
       capabilities: [:git_mutate],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-
         fn args ->
-          GitTools.commit(root, args["message"])
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
+            GitTools.commit(cwd || context.project_root, args["message"])
+          end
         end
       end
     )
+  end
+
+  @spec git_file_scope!(Context.t(), String.t() | nil) :: {Context.t(), String.t() | nil}
+  defp git_file_scope!(context, nil), do: {context, nil}
+
+  defp git_file_scope!(context, path) do
+    {context, path} = Context.for_path(context, path)
+    path = checked_tool_path!(context.project_root, path, :requested)
+    {context, Path.relative_to(path, context.project_root)}
   end
 
   # ── Memory tools ──────────────────────────────────────────────────────────────
@@ -1788,8 +2205,8 @@ defmodule MingaAgent.Tools do
   # ── Shell execution ───────────────────────────────────────────────────────
 
   @spec normalize_shell_timeout(term()) :: pos_integer()
-  defp normalize_shell_timeout(value) when is_integer(value), do: value |> max(1) |> min(300)
-  defp normalize_shell_timeout(_value), do: 30
+  defp normalize_shell_timeout(value) when is_integer(value), do: value |> max(1) |> min(3_600)
+  defp normalize_shell_timeout(_value), do: 300
 
   # ── Diagnostic feedback ──────────────────────────────────────────────────────
 

@@ -124,7 +124,8 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
     eventually(
       ctx,
       "expected the second press to be queued behind the first message",
-      fn _state -> Session.get_queued_messages(session) == {["second"], []} end
+      # ↩ while Minga works queues the next message, as in Claude Code (#5242); ⌃↩ would steer instead.
+      fn _state -> Session.get_queued_messages(session) == {[], ["second"]} end
     )
 
     await_prompt(ctx, "")

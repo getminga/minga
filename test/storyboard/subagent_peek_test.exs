@@ -71,7 +71,7 @@ defmodule Minga.Storyboard.SubagentPeekTest do
     assert Session.model(session).ui.agent_chat.prompt == "parent draft"
     session = Session.press(session, "esc")
 
-    session = Session.click(session, {:subagent_started, "Started Editorial and Jargon Roaster"})
+    session = Session.click(session, {:subagent_started, "Started 4 subagents"})
 
     %{window_id: window, token: first, siblings: [_, {second, _, _} | _]} =
       Session.model(session).ui.subagent_peek.pane
@@ -201,7 +201,7 @@ defmodule Minga.Storyboard.SubagentPeekTest do
     refute Model.open?(Session.model(pointer), :agent_chat)
 
     pointer
-    |> Session.press("SPC a a")
+    |> Session.press("SPC a l")
     |> Session.click({:tasks_row, "Editorial and Jargon Roaster", "select"})
     |> Session.click({:tasks_row, "Fact-Check Auditor", "i"})
     |> assert_second_child()

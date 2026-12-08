@@ -35,9 +35,7 @@ public struct MinibufferView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            if state.isNewTask {
-                newTaskControls
-            } else if state.hasCandidates && state.mode != .reviewConfirm {
+            if !state.isNewTask && state.hasCandidates && state.mode != .reviewConfirm {
                 candidateList
             }
 
@@ -66,6 +64,11 @@ public struct MinibufferView: View {
             } else {
                 inputBar
             }
+
+            // New task asks for the goal first; its attached context and controls follow it.
+            if state.isNewTask {
+                newTaskControls
+            }
         }
         .background {
             theme.popupBg
@@ -87,32 +90,29 @@ public struct MinibufferView: View {
         }
     }
 
-    /// New Task keeps the same two candidate-row heights as a normal text prompt.
-    private var newTaskControls: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Spacing.md) {
-                Text(state.context)
-                    .font(Typography.font(.small, design: .monospaced))
-                    .foregroundStyle(theme.popupFg)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel("Captured context: \(state.context)")
-                if let context = state.candidates.first(where: { $0.itemID == "Context" }) {
-                    newTaskAction(context)
-                }
-            }
-            .padding(.horizontal, Spacing.lg)
-            .frame(height: candidateHeight)
-            HStack(spacing: Spacing.md) {
-                Spacer(minLength: 0)
-                ForEach(state.candidates.filter { $0.itemID != "Context" }) { candidate in
-                    newTaskAction(candidate)
-                }
-            }
-            .padding(.horizontal, Spacing.lg)
-            .frame(height: candidateHeight)
+    /// The controls New task offers, in the board's reading order: @ Add context, Start, Cancel.
+    private var newTaskActions: [MinibufferCandidate] {
+        ["Context", "Start", "Cancel"].compactMap { id in
+            state.candidates.first(where: { $0.itemID == id })
         }
+    }
+
+    /// One row under the goal: the attached context chips, then the controls.
+    private var newTaskControls: some View {
+        HStack(spacing: Spacing.md) {
+            Text(state.context)
+                .font(Typography.font(.small, design: .monospaced))
+                .foregroundStyle(theme.popupFg)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel("Attached context: \(state.context)")
+            ForEach(newTaskActions) { candidate in
+                newTaskAction(candidate)
+            }
+        }
+        .padding(.horizontal, Spacing.lg)
+        .frame(height: candidateHeight)
     }
 
     private func newTaskAction(_ candidate: MinibufferCandidate) -> some View {
@@ -120,12 +120,13 @@ public struct MinibufferView: View {
         return Button {
             activate(candidate, offeredGeneration: generation)
         } label: {
+            // Key first, as the board writes it: "↩ Start", "esc Cancel".
             HStack(spacing: Spacing.xs) {
-                Text(candidate.label)
                 if !candidate.annotation.isEmpty {
                     Text(candidate.annotation)
                         .font(Typography.font(.small, design: .monospaced))
                 }
+                Text(candidate.label)
             }
             .foregroundStyle(theme.popupFg)
             .fixedSize(horizontal: true, vertical: false)
@@ -157,10 +158,11 @@ public struct MinibufferView: View {
             ReviewChoice(id: .init(generation: offeredGeneration, itemID: $0.itemID), candidate: $0)
         }
         return VStack(alignment: .leading, spacing: Spacing.sm) {
-            Text(state.prompt)
+            Text(state.prompt + state.input)
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.popupFg)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: Spacing.md) {
                 Spacer(minLength: 0)
                 ForEach(choices) { choice in
@@ -169,9 +171,9 @@ public struct MinibufferView: View {
                         activate(candidate, offeredGeneration: choice.id.generation)
                     } label: {
                         HStack(spacing: Spacing.xs) {
-                            Text(candidate.label)
                             Text(candidate.annotation)
                                 .font(Typography.font(.small, design: .monospaced))
+                            Text(candidate.label)
                         }
                     }
                     .buttonStyle(.bordered)

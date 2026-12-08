@@ -147,14 +147,14 @@ M_CODE=[(232,f'{kw("@spec")} workspace_agent_status({mod("Workspace")}.t()) :: {
 rows="".join(mrow(n,t,m) for n,t,m in M_CODE)
 arrow='<svg width="14" height="20" viewBox="0 0 14 20" style="position:absolute;left:216px;top:43px"><path d="M1 1 L1 15 L5 11 L8 18 L10 17 L7 10 L12 10 Z" fill="#fff" stroke="#000" stroke-width="1"/></svg>'
 attrib=pop(psec(f'<div style="display:flex;align-items:center;gap:8px">{B.st("Working",13)}<span style="color:#b98cf0;font-weight:700">Minga</span><span style="color:#8f8d88">wrote these 4 lines · 4 min ago</span></div><div style="margin-top:5px;color:#c9c7c2">Task: Show the plan limit instead of “rate limited”</div><div style="margin-top:2px;color:#8f8d88">Change 1 of 2 · unreviewed</div>',border=False)
- +afoot(("Open conversation","↩"),("Actions","g.")),236,53,400)
+ +afoot(("Open agent","↩"),("Actions","g.")),236,53,400)
 ma=macwin(area(rows,attrib+arrow)+modeline(file="chrome_state.ex",right="Elixir",pos="233:4"),title="chrome_state.ex",path="lib/minga_editor/session",w=684,h=330)
 def tip(text,left): return f'<div style="position:absolute;left:{left}px;bottom:30px;padding:5px 9px;background:#2a2b32;border:1px solid rgba(255,255,255,0.12);border-radius:6px;box-shadow:0 8px 20px rgba(0,0,0,0.5);font-size:12px;color:#dcdce2;white-space:nowrap">{text}</div>'
 def strip(tipx,tiptext,hl):
     segs=[("needs",f'<span style="display:flex;align-items:center;gap:6px;color:#f2b544">{B.st("Needs you",12)}1 needs you</span>'),("file",'<span style="color:#ecebe8;font-weight:600">chrome_state.ex</span>'),("change",'<span style="color:#b98cf0">change 1/2</span>'),("minga",f'<span style="display:flex;align-items:center;gap:6px;color:#a5a39e">{B.st("Waiting",12)}Minga waiting</span>')]
     inner="".join(seg(h,"background:rgba(255,255,255,0.08);border-radius:5px;" if n==hl else "") for n,h in segs)
     return f'<div style="position:relative;width:684px;height:96px;border-radius:8px;overflow:visible;background:#1e1f24;border:1px solid #2e3038"><div style="position:absolute;left:0;right:0;bottom:0;height:26px;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e;border-radius:0 0 8px 8px">{mode_pill()}{inner}</div>{tip(tiptext,tipx)}</div>'
-s1=strip(70,f'1 task needs you · {mono("SPC a a","#c9c7c2")}',"needs")
+s1=strip(70,f'1 agent needs you · {mono("SPC a l","#c9c7c2")}',"needs")
 s2=strip(250,f'change 1 of 2 from “Show the plan limit…” · {mono("]h","#c9c7c2")} next',"change")
 s3=strip(330,f'{B.st("Waiting",12)} Waiting · rate limited, retry in 40 s',"minga").replace(B.st("Waiting",12)+" Waiting",'<span style="display:inline-flex;align-items:center;gap:6px">'+B.st("Waiting",12)+' Waiting</span>',1)
 right=f'<div style="display:flex;flex-direction:column;gap:8px">{s1}{s2}{s3}</div>'
@@ -164,36 +164,37 @@ TM=[(232,"@spec workspace_agent_status(Workspace.t())","head"),(233,"defp worksp
 for i,(n,t,m) in enumerate(TM): trow(g1,i,n,t,m,bg=("#25262d" if n==233 else None))
 def f3(d):
     d.segs(1,2,[("◐ ",G.PURPLED),("Minga",G.PURPLE,None,"b"),(" wrote these 4 lines · 4m",G.DIM)])
-    d.put(2,2,"Task: Show the plan limit instead of …",G.CODE)
+    d.put(2,2,"Agent: Show the plan limit instead of …",G.CODE)
     d.put(3,2,"Change 1 of 2 · unreviewed",G.DIM)
-tpop(g1,2,12,5,46,[("K",G.SUB),("  Minga",G.PURPLE,"b")],None,f3,bottom_right=tfoot(("Open conversation","↩"),("Actions","g.")))
-g1.fill(TH-3,0,62,"#1b1c21"); g1.segs(TH-3,1,[("1 task needs you · ",G.TXT,"#1b1c21"),("SPC a a",G.PURPLE,"#1b1c21","b"),("   (mouse over the segment)",G.DIM,"#1b1c21")])
-tmode(g1,TH-2,"NORMAL",[(" ◉ 1 ",G.AMBER,"#3a3120","b"),(" chrome_state.ex ",G.TXT,"#30313a","b"),(" change 1/2 ",G.PURPLE,"#2e2840"),(" ○ ",G.SUB,"#25262c")]," 233:4 ")
-g1.c[TH-2][1][2]=g1.c[TH-2][1][2]
-write("Batch7_hover_minga_and_chrome.dc.html",board("Batch 7: hover on Minga's lines and the modeline",("Hover beyond code","the same surface explains Minga's work and every piece of chrome"),mac,"",tterm(g1,"TUI","K on a Minga line; modeline hover writes to the echo row"),
- [("Minga line: K or dwell","minga.hover.attribution"),("attribution: g.","minga.act_menu (target: this change)"),("attribution: ↩","minga.conversation"),("modeline Needs you: click","minga.tasks.needs_you"),("modeline change 1/2: click","minga.review.in_file (jumps to the change)"),("modeline Minga: click","minga.conversation"),("any: move away or esc","edit.plain")],
- "Tooltips on chrome are one line: what it means, then the key. In the TUI there is no floating tooltip for chrome: when the terminal reports mouse motion, the text appears in the echo row, so nothing ever covers the code. State glyph tooltips always include the reason and time, never just the state word."))
+tpop(g1,2,12,5,46,[("K",G.SUB),("  Minga",G.PURPLE,"b")],None,f3,bottom_right=tfoot(("Open agent","↩"),("Actions","g.")))
+tmode(g1,TH-2,"NORMAL",[("◉ Needs you",G.AMBER,"#25262c","b"),("chrome_state.ex",G.TXT,"#25262c","b"),("change 1/2",G.PURPLE,"#25262c")],"233:4")
+g2=G.Grid(80,TH)
+for i,(n,t,m) in enumerate(TM): trow(g2,i,n,t,m,bg=("#25262d" if n==233 else None))
+tmode(g2,TH-2,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b"),("project…rch.ex ●",G.TXT,"#25262c","b"),("change 1/2",G.PURPLE,"#25262c"),("◐ 2/3",G.PURPLE,"#25262c"),(" 1 agent needs you ·",G.TXT,"#25262c"),("SPC a l",G.PURPLE,"#25262c","b")],"")
+tui=f'<div style="display:flex;gap:12px">{tterm(g1,"TUI","K on a Minga line")}{tterm(g2,"TUI 80 columns","modeline hover uses the separated echo lane")}</div>'
+write("Batch7_hover_minga_and_chrome.dc.html",board("Batch 7: hover on Minga's lines and the modeline",("Hover beyond code","the same surface explains Minga's work and every piece of chrome"),mac,"",tui,
+ [("Minga line: K or dwell","minga.hover.attribution"),("attribution: g.","minga.act_menu (target: this change)"),("attribution: ↩","minga.conversation"),("modeline Needs you: click","minga.tasks.needs_you"),("modeline change 1/2: click","minga.review.in_file (jumps to the change)"),("modeline Minga: click","minga.conversation"),("modeline: esc or move away","edit.working")],
+ "Tooltips on chrome are one line: what it means, then the key. In the TUI pointer motion places the hint in the existing modeline echo area, with a wider gap than between chips. Compact facts keep their count, file identity, change and plan step. When the whole hint cannot fit, Inspect modeline preserves access to the exact fact. Escape or pointer departure restores the resting row; no extra row or floating tooltip covers the source."))
 
 # ===== 3. act menu on a Minga change
 rows="".join(mrow(n,t,m,bg="rgba(164,99,230,0.06)" if m else "") for n,t,m in M_CODE)
-items=[sep("This change"),item("y","Keep","SPC a y","accept 4 lines",sel=True),item("=","Show diff","SPC g d"),item("o","Open conversation","SPC a v"),item("n","Reject","SPC a d","removes 4 lines, restores 1"),
+items=[sep("This change"),item("y","Keep","SPC a y","accept 4 lines",sel=True),item("=","Show diff"),item("o","Open agent"),item("n","Reject","SPC a d","removes 4 lines, restores 1"),
        sep("Anywhere"),item("l","Copy file:line link"),item("a","Ask Minga about this","SPC a ?")]
 GLW=B.st("Waiting",13); META_CH=f'<span style="display:inline-flex;align-items:center;gap:5px">· 4 lines ·{B.st("Waiting",11)}unreviewed</span>'
 DEC_CH=("decision",[("y","Keep","accept 4 lines","SPC a y",True),("n","Reject","removes 4 lines, restores 1","SPC a d",False)])
-GR_CH=[("This change",[("=","Show diff"),("o","Open conversation","","SPC a v")]),("Anywhere",[("l","Copy file:line link"),("?","Ask Minga about this","","SPC a ?")])]
+GR_CH=[("This change",[("=","Show diff"),("o","Open agent")]),("This file",[("l","Copy file:line link"),("d","Attach file diagnostics to Agent draft","","SPC a x d")]),("Anywhere",[("a","Ask Minga about this","","SPC a ?")])]
 menu=menuA(GLW,"Minga's change 1 of 2",META_CH,"minga",DEC_CH,GR_CH,w=470,left=150,top_px=92)
 m1=macwin(area(rows.replace('<span class="code">','<span class="code">',1),menu,h=366)+modeline(file="chrome_state.ex",right="Elixir",pos="232:1"),title="chrome_state.ex",path="lib/minga_editor/session",w=684,h=430)
-items2=[item("o","Open conversation","SPC a v",sel=True),item("l","Copy file:line link")]
-menu2=menuA(GLW,"Minga's change 1 of 2",META_CH,"minga",None,[("",[("o","Open conversation","","SPC a v",True),("l","Copy file:line link")])],w=470,left=150,top_px=92,filt="op")
+menu2=menuA(GLW,"Minga's change 1 of 2",META_CH,"minga",None,[("This change",[("o","Open agent","","",True)]),("This file",[("l","Copy file:line link")])],w=470,left=150,top_px=92,filt="op")
 m2=macwin(area(rows,menu2)+modeline(file="chrome_state.ex",right="Elixir",pos="232:1"),title="chrome_state.ex",path="lib/minga_editor/session",w=684,h=380)
-mac=f'<div style="display:flex;gap:24px">{labeled("g. on a Minga change","the likely action is preselected; letters run an action; destructive last",m1)}{labeled("Typing filters","“op” leaves two actions; ↩ runs the highlighted one",m2)}</div>'
+mac=f'<div style="display:flex;gap:24px">{labeled("g. on a Minga change","the likely action is preselected; letters run an action; destructive last",m1)}{labeled("Typing filters","“op” leaves two matches; open the highlighted captured agent with ↩",m2)}</div>'
 g1=G.Grid(62,TH)
 for i,(n,t,m) in enumerate(TM): trow(g1,i,n,t,m)
 tmenuA(g1,5,6,52,"minga",[("○ ",G.SUB),("Minga's change 1 of 2",G.TXT,"b"),(" · 4 lines",G.DIM)],DEC_CH,GR_CH)
 tmode(g1,TH-2,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" change 1/2 ",G.PURPLE,"#2e2840")]," 232:1 ")
 write("Batch7_act_change.dc.html",board("Batch 7: the act menu on a Minga change",("g. (or ⌃. or right-click)","one menu for whatever is under the cursor; the BEAM decides what it offers"),mac,"",tterm(g1,"TUI","the same menu as a Lip Gloss layer at the cursor"),
- [("y / ↩ on Keep","minga.review.in_file (change kept; cursor to the next change)"),("=","minga.review.diff_inline"),("o","minga.conversation"),("n","minga.review.in_file (change rejected)"),("l","edit.plain (link copied, echo confirms)"),("?","minga.inline_ask"),("typing","minga.act_menu (filtered)"),("esc","edit.plain")],
- "Each row shows the letter that runs it inside the menu and, on the right, the key that runs it without the menu, so the menu teaches the direct keys. Consequences are written next to the action (“removes 4 lines, restores 1”). Destructive actions sit last in their group and are never preselected. The header always names the target, so you know what you are acting on."))
+ [("y / ↩ on Keep","minga.review.in_file (change kept; cursor to the next change)"),("=","minga.review.diff_inline"),("o","minga.conversation"),("n","minga.review.in_file (change rejected)"),("l","edit.plain (link copied, echo confirms)"),("a","minga.inline_ask"),("typing","minga.act_menu (filtered)"),("esc","edit.plain")],
+ "Each row shows its local action key, and teaches a direct key only when it applies to the same captured target. Open agent opens the change's agent, not a different remembered agent. Blame this line is available when GitExtended supplies it. Destructive actions sit last and are never preselected. The header always names the target, so you know what you are acting on; when two or more agents have edits in the same buffer, the twist handle menu names the owning agent's short goal label (Minga · goal) alongside Keep, Reject, Show Diff and Open."))
 
 # ===== 4. act menu on other targets + right-click
 def miniA(title,html,w=262,h=286):
@@ -201,7 +202,7 @@ def miniA(title,html,w=262,h=286):
 FILE_A=lambda left=0,top=0,w=262: menuA("","retry.ex","· lib/minga_agent","neutral",("primary",("↩","Open","","")),[("This file",[("v","Open in split","","⌃V"),("r","Rename…"),("p","Copy path"),("a","Ask Minga about it","","SPC a ?"),("D","Delete…","to Trash")])],w=w,left=left,top_px=top,compact=True,foot=False)
 c1=miniA("A diagnostic",menuA(B.st("Failed",13),"Error","· after_ms/2 undefined","failure",("primary",("f","Fix: call after_ms/1","edits 1 line","")),[("This diagnostic",[("m","Ask Minga to fix","","SPC a ?"),("c","Copy message"),("d","Open docs","","K K")]),("Anywhere",[("l","Copy file:line link")])],w=262,compact=True,foot=False))
 c2=miniA("A file row in the tree",FILE_A())
-c3=miniA("A task row in the drawer",menuA(B.st("Working",13),"Show the plan limit…","· working","minga",("primary",("↩","Open conversation","","")),[("This task",[("i","Inspect","","SPC a i"),("o","Show output"),("r","Retry"),("x","Stop","after this step","⌘.")])],w=262,compact=True,foot=False))
+c3=miniA("An agent row in the drawer",menuA(B.st("Working",13),"Show the plan limit…","· working","minga",("primary",("↩","Open agent","","")),[("This agent",[("i","Inspect","","SPC a i"),("o","Show output"),("r","Retry"),("x","Stop","after this step","⌘.")])],w=262,compact=True,foot=False))
 c4=miniA("A terminal command block",menuA(B.st("Failed",13),"mix test","· exit 2 · 2.3 s","failure",("primary",("f","Ask Minga to fix","output attached","")),[("This command",[("y","Copy output","","yic"),("r","Rerun"),("Q","Send to quickfix"),("c","Copy command")])],w=262,compact=True,foot=False))
 PTR='<svg width="14" height="20" viewBox="0 0 14 20" style="position:absolute;left:46px;top:-2px"><path d="M1 1 L1 16 L5 12 L8 19 L10.5 18 L7.5 11 L13 11 Z" fill="#fff" stroke="#000" stroke-width="1"/></svg>'
 ns=f'<div style="width:262px"><div class="lab"><b>Right-click</b> opens the same menu</div><div style="position:relative;height:286px">{PTR}{FILE_A(left=46,top=16,w=216)}</div><div style="margin-top:-60px;font-size:11.5px;color:#a5a39e;line-height:16px">Not a stock context menu: right-click opens this branded menu at the pointer, on macOS and in the TUI. Same actions, same order, from the same BEAM list.</div></div>'
@@ -224,7 +225,7 @@ tmenuA(gb,4,14,40,"failure",[("◆ ",G.RED),("mix test",G.TXT,"b"),(" · exit 2"
 tmline(gb,TH-2,"NORMAL",[(" *terminal 1* ",G.TXT,"#30313a","b"),(" ◆ exit 2 ",G.RED,"#3a2328")]," zsh ")
 write("Batch7_act_targets.dc.html",board("Batch 7: the act menu on other targets",("One menu, many targets","the same shape on a diagnostic, a file, a task and a command; right-click opens it too"),mac,"",tterms((gt,"TUI","right-click on a tree row"),(gb,"","g. on a command block")),
  [("diagnostic: f","edit.plain (fix applied)"),("diagnostic: m","minga.task.new (with the diagnostic attached)"),("file row: ↩","edit.plain"),("file row: v","windows.split"),("file row: r","edit.prompt (rename)"),("file row: D","edit.prompt (confirm delete)"),("task row: ↩","minga.conversation"),("task row: o","minga.task.output"),("task row: x","edit.prompt (confirm stop)"),("command block: f","minga.task.new"),("command block: Q","search.quickfix"),("any: esc","the surface it came from")],
- "The specific actions come first and the likely one is preselected: Fix on a diagnostic with one fix, Open on a file, Open conversation on a task, Ask Minga to fix on a failed command. Destructive actions (Delete, Stop, Reject) are last and ask to confirm."))
+ "The specific actions come first and the likely one is preselected: Fix on a diagnostic with one fix, Open on a file, Open agent on an agent row, Ask Minga to fix on a failed command. Destructive actions (Delete, Stop, Reject) are last and ask to confirm."))
 
 # ===== 5. act menu on a selection
 S_CODE=[(229,f'{kw("defp")} chrome_state(ws) {kw("do")}',"you"),(230,'  %{status: workspace_agent_status(ws), limit: usage_limit(ws)}',"you"),(231,kw("end"),""),(232,"",""),
@@ -232,19 +233,19 @@ S_CODE=[(229,f'{kw("defp")} chrome_state(ws) {kw("do")}',"you"),(230,'  %{status
  (236,f'{kw("defp")} usage_limit(ws) {kw("do")}',"head"),(237,f'  ws |&gt; payload() |&gt; {mod("UsageLimit")}.of()',"last"),(238,kw("end"),"")]
 SEL="rgba(26,149,242,0.20)"
 rows="".join(mrow(n,t,m,bg=SEL if 229<=n<=237 else "") for n,t,m in S_CODE)
-items=[sep("9 lines · 2 Minga changes · 2 of your lines"),item("y","Keep 2 changes","SPC a y","4 lines",sel=True),item("a","Ask Minga about the selection","SPC a ?"),item("e","Rewrite selection","SPC a e"),item("c","Comment","gc"),item("f","Format selection","="),item("l","Copy as file:line link"),item("n","Reject 2 changes","SPC a d","removes 4 lines")]
+items=[sep("9 lines · 2 Minga changes · 2 of your lines"),item("y","Keep 2 changes","SPC a y","4 lines",sel=True),item("a","Ask Minga about selection","SPC a ?"),item("e","Rewrite selection","SPC a e"),item("c","Comment","gc"),item("f","Format selection","="),item("C","Copy selection","y"),item("n","Reject 2 changes","SPC a d","removes 4 lines")]
 DEC_SEL=("decision",[("y","Keep 2 changes","4 lines","SPC a y",True),("n","Reject 2 changes","removes 4 lines","SPC a d",False)])
-GR_SEL=[("This selection",[("a","Ask Minga about it","","SPC a ?"),("e","Rewrite selection","","SPC a e"),("c","Comment","","gc"),("f","Format selection","","SPC c f"),("l","Copy as file:line link")])]
-menu=menuA("","Selection","· 229-237 · 2 Minga changes · 2 of your lines","minga",DEC_SEL,GR_SEL,w=440,left=300,top_px=84)
+GR_SEL=[("This selection",[("a","Ask Minga about selection","","SPC a ?"),("e","Rewrite selection","","SPC a e"),("c","Comment","","gc"),("f","Format selection","","="),("C","Copy selection","","y")]),("This file",[("l","Copy file:line link")])]
+menu=menuA("","Selection","· 9 lines · 2 whole Minga changes · 2 of your lines","minga",DEC_SEL,GR_SEL,w=440,left=300,top_px=84)
 m1=macwin(area(rows,menu)+modeline(mode="NORMAL",file="chrome_state.ex",right="Elixir",pos="9 lines"),title="chrome_state.ex",path="lib/minga_editor/session",w=1392,h=480)
 mac=labeled("g. with a Visual selection","actions apply to everything selected, and say how much",m1)
 g1=G.Grid(70,TH)
 TS=[(229,"defp chrome_state(ws) do","you"),(230,"  %{status: ..., limit: usage_limit(ws)}","you"),(231,"end",""),(232,"",""),(233,"@spec workspace_agent_status(...)","head"),(234,"defp workspace_agent_status(ws) do","body"),(235,"",""),(236,"defp usage_limit(ws) do","head"),(237,"  ws |> payload() |> UsageLimit.of()","body"),(238,"end","")]
 for i,(n,t,m) in enumerate(TS): trow(g1,i,n,t,m,bg=("#363a44" if 229<=n<=237 else None))
-tmenuA(g1,4,22,46,"minga",[("Selection",G.TXT,"b"),(" · 2 changes",G.DIM)],DEC_SEL,GR_SEL,cover_gutter=False)
+tmenuA(g1,4,4,64,"minga",[("Selection",G.TXT,"b"),(" · 9 lines · 2 changes · 2 of your lines",G.DIM)],DEC_SEL,GR_SEL,cover_gutter=False)
 tmode(g1,TH-2,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b")]," 9 lines ")
 write("Batch7_act_selection.dc.html",board("Batch 7: the act menu on a selection",("Act on all","Embark's act-all: one menu, every target in the selection, with counts"),mac,"",tterm(g1,"TUI","the same menu on a Visual selection"),
- [("y","minga.review.in_file (both changes kept)"),("a","minga.inline_ask (selection attached)"),("e","minga.inline_edit"),("c / f","edit.plain"),("l","edit.plain (link copied)"),("n","edit.prompt (confirm reject 2 changes)"),("esc","edit.visual (selection kept)")],
+ [("y","minga.review.in_file (both changes kept)"),("a","minga.inline_ask (selection attached)"),("e","minga.inline_edit"),("c / f / C","edit.plain"),("l","edit.plain (link copied)"),("n","edit.prompt (confirm reject 2 changes)"),("esc","edit.visual (selection kept)")],
  "The header counts what the selection contains, so “Keep 2 changes” is never a surprise. Actions that only apply to Minga's lines say so in the count; your own lines are untouched by Keep and Reject. Esc keeps the selection so you can adjust it and act again."))
 
 # ===== 6. picker: act on a match, act on all, export

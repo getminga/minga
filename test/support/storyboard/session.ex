@@ -21,6 +21,7 @@ defmodule Minga.Test.Storyboard.Session do
   alias Minga.Test.StubServer
   alias Minga.Test.TempDir
   alias MingaEditor.Agent.{Activity, UIState}
+  alias MingaEditor.Agent.QueueWorkflow
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry, as: TaskEntry
@@ -63,8 +64,7 @@ defmodule Minga.Test.Storyboard.Session do
           children: [term()],
           root: Path.t(),
           file: Path.t(),
-          peek_parent:
-            {GenServer.server(), MingaAgent.SessionManager.foreground_identity()} | nil,
+          peek_parent: {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()} | nil,
           home_window: pos_integer(),
           parser: GenServer.server(),
           staged: pid() | nil,
@@ -92,6 +92,8 @@ defmodule Minga.Test.Storyboard.Session do
           | {:subagent_started, String.t()}
           | {:tasks_row, String.t(), String.t()}
           | {:picker_item, String.t()}
+          | {:queue_row, String.t()}
+          | {:queue_hint, Minga.RenderModel.UI.Queue.action()}
 
   @doc """
   Starts a headless editor at the factory's cold start.
@@ -102,13 +104,17 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:initial_file` starts with the fixture file already open, as when launching with a file argument. `:log_messages` delivers typed events on the editor's private registry before the first input.
 
-  `:place` says where `minga` was started: `:project` (default, the project home), `:folder` (a directory without project markers) or `:outside` (no project; the home lists the project as a recent project). `:restored` (default false) gives the project a saved session that shows the file in a vertical split, so the start is `minga .` picking up where you left off.
+  `:place` says where `minga` was started: `:project` (default, the project home), `:folder` (a directory without project markers) or `:outside` (no project; the home lists the project as a recent project). `:no_projects` with `place: :outside` is a profile that has never opened a project: the home lists no recent projects and the editor's private project service knows none. `:restored` (default false) gives the project a saved session that shows the file in a vertical split, so the start is `minga .` picking up where you left off.
 
   Every session runs the real tree-sitter parser, and `settle/1` returns only once an open file's highlights are applied, so parser-dependent keys (structural motions, text objects, folds) behave as in the app and every frame is highlighted. The parser is the suite's shared one (`shared_parser/0`) unless `:parser_manager` names another running `Minga.Parser.Pool` or `Minga.Parser.Worker`.
 
   `:minga` seeds a named background conversation and reports its status through normal editor events before the first key. Use `{:thinking, :in_file}` to make the fixture file the task's last edited file.
 
   `:conversation` starts a real Agent session before the first key. It takes `messages:`, `notices:`, `prompt:`, `turn:` (`:idle`, `:working`, `:stopped` or `:completed`), and `queue:` (follow-up messages queued while Minga works). Its held fixture provider finishes only when explicitly released. By default the fixture returns to the file before the first key, so `SPC a v` opens the seeded conversation. Set `open?: true` when the scenario begins inside that conversation.
+
+  A conversation's `draft:` may be a list of typed text and pasted image files (`t:draft_piece/0`); each paste settles into a marker or a refusal before the next piece. `images?:` gives the session and the composer a resolved model with (`true`) or without (`false`) image input. `turn_after_reach: :working` is for a reach that sends a message, which starts a turn the fixture did not seed.
+
+  Supply `questions: [question_arguments, ...]` within `:conversation` to have a real Native turn invoke `ask_user` through offline inference. Use `open?: true` so the card remains in the conversation.
 
   `:agent_provider_module` chooses a fixture provider without opening a conversation first, for flows that start their own task.
 
@@ -123,7 +129,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:review_task` binds the fixture's task identity and title. Its `:open?` option opens the review with the real leader keys and waits for the generated buffer before another key acts on it.
 
-  `:diagnostics` publishes diagnostic records as `{relative_path, [diagnostic]}` pairs, for the start file and any other project file. `:hover_source` supplies an isolated language-server hover response for the same file. The scenario still drives the editor's real input and render paths.
+  `:diagnostics` publishes diagnostic records as `{relative_path, [diagnostic]}` pairs, for the start file and any other project file. `{:connected_empty, server_name}` attaches an isolated checker to the current file and publishes an explicit empty report. `:hover_source` supplies an isolated language-server hover response for the same file. The scenario still drives the editor's real input and render paths.
+  `:lsp_replies` supplies method-keyed language-server replies for the open start file. The isolated client receives the real request (including the synchronized document context for code actions) before returning its reply.
 
   `:recovery_problem` supplies a config failure or language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
 
@@ -144,24 +151,29 @@ defmodule Minga.Test.Storyboard.Session do
   A session that creates a reviewed file always gets a private project, even when the renderer supplies a fixed root.
 
   `:paste_draft?` is for text-grid checks only: paste the fixture composer's draft instead of sending one key per character.
+
+  `:project_inventory` scans the fixture project with the real file finder, as the app does, and waits until its file list is installed, for scenes that rank project files.
   """
   @spec start(keyword()) :: t()
   def start(opts \\ []) do
     content = Keyword.get(opts, :content)
     file_name = Keyword.get(opts, :file_name, @default_file)
     cursor = Keyword.get_lazy(opts, :cursor, fn -> start_cursor(opts) end)
-    verified_source? = get_in(opts, [:conversation, :verified_source?]) == true
+
+    private_edit? =
+      get_in(opts, [:conversation, :verified_source?]) == true or
+        get_in(opts, [:conversation, :tasks_approval?]) == true
 
     root =
       make_project(
         opts[:root],
         file_name,
         content,
-        opts[:review_created] != nil or verified_source?
+        opts[:review_created] != nil or private_edit? or opts[:home_fixture] == true
       )
 
     root =
-      if verified_source? do
+      if private_edit? do
         # Use the same canonical private project as the real mutation owner on Darwin.
         {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
         canonical_root
@@ -172,6 +184,23 @@ defmodule Minga.Test.Storyboard.Session do
     file = Path.join(root, file_name)
     Enum.each(Keyword.get(opts, :empty_dirs, []), &File.mkdir_p!(Path.join(root, &1)))
     inventory = Keyword.get(opts, :file_picker_inventory)
+
+    for {relative, text} <- Keyword.get(opts, :project_search_files, []) do
+      path = Path.join(root, relative)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+    end
+
+    case opts[:project_search_result] do
+      {matches, coverage, count} ->
+        :ok = Minga.Test.ProjectSearchStub.set_results(root, matches, coverage, count)
+
+      results when is_map(results) ->
+        :ok = Minga.Test.ProjectSearchStub.set_query_results(root, results)
+
+      nil ->
+        :ok
+    end
 
     child_id = make_ref()
     parser = Keyword.get_lazy(opts, :parser_manager, &shared_parser!/0)
@@ -192,7 +221,7 @@ defmodule Minga.Test.Storyboard.Session do
         empty: not initial_file?,
         file_path: if(initial_file?, do: file),
         project_root: if(place == :outside, do: nil, else: root),
-        home: home_opts(place, root, file_name),
+        home: home_opts(place, root, file_name, Keyword.get(opts, :no_projects, false)),
         width: Keyword.get(opts, :width, 120),
         height: Keyword.get(opts, :height, 36),
         rendering: Keyword.get(opts, :rendering, :disabled),
@@ -203,9 +232,10 @@ defmodule Minga.Test.Storyboard.Session do
         Keyword.merge(conversation_opts, Keyword.take(opts, [:agent_task_clock]))
 
     {option_opts, option_children} = fixture_options(opts)
+    {command_opts, command_children} = git_command_registry(Keyword.get(opts, :git_status))
 
     {project_opts, project_children} =
-      if verified_source? do
+      if private_edit? or opts[:home_fixture] == true or opts[:project_inventory] == true do
         isolated_project(root, Minga.Project.FileFind)
       else
         project_opts(
@@ -213,6 +243,21 @@ defmodule Minga.Test.Storyboard.Session do
           place,
           root
         )
+      end
+
+    editor_opts =
+      if opts[:home_fixture] == true do
+        project = Keyword.fetch!(project_opts, :project_server)
+
+        Enum.each(Enum.reverse([file_name | @recent_files -- [file_name]]), fn path ->
+          Minga.Project.record_file(project, Path.join(root, path))
+        end)
+
+        # A synchronous read follows all the recorded visits.
+        visits = Minga.Project.recent_visits(project)
+        Keyword.put(editor_opts, :home, place: :project, recent_visits: visits, projects: [])
+      else
+        editor_opts
       end
 
     ctx =
@@ -225,7 +270,7 @@ defmodule Minga.Test.Storyboard.Session do
             :editing_model,
             :keymap_server
           ]) ++
-          option_opts ++ project_opts
+          option_opts ++ project_opts ++ command_opts
       )
 
     relay = start_relay(ctx, parser)
@@ -242,7 +287,7 @@ defmodule Minga.Test.Storyboard.Session do
       :sys.get_state(ctx.editor)
     end
 
-    seed_tasks(ctx, Keyword.get(opts, :tasks, []))
+    seed_tasks(ctx, Keyword.get(opts, :tasks, []), root)
     install_git_status(ctx, root, Keyword.get(opts, :git_status))
 
     peek_parent =
@@ -263,7 +308,9 @@ defmodule Minga.Test.Storyboard.Session do
       parser: parser,
       peek_parent: peek_parent,
       staged: staged,
-      children: [relay | option_children ++ project_children ++ conversation_children]
+      children: [
+        relay | option_children ++ project_children ++ conversation_children ++ command_children
+      ]
     }
 
     session =
@@ -274,14 +321,25 @@ defmodule Minga.Test.Storyboard.Session do
     session = seed_review_keep(session, Keyword.get(opts, :review_keep, []))
     session = %{session | home_window: home_window(ctx)}
     session = seed_review_task(session, Keyword.get(opts, :review_task))
+    session = seed_home_fixture(session, opts[:home_fixture])
     install_minga_status(ctx, file, Keyword.get(opts, :minga))
+
+    session =
+      Enum.reduce(
+        Keyword.get(opts, :extra_review_tasks, []),
+        session,
+        &seed_extra_review_task(&2, &1)
+      )
+
     session = seed_modeline_context(session, Keyword.get(opts, :modeline_context))
 
     session
     |> seed_diagnostics(Keyword.get(opts, :diagnostics, []))
     |> seed_hover_source(Keyword.get(opts, :hover_source))
+    |> seed_lsp_replies(Keyword.get(opts, :lsp_replies))
     |> seed_recovery_problem(Keyword.get(opts, :recovery_problem))
     |> seed_file_picker(project_opts[:project_server], inventory)
+    |> await_project_inventory(project_opts[:project_server], opts[:project_inventory])
     |> seed_log_messages(Keyword.get(opts, :log_messages, []))
     |> open_start_file(Keyword.get(opts, :open, false))
   end
@@ -394,8 +452,33 @@ defmodule Minga.Test.Storyboard.Session do
   defp open_start_file(session, true),
     do: if(file_open?(session), do: settle(session), else: open_file(session))
 
-  @spec seed_diagnostics(t(), [{Path.t(), [Minga.Diagnostics.Diagnostic.t()]}]) :: t()
+  @spec seed_diagnostics(
+          t(),
+          [{Path.t(), [Minga.Diagnostics.Diagnostic.t()]}] | {:connected_empty, atom()}
+        ) :: t()
   defp seed_diagnostics(session, []), do: session
+
+  defp seed_diagnostics(session, {:connected_empty, name}) do
+    session = if file_open?(session), do: session, else: open_file(session)
+    buffer = EditorCase.active_window_buffer(session.ctx)
+    uri = Minga.LSP.SyncServer.path_to_uri(session.file)
+    child = {:storyboard_diagnostics_checker, make_ref()}
+
+    client =
+      ExUnit.Callbacks.start_supervised!({Task, fn -> diagnostic_checker(name, session.root) end},
+        id: child
+      )
+
+    Minga.LSP.SyncServer.put_clients(buffer, [client])
+    Minga.Diagnostics.publish({name, client}, uri, [])
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Minga.LSP.SyncServer.remove_buffer(buffer)
+      Minga.Diagnostics.clear({name, client}, uri)
+    end)
+
+    %{session | children: [child | session.children]}
+  end
 
   defp seed_diagnostics(session, diagnostics) do
     session = if file_open?(session), do: session, else: open_file(session)
@@ -410,6 +493,19 @@ defmodule Minga.Test.Storyboard.Session do
     end
 
     session
+  end
+
+  @spec diagnostic_checker(atom(), Path.t()) :: no_return()
+  defp diagnostic_checker(name, root) do
+    receive do
+      {:"$gen_call", from, :server_key} -> GenServer.reply(from, {name, root})
+      {:"$gen_call", from, :status} -> GenServer.reply(from, :ready)
+      {:"$gen_call", from, :server_name} -> GenServer.reply(from, name)
+      {:"$gen_call", from, :encoding} -> GenServer.reply(from, :utf16)
+      _notification -> :ok
+    end
+
+    diagnostic_checker(name, root)
   end
 
   @doc """
@@ -486,38 +582,136 @@ defmodule Minga.Test.Storyboard.Session do
   defp seed_hover_source(session, nil), do: session
 
   defp seed_hover_source(session, markdown: markdown) do
+    # Keep hover on the same isolated request/reply boundary as other LSP scenarios.
+    reply = %{"contents" => %{"kind" => "markdown", "value" => markdown}}
+    seed_lsp_replies(session, %{"textDocument/hover" => reply})
+  end
+
+  @spec seed_lsp_replies(t(), map() | nil) :: t()
+  defp seed_lsp_replies(session, nil), do: session
+
+  defp seed_lsp_replies(session, replies) do
     session = if file_open?(session), do: session, else: open_file(session)
     buffer = EditorCase.active_window_buffer(session.ctx)
-    reply = %{"contents" => %{"kind" => "markdown", "value" => markdown}}
-    child = {:storyboard_hover_provider, make_ref()}
+    uri = Minga.LSP.SyncServer.path_to_uri(Buffer.file_path(buffer))
+    child = {:storyboard_lsp_provider, make_ref()}
+    observer = self()
 
     client =
-      ExUnit.Callbacks.start_supervised!({Task, fn -> reply_to_hover(reply) end}, id: child)
+      ExUnit.Callbacks.start_supervised!(
+        {Task, fn -> reply_to_lsp(replies, uri, buffer, observer) end},
+        id: child
+      )
 
     Minga.LSP.SyncServer.put_clients(buffer, [client])
     ExUnit.Callbacks.on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer) end)
     %{session | children: [child | session.children]}
   end
 
-  @spec reply_to_hover(map()) :: no_return()
-  defp reply_to_hover(reply) do
+  @spec reply_to_lsp(map(), String.t(), pid(), pid()) :: no_return()
+  defp reply_to_lsp(replies, uri, buffer, observer) do
     receive do
       {:"$gen_call", from, :encoding} ->
         GenServer.reply(from, :utf16)
 
-      {:"$gen_cast", {:async_request, "textDocument/hover", _params, caller, ref}} ->
-        send(caller, {:lsp_response, ref, {:ok, reply}})
+      {:"$gen_call", from, :ready_encoding} ->
+        GenServer.reply(from, {:ok, :utf16})
+
+      {:"$gen_call", from, :status} ->
+        GenServer.reply(from, :ready)
+
+      {:"$gen_call", from, :capabilities} ->
+        GenServer.reply(from, %{})
+
+      {:"$gen_call", from, :sync_kind} ->
+        GenServer.reply(from, :full)
+
+      {:"$gen_call", from,
+       {:request_document, ^uri, ^buffer, snapshot, method, params, caller, ref}} ->
+        context = %Minga.LSP.DocumentContext{
+          client: self(),
+          buffer: buffer,
+          uri: uri,
+          buffer_file_path: snapshot.file_path,
+          buffer_revision: snapshot.version,
+          buffer_sequence: snapshot.sequence,
+          lsp_version: 1,
+          encoding: :utf16
+        }
+
+        GenServer.reply(from, {:ok, ref, context})
+        reply_to_lsp_request(replies, method, params, caller, ref, uri, buffer, observer)
+
+      {:"$gen_call", from, {:validate_document_version, ^uri, 1, ^buffer, revision, sequence}} ->
+        result =
+          if Buffer.sync_revision(buffer) == {revision, sequence},
+            do: :ok,
+            else: {:error, :version_mismatch}
+
+        GenServer.reply(from, result)
+
+      {:"$gen_cast", {:async_request, method, params, caller, ref}} ->
+        reply_to_lsp_request(replies, method, params, caller, ref, uri, buffer, observer)
 
       _notification ->
         :ok
     end
 
-    reply_to_hover(reply)
+    reply_to_lsp(replies, uri, buffer, observer)
+  end
+
+  @spec reply_to_lsp_request(
+          map(),
+          String.t(),
+          map(),
+          pid(),
+          reference(),
+          String.t(),
+          pid(),
+          pid()
+        ) :: :ok
+  defp reply_to_lsp_request(
+         replies,
+         method,
+         %{"textDocument" => %{"uri" => uri}} = params,
+         caller,
+         ref,
+         uri,
+         buffer,
+         observer
+       ) do
+    send(observer, {:storyboard_lsp_request, buffer, method, params})
+
+    case Map.fetch(replies, method) do
+      {:ok, reply} when is_function(reply, 1) ->
+        send(caller, {:lsp_response, ref, {:ok, reply.(params)}})
+
+      {:ok, reply} ->
+        send(caller, {:lsp_response, ref, {:ok, reply}})
+
+      :error ->
+        send(caller, {:lsp_response, ref, {:error, "Unsupported fixture request"}})
+    end
+
+    :ok
+  end
+
+  defp reply_to_lsp_request(_replies, _method, _params, caller, ref, _uri, _buffer, _observer) do
+    send(caller, {:lsp_response, ref, {:error, "Wrong fixture document"}})
+    :ok
   end
 
   @typedoc "An attributed edit: replace `length` bytes at a `{line, byte_col}` position with the text."
   @type review_edit ::
           {Minga.Buffer.Document.position(), non_neg_integer(), binary(), EditSource.t()}
+
+  @typedoc """
+  One piece of a composer draft built in order: text typed as keys, or an image file whose path is pasted the way a terminal pastes a dropped file.
+
+  `{:image, name}` is a small PNG that attaches. `{:image, name, :too_large}` is 7.2 MB and `{:image, name, :unsupported}` is a BMP; both are refused.
+  """
+  @type draft_piece ::
+          String.t() | {:image, String.t()} | {:image, String.t(), :too_large | :unsupported}
 
   @typedoc "The `:conversation` start option."
   @type conversation :: [
@@ -525,10 +719,15 @@ defmodule Minga.Test.Storyboard.Session do
           notices: [{String.t(), :info | :warning | :error}],
           prompt: String.t(),
           turn: :idle | :working | :stopped | :completed,
+          turn_events: [MingaAgent.Event.t()],
           queue: [String.t()],
-          draft: String.t(),
+          draft: String.t() | [draft_piece()],
+          images?: boolean() | nil,
+          turn_after_reach: :working | nil,
           peek?: boolean(),
           verified_source?: boolean(),
+          tasks_approval?: boolean(),
+          questions: [map()],
           open?: boolean(),
           review_edits: (String.t() -> [review_edit()]) | nil
         ]
@@ -543,6 +742,15 @@ defmodule Minga.Test.Storyboard.Session do
 
       conversation[:verified_source?] ->
         native_conversation_fixture(root, Minga.Test.Storyboard.TranscriptSourceProvider)
+
+      conversation[:tasks_approval?] ->
+        native_conversation_fixture(root, Minga.Test.Storyboard.TasksActivityProvider)
+
+      is_list(conversation[:questions]) ->
+        provider = Minga.Test.Storyboard.QuestionProvider
+
+        {opts, children} = native_fixture(provider.opts(conversation[:questions]))
+        {[agent_task_clock: provider.task_clock()] ++ opts, children}
 
       true ->
         {[
@@ -564,7 +772,7 @@ defmodule Minga.Test.Storyboard.Session do
     native_fixture(
       model_resolver_opts: MingaAgent.Test.ModelSelectionFixture.resolver_opts(),
       credential_opts: [env: %{"OPENAI_API_KEY" => "fixture-openai-key"}],
-      config: %MingaAgent.Config{compaction_threshold: nil, tool_approval: :none},
+      config: %MingaAgent.Config{tool_approval: :none},
       skip_api_key_env: true,
       max_retries: 0,
       llm_client: &hold_task_response/3
@@ -623,7 +831,7 @@ defmodule Minga.Test.Storyboard.Session do
            name: :"storyboard_peek_manager_#{suffix}",
            session_supervisor: sessions,
            artifact_runtime: artifact_runtime,
-           foreground_provider_opts: provider_opts},
+           background_provider_opts: provider_opts},
           id: manager_id
         )
       )
@@ -647,7 +855,7 @@ defmodule Minga.Test.Storyboard.Session do
           Path.t(),
           conversation() | nil,
           boolean()
-        ) :: {GenServer.server(), MingaAgent.SessionManager.foreground_identity()} | nil
+        ) :: {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()} | nil
   defp start_conversation(_ctx, _parser, _file, nil, _paste_draft?), do: nil
 
   defp start_conversation(ctx, parser, file, conversation, paste_draft?) do
@@ -657,10 +865,15 @@ defmodule Minga.Test.Storyboard.Session do
         notices: [],
         prompt: nil,
         turn: :idle,
+        turn_events: [],
         queue: [],
         draft: "",
+        images?: nil,
+        turn_after_reach: nil,
         peek?: false,
         verified_source?: false,
+        tasks_approval?: false,
+        questions: nil,
         open?: false,
         review_edits: nil
       )
@@ -682,6 +895,9 @@ defmodule Minga.Test.Storyboard.Session do
     EditorCase.send_keys_sync(ctx, "<SPC>av")
     session = await_conversation_session!(ctx)
 
+    if is_boolean(conversation[:images?]),
+      do: set_image_input!(ctx, session, conversation[:images?])
+
     if conversation[:messages] != [] do
       :ok = MingaAgent.Session.seed_messages(session, conversation[:messages])
       await_transcript!(ctx, session)
@@ -700,12 +916,16 @@ defmodule Minga.Test.Storyboard.Session do
           run_verified_source_turn(ctx, session, conversation)
           nil
 
+        is_list(conversation[:questions]) ->
+          run_question_turn(ctx, session, conversation)
+          nil
+
         true ->
           run_turn(ctx, session, conversation)
           nil
       end
 
-    await_transcript!(ctx, session)
+    unless conversation[:tasks_approval?], do: await_transcript!(ctx, session)
     seed_conversation_review(ctx, file, session, conversation[:review_edits])
 
     if conversation[:open?] do
@@ -724,16 +944,115 @@ defmodule Minga.Test.Storyboard.Session do
       )
     end
 
+    if conversation[:tasks_approval?], do: run_tasks_approval_turn(ctx, session, conversation)
+
     peek_parent
   end
 
-  @spec seed_conversation_draft(EditorCase.editor_ctx(), String.t(), boolean()) :: :ok
+  @spec seed_conversation_draft(EditorCase.editor_ctx(), String.t() | [draft_piece()], boolean()) ::
+          :ok
   defp seed_conversation_draft(_ctx, "", _paste_draft?), do: :ok
+
+  defp seed_conversation_draft(ctx, pieces, paste_draft?) when is_list(pieces) do
+    dir = image_fixture_dir()
+    Enum.each(pieces, &seed_draft_piece(ctx, dir, &1, paste_draft?))
+  end
+
   defp seed_conversation_draft(ctx, draft, true), do: send_paste(ctx, draft)
 
   defp seed_conversation_draft(ctx, draft, false) do
     EditorCase.send_keys_sync(ctx, draft)
     :ok
+  end
+
+  # The fixture's model is unresolved; this gives the session and the composer the same
+  # resolved model, with or without image input.
+  @spec set_image_input!(EditorCase.editor_ctx(), pid(), boolean()) :: :ok
+  defp set_image_input!(%{editor: editor}, session, images?) do
+    selection =
+      MingaAgent.Test.ModelSelectionFixture.selection(
+        capabilities: %{tools: true, images: images?, streaming: true}
+      )
+
+    :sys.replace_state(session, &%{&1 | model_selection: selection})
+
+    :sys.replace_state(editor, fn state ->
+      ui = state.workspace.agent_ui
+      ui = %{ui | connection: %{ui.connection | model_selection: selection}}
+      MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
+    end)
+
+    :ok
+  end
+
+  @png <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, 0::32, "IHDR", 1::32, 1::32, 8, 6, 0, 0, 0>>
+
+  # Image paths appear only in *Messages*; the composer shows the file's short name or its
+  # marker, so a private directory per session keeps every render the same.
+  @spec image_fixture_dir() :: Path.t()
+  defp image_fixture_dir do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "minga-storyboard-images-#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(dir) end)
+    dir
+  end
+
+  @spec seed_draft_piece(EditorCase.editor_ctx(), Path.t(), draft_piece(), boolean()) :: :ok
+  defp seed_draft_piece(ctx, _dir, text, paste_draft?) when is_binary(text),
+    do: seed_conversation_draft(ctx, text, paste_draft?)
+
+  defp seed_draft_piece(ctx, dir, {:image, name}, _paste_draft?) do
+    path = Path.join(dir, name)
+    File.write!(path, @png)
+    before = composer_marker_count(ctx)
+    :ok = send_paste(ctx, path)
+
+    EditorCase.wait_until(ctx, fn _state -> composer_marker_count(ctx) == before + 1 end,
+      max_attempts: 500,
+      message: "expected the pasted image #{name} to become a marker"
+    )
+
+    :ok
+  end
+
+  defp seed_draft_piece(ctx, dir, {:image, name, refusal}, _paste_draft?) do
+    path = Path.join(dir, name)
+    write_refused_image(path, refusal)
+    :ok = send_paste(ctx, path)
+
+    EditorCase.wait_until(
+      ctx,
+      fn _state -> EditorCase.minibuffer(ctx) =~ "Not attached: #{name}" end,
+      max_attempts: 500,
+      message: "expected the pasted image #{name} to be refused"
+    )
+
+    :ok
+  end
+
+  # A sparse file: the size check reads the file's length, never its bytes.
+  @spec write_refused_image(Path.t(), :too_large | :unsupported) :: :ok
+  defp write_refused_image(path, :too_large) do
+    {:ok, file} = :file.open(path, [:write, :raw, :binary])
+    :ok = :file.write(file, @png)
+    {:ok, _} = :file.position(file, 7_549_747)
+    :ok = :file.truncate(file)
+    :ok = :file.close(file)
+  end
+
+  defp write_refused_image(path, :unsupported),
+    do: File.write!(path, "BM" <> :binary.copy(<<0>>, 52))
+
+  @spec composer_marker_count(EditorCase.editor_ctx()) :: non_neg_integer()
+  defp composer_marker_count(ctx) do
+    ui = EditorCase.editor_state(ctx).workspace.agent_ui
+    text = MingaEditor.Agent.PromptBuffer.input_text(ui)
+    length(MingaAgent.DraftImages.live_ids(ui.panel.draft_images, text))
   end
 
   @spec seed_conversation_review(
@@ -806,6 +1125,25 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   @spec seed_file_picker(t(), pid() | nil, [String.t()] | nil) :: t()
+  # `project_inventory: true` scans the fixture project for real, as the app does, and waits for the file list.
+  @spec await_project_inventory(t(), GenServer.server() | nil, boolean() | nil) :: t()
+  defp await_project_inventory(session, project, true) do
+    EditorCase.wait_until(
+      session.ctx,
+      fn _state ->
+        match?(
+          %Minga.Project.WorkspaceSnapshot{rebuilding?: false, files: [_ | _]},
+          Minga.Project.snapshot(project)
+        )
+      end,
+      message: "expected the fixture project's file inventory"
+    )
+
+    session
+  end
+
+  defp await_project_inventory(session, _project, _no), do: session
+
   defp seed_file_picker(session, _project, nil), do: session
 
   defp seed_file_picker(%__MODULE__{ctx: ctx, root: root} = session, project, paths) do
@@ -966,6 +1304,82 @@ defmodule Minga.Test.Storyboard.Session do
     end)
   end
 
+  @spec seed_home_fixture(t(), boolean() | :outside | nil) :: t()
+  defp seed_home_fixture(session, true) do
+    %{root: root, ctx: ctx} = session
+
+    commit_date =
+      DateTime.from_unix!(System.system_time(:second) - 7_500) |> DateTime.to_iso8601()
+
+    # Run against a disposable repository, not the checkout or an invented status row.
+    {_, 0} = System.cmd("git", ["init", "-b", "main"], cd: root)
+    {_, 0} = System.cmd("git", ["add", "."], cd: root)
+
+    # The fixture repository is disposable, so the developer's global hooks and signing stay out of it.
+    {_, 0} =
+      System.cmd(
+        "git",
+        [
+          "-c",
+          "user.name=Storyboard",
+          "-c",
+          "user.email=storyboard@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "core.hooksPath=/dev/null",
+          "commit",
+          "-m",
+          "Fixture"
+        ],
+        cd: root,
+        env: [{"GIT_AUTHOR_DATE", commit_date}, {"GIT_COMMITTER_DATE", commit_date}]
+      )
+
+    relative = hd(@recent_files)
+    File.write!(Path.join(root, relative), "\n# Local change\n", [:append])
+    {:ok, branch} = Minga.Git.System.current_branch(root)
+    {:ok, entries} = Minga.Git.System.status(root)
+    {:ok, {_oid, _message, at}} = Minga.Git.System.head_commit_with_time(root)
+
+    event = %Minga.Events.GitStatusEvent{
+      git_root: root,
+      branch: branch,
+      entries: entries,
+      ahead: 0,
+      behind: 0,
+      last_commit_at: at
+    }
+
+    send(ctx.editor, {:minga_event, :git_status_changed, event})
+    seed_home_task(session)
+  end
+
+  defp seed_home_fixture(session, :outside), do: seed_home_task(session)
+  defp seed_home_fixture(session, _other), do: session
+
+  @spec seed_home_task(t()) :: t()
+  defp seed_home_task(%{root: root, ctx: ctx} = session) do
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+    pid = start_fixture_session()
+    id = "home-local-task"
+    connection = fixture_connection(pid, id)
+    :sys.replace_state(pid, &Map.put(&1, :connection, connection))
+
+    :sys.replace_state(ctx.editor, fn state ->
+      ui = UIState.project_connection(state.workspace.agent_ui, connection)
+
+      state
+      |> Conversations.open(Conversation.new(id, ui, canonical_root) |> Conversation.attach(pid))
+      |> TaskWorkflow.follow(pid, session_id: id, title: "Update the project notes")
+      |> TaskWorkflow.observe(pid, {:connection_changed, connection})
+      |> TaskWorkflow.observe(pid, {:status_changed, :thinking})
+      |> MingaEditor.Renderer.render()
+    end)
+
+    session
+  end
+
   @spec seed_review_task(t(), keyword() | nil) :: t()
   defp seed_review_task(session, nil), do: session
 
@@ -1010,6 +1424,27 @@ defmodule Minga.Test.Storyboard.Session do
     end
   end
 
+  @spec seed_extra_review_task(t(), keyword()) :: t()
+  defp seed_extra_review_task(%__MODULE__{ctx: ctx} = session, options) do
+    task = Keyword.fetch!(options, :id)
+    title = Keyword.fetch!(options, :title)
+    pid = start_fixture_session()
+    connection = fixture_connection(pid, task)
+    :sys.replace_state(pid, &Map.put(&1, :connection, connection))
+
+    :sys.replace_state(ctx.editor, fn state ->
+      ui = UIState.project_connection(state.workspace.agent_ui, connection)
+
+      state
+      |> Conversations.open(Conversation.new(task, ui) |> Conversation.attach(pid))
+      |> TaskWorkflow.follow(pid, session_id: task, title: title)
+      |> TaskWorkflow.observe(pid, {:connection_changed, connection})
+      |> TaskWorkflow.observe(pid, {:status_changed, :thinking})
+    end)
+
+    session
+  end
+
   @spec fixture_connection(pid(), String.t()) :: ConnectionSnapshot.t()
   defp fixture_connection(pid, id) do
     %ConnectionSnapshot{
@@ -1028,8 +1463,17 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   # The project home's reads are fixed so every machine shows the same home: the start file is recent file 1.
-  @spec home_opts(:project | :folder | :outside, Path.t(), String.t()) :: keyword()
-  defp home_opts(:project, _root, file_name),
+  @spec home_opts(:project | :folder | :outside, Path.t(), String.t(), boolean()) :: keyword()
+  defp home_opts(:outside, _root, _file_name, true),
+    do: [
+      place: :outside,
+      recents: [],
+      git: nil,
+      launch_directory: System.user_home!(),
+      project_visits: []
+    ]
+
+  defp home_opts(:project, _root, file_name, _no_projects?),
     do: [
       place: :project,
       recents: [file_name | @recent_files -- [file_name]],
@@ -1037,11 +1481,25 @@ defmodule Minga.Test.Storyboard.Session do
       projects: []
     ]
 
-  defp home_opts(:folder, _root, _file_name),
+  defp home_opts(:folder, _root, _file_name, _no_projects?),
     do: [place: :folder, recents: [], git: nil, projects: []]
 
-  defp home_opts(:outside, root, _file_name),
-    do: [place: :outside, recents: [], git: nil, projects: [root]]
+  defp home_opts(:outside, root, _file_name, false) do
+    {:ok, root} = Minga.Project.Root.canonical_path(root)
+    previous = Path.join(Path.dirname(root), Path.basename(root) <> "-previous")
+    older = Path.join(Path.dirname(root), Path.basename(root) <> "-older")
+    File.mkdir_p!(previous)
+    File.mkdir_p!(older)
+    now = System.system_time(:second)
+
+    [
+      place: :outside,
+      recents: [],
+      git: nil,
+      launch_directory: System.user_home!(),
+      project_visits: [{root, now}, {previous, now - 90_000}, {older, now - 7 * 86_400}]
+    ]
+  end
 
   # A saved session for the project: the file in a vertical split, with its cursor where the default start leaves it.
   @spec restored_opts(boolean(), Path.t(), Path.t()) :: keyword()
@@ -1095,32 +1553,70 @@ defmodule Minga.Test.Storyboard.Session do
     )
   end
 
-  # The local inference route leaves the other three children working. Observe the real handback before checking its editor projection, so a slow reader does not spend the UI wait budget on provider work.
+  # The fixture's model leaves the other three children working. Observe the first child's real report before checking its editor projection, so a slow reader does not spend the UI wait budget on provider work.
   @spec run_peek_turn(EditorCase.editor_ctx(), pid(), conversation()) ::
-          {GenServer.server(), MingaAgent.SessionManager.foreground_identity()}
+          {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()}
   defp run_peek_turn(ctx, parent, conversation) do
     :ok = MingaAgent.Session.subscribe(parent)
+    relay_children!(ctx, parent)
 
     try do
       run_turn(ctx, parent, conversation)
-      key = await_peek_report!(parent)
-      await_peek_fanout!(ctx, parent, key)
+      child = await_peek_report!(parent)
+      await_peek_fanout!(ctx, parent, child)
     after
       :ok = MingaAgent.Session.unsubscribe(parent)
     end
   end
 
-  @spec await_peek_report!(pid()) :: MingaAgent.Tool.Invocation.key()
+  # The fixture's SessionManager announces each child on the global event bus, as in the app, but the test editor listens on its own registry. Forward this parent's children to it.
+  @spec relay_children!(EditorCase.editor_ctx(), pid()) :: :ok
+  defp relay_children!(ctx, parent) do
+    owner = self()
+
+    ExUnit.Callbacks.start_supervised!(
+      {Task,
+       fn ->
+         :ok = Minga.Events.subscribe(:background_subagent_started)
+         send(owner, {:storyboard_child_relay, parent})
+         relay_children(ctx.editor, parent)
+       end},
+      id: {:storyboard_child_relay, parent}
+    )
+
+    receive do
+      {:storyboard_child_relay, ^parent} -> :ok
+    after
+      5_000 -> raise ExUnit.AssertionError, message: "the child relay did not subscribe"
+    end
+  end
+
+  @spec relay_children(pid(), pid()) :: no_return()
+  defp relay_children(editor, parent) do
+    receive do
+      {:minga_event, :background_subagent_started, %{parent_pid: ^parent}} = event ->
+        send(editor, event)
+
+      _other ->
+        :ok
+    end
+
+    relay_children(editor, parent)
+  end
+
+  # Returns the id the parent knows the reporting child by, which the peek names it with.
+  @spec await_peek_report!(pid()) :: String.t()
   defp await_peek_report!(parent) do
     receive do
-      {:agent_event, ^parent,
-       {:tool_ended,
-        %MingaAgent.Event.ToolEnd{name: "subagent", outcome: :complete, invocation_key: key}}}
-      when key != nil ->
-        key
+      {:agent_event, ^parent, {:child_agent_settled, session_id, :completed, _answer}} ->
+        Enum.find_value(MingaAgent.Session.children(parent), fn
+          %{session_id: ^session_id, id: id} -> id
+          _other -> nil
+        end)
 
-      {:agent_event, ^parent, {:tool_ended, %MingaAgent.Event.ToolEnd{name: "subagent"} = event}} ->
-        raise ExUnit.AssertionError, message: "Fixture subagent failed: #{inspect(event)}"
+      {:agent_event, ^parent, {:child_agent_settled, _session_id, outcome, answer}} ->
+        raise ExUnit.AssertionError,
+          message: "Fixture subagent #{outcome}: #{inspect(answer)}"
     after
       15_000 ->
         raise ExUnit.AssertionError,
@@ -1128,11 +1624,12 @@ defmodule Minga.Test.Storyboard.Session do
     end
   end
 
-  @spec await_peek_fanout!(EditorCase.editor_ctx(), pid(), MingaAgent.Tool.Invocation.key()) ::
-          {GenServer.server(), MingaAgent.SessionManager.foreground_identity()}
-  defp await_peek_fanout!(ctx, parent, key) do
+  @spec await_peek_fanout!(EditorCase.editor_ctx(), pid(), String.t()) ::
+          {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()}
+  defp await_peek_fanout!(ctx, parent, child) do
     id = MingaAgent.Session.session_id(parent)
-    token = MingaEditor.Agent.Tasks.Subagent.action_token({id, key})
+    first = hd(Enum.sort(Enum.map(MingaAgent.Session.children(parent), & &1.id)))
+    token = MingaEditor.Agent.Tasks.Subagent.action_token({id, first})
     manager = EditorCase.editor_state(ctx).agent_connection.session_manager
 
     ExUnit.Callbacks.on_exit({__MODULE__, id}, fn ->
@@ -1143,7 +1640,7 @@ defmodule Minga.Test.Storyboard.Session do
       ctx,
       fn state ->
         case MingaEditor.RenderModel.UI.SubagentPeekBuilder.capture(state) do
-          {%{steps: [{_entry, ^token, _, "1 of 4 reports in"}, _, _, _]}, nil} ->
+          {%{steps: [{_entry, ^token, "Started 4 subagents", "1 of 4 reports in"}]}, nil} ->
             true
 
           _not_ready ->
@@ -1151,10 +1648,10 @@ defmodule Minga.Test.Storyboard.Session do
         end
       end,
       max_attempts: 500,
-      message: "expected the fixture's four Started rows and the exact committed first report"
+      message: "expected the fixture's Started row and the exact committed first report"
     )
 
-    {manager, {id, key}}
+    {manager, {id, child}}
   rescue
     error in ExUnit.AssertionError ->
       snapshot = MingaAgent.Session.editor_snapshot(parent)
@@ -1215,6 +1712,89 @@ defmodule Minga.Test.Storyboard.Session do
               __STACKTRACE__
   end
 
+  @spec run_question_turn(EditorCase.editor_ctx(), pid(), conversation()) :: :ok
+  defp run_question_turn(ctx, session, conversation) do
+    :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt])
+
+    EditorCase.wait_until(
+      ctx,
+      fn state ->
+        agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
+        case agent.pending_question do
+          %MingaEditor.Agent.PendingQuestion{session: ^session} ->
+            true
+
+          _other ->
+            false
+        end
+      end,
+      max_attempts: 500,
+      message: "expected the real Native ask_user invocation to reach the question card"
+    )
+
+    # Exercise intentional answers without waiting for the real-time key guard.
+    :sys.replace_state(ctx.editor, fn state ->
+      alias MingaEditor.State.Agent, as: AgentState
+      agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+      %{target: target, question: question} = agent.pending_question
+
+      agent =
+        agent
+        |> AgentState.retire_question(session, target)
+        |> AgentState.project_question(
+          session,
+          {target, question},
+          System.monotonic_time(:millisecond) - 300
+        )
+
+      Workflow.install_agent_state(state, agent)
+    end)
+
+    :ok
+  end
+
+  @spec run_tasks_approval_turn(EditorCase.editor_ctx(), pid(), conversation()) :: :ok
+  defp run_tasks_approval_turn(ctx, session, conversation) do
+    # Admit a real background task from a different remembered conversation through the Tasks owner.
+    source = MingaAgent.Session.session_id(session)
+    ^source = EditorCase.editor_state(ctx).last_conversation
+    goal = conversation[:prompt]
+
+    :sys.replace_state(ctx.editor, fn state ->
+      {next, _row, _conversation} =
+        TaskWorkflow.admit(state, goal, model: UIState.model_selection(state.workspace.agent_ui))
+
+      next
+    end)
+
+    state =
+      EditorCase.wait_until(
+        ctx,
+        fn state ->
+          Enum.any?(Tasks.tree(state.agent_connection.tasks), fn
+            %{
+              item: %TaskEntry{
+                title: ^goal,
+                pid: pid,
+                approval: %MingaEditor.Agent.PendingApproval{}
+              }
+            } ->
+              pid != session
+
+            _other ->
+              false
+          end)
+        end,
+        max_attempts: 500,
+        message: "expected the new background task to ask for edit approval"
+      )
+
+    ^source = state.last_conversation
+    %{surface: :editor} = MingaEditor.FocusOwner.derive(state)
+    :ok
+  end
+
   @spec run_turn(EditorCase.editor_ctx(), pid(), conversation()) :: :ok
   defp run_turn(ctx, session, conversation) do
     case conversation[:turn] do
@@ -1224,6 +1804,15 @@ defmodule Minga.Test.Storyboard.Session do
       turn when turn in [:working, :stopped, :completed] ->
         :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt] || "Keep going")
         await_working!(ctx)
+        %{stop_target: {_, request}} = MingaAgent.Session.editor_snapshot(session)
+
+        for event <- conversation[:turn_events] do
+          send(session, {:agent_provider_event, request, event})
+        end
+
+        # A call to the Session observes all events just sent by this process
+        # before stopping or queuing; none of these events invokes a provider.
+        _ = MingaAgent.Session.editor_snapshot(session)
 
         for text <- conversation[:queue] do
           {:queued, :follow_up} = MingaAgent.Session.queue_follow_up(session, text)
@@ -1379,6 +1968,25 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp fixture_status(status, _pid, _id), do: {status, status, nil}
 
+  # Git scenarios own their command registrations, so concurrent exports of the
+  # synchronized and no-history fixtures cannot change one another's offers.
+  @spec git_command_registry(map() | nil) :: {keyword(), [atom()]}
+  defp git_command_registry(nil), do: {[], []}
+
+  defp git_command_registry(facts) do
+    registry = Module.concat(__MODULE__, "GitCommands#{System.unique_integer([:positive])}")
+    ExUnit.Callbacks.start_supervised!({Minga.Command.Registry, name: registry}, id: registry)
+
+    for command <- Map.get(facts, :fixture_commands, []) do
+      :ok =
+        Minga.Command.Registry.register(registry, command, Atom.to_string(command), fn state ->
+          MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, Atom.to_string(command))
+        end)
+    end
+
+    {[command_registry: registry], [registry]}
+  end
+
   # Git Status comes from an extension (GitExtended), so a scenario installs the core panel with the repository facts it needs.
   @spec install_git_status(EditorCase.editor_ctx(), Path.t(), map() | nil) :: :ok
   defp install_git_status(_ctx, _root, nil), do: :ok
@@ -1398,13 +2006,27 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   # Fake agent sessions for scenarios that show Minga's tasks (`Minga.Test.FakeTaskSession`), oldest first.
-  @spec seed_tasks(EditorCase.editor_ctx(), [{String.t(), Minga.Test.FakeTaskSession.seed()}]) ::
+  @spec seed_tasks(
+          EditorCase.editor_ctx(),
+          [{String.t(), Minga.Test.FakeTaskSession.seed()}],
+          String.t()
+        ) ::
           :ok
-  defp seed_tasks(_ctx, []), do: :ok
+  defp seed_tasks(_ctx, [], _root), do: :ok
 
-  defp seed_tasks(ctx, tasks) do
-    Enum.each(tasks, fn {title, seed} ->
-      Minga.Test.FakeTaskSession.start(ctx.editor, title, seed)
+  defp seed_tasks(ctx, tasks, root) do
+    Enum.each(tasks, fn
+      {title, :failed_output} ->
+        pid = FakeTaskSession.start(ctx.editor, title, :failed_output)
+
+        :sys.replace_state(ctx.editor, fn state ->
+          id = "storyboard-task-output"
+          conversation = Conversation.new(id, UIState.new(), root) |> Conversation.attach(pid)
+          state |> Conversations.open(conversation) |> TaskWorkflow.follow(pid, session_id: id)
+        end)
+
+      {title, seed} ->
+        FakeTaskSession.start(ctx.editor, title, seed)
     end)
 
     _ = EditorCase.editor_state(ctx)
@@ -1430,13 +2052,10 @@ defmodule Minga.Test.Storyboard.Session do
       Enum.reduce(steps, EditorCase.editor_state(ctx), fn key_step, state ->
         await_file_tree_scan!(ctx, state)
         await_picker_load!(ctx, state)
+        mark = transcript_mark(state)
         state = press_step(session, state, key_step)
-
-        if action_pending?(ctx) do
-          await_action!(ctx)
-        else
-          state
-        end
+        state = if action_pending?(ctx), do: await_action!(ctx), else: state
+        await_sent_messages!(ctx, state, mark)
       end)
 
     await_picker_fetch!(ctx)
@@ -1478,12 +2097,16 @@ defmodule Minga.Test.Storyboard.Session do
     # refresh even when a subsequent scheduler query reports its lane idle.
     :sys.replace_state(editor, fn state ->
       scheduler = state.effect_scheduler
+      agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
 
       pending? =
-        TaskReviewWorkflow.pending?(state) or
+        match?(%MingaEditor.Agent.PendingQuestion{submitting: true}, agent.pending_question) or
+          TaskReviewWorkflow.pending?(state) or
           EffectScheduler.active?(scheduler, ActMenuReviewDiff) or
           EffectScheduler.active?(scheduler, RejectWorkflow) or
-          EffectScheduler.active?(scheduler, MatchEffect)
+          EffectScheduler.active?(scheduler, MatchEffect) or
+          EffectScheduler.active?(scheduler, QueueWorkflow) or
+          composer_busy?(state.workspace.agent_ui)
 
       send(owner, {ref, pending?})
       state
@@ -1492,6 +2115,64 @@ defmodule Minga.Test.Storyboard.Session do
     receive do
       {^ref, pending?} -> pending?
     end
+  end
+
+  # A send's answer and its message reach the Editor separately, so for a moment the
+  # composer is empty while the transcript lacks the message. Wait until the Editor
+  # shows as many new messages as the key added to the Session. Some fixtures hold
+  # Session messages the Editor never shows, so only the change is compared.
+  @spec transcript_mark(map()) :: {pid(), non_neg_integer(), non_neg_integer()} | nil
+  defp transcript_mark(state) do
+    with session when is_pid(session) <- MingaEditor.State.Conversations.session(state),
+         {:ok, held} <- session_message_count(session) do
+      {session, held, shown_messages(state)}
+    else
+      _none -> nil
+    end
+  end
+
+  @spec await_sent_messages!(
+          EditorCase.editor_ctx(),
+          map(),
+          {pid(), non_neg_integer(), non_neg_integer()} | nil
+        ) :: map()
+  defp await_sent_messages!(_ctx, state, nil), do: state
+
+  defp await_sent_messages!(ctx, state, {session, held, shown}) do
+    with ^session <- MingaEditor.State.Conversations.session(state),
+         {:ok, now} when now > held <- session_message_count(session) do
+      EditorCase.wait_until(ctx, &(shown_messages(&1) - shown >= now - held),
+        max_attempts: 500,
+        message: "expected the Editor to show the messages the key sent"
+      )
+    else
+      _unchanged -> state
+    end
+  end
+
+  @spec shown_messages(map()) :: non_neg_integer()
+  defp shown_messages(state),
+    do:
+      MingaEditor.Agent.UIState.TranscriptProjection.source_count(
+        state.workspace.agent_ui.panel.transcript
+      )
+
+  @spec session_message_count(pid()) :: {:ok, non_neg_integer()} | :gone
+  defp session_message_count(session) do
+    case MingaAgent.Session.messages(session) do
+      messages when is_list(messages) -> {:ok, length(messages)}
+      _other -> :gone
+    end
+  catch
+    :exit, _reason -> :gone
+  end
+
+  # A composer send out to the Session, or an image attach being read or stored, finishes
+  # after the key; the frame the key leads to is the one after it.
+  @spec composer_busy?(MingaEditor.Agent.UIState.t()) :: boolean()
+  defp composer_busy?(%{draft_save: draft_save, panel: panel}) do
+    match?(%{sending: {_, _}}, draft_save) or map_size(panel.image_attaches) > 0 or
+      panel.held_image_attaches != []
   end
 
   @spec await_drawer_task_turn!(EditorCase.editor_ctx(), String.t()) :: map()
@@ -1562,7 +2243,6 @@ defmodule Minga.Test.Storyboard.Session do
       ctx,
       fn state ->
         case state.agent_connection.peek_session do
-          %{link: {:connecting, _, _}} -> false
           %{read: {_request, _dirty}} -> false
           _settled -> true
         end
@@ -1600,6 +2280,52 @@ defmodule Minga.Test.Storyboard.Session do
       nil ->
         raise ExUnit.AssertionError, message: "No offered picker row #{inspect(label)}"
     end
+  end
+
+  # A queue row or hint click carries the conversation and the row revisions the frontend drew, as the TUI and macOS do.
+  def click(%__MODULE__{} = session, {:queue_row, preview}) do
+    queue = displayed_queue!(session)
+
+    case Enum.find(queue.pending, &(&1.preview == preview)) do
+      %{id: id, revision: revision} ->
+        click(session, queue_action(queue, :select, {id, revision}, nil))
+
+      nil ->
+        raise ExUnit.AssertionError, message: "No displayed queued row #{inspect(preview)}"
+    end
+  end
+
+  def click(%__MODULE__{} = session, {:queue_hint, action}) do
+    queue = displayed_queue!(session)
+
+    unless List.keymember?(queue.hints, action, 2) do
+      raise ExUnit.AssertionError, message: "No displayed queue hint for #{inspect(action)}"
+    end
+
+    selected =
+      Enum.find_value(queue.pending, fn row ->
+        if row.id == queue.selected_id, do: {row.id, row.revision}
+      end)
+
+    removed =
+      case queue.removed do
+        [%{id: id, revision: revision} | _] -> {id, revision}
+        [] -> nil
+      end
+
+    action_click =
+      case action do
+        :close ->
+          queue_action(queue, :close, nil, nil)
+
+        paste when paste in [:paste_after, :paste_before] ->
+          queue_action(queue, paste, selected, removed)
+
+        row_action ->
+          queue_action(queue, row_action, selected, nil)
+      end
+
+    click(session, action_click)
   end
 
   def click(%__MODULE__{} = session, {:tasks_row, title, action}) do
@@ -1929,7 +2655,9 @@ defmodule Minga.Test.Storyboard.Session do
         text_cols: presented.text_cols,
         lines: presented.total_lines,
         shown: presented.visible |> Enum.map(& &1.line) |> Enum.dedup(),
-        last_line_shown?: presented.last_row_visible?
+        last_line_shown?: presented.last_row_visible?,
+        minga_cursor: Map.get(window, :minga_cursor),
+        minga_cursors: Map.get(window, :minga_cursors, [])
       }
     else
       _no_committed_buffer_window -> nil
@@ -1993,28 +2721,16 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   @spec stop_peek_fixture(
-          {GenServer.server(), MingaAgent.SessionManager.foreground_identity()}
+          {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()}
           | nil
         ) :: :ok
   defp stop_peek_fixture(nil), do: :ok
 
-  defp stop_peek_fixture({manager, {parent, _key} = identity}) do
-    :ok = Minga.Events.subscribe(:foreground_subagent_disposed)
-
-    try do
-      case MingaAgent.SessionManager.stop_session(manager, parent) do
-        :ok ->
-          receive do
-            {:minga_event, :foreground_subagent_disposed, %{identity: ^identity}} -> :ok
-          after
-            5_000 -> raise "the storyboard fixture's managed child was not disposed"
-          end
-
-        {:error, :not_found} ->
-          :ok
-      end
-    after
-      Minga.Events.unsubscribe(:foreground_subagent_disposed)
+  # Stopping the parent stops its child runners, which stop the child sessions.
+  defp stop_peek_fixture({manager, {parent, _child}}) do
+    case MingaAgent.SessionManager.stop_session(manager, parent) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
     end
   end
 
@@ -2059,20 +2775,27 @@ defmodule Minga.Test.Storyboard.Session do
           end
 
         :editor when codepoint in [?y, ?n, ?Y] and mods in [0, 1] ->
-          case model(session).ui.task_review do
-            %{window_id: window, generation: generation, offer: offer}
-            when window == state.workspace.windows.active and offer > 0 ->
-              command =
-                case codepoint do
-                  ?y -> :task_review_keep
-                  ?n -> :task_review_reject
-                  ?Y -> :task_review_keep_all
-                end
+          # A Review decision needs a presented offer, but a pending key sequence owns its continuation.
+          if MingaEditor.Input.key_sequence_pending?(state) or
+               MingaEditor.Input.CUA.TUISpaceLeader.pending?(state) or
+               state.shell_runtime.state.whichkey.node != nil do
+            nil
+          else
+            case model(session).ui.task_review do
+              %{window_id: window, generation: generation, offer: offer}
+              when window == state.workspace.windows.active and offer > 0 ->
+                command =
+                  case codepoint do
+                    ?y -> :task_review_keep
+                    ?n -> :task_review_reject
+                    ?Y -> :task_review_keep_all
+                  end
 
-              {:task_review_action, window, generation, offer, {:decision, command}}
+                {:task_review_action, window, generation, offer, {:decision, command}}
 
-            _ordinary ->
-              nil
+              _ordinary ->
+                nil
+            end
           end
 
         _other ->
@@ -2432,4 +3155,18 @@ defmodule Minga.Test.Storyboard.Session do
     File.write!(temporary, content)
     File.rename!(temporary, path)
   end
+
+  @spec displayed_queue!(t()) :: Minga.RenderModel.UI.Queue.t()
+  defp displayed_queue!(session) do
+    case model(session) do
+      %Model{ui: %{agent_queue: %{visible?: true} = queue}} -> queue
+      _hidden -> raise ExUnit.AssertionError, message: "The queue is not displayed"
+    end
+  end
+
+  @spec queue_action(Minga.RenderModel.UI.Queue.t(), atom(), term(), term()) :: click()
+  defp queue_action(queue, action, row, removed),
+    do:
+      {:gui_action,
+       {:agent_queue_action, {queue.workspace_id, queue.record_id}, action, row, removed}}
 end

@@ -539,6 +539,8 @@ final class CoreTextMetalRenderer {
                 presentationWindowId: UInt16? = nil,
                 foldMotion: FoldMotionFrame? = nil,
                 foldCapsuleHoverPoint: CGPoint? = nil,
+                inlineObjectHover: InlineObjectHover? = nil,
+                inlineObjectOpacity: [UInt32: Float] = [:],
                 promptPlacement: AgentPromptPlacement? = nil,
                 presentationInputSeq: UInt32 = 0,
                 latencyRecorder: LatencyRecorder? = nil,
@@ -607,6 +609,8 @@ final class CoreTextMetalRenderer {
         // Display cell height includes line spacing. Use for all row Y positioning
         // and quad heights. The original cellH is used for text texture sizing only.
         let displayCellH = cellH * frameState.lineSpacing
+        // Source rows and their line numbers rasterize at the same font height and center that ink in the same row pitch.
+        let textYOffset = (displayCellH - cellH) * scale * 0.5
         let smoothScrollOffsetPx = SIMD2<Float>(scrollOffset.x * scale, scrollOffset.y * scale)
 
         // Gutter spacing is also needed to derive the exact clipped command
@@ -793,8 +797,14 @@ final class CoreTextMetalRenderer {
         // A closed fold's capsule draws after the cursor line and the selection, so neither hides it.
         var foldCapsuleQuads: [QuadGPU] = []
         var foldSummaries: [PresentedEditorGeometry.FoldSummary] = []
+        var mingaCursors: [PresentedEditorGeometry.MingaCursor] = []
         var foldCapsuleRects: [CGRect] = []
         var textMarkQuads: [QuadGPU] = []
+        // Inline object capsules (the composer's image markers) draw with the fold capsules, over the selection and under the text.
+        var inlineObjectQuads: [QuadGPU] = []
+        var inlineObjects: [PresentedEditorGeometry.InlineObject] = []
+        // A block cursor on an inline object fills its capsule instead of drawing its one-cell block.
+        var blockCursorFillsObject = false
 
         if let wcr = windowContentRenderer {
             for preparedSurface in preparedSurfaces {
@@ -810,6 +820,7 @@ final class CoreTextMetalRenderer {
                 let lineStart = lineInstances.count
                 let overlayStart = semanticOverlayQuads.count
                 let marksStart = textMarkQuads.count
+                let objectQuadStart = inlineObjectQuads.count
                 defer {
                     if let transform {
                         for index in bgStart..<bgQuads.count {
@@ -823,6 +834,9 @@ final class CoreTextMetalRenderer {
                         }
                         for index in marksStart..<textMarkQuads.count {
                             Self.placePromptQuad(&textMarkQuads[index], transform: transform, scale: scale)
+                        }
+                        for index in objectQuadStart..<inlineObjectQuads.count {
+                            Self.placePromptQuad(&inlineObjectQuads[index], transform: transform, scale: scale)
                         }
                     }
                 }
@@ -1035,8 +1049,8 @@ final class CoreTextMetalRenderer {
                 )
                 var visibleRowEnds: [Int: Float] = [:]
                 var textRows: [PresentedTextLayout.Row] = []
+                var mingaMarks: [(cursor: GUIMingaCursor, row: Int, x: Float, y: Float, labelX: Float)] = []
                 var hoverIndex = hoverStart
-                let textYOffset = (displayCellH - cellH) * scale * 0.5
                 for (sourceRowIndex, command) in preparedRows.commands.enumerated() {
                     let displayRow = command.displayRow
                     let presentationRow = command.presentationRow
@@ -1148,6 +1162,39 @@ final class CoreTextMetalRenderer {
                     )
                     textRows.append(textRow)
                     guard drawn else { continue }
+                    if !command.row.inlineObjects.isEmpty, committedRow != nil, motion == nil, let atlas,
+                       let presentationID = metadata.textPresentations[content.windowId] {
+                        let objects = InlineObjectRowPass(
+                            row: command.row, textRow: textRow, presentationID: presentationID,
+                            windowID: content.windowId, presentationRow: presentationRow,
+                            composedStartColumn: command.composedStartColumn,
+                            rowY: yPos, lineY: rawLineY, rowHeight: displayCellH * scale, textHeight: cellH * scale,
+                            cellWidth: cellW * scale, scale: scale,
+                            clipLeft: contentColOffset, clipRight: contentRightPx, clipTop: contentTopPx, clipBottom: rowBottomPx,
+                            transform: transform
+                        )
+                        let cursorColumn: Int? = content.windowId == activeSurface?.windowId && content.cursorVisible
+                            && content.cursorShape == .block && cursorBlinkVisible && Int(content.cursorRow) == presentationRow
+                            ? Int(content.cursorCol) : nil
+                        let drawn = appendInlineObjects(
+                            objects, content: content, cursorColumn: cursorColumn, defaultBg: defaultBg,
+                            defaultBgRGB: frameState.defaultBg,
+                            hover: inlineObjectHover, opacity: inlineObjectOpacity, wcr: wcr, atlas: atlas,
+                            quads: &inlineObjectQuads, lines: &lineInstances
+                        )
+                        inlineObjects += drawn.objects
+                        blockCursorFillsObject = blockCursorFillsObject || drawn.cursorFilled
+                    }
+                    if !renderingPrompt, committedRow != nil {
+                        for chip in content.mingaCursors where chip.rowID == command.row.rowId {
+                            let caretX = rowOriginX + Float(chip.column) * cellW * scale
+                            let labelX = rowOriginX + Float(chip.labelColumn) * cellW * scale
+                            if caretX >= contentColOffset, caretX < contentRightPx,
+                               yPos >= contentTopPx, yPos + rowPitchPx <= rowBottomPx {
+                                mingaMarks.append((chip, presentationRow, caretX, yPos, labelX))
+                            }
+                        }
+                    }
                     if let committedRow {
                         while hoverIndex < highlights.endIndex && Int(highlights[hoverIndex].startRow) < committedRow {
                             hoverIndex += 1
@@ -1330,6 +1377,47 @@ final class CoreTextMetalRenderer {
 
                             cursorX += Float(annEntry.pixelWidth) + Float(wcr.annotationSpacing) * scale
                         }
+                        visibleRowEnds[rowIndex] = max(visibleRowEnds[rowIndex] ?? 0, cursorX)
+                    }
+                }
+
+                var rowChipEnds: [Int: Float] = [:]
+                let orderedMarks = mingaMarks.sorted {
+                    if $0.row != $1.row { return $0.row < $1.row }
+                    if $0.x != $1.x { return $0.x < $1.x }
+                    return $0.labelX < $1.labelX
+                }
+                for mark in orderedMarks {
+                    let end = max(visibleRowEnds[mark.row] ?? mark.x,
+                                  diagnosticEnd?.row == mark.row ? diagnosticEnd?.x ?? 0 : 0,
+                                  rowChipEnds[mark.row] ?? 0)
+                    let labelX = max(mark.labelX, end + Float(Spacing.sm) * scale)
+                    let chipLabel = mark.cursor.label.isEmpty ? "Minga" : mark.cursor.label
+                    let minChipWidth: CGFloat = 44
+                    let desiredWidth: CGFloat
+                    if chipLabel == "Minga" {
+                        desiredWidth = minChipWidth
+                    } else {
+                        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: Typography.Step.small.rawValue)]
+                        let line = CTLineCreateWithAttributedString(NSAttributedString(string: chipLabel, attributes: attrs))
+                        let measured = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+                        desiredWidth = max(minChipWidth, measured + Spacing.md * 2)
+                    }
+                    let chipHeight = min(CGFloat(displayCellH), 16)
+                    let ink = themeColors?.roleColorRGB(.minga) ?? wcr.defaultFgRGB
+                    var quad = QuadGPU()
+                    quad.position = SIMD2<Float>(mark.x, mark.y + scale)
+                    quad.size = SIMD2<Float>(min(2 * scale, contentRightPx - mark.x), max(rowPitchPx - 2 * scale, 1))
+                    quad.color = colorFromU24(ink, default: SIMD3<Float>(0.7, 0.5, 0.9))
+                    quad.alpha = 1
+                    textMarkQuads.append(quad)
+                    let availableWidth = CGFloat((contentRightPx - labelX) / scale)
+                    if availableWidth >= minChipWidth {
+                        let chipWidth = min(desiredWidth, availableWidth)
+                        mingaCursors.append(.init(windowID: content.windowId,
+                            label: CGRect(x: CGFloat(labelX / scale), y: CGFloat(mark.y / scale) + (CGFloat(displayCellH) - chipHeight) / 2,
+                                          width: chipWidth, height: chipHeight), cursor: mark.cursor))
+                        rowChipEnds[mark.row] = labelX + Float(chipWidth) * scale
                     }
                 }
 
@@ -1387,6 +1475,7 @@ final class CoreTextMetalRenderer {
             renderGutterEntries(
                 gutter: windowGutter,
                 cellW: cellW, cellH: displayCellH, scale: scale,
+                textYOffset: textYOffset,
                 frameState: frameState,
                 gutterLeftMarginPx: gutterLeftMarginPx,
                 gutterPaddingPx: gutterPaddingPx,
@@ -1438,7 +1527,7 @@ final class CoreTextMetalRenderer {
             smoothScrollOffsetPx: smoothScrollOffsetPx, foldMotion: foldMotion
         )
         let quadPassCounts = [bgQuads.count] + guidePassCounts
-            + [semanticOverlayQuads.count, foldCapsuleQuads.count, textMarkQuads.count, gutterChromeQuads.count]
+            + [semanticOverlayQuads.count, foldCapsuleQuads.count, inlineObjectQuads.count, textMarkQuads.count, gutterChromeQuads.count]
             + [gutterMarkQuads.count]
         let bufferDemand: NativeDrawBufferDemand
         do {
@@ -1741,6 +1830,12 @@ final class CoreTextMetalRenderer {
                                             writeOffset: &candidateQuadWriteOffset,
                                             encoder: encoder, uniforms: &uniforms)
         }
+        if !inlineObjectQuads.isEmpty {
+            encoder.setRenderPipelineState(bgPipeline)
+            drawQuadBatches(inlineObjectQuads, buffer: candidateQuadBuffer,
+                                            writeOffset: &candidateQuadWriteOffset,
+                                            encoder: encoder, uniforms: &uniforms)
+        }
 
         // Pass 2: Cursor background (drawn BEFORE text so text is visible on top).
         // For block cursors, draw the cursor bg here so the text pass composites over it.
@@ -1770,13 +1865,13 @@ final class CoreTextMetalRenderer {
         }
         let candidateGeometry = PresentedEditorGeometry(
             cellSize: presentedCellSize, caret: presentedCaret, ribbonMarks: ribbonMarks,
-            foldSummaries: foldSummaries, foldCapsules: foldCapsuleRects
+            foldSummaries: foldSummaries, inlineObjects: inlineObjects, foldCapsules: foldCapsuleRects, mingaCursors: mingaCursors
         )
         let renderCursor = presentedCursor(
             for: resolvedCursor, ridesFoldMotion: foldMotion.map { $0.windowId == resolvedCursor?.windowId } ?? false,
             teleportLineThresholdPx: displayCellH * scale * 50.0
         )
-        if let renderCursor, cursorBlinkVisible, renderCursor.shape == .block {
+        if let renderCursor, cursorBlinkVisible, renderCursor.shape == .block, !blockCursorFillsObject {
             let cursorScrollLeft = cursorSurface?.content.scrollLeft ?? 0
             let cursorScrollOffsetPx = CoreTextMetalRenderer.presentationScrollOffset(
                 scrollLeft: cursorScrollLeft,
@@ -2443,6 +2538,7 @@ final class CoreTextMetalRenderer {
     private func renderGutterEntries(
         gutter: Wire.WindowGutter,
         cellW: Float, cellH: Float, scale: Float,
+        textYOffset: Float,
         frameState: FrameState,
         gutterLeftMarginPx: Float,
         gutterPaddingPx: Float,
@@ -2527,7 +2623,8 @@ final class CoreTextMetalRenderer {
                             mark.region.role == .pending || mark.region.role == .deletion {
                             .init(windowID: gutter.windowId, gutterRevision: authorship.revision,
                                   kind: mark.region.role == .pending ? .pending : .deletion,
-                                  unit: mark.region.unit, sourceLine: mark.region.firstLine, byteColumn: mark.region.firstColumn)
+                                  unit: mark.region.unit, sourceLine: mark.region.firstLine, byteColumn: mark.region.firstColumn,
+                                  ownerLabel: authorship.unitLabel(for: mark.region.unit))
                         } else {
                             nil
                         }
@@ -2551,7 +2648,7 @@ final class CoreTextMetalRenderer {
             ) {
                 renderGutterLineNumber(
                     paint: paint, gutter: gutter,
-                    atlasRow: atlasRow, yPos: yPos, xOffset: xOffset,
+                    atlasRow: atlasRow, yPos: yPos + textYOffset, xOffset: xOffset,
                     cellW: cellW, scale: scale,
                     clipTop: clipTop, clipBottom: clipBottom,
                     atlas: atlas, windowRenderer: windowRenderer, lineInstances: &lineInstances
@@ -2563,7 +2660,7 @@ final class CoreTextMetalRenderer {
             if signColWidth > 0 {
                 renderGutterSign(
                     entry: entry, windowId: gutter.windowId, atlasRow: atlasRow, yPos: yPos,
-                    xOffset: signX,
+                    textYOffset: textYOffset, xOffset: signX,
                     cellW: cellW, cellH: cellH, scale: scale,
                     frameState: frameState,
                     clipTop: clipTop, clipBottom: clipBottom,
@@ -2701,7 +2798,7 @@ final class CoreTextMetalRenderer {
 
     /// Draws themed diagnostic marks and Git bars as quads, and text signs through the atlas.
     private func renderGutterSign(
-        entry: Wire.GutterEntry, windowId: UInt16, atlasRow: UInt16, yPos: Float, xOffset: Float,
+        entry: Wire.GutterEntry, windowId: UInt16, atlasRow: UInt16, yPos: Float, textYOffset: Float, xOffset: Float,
         cellW: Float, cellH: Float, scale: Float,
         frameState: FrameState,
         clipTop: Float, clipBottom: Float,
@@ -2730,7 +2827,7 @@ final class CoreTextMetalRenderer {
             if let entry = windowRenderer.renderSimpleText(text, fg: fg, bold: true,
                                                  key: cacheKey, contentHash: contentHash, atlas: atlas, metrics: &frameMetrics) {
                 let (uvOrigin, uvSize) = atlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
-                appendClippedGutterLine(x: xOffset, y: yPos, width: Float(entry.pixelWidth), height: Float(entry.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize, clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
+                appendClippedGutterLine(x: xOffset, y: yPos + textYOffset, width: Float(entry.pixelWidth), height: Float(entry.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize, clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
             }
 
         case .annotation:
@@ -2742,7 +2839,7 @@ final class CoreTextMetalRenderer {
             if let atlasEntry = windowRenderer.renderSimpleText(text, fg: fg, bold: false,
                                                       key: cacheKey, contentHash: contentHash, atlas: atlas, metrics: &frameMetrics) {
                 let (uvOrigin, uvSize) = atlas.uvForSlot(atlasEntry.slotIndex, pixelWidth: atlasEntry.pixelWidth)
-                appendClippedGutterLine(x: xOffset, y: yPos, width: Float(atlasEntry.pixelWidth), height: Float(atlasEntry.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize, clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
+                appendClippedGutterLine(x: xOffset, y: yPos + textYOffset, width: Float(atlasEntry.pixelWidth), height: Float(atlasEntry.pixelHeight), uvOrigin: uvOrigin, uvSize: uvSize, clipTop: clipTop, clipBottom: clipBottom, lineInstances: &lineInstances)
             }
 
         case .none:
@@ -3076,11 +3173,11 @@ final class CoreTextMetalRenderer {
     /// The capsule's quad in pixels for a span from `left` to `right`, shrunk about its centre by `sizeRatio` and clipped, and whether the clip left it whole; nil when none of it shows.
     static func foldCapsuleRect(
         left: Float, right: Float, rowY: Float, rowHeight: Float, textHeight: Float, sizeRatio: Float,
-        clipLeft: Float, clipRight: Float, clipTop: Float, clipBottom: Float
+        clipLeft: Float, clipRight: Float, clipTop: Float, clipBottom: Float, heightRatio: Float = foldCapsuleHeightRatio
     ) -> (rect: CGRect, whole: Bool)? {
         guard sizeRatio > 0 else { return nil }
         let width = (right - left) * sizeRatio
-        let height = snapToPixel(textHeight * foldCapsuleHeightRatio * sizeRatio)
+        let height = snapToPixel(textHeight * heightRatio * sizeRatio)
         let x = left + (right - left - width) / 2
         let y = snapToPixel(rowY + (rowHeight - height) / 2)
         guard let vertical = clipVerticalQuad(y: y, height: height, top: clipTop, bottom: clipBottom),
@@ -4412,5 +4509,159 @@ final class CoreTextMetalRenderer {
             }
         }
         return width
+    }
+}
+
+// MARK: - Inline objects (#5297)
+
+/// The pointer on an inline object capsule: which object, and whether it is on the remove button in the icon slot.
+struct InlineObjectHover: Equatable, Sendable {
+    let windowID: UInt16
+    let objectID: UInt32
+    let onRemove: Bool
+}
+
+/// One drawn row's inline objects and where this frame draws the row, in pixels before the composer's placement.
+struct InlineObjectRowPass {
+    let row: GUIVisualRow
+    let textRow: PresentedTextLayout.Row
+    let presentationID: UInt64
+    let windowID: UInt16
+    let presentationRow: Int
+    let composedStartColumn: Int
+    let rowY: Float
+    let lineY: Float
+    let rowHeight: Float
+    let textHeight: Float
+    let cellWidth: Float
+    let scale: Float
+    let clipLeft: Float
+    let clipRight: Float
+    let clipTop: Float
+    let clipBottom: Float
+    let transform: AgentPromptPresentationTransform?
+}
+
+extension CoreTextMetalRenderer {
+    /// An inline object's capsule is 0.875 of a text line tall (`design/boards/Composer_Image.dc.html`: 14 of 16 px), with fully round ends.
+    nonisolated static let inlineObjectHeightRatio: Float = 0.875
+
+    /// The text a capsule shows and where it starts in the object's label, in UTF-16 units: "Image 1" from "󰋩 [Image 1]".
+    /// The icon and the brackets are the terminal's drawing; the capsule draws the icon itself and needs no brackets.
+    nonisolated static func inlineObjectCaption(_ label: String) -> (text: String, utf16Offset: Int) {
+        if let open = label.firstIndex(of: "["), let close = label.lastIndex(of: "]"), open < close {
+            let start = label.index(after: open)
+            return (String(label[start..<close]), label[..<start].utf16.count)
+        }
+        let start = label.index(label.startIndex, offsetBy: min(2, label.count))
+        return (String(label[start...]).trimmingCharacters(in: .whitespaces), label[..<start].utf16.count)
+    }
+
+    /// Whether `selection` takes any of `columns` on presentation row `row`. The BEAM widens a selection to whole objects, so touching is covering.
+    nonisolated static func selectionCovers(_ selection: GUISelectionOverlay?, row: Int, columns: Range<Int>) -> Bool {
+        guard let selection, row >= Int(selection.startRow), row <= Int(selection.endRow) else { return false }
+        let bounded = selection.type == .block
+        let low = bounded || (selection.type == .char && row == Int(selection.startRow)) ? Int(selection.startCol) : Int.min
+        let high = bounded || (selection.type == .char && row == Int(selection.endRow)) ? Int(selection.endCol) : Int.max
+        return columns.lowerBound < high && columns.upperBound > low
+    }
+
+    /// Draws each inline object of one row: its capsule in the fold capsule's tint (the cursor, selection or hover colour when one holds
+    /// it), the icon slot (the photo, or × while the pointer is on the capsule) and its label, at `opacity` while it fades in. The row's
+    /// own texture draws the object's cells clear (`WindowContentRenderer.concealingInlineObjects`). Returns the capsules for hit
+    /// tests and whether the block cursor's fill took a capsule, which then replaces the one-cell block.
+    func appendInlineObjects(
+        _ pass: InlineObjectRowPass, content: GUIWindowContent, cursorColumn: Int?, defaultBg: SIMD3<Float>, defaultBgRGB: UInt32,
+        hover: InlineObjectHover?, opacity: [UInt32: Float], wcr: WindowContentRenderer, atlas: LineTextureAtlas,
+        quads: inout [QuadGPU], lines: inout [LineGPU]
+    ) -> (objects: [PresentedEditorGeometry.InlineObject], cursorFilled: Bool) {
+        let columns = GUIDisplayColumnMap(pass.row.text)
+        let mutedRGB = currentThemeColors?.roleColorRGB(.textMuted) ?? wcr.defaultFgRGB
+        let selectionColor = currentThemeColors?.selectionBgSIMD ?? Self.systemSelectionColor
+        let points = CGFloat(pass.scale)
+        var objects: [PresentedEditorGeometry.InlineObject] = []
+        var cursorFilled = false
+        for object in pass.row.inlineObjects {
+            let startUTF16 = pass.textRow.composedUTF16Start + columns.utf16Offset(at: Int(object.startCol))
+            let endUTF16 = pass.textRow.composedUTF16Start + columns.utf16Offset(at: Int(object.endCol))
+            let left = Float(pass.textRow.x(at: UInt32(startUTF16))) * pass.scale
+            let right = Float(pass.textRow.x(at: UInt32(endUTF16))) * pass.scale
+            guard right > left, let capsule = Self.foldCapsuleRect(
+                left: left, right: right, rowY: pass.rowY, rowHeight: pass.rowHeight, textHeight: pass.textHeight, sizeRatio: 1,
+                clipLeft: pass.clipLeft, clipRight: pass.clipRight, clipTop: pass.clipTop, clipBottom: pass.clipBottom,
+                heightRatio: Self.inlineObjectHeightRatio
+            ) else { continue }
+
+            let fullColumns = (pass.composedStartColumn + Int(object.startCol))..<(pass.composedStartColumn + Int(object.endCol))
+            let onCursor = cursorColumn.map { fullColumns.contains($0) } ?? false
+            let selected = !onCursor && Self.selectionCovers(content.selection, row: pass.presentationRow, columns: fullColumns)
+            let hovered = hover?.windowID == pass.windowID && hover?.objectID == object.objectId
+            // The BEAM tints the marker's cells with the fold capsule's colours (`Theme.fold_summary_colors/1`).
+            let span = pass.row.spans.first { $0.startCol <= object.startCol && $0.endCol >= object.endCol && $0.bg != 0 }
+            let tint = span.map { colorFromU24($0.bg, default: defaultBg) }
+                ?? defaultBg + (colorFromU24(mutedRGB, default: defaultBg) - defaultBg) * Self.foldCapsuleRestMix
+            let labelRGB = span.map { $0.fg != 0 ? $0.fg : wcr.defaultFgRGB } ?? wcr.defaultFgRGB
+            let alpha = opacity[object.objectId] ?? 1
+            cursorFilled = cursorFilled || onCursor
+
+            var quad = QuadGPU()
+            quad.position = SIMD2<Float>(Float(capsule.rect.minX), Float(capsule.rect.minY))
+            quad.size = SIMD2<Float>(Float(capsule.rect.width), Float(capsule.rect.height))
+            quad.color = onCursor ? cursorColor
+                : selected ? selectionColor
+                : hovered ? Self.foldCapsuleHoverFill(tint, surface: defaultBg) : tint
+            quad.alpha = alpha
+            quad.paint = (capsule.whole ? QuadPaint.capsule : .solid).rawValue
+            quads.append(quad)
+
+            // The icon slot is the two cells after the capsule's leading padding cell; the label keeps the place the row text gives it.
+            let iconLeft = left + pass.cellWidth
+            let iconWidth = Int((2 * pass.cellWidth).rounded())
+            let icon: WindowContentRenderer.InlineObjectIcon = if hovered {
+                hover?.onRemove == true ? .removeArmed : .remove
+            } else {
+                onCursor ? .photoOnCursor : .photo
+            }
+            let iconInk = onCursor ? defaultBgRGB : hovered ? labelRGB : mutedRGB
+            if let entry = wcr.renderInlineObjectIcon(
+                icon, ink: iconInk, backdrop: defaultBgRGB, width: iconWidth, windowId: pass.windowID,
+                atlas: atlas, metrics: &frameMetrics
+            ), let line = Self.clippedLineInstance(
+                entry: entry, atlas: atlas, x: iconLeft, y: pass.lineY,
+                left: pass.clipLeft, right: pass.clipRight, top: pass.clipTop, bottom: pass.clipBottom, alpha: alpha
+            ) {
+                lines.append(line)
+            }
+            let caption = Self.inlineObjectCaption(object.label)
+            let labelX = Float(pass.textRow.x(at: UInt32(startUTF16 + caption.utf16Offset))) * pass.scale
+            if !caption.text.isEmpty, let entry = wcr.renderInlineObjectLabel(
+                caption.text, fg: onCursor ? defaultBgRGB : labelRGB, objectId: object.objectId, onCursor: onCursor,
+                windowId: pass.windowID, atlas: atlas, metrics: &frameMetrics
+            ), let line = Self.clippedLineInstance(
+                entry: entry, atlas: atlas, x: labelX, y: pass.lineY,
+                left: pass.clipLeft, right: min(pass.clipRight, right), top: pass.clipTop, bottom: pass.clipBottom, alpha: alpha
+            ) {
+                lines.append(line)
+            }
+
+            var rect = CGRect(x: capsule.rect.minX / points, y: capsule.rect.minY / points,
+                              width: capsule.rect.width / points, height: capsule.rect.height / points)
+            var iconRect = CGRect(x: CGFloat(iconLeft) / points, y: rect.minY, width: CGFloat(2 * pass.cellWidth) / points, height: rect.height)
+            if let transform = pass.transform {
+                rect = transform.rect(rect)
+                iconRect = transform.rect(iconRect)
+            }
+            guard !rect.isNull, !rect.isEmpty else { continue }
+            func position(_ utf16: Int) -> EditorTextTarget {
+                EditorTextTarget(windowID: pass.windowID, presentationID: pass.presentationID, rowIndex: pass.textRow.rowIndex,
+                                 rowID: pass.textRow.rowID, utf16Offset: UInt32(utf16))
+            }
+            objects.append(PresentedEditorGeometry.InlineObject(
+                windowID: pass.windowID, objectID: object.objectId, rect: rect, iconRect: iconRect.isNull ? .zero : iconRect,
+                start: position(startUTF16), end: position(endUTF16), label: caption.text,
+                accessibilityLabel: object.accessibilityLabel
+            ))
+        }
+        return (objects, cursorFilled)
     }
 }

@@ -23,6 +23,7 @@ defmodule MingaEditor.State.LSP do
   @type navigation_kind :: :definition | :peek_definition | :type_definition | :implementation
   @type current_origin_response_kind ::
           {navigation_kind(), Minga.LSP.PositionEncoding.encoding()}
+          | {:references, MingaEditor.State.Operation.id(), Minga.LSP.PositionEncoding.encoding()}
           | :document_highlight
           | :code_action
           | :prepare_rename
@@ -46,12 +47,12 @@ defmodule MingaEditor.State.LSP do
   @type workspace_generation :: PendingRequests.workspace_generation()
   @type semantic_layer :: SemanticLayer.t()
   @type operation_request ::
-          {:operation, :references | :rename, MingaEditor.State.Operation.id(),
-           MingaEditor.State.Tab.id() | nil}
-          | {:operation, :references | :rename, MingaEditor.State.Operation.id(),
-             MingaEditor.State.Tab.id() | nil, Minga.LSP.PositionEncoding.encoding() | nil}
-          | {:workspace_operation, :rename, MingaEditor.State.Operation.id(),
-             MingaEditor.State.Tab.id() | nil, Minga.LSP.DocumentContext.t()}
+          {:workspace_operation, :rename, MingaEditor.State.Operation.id(),
+           MingaEditor.State.Tab.id() | nil, Minga.LSP.DocumentContext.t()}
+          | {:response,
+             {:references, MingaEditor.State.Operation.id(),
+              Minga.LSP.PositionEncoding.encoding()}, pid(), pid(), non_neg_integer(),
+             MingaEditor.State.Tab.id() | nil, {non_neg_integer(), non_neg_integer()}}
 
   @type t :: %__MODULE__{
           status: MingaEditor.Shell.Traditional.Modeline.lsp_status(),
@@ -579,39 +580,6 @@ defmodule MingaEditor.State.LSP do
   def retire_buffer(%__MODULE__{} = lsp, buffer) when is_pid(buffer) do
     lsp = drop_semantic_tokens(lsp, buffer)
     %{lsp | pending_requests: PendingRequests.retire_buffer(lsp.pending_requests, buffer)}
-  end
-
-  @doc "Tracks an Editor-global LSP request for a structured operation."
-  @spec track_operation_request(
-          t(),
-          reference(),
-          :references | :rename,
-          MingaEditor.State.Operation.id(),
-          MingaEditor.State.Tab.id() | nil
-        ) :: t()
-  def track_operation_request(%__MODULE__{} = lsp, ref, kind, operation_id, tab_id),
-    do: track_operation_request(lsp, ref, kind, operation_id, tab_id, nil)
-
-  @spec track_operation_request(
-          t(),
-          reference(),
-          :references | :rename,
-          MingaEditor.State.Operation.id(),
-          MingaEditor.State.Tab.id() | nil,
-          Minga.LSP.PositionEncoding.encoding() | nil
-        ) :: t()
-  def track_operation_request(%__MODULE__{} = lsp, ref, kind, operation_id, tab_id, encoding) do
-    {:ok, pending_requests} =
-      PendingRequests.track_operation(
-        lsp.pending_requests,
-        ref,
-        kind,
-        operation_id,
-        tab_id,
-        encoding
-      )
-
-    %{lsp | pending_requests: pending_requests}
   end
 
   @doc "Tracks a code-action response with its producing document context."

@@ -740,6 +740,37 @@ defmodule MingaAgent.SessionManagerTest do
       assert {:ok, ^new_pid} = SessionManager.get_session(manager, session_id)
     end
 
+    @tag :tmp_dir
+    test "a crashed task's cursor retires before the same session id restarts", %{
+      manager: manager,
+      tmp_dir: dir
+    } do
+      session_id = "restart-cursor-#{System.unique_integer([:positive])}"
+
+      assert {:ok, ^session_id, pid} =
+               SessionManager.start_session(manager, session_id: session_id)
+
+      path = Path.join(dir, "cursor.txt")
+      File.write!(path, "before")
+
+      buffer =
+        start_supervised!({Minga.Buffer.Process, file_path: path, swap_dir: dir}, id: make_ref())
+
+      assert {:ok, _} =
+               Minga.Buffer.Process.replace_content_if_version(
+                 buffer,
+                 Minga.Buffer.version(buffer),
+                 "after",
+                 Minga.Buffer.EditSource.minga(session_id, "step")
+               )
+
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {session_id, {0, 5}}
+
+      restart = crash_and_wait_for_restart(manager, session_id, pid)
+      assert restart != pid
+      refute Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor
+    end
+
     test "restarts a crashed session, refreshes child handles, and keeps the registry consistent",
          %{manager: manager, session_supervisor: session_supervisor} do
       Minga.Events.subscribe(:agent_session_restarted)

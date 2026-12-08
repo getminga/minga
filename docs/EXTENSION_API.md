@@ -980,7 +980,7 @@ Minga uses the busiest window to show usage on your model's row in `/model`, ign
 
 Every request carries `Request.conversation`, a `MingaAgent.InferenceRoute.ConversationRef`. For a normal turn, `purpose` is `:turn` and `session_id`, `epoch_id`, `conversation_revision`, and `request_id` come from Minga's session. `epoch_id` changes on branch, reset, or compaction, and the revision changes when the saved history changes. Tool follow-ups inside one turn keep the same `request_id`, epoch, and revision; tell them apart by the messages you receive. Use these values to decide whether you are continuing a conversation you already know or starting fresh. Minga does not try to guess that for you.
 
-Compaction sends a request with `purpose: :summary` and no tools. Treat `:summary` and `:title` requests as isolated queries: do not continue or record a session from them. If you declare `compaction: :unsupported`, Minga refuses to compact for your route instead.
+Compaction sends a request with `purpose: :summary` and no tools. Treat `:summary` and `:title` requests as isolated queries: do not continue or record a session from them. If you declare `compaction: :unsupported`, Minga refuses to compact for your route instead: `/compact` says so, automatic compaction is skipped, and a request that does not fit is reported without a retry.
 
 ### Credentials
 

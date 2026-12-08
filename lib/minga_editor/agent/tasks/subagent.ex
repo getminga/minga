@@ -1,157 +1,91 @@
 defmodule MingaEditor.Agent.Tasks.Subagent do
   @moduledoc """
-  A foreground subagent a task started with its `subagent` tool, shown beneath the task in the tasks drawer.
+  A child agent as the subagent peek shows it: one the parent task started with its `task` tool.
 
-  The parent's tool events report handback, independent of how long the child Session stays open. Background subagents are tracked as separate tasks.
+  The child is a task of its own (`MingaEditor.Agent.Tasks.Entry`, with `parent` and `spawn` set); this is a read-only view of that entry. The peek names a child by its parent task and the id the parent knows it by (`identity/0`), and treats the children one `task` call started as siblings.
   """
 
-  alias MingaAgent.Event.ToolEnd
-  alias MingaAgent.Event.ToolStart
   alias MingaAgent.Tool.Invocation
+  alias MingaEditor.Agent.Tasks.Entry
 
-  @typedoc "The state a subagent shows."
+  @typedoc "The state a child shows in the peek."
   @type state :: :working | :done | :failed | :stopped
-  @type reports :: {received :: pos_integer(), started :: pos_integer()}
+
+  @typedoc "How many of a call's children have reported back, of how many it started."
+  @type reports :: {received :: non_neg_integer(), started :: pos_integer()}
+
+  @typedoc "A child by its parent task's id and the id the parent knows it by, which `task_message` takes."
+  @type identity :: {parent_task :: String.t(), child_id :: String.t()}
 
   @type t :: %__MODULE__{
           id: String.t(),
-          invocation_key: Invocation.key() | nil,
+          pid: pid(),
+          call: Invocation.key() | nil,
           entry_id: pos_integer() | nil,
           title: String.t(),
           brief: String.t(),
+          host: String.t() | nil,
           state: state(),
           started_at: integer(),
           changed_at: integer(),
-          result: String.t() | nil,
-          reports: reports() | nil
+          result: String.t() | nil
         }
 
-  @enforce_keys [:id, :title, :state, :started_at, :changed_at]
-  defstruct @enforce_keys ++ [:invocation_key, :entry_id, :result, :reports, brief: ""]
+  @enforce_keys [:id, :pid, :title, :state, :started_at, :changed_at]
+  defstruct @enforce_keys ++ [:call, :entry_id, :result, host: nil, brief: ""]
 
-  @tool "subagent"
-
-  @doc "Adds the subagent a `subagent` tool call started. Other tools and background calls leave the list unchanged."
-  @spec started([t()], ToolStart.t(), integer()) :: [t()]
-  def started(subagents, %ToolStart{name: @tool, args: args} = event, now) do
-    cond do
-      Map.get(args, "background") == true -> subagents
-      Enum.any?(subagents, &matches?(&1, event.tool_call_id, event.invocation_key)) -> subagents
-      true -> subagents ++ [new(event, now)]
-    end
-  end
-
-  def started(subagents, %ToolStart{}, _now), do: subagents
-
-  @doc "Settles the subagent whose tool call ended."
-  @spec ended([t()], ToolEnd.t(), integer()) :: [t()]
-  def ended(subagents, %ToolEnd{name: @tool} = event, now) do
-    status = ended_state(event.outcome, event.is_error)
-
-    case Enum.find(subagents, &matches?(&1, event.tool_call_id, event.invocation_key)) do
-      %__MODULE__{state: :working} = original ->
-        reported = %{
-          original
-          | state: status,
-            changed_at: now,
-            result: event.result,
-            reports: reports_at_handback(subagents, original.invocation_key, status)
-        }
-
-        Enum.map(subagents, fn
-          ^original -> reported
-          other -> other
-        end)
-
-      _unmatched_or_terminal ->
-        subagents
-    end
-  end
-
-  def ended(subagents, %ToolEnd{}, _now), do: subagents
-
-  @doc "Lists the foreground calls issued in the same fan-out, in their tool order."
-  @spec siblings([t()], Invocation.key()) :: [t()]
-  def siblings(subagents, {request, checkpoint, _call}) do
-    Enum.filter(subagents, &match?({^request, ^checkpoint, _}, &1.invocation_key))
-  end
-
-  @doc "Returns the opaque frontend activation token for the exact invocation."
-  @spec action_token(MingaAgent.SessionManager.foreground_identity()) :: String.t()
-  def action_token({_parent, {_request, _checkpoint, _call}} = identity),
-    do: Base.url_encode64(:erlang.term_to_binary(identity), padding: false)
-
-  @doc "Stops the subagent whose tool call was interrupted."
-  @spec interrupted([t()], String.t(), integer()) :: [t()]
-  def interrupted(subagents, id, now) do
-    Enum.map(subagents, fn
-      %__MODULE__{id: ^id, state: :working} = subagent ->
-        %{subagent | state: :stopped, changed_at: now}
-
-      subagent ->
-        subagent
-    end)
-  end
-
-  @doc "Stops every subagent still running, when the task's session ended under them."
-  @spec stop_running([t()], integer()) :: [t()]
-  def stop_running(subagents, now) do
-    Enum.map(subagents, fn
-      %__MODULE__{state: :working} = subagent -> %{subagent | state: :stopped, changed_at: now}
-      subagent -> subagent
-    end)
-  end
-
-  @spec new(ToolStart.t(), integer()) :: t()
-  defp new(event, now) do
-    brief = brief(event.args)
-
+  @doc "Views a child entry, finding the parent transcript row its `task` call drew."
+  @spec from_entry(Entry.t(), Entry.t()) :: t()
+  def from_entry(%Entry{spawn: %{child_id: id} = spawn} = child, %Entry{task_calls: calls}) do
     %__MODULE__{
-      id: event.tool_call_id,
-      invocation_key: event.invocation_key,
-      entry_id: event.entry_id,
-      title: title(brief),
-      brief: brief,
-      state: :working,
-      started_at: now,
-      changed_at: now
+      id: id,
+      pid: child.pid,
+      call: spawn.call,
+      entry_id: Map.get(calls, spawn.call),
+      title: Entry.title(child),
+      brief: spawn.brief,
+      host: child.host,
+      state: state(Entry.state(child)),
+      started_at: child.started_at,
+      changed_at: child.changed_at,
+      result: spawn.result
     }
   end
 
-  @spec reports_at_handback([t()], Invocation.key() | nil, state()) :: reports() | nil
-  defp reports_at_handback(subagents, {request, checkpoint, _call}, :done) do
-    Enum.reduce(subagents, {1, 0}, fn
-      %__MODULE__{invocation_key: {^request, ^checkpoint, _}, state: :done},
-      {received, started} ->
-        {received + 1, started + 1}
-
-      %__MODULE__{invocation_key: {^request, ^checkpoint, _}}, {received, started} ->
-        {received, started + 1}
-
-      _unrelated, counts ->
-        counts
-    end)
-  end
-
-  defp reports_at_handback(_subagents, _key, _status), do: nil
-
-  @spec matches?(t(), String.t(), Invocation.key() | nil) :: boolean()
-  defp matches?(subagent, id, key), do: subagent.id == id and subagent.invocation_key == key
-
-  @spec ended_state(MingaAgent.ToolCall.outcome(), boolean()) :: state()
-  defp ended_state(:complete, false), do: :done
-  defp ended_state(:cancelled, _error?), do: :stopped
-  defp ended_state(_outcome, _error?), do: :failed
-
-  @spec brief(map()) :: String.t()
-  defp brief(%{"task" => task}) when is_binary(task), do: task
-  defp brief(_args), do: ""
-
-  @spec title(String.t()) :: String.t()
-  defp title(task) do
-    case task |> String.split("\n", parts: 2) |> hd() |> String.trim() do
-      "" -> "Subagent"
-      line -> line
+  @doc "Lists the children the same `task` call started as the child `id`, in the order it started them."
+  @spec siblings([t()], String.t()) :: [t()]
+  def siblings(subagents, id) do
+    case Enum.find(subagents, &(&1.id == id)) do
+      %__MODULE__{} = child -> Enum.filter(subagents, &(group(&1) == group(child)))
+      nil -> []
     end
   end
+
+  @doc "Groups the children by the `task` call that started them, in the order the calls started."
+  @spec calls([t()]) :: [[t(), ...]]
+  def calls(subagents) do
+    subagents
+    |> Enum.map(&group/1)
+    |> Enum.uniq()
+    |> Enum.map(fn key -> Enum.filter(subagents, &(group(&1) == key)) end)
+  end
+
+  @doc "How many of these siblings have reported back, of how many their call started."
+  @spec reports([t(), ...]) :: reports()
+  def reports(siblings), do: {Enum.count(siblings, &(&1.state == :done)), length(siblings)}
+
+  @doc "Returns the opaque frontend activation token for the exact child."
+  @spec action_token(identity()) :: String.t()
+  def action_token({parent, child} = identity) when is_binary(parent) and is_binary(child),
+    do: Base.url_encode64(:erlang.term_to_binary(identity), padding: false)
+
+  # A child whose call is unknown stands alone.
+  @spec group(t()) :: Invocation.key() | {:child, String.t()}
+  defp group(%__MODULE__{call: nil, id: id}), do: {:child, id}
+  defp group(%__MODULE__{call: call}), do: call
+
+  # A child waiting on you, on a retry or on its limit is still working, as far as its parent is concerned.
+  @spec state(Entry.state() | nil) :: state()
+  defp state(state) when state in [:done, :failed, :stopped], do: state
+  defp state(_working), do: :working
 end

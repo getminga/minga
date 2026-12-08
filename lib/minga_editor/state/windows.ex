@@ -44,6 +44,33 @@ defmodule MingaEditor.State.Windows do
   def split?(%__MODULE__{tree: {:leaf, _}}), do: false
   def split?(%__MODULE__{tree: {:split, _, _, _, _}}), do: true
 
+  @doc "The part of the layout tree on screen: only the focused pane when it fills the editor, otherwise the whole tree."
+  @spec visible_tree(t(window)) :: WindowTree.t() | nil when window: term()
+  def visible_tree(%__MODULE__{tree: tree, active: active} = windows) do
+    case active_struct(windows) do
+      %{fills_editor: true} -> {:leaf, active}
+      _tiled -> tree
+    end
+  end
+
+  @doc "Makes one window cover the whole editor area while it has focus."
+  @spec fill_editor(t(), Window.id()) :: t()
+  def fill_editor(%__MODULE__{} = state, id) do
+    case fetch(state, id) do
+      {:ok, window} -> replace_window(state, id, Window.fill_editor(window))
+      :error -> state
+    end
+  end
+
+  @doc "Returns a window that filled the editor to its place in the tree."
+  @spec tile(t(), Window.id()) :: t()
+  def tile(%__MODULE__{} = state, id) do
+    case fetch(state, id) do
+      {:ok, window} -> replace_window(state, id, Window.tile(window))
+      :error -> state
+    end
+  end
+
   @doc "Replaces the window layout tree."
   @spec set_tree(t(window), WindowTree.t() | nil) :: t(window) when window: term()
   def set_tree(%__MODULE__{} = windows, tree) do

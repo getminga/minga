@@ -587,6 +587,43 @@ defmodule MingaEditor.StatusBar.DataTest do
     assert Data.to_modeline_data(data).selection_info == {:lines, 3}
   end
 
+  describe "New task focus" do
+    test "the modeline names the goal being typed, not the covered source or its filetype" do
+      {state, _buf} = state_with_buffer("source", nil, :elixir)
+
+      state =
+        MingaEditor.PromptUI.open(state, MingaEditor.UI.Prompt.NewTask,
+          kind: :new_task,
+          default: "fix it",
+          context: %{opening: make_ref(), offers: [], error: nil, background: true}
+        )
+
+      assert MingaEditor.FocusOwner.derive(state).surface == :prompt
+      assert state.workspace.editing.mode == :normal
+
+      %Data{common: %Common{status: status}} = data = Data.from_state(state)
+
+      assert %SemanticStatusData{
+               mode: :insert,
+               dirty?: false,
+               file: %StatusFile{name: "New background agent"},
+               cursor: %StatusCursor{line: 0, col: 6}
+             } = status
+
+      table = :"status_bar_data_new_task_#{System.unique_integer([:positive])}"
+      start_supervised!({ModelineSegments, name: table})
+
+      %Data{common: %Common{status: %SemanticStatusData{modeline_segments: segments}}} =
+        Data.with_modeline_segments(data, state.appearance.theme, table)
+
+      ids = Enum.map(segments.left ++ segments.right, & &1.id)
+      refute :filetype in ids
+      # Leader keys would type into the goal, so no segment teaches one.
+      assert Enum.all?(segments.left ++ segments.right, &(&1.key in [nil, ""]))
+      assert Enum.find(segments.right, &(&1.id == :position)).text == "1:7"
+    end
+  end
+
   describe "modeline facts" do
     test "pending task requests count together while the Minga segment describes the focused conversation" do
       session = self()
@@ -638,7 +675,7 @@ defmodule MingaEditor.StatusBar.DataTest do
                label: label
              } = Enum.find(segments.left, &(&1.id == :minga))
 
-      assert label =~ "Task: inspect source"
+      assert label =~ "Agent: inspect source"
       assert label =~ "wants to run a command"
 
       connection = AgentConnection.resolve_task_approval(connection, session, target)
@@ -886,6 +923,83 @@ defmodule MingaEditor.StatusBar.DataTest do
 
       assert Data.from_state(state_with_tab_bar(TabBar.new(Tab.new_file(1, "a")))).common.unreviewed_count ==
                0
+    end
+
+    @tag :tmp_dir
+    test "a focused sibling worktree uses its own review count and Git branch", %{tmp_dir: dir} do
+      main = Path.join(dir, "main")
+      sibling = Path.join(dir, "feature")
+      File.mkdir_p!(main)
+      File.mkdir_p!(sibling)
+      path = Path.join(sibling, "source.ex")
+      File.write!(path, "original\n")
+      swap_dir = Path.join(dir, "swaps")
+
+      review = %{
+        kind: :clean,
+        dirty: nil,
+        saved: {:crypto.hash(:sha256, "x"), "review"},
+        text: nil,
+        unreviewed: true,
+        pending: nil
+      }
+
+      :ok =
+        Minga.Session.Swap.write(Path.join(main, "other.ex"), "",
+          swap_dir: swap_dir,
+          os_pid: 99_999,
+          incarnation: 1,
+          generation: 1,
+          review: review
+        )
+
+      events = :"status_bar_worktree_#{System.unique_integer([:positive])}"
+      start_supervised!({Minga.Events, name: events})
+
+      for root <- [main, sibling] do
+        {:ok, index} =
+          Minga.Session.ReviewIndex.ensure_started(root,
+            events_registry: events,
+            swap_opts: [swap_dir: swap_dir, pid_alive?: fn _ -> false end]
+          )
+
+        on_exit(fn ->
+          DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, index)
+        end)
+
+        :sys.get_state(index)
+      end
+
+      assert Minga.Session.ReviewIndex.count(main) == 1
+      assert Minga.Session.ReviewIndex.count(sibling) == 0
+      GitStub.set_branch(sibling, "feature")
+      GitStub.set_root(sibling, sibling)
+      GitStub.set_root(main, main)
+      on_exit(fn -> GitStub.clear(main) end)
+      on_exit(fn -> GitStub.clear(sibling) end)
+
+      buf = start_supervised!({BufferProcess, file_path: path, events_registry: events})
+
+      git_pid =
+        start_supervised!(
+          {GitBuffer, git_root: sibling, file_path: path, initial_content: "original\n"}
+        )
+
+      register_tracked_buffer(buf, git_pid)
+      workspace = workspace_with_buffer(buf)
+      tree = MingaEditor.State.FileTree.set_project_root(workspace.file_tree, main)
+
+      state = %EditorState{
+        frontend: %MingaEditor.State.Frontend{port_manager: self()},
+        workspace: SessionState.set_file_tree(workspace, tree),
+        shell_runtime:
+          Runtime.new(Registry.get(:traditional), %MingaEditor.Shell.Traditional.State{})
+      }
+
+      data = Data.from_state(state) |> Data.to_modeline_data()
+      assert data.git_branch == "feature"
+      assert data.unreviewed_count == 0
+      assert MingaEditor.Extension.EditorAPI.git_root(state) == {:ok, sibling}
     end
 
     @tag :tmp_dir

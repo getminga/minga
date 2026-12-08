@@ -1901,6 +1901,15 @@ func TestAgentChatLeavesWorkingStatusToModeline(t *testing.T) {
 	}
 }
 
+func TestAgentChatSummaryShowsContextUsage(t *testing.T) {
+	model := New(120, 24, nil)
+	chat := protocol.AgentChat{Visible: true, ModelName: "test:model", ThinkingLevel: "medium", ContextLabel: "62k / 200k context · 31%"}
+	body := ansi.Strip(strings.Join(model.renderAgentChatPanelWithLimit(chat, 120, 20), "\n"))
+	if !strings.Contains(body, "thinking medium · 62k / 200k context · 31%") {
+		t.Fatalf("the summary row should carry the BEAM's context label: %q", body)
+	}
+}
+
 func TestSplitSeparatorsRenderOnContent(t *testing.T) {
 	model := New(24, 6, nil)
 	model.chrome = map[byte]protocol.ChromePayload{generated.OPGuiSplitSeparators: {Splits: protocol.SplitSeparators{Verticals: []protocol.VerticalSeparator{{Col: 2, StartRow: 0, EndRow: 0}}}}}
@@ -2177,7 +2186,7 @@ func TestPresentationScrollUsesOverscanRowsImmediately(t *testing.T) {
 }
 
 func TestPresentationScrollConsumesProducerResetAtCommit(t *testing.T) {
-	const encodedWindow = "gAAABDUKAQAAAA4AAQEAWAAAAAAAAAAAAgIAAAMnAAAADQAQAAAAAAAAAAAAAAAGe7ZOAAAAAQAAABJyb3cgMDAxIHZhbHVlXzAgzrsAAQAAABEAAAAAAAAAAgAAEAAAABAAAAAAAAABAi7yCwAAAAEAAAAUICByb3cgMDAyIHZhbHVlXzEgzrsAAQAAABMAAAAAAAAAAgAAEAAAACAAAAAAAAACA9od1wAAAAEAAAAWICAgIHJvdyAwMDMgdmFsdWVfMiDOuwABAAAAFQAAAAAAAAACAAAQAAAAMAAAAAAAAAMCtGT4AAAAAQAAABggICAgICByb3cgMDA0IHZhbHVlXzMgzrsAAQAAABcAAAAAAAAAAgAAEAAAAEAAAAAAAAAEBJ+zOgAAAAEAAAAaICAgICAgICByb3cgMDA1IHZhbHVlXzQgzrsAAQAAABkAAAAAAAAAAgAAEAAAAFAAAAAAAAAFAvOVkAAAAAEAAAAScm93IDAwNiB2YWx1ZV81IM67AAEAAAARAAAAAAAAAAIAABAAAABgAAAAAAAABgcR/TkAAAABAAAAFCAgcm93IDAwNyB2YWx1ZV82IM67AAEAAAATAAAAAAAAAAIAABAAAABwAAAAAAAABwGesyEAAAABAAAAFiAgICByb3cgMDA4IHZhbHVlXzcgzrsAAQAAABUAAAAAAAAAAgAAEAAAAIAAAAAAAAAIB7gUMwAAAAEAAAAYICAgICAgcm93IDAwOSB2YWx1ZV84IM67AAEAAAAXAAAAAAAAAAIAABAAAACQAAAAAAAACQHbNpYAAAABAAAAGiAgICAgICAgcm93IDAxMCB2YWx1ZV85IM67AAEAAAAZAAAAAAAAAAIAABAAAACgAAAAAAAACgKbcoIAAAABAAAAE3JvdyAwMTEgdmFsdWVfMTAgzrsAAQAAABIAAAAAAAAAAgAAEAAAALAAAAAAAAALAbaXawAAAAEAAAAVICByb3cgMDEyIHZhbHVlXzExIM67AAEAAAAUAAAAAAAAAAIAABAAAADAAAAAAAAADAW13t0AAAABAAAAFyAgICByb3cgMDEzIHZhbHVlXzEyIM67AAEAAAAWAAAAAAAAAAIAAwAAAAEABAAAAAIAAAUAAAACAAAGAAAAAgAABwAAAAIAAAgAAABmAAEAAAAAAEgADAAAAAAASAAMAAAABwBBAAwAAAAAAAcADAAAAAcAQQAMAAAAAAAAAAwAQQAAAHgAAAAAAAAAeAAEAAMDAQAAAAcAQQAMAAECAAAAAAAHAAwAAQMAAAACAAEADAABCgAAAC0AAQEAAAAAAAAAAAAAAAAAAAAMAAAAAAAAAA0AAAACBoEJ2AAAAAAAAAAAAAAMAAAAMQAAAAAAAAAD////////AAAAH21pbmdhLTM0MjQtcmVzaWRlbnQtZml4dHVyZS50eHQ="
+	const encodedWindow = "gAAABE8KAQAAAA4AAQEAWAAAAAAAAAAAAgIAAANBAAAADQAQAAAAAAAAAAAAAAAGe7ZOAAAAAQAAABJyb3cgMDAxIHZhbHVlXzAgzrsAAQAAABEAAAAAAAAAAgAAAAAQAAAAEAAAAAAAAAECLvILAAAAAQAAABQgIHJvdyAwMDIgdmFsdWVfMSDOuwABAAAAEwAAAAAAAAACAAAAABAAAAAgAAAAAAAAAgPaHdcAAAABAAAAFiAgICByb3cgMDAzIHZhbHVlXzIgzrsAAQAAABUAAAAAAAAAAgAAAAAQAAAAMAAAAAAAAAMCtGT4AAAAAQAAABggICAgICByb3cgMDA0IHZhbHVlXzMgzrsAAQAAABcAAAAAAAAAAgAAAAAQAAAAQAAAAAAAAAQEn7M6AAAAAQAAABogICAgICAgIHJvdyAwMDUgdmFsdWVfNCDOuwABAAAAGQAAAAAAAAACAAAAABAAAABQAAAAAAAABQLzlZAAAAABAAAAEnJvdyAwMDYgdmFsdWVfNSDOuwABAAAAEQAAAAAAAAACAAAAABAAAABgAAAAAAAABgcR/TkAAAABAAAAFCAgcm93IDAwNyB2YWx1ZV82IM67AAEAAAATAAAAAAAAAAIAAAAAEAAAAHAAAAAAAAAHAZ6zIQAAAAEAAAAWICAgIHJvdyAwMDggdmFsdWVfNyDOuwABAAAAFQAAAAAAAAACAAAAABAAAACAAAAAAAAACAe4FDMAAAABAAAAGCAgICAgIHJvdyAwMDkgdmFsdWVfOCDOuwABAAAAFwAAAAAAAAACAAAAABAAAACQAAAAAAAACQHbNpYAAAABAAAAGiAgICAgICAgcm93IDAxMCB2YWx1ZV85IM67AAEAAAAZAAAAAAAAAAIAAAAAEAAAAKAAAAAAAAAKAptyggAAAAEAAAATcm93IDAxMSB2YWx1ZV8xMCDOuwABAAAAEgAAAAAAAAACAAAAABAAAACwAAAAAAAACwG2l2sAAAABAAAAFSAgcm93IDAxMiB2YWx1ZV8xMSDOuwABAAAAFAAAAAAAAAACAAAAABAAAADAAAAAAAAADAW13t0AAAABAAAAFyAgICByb3cgMDEzIHZhbHVlXzEyIM67AAEAAAAWAAAAAAAAAAIAAAADAAAAAQAEAAAAAgAABQAAAAIAAAYAAAACAAAHAAAAAgAACAAAAGYAAQAAAAAASAAMAAAAAABIAAwAAAAHAEEADAAAAAAABwAMAAAABwBBAAwAAAAAAAAADABBAAAAeAAAAAAAAAB4AAQAAwMBAAAABwBBAAwAAQIAAAAAAAcADAABAwAAAAIAAQAMAAEKAAAALQABAQAAAAAAAAAAAAAAAAAAAAwAAAAAAAAADQAAAAIGgQnYAAAAAAAAAAAAAAwAAAAxAAAAAAAAAAP///////8AAAAfbWluZ2EtMzQyNC1yZXNpZGVudC1maXh0dXJlLnR4dA=="
 
 	raw, err := base64.StdEncoding.DecodeString(encodedWindow)
 	if err != nil {
@@ -3622,6 +3631,51 @@ func TestGitSidebarClicksUseLastFlushedPanel(t *testing.T) {
 	}
 }
 
+func TestGitSidebarCleanActionsAndCloseUseDisplayedPanel(t *testing.T) {
+	for _, size := range [][2]uint16{{80, 24}, {120, 40}} {
+		out := make(chan []byte, 64)
+		model := New(size[0], size[1], out)
+		git := protocol.GitStatus{
+			PanelID: 42, Branch: "main",
+			Empty: &generated.EmptyList{
+				Title: "Nothing to commit on main.", Why: "Up to date with its upstream.",
+				Actions: []generated.EmptyListAction{
+					{ID: "git_log", Key: "L", Label: "Show log"},
+					{ID: "git_blame_line", Key: "B", Label: "Blame line"},
+				},
+			},
+		}
+		model.chrome = gitSidebarChrome(git)
+		model = applyTo(t, model)
+		shown := model.View()
+		git.PanelID++
+		model.chrome = gitSidebarChrome(git)
+		model = applyTo(t, model)
+		pending := model.View()
+		drainOutboundPackets(out)
+		for _, step := range []struct {
+			view  tea.View
+			label string
+			want  string
+		}{
+			{shown, "Show log", "git_status_clean_action:42:git_log"},
+			{shown, "Blame line", "git_status_clean_action:42:git_blame_line"},
+			{pending, "Show log", "git_status_clean_action:43:git_log"},
+			{pending, "q close", "git_status_close:43"},
+		} {
+			y := renderedGitRow(t, step.view, step.label)
+			line := strings.Split(ansi.Strip(step.view.Content), "\n")[y]
+			x := strings.Index(line, step.label)
+			click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
+			updated, _ := updateFromPublishedView(model, step.view, click)
+			model = updated.(Model)
+			if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeGUIExecuteCommand(step.want)) {
+				t.Fatalf("click %s sent %x, want %s", step.label, packets, step.want)
+			}
+		}
+	}
+}
+
 func TestGitSidebarPublishesReplacementWithIdenticalCells(t *testing.T) {
 	out := make(chan []byte, 64)
 	model := New(100, 14, out)
@@ -3720,7 +3774,7 @@ func TestPublishedHoverRoutesEachVisibleActionAndWrappedLink(t *testing.T) {
 			{Segments: []protocol.RichSegment{{Style: 1, Text: "Read "}, {Style: 14, LinkID: 2, Text: "Documentation"}}},
 			{Segments: []protocol.RichSegment{{Style: 14, LinkID: 2, Text: "continued"}}},
 		}}},
-		generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 51, Actions: true, OpenLabel: "Open documentation", OpenKey: "↩"}},
+		generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 51, Actions: true, OpenLabel: "Open documentation", OpenKey: "↩", ActionsKey: "g."}},
 	}
 	// The hover popup is registry-placed now (#2281): it renders at its BEAM
 	// placement rect and its hover-action zone is scanned from there.
@@ -3770,6 +3824,65 @@ func TestPublishedHoverRoutesEachVisibleActionAndWrappedLink(t *testing.T) {
 	_, _ = updateFromPublishedView(model, next, click)
 	if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeGUIHoverOpenAction(51, 3)) {
 		t.Fatalf("newly published hover page did not route its link: %x", packets)
+	}
+}
+
+func TestPublishedHoverFocusedControls(t *testing.T) {
+	for _, links := range []bool{false, true} {
+		out := make(chan []byte, 16)
+		model := New(80, 24, out)
+		model.chrome = map[byte]protocol.ChromePayload{
+			generated.OPGuiHoverPopup: {Hover: protocol.HoverPopup{Visible: true, Focused: true, Lines: []protocol.RichLine{
+				{Segments: []protocol.RichSegment{{Text: "Documentation"}}},
+			}}},
+			generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 42, Actions: true, CopyDocument: true, CloseDocument: true, DocumentLinks: links}},
+		}
+		model.surfacePlacements = []generated.SurfacePlacement{
+			{SurfaceID: surfaceIDHoverPopup, Rect: generated.Rect{Row: 8, Col: 0, Width: 44, Height: 3}, Z: 290, HitKind: 8},
+		}
+		shown := model.View()
+		rendered := ansi.Strip(shown.Content)
+		if !strings.Contains(rendered, "Focused · j/k scroll") || !strings.Contains(rendered, "Copy y") || !strings.Contains(rendered, "Close q/Esc") || strings.Contains(rendered, "Tab/↩ link") != links {
+			t.Fatalf("focused hover guidance incorrect:\n%s", rendered)
+		}
+		for _, id := range []uint16{protocol.HoverActionCopy, protocol.HoverActionClose} {
+			zone := waitForZone(t, model, zoneIDHoverAction(42, id))
+			_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX, Y: zone.StartY}))
+			if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeGUIHoverOpenAction(42, id)) {
+				t.Fatalf("focused hover action %d sent %x", id, packets)
+			}
+		}
+	}
+}
+
+func TestPublishedHoverBodyClickFocusesOnlyWhenOffered(t *testing.T) {
+	for _, focus := range []bool{false, true} {
+		out := make(chan []byte, 16)
+		model := New(80, 24, out)
+		model.chrome = map[byte]protocol.ChromePayload{
+			generated.OPGuiHoverPopup: {Hover: protocol.HoverPopup{Visible: true, Lines: []protocol.RichLine{
+				{Segments: []protocol.RichSegment{{Text: "Documentation"}}},
+			}}},
+			generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 42, FocusDocument: focus}},
+		}
+		model.surfacePlacements = []generated.SurfacePlacement{
+			{SurfaceID: surfaceIDHoverPopup, Rect: generated.Rect{Row: 8, Col: 0, Width: 44, Height: 3}, Z: 290, HitKind: 8},
+		}
+		shown := model.View()
+		box, _ := model.surfaceScreenRect(surfaceIDHoverPopup)
+		for _, cell := range []tea.Mouse{
+			{Button: tea.MouseLeft, X: box.X + 2, Y: box.Y + 1},
+			{Button: tea.MouseLeft, X: box.X, Y: box.Y},
+		} {
+			_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(cell))
+			want := protocol.EncodeMouseEvent(int16(cell.Y-model.layout.grid.Y), int16(cell.X-model.layout.grid.X), 0, 0, protocol.MousePress, 1)
+			if focus {
+				want = protocol.EncodeGUIHoverOpenAction(42, protocol.HoverActionFocus)
+			}
+			if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], want) {
+				t.Fatalf("hover body click with FocusDocument=%v sent %x, want %x", focus, packets, want)
+			}
+		}
 	}
 }
 
@@ -4283,7 +4396,7 @@ func commandQuits(cmd tea.Cmd) bool {
 func TestHoverFooterShowsAccentLabelsWithDimmedShortcuts(t *testing.T) {
 	model := New(60, 16, nil)
 	style := model.panelStyle().Width(0)
-	footer, cells := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩"}, style, 56)
+	footer, cells := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩", ActionsKey: "g."}, style, 56)
 	if got := ansi.Strip(footer); got != "Open conversation ↩   Actions g." || cells != len([]rune(got)) {
 		t.Fatalf("footer = %q (%d cells)", got, cells)
 	}
@@ -4294,8 +4407,12 @@ func TestHoverFooterShowsAccentLabelsWithDimmedShortcuts(t *testing.T) {
 			t.Fatalf("footer %q lacks styled part %q", footer, part)
 		}
 	}
+	unbound, _ := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true}, style, 56)
+	if got := ansi.Strip(unbound); got != "Actions" {
+		t.Fatalf("unbound Actions should remain clickable without a shortcut, got %q", got)
+	}
 
-	narrow, _ := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩"}, style, 20)
+	narrow, _ := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩", ActionsKey: "g."}, style, 20)
 	if got := ansi.Strip(narrow); got != "Open conversation ↩" {
 		t.Fatalf("narrow footer = %q, want only the item that fits whole", got)
 	}

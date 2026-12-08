@@ -22,6 +22,7 @@ defmodule MingaAgent.Config do
   alias MingaAgent.Hooks.Registry, as: HookRegistry
 
   @unconfigured_model "unknown"
+  @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)
 
   @artifact_limit_defaults %{
     root_bytes: 1024 * 1024 * 1024,
@@ -60,7 +61,7 @@ defmodule MingaAgent.Config do
 
     # Tool approval and hooks
     tool_approval: :destructive,
-    destructive_tools: ~w(write_file edit_file delete_file shell git_stage git_commit rename),
+    destructive_tools: @default_destructive_tools,
     tool_permissions: nil,
     agent_hooks: [],
 
@@ -72,8 +73,6 @@ defmodule MingaAgent.Config do
     mcp_servers: [],
 
     # Compaction
-    compaction_threshold: 0.80,
-    compaction_keep_recent: 6,
 
     # Timeouts
     approval_timeout_ms: 300_000,
@@ -121,8 +120,6 @@ defmodule MingaAgent.Config do
           system_prompt: String.t(),
           append_system_prompt: String.t(),
           mcp_servers: [MingaAgent.MCP.ServerConfig.t() | map()],
-          compaction_threshold: float() | nil,
-          compaction_keep_recent: pos_integer(),
           approval_timeout_ms: pos_integer(),
           tool_call_timeout_ms: pos_integer(),
           subagent_timeout_ms: pos_integer(),
@@ -161,18 +158,12 @@ defmodule MingaAgent.Config do
       max_retries: get(:agent_max_retries, 3),
       max_cost: get(:agent_max_cost, nil),
       tool_approval: get(:agent_tool_approval, :destructive),
-      destructive_tools:
-        get(
-          :agent_destructive_tools,
-          ~w(write_file edit_file delete_file shell git_stage git_commit rename)
-        ),
+      destructive_tools: get(:agent_destructive_tools, @default_destructive_tools),
       tool_permissions: get(:agent_tool_permissions, nil),
       agent_hooks: agent_hooks(),
       system_prompt: get(:agent_system_prompt, ""),
       append_system_prompt: get(:agent_append_system_prompt, ""),
       mcp_servers: get(:agent_mcp_servers, []),
-      compaction_threshold: get(:agent_compaction_threshold, 0.80),
-      compaction_keep_recent: get(:agent_compaction_keep_recent, 6),
       approval_timeout_ms: get(:agent_approval_timeout, 300_000),
       subagent_timeout_ms: get(:agent_subagent_timeout, 300_000),
       max_file_size: get(:agent_mention_max_file_size, 256 * 1024),
@@ -324,6 +315,27 @@ defmodule MingaAgent.Config do
   def configured_thinking_level(options_server) do
     get(options_server, :agent_thinking_level, nil)
   end
+
+  @doc """
+  Returns the thinking level configured for one model, keyed by `"provider/model"` in `:agent_thinking_level_model_overrides`, or nil when it has none.
+
+  A switch to that model starts at this level, as pi's per-model thinking setting does.
+  """
+  @spec model_thinking_level(Minga.Config.Options.server(), String.t()) :: String.t() | nil
+  def model_thinking_level(options_server, model_key) when is_binary(model_key) do
+    case get(options_server, :agent_thinking_level_model_overrides, nil) do
+      %{} = overrides -> thinking_level_value(Map.get(overrides, model_key))
+      _unset -> nil
+    end
+  end
+
+  @spec thinking_level_value(term()) :: String.t() | nil
+  defp thinking_level_value(level) when is_binary(level) and level != "", do: level
+
+  defp thinking_level_value(level) when is_atom(level) and not is_nil(level),
+    do: Atom.to_string(level)
+
+  defp thinking_level_value(_unset), do: nil
 
   @doc """
   Returns the configured provider, falling back to `:auto`.

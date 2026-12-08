@@ -24,6 +24,26 @@ defmodule Minga.Git.BackendOperationsTest do
   ]
 
   @tag :tmp_dir
+  test "commit returns the new short hash, including for the first commit", %{tmp_dir: dir} do
+    init_git_repo(dir)
+
+    # Minga.Git.System.commit/2 uses the real global config, so keep the developer's signing and hooks out.
+    hooks = Path.join(dir, ".no-hooks")
+    File.mkdir_p!(hooks)
+    {_, 0} = git_cmd(dir, ["config", "commit.gpgsign", "false"])
+    {_, 0} = git_cmd(dir, ["config", "core.hooksPath", hooks])
+
+    for message <- ["first", "second"] do
+      File.write!(Path.join(dir, "file.txt"), message)
+      git_cmd(dir, ["add", "file.txt"])
+
+      assert {:ok, hash} = Minga.Git.System.commit(dir, message)
+      {head, 0} = git_cmd(dir, ["rev-parse", "--short", "HEAD"])
+      assert hash == String.trim(head)
+    end
+  end
+
+  @tag :tmp_dir
   test "a pinned file history page does not shift after HEAD moves", %{tmp_dir: dir} do
     init_git_repo(dir)
     path = "file.txt"

@@ -180,7 +180,8 @@ defmodule MingaAgent.Session.TurnExecutionTest do
       target: target,
       question: question,
       reply_to: {self(), make_ref()},
-      monitor: make_ref()
+      monitor: make_ref(),
+      queue_from: 1
     }
 
     assert {:error, :turn_not_active} =
@@ -673,6 +674,32 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     assert TurnExecution.phase(idle) == :idle
   end
 
+  test "a held completion keeps its queue and trust until the compaction releases it" do
+    waiting = state(:exec, :approval_waiting)
+    waiting = TurnExecution.put_trust(waiting, "read_file", :turn)
+    {:queued, queued} = TurnExecution.admit_prompt(waiting, :follow_up, "next")
+    {:ok, completing} = TurnExecution.begin_completion(queued)
+
+    assert {:ok, held} = TurnExecution.hold_completion(completing)
+    assert TurnExecution.phase(held) == :idle
+    assert TurnExecution.queues(held) == {[], ["next"]}
+    assert TurnExecution.trust_levels(held) == %{"read_file" => :turn}
+
+    assert {:send_next, ["next"], starting} = TurnExecution.release_queue(held)
+    assert TurnExecution.phase(starting) == :starting
+    assert TurnExecution.trust_levels(starting) == %{}
+    assert TurnExecution.queues(starting) == {[], []}
+  end
+
+  test "only completion can be held, and only an idle turn releases its queue" do
+    for mode <- @modes, phase <- @phases -- [:completion] do
+      assert {:error, :invalid_phase} = TurnExecution.hold_completion(state(mode, phase))
+    end
+
+    assert {:error, :invalid_phase} =
+             TurnExecution.release_queue(state(:exec, :approval_waiting))
+  end
+
   test "only an admitted turn can enter completion and only completion can finish" do
     for mode <- @modes, phase <- @phases do
       source = state(mode, phase)
@@ -975,6 +1002,28 @@ defmodule MingaAgent.Session.TurnExecutionTest do
   end
 
   describe "recalling one queued input" do
+    test "a queued message with images stays queued, because its images cannot come back into the composer" do
+      content = [
+        ReqLLM.Message.ContentPart.text("look [Image 1]"),
+        ReqLLM.Message.ContentPart.image(<<0x89, "PNG">>, "image/png"),
+        ReqLLM.Message.ContentPart.text(" ")
+      ]
+
+      {:queued, queued} =
+        TurnExecution.admit_prompt(
+          state(:exec, :thinking),
+          :follow_up,
+          content,
+          "look [Image 1] "
+        )
+
+      assert TurnExecution.recall_queued_input(queued, {1, 1}, nil) ==
+               {:error, :queued_images_not_recallable}
+
+      assert TurnExecution.recall_draft(queued, nil) == {:error, :queued_images_not_recallable}
+      assert [_] = queue_texts(queued, :follow_up)
+    end
+
     for kind <- [:steering, :follow_up] do
       test "a pending #{kind} input moves into the draft, before what is already typed, and leaves the queue" do
         kind = unquote(kind)

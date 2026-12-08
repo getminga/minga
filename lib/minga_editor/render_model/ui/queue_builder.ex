@@ -52,13 +52,13 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
     %{model | summary: "Queue", hints: [@close_hint], empty: empty}
   end
 
-  defp present_contents(model, %{contents: contents, selected_id: selected}, stopped) do
+  defp present_contents(model, %{contents: contents, selected_id: selected} = queue, stopped) do
     %{
       model
       | summary: summary(length(contents.pending), stopped),
         removed_note: removed_note(contents.removed),
         selected_id: selected,
-        hints: row_hints(model.focused?, contents.pending, contents.removed),
+        hints: row_hints(model.focused?, queue),
         pending: Enum.with_index(contents.pending, &row(&1, &2 + 1)),
         removed: Enum.with_index(contents.removed, &row(&1, &2 + 1))
     }
@@ -71,30 +71,38 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
   defp stopped?(%Context{}), do: false
 
   @spec summary(non_neg_integer(), boolean()) :: String.t()
-  defp summary(count, true) when count > 0, do: "#{count} queued, kept"
+  defp summary(0, _stopped), do: "Nothing queued"
+  defp summary(count, true), do: "#{count} queued, kept"
   defp summary(count, _stopped), do: "#{count} queued"
 
   @spec removed_note([QueuedInputSummary.t()]) :: String.t()
   defp removed_note([]), do: ""
   defp removed_note(_removed), do: "Removed, not sent. Up to eight, until you close Minga."
 
-  @spec row_hints(boolean(), [QueuedInputSummary.t()], [QueuedInputSummary.t()]) :: [Queue.hint()]
-  defp row_hints(false, _waiting, _removed), do: []
-  defp row_hints(true, [], []), do: [@close_hint]
-  defp row_hints(true, [], [_ | _]), do: [{"p", "put back", :paste_after}, @close_hint]
+  # Put back is offered only when the newest removal can go beside the selection.
+  @spec row_hints(boolean(), QueueSurface.t()) :: [Queue.hint()]
+  defp row_hints(false, _queue), do: []
 
-  defp row_hints(true, [_ | _], []) do
-    [{"dd", "remove", :remove}, {"↩", "edit", :edit}, @close_hint]
-  end
+  defp row_hints(true, queue) do
+    case {QueueSurface.selected(queue), QueueSurface.restorable(queue)} do
+      {nil, nil} ->
+        [@close_hint]
 
-  defp row_hints(true, [_ | _], [_ | _]) do
-    [
-      {"dd", "remove", :remove},
-      {"p", "after", :paste_after},
-      {"P", "before", :paste_before},
-      {"↩", "edit", :edit},
-      @close_hint
-    ]
+      {nil, %QueuedInputSummary{}} ->
+        [{"p", "put back", :paste_after}, @close_hint]
+
+      {%QueuedInputSummary{}, nil} ->
+        [{"dd", "remove", :remove}, {"↩", "edit", :edit}, @close_hint]
+
+      {%QueuedInputSummary{}, %QueuedInputSummary{}} ->
+        [
+          {"dd", "remove", :remove},
+          {"p", "put back after", :paste_after},
+          {"P", "put back before", :paste_before},
+          {"↩", "edit", :edit},
+          @close_hint
+        ]
+    end
   end
 
   @spec row(QueuedInputSummary.t(), pos_integer()) :: Queue.row()

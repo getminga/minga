@@ -253,7 +253,16 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   defp open_at(state, source, line_text) do
     uri = source.path && SyncServer.path_to_uri(source.path)
     diagnostics = diagnostic_lines(uri, source, line_text, state.appearance.theme)
-    {attribution, action, source} = attribution(state, source)
+    at_caret? = caret_at_source?(state, source)
+    {attribution, action, source} = attribution(state, source, at_caret?)
+
+    actions_key =
+      if at_caret?,
+        do: MingaEditor.Shell.Traditional.InFileReview.source_key(state, :act_menu),
+        else: ""
+
+    source = Map.put(source, :actions_key, actions_key)
+
     sections = {diagnostics, attribution}
     local_lines = Builder.local_code(sections)
     range = source_character(source.position, line_text)
@@ -363,10 +372,10 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     if action, do: HoverPopup.with_open_action(popup, action), else: popup
   end
 
-  @spec attribution(State.t(), HoverPopup.code_source()) ::
+  @spec attribution(State.t(), HoverPopup.code_source(), boolean()) ::
           {[MingaAgent.Markdown.parsed_line()], HoverPopup.open_action() | nil,
            HoverPopup.code_source()}
-  defp attribution(state, source) do
+  defp attribution(state, source, at_caret?) do
     case Buffer.hover_attribution_at(source.buffer, source.position, source.version) do
       {nil, nil} ->
         {[], nil, Map.put(source, :review_offer, nil)}
@@ -378,12 +387,45 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
 
       {writer, {target, scope, extent, ordinals, kind}} ->
         {lines, action} = writer_lines(state, writer)
-        lines = lines ++ offer_lines(state, writer, scope, extent, ordinals, kind)
+
+        lines =
+          lines ++
+            offer_lines(state, writer, scope, extent, ordinals, kind) ++
+            if(at_caret?, do: review_key_lines(state), else: [])
+
         {lines, action, Map.put(source, :review_offer, target)}
 
       nil ->
         {[], nil, source}
     end
+  end
+
+  @spec caret_at_source?(State.t(), HoverPopup.code_source()) :: boolean()
+  defp caret_at_source?(state, %{window: window, buffer: buffer, position: position}) do
+    case SessionState.active_window_struct(state.workspace) do
+      %Window{id: ^window, content: {:buffer, ^buffer}} ->
+        Buffer.cursor(buffer) == position
+
+      _other ->
+        false
+    end
+  end
+
+  @spec review_key_lines(State.t()) :: [MingaAgent.Markdown.parsed_line()]
+  defp review_key_lines(state) do
+    hints =
+      for {command, label} <- [
+            {:keep_minga_change, "keep"},
+            {:reject_minga_change, "reject"},
+            {:next_minga_change, "next"},
+            {:dot_repeat, "repeat"}
+          ],
+          key = MingaEditor.Shell.Traditional.InFileReview.source_key(state, command),
+          key != "" do
+        "#{key} #{label}"
+      end
+
+    if hints == [], do: [], else: [{[{Enum.join(hints, " · "), :plain}], :text}]
   end
 
   @spec writer_lines(State.t(), Minga.Buffer.Provenance.attribution() | nil) ::
@@ -403,11 +445,11 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   defp writer_lines(_state, nil), do: {[], nil}
 
   @spec task_name(State.t(), Minga.Buffer.UndoHistory.review_scope()) :: String.t()
-  defp task_name(_state, {:minga, :untasked}), do: "no task"
-  defp task_name(_state, :multiple_tasks), do: "multiple tasks"
+  defp task_name(_state, {:minga, :untasked}), do: "no agent"
+  defp task_name(_state, :multiple_tasks), do: "multiple agents"
 
   defp task_name(state, {:minga, id}),
-    do: Tasks.title_for(state.agent_connection.tasks, id) || "Task #{id}"
+    do: Tasks.title_for(state.agent_connection.tasks, id) || "Agent #{id}"
 
   @spec offer_lines(
           State.t(),
@@ -427,7 +469,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
 
       {nil, _kind} ->
         [author, status] =
-          attribution_lines("Minga · Review task: #{task_name(state, scope)}", :unreviewed, nil)
+          attribution_lines("Minga · Review agent: #{task_name(state, scope)}", :unreviewed, nil)
 
         [author, status, detail]
 

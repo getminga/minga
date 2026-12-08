@@ -51,6 +51,34 @@ defmodule Minga.Storyboard.RegistryTest do
     end
   end
 
+  @tag scenario: "edit.working"
+  test "the visible edit chip opens the exact task without using the current conversation" do
+    Explorer.with_session(fn -> Registry.drive("edit.working") end, fn session ->
+      assert %{minga_cursor: %{target: target}} = Session.model(session).window
+
+      opened = Session.click(session, {:gui_action, {:execute_command, target}})
+      state = Minga.Test.EditorCase.editor_state(opened.ctx)
+      assert MingaEditor.State.Conversations.focused_id(state) == "limits"
+    end)
+  end
+
+  @tag scenario: "edit.working.parallel"
+  test "parallel edit chips show each agent goal and activate their exact conversations" do
+    Explorer.with_session(fn -> Registry.drive("edit.working.parallel") end, fn session ->
+      cursors = Session.model(session).window.minga_cursors
+
+      assert Enum.sort(Enum.map(cursors, & &1.label)) == [
+               "Add retry handling",
+               "Update the usage limit"
+             ]
+
+      retry = Enum.find(cursors, &(&1.label == "Add retry handling"))
+      opened = Session.click(session, {:gui_action, {:execute_command, retry.target}})
+      state = Minga.Test.EditorCase.editor_state(opened.ctx)
+      assert MingaEditor.State.Conversations.focused_id(state) == "retry"
+    end)
+  end
+
   @tag scenario: "errors.config_error"
   test "recovery exits are exercised unless they need the real loader or server" do
     config = Registry.fetch!("errors.config_error") |> Explorer.edges()
@@ -203,6 +231,34 @@ defmodule Minga.Storyboard.RegistryTest do
         assert Registry.classify(queue) == "minga.queue.empty"
       end
     )
+  end
+
+  @tag scenario: "search.project.no_results"
+  test "each wider project search row runs its own query and offers the newly included matches" do
+    for {keys, query, count} <- [
+          {"↩", "limit_lable -- -u", 1},
+          {"⌃J ↩", "limit_lable -- --hidden", 1},
+          {"⌃J ⌃J ↩", "limit_lable -- -uu", 2}
+        ] do
+      Explorer.with_session(fn -> Registry.drive("search.project.no_results") end, fn session ->
+        model = session |> Session.press(keys) |> Session.model()
+        assert Registry.classify(model) == "search.project"
+        assert model.ui.picker.query == query
+        assert model.ui.picker.filtered_count == count
+      end)
+    end
+  end
+
+  @tag scenario: "search.project"
+  test "the designed project search Control-Q exit exports the captured location" do
+    Explorer.with_session(fn -> Registry.drive("search.project") end, fn session ->
+      model = session |> Session.press("⌃Q") |> Session.model()
+      assert Registry.classify(model) == "search.quickfix"
+      assert model.ui.quickfix_drawer.focused?
+      assert model.ui.quickfix_drawer.title =~ "Quickfix 1"
+      assert [{label, _}] = Tuple.to_list(model.ui.quickfix_drawer.rows)
+      assert label == "lib/ledger/search/project_search.ex:244"
+    end)
   end
 
   @tag scenario: "files.project_find"
@@ -387,6 +443,58 @@ defmodule Minga.Storyboard.RegistryTest do
           assert Minga.Buffer.content(buffer) =~ expected
         end
       )
+    end
+  end
+
+  @tag scenario: "minga.question"
+  test "the composer keeps focus until you answer from the needs-you task row" do
+    entry = Registry.fetch!("minga.question")
+
+    for activate <- [:keyboard, :pointer] do
+      Explorer.with_session(fn -> Session.start(entry.start) end, fn session ->
+        model = Session.model(session)
+
+        assert %{input_focused: true, pending_question: %{focused: false, offer: offer}} =
+                 model.ui.agent_chat
+
+        session = Session.click(session, hd(entry.click_reach))
+        drawer = Session.model(session).ui.tasks_drawer
+        assert drawer.focused?
+
+        assert %{state: :needs_you, actions: actions} =
+                 Minga.RenderModel.UI.TasksDrawer.selected(drawer)
+
+        assert {"↩", "Answer"} in actions
+
+        session =
+          case activate do
+            :keyboard -> Session.press(session, "↩")
+            :pointer -> Session.click(session, List.last(entry.click_reach))
+          end
+
+        model = Session.model(session)
+        assert Registry.classify(model) == entry.id
+        assert %{focused: true, offer: ^offer} = model.ui.agent_chat.pending_question
+
+        model = session |> Session.press("esc") |> Session.model()
+
+        assert %{input_focused: true, pending_question: %{focused: false, offer: ^offer}} =
+                 model.ui.agent_chat
+
+        assert Enum.any?(
+                 Minga.Test.Storyboard.Model.modeline_segments(model),
+                 &match?(%{state: :needs_you}, &1)
+               )
+      end)
+    end
+  end
+
+  @tag scenario: "minga.question"
+  test "later leaves a way out and an intentional decline resolves the question" do
+    entry = Registry.fetch!("minga.question")
+
+    for key <- ["esc", "n"] do
+      assert %{to: "minga.conversation", way_out: :ok} = Explorer.edge(entry, {key, nil})
     end
   end
 

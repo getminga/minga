@@ -208,7 +208,19 @@ defmodule Minga.Integration.GUIProtocolTest do
       request_id: request_id,
       tool_call_id: tool_call_id,
       preview_kind: :diff,
-      preview_lines: ["file: lib/équipe.ex", "-ancien café", "+新しい 🛠"]
+      preview_lines: ["file: lib/équipe.ex", "-ancien café", "+新しい 🛠"],
+      access_lines: ["Network access", "Why: fetch the PR"],
+      rule_text: "`gh pr view` with network",
+      actions: [
+        %{key: "y", decision: :approve, label: "Approve once"},
+        %{
+          key: "l",
+          decision: :approve_rule_session,
+          label: "Trust `gh pr view` with network for this session"
+        },
+        %{key: "a", decision: :approve_rule_project, label: "Always for this project"},
+        %{key: "n", decision: :reject, label: "Deny"}
+      ]
     }
 
     model = %AgentChat{
@@ -239,7 +251,23 @@ defmodule Minga.Integration.GUIProtocolTest do
                "session_id" => session_id,
                "request_id" => request_id,
                "preview_kind" => 1,
-               "preview_lines" => ["file: lib/équipe.ex", "-ancien café", "+新しい 🛠"]
+               "preview_lines" => ["file: lib/équipe.ex", "-ancien café", "+新しい 🛠"],
+               "access_lines" => ["Network access", "Why: fetch the PR"],
+               "rule_text" => "`gh pr view` with network",
+               "actions" => [
+                 %{"key" => "y", "decision" => "approve", "label" => "Approve once"},
+                 %{
+                   "key" => "l",
+                   "decision" => "approve_rule_session",
+                   "label" => "Trust `gh pr view` with network for this session"
+                 },
+                 %{
+                   "key" => "a",
+                   "decision" => "approve_rule_project",
+                   "label" => "Always for this project"
+                 },
+                 %{"key" => "n", "decision" => "reject", "label" => "Deny"}
+               ]
              }
            ]
   end
@@ -623,13 +651,34 @@ defmodule Minga.Integration.GUIProtocolTest do
       offer = 90_000_000_001
       question = String.duplicate("é", 2_048)
       plain = encode_gui_agent_chat(draft)
-      pending = encode_gui_agent_chat(Map.put(draft, :pending_question, {offer, question}))
 
-      assert byte_size(pending) - byte_size(plain) == 4_109
+      card = %Minga.RenderModel.UI.QuestionCard{
+        offer: offer,
+        steps: [{"Question", false}],
+        prompt: question,
+        options: [
+          %{
+            label: "Use it",
+            description: "The full explanation",
+            recommended: true,
+            checked: false
+          }
+        ]
+      }
+
+      pending = encode_gui_agent_chat(Map.put(draft, :pending_question, card))
 
       assert %{
                "question_offer" => ^offer,
                "question_prompt" => ^question,
+               "question_options" => [
+                 %{
+                   "label" => "Use it",
+                   "description" => "The full explanation",
+                   "recommended" => true,
+                   "checked" => false
+                 }
+               ],
                "prompt" => "Keep this draft"
              } =
                round_trip(harness, pending, "gui_agent_chat")
@@ -994,6 +1043,30 @@ defmodule Minga.Integration.GUIProtocolTest do
 
       refute working["selected"]
       assert subagent["depth"] == 1 and subagent["last"] and subagent["id"] == "t1.s1"
+    end
+
+    test "gui_tasks_drawer request diff round-trips each line with its file line number", %{
+      harness: harness
+    } do
+      model = %Minga.RenderModel.UI.TasksDrawer{
+        visible?: true,
+        focused?: true,
+        view: :diff,
+        view_title:
+          "◉ Needs you · Add tests\nwants to edit lib/a.ex +1 -1\n1 line added, 1 removed",
+        view_lines: ["-old", "+new", "… 3 more changed lines are not shown"],
+        view_numbers: [41, 41, 0],
+        prompt: "Edit lib/a.ex?",
+        key_offer: 0x0102_0304
+      }
+
+      decoded = round_trip(harness, encode_gui_tasks_drawer(model), "gui_tasks_drawer")
+
+      assert decoded["view_title"] == model.view_title
+      assert decoded["view_lines"] == model.view_lines
+      assert decoded["view_line_numbers"] == [41, 41, 0]
+      assert decoded["prompt"] == "Edit lib/a.ex?"
+      assert decoded["key_offer"] == 0x0102_0304
     end
 
     test "gui_tasks_drawer carries its empty state only when it has no tasks", %{harness: harness} do
@@ -1385,7 +1458,7 @@ defmodule Minga.Integration.GUIProtocolTest do
         path: "SPC a",
         breadcrumb: [
           %{key: "SPC", label: "", path: "SPC"},
-          %{key: "a", label: "Minga", path: "SPC a"}
+          %{key: "a", label: "Agent", path: "SPC a"}
         ],
         count: %{text: "· 1 needs you", tone: :needs_you},
         hints: [%{key: "⌫", label: "back"}, %{key: "esc", label: "close"}],
@@ -1424,7 +1497,7 @@ defmodule Minga.Integration.GUIProtocolTest do
 
       assert decoded["breadcrumb"] == [
                %{"key" => "SPC", "label" => "", "path" => "SPC"},
-               %{"key" => "a", "label" => "Minga", "path" => "SPC a"}
+               %{"key" => "a", "label" => "Agent", "path" => "SPC a"}
              ]
 
       assert decoded["hints"] == [
@@ -1761,7 +1834,7 @@ defmodule Minga.Integration.GUIProtocolTest do
   end
 
   describe "empty lists in panels" do
-    test "an empty folder round-trips its next steps after its rows", %{harness: harness} do
+    test "an empty folder round-trips its next steps and separate close hint", %{harness: harness} do
       empty = %EmptyList{
         glyph: "",
         title: "notes/ is empty.",
@@ -1781,7 +1854,8 @@ defmodule Minga.Integration.GUIProtocolTest do
           status: :empty,
           focused?: true,
           rows: [],
-          empty: empty
+          empty: empty,
+          close_hint: %EmptyList.Action{id: "tree_close:3", key: "q", label: "close"}
         })
 
       decoded = round_trip(harness, command, "gui_file_tree")
@@ -1798,6 +1872,8 @@ defmodule Minga.Integration.GUIProtocolTest do
                  %{"id" => "tree_new_folder", "key" => "A", "label" => "New folder"}
                ]
              }
+
+      assert decoded["close_hint"] == %{"id" => "tree_close:3", "key" => "q", "label" => "close"}
     end
 
     test "a clean tree round-trips its next steps, and a tree with changes carries none", %{
@@ -1961,6 +2037,14 @@ defmodule Minga.Integration.GUIProtocolTest do
         cursor_row: 1,
         cursor_col: 3,
         cursor_shape: :beam,
+        minga_cursor: %{
+          row_id: Row.stable_id(:normal, 0),
+          column: 10,
+          label_column: 11,
+          label: "Minga",
+          title: "Refine lookup",
+          target: "open_minga_cursor:7:<0.1.0>:task"
+        },
         rows: [
           %Row{
             row_id: Row.stable_id(:normal, 0),
@@ -2006,6 +2090,15 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert decoded["cursor_shape"] == 1
       assert Enum.count(decoded["rows"]) == 2
 
+      assert decoded["minga_cursor"] == %{
+               "row_id" => Integer.to_string(Row.stable_id(:normal, 0)),
+               "column" => 10,
+               "label_column" => 11,
+               "label" => "Minga",
+               "title" => "Refine lookup",
+               "target" => "open_minga_cursor:7:<0.1.0>:task"
+             }
+
       [r1, r2] = decoded["rows"]
       assert r1["text"] == "def foo do"
       assert r1["row_type"] == 0
@@ -2023,6 +2116,64 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert decoded["selection"]["start_row"] == 0
       assert decoded["selection"]["end_col"] == 10
       assert decoded["diagnostic_count"] == 1
+    end
+
+    test "round-trips a row's inline objects on 0x80 and a rows delta", %{harness: harness} do
+      alias Minga.RenderModel.Window
+      alias Minga.RenderModel.Window.{InlineObject, Row, RowDelta}
+
+      text = "see 󰋩 [Image 7] now"
+
+      objects = [
+        %InlineObject{
+          start_col: 4,
+          end_col: 15,
+          kind: :image,
+          object_id: 7,
+          label: "󰋩 [Image 7]",
+          accessibility_label: "Image 7, shot.png, PNG, 412 kilobytes"
+        }
+      ]
+
+      row = %Row{
+        row_id: Row.stable_id(:normal, 0),
+        row_type: :normal,
+        buf_line: 0,
+        text: text,
+        spans: [],
+        inline_objects: objects,
+        content_hash: Row.compute_hash(text, [], objects)
+      }
+
+      window = %Window{
+        window_id: 7,
+        content_kind: :buffer,
+        rect: {0, 0, 80, 20},
+        cursor_row: 0,
+        cursor_col: 0,
+        cursor_shape: :beam,
+        rows: [row]
+      }
+
+      decoded =
+        round_trip(harness, WindowEncoder.encode_window_content(window), "gui_window_content")
+
+      assert [%{"text" => ^text, "inline_objects" => [object]}] = decoded["rows"]
+
+      assert object == %{
+               "start_col" => 4,
+               "end_col" => 15,
+               "kind" => 1,
+               "object_id" => 7,
+               "label" => "󰋩 [Image 7]",
+               "accessibility_label" => "Image 7, shot.png, PNG, 412 kilobytes"
+             }
+
+      {cmd, _} = WindowEncoder.encode_rows_delta(window, RowDelta.from_snapshots([], [row]), %{})
+      decoded = round_trip(harness, cmd, "gui_window_rows_delta")
+
+      assert [%{"insert_entries" => [%{"entry_type" => "full", "inline_objects" => [^object]}]}] =
+               decoded["row_splices"]
     end
 
     test "round-trips the sequential resident row-store header", %{harness: harness} do
@@ -2274,7 +2425,7 @@ defmodule Minga.Integration.GUIProtocolTest do
       end
 
     assert <<1::8, _row_type::8, _row_id::64, _buf_line::32, _content_hash::32, _source_lines::32,
-             text_length::32, row_text::binary-size(text_length), 0::16>> = row_entry
+             text_length::32, row_text::binary-size(text_length), 0::16, 0::16>> = row_entry
 
     assert text_length == byte_size(text)
     assert text_length > 65_535

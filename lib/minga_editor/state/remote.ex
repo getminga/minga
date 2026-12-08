@@ -29,6 +29,7 @@ defmodule MingaEditor.State.Remote do
           sessions: %{String.t() => [remote_session_entry()]},
           server_status: %{String.t() => remote_connection_status()},
           buffers: %{remote_file_key() => pid()},
+          messages_buffers: %{String.t() => pid()},
           pending_attachments: %{term() => {reference(), [pending_endpoint()]}},
           pending_open: {attach_request(), open_intent()} | nil,
           withdrawing: withdrawals()
@@ -37,6 +38,7 @@ defmodule MingaEditor.State.Remote do
   defstruct sessions: %{},
             server_status: %{},
             buffers: %{},
+            messages_buffers: %{},
             pending_attachments: %{},
             pending_open: nil,
             withdrawing: %{}
@@ -347,10 +349,28 @@ defmodule MingaEditor.State.Remote do
     %{remote | buffers: Map.put(remote.buffers, {server_name, path}, buffer)}
   end
 
-  @doc "Retires every remote file registration that points at `buffer`."
+  @doc "Retires every remote file or remote messages registration that points at `buffer`."
   @spec retire_buffer(t(), pid()) :: t()
   def retire_buffer(%__MODULE__{} = remote, buffer) when is_pid(buffer) do
-    %{remote | buffers: Map.reject(remote.buffers, fn {_key, pid} -> pid == buffer end)}
+    %{
+      remote
+      | buffers: Map.reject(remote.buffers, fn {_key, pid} -> pid == buffer end),
+        messages_buffers:
+          Map.reject(remote.messages_buffers, fn {_server, pid} -> pid == buffer end)
+    }
+  end
+
+  @doc "Tracks the read-only `[host] *Messages*` buffer pid for a server."
+  @spec put_messages_buffer(t(), String.t(), pid()) :: t()
+  def put_messages_buffer(%__MODULE__{} = remote, server_name, buffer)
+      when is_binary(server_name) and is_pid(buffer) do
+    %{remote | messages_buffers: Map.put(remote.messages_buffers, server_name, buffer)}
+  end
+
+  @doc "Returns the tracked `[host] *Messages*` buffer pid for a server, if any."
+  @spec messages_buffer(t(), String.t()) :: pid() | nil
+  def messages_buffer(%__MODULE__{} = remote, server_name) when is_binary(server_name) do
+    Map.get(remote.messages_buffers, server_name)
   end
 
   @doc "Finds an open buffer for a remote file."

@@ -188,19 +188,41 @@ defmodule MingaEditor.State.Agent do
     do: %{agent | continue_target: {session, target}}
 
   @doc "Replaces the question projection for the attached Session."
-  @spec project_question(t(), pid(), {QuestionTarget.t(), Question.t()} | nil) :: t()
-  def project_question(%__MODULE__{} = agent, _session, nil),
+  @spec project_question(t(), pid(), {QuestionTarget.t(), Question.t()} | nil, integer()) :: t()
+  def project_question(agent, session, question, now \\ System.monotonic_time(:millisecond))
+
+  def project_question(%__MODULE__{} = agent, _session, nil, _now),
     do: %{agent | pending_question: nil}
 
   def project_question(
         %__MODULE__{pending_question: %PendingQuestion{session: session, target: target}} = agent,
         session,
-        {target, _question}
+        {target, _question},
+        _now
       ),
       do: agent
 
-  def project_question(%__MODULE__{} = agent, session, {target, question}),
-    do: %{agent | pending_question: PendingQuestion.new(session, target, question)}
+  def project_question(%__MODULE__{} = agent, session, {target, question}, now),
+    do: %{agent | pending_question: PendingQuestion.new(session, target, question, now)}
+
+  @doc "Installs edits of the current exact question without replacing its identity."
+  @spec update_question(t(), PendingQuestion.t()) :: t()
+  def update_question(
+        %__MODULE__{pending_question: %PendingQuestion{offer: offer}} = agent,
+        %PendingQuestion{offer: offer} = pending
+      ),
+      do: %{agent | pending_question: pending}
+
+  def update_question(%__MODULE__{} = agent, _stale), do: agent
+
+  @doc "The composer now owns typing; retain the answer but leave its edit context."
+  @spec leave_question_edit(t()) :: t()
+  def leave_question_edit(
+        %__MODULE__{pending_question: %PendingQuestion{editing: true} = pending} = agent
+      ),
+      do: update_question(agent, PendingQuestion.leave_edit(pending))
+
+  def leave_question_edit(agent), do: agent
 
   @doc "Clears only the question retired by its originating Session."
   @spec retire_question(t(), pid(), QuestionTarget.t()) :: t()

@@ -9,6 +9,7 @@ defmodule MingaEditor.Commands.Agent do
 
   @behaviour Minga.Command.Provider
 
+  alias MingaEditor.State.Windows
   alias MingaEditor.Agent.{ConversationRestore, ConversationWorkflow}
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaAgent.Config, as: AgentConfig
@@ -40,6 +41,7 @@ defmodule MingaEditor.Commands.Agent do
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.State.Agent, as: AgentState
+  alias MingaEditor.Agent.QuestionResponse
   alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
@@ -67,6 +69,14 @@ defmodule MingaEditor.Commands.Agent do
   def toggle_agent_split(state) do
     state = ShellWorkflow.ensure_available(state)
 
+    case Windows.active_struct(state.workspace.windows) do
+      %{content: {:empty, :semantic}} -> new_full_agent_session(state)
+      _file_or_conversation -> toggle_remembered_conversation(state)
+    end
+  end
+
+  @spec toggle_remembered_conversation(state()) :: state()
+  defp toggle_remembered_conversation(state) do
     case MingaEditor.Agent.WorkspaceStatus.modeline_id(state) do
       id when is_binary(id) -> toggle_presented_conversation(state, id)
       nil -> state |> AgentSession.start_conversation([]) |> scope_focus_input()
@@ -378,6 +388,9 @@ defmodule MingaEditor.Commands.Agent do
 
       :read_files ->
         resolve_off_editor(state, :steering, text, :current)
+
+      {:refused, message} ->
+        refuse_images(state, message)
     end
   end
 
@@ -518,6 +531,7 @@ defmodule MingaEditor.Commands.Agent do
       ) do
     {state, answer} = MingaEditor.Agent.SessionFollowUp.composer_answered(state, request, answer)
     {outcome, notice} = composer_send_outcome(send, answer)
+    outcome = question_queue_outcome(state, request, outcome, answer)
 
     state
     |> show_started_turn(request.session, answer)
@@ -600,6 +614,21 @@ defmodule MingaEditor.Commands.Agent do
   defp composer_send_outcome(_send, other),
     do: {:kept, "Agent error: #{inspect(other)}"}
 
+  @spec question_queue_outcome(
+          state(),
+          TurnRequest.t(),
+          DraftWorkflow.send_answer(),
+          TurnRequest.answer()
+        ) ::
+          DraftWorkflow.send_answer()
+  defp question_queue_outcome(state, request, outcome, {:queued, :steering}) do
+    if request.session == Conversations.session(state) and QuestionResponse.waiting?(state),
+      do: {:sent, "Queued until you answer Minga's question"},
+      else: outcome
+  end
+
+  defp question_queue_outcome(_state, _request, outcome, _answer), do: outcome
+
   @spec prompt_refusal(term()) :: String.t()
   defp prompt_refusal(:provider_not_ready), do: provider_starting_status()
   defp prompt_refusal(:credentials_pending), do: credentials_pending_status()
@@ -657,6 +686,9 @@ defmodule MingaEditor.Commands.Agent do
       :read_files ->
         resolve_off_editor(state, kind, text, target)
 
+      {:refused, message} ->
+        refuse_images(state, message)
+
       {:blocked, message} ->
         NoticeWorkflow.publish(state, message)
     end
@@ -672,6 +704,9 @@ defmodule MingaEditor.Commands.Agent do
 
       :read_files ->
         resolve_off_editor(state, :follow_up, text, :current)
+
+      {:refused, message} ->
+        refuse_images(state, message)
     end
   end
 
@@ -716,7 +751,10 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   @spec delivery_kind(state(), :steering | :follow_up) :: :send_now | :steering | :follow_up
-  defp delivery_kind(%{frontend: %{composer_send_now?: true}}, _kind), do: :send_now
+  defp delivery_kind(%{frontend: %{composer_send_now?: true}} = state, kind) do
+    if QuestionResponse.waiting?(state), do: kind, else: :send_now
+  end
+
   defp delivery_kind(_state, kind), do: kind
 
   @doc """
@@ -776,8 +814,11 @@ defmodule MingaEditor.Commands.Agent do
           | {:attached, DraftSave.target(), [MingaAgent.DraftAttachment.identity()]},
           DraftSave.press()
         ) :: state()
-  defp deliver_held_input(state, :send_now, content, submission, {_source, raw, _marker}),
-    do: deliver_unqueued_composer(state, :send_now, content, submission, raw)
+  defp deliver_held_input(state, :send_now, content, submission, {_source, raw, _marker} = press) do
+    if QuestionResponse.waiting?(state),
+      do: deliver_held_input(state, :steering, content, submission, press),
+      else: deliver_unqueued_composer(state, :send_now, content, submission, raw)
+  end
 
   defp deliver_held_input(state, kind, content, submission, press) do
     if MingaEditor.Agent.SessionFollowUp.first_task_open?(state, state.last_conversation) do
@@ -798,22 +839,20 @@ defmodule MingaEditor.Commands.Agent do
           | {:remote, DraftSave.target()}
           | {:attached, DraftSave.target(), [MingaAgent.DraftAttachment.identity()]}
         ) :: state()
-  defp deliver_composer_input(
-         %{frontend: %{composer_send_now?: true}} = state,
-         _kind,
-         content,
-         submission
-       ),
-       do: deliver_unqueued_composer(state, :send_now, content, submission, :all)
 
   defp deliver_composer_input(state, kind, content, submission) do
-    if MingaEditor.Agent.SessionFollowUp.first_task_open?(state, state.last_conversation) do
-      deliver_first_task_composer(state, kind, content, submission, :all)
-    else
-      case DraftWorkflow.queue(state, kind, content) do
-        {:saved, updated} -> updated
-        :ordinary -> deliver_unqueued_composer(state, kind, content, submission, :all)
-      end
+    cond do
+      delivery_kind(state, kind) == :send_now ->
+        deliver_unqueued_composer(state, :send_now, content, submission, :all)
+
+      MingaEditor.Agent.SessionFollowUp.first_task_open?(state, state.last_conversation) ->
+        deliver_first_task_composer(state, kind, content, submission, :all)
+
+      true ->
+        case DraftWorkflow.queue(state, kind, content) do
+          {:saved, updated} -> updated
+          :ordinary -> deliver_unqueued_composer(state, kind, content, submission, :all)
+        end
     end
   end
 
@@ -1096,13 +1135,53 @@ defmodule MingaEditor.Commands.Agent do
   # Plain text needs nothing resolved. Text that names files must be read, which
   # can block, so a worker does it (`:read_files`) instead of the Editor (#4260).
   @spec resolve_prompt_for_session(state(), String.t(), String.t()) ::
-          {:ok, String.t()} | :read_files
+          {:refused, String.t()}
+          | {:ok, String.t()}
+          | :read_files
   defp resolve_prompt_for_session(state, text, _model) do
+    case image_refusal(state.workspace.agent_ui, text) do
+      nil -> resolve_mentions_for_session(state, text)
+      message -> {:refused, message}
+    end
+  end
+
+  @spec resolve_mentions_for_session(state(), String.t()) :: {:ok, String.t()} | :read_files
+  defp resolve_mentions_for_session(state, text) do
     cond do
       remote_session?(state) -> {:ok, text}
       FileMention.extract_mentions(text) == [] -> {:ok, text}
       true -> :read_files
     end
+  end
+
+  # The model check runs at send, not at attach, so images can be attached first
+  # and a model that takes them chosen afterwards. The draft stays as it is.
+  @spec image_refusal(UIState.t(), String.t()) :: String.t() | nil
+  defp image_refusal(%UIState{panel: panel} = ui, text) do
+    case length(MingaAgent.DraftImages.live_ids(panel.draft_images, text)) do
+      0 ->
+        nil
+
+      count ->
+        if images_accepted?(ui),
+          do: nil,
+          else:
+            "Not sent: this model doesn't accept images (#{count} attached) · SPC a m to change model"
+    end
+  end
+
+  @spec images_accepted?(UIState.t()) :: boolean()
+  defp images_accepted?(%UIState{
+         connection: %{model_selection: %MingaAgent.ModelSelection{} = selection}
+       }),
+       do: MingaAgent.ModelSelection.images?(selection)
+
+  defp images_accepted?(%UIState{}), do: false
+
+  @spec refuse_images(state(), String.t()) :: state()
+  defp refuse_images(state, message) do
+    Minga.Log.message(:warning, :agent, message)
+    NoticeWorkflow.publish(state, message)
   end
 
   @spec remote_session?(state()) :: boolean()
@@ -1303,6 +1382,16 @@ defmodule MingaEditor.Commands.Agent do
   defp restore_volatile_queue(state, {steering, follow_up}, restore),
     do: restore.(state, steering ++ follow_up)
 
+  @doc """
+  The composer's Enter, as in Claude Code: while Minga works the draft queues for after the current turn; otherwise it is sent the way `submit_prompt/1` sends it, which also continues a stopped turn and runs a failed start's remedy.
+  """
+  @spec scope_send_or_queue(state()) :: state()
+  def scope_send_or_queue(state) do
+    if working?(state),
+      do: scope_queue_follow_up(state),
+      else: submit_prompt(state)
+  end
+
   @doc "Queues the current input as a follow-up; submits normally when agent is idle."
   @spec scope_queue_follow_up(state()) :: state()
   def scope_queue_follow_up(state) do
@@ -1318,10 +1407,7 @@ defmodule MingaEditor.Commands.Agent do
           "No agent session, try closing and reopening the panel"
         )
 
-      MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).runtime.status in [
-        :thinking,
-        :tool_executing
-      ] ->
+      working?(state) ->
         case {SlashCommand.indented_credential_command?(text), SlashCommand.slash_command?(text)} do
           {true, _} ->
             reject_indented_credential_command(state)
@@ -1339,6 +1425,14 @@ defmodule MingaEditor.Commands.Agent do
         submit_prompt(state)
     end
   end
+
+  # A turn that is thinking or running a tool takes queued input after it; any other status sends.
+  @spec working?(state()) :: boolean()
+  defp working?(state),
+    do:
+      MingaAgent.RuntimeState.busy?(
+        MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).runtime
+      )
 
   @doc "Dequeues all pending messages back into the prompt input without aborting."
   @spec scope_dequeue(state()) :: state()
@@ -1373,12 +1467,50 @@ defmodule MingaEditor.Commands.Agent do
 
   def ensure_agent_session(state), do: state
 
-  @doc "Starts a new empty conversation without submitting a prompt."
+  @doc "Starts a new empty conversation without submitting a prompt, with its composer focused for typing."
   @spec new_agent_session(state()) :: state()
   def new_agent_session(state) do
-    state
-    |> AgentSession.start_conversation([])
-    |> MingaEditor.Handlers.Notifications.dismiss_conversation_read_only()
+    started =
+      state
+      |> AgentSession.start_conversation([])
+      |> MingaEditor.Handlers.Notifications.dismiss_conversation_read_only()
+
+    if is_binary(Conversations.focused_id(started)), do: scope_focus_input(started), else: started
+  end
+
+  @doc "Starts a new empty conversation that fills the editor area, hiding any splits until focus leaves it."
+  @spec new_full_agent_session(state()) :: state()
+  def new_full_agent_session(state) do
+    started = new_agent_session(state)
+
+    case Conversations.focused_id(started) do
+      nil -> started
+      id -> ConversationWorkflow.fill_editor(started, id)
+    end
+  end
+
+  @doc "Shows the next conversation in the order they were opened."
+  @spec next_conversation(state()) :: state()
+  def next_conversation(state), do: cycle_conversation(state, 1)
+
+  @doc "Shows the previous conversation in the order they were opened."
+  @spec previous_conversation(state()) :: state()
+  def previous_conversation(state), do: cycle_conversation(state, -1)
+
+  # With no conversation on screen, either direction brings back the one last used.
+  @spec cycle_conversation(state(), 1 | -1) :: state()
+  defp cycle_conversation(%{last_conversation: nil} = state, _step),
+    do: NoticeWorkflow.publish(state, "No agents yet")
+
+  defp cycle_conversation(%{last_conversation: last} = state, step) do
+    target =
+      case Windows.find_conversation(state.workspace.windows, last) do
+        nil -> last
+        _shown -> Conversations.neighbor(state, last, step)
+      end
+
+    opened = open_session(state, target)
+    if Conversations.focused_id(opened) == target, do: scope_focus_input(opened), else: opened
   end
 
   @doc "Stops the current agent session process."
@@ -1423,10 +1555,13 @@ defmodule MingaEditor.Commands.Agent do
     update_agent_ui(state, &PromptBuffer.insert_char(&1, char))
   end
 
-  @doc "Inserts pasted text into the agent prompt. Collapses multi-line pastes into a compact indicator."
+  @doc "Inserts pasted text into the agent prompt. A paste of image file paths attaches the images as markers; a multi-line paste collapses into a compact indicator."
   @spec input_paste(state(), String.t()) :: state()
   def input_paste(state, text) do
-    update_agent_ui(state, &PromptBuffer.insert_paste(&1, text))
+    case MingaEditor.Agent.ImageAttach.paste(state, text) do
+      {:ok, state} -> state
+      :not_images -> update_agent_ui(state, &PromptBuffer.insert_paste(&1, text))
+    end
   end
 
   @doc "Toggles expand/collapse on the paste block at the cursor."
@@ -2046,6 +2181,12 @@ defmodule MingaEditor.Commands.Agent do
   @spec scope_trust_tool_turn(state()) :: state()
   def scope_trust_tool_turn(state), do: AgentSubStates.trust_tool_turn(state)
 
+  @spec scope_trust_rule_session(state()) :: state()
+  def scope_trust_rule_session(state), do: AgentSubStates.trust_rule_session(state)
+
+  @spec scope_trust_rule_project(state()) :: state()
+  def scope_trust_rule_project(state), do: AgentSubStates.trust_rule_project(state)
+
   @spec scope_deny_tool(state()) :: state()
   def scope_deny_tool(state), do: AgentSubStates.deny_tool(state)
 
@@ -2211,16 +2352,18 @@ defmodule MingaEditor.Commands.Agent do
   @global_agent_commands [
     {:toggle_agent_split, "Toggle agent split", :toggle_agent_split},
     {:agent_abort, "Abort current AI agent turn", :abort_agent},
-    {:agent_stop_session, "Stop AI agent session", :stop_current_session},
-    {:agent_new_session, "New conversation", :new_agent_session},
-    {:agent_folder_recovery, "New conversation in folder…", :choose_folder_recovery},
-    {:agent_start_session_picker, "Pick agent session location", :start_session_picker},
+    {:agent_stop_session, "Stop AI agent", :stop_current_session},
+    {:agent_new_session, "New agent", :new_full_agent_session},
+    {:agent_next_conversation, "Next agent", :next_conversation},
+    {:agent_prev_conversation, "Previous agent", :previous_conversation},
+    {:agent_folder_recovery, "New agent in folder…", :choose_folder_recovery},
+    {:agent_start_session_picker, "Pick where agent runs", :start_session_picker},
     {:agent_cycle_thinking, "Cycle AI thinking level", :cycle_thinking_level},
     {:agent_thinking_off, "Set AI thinking level to off", :set_thinking_off},
     {:agent_thinking_low, "Set AI thinking level to low", :set_thinking_low},
     {:agent_thinking_medium, "Set AI thinking level to medium", :set_thinking_medium},
     {:agent_thinking_high, "Set AI thinking level to high", :set_thinking_high},
-    {:agent_clear_history, "Clear all saved agent sessions", :clear_session_history},
+    {:agent_clear_history, "Clear all saved agents", :clear_session_history},
     # Input commands shared between editor scope (side panel) and agent scope
     {:agent_scroll_half_down, "Scroll agent chat down", :scroll_chat_down},
     {:agent_scroll_half_up, "Scroll agent chat up", :scroll_chat_up},
@@ -2229,6 +2372,7 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_submit_or_abort, "Submit or abort agent", :scope_submit_or_abort},
     {:agent_ctrl_c, "Normal mode (also aborts while streaming)", :scope_ctrl_c},
     {:agent_queue_follow_up, "Queue as follow-up or submit if idle", :scope_queue_follow_up},
+    {:agent_send_or_queue, "Send, or queue while Minga works", :scope_send_or_queue},
     {:agent_dequeue, "Dequeue messages back to editor", :scope_dequeue},
     {:agent_toggle_help, "Toggle agent help", :scope_toggle_help},
     {:agent_dismiss_help, "Close agent help", :scope_dismiss_help},
@@ -2264,13 +2408,17 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_start_search, "Start agent search", :scope_start_search},
     {:agent_next_search_match, "Next agent search match", :scope_next_search_match},
     {:agent_prev_search_match, "Previous agent search match", :scope_prev_search_match},
-    {:agent_session_switcher, "Agent session switcher", :scope_session_switcher},
+    {:agent_session_switcher, "Switch agent", :scope_session_switcher},
     {:agent_close, "Return to editor", :scope_close},
     {:agent_provenance_return, "Return to provenance source line", :scope_provenance_return},
     {:agent_dismiss_or_noop, "Dismiss agent or no-op", :scope_dismiss_or_noop},
     {:agent_approve_tool, "Approve agent tool", :scope_approve_tool},
     {:agent_trust_tool_session, "Trust agent tool for session", :scope_trust_tool_session},
     {:agent_trust_tool_turn, "Trust agent tool for turn", :scope_trust_tool_turn},
+    {:agent_trust_rule_session, "Trust this kind of agent command for session",
+     :scope_trust_rule_session},
+    {:agent_trust_rule_project, "Always trust this kind of agent command in this project",
+     :scope_trust_rule_project},
     {:agent_deny_tool, "Deny agent tool", :scope_deny_tool}
   ]
 
@@ -2351,7 +2499,7 @@ defmodule MingaEditor.Commands.Agent do
       },
       %Minga.Command{
         name: :agent_queued_inputs,
-        description: "Open the conversation queue",
+        description: "Open the agent queue",
         requires_buffer: false,
         execute: &MingaEditor.Agent.QueueWorkflow.open/1
       },
@@ -2359,7 +2507,7 @@ defmodule MingaEditor.Commands.Agent do
         name: :agent_answer_question,
         description: "Answer Agent question",
         requires_buffer: false,
-        execute: &MingaEditor.UI.Picker.AgentQuestionSource.open/1
+        execute: &MingaEditor.Agent.QuestionResponse.focus/1
       },
       %Minga.Command{
         name: :agent_retry_start,
@@ -2381,13 +2529,13 @@ defmodule MingaEditor.Commands.Agent do
       },
       %Minga.Command{
         name: :agent_session_rename,
-        description: "Rename Agent session",
+        description: "Rename agent",
         requires_buffer: false,
         execute: &MingaEditor.UI.Prompt.AgentSessionRename.open/1
       },
       %Minga.Command{
         name: :agent_session_history,
-        description: "Resume agent session",
+        description: "Resume an agent",
         requires_buffer: false,
         execute: fn state ->
           MingaEditor.UI.Picker.AgentSessionSource.open(state, %{persisted_only: true})

@@ -8,6 +8,7 @@ import (
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
+	"github.com/getminga/minga/go/gtk4/internal/gtktest"
 	"github.com/getminga/minga/go/internal/frame"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
@@ -246,5 +247,50 @@ func TestLocationDrawerRetiresHeldHeaderActionOnSelectionChange(t *testing.T) {
 	}
 	if !completed {
 		t.Error("location header fixture did not complete")
+	}
+}
+
+func TestLocationDrawerEmptySelectedActionAccessibleName(t *testing.T) {
+	if !nativeGTKTest(t) {
+		return
+	}
+	app := gtk.NewApplication("dev.mingacode.LocationEmptyAccessibleTest", gio.ApplicationNonUnique)
+	completed := false
+	app.ConnectActivate(func() {
+		window := gtk.NewApplicationWindow(app)
+		window.SetDefaultSize(680, 500)
+		f := &frontend{}
+		d := locationDrawer{
+			opcode: generated.OPGuiDiagnosticsDrawer, offer: 41, focused: true,
+			title: "Diagnostics", hints: []generated.TasksDrawerHint{{Key: "↩", Label: "open"}},
+			empty: generated.EmptyList{
+				Title: "This file is not checked.", Why: "No language server checks this file.",
+				Actions: []generated.EmptyListAction{
+					{ID: "tool_manage", Label: "Install a language server"},
+					{ID: "lsp_info", Label: "Show what ran"},
+				},
+			},
+		}
+		ui := f.newLocationDrawer(d, false)
+		f.chromeView.locations = ui
+		window.SetChild(ui.panel)
+		window.Present()
+		check := func(index int, name string) {
+			gtktest.AssertAccessibleLabel(t, ui.jump, "open selected action")
+			gtktest.AssertAccessibleLabel(t, ui.jump.Child(), "open selected action")
+			gtktest.AssertAccessibleLabel(t, ui.rows[index], name)
+			if !ui.rows[index].IsSelected() || ui.rows[1-index].IsSelected() {
+				t.Errorf("native selection did not follow %q", name)
+			}
+		}
+		check(0, "Install a language server")
+		d.empty.Selected = 1
+		ui.update(f, d)
+		check(1, "Show what ran")
+		completed = true
+		app.Quit()
+	})
+	if status := app.Run([]string{"location-empty-accessible-test"}); status != 0 || !completed {
+		t.Fatalf("GTK accessible fixture exited with status %d, completed=%t", status, completed)
 	}
 }

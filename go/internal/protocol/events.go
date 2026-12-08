@@ -599,7 +599,8 @@ func EncodeGUIAgentQueueAction(action generated.AgentQueueAction, workspaceID ui
 			return nil
 		}
 	case generated.AgentQueueActionPasteAfter, generated.AgentQueueActionPasteBefore:
-		if !valid(row) || !valid(removed) {
+		// With nothing waiting there is no row to place beside, so the row pair is absent.
+		if (!valid(row) && row != (AgentQueueRowRef{})) || !valid(removed) {
 			return nil
 		}
 	case generated.AgentQueueActionClose, generated.AgentQueueActionComposer:
@@ -650,10 +651,14 @@ func EncodeGUISubagentPeekAction(action SubagentPeekAction, window uint16, displ
 	return binary.BigEndian.AppendUint32(packet, column)
 }
 
-// EncodeGUIAgentOpenQuestion opens the exact question shown in the committed chat.
-func EncodeGUIAgentOpenQuestion(offer uint64) []byte {
-	packet := [10]byte{generated.OPGuiAction, generated.GUIActionAgentOpenQuestion}
+// EncodeGUIAgentQuestionAction targets an exact displayed offer and step.
+func EncodeGUIAgentQuestionAction(offer uint64, step, action, index int) []byte {
+	if offer == 0 || step < 0 || step > 4 || action < 0 || action > 8 || index < 0 || index > 8 {
+		return nil
+	}
+	packet := [13]byte{generated.OPGuiAction, generated.GUIActionAgentQuestionAction}
 	binary.BigEndian.PutUint64(packet[2:], offer)
+	packet[10], packet[11], packet[12] = byte(step), byte(action), byte(index)
 	return packet[:]
 }
 
@@ -722,10 +727,7 @@ func EncodeGUIAgentToolApproval(target AgentApprovalTarget, decision generated.A
 	if !target.Valid() {
 		return nil
 	}
-	switch decision {
-	case generated.AgentApprovalDecisionApprove, generated.AgentApprovalDecisionApproveSession,
-		generated.AgentApprovalDecisionApproveTurn, generated.AgentApprovalDecisionReject:
-	default:
+	if !ValidApprovalDecision(decision) {
 		return nil
 	}
 	out := make([]byte, 2, 9+len(target.SessionID)+len(target.RequestID)+len(target.ToolCallID))
@@ -835,6 +837,13 @@ func EncodeGUIObservatoryInspect(pid string) []byte {
 // the observatory inspection float or closes the :float popup window.
 func EncodeGUIFloatPopupDismiss() []byte {
 	return []byte{generated.OPGuiAction, generated.GUIActionFloatPopupDismiss}
+}
+
+// EncodeGUICmdCopy encodes a cmd_copy action. Wire format: <gui_action, 0x36>.
+// The BEAM owns the selection, so it runs its mode-aware copy for the focused
+// document or composer and answers with its own clipboard_write.
+func EncodeGUICmdCopy() []byte {
+	return []byte{generated.OPGuiAction, generated.GUIActionCmdCopy}
 }
 
 // EncodeGUIEmptyStateActivate encodes an empty_state_activate action. Wire

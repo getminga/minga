@@ -50,10 +50,16 @@ defmodule MingaEditor.Agent.UIState.Panel do
           pending_prefix: Minga.Keymap.Bindings.Node.t() | nil,
           help_visible: boolean(),
           context_estimate: non_neg_integer(),
+          context_reported: non_neg_integer() | nil,
+          context_window: pos_integer() | nil,
           search: search_state() | nil,
           transcript: TranscriptProjection.t(),
-          mention_completion: MingaAgent.FileMention.completion() | nil,
+          mention_completion: MingaEditor.Agent.MentionCompletion.t() | nil,
           pasted_blocks: [paste_block()],
+          draft_images: MingaAgent.DraftImages.t(),
+          image_attaches: %{reference() => MingaEditor.Agent.ImageAttach.pending()},
+          # Newest first; `UIState.take_held_image_attaches/1` answers them oldest first.
+          held_image_attaches: [MingaEditor.Agent.ImageAttach.held()],
           credentials_configured: boolean(),
           credential_readiness: Credentials.readiness()
         }
@@ -74,10 +80,15 @@ defmodule MingaEditor.Agent.UIState.Panel do
             pending_prefix: nil,
             help_visible: false,
             context_estimate: 0,
+            context_reported: nil,
+            context_window: nil,
             search: nil,
             transcript: TranscriptProjection.new(),
             mention_completion: nil,
             pasted_blocks: [],
+            draft_images: %MingaAgent.DraftImages{},
+            image_attaches: %{},
+            held_image_attaches: [],
             credentials_configured: false,
             credential_readiness: :unconfigured
 
@@ -271,6 +282,13 @@ defmodule MingaEditor.Agent.UIState.Panel do
   @doc "Whether the panel names a model, from configuration or from the session's selection."
   @spec configured_model?(t()) :: boolean()
   def configured_model?(%__MODULE__{model_name: model}), do: model not in ["", "unknown"]
+
+  @doc "Whether the model identity is unresolved without an explicit resolution problem."
+  @spec model_resolving?(t()) :: boolean()
+  def model_resolving?(%__MODULE__{} = panel) do
+    not configured_model?(panel) and panel.credential_readiness != :unconfigured and
+      is_nil(panel.model_problem)
+  end
 
   @doc "Records the session's explanation for an unresolved model, or clears it."
   @spec project_model_problem(t(), String.t() | nil) :: t()

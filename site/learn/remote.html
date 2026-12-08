@@ -356,6 +356,11 @@ minga --cookie-file ~/.config/minga/remote-cookie attach ssh://devbox/work/app</
           <li><strong><code>minga attach</code></strong> uses SSH to start that service if it is not running, then opens the agent session for <code>/work/app</code> on the machine named <code>devbox</code>. The project stays on the remote machine. Minga does not copy your source code to the laptop.</li>
           <li><strong>To leave,</strong> close the laptop, or run <code>minga detach</code> to disconnect and keep the laptop open. Either way the agent's turn keeps running.</li>
         </ul>
+
+        <div class="callout" data-status="planned" data-since="v0.1.0">
+          <span class="callout-title"><strong>One-command setup is in development</strong></span>
+          <p>The manual steps above work in today's build. Next, <code>minga remote setup devbox</code> automates the release install, private-IP binding, cookie creation, and service startup over SSH, and connected Linux hosts can take Linux-capable subagent work while your MacBook keeps macOS tasks local. <a href="/getting-started#remote-worker">Preview the remote worker walkthrough</a> or read <a href="/docs/remote_agents.html">Remote Agents</a>.</p>
+        </div>
       </div>
     </section>
 

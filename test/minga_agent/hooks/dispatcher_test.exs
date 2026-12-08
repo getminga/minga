@@ -355,6 +355,40 @@ defmodule MingaAgent.Hooks.DispatcherTest do
     assert_receive :compact_allowed
   end
 
+  test "the first PreCompact hook that supplies a summary wins and later hooks do not run" do
+    test_pid = self()
+    first = session_hook(:pre_compact)
+    second = %{session_hook(:pre_compact) | command: "echo second >&2"}
+
+    runner = fn
+      ^first, _payload_map ->
+        Result.summary(first, "hook summary")
+
+      received_hook, _payload_map ->
+        send(test_pid, :second_ran)
+        Result.allow(received_hook)
+    end
+
+    assert {:summary, "hook summary"} =
+             Dispatcher.pre_compact([first, second], %{"event" => "PreCompact"}, runner: runner)
+
+    refute_received :second_ran
+  end
+
+  test "CompactFailed hooks run and are notification-only" do
+    test_pid = self()
+    hook = session_hook(:compact_failed)
+
+    runner = fn received_hook, payload_map ->
+      send(test_pid, {:compact_failed, payload_map["reason"]})
+      Result.veto(received_hook, "ignored", {:exit, 1})
+    end
+
+    payload = %{"event" => "CompactFailed", "trigger" => "auto", "reason" => "boom"}
+    assert :ok = Dispatcher.compact_failed([hook], payload, runner: runner)
+    assert_receive {:compact_failed, "boom"}
+  end
+
   # ── Notification ───────────────────────────────────────────────────────────
 
   test "Notification hooks run and are notification-only" do
@@ -411,6 +445,7 @@ defmodule MingaAgent.Hooks.DispatcherTest do
           {:stop, "Stop"},
           {:user_prompt_submit, "UserPromptSubmit"},
           {:pre_compact, "PreCompact"},
+          {:compact_failed, "CompactFailed"},
           {:notification, "Notification"}
         ] do
       assert {:ok, %Hook{event: ^atom_form}} =

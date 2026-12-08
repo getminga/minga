@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
@@ -57,6 +58,15 @@ func (s scene) inputTarget() inputTarget {
 		target.offer = s.chrome[generated.OPGuiQuickfixDrawer].QuickfixDrawer.Offer
 		target.minibufferInput = s.minibufferInput()
 	default:
+		if s.questionFocused() {
+			question := s.chrome[generated.OPGuiAgentChat].AgentChat.Question
+			target.offer = question.Offer
+			target.generation = uint64(question.Step)*2 + 1
+			if question.Editing {
+				target.generation++
+			}
+			return target
+		}
 		id := uint16(owner.WindowID)
 		if owner.Surface == 2 && s.chrome[generated.OPGuiAgentChat].AgentChat.InputFocused {
 			id = protocol.AgentPromptWindowID
@@ -282,7 +292,7 @@ func (f *frontend) installInput() {
 			f.moveNativeFocus(gtk.DirTabBackward)
 			return true
 		}
-		if !i.composing && !f.scene.minibufferInput() && mods == 0 && (keyval == gdk.KEY_Return || keyval == gdk.KEY_KP_Enter || keyval == gdk.KEY_space) {
+		if !i.composing && !f.scene.minibufferInput() && !f.scene.questionFocused() && mods == 0 && (keyval == gdk.KEY_Return || keyval == gdk.KEY_KP_Enter || keyval == gdk.KEY_space) {
 			if button, ok := f.window.Focus().(*gtk.Button); ok {
 				if repeated {
 					return true
@@ -305,11 +315,19 @@ func (f *frontend) installInput() {
 			f.applyFocus()
 			return true
 		}
-		if mods == protocol.ModCtrl|protocol.ModShift && (keyval == gdk.KEY_V || keyval == gdk.KEY_v) {
+		key := keyval
+		if mods&chordModifiers != 0 {
+			key = chordKeyval(keyval, f.keymapEntries(hardwareCode))
+		}
+		switch clipboardChord(key, mods) {
+		case clipboardChordCopy:
+			f.clipboardCopy()
+			return true
+		case clipboardChordPaste:
 			f.clipboardPaste()
 			return true
 		}
-		unicodeChord := mods == protocol.ModCtrl|protocol.ModShift && (keyval == gdk.KEY_u || keyval == gdk.KEY_U)
+		unicodeChord := mods == protocol.ModCtrl|protocol.ModShift && (key == gdk.KEY_u || key == gdk.KEY_U)
 		// Committed modal keys are not text. A running preedit can still consume Return to finish composition.
 		textKey := plain && keyval != gdk.KEY_Escape && keyval != gdk.KEY_Return && keyval != gdk.KEY_KP_Enter
 		if i.im != nil && (i.composing || f.acceptsText() && (textKey || unicodeChord)) {
@@ -320,7 +338,7 @@ func (f *frontend) installInput() {
 				return true
 			}
 		}
-		r, mods := keyCode(keyval, mods)
+		r, mods := keyCode(key, mods)
 		if r == 0 {
 			return false
 		}
@@ -374,6 +392,9 @@ func (f *frontend) acceptsText() bool {
 	}
 	if owner.Surface == 2 {
 		chat := f.scene.chrome[generated.OPGuiAgentChat].AgentChat
+		if f.scene.questionFocused() {
+			return chat.Question.Editing
+		}
 		return chat.InputFocused && (chat.PromptVimMode == 1 || chat.PromptVimMode == 6)
 	}
 	if owner.Surface == pickerFocusSurface {
@@ -385,6 +406,63 @@ func (f *frontend) acceptsText() bool {
 	status := f.scene.chrome[generated.OPGuiStatusBar].Status
 	return f.scene.minibufferInput() || status.Mode == 1 || status.Mode == 6 ||
 		f.scene.desktopDocumentInput(owner)
+}
+
+type clipboardAction uint8
+
+const (
+	clipboardChordNone clipboardAction = iota
+	clipboardChordCopy
+	clipboardChordPaste
+)
+
+// ⌃⇧C and ⌃⇧V copy and paste in every profile and mode, as in every Linux
+// terminal. They are handled before the keymap, so they are not bindings.
+func clipboardChord(key uint, mods byte) clipboardAction {
+	if mods != protocol.ModCtrl|protocol.ModShift {
+		return clipboardChordNone
+	}
+	switch key {
+	case gdk.KEY_c, gdk.KEY_C:
+		return clipboardChordCopy
+	case gdk.KEY_v, gdk.KEY_V:
+		return clipboardChordPaste
+	}
+	return clipboardChordNone
+}
+
+// The BEAM owns the selection, so copy asks it for the same mode-aware copy
+// as the macOS Edit menu; it answers with its own clipboard_write. An act menu
+// holds no copyable text, as on macOS.
+func (f *frontend) clipboardCopy() {
+	if f.owner().Surface == actMenuSurface {
+		return
+	}
+	f.send(protocol.EncodeGUICmdCopy())
+}
+
+// Middle-click pastes the primary selection, as in every Linux app. The paste
+// event carries no position, so the text lands at the clicked pane's cursor:
+// a click on a pane that does not hold input focuses it first.
+func (f *frontend) primaryPaste(window uint16, generation uint64) {
+	epoch := f.input.epoch
+	clipboard := f.window.PrimaryClipboard()
+	clipboard.ReadTextAsync(context.Background(), func(result gio.AsyncResulter) {
+		text, err := clipboard.ReadTextFinish(result)
+		if err == nil {
+			f.receivePrimaryText(epoch, window, generation, text)
+		}
+	})
+}
+
+func (f *frontend) receivePrimaryText(epoch uint64, window uint16, generation uint64, text string) {
+	if text == "" || f.input.epoch != epoch {
+		return
+	}
+	if target := f.input.target; !target.mounted || target.window != window || target.generation != generation {
+		f.send(protocol.EncodeGUIFocusWindow(window, generation))
+	}
+	f.send(protocol.EncodePaste(text))
 }
 
 func (f *frontend) clipboardPaste() {
@@ -415,6 +493,13 @@ func (f *frontend) receiveClipboardText(epoch uint64, target actMenuTarget, text
 // Update local preedit presentation without sending text or changing the
 // committed query. The owning surface decides where to display it.
 func (f *frontend) queueFocusedPane() {
+	if f.scene.questionFocused() {
+		if conversation := f.chromeView.conversation; conversation != nil && conversation.question != nil {
+			conversation.question.updateTyped(f.input.preedit)
+			f.showConversation()
+		}
+		return
+	}
 	id := uint16(f.owner().WindowID)
 	if f.owner().Surface == 2 && f.scene.chrome[generated.OPGuiAgentChat].AgentChat.InputFocused {
 		id = protocol.AgentPromptWindowID
@@ -447,11 +532,80 @@ func wireModifiers(state gdk.ModifierType) (mods byte) {
 	if state&gdk.AltMask != 0 {
 		mods |= protocol.ModAlt
 	}
-	if state&(gdk.SuperMask|gdk.MetaMask) != 0 {
+	// Meta is not Super: on X11 it usually shares a modifier with Alt, so
+	// folding it in would turn every Alt chord into Alt+Super.
+	if state&gdk.SuperMask != 0 {
 		mods |= protocol.ModSuper
 	}
 	return mods
 }
+
+const chordModifiers = protocol.ModCtrl | protocol.ModAlt | protocol.ModSuper
+
+// keymapEntry is one keyval a hardware key produces at a layout (group) and
+// shift level, as gdk_display_map_keycode reports it.
+type keymapEntry struct {
+	group, level int
+	keyval       uint
+}
+
+func (f *frontend) keymapEntries(hardwareCode uint) []keymapEntry {
+	return mapKeycode(f.window.Widget.Display(), hardwareCode)
+}
+
+// chordKeyval names the key a Ctrl, Alt or Super chord matches. GTK hands us
+// the keyval after Shift and the layout chose it, so ⌃⇧. would arrive as ⌃>
+// on a US keyboard and ⌃: on a German one, and ⌃C on a Cyrillic layout would
+// arrive as ⌃С. Like GTK's own shortcut matching, use the key's unshifted
+// (level 0) keyval in the active layout, and when that layout is not Latin,
+// the unshifted keyval in the first Latin layout. Shift stays a modifier.
+// Keypad keys keep their keyval because Num Lock, not Shift, picks their level.
+// AltGr symbols keep their keyval too.
+func chordKeyval(keyval uint, entries []keymapEntry) uint {
+	if keyval >= gdk.KEY_KP_Space && keyval <= gdk.KEY_KP_Equal {
+		return keyval
+	}
+	// The layout that produced this keyval is the active one.
+	active := -1
+	for n, entry := range entries {
+		if entry.keyval == keyval && (active < 0 || entry.level < entries[active].level) {
+			active = n
+		}
+	}
+	// AltGr (level 2 and up) is not a chord modifier GTK reports, so a
+	// Ctrl+AltGr symbol keeps the symbol AltGr chose.
+	if active >= 0 && entries[active].level >= 2 {
+		return keyval
+	}
+	if active >= 0 {
+		if base, ok := levelZero(entries, entries[active].group); ok && latinKeyval(base) {
+			return base
+		}
+	}
+	groups := make([]int, 0, len(entries))
+	for _, entry := range entries {
+		groups = append(groups, entry.group)
+	}
+	slices.Sort(groups)
+	for _, group := range slices.Compact(groups) {
+		if base, ok := levelZero(entries, group); ok && latinKeyval(base) {
+			return base
+		}
+	}
+	return gdk.KeyvalToLower(keyval)
+}
+
+func levelZero(entries []keymapEntry, group int) (uint, bool) {
+	for _, entry := range entries {
+		if entry.group == group && entry.level == 0 {
+			return entry.keyval, true
+		}
+	}
+	return 0, false
+}
+
+// Printable ASCII keysyms equal their code points.
+func latinKeyval(keyval uint) bool { return keyval >= 0x20 && keyval <= 0x7e }
 
 func keyCode(keyval uint, mods byte) (rune, byte) {
 	switch keyval {

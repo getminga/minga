@@ -47,18 +47,34 @@ extension PreviewRegistry {
         state.update(
             version: 1,
             selectedId: "",
-            focused: false,
+            focused: true,
             treeWidth: 30,
             rootPath: "/Users/dev/code/minga",
             rawEntries: [],
-            treeState: FileTreeVisibilityState.empty.rawValue
+            treeState: FileTreeVisibilityState.empty.rawValue,
+            empty: Wire.EmptyList(
+                title: "minga/ is empty.",
+                why: "Make the first file or folder here.",
+                actions: [
+                    .init(id: "tree_new_file", key: "a", label: "New file"),
+                    .init(id: "tree_new_folder", key: "A", label: "New folder")
+                ]
+            ),
+            closeHint: .init(id: "tree_close:0", key: "q", label: "close")
         )
 
-        return FileTreeView(
-            fileTreeState: state,
-            sendAction: { _ in },
-            usesPreviewEagerLayout: PreviewSnapshotPolicy.shouldUseEagerLayout(for: "FileTreeEmpty")
-        )
+        return VStack(spacing: 0) {
+            FileTreeHeaderView(
+                fileTreeState: state, sendAction: { _ in }, branchName: "",
+                leadingPadding: SidebarSizing.headerLeadingInset
+            )
+            .frame(height: SidebarSizing.headerHeight)
+            FileTreeView(
+                fileTreeState: state,
+                sendAction: { _ in },
+                usesPreviewEagerLayout: PreviewSnapshotPolicy.shouldUseEagerLayout(for: "FileTreeEmpty")
+            )
+        }
         .frame(width: 280, height: 600)
         .background(theme.treeBg)
         .environment(theme)

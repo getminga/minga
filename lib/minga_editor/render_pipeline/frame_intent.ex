@@ -1,6 +1,7 @@
 defmodule MingaEditor.RenderPipeline.FrameIntent do
   @moduledoc "Explicit allowlisted top-level Editor-to-Renderer frame boundary."
 
+  alias Minga.Config.Options
   alias Minga.RenderModel.UI.OutputDrawer
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.TranscriptSourceTarget
@@ -55,12 +56,17 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
               [
                 home_tasks: [],
                 conversation_title: nil,
+                minga_tasks: %{},
+                task_titles: %{},
                 transcript_source_scope: nil,
                 tasks_drawer: nil,
                 diagnostics_drawer: nil,
                 quickfix_drawer: nil,
                 output_drawer: nil,
-                quit_prompt: nil
+                quit_prompt: nil,
+                git_clean_tree: nil,
+                chat_enter_sends: true,
+                ctrl_enter: false
               ]
 
   @type t :: %__MODULE__{
@@ -84,6 +90,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           act_menu: Minga.RenderModel.UI.ActMenu.t() | :hidden,
           diff_views: map(),
           git_syncing: boolean(),
+          git_clean_tree: MingaEditor.GitStatus.CleanTree.facts() | nil,
           status_bar_data: term(),
           highlighting: MingaEditor.State.Highlighting.t(),
           semantic_tokens: %{pid() => MingaEditor.State.LSP.semantic_layer()},
@@ -96,7 +103,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           gui_config_state: term(),
           presentation_target: MingaEditor.PresentationTarget.t() | nil,
           home_tasks: [MingaEditor.State.Launchpad.task()],
+          chat_enter_sends: boolean(),
+          ctrl_enter: boolean(),
           conversation_title: String.t() | nil,
+          minga_tasks: %{String.t() => String.t()},
+          task_titles: %{String.t() => String.t()},
           transcript_source_scope: TranscriptSourceTarget.scope() | nil,
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
           diagnostics_drawer: Minga.RenderModel.UI.DiagnosticsDrawer.t() | nil,
@@ -132,6 +143,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       act_menu: act_menu(Runtime.state(state.shell_runtime)),
       diff_views: state.git.diff_views,
       git_syncing: EffectScheduler.active_activity?(state.effect_scheduler, :git_syncing),
+      git_clean_tree: MingaEditor.Shell.Traditional.SidebarWorkflow.clean_tree_facts(state),
       status_bar_data: safe_status_bar_data(state, file_identities, focus_owner),
       highlighting: state.parser.highlighting,
       semantic_tokens: state.lsp.semantic_tokens,
@@ -139,21 +151,37 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       terminal_viewport: state.frontend.terminal_viewport,
       last_input_seq: state.frontend.last_input_seq,
       force_keyframe?: false,
-      line_spacing:
-        Minga.Config.Options.get(state.interaction.options_server, :line_spacing) || 1.0,
-      cursor_animate: Minga.Config.Options.get(state.interaction.options_server, :cursor_animate),
+      line_spacing: Options.get(state.interaction.options_server, :line_spacing) || 1.0,
+      cursor_animate: Options.get(state.interaction.options_server, :cursor_animate),
       gui_config_state: state.appearance.gui_config_state,
       presentation_target: MingaEditor.PresentationTarget.from_editor_state(state),
       home_tasks: home_tasks(state),
       conversation_title: conversation_title(state),
+      minga_tasks: minga_tasks(state),
+      task_titles: task_titles(state),
       transcript_source_scope: TranscriptSourceTarget.scope(state),
       tasks_drawer: tasks_drawer,
       diagnostics_drawer: diagnostics_drawer(state, focus_owner.surface == :diagnostics),
       quickfix_drawer: quickfix_drawer(state, focus_owner.surface == :quickfix),
       output_drawer: output_drawer(state),
-      quit_prompt: state.session.pending_quit
+      quit_prompt: state.session.pending_quit,
+      chat_enter_sends: Options.get(state.interaction.options_server, :chat_enter_sends) != false,
+      ctrl_enter: ctrl_enter?(state.frontend)
     }
   end
+
+  # The macOS app always tells ⌃↩ from ↩; a terminal does only with the Kitty keyboard protocol.
+  @spec ctrl_enter?(MingaEditor.State.Frontend.t()) :: boolean()
+  defp ctrl_enter?(frontend) do
+    MingaEditor.Frontend.gui?(frontend.capabilities) or
+      kitty_keyboard?(MingaEditor.State.Frontend.terminal_report(frontend))
+  end
+
+  @spec kitty_keyboard?(MingaEditor.Frontend.TerminalReport.t() | nil) :: boolean()
+  defp kitty_keyboard?(%MingaEditor.Frontend.TerminalReport{} = report),
+    do: MingaEditor.Frontend.TerminalReport.status(report, :kitty_keyboard) == :detected
+
+  defp kitty_keyboard?(nil), do: false
 
   @spec conversation_title(EditorState.t()) :: String.t() | nil
   defp conversation_title(%EditorState{last_conversation: id, agent_connection: connection})
@@ -161,6 +189,27 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
        do: MingaEditor.Agent.Tasks.title_for(connection.tasks, id)
 
   defp conversation_title(%EditorState{}), do: nil
+
+  @spec minga_tasks(EditorState.t()) :: %{String.t() => String.t()}
+  defp minga_tasks(state) do
+    alias MingaEditor.Agent.Tasks.Entry
+
+    for {_pid, %Entry{task_id: id} = entry} <- state.agent_connection.tasks.entries,
+        is_binary(id),
+        Entry.state(entry) in [:working, :waiting, :needs_you],
+        into: %{},
+        do: {id, Entry.title(entry)}
+  end
+
+  @spec task_titles(EditorState.t()) :: %{String.t() => String.t()}
+  defp task_titles(state) do
+    alias MingaEditor.Agent.Tasks.Entry
+
+    for {_pid, %Entry{task_id: id} = entry} <- state.agent_connection.tasks.entries,
+        is_binary(id),
+        into: %{},
+        do: {id, Entry.title(entry)}
+  end
 
   @spec act_menu(term()) :: Minga.RenderModel.UI.ActMenu.t() | :hidden
   defp act_menu(%ShellState{act_menu: menu, modal: modal}) when menu != nil do
@@ -192,7 +241,9 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       ShellState.drawers(shell),
       TaskWorkflow.task_time(state),
       focused?,
-      ShellState.tasks_cover_title(shell)
+      ShellState.tasks_cover_title(shell),
+      state.conversations,
+      MingaEditor.Agent.TaskOutput.width(state.frontend)
     )
   end
 

@@ -132,9 +132,6 @@ func (m Model) renderAgentComposerWithLimit(chat protocol.AgentChat, width, budg
 	lines := make([]string, 0, placement.height)
 	if placement.border != 0 {
 		title := " " + agentComposerTitle(chat) + " "
-		if chat.QuestionOffer != 0 {
-			title = " Question: " + strings.Join(strings.Fields(chat.QuestionPrompt), " ") + " "
-		}
 		rounded := lipgloss.RoundedBorder()
 		title = fit(title, max(width-lipgloss.Width(rounded.TopLeft+rounded.TopRight), 0))
 		lines = append(lines, base.Render(border.Render(rounded.TopLeft+title+strings.Repeat(rounded.Top, max(width-lipgloss.Width(rounded.TopLeft+title+rounded.TopRight), 0))+rounded.TopRight)))
@@ -155,7 +152,7 @@ func (m Model) renderAgentComposerWithLimit(chat protocol.AgentChat, width, budg
 			if row, ok := painted.row(index); ok {
 				text = m.renderRowAt(window, row, painted.index(index), index, placement.width, false, 0, nil, "")
 				if index == 0 && row.Text == "" && chat.Prompt == "" {
-					text = lipgloss.NewStyle().Foreground(p.AgentInputPlaceholder()).Background(bg).Italic(true).Render(agentComposerPlaceholder(placement.width))
+					text = lipgloss.NewStyle().Foreground(p.AgentInputPlaceholder()).Background(bg).Italic(true).Render(agentComposerPlaceholder(chat, placement.width))
 				}
 			}
 		}
@@ -218,7 +215,15 @@ func agentComposerKeyHints(chat protocol.AgentChat) []string {
 	return hints
 }
 
-func agentComposerPlaceholder(width int) string {
+func agentComposerPlaceholder(chat protocol.AgentChat, width int) string {
+	if agentCanContinueTurn(chat) {
+		for _, text := range []string{"Continue, or tell Minga what to do instead", "Draft a follow-up", "Draft"} {
+			if lipgloss.Width(text) <= width {
+				return text
+			}
+		}
+		return ""
+	}
 	for _, text := range []string{"Ask Minga to edit, explain, search, or run tools", "Ask Minga", "Ask"} {
 		if lipgloss.Width(text) <= width {
 			return text
@@ -250,7 +255,6 @@ const (
 	agentControlQueue
 	agentControlStop
 	agentControlHelp
-	agentControlQuestion
 	agentControlAttachments
 )
 
@@ -261,7 +265,7 @@ type agentComposerControlPart struct {
 }
 
 type agentComposerControlLayout struct {
-	parts   [7]agentComposerControlPart
+	parts   [6]agentComposerControlPart
 	rows    int
 	compact bool
 }
@@ -270,14 +274,14 @@ type agentComposerControlLayout struct {
 // cannot fit them, keep as many offered actions as fit alongside Help.
 // Each label is an indivisible hit target.
 func layoutAgentComposerControls(chat protocol.AgentChat, width, maxRows int) agentComposerControlLayout {
-	var controls [7]agentTurnControl
+	var controls [6]agentTurnControl
 	turns := agentTurnControls(chat)
 	copy(controls[:], turns[:])
 	separator := " · "
 	if width < agentSpacedTurnLabelsWidth {
 		separator = gap(spaceXS)
 	}
-	pack := func(controls [7]agentTurnControl, separator string) (agentComposerControlLayout, int, bool) {
+	pack := func(controls [6]agentTurnControl, separator string) (agentComposerControlLayout, int, bool) {
 		layout := agentComposerControlLayout{rows: 1}
 		col := 0
 		for i, control := range controls {
@@ -306,7 +310,9 @@ func layoutAgentComposerControls(chat protocol.AgentChat, width, maxRows int) ag
 	}
 	layout, used, ok := pack(controls, separator)
 	if !ok {
-		controls[2].label = "Queue"
+		if controls[agentControlQueue].label != "" {
+			controls[agentControlQueue].label = "Queue"
+		}
 		layout, used, ok = pack(controls, gap(spaceXS))
 		layout.compact = true
 	}
@@ -336,13 +342,10 @@ func layoutAgentComposerControls(chat protocol.AgentChat, width, maxRows int) ag
 		}
 		layout.compact = true
 	}
-	// Do not crowd out a question or a nonempty attachment offer to fit
-	// turn labels. The border can make room for a second controls row.
+	// Do not crowd out a nonempty attachment offer to fit turn labels.
+	// The border can make room for a second controls row.
 	auxWidth := 0
-	if chat.QuestionOffer != 0 {
-		auxWidth += lipgloss.Width(" · Answer question")
-	}
-	if chat.QuestionOffer != 0 || chat.DraftAttachmentCount != 0 {
+	if chat.DraftAttachmentCount != 0 {
 		auxWidth += lipgloss.Width(" · " + shortAgentAttachmentLabel(chat.DraftAttachmentCount))
 	}
 	if width-used < auxWidth {
@@ -361,24 +364,6 @@ func layoutAgentComposerControls(chat protocol.AgentChat, width, maxRows int) ag
 			}
 			layout.parts[kind] = agentComposerControlPart{agentTurnControl{label, true}, kind, layout.rows - 1, start}
 			used = start + lipgloss.Width(label)
-		}
-	}
-	if chat.QuestionOffer != 0 {
-		remaining := width - used
-		if used == 0 {
-			remaining += lipgloss.Width(" · ")
-		}
-		attachmentWidth := 3 + len(shortAgentAttachmentLabel(chat.DraftAttachmentCount))
-		if remaining >= attachmentWidth+4 {
-			remaining -= attachmentWidth
-		}
-		switch {
-		case remaining >= 3+len("Answer question"):
-			appendPart(agentControlQuestion, "Answer question")
-		case remaining >= 3+len("Question"):
-			appendPart(agentControlQuestion, "Question")
-		case remaining >= 4:
-			appendPart(agentControlQuestion, "?")
 		}
 	}
 	appendPart(agentControlAttachments, agentComposerAttachmentLabel(width, used, chat.DraftAttachmentCount))
@@ -418,23 +403,32 @@ type agentTurnControl struct {
 	enabled bool
 }
 
+func agentComposerHasActiveTurn(chat protocol.AgentChat) bool {
+	return chat.Status != 7 && (agentHasActiveTurn(chat.Status) || chat.StopTarget.SessionID != "")
+}
+
+func agentCanContinueTurn(chat protocol.AgentChat) bool {
+	return !agentComposerHasActiveTurn(chat) && chat.ContinueTarget.SessionID != "" && chat.Lifecycle == protocol.AgentChatConversation
+}
+
 func agentTurnControls(chat protocol.AgentChat) [4]agentTurnControl {
-	active := agentHasActiveTurn(chat.Status)
-	labels := [4]string{"Send", "Steer", "Queue Next", "Stop"}
-	continuable := !active && chat.ContinueTarget.SessionID != "" && chat.Lifecycle == protocol.AgentChatConversation
-	if continuable {
-		labels[0] = "Continue"
-	}
+	active := agentComposerHasActiveTurn(chat)
 	draft := chat.PromptPresentation != 0 && chat.Prompt != ""
 	queue := active && draft && chat.QueueTarget.Sequence != 0
-	// Send waits for a live conversation: while the session starts, the draft
-	// is kept and the starting notice explains why Send is unavailable.
+	if agentCanContinueTurn(chat) {
+		return [4]agentTurnControl{{"Continue", true}}
+	}
+	// Keep the working controls in place; after Stop, do not advertise a
+	// second action that could stop (or steer) the already stopped turn.
 	sendable := draft && !active && chat.Lifecycle == protocol.AgentChatConversation
+	if chat.Status == 7 {
+		return [4]agentTurnControl{{"Send", sendable}}
+	}
 	return [4]agentTurnControl{
-		{labels[0], continuable || sendable},
-		{labels[1], queue},
-		{labels[2], queue},
-		{labels[3], active && chat.StopTarget.SessionID != ""},
+		{"Send", sendable || (chat.Question != nil && queue)},
+		{"Steer", queue},
+		{"Queue Next", queue},
+		{"Stop", active && chat.StopTarget.SessionID != ""},
 	}
 }
 
@@ -517,8 +511,10 @@ func (m Model) presentedComposerHandler() (func(tea.MouseClickMsg), uint64) {
 		var packet []byte
 		switch part.kind {
 		case agentControlSend:
-			if chat.ContinueTarget.SessionID != "" {
+			if agentCanContinueTurn(chat) {
 				packet = protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)
+			} else if chat.Question != nil {
+				packet = protocol.EncodeGUIAgentComposerQueue(chat.PromptPresentation, chat.DraftAttachmentOffer, false, chat.QueueTarget)
 			} else {
 				packet = protocol.EncodeGUIAgentComposerSubmit(chat.PromptPresentation, chat.DraftAttachmentOffer)
 			}
@@ -528,8 +524,6 @@ func (m Model) presentedComposerHandler() (func(tea.MouseClickMsg), uint64) {
 			packet = protocol.EncodeGUIAgentStopTurn(chat.StopTarget)
 		case agentControlHelp:
 			packet = protocol.EncodeGUIExecuteCommand("agent_toggle_help")
-		case agentControlQuestion:
-			packet = protocol.EncodeGUIAgentOpenQuestion(chat.QuestionOffer)
 		case agentControlAttachments:
 			packet = protocol.EncodeGUIExecuteCommand("agent_draft_attachments")
 		}
@@ -590,20 +584,26 @@ func (m Model) agentComposerControlPacket(msg tea.MouseMsg) ([]byte, bool) {
 }
 
 func (m Model) agentPromptTextTargetAt(screenX, screenY int, captured bool) (editorTextTarget, bool) {
+	target, _, _, ok := m.agentPromptCellAt(screenX, screenY, captured)
+	return target, ok
+}
+
+// agentPromptCellAt resolves a screen cell to the composer text target, the committed row under it and its display column.
+func (m Model) agentPromptCellAt(screenX, screenY int, captured bool) (editorTextTarget, protocol.WindowRow, int, bool) {
 	p, ok := m.agentPromptPlacement()
 	window, exists := m.frames.Windows[protocol.AgentPromptWindowID]
 	generation := m.textPresentations[protocol.AgentPromptWindowID]
 	if !ok || !exists || generation == 0 || p.rows <= 0 {
-		return editorTextTarget{}, false
+		return editorTextTarget{}, protocol.WindowRow{}, 0, false
 	}
 	x, y := m.layout.body.Translate(screenX, screenY)
 	if !captured && (x < p.col || x >= p.col+p.width || y < p.row || y >= p.row+p.rows) {
-		return editorTextTarget{}, false
+		return editorTextTarget{}, protocol.WindowRow{}, 0, false
 	}
 	localRow := clampInt(y-p.row, 0, p.rows-1)
 	row, source, exists := m.windowVisibleRow(window, m.presentationSourceStart(window, p.rows)+localRow)
 	if !exists || row.ID == 0 {
-		return editorTextTarget{}, false
+		return editorTextTarget{}, protocol.WindowRow{}, 0, false
 	}
 	column := clampInt(x-p.col, 0, p.width-1)
 	return editorTextTarget{
@@ -611,5 +611,20 @@ func (m Model) agentPromptTextTargetAt(screenX, screenY int, captured bool) (edi
 		rowIndex: uint32(source), rowID: row.ID,
 		utf16Offset: uint32(composedUTF16OffsetAtCell(row.Text, 0, column)),
 		scrollY:     edgeDirection(y, p.row, p.row+p.rows),
-	}, true
+	}, row, column, true
+}
+
+// agentPromptObjectAt returns the image object the composer drew under a screen cell. The terminal draws only the object's
+// label text, but the BEAM names the label's columns, so a click on them acts on the object rather than placing the caret.
+func (m Model) agentPromptObjectAt(screenX, screenY int) (uint32, bool) {
+	_, row, column, ok := m.agentPromptCellAt(screenX, screenY, false)
+	if !ok {
+		return 0, false
+	}
+	for _, object := range row.InlineObjects {
+		if object.Kind == protocol.InlineObjectKindImage && column >= int(object.StartCol) && column < int(object.EndCol) {
+			return object.ObjectID, true
+		}
+	}
+	return 0, false
 }

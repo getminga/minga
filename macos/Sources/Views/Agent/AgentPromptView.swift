@@ -37,6 +37,8 @@ public struct AgentPromptView: View {
         case abort(AgentStopTarget)
         case resume(AgentStopTarget)
         case attachments
+        /// Accepts the completion row whose BEAM-authored id this is, as Enter does.
+        case acceptCompletion(String)
     }
 
     public init(state: AgentChatState, isInsertMode: Bool, sendAction: ViewActionHandler<Action>?, maximumHeight: CGFloat = 0) {
@@ -68,16 +70,23 @@ public struct AgentPromptView: View {
     private var modeLabel: String { state.promptMode.displayName }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            // Prompt completion popup (floats above the prompt area)
-            if let completion = state.promptCompletion {
-                promptCompletionPopup(completion)
+        promptArea
+            // Measured before the popup is attached, so it is the composer's own height.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
+            // The completion popup floats over the transcript, its bottom anchored just above the composer's top.
+            // An overlay takes no layout space, so opening, narrowing and closing it moves nothing.
+            .overlay(alignment: .top) {
+                if let completion = state.promptCompletion {
+                    AgentPromptCompletionPopup(completion: completion) { id in
+                        sendAction?(.acceptCompletion(id))
+                    }
+                    .padding(.horizontal, Spacing.lg)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // A zero-height frame pinned to the composer's top edge; the popup hangs upward from it.
+                    .frame(height: 0, alignment: .bottom)
+                    .offset(y: -Spacing.xs)
+                }
             }
-
-            // Prompt area
-            promptArea
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
     }
 
     // MARK: - Prompt area
@@ -107,6 +116,13 @@ public struct AgentPromptView: View {
                 .accessibilityLabel("Draft attachments")
                 .accessibilityValue("\(state.draftAttachmentCount)")
             }
+            if let note = state.question?.queueNote, !note.isEmpty {
+                Text(note)
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.agentSecondaryFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(note)
+            }
             if !state.composerHints.isEmpty {
                 AgentComposerHints(hints: state.composerHints)
             }
@@ -134,6 +150,14 @@ public struct AgentPromptView: View {
             if let surface {
                 surface.makeAperture(max(0, maximumHeight - measuredHeight + textHeight))
                     .frame(height: textHeight)
+                    .overlay(alignment: .topLeading) {
+                        if state.prompt.isEmpty {
+                            Text(state.composerResumeTarget == nil ? "Ask Minga" : "Continue, or tell Minga what to do instead")
+                                .font(Typography.font(.body))
+                                .foregroundStyle(theme.agentInputPlaceholder)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .background {
                         GeometryReader { geometry in
                             Color.clear.preference(
@@ -170,56 +194,6 @@ public struct AgentPromptView: View {
         )
         .background { Color.clear.anatomyPart("conversation.capsule").accessibilityHidden(true).allowsHitTesting(false) }
     }
-
-
-    // MARK: - Prompt completion popup
-
-    @ViewBuilder
-    private func promptCompletionPopup(_ completion: Wire.PromptCompletion) -> some View {
-        let isSlash = completion.type == 1
-
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(completion.candidates.enumerated()), id: \.offset) { index, candidate in
-                HStack(spacing: Spacing.sm) {
-                    Image(systemName: isSlash ? "command" : "doc")
-                        .font(Typography.font(.caption))
-                        .foregroundStyle(theme.agentTextFg.opacity(0.4))
-                        .frame(width: 14)
-
-                    Text(candidate.name)
-                        .font(Typography.font(.body, design: .monospaced))
-                        .foregroundStyle(theme.agentTextFg)
-                        .lineLimit(1)
-
-                    if !candidate.description.isEmpty {
-                        Text(candidate.description)
-                            .font(Typography.font(.small))
-                            .foregroundStyle(theme.agentTextFg.opacity(0.4))
-                            .lineLimit(1)
-                    }
-
-                    Spacer()
-                }
-                .padding(.horizontal, Spacing.md)
-                .padding(.vertical, Spacing.xs)
-                .background(index == Int(completion.selected) ? theme.agentInputBorder.opacity(0.15) : Color.clear)
-            }
-        }
-        .frame(maxWidth: 400)
-        .frame(maxHeight: CGFloat(completion.candidates.count) * 24)
-        .background(
-            RoundedRectangle(cornerRadius: Radius.md)
-                .fill(theme.agentCodeBg)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Radius.md)
-                .strokeBorder(theme.agentCodeBorder.opacity(0.4), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.2), radius: 8, y: -4)
-        .padding(.horizontal, Spacing.xl)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(isSlash ? "Slash command completion" : "File mention completion")
-    }
 }
 
 /// The focused composer's key hints, exactly as the BEAM sends them: the keys, then what they do ("⌘↩ send  ⌥↩ queue  esc normal"). They show only while the composer has focus.
@@ -255,24 +229,30 @@ struct AgentPromptActionButtons: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        let active = state.status.hasActiveTurn
+        let active = state.composerTurnActive
         let hasDraft = state.promptPresentation != 0 && !state.prompt.isEmpty
         let queue = active && hasDraft ? state.queueTarget : nil
         let stop = active ? state.stopTarget : nil
-        let resume = !active && state.lifecycle == .conversation ? state.continueTarget : nil
+        let resume = state.composerResumeTarget
         // Send waits for a live conversation; while the session starts the draft
         // is kept and the "Starting Agent" notice explains why.
         let sendable = hasDraft && !active && state.lifecycle == .conversation
+        let waitingForQuestion = state.question != nil
+        let submitAction: AgentPromptView.Action? = waitingForQuestion
+            ? queue.map { .queue(followUp: false, target: $0) }
+            : (sendable ? .submit : nil)
 
         HStack(spacing: Spacing.md) {
             if let resume {
                 button("Continue", icon: "play.circle.fill", action: .resume(resume))
             } else {
-                button("Send", icon: "arrow.up.circle.fill", action: sendable ? .submit : nil)
+                button("Send", icon: "arrow.up.circle.fill", action: submitAction)
             }
-            button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
-            button("Queue Next", icon: "text.badge.plus", action: queue.map { .queue(followUp: true, target: $0) })
-            button("Stop", icon: "stop.circle.fill", action: stop.map(AgentPromptView.Action.abort))
+            if resume == nil && state.status.spineState != .stopped {
+                button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
+                button("Queue Next", icon: "text.badge.plus", action: queue.map { .queue(followUp: true, target: $0) })
+                button("Stop", icon: "stop.circle.fill", action: stop.map(AgentPromptView.Action.abort))
+            }
         }
     }
 
@@ -298,3 +278,14 @@ struct AgentPromptActionButtons: View {
     }
 }
 
+extension AgentChatState {
+    /// Whether Minga's turn is running, as the composer decides it for both its placeholder and its controls.
+    var composerTurnActive: Bool {
+        status.spineState != .stopped && (status.hasActiveTurn || stopTarget != nil)
+    }
+
+    /// The stopped request Continue resumes. Only offered when no turn is running in a live conversation.
+    var composerResumeTarget: AgentStopTarget? {
+        !composerTurnActive && lifecycle == .conversation ? continueTarget : nil
+    }
+}

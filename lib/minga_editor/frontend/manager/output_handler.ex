@@ -12,11 +12,13 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
 
   @clipboard_write Opcodes.clipboard_write()
   @file_location_action Opcodes.gui_file_location_action()
+  @drop_result Opcodes.gui_drop_result()
   @presentation_operation Opcodes.presentation_operation()
 
-  # File location actions (reveal in Finder, open a terminal) are separate user requests, so they queue in order
-  # instead of replacing each other. The bound keeps a long stall from holding an unlimited number of them.
+  # File location actions (reveal in Finder, open a terminal) and drop results answer separate user requests, so they
+  # queue in order instead of replacing each other. The bound keeps a long stall from holding an unlimited number.
   @queued_file_location_actions 16
+  @queued_drop_results 16
 
   @typedoc "Internal output admission or terminal transport-failure disposition."
   @type output_result ::
@@ -341,6 +343,16 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
       System.unique_integer([:monotonic, :positive]),
       batch,
       @queued_file_location_actions
+    )
+  end
+
+  defp retain(pressure, @drop_result, batch) do
+    OutputPressure.queue_control(
+      pressure,
+      @drop_result,
+      System.unique_integer([:monotonic, :positive]),
+      batch,
+      @queued_drop_results
     )
   end
 

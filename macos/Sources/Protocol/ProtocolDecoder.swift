@@ -50,6 +50,21 @@ struct NativeFileLocationAction: Sendable, Equatable {
     let path: String
 }
 
+/// The BEAM's answer to one drop_files action (gui_drop_result, 0xB7).
+struct DropResult: Sendable, Equatable {
+    enum Outcome: UInt8, Sendable {
+        case attached = 0
+        /// Nothing was attached or opened.
+        case refused = 1
+        case opened = 2
+    }
+
+    let dropID: UInt32
+    let outcome: Outcome
+    /// The sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice.
+    let announcement: String
+}
+
 // `StatusBarUpdate` and its nested types moved to StatusBarUpdate.swift in the
 // MingaProtocol framework. The decoder still constructs it below.
 
@@ -98,11 +113,13 @@ enum RenderCommand: Sendable {
     case agentDesktopNotification(AgentDesktopNotification)
     case guiRequest(NativeFileDialogRequest)
     case guiFileLocationAction(NativeFileLocationAction)
+    /// The BEAM's answer to a drop_files action.
+    case guiDropResult(DropResult)
     case setFont(family: String, size: UInt16, ligatures: Bool, weight: UInt8)
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
     case guiTheme(slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)])
-    case guiFileTree(version: UInt8, treeFlags: UInt8, treeState: UInt8, generation: UInt32, selectedId: String, treeWidth: UInt16, rootPath: String, errorReason: String, entries: [Wire.FileTreeEntry], empty: Wire.EmptyList? = nil)
+    case guiFileTree(version: UInt8, treeFlags: UInt8, treeState: UInt8, generation: UInt32, selectedId: String, treeWidth: UInt16, rootPath: String, errorReason: String, entries: [Wire.FileTreeEntry], empty: Wire.EmptyList? = nil, closeHint: Wire.EmptyListAction? = nil)
     case guiFileTreeSelection(generation: UInt32, selectedId: String, focused: Bool)
     case guiObservatory(visible: Bool, nodeCount: UInt16, nodes: [Wire.ObservatoryNode])
     case guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: String, totalCount: UInt32, matchedCount: UInt32, incomplete: Bool, generation: UInt32)
@@ -113,7 +130,7 @@ enum RenderCommand: Sendable {
     case guiPickerSelection(generation: UInt32, selectedItemID: UInt32)
     case guiActMenu(Wire.ActMenu?)
     case guiPickerPreview(visible: Bool, lines: [Wire.PickerPreviewLine])
-    case guiAgentChat(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, pendingToolName: String?, pendingToolSummary: String, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false, title: String = "")
+    case guiAgentChat(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, pendingToolName: String?, pendingToolSummary: String, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false, title: String = "", contextUsage: AgentContextUsage? = nil)
     case guiAgentQueue(Wire.AgentQueue?)
     case guiAgentHelp(visible: Bool, groups: [Wire.HelpGroup])
     case guiTasksDrawer(Wire.TasksDrawer)
@@ -556,6 +573,19 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         }
         return (.guiFileLocationAction(.init(kind: kind, path: path)), 3 + payloadLength)
 
+    case .guiDropResult:
+        // gui_drop_result: len(u32) + drop_id(u32) outcome(u8) announcement(string16).
+        var header = try ByteCursor(data, range: rest..<data.endIndex)
+        let payloadLength = Int(try header.readUInt32())
+        var payload = try header.readSubcursor(count: payloadLength)
+        let dropID = try payload.readUInt32()
+        guard let outcome = DropResult.Outcome(rawValue: try payload.readUInt8()) else {
+            throw ProtocolDecodeError.malformed
+        }
+        let announcement = try payload.readString(count: Int(try payload.readUInt16()))
+        guard payload.isAtEnd else { throw ProtocolDecodeError.malformed }
+        return (.guiDropResult(.init(dropID: dropID, outcome: outcome, announcement: announcement)), 5 + payloadLength)
+
     case .beginFrame:
         // begin_frame (#2739): <opcode, frame_seq:u32, base_frame_seq:u32, generation:u32>.
         guard data.count >= rest + 12 else { throw ProtocolDecodeError.malformed }
@@ -950,7 +980,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             ))
         }
 
-        // An empty folder (tree_state 2, no rows) ends with its empty_list: what happened and the next steps.
+        // An empty folder carries its empty list and a separate actionable close hint.
         var empty: Wire.EmptyList? = nil
         if treeState == 2, entries.isEmpty, pos < payloadStart + payloadLen {
             guard let (decoded, next) = try? GeneratedProtocol.decodeEmptyList(data, pos, payloadStart + payloadLen) else {
@@ -962,9 +992,15 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             )
             pos = next
         }
+        var closeHint: Wire.EmptyListAction? = nil
+        if empty != nil, pos < payloadStart + payloadLen {
+            let (hint, next) = try GeneratedProtocol.decodeEmptyListAction(data, pos, payloadStart + payloadLen)
+            closeHint = Wire.EmptyListAction(id: hint.id, key: hint.key, label: hint.label)
+            pos = next
+        }
 
         guard pos == payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        return (.guiFileTree(version: version, treeFlags: treeFlags, treeState: treeState, generation: generation, selectedId: selectedId, treeWidth: treeWidth, rootPath: rootPath, errorReason: errorReason, entries: entries, empty: empty), 5 + payloadLen)
+        return (.guiFileTree(version: version, treeFlags: treeFlags, treeState: treeState, generation: generation, selectedId: selectedId, treeWidth: treeWidth, rootPath: rootPath, errorReason: errorReason, entries: entries, empty: empty, closeHint: closeHint), 5 + payloadLen)
 
     case .guiObservatory:
         guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
@@ -1666,6 +1702,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         var chatStatus: UInt8 = 0
         var chatModel = ""
         var chatTitle = ""
+        var chatContextUsage: AgentContextUsage?
         var chatThinkingLevel = ""
         var chatPrompt = ""
         var promptLineCount: UInt8 = 1
@@ -1732,20 +1769,24 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                     let compAnchorLine = try readU16(data, csStart + 3)
                     let compAnchorCol = try readU16(data, csStart + 5)
                     let compCount = Int(data[csStart + 7])
-                    var candidates: [(name: String, description: String)] = []
+                    let csEnd = csStart + csLen
                     var cp = csStart + 8
-                    for _ in 0..<compCount {
-                        guard cp + 2 <= csStart + csLen else { break }
-                        let nLen = Int(try readU16(data, cp)); cp += 2
-                        guard cp + nLen + 2 <= csStart + csLen else { break }
-                        let name = try decodeUTF8(data[cp..<(cp + nLen)]) ?? ""; cp += nLen
-                        let dLen = Int(try readU16(data, cp)); cp += 2
-                        guard cp + dLen <= csStart + csLen else { break }
-                        let desc = try decodeUTF8(data[cp..<(cp + dLen)]) ?? ""; cp += dLen
-                        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-                        candidates.append((name: name, description: desc))
+                    // Each field is a string16; a truncated section ends the list where it breaks.
+                    func field() throws -> String? {
+                        guard cp + 2 <= csEnd else { return nil }
+                        let len = Int(try readU16(data, cp))
+                        guard cp + 2 + len <= csEnd else { return nil }
+                        defer { cp += 2 + len }
+                        return try decodeUTF8(data[(cp + 2)..<(cp + 2 + len)]) ?? ""
                     }
-                    promptCompletion = Wire.PromptCompletion(type: compType, selected: compSelected, anchorLine: compAnchorLine, anchorCol: compAnchorCol, candidates: candidates)
+                    var candidates: [Wire.PromptCompletion.Candidate] = []
+                    for _ in 0..<compCount {
+                        guard let name = try field(), let detail = try field(), let id = try field(), let tag = try field() else { break }
+                        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
+                        candidates.append(Wire.PromptCompletion.Candidate(name: name, detail: detail, id: id, tag: tag))
+                    }
+                    let note = candidates.count == compCount ? (try field() ?? "") : ""
+                    promptCompletion = Wire.PromptCompletion(type: compType, selected: compSelected, anchorLine: compAnchorLine, anchorCol: compAnchorCol, candidates: candidates, note: note)
                 }
 
             case 0x04: // Pending: same format as before (has_pending(1) [name_len(2) name summary_len(2) summary])
@@ -1772,13 +1813,69 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                 draftAttachmentOffer = try readU64(data, csStart + 1)
 
             case 0x0B:
-                guard csLen >= 10 else { throw ProtocolDecodeError.malformed }
+                let end = csStart + csLen
+                guard question == nil, csLen >= 11 else { throw ProtocolDecodeError.malformed }
                 let offer = try readU64(data, csStart)
-                let promptLength = Int(try readU16(data, csStart + 8))
-                guard offer != 0, promptLength > 0, csLen == 10 + promptLength,
-                      let prompt = try decodeUTF8(data[(csStart + 10)..<(csStart + csLen)])
-                else { throw ProtocolDecodeError.malformed }
-                question = AgentQuestionOffer(offer: offer, prompt: prompt)
+                let focused = data[csStart + 8] != 0
+                let step = data[csStart + 9]
+                let stepCount = Int(data[csStart + 10])
+                guard offer != 0, data[csStart + 8] <= 1, (1...4).contains(stepCount),
+                      Int(step) <= stepCount, stepCount != 1 || step == 0 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                var pos = csStart + 11
+                try FrameDecodeAccounting.reserve(.arrayEntries, stepCount)
+                var steps: [AgentQuestionOffer.Step] = []
+                steps.reserveCapacity(stepCount)
+                for _ in 0..<stepCount {
+                    let header = try readString16(data: data, pos: &pos, end: end)
+                    guard header.utf8.count <= 64, pos < end, data[pos] <= 1 else { throw ProtocolDecodeError.malformed }
+                    steps.append(.init(header: header, answered: data[pos] != 0))
+                    pos += 1
+                }
+                let prompt = try readString16(data: data, pos: &pos, end: end)
+                guard prompt.utf8.count <= 4096, end - pos >= 2, data[pos] <= 1 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                let multiSelect = data[pos] != 0
+                let optionCount = Int(data[pos + 1])
+                pos += 2
+                guard optionCount <= 8 else { throw ProtocolDecodeError.malformed }
+                try FrameDecodeAccounting.reserve(.arrayEntries, optionCount)
+                var options: [AgentQuestionOffer.Option] = []
+                options.reserveCapacity(optionCount)
+                for _ in 0..<optionCount {
+                    let label = try readString16(data: data, pos: &pos, end: end)
+                    let description = try readString16(data: data, pos: &pos, end: end)
+                    guard !label.isEmpty, label.utf8.count <= 256, description.utf8.count <= 4096,
+                          end - pos >= 2, data[pos] <= 1, data[pos + 1] <= 1 else {
+                        throw ProtocolDecodeError.malformed
+                    }
+                    options.append(.init(label: label, description: description,
+                                         recommended: data[pos] != 0, checked: data[pos + 1] != 0))
+                    pos += 2
+                }
+                guard pos < end else { throw ProtocolDecodeError.malformed }
+                let highlight = data[pos]
+                pos += 1
+                let typed = try readString16(data: data, pos: &pos, end: end)
+                guard typed.utf8.count <= 4096, end - pos >= 3, data[pos] <= 1 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                let editing = data[pos] != 0
+                let cursor = try readU16(data, pos + 1)
+                pos += 3
+                let submitLabel = try readString16(data: data, pos: &pos, end: end)
+                let queueNote = try readString16(data: data, pos: &pos, end: end)
+                guard pos == end, Int(highlight) <= optionCount,
+                      !editing || (focused && Int(highlight) == optionCount), Int(cursor) <= typed.unicodeScalars.count,
+                      submitLabel.utf8.count <= 128, queueNote.utf8.count <= 128 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                question = AgentQuestionOffer(offer: offer, focused: focused, step: step, steps: steps,
+                                              prompt: prompt, multiSelect: multiSelect, options: options,
+                                              highlight: highlight, typed: typed, editing: editing,
+                                              cursor: cursor, submitLabel: submitLabel, queueNote: queueNote)
 
             case 0x0C:
                 let end = csStart + csLen
@@ -1868,13 +1965,18 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                 guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
                 chatTitle = value.title
 
+            case 0x13:
+                let (value, end) = try GeneratedProtocol.decodeGuiAgentChatContextUsage(data, csStart, csStart + csLen)
+                guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
+                chatContextUsage = AgentContextUsage(label: value.label, detail: value.detail)
+
             default: break
             }
 
             chatPos = csStart + csLen
         }
 
-        return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle), chatPos - offset)
+        return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle, contextUsage: chatContextUsage), chatPos - offset)
 
     case .guiAgentHelp:
         guard rest + 4 <= data.endIndex else { throw ProtocolDecodeError.malformed }
@@ -2079,6 +2181,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         var authorshipHeader: (kind: UInt8, base: UInt64, revision: UInt64)?
         var addedRegions: [Wire.AuthoredGutterRegion] = []
         var removedRegions: [Wire.AuthoredGutterRegion] = []
+        var authorshipLabels: [UInt64: String]?
         var overviewHeader: (revision: UInt64, retain: Bool)?
         var overviewMarks: [Wire.DiagnosticOverviewMark] = []
         var sawOverviewMarks = false
@@ -2205,6 +2308,25 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                     markPos += 9
                 }
 
+            case 0x0D:
+                guard let authorshipHeader, authorshipHeader.kind != 1, authorshipLabels == nil else {
+                    throw ProtocolDecodeError.malformed
+                }
+                let (decoded, next) = try GeneratedProtocol.decodeGuiGutterAuthorshipLabels(data, gsStart, gsEnd)
+                guard next == gsEnd else { throw ProtocolDecodeError.malformed }
+                var labels: [UInt64: String] = [:]
+                labels.reserveCapacity(decoded.count)
+                var expectedBytes = 2
+                for entry in decoded {
+                    guard entry.unit != 0, !entry.label.isEmpty,
+                          labels.updateValue(entry.label, forKey: entry.unit) == nil else {
+                        throw ProtocolDecodeError.malformed
+                    }
+                    expectedBytes += 10 + entry.label.utf8.count
+                }
+                guard gsLen == expectedBytes else { throw ProtocolDecodeError.malformed }
+                authorshipLabels = labels
+
             default: break
             }
 
@@ -2239,9 +2361,9 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         if let header = authorshipHeader {
             guard sawWindow, sawConfig else { throw ProtocolDecodeError.malformed }
             switch header.kind {
-            case 0: authorship = .snapshot(revision: header.revision, regions: addedRegions)
+            case 0: authorship = .snapshot(revision: header.revision, regions: addedRegions, unitLabels: authorshipLabels ?? [:])
             case 1: authorship = .retain(revision: header.revision)
-            case 2: authorship = .patch(base: header.base, revision: header.revision, added: addedRegions, removed: removedRegions)
+            case 2: authorship = .patch(base: header.base, revision: header.revision, added: addedRegions, removed: removedRegions, labelsUpdate: authorshipLabels.map { .replace($0) } ?? .retain)
             default: throw ProtocolDecodeError.malformed
             }
         }
@@ -2302,6 +2424,8 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         var wcHiddenRows: HiddenRowRanges?
         var wcFileIdentity: GUIFileIdentityUpdate?
         var wcReviewSource: GUIReviewSourceUpdate?
+        var wcMingaCursor: GUIMingaCursorUpdate?
+        var wcExtraMingaCursors: [GUIMingaCursor]?
 
         for _ in 0..<wcSectionCount {
             guard wcPayloadEnd >= wcPos + 5 else { throw ProtocolDecodeError.malformed }
@@ -2349,6 +2473,14 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                 let (source, next) = try GeneratedProtocol.decodePaneReviewSource(data, wcSStart, end)
                 wcReviewSource = try decodeReviewSource(source, next: next, start: wcSStart, end: end)
 
+            case 0x11:
+                guard wcMingaCursor == nil else { throw ProtocolDecodeError.malformed }
+                wcMingaCursor = try decodeMingaCursor(data, start: wcSStart, end: wcSStart + wcSLen)
+
+            case 0x12:
+                guard wcExtraMingaCursors == nil else { throw ProtocolDecodeError.malformed }
+                wcExtraMingaCursors = try decodeExtraMingaCursors(data, start: wcSStart, end: wcSStart + wcSLen, allowsRowSplices: nil)
+
             default: break
             }
 
@@ -2358,6 +2490,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         // Only an unwrapped resident store hides rows. The section may precede the header, so the flags are checked after the loop.
         if wcHiddenRows != nil, wcFlags & 0x0C != 0x04 { throw ProtocolDecodeError.malformed }
 
+        let resolvedMingaCursor = try resolveMingaCursorsUpdate(primary: wcMingaCursor, extra: wcExtraMingaCursors)
         let scrollPresentation = try validatedScrollPresentation(wcOverlays.scrollPresentation, windowId: wcWindowId, contentEpoch: wcContentEpoch)
 
         let content = try GUIWindowContent(
@@ -2386,6 +2519,8 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             hiddenRows: wcHiddenRows ?? .empty,
             fileIdentity: wcFileIdentity?.identity,
             reviewSource: wcReviewSource?.source,
+            mingaCursor: resolvedMingaCursor?.cursor,
+            mingaCursors: resolvedMingaCursor?.cursors,
             residentLimit: FrameDecodeAccounting.residentLimit
         )
         return (.guiWindowContent(data: content), 1 + 4 + wcPayloadLen)
@@ -2610,22 +2745,29 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             guard payloadLen == 1 else { throw ProtocolDecodeError.malformed }
             return (.guiHoverAction(.hidden), size)
         }
-        // valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16)
-        guard data[payloadStart] == 1, payloadLen >= 14 else { throw ProtocolDecodeError.malformed }
+        // valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16) + actions_key(string16)
+        guard data[payloadStart] == 1, payloadLen >= 16 else { throw ProtocolDecodeError.malformed }
         let offer = try readU64(data, payloadStart + 1)
         let flags = data[payloadStart + 9]
         let labelLength = Int(try readU16(data, payloadStart + 10))
-        guard offer != 0, flags <= 0x03, payloadLen >= 14 + labelLength else { throw ProtocolDecodeError.malformed }
+        guard offer != 0, flags <= 0x1f, payloadLen >= 16 + labelLength else { throw ProtocolDecodeError.malformed }
         let labelStart = payloadStart + 12
         let label = try decodeUTF8(data[labelStart..<(labelStart + labelLength)]) ?? ""
         let keyLengthStart = labelStart + labelLength
         let keyLength = Int(try readU16(data, keyLengthStart))
-        guard payloadLen == 14 + labelLength + keyLength else { throw ProtocolDecodeError.malformed }
+        guard payloadLen >= 16 + labelLength + keyLength else { throw ProtocolDecodeError.malformed }
         let keyStart = keyLengthStart + 2
         let key = try decodeUTF8(data[keyStart..<(keyStart + keyLength)]) ?? ""
+        let actionsKeyLengthStart = keyStart + keyLength
+        let actionsKeyLength = Int(try readU16(data, actionsKeyLengthStart))
+        guard payloadLen == 16 + labelLength + keyLength + actionsKeyLength else { throw ProtocolDecodeError.malformed }
+        let actionsKeyStart = actionsKeyLengthStart + 2
+        let actionsKey = try decodeUTF8(data[actionsKeyStart..<(actionsKeyStart + actionsKeyLength)]) ?? ""
         return (.guiHoverAction(.init(
             id: offer, showsActions: flags & 0x01 != 0, canFocusDocument: flags & 0x02 != 0,
-            openLabel: label, openKey: key
+            canCopyDocument: flags & 0x04 != 0, canCloseDocument: flags & 0x08 != 0,
+            hasDocumentLinks: flags & 0x10 != 0,
+            openLabel: label, openKey: key, actionsKey: actionsKey
         )), size)
 
     case .guiSignatureHelp:
@@ -3080,6 +3222,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             },
             view: Wire.TasksDrawer.View(rawValue: fields.view) ?? .list,
             viewTitle: fields.viewTitle, viewLines: fields.viewLines.map(\.text),
+            viewLineNumbers: fields.viewLines.map(\.number),
             viewOffset: Int(fields.viewOffset), prompt: fields.prompt,
             empty: fields.hasEmpty == 0 ? nil : Wire.EmptyList(
                 glyph: fields.empty.glyph, title: fields.empty.title, why: fields.empty.why,
@@ -4064,6 +4207,8 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
     var hiddenRows: HiddenRowRanges?
     var fileIdentity: GUIFileIdentityUpdate?
     var reviewSource: GUIReviewSourceUpdate?
+    var mingaCursor: GUIMingaCursorUpdate?
+    var extraMingaCursors: [GUIMingaCursor]?
 
     for _ in 0..<sectionCount {
         let section = try readSection32(data, at: pos, containingEnd: data.endIndex)
@@ -4123,6 +4268,14 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
             let (source, next) = try GeneratedProtocol.decodePaneReviewSource(data, sectionStart, sectionEnd)
             reviewSource = try decodeReviewSource(source, next: next, start: sectionStart, end: sectionEnd)
 
+        case 0x11:
+            guard mingaCursor == nil else { throw ProtocolDecodeError.malformed }
+            mingaCursor = try decodeMingaCursor(data, start: sectionStart, end: sectionEnd)
+
+        case 0x12:
+            guard extraMingaCursors == nil else { throw ProtocolDecodeError.malformed }
+            extraMingaCursors = try decodeExtraMingaCursors(data, start: sectionStart, end: sectionEnd, allowsRowSplices: allowsRowSplices)
+
         default:
             break
         }
@@ -4131,6 +4284,7 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
     }
 
     guard sawHeader, sawRows != sawRowSplices else { throw ProtocolDecodeError.malformed }
+    let resolvedMingaCursor = try resolveMingaCursorsUpdate(primary: mingaCursor, extra: extraMingaCursors)
     let scrollPresentation = try validatedScrollPresentation(overlays.scrollPresentation, windowId: windowId, contentEpoch: contentEpoch)
 
     let delta: GUIWindowRowsDelta
@@ -4150,7 +4304,7 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
             accessibilityCursor: overlays.accessibilityCursor,
             accessibilitySelectionRanges: overlays.accessibilitySelectionRanges,
             hiddenRows: hiddenRows,
-            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource
+            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource, mingaCursorUpdate: resolvedMingaCursor
         )
     } else {
         delta = GUIWindowRowsDelta(
@@ -4167,7 +4321,7 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
             accessibilityCursor: overlays.accessibilityCursor,
             accessibilitySelectionRanges: overlays.accessibilitySelectionRanges,
             hiddenRows: hiddenRows,
-            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource
+            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource, mingaCursorUpdate: resolvedMingaCursor
         )
     }
 
@@ -4200,6 +4354,51 @@ private func decodeReviewSource(_ value: GeneratedProtocol.PaneReviewSource, nex
         throw ProtocolDecodeError.malformed
     }
     return .set(GUIReviewSource(ordinal: value.ordinal, total: value.total, path: value.path))
+}
+
+private func decodeMingaCursor(_ data: Data, start: Int, end: Int) throws -> GUIMingaCursorUpdate {
+    let (value, next) = try GeneratedProtocol.decodePaneMingaCursor(data, start, end)
+    guard next == end,
+          end - start == 22 + value.title.utf8.count + value.target.utf8.count + value.label.utf8.count else {
+        throw ProtocolDecodeError.malformed
+    }
+    if value.rowID == 0, value.column == 0, value.labelColumn == 0, value.title.isEmpty, value.target.isEmpty, value.label.isEmpty {
+        return .clear
+    }
+    guard value.rowID != 0, value.labelColumn > value.column, !value.title.isEmpty, !value.target.isEmpty, !value.label.isEmpty else {
+        throw ProtocolDecodeError.malformed
+    }
+    return .set(GUIMingaCursor(rowID: value.rowID, column: value.column, labelColumn: value.labelColumn, label: value.label, title: value.title, target: value.target))
+}
+
+private func decodeExtraMingaCursors(_ data: Data, start: Int, end: Int, allowsRowSplices: Bool?) throws -> [GUIMingaCursor] {
+    let (values, next): ([GeneratedProtocol.PaneMingaCursor], Int) = switch allowsRowSplices {
+    case nil:
+        try GeneratedProtocol.decodeGuiWindowContentMingaCursors(data, start, end)
+    case true?:
+        try GeneratedProtocol.decodeGuiWindowRowsDeltaMingaCursors(data, start, end)
+    case false?:
+        try GeneratedProtocol.decodeGuiWindowViewportDeltaMingaCursors(data, start, end)
+    }
+    guard next == end else { throw ProtocolDecodeError.malformed }
+    var expectedBytes = 2
+    var cursors: [GUIMingaCursor] = []
+    cursors.reserveCapacity(values.count)
+    for value in values {
+        guard value.rowID != 0, value.labelColumn > value.column, !value.title.isEmpty, !value.target.isEmpty, !value.label.isEmpty else {
+            throw ProtocolDecodeError.malformed
+        }
+        expectedBytes += 22 + value.title.utf8.count + value.target.utf8.count + value.label.utf8.count
+        cursors.append(GUIMingaCursor(rowID: value.rowID, column: value.column, labelColumn: value.labelColumn, label: value.label, title: value.title, target: value.target))
+    }
+    guard end - start == expectedBytes else { throw ProtocolDecodeError.malformed }
+    return cursors
+}
+
+private func resolveMingaCursorsUpdate(primary: GUIMingaCursorUpdate?, extra: [GUIMingaCursor]?) throws -> GUIMingaCursorUpdate? {
+    guard let extra else { return primary }
+    guard case .set(let first) = primary else { throw ProtocolDecodeError.malformed }
+    return extra.isEmpty ? .set(first) : .setMany([first] + extra)
 }
 
 /// Checks a decoded section `0x0D`: the section must hold exactly its ranges, and the list must satisfy the rules `HiddenRowRanges` checks. The bounds that need the final store are checked by the frame transaction.
@@ -4325,8 +4524,8 @@ private func decodeWindowContentRows(data: Data, start: Int, end: Int) throws ->
     guard start + 4 <= end else { throw ProtocolDecodeError.malformed }
     let rowCount = Int(try readU32(data, start))
     var pos = start + 4
-    // The smallest row is its 25-byte fixed header plus a 2-byte span count.
-    guard rowCount <= (end - pos) / 27 else { throw ProtocolDecodeError.malformed }
+    // The smallest row is its 25-byte fixed header plus a 2-byte span count and a 2-byte inline object count.
+    guard rowCount <= (end - pos) / 29 else { throw ProtocolDecodeError.malformed }
     // Resolve the accounting builder once for the section instead of once per reservation.
     let usage = FrameDecodeAccounting.currentUsage
     try usage?.reserve(.rows, rowCount)
@@ -4412,7 +4611,43 @@ private struct WindowRowBytes {
             pos += 13
         }
 
-        return GUIVisualRow(kind: kind, rowId: rowId, bufLine: bufLine, contentHash: contentHash, text: text, spans: spans)
+        guard pos + 2 <= end else { throw ProtocolDecodeError.malformed }
+        let objectCount = Int(u16(pos))
+        pos += 2
+        try usage?.reserve(.arrayEntries, objectCount)
+        var inlineObjects: [GUIInlineObject] = []
+        inlineObjects.reserveCapacity(objectCount)
+
+        for _ in 0..<objectCount {
+            // start_col(2) end_col(2) kind(1) object_id(4) label_len(2)
+            guard pos + 11 <= end else { throw ProtocolDecodeError.malformed }
+            let startCol = u16(pos)
+            let endCol = u16(pos + 2)
+            let kindByte = u8(pos + 4)
+            let objectId = u32(pos + 5)
+            let labelLen = Int(u16(pos + 9))
+            pos += 11
+            guard pos + labelLen <= end else { throw ProtocolDecodeError.malformed }
+            let label = try self.text(at: pos, count: labelLen)
+            pos += labelLen
+            guard pos + 2 <= end else { throw ProtocolDecodeError.malformed }
+            let spokenLen = Int(u16(pos))
+            pos += 2
+            guard pos + spokenLen <= end else { throw ProtocolDecodeError.malformed }
+            let accessibilityLabel = try self.text(at: pos, count: spokenLen)
+            pos += spokenLen
+            // An object kind this frontend does not know is skipped: its label is still in the row text.
+            guard let objectKind = GUIInlineObject.Kind(rawValue: kindByte), startCol < endCol else { continue }
+            inlineObjects.append(GUIInlineObject(
+                startCol: startCol, endCol: endCol, kind: objectKind, objectId: objectId, label: label,
+                accessibilityLabel: accessibilityLabel
+            ))
+        }
+
+        return GUIVisualRow(
+            kind: kind, rowId: rowId, bufLine: bufLine, contentHash: contentHash, text: text, spans: spans,
+            inlineObjects: inlineObjects
+        )
     }
 
     /// Row text, with the result the previous `String(bytes:encoding: .utf8)` decode gave: one leading byte order mark is dropped, and invalid UTF-8 becomes an empty row. The wire bytes are reserved first either way.
@@ -4934,10 +5169,54 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
             previewLines.append(line)
             approvalPos += 2 + lineLen
         }
-        return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .approvalToolCall(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines)), nextOffset: approvalPos)]
+        let offer = try decodeApprovalOffer(data: data, pos: &approvalPos, end: end)
+        return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .approvalToolCall(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer)), nextOffset: approvalPos)]
 
     default:
         throw ProtocolDecodeError.malformed
+    }
+}
+
+/// Reads what an approval card asks for and its controls, all authored by the BEAM: access lines, the rule text, then each action's key, decision byte and label.
+/// A missing key or a decision byte the protocol does not define is malformed, so the card never shows a control that sends nothing the BEAM accepts.
+private func decodeApprovalOffer(data: Data, pos: inout Int, end: Int) throws -> Wire.ApprovalOffer {
+    guard end >= pos + 2 else { throw ProtocolDecodeError.malformed }
+    let accessCount = Int(try readU16(data, pos))
+    pos += 2
+    var accessLines: [String] = []
+    try FrameDecodeAccounting.reserve(.arrayEntries, accessCount)
+    accessLines.reserveCapacity(accessCount)
+    for _ in 0..<accessCount {
+        accessLines.append(try readRequiredString16(data: data, pos: &pos, end: end))
+    }
+    let ruleText = try readRequiredString16(data: data, pos: &pos, end: end)
+    guard end >= pos + 1 else { throw ProtocolDecodeError.malformed }
+    let actionCount = Int(data[pos])
+    pos += 1
+    var actions: [Wire.ApprovalAction] = []
+    try FrameDecodeAccounting.reserve(.arrayEntries, actionCount)
+    actions.reserveCapacity(actionCount)
+    for _ in 0..<actionCount {
+        let key = try readString8(data: data, pos: &pos, end: end)
+        guard !key.isEmpty, end >= pos + 1 else { throw ProtocolDecodeError.malformed }
+        let decision = try approvalDecision(wire: data[pos])
+        pos += 1
+        let label = try readRequiredString16(data: data, pos: &pos, end: end)
+        actions.append(Wire.ApprovalAction(key: key, decision: decision, label: label))
+    }
+    return Wire.ApprovalOffer(accessLines: accessLines, ruleText: ruleText, actions: actions)
+}
+
+/// The semantic decision for a wire `agent_approval_decision` byte; 0 and unknown values are malformed.
+private func approvalDecision(wire byte: UInt8) throws -> AgentApprovalDecision {
+    switch GeneratedProtocol.AgentApprovalDecision(rawValue: byte) {
+    case .approve: .approve
+    case .approveSession: .approveSession
+    case .approveTurn: .approveTurn
+    case .reject: .reject
+    case .approveRuleSession: .approveRuleSession
+    case .approveRuleProject: .approveRuleProject
+    default: throw ProtocolDecodeError.malformed
     }
 }
 

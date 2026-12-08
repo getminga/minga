@@ -32,6 +32,8 @@ defmodule Minga.Test.Storyboard.Render do
     "search.buffer.no_results",
     "code.actions.none",
     "code.references.none",
+    "code.actions.no_server",
+    "code.references.no_server",
     "start.open_dir.restored"
   ]
   @macos_geometry_path "test/storyboard/macos_geometry.json"
@@ -393,17 +395,21 @@ defmodule Minga.Test.Storyboard.Render do
   defp macos_chrome_key(:minibuffer, %Model{ui: %{minibuffer: %{mode: :review_confirm}}}),
     do: "review_confirm"
 
-  # New Task's context and action controls occupy the same two fixed native rows as a text prompt.
+  # New task draws its goal above one row of context chips and controls, so it measures its own grid.
   defp macos_chrome_key(:minibuffer, %Model{
          ui: %{minibuffer: %{candidates: [%{id: "Start"} | _]}}
        }),
-       do: "minibuffer:2"
+       do: "new_task"
 
   defp macos_chrome_key(:minibuffer, %Model{ui: %{minibuffer: minibuffer}}) do
     count = length(minibuffer.candidates)
     overflow = if minibuffer.total_candidates > count, do: ":overflow", else: ""
     "minibuffer:#{count}#{overflow}"
   end
+
+  # A conversation that fills the window has a composer as wide as the window, so it measures its own fit.
+  defp macos_chrome_key(:agent_chat, %Model{ui: %{split_separators: %{verticals: []}}}),
+    do: "agent_chat:whole"
 
   defp macos_chrome_key(surface, _model), do: Atom.to_string(surface)
 

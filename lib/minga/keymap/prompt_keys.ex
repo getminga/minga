@@ -31,7 +31,7 @@ defmodule Minga.Keymap.PromptKeys do
   @type prompt_option :: {:list, boolean()}
 
   @typedoc "Context for the picker trie."
-  @type picker_option :: {:split, boolean()} | {:pin, boolean()}
+  @type picker_option :: {:split, boolean()} | {:pin, boolean()} | {:complete, boolean()}
 
   @list_movement [
     {[{?j, @ctrl}], :next, "Next"},
@@ -45,7 +45,6 @@ defmodule Minga.Keymap.PromptKeys do
   @picker_bindings [
     {[{@enter, 0}], :picker_select, "Open the selection"},
     {[{@escape, 0}], :picker_cancel, "Close"},
-    {[{@tab, 0}], :picker_complete, "Complete"},
     {[{@page_down, 0}], :picker_page_down, "Page down"},
     {[{@page_up, 0}], :picker_page_up, "Page up"},
     {[{?., @ctrl}], :picker_act_menu, "Act on the highlighted row"},
@@ -54,6 +53,7 @@ defmodule Minga.Keymap.PromptKeys do
 
   @picker_split {[{?v, @ctrl}], :picker_open_split, "Open in a split"}
   @picker_pin {[{?t, @ctrl}], :picker_toggle_pin, "Pin or unpin the highlighted file"}
+  @picker_complete {[{@tab, 0}], :picker_complete, "Complete"}
 
   # A picker with nothing to filter takes no text, so it is a list: its letters act, as in a special buffer.
   @picker_list_bindings [
@@ -86,13 +86,20 @@ defmodule Minga.Keymap.PromptKeys do
 
   picker_base = @picker_bindings ++ list_movement.(:picker_next, :picker_prev)
 
-  # One trie per combination of the source-dependent keys, keyed by `{split?, pin?}`.
-  @picker_tries %{
-    {false, false} => build.(picker_base),
-    {true, false} => build.([@picker_split | picker_base]),
-    {false, true} => build.([@picker_pin | picker_base]),
-    {true, true} => build.([@picker_split, @picker_pin | picker_base])
-  }
+  # One compile-time trie per combination of the source-dependent keys.
+  @picker_tries Map.new(
+                  for split? <- [false, true],
+                      pin? <- [false, true],
+                      complete? <- [false, true] do
+                    bindings =
+                      picker_base ++
+                        if(split?, do: [@picker_split], else: []) ++
+                        if(pin?, do: [@picker_pin], else: []) ++
+                        if(complete?, do: [@picker_complete], else: [])
+
+                    {{split?, pin?, complete?}, build.(bindings)}
+                  end
+                )
   @picker_list_trie build.(@picker_list_bindings ++ list_movement.(:picker_next, :picker_prev))
   @prompt_trie build.(@prompt_bindings)
   @prompt_list_trie build.(@prompt_bindings ++ list_movement.(:prompt_next, :prompt_prev))
@@ -100,20 +107,21 @@ defmodule Minga.Keymap.PromptKeys do
   @doc """
   Returns the picker trie.
 
-  Pass `split: true` when the picker's source shows its selection in the focused window (the switcher), so `⌃V` can open the selection in a vertical split, and `pin: true` when its rows are files that can be pinned, so `⌃T` pins or unpins the highlighted file.
+  Pass `split: true` when the picker's source shows its selection in the focused window (the switcher), so `⌃V` can open the selection in a vertical split, and `pin: true` when its rows are files that can be pinned, so `⌃T` pins or unpins the highlighted file. Pass `complete: false` for a query that is sent to the search producer rather than completed from a candidate, such as project search.
   """
   @spec picker_trie([picker_option()]) :: Bindings.node_t()
   def picker_trie(opts \\ []) do
     Map.fetch!(
       @picker_tries,
-      {Keyword.get(opts, :split, false), Keyword.get(opts, :pin, false)}
+      {Keyword.get(opts, :split, false), Keyword.get(opts, :pin, false),
+       Keyword.get(opts, :complete, true)}
     )
   end
 
   @doc """
   Returns the trie of a picker with nothing to filter: no candidates, so it offers only its next steps (`MingaEditor.UI.Picker.Empty`).
 
-  Nothing is typed there, so the list keys of a special buffer apply: `j` / `k` (and `⌃J` / `⌃K`, the arrows) move, `↩` runs the selected step, `q` and `esc` close.
+  Nothing is typed there, so the list keys of a special buffer apply: `j` / `k` (and `⌃J` / `⌃K`, the arrows) move, `↩` runs the selected step, and `esc` closes it like any transient picker, with `q` kept as a list alias.
   """
   @spec picker_list_trie() :: Bindings.node_t()
   def picker_list_trie, do: @picker_list_trie
@@ -129,7 +137,7 @@ defmodule Minga.Keymap.PromptKeys do
 
   The hints follow what the list can do: with next-step rows (`rows?`) it can move, run and close; with no rows only close is offered, since there is nothing to move to or run.
 
-  `keys_for` returns the single keys that run a command in the picker scope as it resolves keys now, user overrides included (`MingaEditor.State.Picker.keys_for_command/3`), so the footer names keys that do what it says, and a rebind shows. A list with nothing to type (`list_keys?`) prefers plain letters (`j k`, `q`); a prompt prefers control keys (`⌃J ⌃K`) and named keys (`↩`, `esc`).
+  `keys_for` returns the single keys that run a command in the picker scope as it resolves keys now, user overrides included (`MingaEditor.State.Picker.keys_for_command/3`), so the footer names keys that do what it says, and a rebind shows. A list with nothing to type (`list_keys?`) prefers plain letters to move (`j k`); a prompt prefers control keys (`⌃J ⌃K`) and named keys (`↩`). A picker is transient, so close names `esc` whenever `esc` closes it, the key that dismisses every transient surface (`docs/design/keys.md`), even where a list also closes on `q`.
   """
   @spec picker_hints(boolean(), boolean(), (atom() -> [Bindings.key()])) :: [
           {String.t(), String.t()}
@@ -165,13 +173,23 @@ defmodule Minga.Keymap.PromptKeys do
           [{String.t(), String.t()}]
   defp resolved_hints(commands, list_keys?, keys_for) do
     for {commands, word} <- commands,
-        keys = Enum.map(commands, &hint_key(keys_for.(&1), list_keys?)),
+        keys = Enum.map(commands, &command_hint(&1, keys_for.(&1), list_keys?)),
         Enum.all?(keys),
         do: {Enum.join(keys, " "), word}
   end
 
+  # A transient picker teaches esc for close whenever esc closes it.
+  # Any other command, or a close rebound away from esc, names its preferred key.
+  @spec command_hint(atom(), [Bindings.key()], boolean()) :: String.t() | nil
+  defp command_hint(:picker_cancel, keys, list_keys?) do
+    if {@escape, 0} in keys, do: hint_label({@escape, 0}), else: hint_key(keys, list_keys?)
+  end
+
+  defp command_hint(_command, keys, list_keys?), do: hint_key(keys, list_keys?)
+
+  @doc "Chooses the preferred display key from a command's resolved single-key bindings."
   @spec hint_key([Bindings.key()], boolean()) :: String.t() | nil
-  defp hint_key(keys, list_keys?) do
+  def hint_key(keys, list_keys?) do
     keys
     |> Enum.min_by(&{hint_rank(&1, list_keys?), &1}, fn -> nil end)
     |> hint_label()

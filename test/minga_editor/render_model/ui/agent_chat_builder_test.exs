@@ -61,6 +61,33 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end
   end
 
+  test "a stopped turn with no reported model does not claim model discovery" do
+    session = fake_session_pid()
+    panel = synced_panel([]) |> Panel.set_model_name("unknown")
+
+    agent =
+      %AgentState{}
+      |> AgentState.set_status(:stopped)
+      |> AgentState.project_continue_target(session, {"session-A", "stopped-request"})
+
+    model = context(session, panel, agent: agent) |> AgentChatBuilder.build()
+    assert model.status == :stopped
+    assert model.model_name == "Model unknown"
+    assert model.continue_target == {"session-A", "stopped-request"}
+    assert model.stop_target == nil
+
+    for {panel, expected} <- [
+          {Panel.set_model_name(panel, "gpt-6"), "gpt-6"},
+          {Panel.set_credential_readiness(panel, :unconfigured), "No model configured"},
+          {Panel.project_model_problem(panel, "Resolving model…"), "Resolving model…"}
+        ] do
+      assert context(session, panel, agent: agent)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:model_name) ==
+               expected
+    end
+  end
+
   describe "model identity" do
     test "a contributed route selection names the route's display name as its provider" do
       selection =
@@ -166,7 +193,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     test "the notice headline is the lifecycle's own and the draft note names the bound new-session key" do
       session = fake_session_pid()
       request = StartRequest.default()
-      saved = "Your draft is saved. SPC a S n starts a new session."
+      saved = "Your draft is saved. SPC a n starts a new session."
 
       for editing_model <- [:vim, :cua],
           {lifecycle, headline, note} <- [
@@ -279,6 +306,139 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     refute {:user, "hidden"} in Enum.map(summaries, fn {_id, type, text} -> {type, text} end)
   end
 
+  describe "prompt completion" do
+    defp completion(comp) do
+      session = fake_session_pid()
+      panel = %{synced_panel([]) | mention_completion: comp}
+      context(session, panel) |> AgentChatBuilder.build() |> Map.fetch!(:prompt_completion)
+    end
+
+    defp mention(paths, selected),
+      do: %{
+        prefix: "",
+        all_files: paths,
+        candidates: paths,
+        selected: selected,
+        anchor_line: 0,
+        anchor_col: 0
+      }
+
+    test "a file mention sends at most eight rows that keep the selection in view" do
+      paths = for i <- 1..20, do: "lib/dir_#{i}/file_#{i}.ex"
+
+      first = completion(mention(paths, 0))
+      assert Enum.count(first.candidates) == 8
+      assert first.selected == 0
+      assert hd(first.candidates).id == "lib/dir_1/file_1.ex"
+
+      moved = completion(mention(paths, 12))
+      assert Enum.count(moved.candidates) == 8
+      assert Enum.at(moved.candidates, moved.selected).id == "lib/dir_13/file_13.ex"
+      assert moved.selected == 7
+    end
+
+    test "a file row leads with the file name and follows with its directory" do
+      [nested, root] =
+        completion(mention(["macos/Sources/Views/Agent/AgentPromptView.swift", "mix.exs"], 0)).candidates
+
+      assert nested.name == "AgentPromptView.swift"
+      assert nested.detail == "macos/Sources/Views/Agent"
+      assert nested.id == "macos/Sources/Views/Agent/AgentPromptView.swift"
+      assert {root.name, root.detail, root.id} == {"mix.exs", "", "mix.exs"}
+    end
+
+    test "rows carry why they ranked, folders end in a slash, and a cut-off list says how many more" do
+      alias MingaEditor.Agent.MentionCompletion
+      alias MingaEditor.Agent.MentionRanking.Signals
+
+      files = for i <- 1..30, do: "lib/f#{i}.ex"
+
+      signals = %Signals{
+        open: ["lib/f1.ex"],
+        touched: ["lib/f2.ex"],
+        edited: MapSet.new(["lib/f2.ex"]),
+        changed: MapSet.new(["lib/f3.ex"])
+      }
+
+      model =
+        files
+        |> MentionCompletion.new(signals, 0, 0)
+        |> MentionCompletion.update_prefix("f")
+        |> completion()
+
+      assert Enum.count(model.candidates) == 8
+      assert model.note == "+22 more"
+      tags = Map.new(model.candidates, &{&1.id, &1.tag})
+      assert {tags["lib/f1.ex"], tags["lib/f2.ex"], tags["lib/f3.ex"]} == {"open", "edited", "M"}
+
+      folder =
+        files
+        |> MentionCompletion.new(signals, 0, 0)
+        |> MentionCompletion.update_prefix("lib")
+        |> completion()
+
+      assert [%{id: "lib/", name: "lib/", detail: ""}] = folder.candidates
+      assert folder.note == ""
+    end
+
+    test "a bare @ with nothing likely says to type" do
+      alias MingaEditor.Agent.MentionCompletion
+      alias MingaEditor.Agent.MentionRanking.Signals
+
+      model = ["lib/a.ex"] |> MentionCompletion.new(%Signals{}, 0, 0) |> completion()
+      assert model.candidates == []
+      assert model.note == "Type to search files"
+    end
+
+    test "slash rows show the label and description and insert the command" do
+      inserts = for i <- 1..12, do: "cmd#{i}"
+
+      comp =
+        inserts
+        |> mention(10)
+        |> Map.put(:slash_candidates, Enum.map(inserts, &{"/" <> &1, "Run " <> &1}))
+
+      model = completion(comp)
+      assert model.type == :slash
+      assert Enum.count(model.candidates) == 8
+      selected = Enum.at(model.candidates, model.selected)
+      assert {selected.id, selected.name, selected.detail} == {"cmd11", "/cmd11", "Run cmd11"}
+    end
+  end
+
+  describe "context usage" do
+    defp usage(panel_fields) do
+      session = fake_session_pid()
+      panel = Map.merge(synced_panel([{:assistant, "hi"}]), panel_fields)
+      context(session, panel) |> AgentChatBuilder.build() |> Map.fetch!(:context_usage)
+    end
+
+    test "shows the total against the window and separates reported from estimated tokens" do
+      assert {"62k / 200k context · 31%",
+              "58,000 reported by the provider + 4,400 estimated tokens of a 200,000-token window"} =
+               usage(%{
+                 context_estimate: 62_400,
+                 context_reported: 58_000,
+                 context_window: 200_000
+               })
+    end
+
+    test "marks a total with no reported part as estimated" do
+      assert {"~1.5k / 8k context · 18%", "1,500 estimated tokens of a 8,000-token window"} =
+               usage(%{context_estimate: 1_500, context_reported: nil, context_window: 8_000})
+    end
+
+    test "keeps an unknown model limit unknown instead of inventing a window" do
+      assert {"~900 context · limit unknown",
+              "900 estimated tokens; this model's context limit is unknown"} =
+               usage(%{context_estimate: 900, context_reported: nil, context_window: nil})
+    end
+
+    test "is absent before the conversation has any context" do
+      assert usage(%{context_estimate: 0}) == nil
+    end
+  end
+
   test "build/1 carries the composer input focus for transcript scroll gating (#2654)" do
     session = fake_session_pid()
     panel = synced_panel([{:assistant, "hi"}])
@@ -288,6 +448,49 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
     assert focused.input_focused
     refute unfocused.input_focused
+  end
+
+  test "the question queue note applies only to the queue projection for the exact pending question" do
+    session = fake_session_pid()
+
+    target = %MingaAgent.Question.Target{
+      session_id: "fixture-agent",
+      request_id: "request",
+      checkpoint_id: "checkpoint",
+      tool_call_id: "question"
+    }
+
+    {:ok, question} = MingaAgent.Question.new("Which output?", ["A", "B"])
+    agent = AgentState.project_question(%AgentState{}, session, {target, question})
+    origin = {"fixture-agent", session, "fixture-agent"}
+
+    row = %MingaAgent.Session.QueuedInputSummary{
+      identity: {1, 1},
+      kind: :follow_up,
+      preview: "Follow-up",
+      attachment_count: 0
+    }
+
+    for {contents, expected} <- [
+          {%{pending: [row], removed: []}, ""},
+          {%{
+             pending: [row],
+             removed: [],
+             queued_during_question: %{target | tool_call_id: "old"}
+           }, ""},
+          {%{pending: [row], removed: [], queued_during_question: target},
+           "Queued until you answer Minga's question"}
+        ] do
+      queue =
+        %MingaEditor.Agent.QueueSurface{}
+        |> MingaEditor.Agent.QueueSurface.bind(origin)
+        |> MingaEditor.Agent.QueueSurface.refresh(origin, contents)
+
+      model =
+        context(session, synced_panel([]), agent: agent, queue: queue) |> AgentChatBuilder.build()
+
+      assert model.pending_question.queue_note == expected
+    end
   end
 
   describe "the focused composer's Stop hint" do
@@ -307,6 +510,24 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
         assert {status, stop_hints(model)} == {status, [{"SPC a s", "stop"}]}
       end
+    end
+
+    test "GTK uses Linux stop keys rather than the Mac alias" do
+      session = fake_session_pid()
+      panel = %{synced_panel([]) | input_focused: true}
+
+      agent =
+        %AgentState{}
+        |> AgentState.set_status(:thinking)
+        |> AgentState.project_stop_target(session, {"session-A", "request-1"})
+
+      capabilities = %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui}
+
+      model =
+        context(session, panel, agent: agent, backend: :gtk, capabilities: capabilities)
+        |> AgentChatBuilder.build()
+
+      assert stop_hints(model) == [{"SPC a s", "stop"}]
     end
 
     test "shows while the turn waits for an approval" do
@@ -677,7 +898,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                  state: :stopped,
                  collapsed: true,
                  step: ^step,
-                 folder_recovery: {<<_::128>> = offer, "New conversation in folder…", _key},
+                 folder_recovery: {<<_::128>> = offer, "New agent in folder…", _key},
                  result: ^line
                } = card}},
              {2, {:tool_call, %ToolCallView{folder_recovery: nil, step: "You denied listing ."}}}
@@ -1055,7 +1276,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   defp context(session, panel, opts \\ []) do
     window = Window.new_agent_chat(1, "fixture-agent", MingaEditor.Viewport.new(24, 80), nil)
 
-    state = TestHelpers.base_state(port_manager: nil)
+    state =
+      TestHelpers.base_state([port_manager: nil] ++ Keyword.take(opts, [:backend, :capabilities]))
 
     agent_ui =
       %UIState{panel: panel}
@@ -1068,6 +1290,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
         {:ok, connection} -> UIState.project_connection(agent_ui, connection)
         :error -> agent_ui
       end
+
+    agent_ui = UIState.install_queue(agent_ui, Keyword.get(opts, :queue, agent_ui.queue))
 
     windows = Windows.set_map(state.workspace.windows, %{1 => window})
 

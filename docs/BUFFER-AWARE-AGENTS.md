@@ -4,15 +4,15 @@ Minga reads the file you have open, including your unsaved text. When you approv
 
 ## Work in the same file
 
-Suppose a task is updating the retry rules in `lib/retry.ex` while you change the timeout in that file. Minga can read both lines in your open buffer. After you approve its edit, Tasks says **Waiting for you to save lib/retry.ex**. There is nothing to approve again. Save with `:w` or let auto-save run if it is enabled. Then Minga can write its change without losing yours. If the edit no longer fits the saved text, it asks the model to read the file again instead of forcing the write. Stopping the task cancels a write that is still waiting for your save.
+Suppose an agent is updating the retry rules in `lib/retry.ex` while you change the timeout in that file. Minga can read both lines in your open buffer. After you approve its edit, Agents says **Waiting for you to save lib/retry.ex**. There is nothing to approve again. Save with `:w` or let auto-save run if it is enabled. Then Minga can write its change without losing yours. If the edit no longer fits the saved text, it asks the model to read the file again instead of forcing the write. Stopping the agent cancels a write that is still waiting for your save.
 
-The margin marks Minga's changes after the write. Use `]h` to move to the next one, or `SPC a r` to open the [task review](AGENTIC-KEYMAP.md#in-the-task-review). Keep records your decision without writing the file again. Reject removes Minga's changes while preserving your text, and asks before saving any unsaved edits you have made since. Your ordinary undo (`u` or `⌘Z`) undoes your work, not Minga's.
+The margin marks Minga's changes after the write. Use `]h` to move to the next one, or `SPC a r` to open the [agent review](AGENTIC-KEYMAP.md#in-the-agent-review). Keep records your decision without writing the file again. Reject removes Minga's changes while preserving your text, and asks before saving any unsaved edits you have made since. Your ordinary undo (`u` or `⌘Z`) undoes your work, not Minga's.
 
 Review marks survive a restart, even for files you have not opened yet. When the project file changed outside Minga, unrelated text still keeps its author wherever the saved record can be reconciled. Quitting does not discard Minga's written changes. If an older version left staged drafts, Minga names their existing directory in `*Messages*` without importing, applying or deleting them.
 
 ## What a file tool can see
 
-Commands, builds and tests run in the project and read what is on disk. A file tool can read an unsaved buffer, but a shell command cannot see those edits until you save. Shell commands are ordinary programs: the wait for a safe save applies to Minga's file tools, not to a program you let the agent run. Tasks in the same project also share its files and build directories; one task's checks can see a write from another before you review it.
+Commands, builds and tests run in the project and read what is on disk. A file tool can read an unsaved buffer, but a shell command cannot see those edits until you save. Shell commands are ordinary programs: the wait for a safe save applies to Minga's file tools, not to a program you let the agent run. A file a shell command changes gets no review marks; an open buffer takes the new text as an untracked change. With the [agent command sandbox](AGENT-COMMAND-SANDBOX.md) on, such a command can run without asking, which is why the agent is told to edit through its file tools. Tasks in the same project also share its files and build directories; one task's checks can see a write from another before you review it.
 
 ## How a write stays safe
 

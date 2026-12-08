@@ -11,6 +11,7 @@ import Testing
 struct WindowRowDecodeTests {
     private typealias Row = WindowContentBuilder.RowBuilder
     private typealias Span = WindowContentBuilder.SpanBuilder
+    private typealias Object = WindowContentBuilder.InlineObjectBuilder
 
     @Test("valid UTF-8 row text decodes exactly, including multi-byte, empty, and embedded NUL")
     func validText() throws {
@@ -104,6 +105,7 @@ struct WindowRowDecodeTests {
             Row(rowId: 2, text: ""),
             Row(rowId: 3, spans: [Span(endCol: 1)], rawText: [0xFF, 0xFE]),
             Row(rowId: 4, text: "🥨", spans: [Span(endCol: 1), Span(endCol: 1), Span(endCol: 1)]),
+            Row(rowId: 5, text: "󰋩 [Image 1]", inlineObjects: [Object(endCol: 11, objectId: 1, label: "󰋩 [Image 1]", accessibilityLabel: "Image 1")]),
         ]
         let capture = RowDecodeReservationTrace()
         let frame = try decodeFrame(from: WindowContentBuilder(rows: rows).build(), reservationProbe: { dimension, resulting in
@@ -117,7 +119,7 @@ struct WindowRowDecodeTests {
         expected.reserve(.locatorEntries, rows.count)
         expected.reserve(.arrayEntries, rows.count)
         for row in rows {
-            expected.reserveRow(textBytes: (row.rawText ?? Array(row.text.utf8)).count, spanCount: row.spans.count)
+            expected.reserveRow(textBytes: (row.rawText ?? Array(row.text.utf8)).count, spanCount: row.spans.count, objects: row.inlineObjects)
             expected.reserve(.arrayEntries, 1)
         }
 
@@ -132,6 +134,7 @@ struct WindowRowDecodeTests {
         let fullRows = [
             Row(rowId: 2, bufLine: 1, contentHash: 22, text: "日本", spans: [Span(endCol: 2)]),
             Row(rowId: 3, bufLine: 2, contentHash: 33, rawText: [0xC0, 0xAF]),
+            Row(rowId: 4, bufLine: 3, contentHash: 44, text: "󰋩 [Image 2]", inlineObjects: [Object(endCol: 11, objectId: 2, label: "󰋩 [Image 2]")]),
         ]
         let capture = RowDecodeReservationTrace()
         let frame = try decodeFrame(from: rowsDeltaPacket(fullRows: fullRows), reservationProbe: { dimension, resulting in
@@ -146,7 +149,7 @@ struct WindowRowDecodeTests {
         expected.reserve(.arrayEntries, 1)
         for row in fullRows {
             expected.reserve(.rows, 1)
-            expected.reserveRow(textBytes: (row.rawText ?? Array(row.text.utf8)).count, spanCount: row.spans.count)
+            expected.reserveRow(textBytes: (row.rawText ?? Array(row.text.utf8)).count, spanCount: row.spans.count, objects: row.inlineObjects)
             expected.reserve(.arrayEntries, 1)
         }
 
@@ -159,8 +162,66 @@ struct WindowRowDecodeTests {
             if case .full(let row) = entry { return row }
             return nil
         }
-        #expect(decodedFull.map(\.text) == ["日本", ""])
-        #expect(decodedFull.map(\.contentHash) == [22, 33])
+        #expect(decodedFull.map(\.text) == ["日本", "", "󰋩 [Image 2]"])
+        #expect(decodedFull.map(\.contentHash) == [22, 33, 44])
+        #expect(decodedFull.last?.inlineObjects.map(\.objectId) == [2])
+    }
+
+    @Test("a row's inline objects decode after its spans, and the next row stays aligned")
+    func inlineObjects() throws {
+        let image = Object(startCol: 4, endCol: 15, objectId: 7, label: "󰋩 [Image 7]", accessibilityLabel: "Image 7, shot.png, PNG, 412 kilobytes")
+        let rows = [
+            Row(rowId: 1, text: "see 󰋩 [Image 7]", spans: [Span(endCol: 3)], inlineObjects: [image]),
+            Row(rowId: 2, text: "next"),
+        ]
+
+        let decoded = try decodeRows(rows)
+
+        #expect(decoded[0].text == "see 󰋩 [Image 7]")
+        #expect(decoded[0].spans.count == 1)
+        #expect(decoded[0].inlineObjects == [GUIInlineObject(
+            startCol: 4, endCol: 15, kind: .image, objectId: 7, label: "󰋩 [Image 7]",
+            accessibilityLabel: "Image 7, shot.png, PNG, 412 kilobytes"
+        )])
+        #expect(decoded[1].text == "next")
+        #expect(decoded[1].inlineObjects.isEmpty)
+    }
+
+    @Test("an inline object of an unknown kind is skipped and its row still decodes")
+    func unknownInlineObjectKind() throws {
+        let unknown = Object(startCol: 0, endCol: 3, kind: 0xEE, objectId: 1, label: "abc", accessibilityLabel: "mystery")
+        let image = Object(startCol: 4, endCol: 8, objectId: 2, label: "pic!")
+        let rows = [
+            Row(rowId: 1, text: "abc pic!", inlineObjects: [unknown, image]),
+            Row(rowId: 2, text: "after"),
+        ]
+
+        let decoded = try decodeRows(rows)
+
+        #expect(decoded.map(\.text) == ["abc pic!", "after"])
+        #expect(decoded[0].inlineObjects.map(\.objectId) == [2])
+        #expect(decoded[0].inlineObjects.first?.kind == .image)
+    }
+
+    @Test("a truncated inline object is malformed")
+    func truncatedInlineObject() throws {
+        let image = Object(startCol: 0, endCol: 4, objectId: 2, label: "pic!", accessibilityLabel: "Image 2")
+        let valid = WindowContentBuilder(rows: [Row(rowId: 1, text: "pic!", inlineObjects: [image])]).build()
+        #expect(try decodeRows([Row(rowId: 1, text: "pic!", inlineObjects: [image])]).first?.inlineObjects.count == 1)
+
+        // Raise the advertised object count from 1 to 2, so the second object runs past the rows section.
+        let rowStart = try rowsSectionStart(valid) + 5 + 4
+        let objectCountLow = rowStart + 25 + 4 + 2 + 1
+        #expect(valid[objectCountLow] == 1)
+        var twoObjects = valid
+        twoObjects[objectCountLow] = 2
+
+        do {
+            _ = try decodeCommand(data: twoObjects, offset: 0)
+            Issue.record("expected a malformed row")
+        } catch let error as ProtocolDecodeError {
+            #expect(String(describing: error) == "malformed")
+        }
     }
 
     @Test("malformed rows keep their decoder errors")
@@ -278,6 +339,7 @@ struct WindowRowDecodeTests {
             data.append(contentsOf: [span.fgR, span.fgG, span.fgB, span.bgR, span.bgG, span.bgB])
             data.append(contentsOf: [span.attrs, span.fontWeight, span.fontId])
         }
+        WindowContentBuilder.appendInlineObjects(&data, row.inlineObjects)
     }
 
     private func append(_ data: inout Data, _ value: UInt16, bytes: Int) {
@@ -314,13 +376,18 @@ private struct RowDecodeExpectedTrace {
         entries.append(RowDecodeReservation(dimension: dimension, resulting: resulting))
     }
 
-    /// The reservations of one row: its text bytes, its spans, the span array, and one entry per span.
-    mutating func reserveRow(textBytes: Int, spanCount: Int) {
+    /// The reservations of one row: its text bytes, its spans, the span array, one entry per span, the inline object array, and each object's label and spoken label bytes.
+    mutating func reserveRow(textBytes: Int, spanCount: Int, objects: [WindowContentBuilder.InlineObjectBuilder] = []) {
         reserve(.ownedUTF8Bytes, textBytes)
         reserve(.spans, spanCount)
         reserve(.arrayEntries, spanCount)
         for _ in 0..<spanCount {
             reserve(.arrayEntries, 1)
+        }
+        reserve(.arrayEntries, objects.count)
+        for object in objects {
+            reserve(.ownedUTF8Bytes, object.label.utf8.count)
+            reserve(.ownedUTF8Bytes, object.accessibilityLabel.utf8.count)
         }
     }
 }

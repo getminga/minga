@@ -313,6 +313,66 @@ defmodule MingaAgent.Session.JobLedgerTest do
     end
   end
 
+  describe "services and auto-background" do
+    test "a named job is a service with no deadline that reads input and waits to be ready" do
+      service = Map.merge(spec(), %{name: "web", ready: %{pattern: "ready", port: 4000}})
+      {:ok, record, ledger} = JobLedger.admit(JobLedger.new(), service, 1, @now)
+
+      assert %Record{
+               background?: true,
+               timeout_secs: :infinity,
+               input?: true,
+               readiness: :waiting
+             } = record
+
+      assert JobLedger.running_service(ledger, "web") == record
+
+      ledger = JobLedger.readiness(ledger, record.id, 1, :ready)
+      assert {:ok, %Record{readiness: :ready}} = JobLedger.fetch(ledger, record.id)
+
+      # A stale epoch cannot change it.
+      assert JobLedger.readiness(ledger, record.id, 2, :timed_out) == ledger
+    end
+
+    test "a service and its readiness survive a save, and restore interrupts it" do
+      service = Map.merge(spec(), %{name: "web", ready: %{pattern: nil, port: 4000}})
+      {:ok, record, ledger} = JobLedger.admit(JobLedger.new(), service, 1, @now)
+      ledger = JobLedger.readiness(ledger, record.id, 1, :timed_out)
+
+      assert {:ok, decoded} = round_trip(ledger)
+      assert decoded == ledger
+
+      restored = JobLedger.restore(decoded, @later)
+
+      assert {:ok, %Record{status: {:interrupted, :restart}, notice: :pending, name: "web"}} =
+               JobLedger.fetch(restored, record.id)
+    end
+
+    test "a record saved before services existed still loads" do
+      {record, ledger} = admit!(JobLedger.new())
+
+      legacy =
+        update_in(JobLedger.encode(ledger), ["records", Access.at(0), "record"], fn encoded ->
+          Map.drop(encoded, ["service", "input"])
+        end)
+
+      assert {:ok, decoded} = JobLedger.decode(legacy)
+
+      assert {:ok, %Record{name: nil, input?: false, readiness: :none}} =
+               JobLedger.fetch(decoded, record.id)
+    end
+
+    test "a foreground job moved to the background owes a notice when it ends" do
+      {record, ledger} = admit!(JobLedger.new())
+      ledger = JobLedger.background(ledger, record.id, 1)
+      assert {:ok, %Record{background?: true, input?: false}} = JobLedger.fetch(ledger, record.id)
+
+      ledger = settle(ledger, record)
+      assert [%Record{id: id}] = JobLedger.pending_notices(ledger)
+      assert id == record.id
+    end
+  end
+
   describe "empty?/1" do
     test "is true only for a ledger that never admitted a job" do
       assert JobLedger.empty?(JobLedger.new())

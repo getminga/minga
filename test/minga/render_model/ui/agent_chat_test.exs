@@ -70,7 +70,7 @@ defmodule Minga.RenderModel.UI.AgentChatTest do
     test "holds a prompt completion popup" do
       completion = %PromptCompletion{
         type: :slash,
-        candidates: [{"/help", "Show help"}],
+        candidates: [%PromptCompletion.Candidate{id: "help", name: "/help", detail: "Show help"}],
         selected: 0,
         anchor_line: 1,
         anchor_col: 2

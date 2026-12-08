@@ -129,7 +129,7 @@ defmodule MingaEditor.Frontend.NativeMenuUndoRedoTest do
 
   for {keys, surface} <- [
         {" bm", :output},
-        {" aa", :tasks},
+        {" al", :tasks},
         {" cx", :diagnostics},
         {":w", :command_completion}
       ] do

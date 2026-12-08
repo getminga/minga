@@ -59,10 +59,9 @@ defmodule Minga.Events do
   | `:frontend_foreground_changed` | `FrontendForegroundChangedEvent` | `status: :foreground \| :background \| :unknown` |
   | `:agent_session_restarted` | `MingaAgent.SessionManager.SessionRestartedEvent` | `session_id, old_pid, new_pid, reason` |
   | `:background_subagent_started` | `MingaAgent.Subagent.Handle` | `session_id: String.t(), pid: pid(), task: String.t()` |
-  | `:foreground_subagent_changed` | `MingaAgent.SessionManager.foreground_subagent()` | Starts a bound child or makes it writable after handback |
-  | `:foreground_subagent_disposed` | `MingaAgent.SessionManager.foreground_disposal()` | Exact child identity and its final isolation outcome |
   | `:node_connected` | `Minga.Distribution.Events.NodeConnectedEvent` | `server_name, node, connected_at` |
   | `:node_disconnected` | `Minga.Distribution.Events.NodeDisconnectedEvent` | `server_name, node, reason, disconnected_at` |
+  | `:node_upgrade_required` | `Minga.Distribution.Events.NodeUpgradeRequiredEvent` | `server_name, node, reason` |
   | `:power_thermal_state_changed` | `PowerThermalStateEvent` | `low_power?, thermal_state` |
   | `:extension_deferred_batch_complete` | `Minga.Extension.DeferredBatchCompleteEvent` | `count, failures` |
 
@@ -270,6 +269,7 @@ defmodule Minga.Events do
       entry_base_path: nil,
       head_oid: nil,
       last_commit_message: "",
+      last_commit_at: nil,
       stash_count: 0,
       degraded?: false,
       degraded_reason: nil
@@ -284,6 +284,7 @@ defmodule Minga.Events do
             entry_base_path: String.t() | nil,
             head_oid: String.t() | nil,
             last_commit_message: String.t(),
+            last_commit_at: integer() | nil,
             stash_count: non_neg_integer(),
             degraded?: boolean(),
             degraded_reason: Minga.Git.Repo.degraded_reason() | nil
@@ -360,7 +361,15 @@ defmodule Minga.Events do
     absent time means the receiving editor stamps the row on arrival.
     """
     @enforce_keys [:text, :level]
-    defstruct [:text, :level, :subsystem, :stored_by, :occurred_at]
+    defstruct [
+      :text,
+      :level,
+      :subsystem,
+      :stored_by,
+      :occurred_at,
+      origin_node: nil,
+      lifecycle?: false
+    ]
 
     @type level :: :debug | :info | :warning | :error
     @type t :: %__MODULE__{
@@ -368,7 +377,9 @@ defmodule Minga.Events do
             level: level(),
             subsystem: atom() | nil,
             stored_by: pid() | nil,
-            occurred_at: DateTime.t() | nil
+            occurred_at: DateTime.t() | nil,
+            origin_node: node() | nil,
+            lifecycle?: boolean()
           }
   end
 
@@ -520,10 +531,9 @@ defmodule Minga.Events do
           | :inference_route_status_changed
           | :agent_provider_status_changed
           | :background_subagent_started
-          | :foreground_subagent_changed
-          | :foreground_subagent_disposed
           | :node_connected
           | :node_disconnected
+          | :node_upgrade_required
           | :load_user_themes
           | :option_changed
           | :power_thermal_state_changed
@@ -532,7 +542,6 @@ defmodule Minga.Events do
           | :extension_updates_available
           | :extension_restart_required
           | :extension_deferred_batch_complete
-          | :ghost_cursor_removed
           | :project_rebuild_failed
 
   @typedoc "Typed event payloads. Each topic has a specific struct."
@@ -569,6 +578,7 @@ defmodule Minga.Events do
           | MingaAgent.Subagent.Handle.t()
           | Minga.Distribution.Events.NodeConnectedEvent.t()
           | Minga.Distribution.Events.NodeDisconnectedEvent.t()
+          | Minga.Distribution.Events.NodeUpgradeRequiredEvent.t()
           | Minga.Extension.UpdatesAvailableEvent.t()
           | Minga.Extension.DeferredBatchCompleteEvent.t()
           | Minga.FileWatcher.ReadyEvent.t()
@@ -712,12 +722,12 @@ defmodule Minga.Events do
           owner: pid()
         }) :: :ok
   @spec broadcast(:background_subagent_started, MingaAgent.Subagent.Handle.t()) :: :ok
-  @spec broadcast(:foreground_subagent_changed, MingaAgent.SessionManager.foreground_subagent()) ::
-          :ok
-  @spec broadcast(:foreground_subagent_disposed, MingaAgent.SessionManager.foreground_disposal()) ::
-          :ok
   @spec broadcast(:node_connected, Minga.Distribution.Events.NodeConnectedEvent.t()) :: :ok
   @spec broadcast(:node_disconnected, Minga.Distribution.Events.NodeDisconnectedEvent.t()) :: :ok
+  @spec broadcast(
+          :node_upgrade_required,
+          Minga.Distribution.Events.NodeUpgradeRequiredEvent.t()
+        ) :: :ok
   @spec broadcast(:load_user_themes, LoadUserThemesEvent.t()) :: :ok
   @spec broadcast(:agent_hook, AgentHookEvent.t()) :: :ok
   @spec broadcast(:file_written, FileWrittenEvent.t()) :: :ok

@@ -5,26 +5,42 @@ defmodule MingaAgent.Tools.Shell.Operation do
 
   Each operation runs inside `minga-hook-runner --shell`, which forks the
   command into a dedicated POSIX process group. Cancellation sends a protocol
-  byte that triggers TERM, a bounded grace period, then KILL on the entire
+  byte that triggers TERM, one second of grace, then KILL on the entire
   group. If the hook runner does not exit within `@cancel_wait_ms` after the
   cancel signal, the BEAM escalates to an OS-level SIGKILL on the hook runner
   process itself.
+
+  An operation opened with `input?: true` runs under `--shell-input`: the
+  command reads its standard input from a pipe that `send_input/2` writes and
+  `close_input/1` closes. Otherwise the command reads `/dev/null`.
+
+  This module starts whatever arguments it is given and does not confine them.
+  Its only production caller is `Shell.OutputReader`, which receives a command
+  that `MingaAgent.Tools.Shell` has already wrapped in the sandbox backend. Do
+  not call it with a model-directed command.
   """
 
-  @cancel_wait_ms 1_000
+  # The runner allows the group one second between TERM and KILL, so the BEAM waits longer than that.
+  @cancel_wait_ms 3_000
+
+  # Control bytes of the runner's stdin protocol (`zig/src/hook_runner_main.zig`).
+  @control_input 3
+  @control_close_input 4
+  @max_input_frame 65_536
 
   @doc "Starts a shell operation with the provided `/bin/sh -c` arguments."
-  @spec open([String.t()], String.t(), [{charlist(), charlist()}], [atom()]) ::
+  @spec open([String.t()], String.t(), [{charlist(), charlist()}], [atom()], keyword()) ::
           {:ok, port()} | {:error, String.t()}
-  def open(args, cwd, env, options \\ []) do
+  def open(args, cwd, env, options \\ [], opts \\ []) do
     path = Path.join(:code.priv_dir(:minga), "minga-hook-runner")
+    mode = if Keyword.get(opts, :input?, false), do: "--shell-input", else: "--shell"
 
     {:ok,
      Port.open({:spawn_executable, path}, [
        :binary,
        :exit_status,
        :stderr_to_stdout,
-       {:args, ["--shell" | args]},
+       {:args, [mode | args]},
        {:cd, cwd},
        {:env, env} | options
      ])}
@@ -64,6 +80,39 @@ defmodule MingaAgent.Tools.Shell.Operation do
     end
 
     :ok
+  end
+
+  @doc """
+  Writes `data` to the standard input of an operation opened with `input?: true`.
+
+  Any process may call it; the runner queues the bytes until the command reads them. Returns `{:error, :closed}` once the operation ended.
+  """
+  @spec send_input(port(), binary()) :: :ok | {:error, :closed}
+  def send_input(_port, <<>>), do: :ok
+
+  def send_input(port, data) when is_binary(data) do
+    {frame, rest} = split_input(data)
+    Port.command(port, [@control_input, <<byte_size(frame)::32>>, frame])
+    send_input(port, rest)
+  rescue
+    ArgumentError -> {:error, :closed}
+  end
+
+  @doc "Closes the standard input of an operation opened with `input?: true`, after any queued input is written."
+  @spec close_input(port()) :: :ok | {:error, :closed}
+  def close_input(port) do
+    Port.command(port, <<@control_close_input>>)
+    :ok
+  rescue
+    ArgumentError -> {:error, :closed}
+  end
+
+  @spec split_input(binary()) :: {binary(), binary()}
+  defp split_input(data) when byte_size(data) <= @max_input_frame, do: {data, <<>>}
+
+  defp split_input(data) do
+    <<frame::binary-size(@max_input_frame), rest::binary>> = data
+    {frame, rest}
   end
 
   @spec send_cancel(port()) :: :ok | :closed

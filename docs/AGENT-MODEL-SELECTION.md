@@ -116,11 +116,17 @@ Exact native replay requires a qualified transport contract. Minga qualifies the
 
 An older record can contain complete, unchanged inputs that were previously classified as unknown. Minga can requalify that record only when the selection, authentication, instructions, schemas, and selected skills match exactly and transport qualification is the sole difference. It preserves the recorded epochs and messages; it does not reconstruct missing evidence or rewrite the record as if it had always been qualified.
 
-Use `/model` or the model picker to change models between turns without starting another conversation. Minga preserves visible history, text, supported attachments, and completed tool calls and results. It removes provider-specific reasoning signatures, opaque replay blocks, and continuation IDs from the active model history, then saves that history and the new selection together. Saved branch snapshots remain unchanged; boundaries on the active branch now refer to the converted history.
+Use `/model`, the model picker or model cycling to change models at any point without starting another conversation, including across providers and in the middle of a task. The switch takes effect at the next model request. A response that is streaming, and the tool calls it starts, finish on the model the request started with, and that response is recorded against it. When the task then makes its next model request, it goes to the new model, carrying the completed tool results and nothing else: Minga, like pi, does not tell the model that the model changed. A switch made while a turn runs is announced in the conversation and applies when the current request ends. A model whose credentials are not usable is refused, and the current model stays.
+
+The stored history is never rewritten. Each request converts it for the model that receives it, as pi does. Every response records the model that produced it. A response from another model is sent without its thinking, reasoning signatures and provider-owned blocks, which are valid only for the model that wrote them, and its tool call IDs are reduced to letters, digits, `_` and `-` (at most 64 characters), with the matching results renamed. A tool call without a result gets a synthetic error result that reads "No result provided". A model without image input sees a placeholder in place of each earlier image. Errored and aborted responses are never stored, so they are never replayed.
+
+If the history no longer fits the new model's window, the compaction check before the next request compacts it first, measured against the new window, and the context usage in the chat header shows the new window as soon as the switch applies.
+
+The new model starts at its own thinking level from `:agent_thinking_level_model_overrides`, otherwise at `:agent_thinking_level`, otherwise at the level in use, limited to the levels it supports. The switch is recorded with the session, the session saves its selection, and resuming the conversation restores that model without changing the default for new sessions. A switch you make remembers the model as the default for new conversations; the thinking default changes only when you pick a level.
 
 To reopen a branch captured under a different model, first select that model, then switch branches. A mismatched branch switch leaves the active conversation unchanged and names the required route.
 
-Model changes are rejected while a request or unsettled tool group is active. A provider-owned file without portable bytes cannot cross authentication namespaces, and an opaque compaction cannot be discarded if it represents prior context. These failures leave the previous model and history active. The target must also support the conversation's required tool and image capabilities.
+A switch is refused when the target cannot take the conversation: an attachment its transport cannot carry, a provider-native compaction payload it cannot read (the payload is the only record of the history it replaced), or tools it does not support. These refusals leave the previous model and history active.
 
 Instruction, advertised-schema, and authentication changes still require an explicit transition before native history can be replayed. Missing historical evidence is not reconstructed from today's configuration. Default editor model cycling remains removed.
 
@@ -131,7 +137,7 @@ Successful submission clears the composer. A rejected submission preserves the d
 Catalog capability values are evidence, not guesses. `unknown` is displayed explicitly and treated conservatively:
 
 - Native turns are rejected before transport when tools are configured but tool support is not explicitly `true`.
-- Image attachments and history are rejected before transport unless image support is explicitly `true`.
+- A new image attachment is rejected before transport unless image support is explicitly `true`. Images already in the history reach such a model as placeholders.
 - `/thinking` changes are rejected unless the exact route advertises the requested reasoning control.
 - Rejection preserves the previous active selection and includes a corrective message.
 

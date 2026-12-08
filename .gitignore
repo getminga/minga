@@ -14,6 +14,7 @@ zig/zig-out/
 zig/.zig-cache/
 zig/zig-pkg/
 go/tui/bin/
+go/mcp/bin/
 
 # Python
 __pycache__/
@@ -32,12 +33,14 @@ macos/Minga.xcodeproj/project.xcworkspace/xcuserdata/
 erl_crash.dump
 /priv/minga-renderer
 /priv/minga-renderer-go
+/priv/minga-mcp
 /priv/minga-renderer-gtk
 /priv/minga-parser
 /priv/minga-hook-runner
 /priv/minga-shell-output-reader
 /priv/minga-lsp-guard
 /priv/minga-run
+/priv/minga-clone-tree
 /priv/minga-apple-inference
 /priv/minga-apple-inference.next-*
 /priv/minga-test-harness
@@ -79,6 +82,7 @@ macos/Tests/Snapshots/
 CLAUDE.md
 autoresearch.*
 go/tui/minga-renderer-go
+go/mcp/minga-mcp
 /go/gtk4/minga-renderer-gtk
 
 # Local performance measurements

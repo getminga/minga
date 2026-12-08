@@ -26,6 +26,35 @@ defmodule Minga.Keymap.Scope.GitStatusTest do
       ])
     end
 
+    test "local inspection keys bind only registered commands, while config is always available" do
+      registry = Module.concat(__MODULE__, "Commands#{System.unique_integer([:positive])}")
+      start_supervised!({Minga.Command.Registry, name: registry})
+      context = [command_registry: registry]
+
+      for mode <- [:normal, :cua] do
+        assert :not_found = Scope.resolve_key(:git_status, mode, {?L, 0}, context)
+        assert :not_found = Scope.resolve_key(:git_status, mode, {?B, 0}, context)
+        assert {:command, :open_config} = Scope.resolve_key(:git_status, mode, {?e, 0}, context)
+      end
+
+      for command <- [:git_log, :git_blame_line] do
+        assert :ok =
+                 Minga.Command.Registry.register(
+                   registry,
+                   command,
+                   Atom.to_string(command),
+                   &Function.identity/1
+                 )
+      end
+
+      for mode <- [:normal, :cua] do
+        assert {:command, :git_log} = Scope.resolve_key(:git_status, mode, {?L, 0}, context)
+
+        assert {:command, :git_blame_line} =
+                 Scope.resolve_key(:git_status, mode, {?B, 0}, context)
+      end
+    end
+
     test "Tab toggles section collapse" do
       assert {:command, :git_status_toggle_section} =
                Scope.resolve_key(:git_status, :normal, {@tab, 0})

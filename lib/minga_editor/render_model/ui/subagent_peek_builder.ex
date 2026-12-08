@@ -24,14 +24,26 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
     connection = state.agent_connection
 
     with task_id when is_binary(task_id) <- UIState.task_id(ui),
-         {:ok, %Entry{subagents: [_ | _]} = entry} <- Tasks.fetch(connection.tasks, pid, task_id),
+         {:ok, %Entry{} = entry} <- Tasks.fetch(connection.tasks, pid, task_id),
+         [_ | _] = subagents <- Tasks.subagents(connection.tasks, entry),
          {parent, peek} <- windows_for(windows, task_id),
          {:ok, %Window{content: {:agent_chat, _conversation_id}}} <-
            Windows.fetch(windows, parent) do
       {pane, source} =
-        pane_for(peek, windows.active, entry, connection, TaskWorkflow.task_time(state))
+        pane_for(
+          peek,
+          windows.active,
+          {entry, subagents},
+          connection,
+          TaskWorkflow.task_time(state)
+        )
 
-      model = %SubagentPeek{parent_window_id: parent, steps: steps(entry), pane: pane}
+      model = %SubagentPeek{
+        parent_window_id: parent,
+        steps: steps(entry.task_id, subagents),
+        pane: pane
+      }
+
       {model, source}
     else
       _not_visible -> {nil, nil}
@@ -79,18 +91,24 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
     end)
   end
 
-  @spec pane_for(Window.t() | nil, Window.id(), Entry.t(), State.AgentConnection.t(), integer()) ::
+  @spec pane_for(
+          Window.t() | nil,
+          Window.id(),
+          {Entry.t(), [Subagent.t()]},
+          State.AgentConnection.t(),
+          integer()
+        ) ::
           {SubagentPeek.pane() | nil, TranscriptProjection.t() | nil}
   defp pane_for(
          %Window{id: id, content: {:subagent_peek, {_, {_, key} = identity}}},
          active,
-         entry,
+         {entry, subagents},
          connection,
          now
        ) do
-    siblings = Subagent.siblings(entry.subagents, key)
+    siblings = Subagent.siblings(subagents, key)
 
-    case Enum.find_index(siblings, &(&1.invocation_key == key)) do
+    case Enum.find_index(siblings, &(&1.id == key)) do
       nil ->
         {nil, nil}
 
@@ -101,6 +119,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
           Composer.presentation(connection.peek_composer, identity)
 
         {source, brief_open?} = child_source(connection.peek_session, identity)
+        mixed_hosts? = Enum.any?(subagents, &is_binary(&1.host))
 
         {%{
            window_id: id,
@@ -108,10 +127,10 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
            parent: Entry.title(entry),
            title: selected.title,
            state: selected.state,
-           elapsed: elapsed(selected, now),
+           elapsed: format_elapsed(selected, mixed_hosts?, now),
            siblings:
              Enum.map(siblings, fn sibling ->
-               token = Subagent.action_token({entry.task_id, sibling.invocation_key})
+               token = Subagent.action_token({entry.task_id, sibling.id})
                {token, sibling.title, sibling.state}
              end),
            index: index + 1,
@@ -130,23 +149,39 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
 
   defp pane_for(nil, _active, _entry, _connection, _now), do: {nil, nil}
 
-  @spec child_source(ChildSession.t() | nil, MingaAgent.SessionManager.foreground_identity()) ::
+  @spec child_source(ChildSession.t() | nil, Subagent.identity()) ::
           {TranscriptProjection.t() | nil, boolean()}
   defp child_source(%ChildSession{identity: identity} = child, identity),
     do: {child.transcript, child.brief_open?}
 
   defp child_source(_reader, _identity), do: {nil, false}
 
-  @spec steps(Entry.t()) :: [SubagentPeek.step()]
-  defp steps(%Entry{task_id: task, subagents: subagents}) do
-    for %Subagent{entry_id: id, invocation_key: key, title: title, reports: counts} <- subagents,
-        is_integer(id) and key != nil,
-        do: {id, Subagent.action_token({task, key}), "Started #{title}", report(counts)}
+  # One step per `task` call, on the transcript row the call drew; it opens the call's first child.
+  @spec steps(String.t(), [Subagent.t()]) :: [SubagentPeek.step()]
+  defp steps(task, subagents) do
+    for [%Subagent{entry_id: id} = first | _] = siblings <- Subagent.calls(subagents),
+        is_integer(id),
+        do: {id, Subagent.action_token({task, first.id}), started(siblings), report(siblings)}
   end
 
-  @spec report(Subagent.reports() | nil) :: String.t()
-  defp report(nil), do: ""
-  defp report({received, started}), do: "#{received} of #{started} reports in"
+  @spec started([Subagent.t(), ...]) :: String.t()
+  defp started([%Subagent{title: title}]), do: "Started #{title}"
+  defp started(siblings), do: "Started #{length(siblings)} subagents"
+
+  @spec report([Subagent.t(), ...]) :: String.t()
+  defp report(siblings) do
+    case Subagent.reports(siblings) do
+      {0, _started} -> ""
+      {received, started} -> "#{received} of #{started} reports in"
+    end
+  end
+
+  @spec format_elapsed(Subagent.t(), boolean(), integer()) :: String.t()
+  defp format_elapsed(%Subagent{host: host} = child, _mixed_hosts?, now) when is_binary(host),
+    do: "#{elapsed(child, now)} · #{host}"
+
+  defp format_elapsed(child, true, now), do: "#{elapsed(child, now)} · local"
+  defp format_elapsed(child, false, now), do: elapsed(child, now)
 
   @spec elapsed(Subagent.t(), integer()) :: String.t()
   defp elapsed(child, now) do

@@ -89,15 +89,44 @@ func TestConversationActionsKeepExactDraftAndTurn(t *testing.T) {
 	chat.StopTarget = protocol.AgentStopTarget{SessionID: "session", RequestID: "request"}
 	chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 12}
 	actions = conversationTurnActions(chat, 17)
-	if len(actions) != 3 || !bytes.Equal(actions[0].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) || !bytes.Equal(actions[1].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, true, chat.QueueTarget)) || !bytes.Equal(actions[2].packet, protocol.EncodeGUIAgentStopTurn(chat.StopTarget)) {
+	if len(actions) != 3 || !bytes.Equal(actions[0].packet, protocol.EncodeGUIAgentStopTurn(chat.StopTarget)) || !bytes.Equal(actions[1].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) || !bytes.Equal(actions[2].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, true, chat.QueueTarget)) {
 		t.Fatalf("active turn controls: %#v", actions)
 	}
 	if stale := conversationTurnActions(chat, 18); len(stale) != 1 || stale[0].label != "Stop" {
 		t.Fatal("stale draft can queue or prevents stopping the exact active turn")
 	}
+	chat.Question = &protocol.QuestionCard{}
+	actions = conversationTurnActions(chat, 17)
+	if len(actions) != 4 || actions[0].label != "Stop" || actions[1].label != "Send" || actions[2].label != "Steer" || !bytes.Equal(actions[1].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) {
+		t.Fatalf("question controls: %#v", actions)
+	}
+	chat.Status = 0
+	chat.ContinueTarget = protocol.AgentStopTarget{SessionID: "session", RequestID: "previous"}
+	actions = conversationTurnActions(chat, 17)
+	if len(actions) != 4 || actions[1].label != "Send" || !bytes.Equal(actions[1].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) {
+		t.Fatalf("stop offer must take precedence over continue: %#v", actions)
+	}
+	if got := conversationPromptPlaceholder(chat); got != "Ask Minga" {
+		t.Fatalf("active placeholder: %q", got)
+	}
+	chat.Prompt = ""
+	if actions = conversationTurnActions(chat, 17); len(actions) != 1 || actions[0].label != "Stop" {
+		t.Fatalf("empty draft controls during question: %#v", actions)
+	}
 	chat.Lifecycle = protocol.AgentChatStarting
 	if actions := conversationTurnActions(chat, 17); len(actions) != 0 {
 		t.Fatal("starting conversation exposed live turn controls")
+	}
+	chat.Lifecycle, chat.Status = protocol.AgentChatConversation, 7
+	chat.Prompt = "retained draft"
+	chat.ContinueTarget = chat.StopTarget
+	chat.StopTarget = protocol.AgentStopTarget{}
+	actions = conversationTurnActions(chat, 17)
+	if len(actions) != 1 || actions[0].label != "Continue" || !bytes.Equal(actions[0].packet, protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)) {
+		t.Fatalf("stopped controls: %#v", actions)
+	}
+	if got := conversationPromptPlaceholder(chat); got != "Continue, or tell Minga what to do instead" {
+		t.Fatalf("stopped placeholder: %q", got)
 	}
 }
 
@@ -122,20 +151,26 @@ func TestConversationStyledSpansDoNotInterpretLocalURLs(t *testing.T) {
 }
 
 func TestConversationApprovalDoesNotRetargetDisplayedDecision(t *testing.T) {
-	msg := protocol.AgentChatMessage{Kind: 9, Status: 0, ApprovalTarget: protocol.AgentApprovalTarget{
+	offered := []protocol.AgentApprovalAction{
+		{Key: "y", Decision: generated.AgentApprovalDecisionApprove, Label: "Approve once"},
+		{Key: "l", Decision: generated.AgentApprovalDecisionApproveRuleSession, Label: "Trust `gh pr` with network for this session"},
+		{Key: "a", Decision: generated.AgentApprovalDecisionApproveRuleProject, Label: "Always for this project"},
+		{Key: "n", Decision: generated.AgentApprovalDecisionReject, Label: "Deny"},
+	}
+	msg := protocol.AgentChatMessage{Kind: 9, Status: 0, ApprovalActions: offered, ApprovalTarget: protocol.AgentApprovalTarget{
 		SessionID: "session-old", RequestID: "request-old", ToolCallID: "tool-old",
 	}}
 	actions := conversationApprovalActions(msg)
-	if len(actions) != 4 {
+	if len(actions) != len(offered) {
 		t.Fatalf("approval actions: %#v", actions)
 	}
 	oldTarget := msg.ApprovalTarget
 	msg.ApprovalTarget.RequestID = "request-new"
-	for i, decision := range []generated.AgentApprovalDecision{
-		generated.AgentApprovalDecisionApprove, generated.AgentApprovalDecisionReject,
-		generated.AgentApprovalDecisionApproveSession, generated.AgentApprovalDecisionApproveTurn,
-	} {
-		if !bytes.Equal(actions[i].packet, protocol.EncodeGUIAgentToolApproval(oldTarget, decision)) {
+	for i, action := range offered {
+		if actions[i].label != action.Label || actions[i].hint != action.Key {
+			t.Fatalf("action %d is not drawn as the BEAM sent it: %#v", i, actions[i])
+		}
+		if !bytes.Equal(actions[i].packet, protocol.EncodeGUIAgentToolApproval(oldTarget, action.Decision)) {
 			t.Fatal("a displayed approval controls a replacement request")
 		}
 	}
@@ -255,11 +290,11 @@ func TestConversationFooterIdentityIncludesTheExactOffer(t *testing.T) {
 	chat.PromptPresentation = 8
 	chat.Prompt = "new draft"
 	next := conversationTurnActions(chat, 8)
-	if !sameConversationAction(old[2], next[2]) {
+	if len(old) != 1 || !sameConversationAction(old[0], next[0]) {
 		t.Fatal("unrelated draft update invalidated the exact Stop control")
 	}
 	chat.StopTarget.RequestID = "replacement"
-	if sameConversationAction(next[2], conversationTurnActions(chat, 8)[2]) {
+	if sameConversationAction(next[0], conversationTurnActions(chat, 8)[0]) {
 		t.Fatal("replacement turn reused the old Stop control")
 	}
 }

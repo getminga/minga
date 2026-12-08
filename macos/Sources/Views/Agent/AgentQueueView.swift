@@ -10,6 +10,9 @@ struct AgentQueueView: View {
     @Environment(\.themeColors) private var theme
     @State private var contentHeight: CGFloat?
 
+    /// The selected message wraps so it can be recognised before it is removed or put back, as in the TUI.
+    private static let selectedPreviewLines = 4
+
     private var accent: Color { theme.agentInputBorder }
     private var selectedID: UInt64? {
         queue.focused && maximumHeight > 0 ? queue.selectedRow?.id : nil
@@ -140,6 +143,16 @@ struct AgentQueueView: View {
         } label: {
             rowLabel(row, removed: false, selected: selected)
                 .background(selected ? theme.agentTextFg : .clear, in: .rect(cornerRadius: Radius.sm))
+                .overlay(alignment: .leading) {
+                    // The selection is marked by shape as well as colour, the way the TUI leads it with a marker.
+                    if selected {
+                        Capsule()
+                            .fill(accent)
+                            .frame(width: Spacing.hairline)
+                            .padding(.vertical, Spacing.hairline)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -156,7 +169,7 @@ struct AgentQueueView: View {
             Text(row.preview)
                 .font(Typography.font(.small, design: .monospaced))
                 .strikethrough(removed)
-                .lineLimit(1)
+                .lineLimit(selected ? Self.selectedPreviewLines : 1)
                 .anatomyPart("queue.rowPreview", text: row.preview, font: .small, monospaced: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if row.attachmentCount > 0 {

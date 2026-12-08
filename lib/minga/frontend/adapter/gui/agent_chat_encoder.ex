@@ -25,6 +25,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   alias Minga.RenderModel.UI.AgentChat
   alias Minga.RenderModel.UI.AgentChat.PromptCompletion
   alias Minga.RenderModel.UI.AgentChat.StartRemedy
+  alias Minga.RenderModel.UI.QuestionCard
 
   @op_gui_agent_chat Opcodes.gui_agent_chat()
 
@@ -51,6 +52,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_composer_hints 0x10
   @section_chat_continue_target 0x11
   @section_chat_conversation_title 0x12
+  @section_chat_context_usage 0x13
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -131,6 +133,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_lifecycle_section(model)
       |> add_composer_hints_section(model.composer_hints)
       |> add_conversation_title_section(model.title)
+      |> add_context_usage_section(model.context_usage)
 
     sections =
       case model.prompt_presentation do
@@ -163,6 +166,18 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_conversation_title, payload) | sections]
+  end
+
+  @spec add_context_usage_section([binary()], AgentChat.context_usage() | nil) :: [binary()]
+  defp add_context_usage_section(sections, nil), do: sections
+
+  defp add_context_usage_section(sections, {label, detail}) do
+    payload =
+      %{label: label, detail: detail}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_context_usage()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_context_usage, payload) | sections]
   end
 
   @spec add_composer_hints_section([binary()], [AgentChat.composer_hint()]) :: [binary()]
@@ -233,17 +248,48 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
     [encode_section(@section_chat_queue_target, payload) | sections]
   end
 
-  @spec add_question_section([binary()], {pos_integer(), String.t()} | nil) :: [binary()]
+  @spec add_question_section([binary()], QuestionCard.t() | nil) :: [binary()]
   defp add_question_section(sections, nil), do: sections
 
-  defp add_question_section(sections, {offer, prompt}) do
+  defp add_question_section(sections, %QuestionCard{} = card) do
     payload =
       Writer.new(@command)
-      |> Writer.uint64(:question_offer, offer)
-      |> Writer.string16(:question_prompt, prompt)
+      |> Writer.uint64(:question_offer, card.offer)
+      |> Writer.uint8(:question_focused, bool_byte(card.focused))
+      |> Writer.uint8(:question_step, card.step)
+      |> Writer.uint8(:question_step_count, length(card.steps))
+      |> Writer.append(Enum.map(card.steps, &encode_question_step/1))
+      |> Writer.string16(:question_prompt, card.prompt)
+      |> Writer.uint8(:question_multi_select, bool_byte(card.multi_select))
+      |> Writer.uint8(:question_option_count, length(card.options))
+      |> Writer.append(Enum.map(card.options, &encode_question_option/1))
+      |> Writer.uint8(:question_highlight, card.highlight)
+      |> Writer.string16(:question_typed, card.typed)
+      |> Writer.uint8(:question_editing, bool_byte(card.editing))
+      |> Writer.uint16(:question_cursor, card.cursor)
+      |> Writer.string16(:question_submit_label, card.submit_label)
+      |> Writer.string16(:question_queue_note, card.queue_note)
       |> Writer.finish()
 
     [encode_section(@section_chat_question, payload) | sections]
+  end
+
+  @spec encode_question_step({String.t(), boolean()}) :: binary()
+  defp encode_question_step({header, answered}) do
+    Writer.new(@command)
+    |> Writer.string16(:question_step_header, header)
+    |> Writer.uint8(:question_step_answered, bool_byte(answered))
+    |> Writer.finish()
+  end
+
+  @spec encode_question_option(QuestionCard.option()) :: binary()
+  defp encode_question_option(option) do
+    Writer.new(@command)
+    |> Writer.string16(:question_option_label, option.label)
+    |> Writer.string16(:question_option_description, option.description)
+    |> Writer.uint8(:question_option_recommended, bool_byte(option.recommended))
+    |> Writer.uint8(:question_option_checked, bool_byte(option.checked))
+    |> Writer.finish()
   end
 
   @spec add_turn_target_section([binary()], non_neg_integer(), {String.t(), String.t()} | nil) ::
@@ -282,13 +328,14 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   # ── Prompt completion ──
 
   # Wire format: visible(u8) [type(u8) selected(u8) anchor_line(u16) anchor_col(u16)
-  #   candidate_count(u8) [name_len(u16) name(utf8) desc_len(u16) desc(utf8)]*]
-  # type: 0=mention, 1=slash
+  #   candidate_count(u8) [name(string16) detail(string16) id(string16) tag(string16)]* note(string16)]
+  # type: 0=mention, 1=slash. At most PromptCompletion.max_rows/0 candidates; a
+  # visible completion may have none when its note says why.
   @spec encode_prompt_completion(PromptCompletion.t() | nil) :: binary()
   defp encode_prompt_completion(nil), do: <<0::8>>
 
   defp encode_prompt_completion(%PromptCompletion{candidates: candidates} = comp)
-       when is_list(candidates) and candidates != [] do
+       when is_list(candidates) and (candidates != [] or comp.note != "") do
     candidate_bins = Enum.map(candidates, &encode_completion_candidate/1)
 
     Writer.new(@command)
@@ -299,23 +346,19 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
     |> Writer.uint16(:completion_anchor_col, comp.anchor_col || 0)
     |> Writer.uint8(:completion_candidate_count, Enum.count(candidates))
     |> Writer.append(candidate_bins)
+    |> Writer.string16(:completion_note, comp.note)
     |> Writer.finish()
   end
 
   defp encode_prompt_completion(_), do: <<0::8>>
 
-  @spec encode_completion_candidate(PromptCompletion.candidate()) :: binary()
-  defp encode_completion_candidate({name, description}) do
+  @spec encode_completion_candidate(PromptCompletion.Candidate.t()) :: binary()
+  defp encode_completion_candidate(%PromptCompletion.Candidate{} = candidate) do
     Writer.new(@command)
-    |> Writer.string16(:completion_candidate_name, name)
-    |> Writer.string16(:completion_candidate_description, description)
-    |> Writer.finish()
-  end
-
-  defp encode_completion_candidate(name) when is_binary(name) do
-    Writer.new(@command)
-    |> Writer.string16(:completion_candidate_name, name)
-    |> Writer.string16(:completion_candidate_description, "")
+    |> Writer.string16(:completion_candidate_name, candidate.name)
+    |> Writer.string16(:completion_candidate_description, candidate.detail)
+    |> Writer.string16(:completion_candidate_id, candidate.id)
+    |> Writer.string16(:completion_candidate_tag, candidate.tag)
     |> Writer.finish()
   end
 

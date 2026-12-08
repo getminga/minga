@@ -1,0 +1,39 @@
+# #5308: after the File Tree, window resizes and the Messages drawer opened and closed, the bottom drawers and the empty Review fill their space.
+# Read the captures: "messages" and "tasks" show the bottom drawers reaching the right edge and the modeline; "review" and "resized" show the empty Review in the sidebar beside the file, down to the modeline.
+# The stand-in supplies a task with no changes, so SPC a r opens "Nothing to review." without a provider or credentials.
+{"action":"launch","copy":{"mix.exs":"test/drive/fixtures/mix.exs.fixture"},"files":{"scripts/run.sh":"#!/bin/sh\necho hello\n"},"open":"scripts/run.sh","config":["set :lsp_auto_start, false"],"agent":[{"reply":"Nothing to change.","done":"Done."}],"width":1200,"height":700}
+{"action":"key","keys":"<Space>av"}
+{"action":"waitFrame","quietMs":12000,"timeoutMs":60000}
+{"action":"text","text":"Look around"}
+{"action":"key","keys":"<Esc><CR>"}
+{"action":"waitFrame","quietMs":1500}
+{"action":"click","target":"window/button:Close conversation"}
+{"action":"waitFrame","quietMs":500}
+{"action":"key","keys":"<Space>op"}
+{"action":"waitFrame","quietMs":500}
+{"action":"click","target":"filetree/row:scripts/run.sh"}
+{"action":"waitFrame","quietMs":400}
+{"action":"key","keys":"<Space>bm"}
+{"action":"waitFrame","quietMs":500}
+{"action":"resize","width":1300,"height":520}
+{"action":"waitFrame","quietMs":500}
+{"action":"resize","width":1300,"height":860}
+{"action":"waitFrame","quietMs":500}
+{"action":"capture","name":"messages"}
+{"action":"click","target":"drawer/button:Close Messages"}
+{"action":"waitFrame","quietMs":500}
+{"action":"resize","width":1300,"height":700}
+{"action":"waitFrame","quietMs":500}
+{"action":"key","keys":"<Space>al"}
+{"action":"waitFrame","quietMs":500}
+{"action":"capture","name":"tasks"}
+{"action":"key","keys":"q"}
+{"action":"waitFrame","quietMs":500}
+{"action":"key","keys":"<Space>ar"}
+{"action":"waitFrame","quietMs":1000}
+{"action":"capture","name":"review"}
+{"action":"assert","capture":"review","that":"buffer","value":"*minga-review* [RO]","message":"the empty Review is open"}
+{"action":"resize","width":1000,"height":820}
+{"action":"waitFrame","quietMs":1000}
+{"action":"capture","name":"resized"}
+{"action":"assert","capture":"resized","that":"buffer","value":"*minga-review* [RO]","message":"the Review stays open across the resize"}

@@ -17,7 +17,9 @@ defmodule MingaEditor.GenerationSupervisor do
           | {:scheduler_name, GenServer.name()}
           | {:max_admitted, pos_integer()}
           | {:editor, {module(), keyword()}}
-          | {:task_mcp, Minga.CLI.task_mcp_launch() | nil}
+          | {:mcp_server, Minga.CLI.mcp_server_mode() | :from_config | keyword() | nil}
+          | {:options_server, GenServer.server()}
+          | {:minimal, boolean()}
           | {:observer, pid()}
 
   @spec start_link([start_opt()]) :: Supervisor.on_start()
@@ -32,11 +34,13 @@ defmodule MingaEditor.GenerationSupervisor do
   @spec start_editor_generation_link(keyword()) :: Supervisor.on_start()
   def start_editor_generation_link(editor_opts) do
     generation_id = make_ref()
+    {mcp_server, editor_opts} = Keyword.pop(editor_opts, :mcp_server)
 
     start_link(
       name: nil,
       task_supervisor_name: {:global, {__MODULE__, generation_id, :tasks}},
       scheduler_name: {:global, {__MODULE__, generation_id, :scheduler}},
+      mcp_server: mcp_server,
       editor: {MingaEditor, editor_opts}
     )
   end
@@ -58,17 +62,16 @@ defmodule MingaEditor.GenerationSupervisor do
 
     owner_opts = Keyword.put(editor_opts, :effect_scheduler, scheduler_name)
 
-    task_children =
-      case Keyword.get(opts, :task_mcp) do
-        nil -> []
-        launch -> [{MingaEditor.TaskMCP, {self(), launch}}]
-      end
+    mcp_children = mcp_server_children(opts)
 
-    children = [
-      Supervisor.child_spec({Task.Supervisor, name: task_name}, id: :effect_task_supervisor),
-      Supervisor.child_spec({MingaEditor.EffectScheduler, scheduler_opts}, id: :effect_scheduler),
-      editor_child_spec(editor_module, owner_opts) | task_children
-    ]
+    children =
+      [
+        Supervisor.child_spec({Task.Supervisor, name: task_name}, id: :effect_task_supervisor),
+        Supervisor.child_spec({MingaEditor.EffectScheduler, scheduler_opts},
+          id: :effect_scheduler
+        ),
+        editor_child_spec(editor_module, owner_opts)
+      ] ++ mcp_children
 
     Supervisor.init(children, strategy: :one_for_all)
   end
@@ -105,5 +108,80 @@ defmodule MingaEditor.GenerationSupervisor do
       {:ok, observer} -> Keyword.put(scheduler_opts, :observer, observer)
       :error -> scheduler_opts
     end
+  end
+
+  @spec mcp_server_children(keyword()) :: [Supervisor.child_spec()]
+  defp mcp_server_children(opts) do
+    unnamed_generation? = Keyword.get(opts, :name, __MODULE__) == nil
+    options_server = Keyword.get(opts, :options_server, Minga.Config.Options.default_server())
+
+    if Keyword.get(opts, :minimal, false) do
+      []
+    else
+      do_mcp_server_children(Keyword.get(opts, :mcp_server), options_server, unnamed_generation?)
+    end
+  end
+
+  @spec do_mcp_server_children(term(), GenServer.server(), boolean()) :: [Supervisor.child_spec()]
+  defp do_mcp_server_children(:from_config, options_server, unnamed_generation?) do
+    :from_config
+    |> resolve_mcp_mode(options_server)
+    |> build_optional_mcp_child([], unnamed_generation?)
+  end
+
+  defp do_mcp_server_children(mode, _options_server, unnamed_generation?)
+       when mode in [:read_only, :sessions] do
+    [build_mcp_child(mode, [], unnamed_generation?)]
+  end
+
+  defp do_mcp_server_children(mcp_opts, options_server, unnamed_generation?)
+       when is_list(mcp_opts) do
+    if Keyword.get(mcp_opts, :minimal, false) do
+      []
+    else
+      mcp_opts
+      |> Keyword.get(:mode, :off)
+      |> resolve_mcp_mode(options_server)
+      |> build_optional_mcp_child(mcp_opts, unnamed_generation?)
+    end
+  end
+
+  defp do_mcp_server_children(_disabled, _options_server, _unnamed_generation?), do: []
+
+  @spec resolve_mcp_mode(term(), GenServer.server()) :: Minga.CLI.mcp_server_mode()
+  defp resolve_mcp_mode(:from_config, options_server),
+    do: Minga.CLI.effective_mcp_server(options_server)
+
+  defp resolve_mcp_mode(mode, _options_server) when mode in [:read_only, :sessions, :off],
+    do: mode
+
+  defp resolve_mcp_mode(_other, _options_server), do: :off
+
+  @spec build_optional_mcp_child(Minga.CLI.mcp_server_mode(), keyword(), boolean()) ::
+          [Supervisor.child_spec()]
+  defp build_optional_mcp_child(mode, extra_opts, unnamed_generation?)
+       when mode in [:read_only, :sessions] do
+    [build_mcp_child(mode, extra_opts, unnamed_generation?)]
+  end
+
+  defp build_optional_mcp_child(:off, _extra_opts, _unnamed_generation?), do: []
+
+  @spec build_mcp_child(MingaEditor.MCP.Identity.mode(), keyword(), boolean()) ::
+          Supervisor.child_spec()
+  defp build_mcp_child(mode, extra_opts, unnamed_generation?) do
+    base_opts =
+      if unnamed_generation? do
+        [name: nil, task_supervisor_name: nil, server_name: nil]
+      else
+        []
+      end
+
+    mcp_opts =
+      base_opts
+      |> Keyword.merge(extra_opts)
+      |> Keyword.put(:mode, mode)
+      |> Keyword.put(:generation, self())
+
+    MingaEditor.MCP.Supervisor.child_spec(mcp_opts)
   end
 end

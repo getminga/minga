@@ -34,6 +34,10 @@ defmodule MingaAgent.Test.PrefixSessionCase do
 
   setup do
     dir = Minga.Test.TempDir.create!()
+
+    # The session retains the supplied project spelling, but reload canonicalizes plain folders.
+    # Use the real fixture path even when TMPDIR is a symlink (as on macOS).
+    {:ok, dir} = Minga.Project.Root.canonical_path(dir)
     suffix = System.unique_integer([:positive])
     events = unique_name("Events", suffix)
     start_supervised!({Registry, name: events, keys: :duplicate})
@@ -175,48 +179,10 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     model = Keyword.get(opts, :model, "openai:gpt-6.1-sol")
 
     client = fn model, messages, options ->
-      count = :atomics.add_get(calls, 1, 1)
-      send(owner, {:transport_request, count, messages, options})
-
-      if Keyword.get(opts, :hold_transport) == count do
-        receive do
-          :release_transport -> :ok
-        after
-          @timeout -> raise "test did not release Native transport"
-        end
-      end
-
-      if Keyword.get(opts, :wire?, false) do
-        # The Req path rejects the streaming-only admission hook, which does not change the body.
-        {:ok, request} =
-          ReqLLM.Providers.OpenAICodex.prepare_request(
-            :chat,
-            model,
-            messages,
-            Keyword.delete(options, :on_finch_request)
-          )
-
-        wire =
-          request
-          |> ReqLLM.Providers.OpenAICodex.encode_body()
-          |> Req.Steps.encode_body()
-          |> Map.fetch!(:body)
-          |> IO.iodata_to_binary()
-          |> JSON.decode!()
-
-        send(owner, {:wire_request, count, wire})
-      end
-
-      if Keyword.get(opts, :fail_transport) == count do
-        {:error, :model_not_found}
+      if server_compaction_request?(messages) do
+        server_compaction_reply(owner, messages)
       else
-        call? =
-          Keyword.get(opts, :tool_call?, true) and
-            (count == 1 or
-               (Keyword.get(opts, :each_prompt?, false) and List.last(messages).role == :user))
-
-        chunks = response_chunks(call?, count, opts)
-        stream_response(model, chunks)
+        transport_reply(owner, calls, opts, model, messages, options)
       end
     end
 
@@ -235,7 +201,6 @@ defmodule MingaAgent.Test.PrefixSessionCase do
           model: model,
           model_resolver_opts: context.resolver_opts,
           config: %MingaAgent.Config{
-            compaction_threshold: nil,
             tool_approval: Options.get(context.options_name, :agent_tool_approval),
             tool_permissions: Options.get(context.options_name, :agent_tool_permissions),
             destructive_tools: Options.get(context.options_name, :agent_destructive_tools)
@@ -250,6 +215,71 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     ]
 
     Keyword.merge(session_opts, Keyword.get(opts, :session_opts, []))
+  end
+
+  # The OpenAI route asks the provider to compact on its server first. These fixtures answer that
+  # request apart from the numbered transport requests, as a provider that fails it, so Session
+  # falls back to the portable summary the tests observe.
+  @spec server_compaction_request?([ReqLLM.Message.t()]) :: boolean()
+  def server_compaction_request?(messages) do
+    case List.last(messages) do
+      %{metadata: %{responses_replay: %{items: [%{"type" => "compaction_trigger"}]}}} -> true
+      _other -> false
+    end
+  end
+
+  @spec server_compaction_reply(pid(), [ReqLLM.Message.t()]) :: {:error, term()}
+  def server_compaction_reply(owner, messages) do
+    send(owner, {:server_compaction_request, messages})
+    {:error, :server_compaction_unavailable}
+  end
+
+  defp transport_reply(owner, calls, opts, model, messages, options) do
+    count = :atomics.add_get(calls, 1, 1)
+    send(owner, {:transport_request, count, messages, options})
+
+    if Keyword.get(opts, :hold_transport) == count do
+      send(owner, {:transport_held, count, self()})
+
+      receive do
+        :release_transport -> :ok
+      after
+        @timeout -> raise "test did not release Native transport"
+      end
+    end
+
+    if Keyword.get(opts, :wire?, false) do
+      # The Req path rejects the streaming-only admission hook, which does not change the body.
+      {:ok, request} =
+        ReqLLM.Providers.OpenAICodex.prepare_request(
+          :chat,
+          model,
+          messages,
+          Keyword.delete(options, :on_finch_request)
+        )
+
+      wire =
+        request
+        |> ReqLLM.Providers.OpenAICodex.encode_body()
+        |> Req.Steps.encode_body()
+        |> Map.fetch!(:body)
+        |> IO.iodata_to_binary()
+        |> JSON.decode!()
+
+      send(owner, {:wire_request, count, wire})
+    end
+
+    if Keyword.get(opts, :fail_transport) == count do
+      {:error, :model_not_found}
+    else
+      call? =
+        Keyword.get(opts, :tool_call?, true) and
+          (count == 1 or
+             (Keyword.get(opts, :each_prompt?, false) and List.last(messages).role == :user))
+
+      chunks = response_chunks(call?, count, opts)
+      stream_response(model, chunks)
+    end
   end
 
   @spec response_chunks(boolean(), non_neg_integer(), keyword()) :: [ReqLLM.StreamChunk.t()]

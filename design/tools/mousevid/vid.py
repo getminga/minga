@@ -87,15 +87,17 @@ def layer(tl,segs,inner,z=20):
 
 def wk_panel(y,crumb_html,cols,colw=310):
     rows=[]
-    for ci,items in enumerate(cols):
+    for ci,(heading,items) in enumerate(cols):
+        if heading:
+            rows.append(f'<div style="position:absolute;left:{24+ci*colw}px;top:{y+30}px;color:{OV1};font-size:11px">{heading}</div>')
         for ri,(k,label,extra,ecol) in enumerate(items):
-            x=24+ci*colw; yy=y+30+ri*24
+            x=24+ci*colw; yy=y+48+ri*24
             ex=f' <span style="color:{ecol}">· {esc(extra)}</span>' if extra else ""
             grp=label.endswith("›")
             rows.append(f'<div style="position:absolute;left:{x}px;top:{yy}px;font-size:13px;white-space:nowrap"><span style="display:inline-block;width:34px;font-family:\'SF Mono\',Menlo,monospace;color:{MAUVE};font-weight:600">{esc(k)}</span>{('<span style="color:#BABBF1">'+esc(label)+'</span>') if grp else esc(label)}{ex}</div>')
     h=ML_Y-y
     return (f'<div style="position:absolute;left:0;top:{y}px;width:{W}px;height:{h}px;background:{MANTLE};border-top:1px solid {S1};box-shadow:0 -10px 24px rgba(0,0,0,.35)"></div>'
-            f'<div style="position:absolute;left:24px;top:{y+8}px;font-size:12px;color:{OV1}">{crumb_html}</div>'+"".join(rows))
+            f'<div style="position:absolute;left:24px;top:{y+8}px;font-size:12px;color:{OV1}">{crumb_html}</div><div style="position:absolute;right:24px;top:{y+8}px;font-size:12px;color:{OV1}">⌫ back · esc close</div>'+"".join(rows))
 
 # =====================================================================
 # 1. Mode pill -> which-key -> Minga -> Tasks -> Approve -> Close
@@ -103,17 +105,17 @@ def wk_panel(y,crumb_html,cols,colw=310):
 def board_modepill():
     D=28; tl=TL(D)
     code=code_block(CODE,err=ERR,cursor=236)
-    WK_Y=540
-    top=wk_panel(WK_Y,f'<span style="font-family:\'SF Mono\',Menlo,monospace;color:{TXT}">SPC</span> <span style="color:{OV0}">and a pause</span>',[
-        [("f","Files ›",None,None),("b","Buffers ›",None,None),("p","Project ›",None,None),("o","Open ›",None,None)],
-        [("a","Minga ›","1 needs you",PEACH),("c","Code ›","1 error",RED),("s","Search ›",None,None),("g","Git ›",None,None)],
-        [("w","Windows ›",None,None),("t","Toggles ›",None,None),("h","Help ›",None,None),("q","Quit and session ›",None,None)],
-        [(":","Commands",None,None),(",","Switch file",None,None),("SPC","Find file in project",None,None)]])
-    ming=wk_panel(WK_Y,f'<span style="font-family:\'SF Mono\',Menlo,monospace;color:{OV1};text-decoration:underline">SPC</span> <span style="color:{OV0}">›</span> <span style="font-family:\'SF Mono\',Menlo,monospace;color:{MAUVE}">a</span> <b style="color:{TXT}">Minga</b> <span style="margin-left:14px;color:{MAUVE}">{glyph("working",11)} 2/3</span> <span style="margin-left:8px;color:{PEACH}">{glyph("needs",11)} 1 needs you</span>',[
-        [("a","Tasks","1 needs you",PEACH),("n","New task…",None,None),("i","Inspect a task",None,None),("w","Watch Minga",None,None)],
-        [("v","Conversation",None,None),("?","Ask about this",None,None),("e","Rewrite selection",None,None),("q","Queue ›","2",OV1)],
-        [("r","Review","3",MAUVE),("y","Keep change",None,None),("d","Reject change",None,None),("u","Reject all…",None,None)],
-        [("s","Stop  ⌘.",None,None),("x","Context ›",None,None),("S","Session ›",None,None)]])
+    WK_Y=450
+    top=wk_panel(WK_Y,f'<span style="font-family:\'SF Mono\',Menlo,monospace;color:{TXT}">SPC</span> <b>Leader</b> <span style="color:{OV0}">· Git › only with GitExtended</span>',[
+        ("Groups",[("a","Agent ›","1 needs you",PEACH),("s","Search ›",None,None),("c","Code ›","1 error",RED),("f","Files ›",None,None),("b","Buffers ›",None,None)]),
+        ("",[("w","Windows ›",None,None),("o","Open ›",None,None),("h","Help ›",None,None),("t","Toggles ›",None,None),("q","Quit ›",None,None)]),
+        ("Often",[("SPC","Find file in project",None,None),(",","Switch file",None,None),("/","Search project",None,None),(":","Execute command",None,None)]),
+        ("More",[("m","Filetype ›",None,None),("p","Project ›",None,None),("1","Pinned 1",None,None),("2","Pinned 2",None,None),("3","Pinned 3",None,None),("4","Pinned 4",None,None),(";","Eval expression",None,None)])])
+    ming=wk_panel(WK_Y,f'<span style="font-family:\'SF Mono\',Menlo,monospace;color:{OV1};text-decoration:underline">SPC</span> <span style="color:{OV0}">›</span> <span style="font-family:\'SF Mono\',Menlo,monospace;color:{MAUVE}">a</span> <b style="color:{TXT}">Agent</b> <span style="margin-left:8px;color:{PEACH}">1 needs you</span>',[
+        ("Agents",[("l","Agents","1 needs you",PEACH),("t","New background agent",None,None),("i","Inspect subagent",None,None),("s","Stop  ⌘.",None,None)]),
+        ("Agent",[("n","New agent",None,None),("v","Agent split",None,None),("?","Ask about this",None,None),("e","Rewrite selection",None,None),("q","Queue ›",None,None)]),
+        ("Changes",[("r","Review agent changes","2",OV1),("y","Keep Minga change",None,None),("d","Reject Minga change",None,None),("u","Reject all…",None,None)]),
+        ("More",[("x","Context ›",None,None),("S","Agent ›",None,None),("W","Why this line",None,None),("A","Code autobiography",None,None)])])
     # tasks drawer
     DY=392
     def rowline(y,g,title,state,scol,act=""):
@@ -121,7 +123,7 @@ def board_modepill():
                 f'<div style="position:absolute;left:560px;top:{y}px;font-size:12.5px;color:{scol}">{esc(state)}</div>'
                 +(f'<div style="position:absolute;left:1180px;top:{y}px;font-size:12px;color:{OV1}"><span style="font-family:\'SF Mono\',Menlo,monospace;color:{MAUVE}">{esc(act[0])}</span> {esc(act[1])}</div>' if act else ""))
     drawer_frame=(f'<div style="position:absolute;left:0;top:{DY}px;width:{W}px;height:{ML_Y-DY}px;background:{MANTLE};border-top:1px solid {BLUE};box-shadow:0 -10px 24px rgba(0,0,0,.35)"></div>'
-                  f'<div style="position:absolute;left:24px;top:{DY+9}px;font-size:12.5px;white-space:nowrap"><span style="color:{OV0};font-family:\'SF Mono\',Menlo,monospace">*minga-tasks*</span> &nbsp;<b>Minga Tasks</b>'
+                  f'<div style="position:absolute;left:24px;top:{DY+9}px;font-size:12.5px;white-space:nowrap"><span style="color:{OV0};font-family:\'SF Mono\',Menlo,monospace">*minga-tasks*</span> &nbsp;<b>Agents</b>'
                   f' &nbsp; <span style="color:{PEACH}">{glyph("needs",11)} 1</span> &nbsp;<span style="color:{MAUVE}">{glyph("working",11)} 1</span> &nbsp;<span style="color:{SUB0}">{glyph("waiting",11)} 1</span> &nbsp;<span style="color:{RED}">{glyph("failed",11)} 1</span> &nbsp;<span style="color:{GREEN}">{glyph("done",11)} 1</span></div>'
                   +chip("Open","↩",1054,DY+6)+chip("Stop","x",1132,DY+6)+chip("Close","esc",1206,DY+6)
                   +f'<div style="position:absolute;left:0;top:{DY+36}px;width:{W}px;height:1px;background:{S0}"></div>')
@@ -141,12 +143,12 @@ def board_modepill():
            +rowline(R0+108,"failed","Run the session test suite","Failed · test run crashed",RED,("o","Output"))
            +rowline(R0+136,"done","Update the agent docs","Done · 2 files to review",GREEN,("↩","Review")))
     T_PILL=2.0; T_A=4.8; T_TASKS=8.4; T_APPROVE=13.2; T_CLOSE=20.0
-    PILL=(46,ML_Y+15); AROW=(360,WK_Y+30+9); TROW=(80,WK_Y+30+9); APP=(110,R0+57); CLOSE=(1236,DY+17)
+    PILL=(46,ML_Y+15); AROW=(80,WK_Y+48+9); TROW=(80,WK_Y+48+9); APP=(110,R0+57); CLOSE=(1236,DY+17)
     inner=code+modeline(tl,needs_segs=[(0,T_APPROVE+0.2)])
     inner+=tint(tl,[(1.5,T_PILL+0.15)],8,ML_Y+4,76,23,color="rgba(255,255,255,.22)")
     inner+=tooltip(tl,[(1.85,T_PILL+0.15)],10,ML_Y-34,"Commands","SPC")
-    inner+=layer(tl,[(T_PILL+0.2,T_A+0.2)],top+tint(tl,[(3.5,T_A+0.2)],334-8,WK_Y+26,250,24,color=f"{BLUE}33"))
-    inner+=layer(tl,[(T_A+0.2,T_TASKS+0.2)],ming+tint(tl,[(6.9,T_TASKS+0.2)],16,WK_Y+26,270,24,color=f"{BLUE}33"))
+    inner+=layer(tl,[(T_PILL+0.2,T_A+0.2)],top+tint(tl,[(3.5,T_A+0.2)],16,WK_Y+44,270,24,color=f"{BLUE}33"))
+    inner+=layer(tl,[(T_A+0.2,T_TASKS+0.2)],ming+tint(tl,[(6.9,T_TASKS+0.2)],16,WK_Y+44,270,24,color=f"{BLUE}33"))
     inner+=layer(tl,[(T_TASKS+0.2,T_CLOSE+0.2)],drawer_frame)
     inner+=layer(tl,[(T_TASKS+0.2,T_APPROVE+0.2)],before+tint(tl,[(11.9,T_APPROVE+0.1)],42,R0+44,128,26,color="rgba(255,255,255,.18)"))
     inner+=layer(tl,[(T_APPROVE+0.2,T_CLOSE+0.2)],after)
@@ -157,11 +159,11 @@ def board_modepill():
     win=macwin(inner,title_html=title("chrome_state.ex","lib/minga_editor/session"))
     caps=[(0,1.5,"Plain editing. One front door for the mouse: the mode pill."),
           (1.5,4.6,"Click the mode pill. The top-level which-key opens, exactly as if you pressed SPC and paused."),
-          (4.6,8.2,"Click Minga. You drill into SPC › a, with live counts; the breadcrumb takes you back up."),
-          (8.2,11.8,"Click Tasks. The tasks drawer opens with the task that needs you first."),
+          (4.6,8.2,"Click Agent. You drill into SPC › a, with live counts; the breadcrumb takes you back up."),
+          (8.2,11.8,"Click Agents. The agents drawer opens with the agent that needs you first."),
           (11.8,17.6,"Click Approve once. The row turns to Working and the needs-you segment leaves the modeline."),
           (17.6,21.2,"Drawer header hints are buttons. Click Close (the same as esc)."),
-          (21.2,D,"Back to editing. Every click showed its key, so the next time is SPC a a, y.")]
+          (21.2,D,"Back to editing. Every click showed its key, so the next time is SPC a l, y.")]
     cap=captions(tl,caps)
     write("Mouse_Video_ModePill.dc.html",board("Mouse video: the mode pill","Mouse video 1","the mode pill, which-key, the tasks drawer (patterns 1 and 6)",win,cap,[c[2] for c in caps],tl))
     return D,caps
@@ -195,7 +197,7 @@ def board_modeline_menubar():
     inner+=layer(tl,[(T_REVIEW+0.2,D)],f'<div style="position:absolute;left:190px;top:{ML_Y+4}px;width:130px;height:22px;background:{MANTLE}"></div><div style="position:absolute;left:196px;top:{ML_Y+7}px;font-size:12px;font-weight:600;color:{TXT}">*minga-review*</div>',z=3)
     # hover tints + tooltips on segments
     NEED=(138,ML_Y+15); CHG=(358,ML_Y+15); ERRS=(1064,ML_Y+15)
-    inner+=tint(tl,[(1.4,3.5)],86,ML_Y+4,100,23); inner+=tooltip(tl,[(2.0,3.5)],86,ML_Y-34,"1 task needs you","SPC a a")
+    inner+=tint(tl,[(1.4,3.5)],86,ML_Y+4,100,23); inner+=tooltip(tl,[(2.0,3.5)],86,ML_Y-34,"1 agent needs you","SPC a l")
     inner+=tint(tl,[(3.6,5.7)],324,ML_Y+4,80,23); inner+=tooltip(tl,[(4.2,5.7)],300,ML_Y-34,"Next Minga change","]h")
     inner+=tint(tl,[(5.8,T_ERR+0.2)],1044,ML_Y+4,44,23,color="rgba(255,255,255,.16)"); inner+=tooltip(tl,[(6.4,T_ERR+0.2)],990,ML_Y-34,"1 error","SPC c x")
     # diagnostics drawer
@@ -220,7 +222,7 @@ def board_modeline_menubar():
     inner+=mbar
     inner+=tint(tl,[(T_MENU-0.1,T_REVIEW+0.2)],26,MB+1,60,22,color="rgba(255,255,255,.18)",radius=4)
     MX=30; MY=MB+26
-    mitems=[("About Minga",None,None),None,("Tasks","SPC a a",None),("Conversation","SPC a v",None),("New Task…","SPC a n",None),("Review Changes","SPC a r",None),("Inspect a Task","SPC a i",None),("Watch Minga","SPC a w",None),None,("Keep Change","SPC a y",None),("Reject Change","SPC a d",None),("Reject All…","SPC a u",None),None,("Queue","SPC a q","›"),("Context","SPC a x","›"),("Session","SPC a S","›"),None,("Stop","SPC a s","⌘."),None,("Settings…",None,"⌘,"),None,("Quit Minga",None,"⌘Q")]
+    mitems=[("About Minga",None,None),None,("Agents","SPC a l",None),("Agent Split","SPC a v",None),("New Agent","SPC a n",None),("New Background Agent…","SPC a t",None),("Review Agent Changes","SPC a r",None),("Inspect subagent","SPC a i",None),None,("Keep Change","SPC a y",None),("Reject Change","SPC a d",None),("Reject All…","SPC a u",None),None,("Queue","SPC a q","›"),("Context","SPC a x","›"),("Agent","SPC a S","›"),None,("Stop","SPC a s","⌘."),None,("Settings…",None,"⌘,"),None,("Quit Minga",None,"⌘Q")]
     rows=[]; y=MY+6; ypos={}
     for it in mitems:
         if it is None:
@@ -231,18 +233,18 @@ def board_modeline_menubar():
         rows.append(f'<div style="position:absolute;left:{MX+5}px;top:{y}px;width:270px;height:22px;font-size:13px;color:#ECEFF4;display:flex;align-items:center;padding-left:12px;box-sizing:border-box">{esc(name)}{s}{k}</div>')
         y+=22
     menu=(f'<div style="position:absolute;left:{MX}px;top:{MY}px;width:280px;height:{y-MY+6}px;border-radius:8px;background:rgba(44,46,60,.97);border:1px solid rgba(255,255,255,.12);box-shadow:0 14px 34px rgba(0,0,0,.55)"></div>'
-          +tint(tl,[(15.0,15.9)],MX+5,ypos["Tasks"],270,22,color=ACCENT,radius=4)
-          +tint(tl,[(15.9,16.7)],MX+5,ypos["Conversation"],270,22,color=ACCENT,radius=4)
-          +tint(tl,[(16.7,17.4)],MX+5,ypos["New Task…"],270,22,color=ACCENT,radius=4)
-          +tint(tl,[(17.4,T_REVIEW+0.15)],MX+5,ypos["Review Changes"],270,22,color=ACCENT,radius=4)
+          +tint(tl,[(15.0,15.9)],MX+5,ypos["Agents"],270,22,color=ACCENT,radius=4)
+          +tint(tl,[(15.9,16.7)],MX+5,ypos["Agent Split"],270,22,color=ACCENT,radius=4)
+          +tint(tl,[(16.7,17.4)],MX+5,ypos["New Background Agent…"],270,22,color=ACCENT,radius=4)
+          +tint(tl,[(17.4,T_REVIEW+0.15)],MX+5,ypos["Review Agent Changes"],270,22,color=ACCENT,radius=4)
           +"".join(rows))
     inner+=layer(tl,[(T_MENU+0.15,T_REVIEW+0.2)],menu,z=60)
-    MENU_MINGA=(56,MB+12); REV=(MX+110,ypos["Review Changes"]+11)
-    pts=[(0,800,240),(1.0,800,240),(1.4,*NEED),(3.6,*CHG),(5.8,*ERRS),(8.2,*ERRS),(9.4,*ROW1),(11.6,*ROW1),(13.0,*MENU_MINGA),(14.4,*MENU_MINGA),(15.0,MX+110,ypos["Tasks"]+11),(15.9,MX+110,ypos["Conversation"]+11),(16.7,MX+110,ypos["New Task…"]+11),(17.4,*REV),(21.0,*REV),(22.4,900,300),(D,900,300)]
+    MENU_MINGA=(56,MB+12); REV=(MX+110,ypos["Review Agent Changes"]+11)
+    pts=[(0,800,240),(1.0,800,240),(1.4,*NEED),(3.6,*CHG),(5.8,*ERRS),(8.2,*ERRS),(9.4,*ROW1),(11.6,*ROW1),(13.0,*MENU_MINGA),(14.4,*MENU_MINGA),(15.0,MX+110,ypos["Agents"]+11),(15.9,MX+110,ypos["Agent Split"]+11),(16.7,MX+110,ypos["New Background Agent…"]+11),(17.4,*REV),(21.0,*REV),(22.4,900,300),(D,900,300)]
     inner+=pointer(tl,pts)+ripples(tl,[(T_ERR,*ERRS),(T_ROW,*ROW1),(T_MENU,*MENU_MINGA),(T_REVIEW,*REV)])
     win=macwin(inner,title_html=title("chrome_state.ex","lib/minga_editor/session"))
     caps=[(0,1.3,"Every modeline segment is a button, and its tooltip teaches the key."),
-          (1.3,3.6,"Hover the needs-you segment: “1 task needs you · SPC a a”. Clicking it would open the tasks drawer."),
+          (1.3,3.6,"Hover the needs-you segment: “1 agent needs you · SPC a l”. Clicking it would open the agents drawer."),
           (3.6,5.8,"Hover change 1/2: “Next Minga change · ]h”."),
           (5.8,9.3,"Hover the error count, then click it. The diagnostics list opens as a drawer."),
           (9.3,12.8,"Click the error. The cursor jumps to line 240; the list stays one click away."),
@@ -275,9 +277,9 @@ def board_actmenu():
     WAIT='<svg width="13" height="13" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="#a5a39e" stroke-width="1.6"/></svg>'
     menu=frappe(menuA(WAIT,"Minga's change 1 of 2","· 4 lines · unreviewed","minga",
         ("decision",[("y","Keep","accept 4 lines","SPC a y",True),("n","Reject","removes 4 lines, restores 1","SPC a d",False)]),
-        [("This change",[("=","Show diff"),("o","Open conversation","","SPC a v")]),
-         ("The symbol",[("g","Go to definition","","SPC c d"),("r","Find references","","SPC c D")]),
-         ("Anywhere",[("l","Copy file:line link"),("?","Ask Minga about this","","SPC a ?")])],
+        [("This change",[("=","Show diff"),("o","Open conversation")]),
+         ("This file",[("l","Copy file:line link")]),
+         ("Anywhere",[("a","Ask Minga about this","","SPC a ?")])],
         w=AW,left=MX,top_px=MY))
     HY=MY+35; HH=46; HW=(AW-4-20-6)//2
     KX=MX+3+10; RX=KX+HW+6
@@ -359,19 +361,21 @@ def board_tui():
     echo_hover=tl.vis([(1.0,1.8)])
     ml+=f'<span class="{echo_hover}" style="position:absolute;left:{cx(1)}px;top:{cy(ER)}px;line-height:{RH}px;color:{SUB0};white-space:pre">Commands · SPC  (click to open)</span>'
     T_PILL=1.8; T_A=4.6; T_TASKS=7.6; T_APP=11.6; T_ESC=15.2
-    WR=24  # which-key panel top row
-    wk_top=box(WR,0,MR-WR,COLS,S2,[(" SPC ",TXT,True),(" and a pause ",OV1,False)],[(" ⌫ back · esc close ",OV1,False)])
-    entries=[[("f","Files ›"),("b","Buffers ›"),("p","Project ›")],[("a","Minga › 1 needs you"),("c","Code › 1 error"),("s","Search ›")],[("w","Windows ›"),("h","Help ›"),("q","Quit and session ›")],[(":","Commands"),(",","Switch file"),("SPC","Find file")]]
-    for ci,col in enumerate(entries):
+    WR=22  # which-key panel top row
+    wk_top=box(WR,0,MR-WR,COLS,S2,[(" SPC Leader ",TXT,True)],[(" ⌫ back · esc close ",OV1,False)])
+    entries=[("Groups",[("a","Agent › 1 needs you"),("s","Search ›"),("c","Code › 1 error"),("f","Files ›"),("b","Buffers ›")]),("",[("w","Windows ›"),("o","Open ›"),("h","Help ›"),("t","Toggles ›"),("q","Quit ›")]),("Often",[("SPC","Find file in project"),(",","Switch file"),("/","Search project"),(":","Execute command")]),("More",[("m","Filetype ›"),("p","Project ›"),("1","Pinned 1"),("2","Pinned 2"),("3","Pinned 3"),("4","Pinned 4"),(";","Eval expression")])]
+    for ci,(heading,col) in enumerate(entries):
+        wk_top+=T(WR+1,3+ci*27,heading,OV1,MANTLE,True)
         for ri,(k,lab) in enumerate(col):
             wk_top+=T(WR+2+ri,3+ci*27,k,MAUVE,MANTLE,True)+T(WR+2+ri,3+ci*27+4,lab,PEACH if "needs" in lab else (RED if "error" in lab else ("#BABBF1" if "›" in lab else TXT)),MANTLE)
-    wk_a=box(WR,0,MR-WR,COLS,S2,[(" SPC ",OV1,False),("› ",OV0,False),("a",MAUVE,True),(" Minga ",TXT,True)],[(" ⌫ back · esc close ",OV1,False)])
-    entries=[[("a","Tasks · 1 needs you"),("n","New task…"),("i","Inspect a task")],[("v","Conversation"),("?","Ask about this"),("q","Queue › · 2")],[("r","Review · 3"),("y","Keep change"),("d","Reject change")],[("s","Stop"),("S","Session ›")]]
-    for ci,col in enumerate(entries):
+    wk_a=box(WR,0,MR-WR,COLS,S2,[(" SPC ",OV1,False),("› ",OV0,False),("a",MAUVE,True),(" Agent ",TXT,True)],[(" ⌫ back · esc close ",OV1,False)])
+    entries=[("Agents",[("l","Agents · 1 needs you"),("t","New background agent"),("i","Inspect subagent"),("s","Stop")]),("Agent",[("n","New agent"),("v","Agent split"),("?","Ask about this"),("e","Rewrite selection"),("q","Queue ›")]),("Changes",[("r","Review agent changes · 2"),("y","Keep Minga change"),("d","Reject Minga change"),("u","Reject all…")]),("More",[("x","Context ›"),("S","Agent ›"),("W","Why this line"),("A","Code autobiography")])]
+    for ci,(heading,col) in enumerate(entries):
+        wk_a+=T(WR+1,3+ci*27,heading,OV1,MANTLE,True)
         for ri,(k,lab) in enumerate(col):
             wk_a+=T(WR+2+ri,3+ci*27,k,MAUVE,MANTLE,True)+T(WR+2+ri,3+ci*27+4,lab,PEACH if "needs" in lab else ("#BABBF1" if "›" in lab else TXT),MANTLE)
     DR=14
-    drawer=box(DR,0,MR-DR,COLS,BLUE,[(" *minga-tasks* ",OV1,False),(" Minga Tasks ",TXT,True),(" ◉ 1  ◐ 1  ○ 1  ◆ 1  ● 1 ",SUB0,False)],[(" ↩ open · x stop · ",OV1,False),("[esc close]",TXT,True),(" ",OV1,False)])
+    drawer=box(DR,0,MR-DR,COLS,BLUE,[(" *minga-tasks* ",OV1,False),(" Agents ",TXT,True),(" ◉ 1  ◐ 1  ○ 1  ◆ 1  ● 1 ",SUB0,False)],[(" ↩ open · x stop · ",OV1,False),("[esc close]",TXT,True),(" ",OV1,False)])
     rb=(T(DR+2,2,"▌",PEACH,MANTLE)+T(DR+2,4,"◉ Add tests for the usage-limit classifier",PEACH,MANTLE)+T(DR+2,60,"Needs you · wants to create a file",PEACH,MANTLE)
         +T(DR+3,6,"Create test/minga_agent/usage_limit_test.exs +86",SUB0,MANTLE)
         +T(DR+4,6,"[y Approve once]",CRUST,BLUE,True)+T(DR+4,24,"[a Always]",TXT,S0)+T(DR+4,36,"[t This turn]",TXT,S0)+T(DR+4,51,"[n Deny]",TXT,S0)
@@ -392,15 +396,15 @@ def board_tui():
         k=tl.vis(segs,fade=0.05)
         return f'<div class="{k}" style="position:absolute;left:{cx(c)}px;top:{cy(r)}px;width:{cx(w)}px;height:{RH}px;background:{color};z-index:30"></div>'
     stage=g+ml
-    stage+=layer(tl,[(T_PILL+0.2,T_A+0.2)],wk_top+bar([(3.2,T_A+0.2)],WR+2,29,24),z=20)
+    stage+=layer(tl,[(T_PILL+0.2,T_A+0.2)],wk_top+bar([(3.2,T_A+0.2)],WR+2,2,24),z=20)
     stage+=layer(tl,[(T_A+0.2,T_TASKS+0.2)],wk_a+bar([(6.2,T_TASKS+0.2)],WR+2,2,24),z=20)
     stage+=layer(tl,[(T_TASKS+0.2,T_ESC+0.2)],drawer,z=20)
     stage+=layer(tl,[(T_TASKS+0.2,T_APP+0.2)],rb,z=21)+layer(tl,[(T_APP+0.2,T_ESC+0.2)],ra,z=21)
     stage+=bar([(13.8,T_ESC+0.2)],MR-1,22,11,color="rgba(255,255,255,.18)")
-    stage+=flash(T_PILL,MR,0,8)+flash(T_A,WR+2,29,24)+flash(T_TASKS,WR+2,2,24)+flash(T_APP,DR+4,6,16)+flash(T_ESC,MR-1,22,11)
+    stage+=flash(T_PILL,MR,0,8)+flash(T_A,WR+2,2,24)+flash(T_TASKS,WR+2,2,24)+flash(T_APP,DR+4,6,16)+flash(T_ESC,MR-1,22,11)
     # pointer: a highlighted cell (terminals have no pointer sprite), cell-snapped
     def P(r,c): return (round(cx(c),1),cy(r))
-    pts=[(0,*P(6,70)),(1.0,*P(6,70)),(1.2,*P(MR,3)),(2.6,*P(MR,3)),(3.2,*P(WR+2,32)),(5.0,*P(WR+2,32)),(6.2,*P(WR+2,5)),(8.0,*P(WR+2,5)),(10.2,*P(DR+4,9)),(12.0,*P(DR+4,9)),(13.8,*P(MR-1,25)),(15.6,*P(MR-1,25)),(16.4,*P(6,70)),(D,*P(6,70))]
+    pts=[(0,*P(6,70)),(1.0,*P(6,70)),(1.2,*P(MR,3)),(2.6,*P(MR,3)),(3.2,*P(WR+2,5)),(5.0,*P(WR+2,5)),(6.2,*P(WR+2,5)),(8.0,*P(WR+2,5)),(10.2,*P(DR+4,9)),(12.0,*P(DR+4,9)),(13.8,*P(MR-1,25)),(15.6,*P(MR-1,25)),(16.4,*P(6,70)),(D,*P(6,70))]
     pc=tl.path(pts,step=True)
     stage+=f'<div class="{pc}" style="position:absolute;left:0;top:0;width:{CW}px;height:{RH}px;background:{PEACH};opacity:.85;mix-blend-mode:screen;z-index:99;box-shadow:0 0 0 1px {PEACH}"></div>'
     term_w=cx(COLS)+28; term_h=cy(ROWS)+46
@@ -416,9 +420,9 @@ def board_tui():
            f'<div style="margin-top:8px">Chips are bracketed: <span style="font-family:\'SF Mono\',Menlo,monospace;color:{TXT}">[y Approve once]</span>.</div></div>')
     caps=[(0,1.0,"Plain editing in the terminal."),
           (1.0,2.0,"Hover the mode pill: the echo line names it. Click it."),
-          (2.0,4.8,"Which-key opens. Click Minga."),
-          (4.8,7.8,"SPC › a. Click Tasks."),
-          (7.8,11.8,"The tasks drawer. Click the [y Approve once] chip."),
+          (2.0,4.8,"Which-key opens. Click Agent."),
+          (4.8,7.8,"SPC › a. Click Agents."),
+          (7.8,11.8,"The agents drawer. Click the [y Approve once] chip."),
           (11.8,15.4,"The row turns to Working. Click [esc close] in the border."),
           (15.4,D,"Same flow as macOS, cell by cell.")]
     cap=captions(tl,caps)

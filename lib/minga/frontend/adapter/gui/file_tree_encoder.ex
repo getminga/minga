@@ -16,7 +16,7 @@ defmodule Minga.Frontend.Adapter.GUI.FileTreeEncoder do
   @type fingerprint ::
           ready_fingerprint()
           | {:file_tree_state, non_neg_integer(), String.t(), non_neg_integer(), term(),
-             boolean(), term()}
+             boolean(), term(), term()}
 
   @spec encode(FileTree.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%FileTree{status: status} = model, %Caches{} = caches)
@@ -71,6 +71,7 @@ defmodule Minga.Frontend.Adapter.GUI.FileTreeEncoder do
       model.rows
       |> Enum.reduce(writer, fn row, acc -> encode_row(row, root, model, acc) end)
       |> encode_empty(model.empty)
+      |> encode_close_hint(model.close_hint)
       |> Writer.finish()
 
     :gui_file_tree
@@ -80,13 +81,28 @@ defmodule Minga.Frontend.Adapter.GUI.FileTreeEncoder do
     |> Writer.finish()
   end
 
-  # An empty folder's payload ends with its empty_list after the (zero) rows.
+  # An empty folder's payload ends with its empty list and separate close hint after the (zero) rows.
   @spec encode_empty(Writer.t(), Minga.RenderModel.UI.EmptyList.t() | nil) :: Writer.t()
   defp encode_empty(writer, nil), do: writer
 
   defp encode_empty(writer, empty),
     do:
       Writer.append(writer, Minga.Protocol.Encode.encode_empty_list(EmptyListWire.to_wire(empty)))
+
+  @spec encode_close_hint(Writer.t(), Minga.RenderModel.UI.EmptyList.Action.t() | nil) ::
+          Writer.t()
+  defp encode_close_hint(writer, nil), do: writer
+
+  defp encode_close_hint(writer, hint) do
+    Writer.append(
+      writer,
+      Minga.Protocol.Encode.encode_empty_list_action(%{
+        id: hint.id,
+        key: hint.key,
+        label: hint.label
+      })
+    )
+  end
 
   @spec encode_selection_command(FileTree.t()) :: binary()
   defp encode_selection_command(%FileTree{} = model) do
@@ -110,7 +126,7 @@ defmodule Minga.Frontend.Adapter.GUI.FileTreeEncoder do
   @spec fingerprint(FileTree.t()) :: fingerprint()
   defp fingerprint(%FileTree{} = model) do
     {:file_tree_state, model.generation, model.root_path || "", model.tree_width, model.status,
-     model.focused?, model.empty}
+     model.focused?, model.empty, model.close_hint}
   end
 
   @spec ready_structural_fingerprint(FileTree.t()) :: non_neg_integer()

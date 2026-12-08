@@ -35,7 +35,7 @@ struct ProtocolCommandSizeTests {
     }
 
     @Test func unknownHighOpcodeFailsClosed() {
-        #expect(commandSize([0xB7, 0x00, 0x02, 0xAA, 0xBB]) == .unknown)
+        #expect(commandSize([0xB8, 0x00, 0x02, 0xAA, 0xBB]) == .unknown)
     }
 
     @Test func reportsTruncatedPayload() {
@@ -44,7 +44,7 @@ struct ProtocolCommandSizeTests {
     }
 
     @Test func decodeCommandsRejectsGeneratedSizedUnknownOpcode() {
-        let payload = Data([0xB7, 0x00, 0x02, 0xAA, 0xBB, OP_COMMIT_FRAME, 0, 0, 0, 0, 0, 0, 0, 0])
+        let payload = Data([0xB8, 0x00, 0x02, 0xAA, 0xBB, OP_COMMIT_FRAME, 0, 0, 0, 0, 0, 0, 0, 0])
         #expect(throws: ProtocolDecodeError.self) {
             try decodeCommands(from: payload) { _ in }
         }

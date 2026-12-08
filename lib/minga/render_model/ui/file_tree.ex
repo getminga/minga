@@ -18,7 +18,8 @@ defmodule Minga.RenderModel.UI.FileTree do
           local_navigation?: boolean(),
           selected_id: String.t(),
           rows: [Row.t()],
-          empty: Minga.RenderModel.UI.EmptyList.t() | nil
+          empty: Minga.RenderModel.UI.EmptyList.t() | nil,
+          close_hint: Minga.RenderModel.UI.EmptyList.Action.t() | nil
         }
 
   defstruct root_path: nil,
@@ -29,5 +30,6 @@ defmodule Minga.RenderModel.UI.FileTree do
             local_navigation?: false,
             selected_id: "",
             rows: [],
-            empty: nil
+            empty: nil,
+            close_hint: nil
 end

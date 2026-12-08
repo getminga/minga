@@ -24,6 +24,7 @@ nonisolated public enum SemanticItemSurface: UInt8, Equatable, Sendable {
     case commandCompletion = 4
     case timeline = 5
     case review = 6
+    case agentPromptCompletion = 7
 }
 
 /// Exact presented chrome targets that can request a BEAM-owned menu.
@@ -69,16 +70,27 @@ nonisolated public struct EditorTextTarget: Equatable, Sendable {
     }
 }
 
+/// Where files were dropped. The BEAM decides what the drop means there.
+nonisolated public enum DropFilesTarget: Equatable, Sendable {
+    /// A text position in a displayed pane, named as a click names one; the composer is window 65534.
+    case text(EditorTextTarget)
+    /// The agent transcript: the BEAM attaches at the composer's cursor.
+    case agentTranscript
+}
+
+/// What the user did to an inline object the frontend drew, such as a composer image capsule.
+nonisolated public enum InlineObjectIntent: Equatable, Sendable {
+    case open
+    case remove
+    /// Show the act menu for the object.
+    case actMenu
+    /// Move the object to the landing text position.
+    case move(EditorTextTarget)
+}
+
 nonisolated public enum TextPresentationState: UInt8, Equatable, Sendable {
     case discarded = 0
     case active = 1
-}
-/// Semantic tool-approval decisions; wire values belong to the generated protocol.
-nonisolated public enum AgentApprovalDecision: Equatable, Sendable {
-    case approve
-    case approveSession
-    case approveTurn
-    case reject
 }
 
 
@@ -168,13 +180,17 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case agentComposerQueue(generation: UInt64, offer: UInt64, followUp: Bool, target: AgentQueueTarget)
     case agentQueueAction(Wire.AgentQueue.Action, origin: Wire.AgentQueue.Origin, row: Wire.AgentQueue.RowIdentity?, removed: Wire.AgentQueue.RowIdentity?)
     case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
-    case agentOpenQuestion(offer: UInt64)
+    case agentQuestionAction(offer: UInt64, step: UInt8, action: AgentQuestionOffer.Action, index: UInt8)
     case agentStopTurn(AgentStopTarget)
     case agentContinueTurn(AgentStopTarget)
     /// Runs the remedy the displayed failed Agent start offers; the BEAM ignores it once the tab no longer offers it.
     case agentStartRemedy(AgentStartRemedy.Kind)
     case executeCommand(name: String)
     case openFile(path: String)
+    /// Files dropped at `target`; the BEAM answers `dropID` with gui_drop_result.
+    case dropFiles(dropID: UInt32, target: DropFilesTarget, paths: [String])
+    /// An action on the inline object the BEAM named `objectID` in the row it sent.
+    case inlineObjectAction(objectID: UInt32, intent: InlineObjectIntent)
     case gitStageFile(GitStatusEntryTarget)
     case gitUnstageFile(GitStatusEntryTarget)
     case gitDiscardFile(GitStatusEntryTarget)

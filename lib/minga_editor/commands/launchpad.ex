@@ -197,7 +197,7 @@ defmodule MingaEditor.Commands.Launchpad do
     } =
       state
 
-    if Enum.any?(Launchpad.tasks(tasks, conversations, home), &match?({^id, _entry}, &1)),
+    if Enum.any?(Launchpad.tasks(tasks, conversations, home), &match?({^id, _entry, _root}, &1)),
       do: MingaEditor.State.Conversations.open_in_split(state, id),
       else: state
   end

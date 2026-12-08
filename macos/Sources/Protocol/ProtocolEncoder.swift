@@ -274,7 +274,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
         case .agentQueueAction(let action, let origin, let row, let removed):
             let validTargets: Bool = switch action {
             case .select, .remove, .edit: row?.isValid == true && removed == nil
-            case .pasteAfter, .pasteBefore: row?.isValid == true && removed?.isValid == true
+            case .pasteAfter, .pasteBefore: row?.isValid != false && removed?.isValid == true
             case .close, .composer: row == nil && removed == nil
             }
             guard validTargets, !origin.recordID.isEmpty else {
@@ -290,7 +290,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             }
             guard valid, windowID != 0 else { return .invalidPayload("Subagent peek requires a displayed target") }
             return firstOversizedString(in: [displayed, target], limit: Int(UInt16.max))
-        case .agentOpenQuestion(let offer):
+        case .agentQuestionAction(let offer, _, _, _):
             return offer == 0 ? .invalidPayload("Agent question requires a displayed offer") : nil
         case .agentStopTurn(let target), .agentContinueTurn(let target):
             guard !target.sessionID.isEmpty, !target.requestID.isEmpty else {
@@ -307,6 +307,21 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
                 ?? oversizedString(toolCallId, limit: Int(UInt16.max))
         case .openFile(let path):
             return oversizedString(path, limit: Int(UInt16.max))
+        case .dropFiles(_, let target, let paths):
+            if case .text(let position) = target, position.windowID == 0 {
+                return .invalidPayload("A drop on text requires a displayed window")
+            }
+            guard !paths.isEmpty else { return .invalidPayload("A drop requires at least one path") }
+            if paths.count > Int(UInt16.max) {
+                return .collectionTooLarge(limitCount: Int(UInt16.max), attemptedCount: paths.count)
+            }
+            return firstOversizedString(in: paths, limit: Int(UInt16.max))
+        case .inlineObjectAction(let objectID, let intent):
+            guard objectID != 0 else { return .invalidPayload("An inline object action requires a displayed object") }
+            if case .move(let position) = intent, position.windowID == 0 {
+                return .invalidPayload("Moving an inline object requires a displayed landing position")
+            }
+            return nil
         case .gitCommit(let panelID, let message), .gitCommitAmend(let panelID, let message):
             guard panelID != 0 else { return .invalidPayload("Git action requires a displayed panel") }
             return oversizedString(message, limit: Int(UInt16.max))
@@ -537,6 +552,8 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             case .approveSession: .approveSession
             case .approveTurn: .approveTurn
             case .reject: .reject
+            case .approveRuleSession: .approveRuleSession
+            case .approveRuleProject: .approveRuleProject
             }
             var buf = Data([OP_GUI_ACTION, GUI_ACTION_AGENT_TOOL_APPROVAL])
             appendString16(&buf, sessionId)
@@ -594,11 +611,14 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             writeU32(&buf, offset, row)
             writeU32(&buf, offset + 4, column)
             writeFrame(buf)
-        case .agentOpenQuestion(let offer):
-            var buf = Data(count: 10)
+        case .agentQuestionAction(let offer, let step, let action, let index):
+            var buf = Data(count: 13)
             buf[0] = OP_GUI_ACTION
-            buf[1] = GUI_ACTION_AGENT_OPEN_QUESTION
+            buf[1] = GUI_ACTION_AGENT_QUESTION_ACTION
             writeU64(&buf, 2, offer)
+            buf[10] = step
+            buf[11] = action.rawValue
+            buf[12] = index
             writeFrame(buf)
         case .agentStartRemedy(let kind):
             writeFrame(Data([OP_GUI_ACTION, GUI_ACTION_AGENT_START_REMEDY, kind.rawValue]))
@@ -614,6 +634,8 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             writeFrame(buf)
         case .executeCommand(let name): encodeExecuteCommand(name: name)
         case .openFile(let path): encodeOpenFile(path: path)
+        case .dropFiles(let dropID, let target, let paths): encodeDropFiles(dropID: dropID, target: target, paths: paths)
+        case .inlineObjectAction(let objectID, let intent): encodeInlineObjectAction(objectID: objectID, intent: intent)
         case .gitStageFile(let target): encodeGitEntryAction(GUI_ACTION_GIT_STAGE_FILE, target)
         case .gitUnstageFile(let target): encodeGitEntryAction(GUI_ACTION_GIT_UNSTAGE_FILE, target)
         case .gitDiscardFile(let target): encodeGitEntryAction(GUI_ACTION_GIT_DISCARD_FILE, target)
@@ -1363,6 +1385,51 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
     }
 
     /// Send a gui_action: open_file. Layout: opcode(1) + action_type(1) + path_len(2) + path(path_len).
+    /// gui_action drop_files: drop_id(u32), target(u8) and, for a text position, the position as editor_text_event names it;
+    /// then path_count(u16) and each path(string16).
+    private func encodeDropFiles(dropID: UInt32, target: DropFilesTarget, paths: [String]) {
+        var buf = Data([OP_GUI_ACTION, GUI_ACTION_DROP_FILES, 0, 0, 0, 0])
+        writeU32(&buf, 2, dropID)
+        switch target {
+        case .text(let position):
+            buf.append(0)
+            appendTextPosition(&buf, position)
+        case .agentTranscript:
+            buf.append(1)
+        }
+        appendU16(&buf, UInt16(paths.count))
+        for path in paths {
+            appendString16(&buf, path)
+        }
+        writeFrame(buf)
+    }
+
+    /// gui_action inline_object_action: object_id(u32), action(u8) (0 open, 1 remove, 2 act menu, 3 move), and a move's landing position.
+    private func encodeInlineObjectAction(objectID: UInt32, intent: InlineObjectIntent) {
+        var buf = Data([OP_GUI_ACTION, GUI_ACTION_INLINE_OBJECT_ACTION, 0, 0, 0, 0])
+        writeU32(&buf, 2, objectID)
+        switch intent {
+        case .open: buf.append(0)
+        case .remove: buf.append(1)
+        case .actMenu: buf.append(2)
+        case .move(let position):
+            buf.append(3)
+            appendTextPosition(&buf, position)
+        }
+        writeFrame(buf)
+    }
+
+    /// A text position as editor_text_event names it: window_id(u16), presentation_id(u64), row_index(u32), row_id(u64), utf16_offset(u32).
+    private func appendTextPosition(_ buf: inout Data, _ position: EditorTextTarget) {
+        let offset = buf.count
+        buf.count += 26
+        writeU16(&buf, offset, position.windowID)
+        writeU64(&buf, offset + 2, position.presentationID)
+        writeU32(&buf, offset + 10, position.rowIndex)
+        writeU64(&buf, offset + 14, position.rowID)
+        writeU32(&buf, offset + 22, position.utf16Offset)
+    }
+
     private func encodeOpenFile(path: String) {
         let utf8 = Array(path.utf8)
         let pathLen = utf8.count

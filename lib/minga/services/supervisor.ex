@@ -55,6 +55,7 @@ defmodule Minga.Services.Supervisor do
       ├── Minga.Project                      Project root detection, file cache
       └── MingaAgent.SessionManager          Session ID → PID registry, lifecycle events
       └── MingaAgent.ReactiveDiagnostics     Opt-in saved-file LSP error suggestions
+      └── Minga.Remote.Maintenance           Periodic headless release and session retention cleanup
 
   MingaAgent.Supervisor was promoted to a top-level peer of Minga.Supervisor
   (between Services and Runtime) to support headless operation.
@@ -130,7 +131,8 @@ defmodule Minga.Services.Supervisor do
         {Minga.Project, startup_directory: Keyword.get(opts, :startup_directory)}
       ),
       StartupTimer.timed_child_spec(:svc_session_manager, MingaAgent.SessionManager),
-      StartupTimer.timed_child_spec(:svc_reactive_diag, MingaAgent.ReactiveDiagnostics)
+      StartupTimer.timed_child_spec(:svc_reactive_diag, MingaAgent.ReactiveDiagnostics),
+      StartupTimer.timed_child_spec(:svc_remote_maintenance, Minga.Remote.Maintenance)
     ]
 
     Supervisor.init(children, strategy: :rest_for_one)

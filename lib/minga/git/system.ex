@@ -34,6 +34,88 @@ defmodule Minga.Git.System do
   end
 
   @impl true
+  @spec worktrees(String.t()) :: [String.t()]
+  def worktrees(root) do
+    case git_cmd(["worktree", "list", "--porcelain", "-z"], cd: root, stderr_to_stdout: true) do
+      {output, 0} ->
+        for record <- :binary.split(output, <<0, 0>>, [:global, :trim_all]),
+            ["worktree " <> path | attributes] <- [:binary.split(record, <<0>>, [:global])],
+            not Enum.any?(attributes, &(&1 == "bare" or String.starts_with?(&1, "prunable"))),
+            Path.type(path) == :absolute,
+            do: path
+
+      _ ->
+        []
+    end
+  rescue
+    _ -> []
+  end
+
+  @impl true
+  @spec add_worktree(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def add_worktree(git_root, worktree_path, opts \\ []) do
+    File.mkdir_p!(Path.dirname(worktree_path))
+    base = Keyword.get(opts, :base, "HEAD")
+
+    args =
+      case Keyword.get(opts, :branch) do
+        branch when is_binary(branch) and branch != "" ->
+          ["worktree", "add", "-b", branch, "--", worktree_path, base]
+
+        _ ->
+          ["worktree", "add", "--detach", "--", worktree_path, base]
+      end
+
+    case git_cmd(args, cd: git_root, stderr_to_stdout: true, timeout_ms: 30_000) do
+      {_output, 0} ->
+        {:ok, worktree_path}
+
+      {output, _status} ->
+        {:error, "git worktree add failed: #{String.trim(output)}"}
+    end
+  rescue
+    e in [ErlangError, ArgumentError, File.Error] ->
+      {:error, "git worktree add error: #{Exception.message(e)}"}
+  end
+
+  @impl true
+  @spec remove_worktree(String.t(), String.t(), keyword()) :: :ok | {:error, String.t()}
+  def remove_worktree(git_root, worktree_path, opts \\ []) do
+    force? = Keyword.get(opts, :force, true)
+
+    args =
+      if force?,
+        do: ["worktree", "remove", "--force", "--", worktree_path],
+        else: ["worktree", "remove", "--", worktree_path]
+
+    case git_cmd(args, cd: git_root, stderr_to_stdout: true, timeout_ms: 15_000) do
+      {_output, 0} ->
+        maybe_delete_branch(git_root, Keyword.get(opts, :branch))
+
+      {output, _status} ->
+        {:error, "git worktree remove failed: #{String.trim(output)}"}
+    end
+  rescue
+    e in [ErlangError, ArgumentError] ->
+      {:error, "git worktree remove error: #{Exception.message(e)}"}
+  end
+
+  @spec maybe_delete_branch(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
+  defp maybe_delete_branch(git_root, branch) when is_binary(branch) and branch != "" do
+    case git_cmd(["branch", "-D", "--", branch],
+           cd: git_root,
+           stderr_to_stdout: true,
+           timeout_ms: 15_000
+         ) do
+      {_output, 0} -> :ok
+      {output, _status} -> {:error, "git branch delete failed: #{String.trim(output)}"}
+    end
+  end
+
+  defp maybe_delete_branch(_git_root, _branch), do: :ok
+
+  @impl true
   @spec show_head(String.t(), String.t()) :: {:ok, String.t()} | :error
   def show_head(git_root, relative_path) when is_binary(git_root) and is_binary(relative_path) do
     case git_cmd(["show", "HEAD:#{relative_path}", "--"],
@@ -286,8 +368,8 @@ defmodule Minga.Git.System do
           {:ok, [Minga.Git.log_entry()]} | {:error, String.t()}
   defp read_log(git_root, count, skip, revision, path) do
     format = "%H%x1f%h%x1f%an%x1f%cr%x1f%s"
-    args = ["log", "--format=#{format}", "-n", "#{count}", "--skip=#{skip}", revision, "--"]
-    args = if path, do: args ++ [path], else: args
+    options = ["log", "--format=#{format}", "-n", "#{count}", "--skip=#{skip}", revision]
+    args = Enum.concat(options, ["--" | List.wrap(path)])
 
     case git_cmd(args, cd: git_root, stderr_to_stdout: true) do
       {output, 0} ->
@@ -329,14 +411,10 @@ defmodule Minga.Git.System do
     args = if Keyword.get(opts, :amend, false), do: Enum.concat(args, ["--amend"]), else: args
 
     case git_cmd(args, cd: git_root, stderr_to_stdout: true) do
-      {output, 0} ->
-        short_hash =
-          case Regex.run(~r"\[[\w/.-]+ ([a-f0-9]+)\]", output) do
-            [_, hash] -> hash
-            _ -> "unknown"
-          end
-
-        {:ok, short_hash}
+      {_output, 0} ->
+        # Ask git for the new HEAD instead of parsing the summary line, whose shape varies:
+        # "[main (root-commit) abc1234]" on a first commit, "[detached HEAD abc1234]" off a branch.
+        {:ok, committed_short_hash(git_root)}
 
       {output, _} ->
         {:error, "git commit failed: #{String.trim(output)}"}
@@ -345,16 +423,36 @@ defmodule Minga.Git.System do
     e in [ErlangError, ArgumentError] -> {:error, "git commit error: #{Exception.message(e)}"}
   end
 
+  @spec committed_short_hash(String.t()) :: String.t()
+  defp committed_short_hash(git_root) do
+    case git_cmd(["rev-parse", "--short", "HEAD"], cd: git_root, stderr_to_stdout: true) do
+      {hash, 0} -> String.trim(hash)
+      {_output, _status} -> "unknown"
+    end
+  end
+
   @impl true
   @spec head_commit(String.t()) :: {:ok, {String.t(), String.t()}} | :error
   def head_commit(git_root) when is_binary(git_root) do
-    case git_cmd(["log", "-1", "--format=%H%x00%B", "HEAD", "--"],
+    case head_commit_with_time(git_root) do
+      {:ok, {oid, message, _at}} -> {:ok, {oid, message}}
+      :error -> :error
+    end
+  end
+
+  @impl true
+  @spec head_commit_with_time(String.t()) :: {:ok, {String.t(), String.t(), integer()}} | :error
+  def head_commit_with_time(git_root) when is_binary(git_root) do
+    case git_cmd(["log", "-1", "--format=%H%x00%ct%x00%B", "HEAD", "--"],
            cd: git_root,
            stderr_to_stdout: true
          ) do
       {output, 0} ->
-        case :binary.split(output, <<0>>) do
-          [oid, message] when byte_size(oid) in [40, 64] -> {:ok, {oid, String.trim(message)}}
+        with [oid, timestamp, message] when byte_size(oid) in [40, 64] <-
+               :binary.split(output, <<0>>, [:global]),
+             {at, ""} <- Integer.parse(timestamp) do
+          {:ok, {oid, String.trim(message), at}}
+        else
           _malformed -> :error
         end
 
@@ -979,10 +1077,30 @@ defmodule Minga.Git.System do
 
     case System.find_executable("git") do
       nil -> {"git executable not found", 127}
-      executable -> run_cmd_with_timeout(executable, args, cmd_opts, timeout_ms)
+      executable -> run_confined(executable, args, cmd_opts, timeout_ms)
     end
   rescue
     e in [ErlangError, ArgumentError] -> {Exception.message(e), 1}
+  end
+
+  # An agent-invoked call (see `Minga.Git.confined/2`) has its argument vector rewritten to run under the sandbox.
+  # A refusal runs nothing.
+  @spec run_confined(String.t(), [String.t()], keyword(), pos_integer()) ::
+          {String.t(), non_neg_integer()}
+  defp run_confined(executable, args, opts, timeout_ms) do
+    case Process.get(:minga_git_confinement) do
+      nil ->
+        run_cmd_with_timeout(executable, args, opts, timeout_ms)
+
+      confinement ->
+        case confinement.([executable | args]) do
+          {:ok, [confined_executable | confined_args]} ->
+            run_cmd_with_timeout(confined_executable, confined_args, opts, timeout_ms)
+
+          {:error, message} ->
+            {message, 126}
+        end
+    end
   end
 
   @spec run_cmd_with_timeout(String.t(), [String.t()], keyword(), pos_integer()) ::

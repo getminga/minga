@@ -258,6 +258,7 @@ public final class FileTreeState {
     public var errorReason: String = ""
     /// The empty-folder anatomy when the tree's folder has nothing in it: what happened and the next steps.
     public var empty: Wire.EmptyList? = nil
+    public var closeHint: Wire.EmptyListAction? = nil
     /// Project root path sent by the BEAM (e.g., "/Users/foo/myproject").
     public var projectRoot: String = ""
     /// Index of the entry currently being edited, or nil if no editing is active.
@@ -281,9 +282,11 @@ public final class FileTreeState {
         rawEntries: [Wire.FileTreeEntry],
         treeState: UInt8 = FileTreeVisibilityState.ready.rawValue,
         errorReason: String = "",
-        empty: Wire.EmptyList? = nil
+        empty: Wire.EmptyList? = nil,
+        closeHint: Wire.EmptyListAction? = nil
     ) {
         self.empty = empty
+        self.closeHint = closeHint
         let decodedState = FileTreeVisibilityState(rawValue: treeState) ?? .ready
         self.version = version
         self.generation = generation
@@ -423,6 +426,7 @@ public final class FileTreeState {
         treeState = .hidden
         errorReason = ""
         empty = nil
+        closeHint = nil
         entries = []
         selectedId = ""
         committedSelectedId = ""

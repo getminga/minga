@@ -105,6 +105,45 @@ defmodule Minga.Project.WriteTargetTest do
     assert File.dir?(Path.join(project, "sub"))
   end
 
+  test "Git metadata is never an eligible write, removal or workspace edit target", %{
+    project: project
+  } do
+    File.mkdir_p!(Path.join(project, ".git/worktrees/example"))
+    File.write!(Path.join(project, ".git/config"), "fixture\n")
+    File.ln_s!(".git/config", Path.join(project, "config-alias"))
+
+    for path <- [".git/config", ".GIT/config", ".git/worktrees/example/gitdir", "config-alias"] do
+      assert {:error, :git_metadata} = WriteTarget.write_path(project, path, @file_system)
+      assert {:error, :git_metadata} = WriteTarget.remove_path(project, path, @file_system)
+
+      assert {:error, :git_metadata} =
+               WriteTarget.relative_path(project, Path.join(project, path), @file_system)
+    end
+
+    assert File.read!(Path.join(project, ".git/config")) == "fixture\n"
+  end
+
+  test "metadata directories named by a checkout pointer and its common directory remain protected",
+       %{project: project} do
+    File.mkdir_p!(Path.join(project, "metadata"))
+    File.mkdir_p!(Path.join(project, "shared-metadata"))
+    File.write!(Path.join(project, ".git"), "gitdir: metadata\n")
+    File.write!(Path.join(project, "metadata/commondir"), "../shared-metadata\n")
+
+    for path <- [".git", "metadata/config", "shared-metadata/config"] do
+      assert {:error, :git_metadata} = WriteTarget.write_path(project, path, @file_system)
+      assert {:error, :git_metadata} = WriteTarget.remove_path(project, path, @file_system)
+
+      assert {:error, :git_metadata} =
+               WriteTarget.relative_path(project, Path.join(project, path), @file_system)
+    end
+
+    assert {:error, :git_metadata} =
+             WriteTarget.write_path(Path.join(project, "metadata"), "config", @file_system)
+
+    assert {:ok, _} = WriteTarget.write_path(project, "sub/file.txt", @file_system)
+  end
+
   describe "relative_path/3" do
     test "maps an absolute path to its real project-relative and real paths, even through a symlinked root",
          %{project: project, real_project: real_project, dir: dir} do

@@ -153,9 +153,12 @@ defmodule Minga.Test.KeyGrammar do
                              do: [agent_start_remedy: remedy]
 
   # Contexts a scope keymap is evaluated under.
-  # The Agent scope adds a remedy binding while a failed start offers one, the picker adds ⌃V for sources whose selection shows in the focused window and ⌃T for sources of files that can be pinned, and a prompt with a list adds list movement; other scopes ignore the context.
+  # The Agent scope adds a remedy binding while a failed start offers one, the picker adds ⌃V for sources whose selection shows in the focused window and ⌃T for sources of files that can be pinned, a prompt with a list adds list movement, and Tasks adds recovery bindings in its output view; other scopes ignore the context.
   @scope_contexts [[] | @start_remedy_contexts] ++
-                    [[picker_split: true, picker_pin: true, prompt_list: true]]
+                    [
+                      [picker_split: true, picker_pin: true, prompt_list: true],
+                      [tasks_view: {:output, "task"}]
+                    ]
 
   # ── Overlays ────────────────────────────────────────────────────────────────
   #
@@ -177,14 +180,24 @@ defmodule Minga.Test.KeyGrammar do
     {{?v, @ctrl}, [:picker], :any, "⌃V opens the selection in a vertical split (Telescope)"},
     {{?t, @ctrl}, [:picker], [:picker_toggle_pin], "⌃T pins or unpins the selection (Telescope)"},
     {{?q, @ctrl}, [:picker], [:picker_quickfix], "⌃Q sends the results to quickfix (Telescope)"},
-    {{@enter, @alt}, [:typing], [:agent_queue_follow_up],
-     "⌥↩ queues the next message in the composer"},
+    {{@enter, @alt}, [:typing], [:agent_insert_newline, :agent_queue_follow_up],
+     "⌥↩ adds a new line in the composer, or queues with :chat_enter_sends off"},
+    {{@enter, @ctrl}, [:typing], [:agent_submit_or_newline],
+     "⌃↩ sends now, steering a working turn, while ↩ queues (Claude Code)"},
+    {{?x, @ctrl}, [:typing], [:agent_submit_or_newline],
+     "⌃X ⌃S sends now from any terminal (Claude Code's fallback for ⌃↩)"},
+    {{?s, @ctrl}, [:typing], [:agent_submit_or_newline],
+     "⌃X ⌃S sends now from any terminal (Claude Code's fallback for ⌃↩)"},
     {{?\\, @ctrl}, [:terminal], :any, "⌃\\ ⌃N leaves TERMINAL mode (Vim, Neovim)"},
     {{?n, @ctrl}, [:terminal], :any, "⌃\\ ⌃N leaves TERMINAL mode (Vim, Neovim)"},
     {{?., @ctrl},
      [:leader, :vim_source, :vim_text, :special, :special_cua, :typing, :picker, :terminal], :any,
      "⌃. opens the act menu (Embark)"}
   ]
+
+  @doc "The built-in classification of each `{scope, vim state}` into its grammar context."
+  @spec contexts() :: %{{scope(), atom()} => context()}
+  def contexts, do: @contexts
 
   @doc "The rule 4 allow-list: `{key, contexts, allowed commands or :any, why}`."
   @spec modifier_conventions() :: [{key(), [context()], [term()] | :any, String.t()}]
@@ -297,12 +310,16 @@ defmodule Minga.Test.KeyGrammar do
 
   # ── Inventory ───────────────────────────────────────────────────────────────
 
-  @doc "Every built-in binding: leader, Vim normal, every built-in scope and vim state, overlays, and consulted keymaps."
-  @spec inventory() :: [binding()]
-  def inventory do
+  @doc """
+  Every built-in binding: leader, Vim normal, every built-in scope and vim state, overlays, and consulted keymaps.
+
+  `settings` are keymap context entries that stand for user options, such as `chat_enter_sends: false`; every scope keymap is evaluated with them, so each setting's keymap can be checked on its own.
+  """
+  @spec inventory(keyword()) :: [binding()]
+  def inventory(settings \\ []) do
     leader_bindings() ++
       vim_normal_bindings() ++
-      scope_bindings() ++ overlay_bindings() ++ composer_remedy_bindings()
+      scope_bindings(settings) ++ overlay_bindings() ++ composer_remedy_bindings(settings)
   end
 
   @doc "Scope and vim state pairs in the inventory that have no grammar context."
@@ -360,8 +377,8 @@ defmodule Minga.Test.KeyGrammar do
 
   defp prefix_marker?(_command), do: false
 
-  @spec scope_bindings() :: [binding()]
-  defp scope_bindings do
+  @spec scope_bindings(keyword()) :: [binding()]
+  defp scope_bindings(settings) do
     Enum.flat_map(ScopeRegistry.builtin_modules(), fn module ->
       scope = module.name()
       shared = walk(module.shared_keymap())
@@ -369,12 +386,13 @@ defmodule Minga.Test.KeyGrammar do
       Enum.flat_map(@scope_states, fn state ->
         effective =
           @scope_contexts
-          |> Enum.flat_map(fn context -> walk(module.keymap(state, context)) end)
+          |> Enum.flat_map(fn context -> walk(module.keymap(state, context ++ settings)) end)
           |> Kernel.++(shared)
           |> Enum.uniq()
           |> Enum.map(fn {keys, command} -> effective(scope, state, keys, command) end)
 
-        effective ++ shadowed_group_bindings(module, state, :none, module.keymap(state, []))
+        effective ++
+          shadowed_group_bindings(module, state, :none, module.keymap(state, settings))
       end)
     end)
   end
@@ -405,10 +423,10 @@ defmodule Minga.Test.KeyGrammar do
 
   # The Vim composer runs a failed start's remedy before Vim editing, outside the Agent scope's `keymap/2`
   # (`MingaEditor.Input.AgentPanel.dispatch_composer_normal_key/3`), so its keys belong to agent/input_normal.
-  @spec composer_remedy_bindings() :: [binding()]
-  defp composer_remedy_bindings do
+  @spec composer_remedy_bindings(keyword()) :: [binding()]
+  defp composer_remedy_bindings(settings) do
     for context <- @start_remedy_contexts,
-        {keys, command} <- walk(AgentScope.start_remedy_keymap(:composer, context)),
+        {keys, command} <- walk(AgentScope.start_remedy_keymap(:composer, context ++ settings)),
         uniq: true,
         do: effective(:agent, :input_normal, keys, command)
   end
@@ -496,14 +514,23 @@ defmodule Minga.Test.KeyGrammar do
   Classifies an inventory against the grammar rules and the Doom conventions.
 
   `contexts` maps each `{scope, vim state}` to its grammar context and defaults to the built-in classification. Tests pass their own map to classify synthetic bindings, for example a live prompt that no built-in scope declares yet.
+
+  `reference` is the keymap a platform key is compared with when it aliases a plain key: the built-in default keymap unless given. A check of one setting's keymap, such as `inventory(chat_enter_sends: false)`, passes that inventory, so ⌘↩ is compared with ↩ under the same setting.
   """
-  @spec violations([binding()], [doom_row()], %{{scope(), atom()} => context()}) :: [violation()]
-  def violations(inventory, doom_rows, contexts \\ @contexts) do
+  @spec violations(
+          [binding()],
+          [doom_row()],
+          %{{scope(), atom()} => context()},
+          [binding()] | nil
+        ) ::
+          [violation()]
+  def violations(inventory, doom_rows, contexts \\ @contexts, reference \\ nil) do
+    reference = reference || inventory()
     effective = Enum.filter(inventory, &(&1.origin == :effective))
     leader = Enum.filter(effective, &(&1.scope == :leader))
 
     (duplicate_keys(inventory) ++
-       Enum.flat_map(effective, &binding_violations(&1, contexts)) ++
+       Enum.flat_map(effective, &binding_violations(&1, contexts, reference)) ++
        ungrouped_leaders(leader, doom_rows) ++
        duplicate_leader_commands(leader) ++
        doom_conflicts(leader, doom_rows))
@@ -567,12 +594,19 @@ defmodule Minga.Test.KeyGrammar do
   defp strict_prefix?(short, long),
     do: length(long) > length(short) and List.starts_with?(long, short)
 
-  @spec binding_violations(binding(), %{{scope(), atom()} => context()}) :: [violation()]
-  defp binding_violations(%{scope: scope, state: state, overlay: overlay} = binding, contexts) do
+  # `inventory` is the keymap being checked, so an alias is compared with the binding it aliases in the same setting.
+  @spec binding_violations(binding(), %{{scope(), atom()} => context()}, [binding()]) ::
+          [violation()]
+  defp binding_violations(
+         %{scope: scope, state: state, overlay: overlay} = binding,
+         contexts,
+         inventory
+       ) do
     context = Map.get(contexts, {scope, state})
     profile = context && profile_conventions(context, state, overlay)
 
-    case context && key_violation(binding.keys, {scope, context}, profile, binding.command) do
+    case context &&
+           key_violation(binding.keys, {scope, context}, profile, binding.command, inventory) do
       nil ->
         []
 
@@ -595,16 +629,16 @@ defmodule Minga.Test.KeyGrammar do
   defp in_overlay(reason, overlay), do: "#{reason}, in the #{overlay} overlay"
 
   # First failing key in the sequence wins, so each binding yields one row.
-  @spec key_violation([key()], {scope(), context()}, [convention()], term()) ::
+  @spec key_violation([key()], {scope(), context()}, [convention()], term(), [binding()]) ::
           {atom(), String.t()} | nil
-  defp key_violation(keys, {_scope, context} = where, profile, command) do
-    Enum.find_value(keys, fn key -> chord_violation(key, where, profile, command) end) ||
+  defp key_violation(keys, {_scope, context} = where, profile, command, inventory) do
+    Enum.find_value(keys, fn key -> chord_violation(key, where, profile, command, inventory) end) ||
       plain_key_violation(keys, context)
   end
 
-  @spec chord_violation(key(), {scope(), context()}, [convention()], term()) ::
+  @spec chord_violation(key(), {scope(), context()}, [convention()], term(), [binding()]) ::
           {atom(), String.t()} | nil
-  defp chord_violation({codepoint, mods} = key, {scope, context}, profile, command) do
+  defp chord_violation({codepoint, mods} = key, {scope, context}, profile, command, inventory) do
     cond do
       function_key?(codepoint) ->
         {:forbidden_chord, "function keys are never bound"}
@@ -618,11 +652,11 @@ defmodule Minga.Test.KeyGrammar do
       listed?(profile, key, command) ->
         nil
 
-      surface_platform_alias?(key, scope, context, command) ->
+      surface_platform_alias?(key, scope, context, command, inventory) ->
         nil
 
       band(mods, @cmd) != 0 ->
-        platform_violation(key, command)
+        platform_violation(key, command, inventory)
 
       band(mods, @ctrl ||| @alt) != 0 ->
         modifier_violation(key, context, command)
@@ -632,13 +666,13 @@ defmodule Minga.Test.KeyGrammar do
     end
   end
 
-  @spec platform_violation(key(), term()) :: {atom(), String.t()} | nil
-  defp platform_violation(key, command) do
+  @spec platform_violation(key(), term(), [binding()]) :: {atom(), String.t()} | nil
+  defp platform_violation(key, command, inventory) do
     cond do
       not MapSet.member?(@platform_keys, key) ->
         {:platform_key, "not an allow-listed macOS platform key"}
 
-      not MapSet.member?(plain_commands(), command) ->
+      not MapSet.member?(plain_commands(inventory), command) ->
         {:platform_key, "platform key without a binding that has no modifiers"}
 
       true ->
@@ -646,19 +680,19 @@ defmodule Minga.Test.KeyGrammar do
     end
   end
 
-  @spec surface_platform_alias?(key(), scope(), context(), term()) :: boolean()
-  defp surface_platform_alias?(key, scope, context, command) do
+  @spec surface_platform_alias?(key(), scope(), context(), term(), [binding()]) :: boolean()
+  defp surface_platform_alias?(key, scope, context, command, inventory) do
     Enum.any?(@surface_platform_aliases, fn {alias_key, alias_scope, contexts,
                                              {canonical_state, canonical_keys}, _why} ->
       alias_key == key and alias_scope == scope and context in contexts and
-        command == scope_command(scope, canonical_state, canonical_keys)
+        command == scope_command(inventory, scope, canonical_state, canonical_keys)
     end)
   end
 
   # The command a built-in scope binds to `keys` in a vim state, or nil.
-  @spec scope_command(scope(), atom(), [key()]) :: term()
-  defp scope_command(scope, state, keys) do
-    Enum.find_value(inventory(), fn
+  @spec scope_command([binding()], scope(), atom(), [key()]) :: term()
+  defp scope_command(inventory, scope, state, keys) do
+    Enum.find_value(inventory, fn
       %{scope: ^scope, state: ^state, keys: ^keys, command: command} -> command
       _other -> nil
     end)
@@ -666,9 +700,9 @@ defmodule Minga.Test.KeyGrammar do
 
   # Commands reachable from some binding without ⌃ ⌥ ⌘, so a platform key can
   # alias them.
-  @spec plain_commands() :: MapSet.t()
-  defp plain_commands do
-    for %{keys: keys, command: command} <- inventory(),
+  @spec plain_commands([binding()]) :: MapSet.t()
+  defp plain_commands(inventory) do
+    for %{keys: keys, command: command} <- inventory,
         Enum.all?(keys, fn {_cp, mods} -> band(mods, @chord_mods) == 0 end),
         into: MapSet.new(),
         do: command

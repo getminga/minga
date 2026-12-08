@@ -43,11 +43,19 @@ defmodule Minga.Extension.DiagnosticsTest do
     messages = uri |> Diagnostics.for_uri() |> Enum.map(& &1.message) |> Enum.sort()
     assert messages == ["advice", "real compiler error"]
 
-    # Clearing the extension leaves the compiler diagnostic intact.
-    :ok = ExtDiagnostics.clear(ext, uri)
+    # An empty extension publication clears its own findings, not another producer's.
+    :ok = ExtDiagnostics.publish(ext, uri, [])
     assert [%{message: "real compiler error"}] = Diagnostics.for_uri(uri)
 
     Diagnostics.clear(:mix_compile, uri)
+  end
+
+  test "an empty publication leaves no retained revision", %{ext: ext, uri: uri} do
+    :ok = ExtDiagnostics.publish(ext, uri, [])
+    assert Diagnostics.report(uri) == {0, [], []}
+    :ok = ExtDiagnostics.publish(ext, uri, [%{line: 0, concern: "advice"}])
+    :ok = ExtDiagnostics.publish(ext, uri, [])
+    assert Diagnostics.report(uri) == {0, [], []}
   end
 
   test "accepts an absolute path as well as a file URI", %{ext: ext} do

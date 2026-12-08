@@ -220,7 +220,7 @@ struct GUIWhichKeyDecoderTests {
         appendString16(&data, "SPC a") // path
         data.append(2) // crumb count
         appendString8(&data, "SPC"); appendString16(&data, ""); appendString16(&data, "SPC")
-        appendString8(&data, "a"); appendString16(&data, "Minga"); appendString16(&data, "SPC a")
+        appendString8(&data, "a"); appendString16(&data, "Agent"); appendString16(&data, "SPC a")
         appendString16(&data, "· 1 needs you") // count
         data.append(1) // count tone: needs you
         data.append(1) // hint count
@@ -256,7 +256,7 @@ struct GUIWhichKeyDecoderTests {
 
         #expect(model.visible == true)
         #expect(model.path == "SPC a")
-        #expect(model.breadcrumb == [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")])
+        #expect(model.breadcrumb == [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")])
         #expect(model.count == "· 1 needs you")
         #expect(model.countTone == .needsYou)
         #expect(model.hints == [.init(key: "⌫", label: "back")])
@@ -1308,7 +1308,7 @@ struct GUIFileTreeDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
 
-        guard case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, _) = cmd else {
+        guard case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, _, _) = cmd else {
             Issue.record("Expected .guiFileTree"); return
         }
 
@@ -1393,7 +1393,7 @@ struct GUIFileTreeDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
 
-        guard case .guiFileTree(_, let treeFlags, let treeState, _, _, let treeWidth, let rootPath, _, let entries, _) = cmd else {
+        guard case .guiFileTree(_, let treeFlags, let treeState, _, _, let treeWidth, let rootPath, _, let entries, _, _) = cmd else {
             Issue.record("Expected .guiFileTree"); return
         }
         #expect(treeFlags & 0x01 == 0)
@@ -1425,7 +1425,7 @@ struct GUIFileTreeDecoderTests {
             let (cmd, size) = try decodeCommand(data: data, offset: 0)
             #expect(size == data.count)
 
-            guard case .guiFileTree(_, let treeFlags, let treeState, _, _, let treeWidth, let rootPath, let errorReason, let entries, _) = cmd else {
+            guard case .guiFileTree(_, let treeFlags, let treeState, _, _, let treeWidth, let rootPath, let errorReason, let entries, _, _) = cmd else {
                 Issue.record("Expected .guiFileTree"); return
             }
             #expect(treeFlags == flags)
@@ -1471,7 +1471,7 @@ struct GUIFileTreeDecoderTests {
         data.append(payload)
 
         let (cmd, _) = try decodeCommand(data: data, offset: 0)
-        guard case .guiFileTree(_, _, _, _, _, _, _, _, let entries, _) = cmd else {
+        guard case .guiFileTree(_, _, _, _, _, _, _, _, let entries, _, _) = cmd else {
             Issue.record("Expected .guiFileTree"); return
         }
         #expect(entries.count == 1)
@@ -1826,6 +1826,39 @@ struct GUIGutterDecoderTests {
         #expect(throws: ProtocolDecodeError.self) {
             _ = try decode([(0x07, kept)], retain: false)
         }
+    }
+
+    @Test("Authorship labels (0x0D) resolve, retain across frames, and clear on empty replacement")
+    func decodeResidentGutterAuthorshipLabels() throws {
+        let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
+        let retain = Data([1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 5])
+        let patch = Data([2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 6])
+        let pending = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6])
+        var labels = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 41])
+        appendString16(&labels, "Fix auth lookup")
+        let clearLabels = Data([0, 0])
+        func decode(_ sections: [(UInt8, Data)], retainOverrides: Bool) throws -> Wire.WindowGutterUpdate {
+            var data = residentGutterData(epoch: 7, lineCount: 100, retain: retainOverrides, overrides: retainOverrides ? nil : [])
+            data[1] += UInt8(sections.count)
+            for (id, section) in sections {
+                data.append(contentsOf: buildSectionData(id, section))
+            }
+            let command = try decodeCommand(data: data, offset: 0).0
+            guard case .guiGutter(let update) = command else { throw ProtocolDecodeError.malformed }
+            return update
+        }
+
+        let startUpdate = try decode([(0x06, snapshot), (0x07, pending), (0x0D, labels)], retainOverrides: false)
+        let start = try #require(startUpdate.resolved(reusing: nil))
+        #expect(start.authorship?.unitLabel(for: 41) == "Fix auth lookup")
+
+        let retainedUpdate = try decode([(0x06, retain)], retainOverrides: true)
+        let retained = try #require(retainedUpdate.resolved(reusing: start))
+        #expect(retained.authorship?.unitLabel(for: 41) == "Fix auth lookup")
+
+        let clearedUpdate = try decode([(0x06, patch), (0x0D, clearLabels)], retainOverrides: true)
+        let cleared = try #require(clearedUpdate.resolved(reusing: retained))
+        #expect(cleared.authorship?.unitLabel(for: 41) == nil)
     }
 
     @Test("Resident gutter replacement requires explicit complete override section")
@@ -2429,6 +2462,30 @@ struct GUIActMenuDecoderTests {
         }
     }
 
+    @Test("a drop result carries its drop id, outcome and announcement in a u32-length envelope")
+    func dropResult() throws {
+        var payload = Data()
+        appendU32(&payload, 0xA1B2_C3D4)
+        payload.append(1)
+        appendString16(&payload, "Can't attach notes.txt")
+        var packet = Data([OP_GUI_DROP_RESULT])
+        appendU32(&packet, UInt32(payload.count))
+        packet.append(payload)
+        let (command, consumed) = try decodeCommand(data: packet, offset: 0)
+        guard case .guiDropResult(let result) = command else {
+            Issue.record("Expected a drop result")
+            return
+        }
+        #expect(result.dropID == 0xA1B2_C3D4)
+        #expect(result.outcome == .refused)
+        #expect(result.announcement == "Can't attach notes.txt")
+        #expect(consumed == packet.count)
+        packet[9] = 3
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: packet, offset: 0)
+        }
+    }
+
     private func appendRow(_ row: Wire.ActMenu.Row, to data: inout Data) {
         appendU16(&data, row.id)
         appendString8(&data, row.key)
@@ -2542,6 +2599,83 @@ struct GUIAgentChatDecoderTests {
         return data
     }
 
+    @Test("Question card carries all step, option, selection and typed draft facts beside the composer")
+    func decodeQuestionCard() throws {
+        var question = Data([1, 2, 3, 4, 5, 6, 7, 8, 1, 1, 2])
+        appendString16(&question, "Reset")
+        question.append(1)
+        appendString16(&question, "Where")
+        question.append(0)
+        appendString16(&question, "Where else should Minga show the limit?")
+        question.append(contentsOf: [1, 2])
+        appendString16(&question, "Tasks drawer")
+        appendString16(&question, "Explain the waiting task's reset time.")
+        question.append(contentsOf: [1, 1])
+        appendString16(&question, "Conversation")
+        appendString16(&question, "Show a notice in the transcript.")
+        question.append(contentsOf: [0, 0, 2])
+        appendString16(&question, "👩🏽‍💻 Café")
+        question.append(1)
+        appendU16(&question, 2)
+        appendString16(&question, "Submit · 1 of 2 answered")
+        appendString16(&question, "Queued until you answer Minga’s question")
+        var data = buildChatData(status: 5, prompt: "unfinished composer")
+        data.append(contentsOf: buildSectionData(0x0B, question))
+        data[1] += 1
+        let (command, size) = try decodeCommand(data: data, offset: 0)
+        guard case .guiAgentChat(_, _, _, _, let draft, _, _, _, _, _, _, _, _, _, _, let card, _, _, _, _, _, _, _, _, _) = command else {
+            Issue.record("Expected agent chat")
+            return
+        }
+        #expect(size == data.count)
+        #expect(draft == "unfinished composer")
+        #expect(card == AgentQuestionOffer(
+            offer: 0x0102_0304_0506_0708, focused: true, step: 1,
+            steps: [.init(header: "Reset", answered: true), .init(header: "Where", answered: false)],
+            prompt: "Where else should Minga show the limit?", multiSelect: true,
+            options: [
+                .init(label: "Tasks drawer", description: "Explain the waiting task's reset time.", recommended: true, checked: true),
+                .init(label: "Conversation", description: "Show a notice in the transcript.", recommended: false, checked: false)
+            ],
+            highlight: 2, typed: "👩🏽‍💻 Café", editing: true, cursor: 2,
+            submitLabel: "Submit · 1 of 2 answered", queueNote: "Queued until you answer Minga’s question"
+        ))
+
+        // A question's length cannot consume bytes in its following section.
+        var truncated = buildChatData()
+        truncated.append(contentsOf: buildSectionData(0x0B, Data(question.dropLast())))
+        truncated.append(contentsOf: buildSectionData(0x09, Data([0])))
+        truncated[1] += 2
+        #expect(throws: (any Error).self) { try decodeCommand(data: truncated, offset: 0) }
+    }
+
+    @Test("Question submission step has no option or typed row")
+    func decodeQuestionSubmitStep() throws {
+        var question = Data([0, 0, 0, 0, 0, 0, 0, 5, 1, 2, 2])
+        appendString16(&question, "First")
+        question.append(1)
+        appendString16(&question, "Second")
+        question.append(0)
+        appendString16(&question, "")
+        question.append(contentsOf: [0, 0, 0])
+        appendString16(&question, "")
+        question.append(contentsOf: [0, 0, 0])
+        appendString16(&question, "Submit · 1 of 2 answered")
+        appendString16(&question, "")
+        var data = buildChatData(status: 5)
+        data.append(contentsOf: buildSectionData(0x0B, question))
+        data[1] += 1
+        let (command, _) = try decodeCommand(data: data, offset: 0)
+        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let card, _, _, _, _, _, _, _, _, _) = command else {
+            Issue.record("Expected agent chat")
+            return
+        }
+        #expect(card?.step == 2)
+        #expect(card?.steps.map(\.answered) == [true, false])
+        #expect(card?.options.isEmpty == true)
+        #expect(card?.submitLabel == "Submit · 1 of 2 answered")
+    }
+
 
 
     @Test("Decode gui_agent_chat hidden")
@@ -2551,7 +2685,7 @@ struct GUIAgentChatDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == 2)
 
-        guard case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, let count, let offer, _, let stopTarget, let promptPresentation, _, _, _, _, let focused, _) = cmd else {
+        guard case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, let count, let offer, _, let stopTarget, let promptPresentation, _, _, _, _, let focused, _, _) = cmd else {
             Issue.record("Expected .guiAgentChat"); return
         }
         #expect(visible == false)
@@ -2563,6 +2697,29 @@ struct GUIAgentChatDecoderTests {
     }
 
 
+    @Test("Decode gui_agent_chat context usage section")
+    func decodeContextUsage() throws {
+        var usage = Data()
+        appendString16(&usage, "62k / 200k context · 31%")
+        appendString16(&usage, "58,000 reported by the provider + 4,400 estimated tokens")
+        var data = buildChatData(status: 0, model: "claude", thinkingLevel: "high", prompt: "")
+        data.append(contentsOf: buildSectionData(0x13, usage))
+        data[1] += 1
+
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == data.count)
+        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let contextUsage) = cmd else {
+            Issue.record("Expected .guiAgentChat"); return
+        }
+        #expect(contextUsage == AgentContextUsage(label: "62k / 200k context · 31%", detail: "58,000 reported by the provider + 4,400 estimated tokens"))
+
+        let (plain, _) = try decodeCommand(data: buildChatData(status: 0, model: "claude", thinkingLevel: "high", prompt: ""), offset: 0)
+        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let absent) = plain else {
+            Issue.record("Expected .guiAgentChat"); return
+        }
+        #expect(absent == nil)
+    }
+
     @Test("Decode gui_agent_chat ordinary frame with all retained sections")
     func decodeOrdinaryFrameWithAllRetainedSections() throws {
         var completion = Data([1, 2, 1])
@@ -2571,6 +2728,9 @@ struct GUIAgentChatDecoderTests {
         completion.append(1)
         appendString16(&completion, "write")
         appendString16(&completion, "run command")
+        appendString16(&completion, "write-id")
+        appendString16(&completion, "open")
+        appendString16(&completion, "+3 more")
         var data = buildChatData(status: 1, model: "claude", thinkingLevel: "high", prompt: "fix",
                                  promptLineCount: 4, promptCursorLine: 2, promptCursorCol: 5,
                                  promptVimMode: 1, promptVisibleRows: 3,
@@ -2588,7 +2748,7 @@ struct GUIAgentChatDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
         #expect(data[1] == 10)
-        guard case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, _, _, _, _, let promptPresentation, let queueTarget, _, _, _, let focused, _) = cmd else { Issue.record("Expected .guiAgentChat"); return }
+        guard case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, _, _, _, _, let promptPresentation, let queueTarget, _, _, _, let focused, _, _) = cmd else { Issue.record("Expected .guiAgentChat"); return }
         #expect(visible == true)
         #expect(status == .thinking)
         #expect(model == "claude")
@@ -2607,7 +2767,8 @@ struct GUIAgentChatDecoderTests {
         #expect(promptCompletion?.anchorLine == 3)
         #expect(promptCompletion?.anchorCol == 7)
         #expect(promptCompletion?.candidates.first?.name == "write")
-        #expect(promptCompletion?.candidates.first?.description == "run command")
+        #expect(promptCompletion?.candidates.first == Wire.PromptCompletion.Candidate(name: "write", detail: "run command", id: "write-id", tag: "open"))
+        #expect(promptCompletion?.note == "+3 more")
     }
 
     @Test("A failed start decodes its reason, remedy, label, key hint, headline and draft note")
@@ -2639,7 +2800,7 @@ struct GUIAgentChatDecoderTests {
             data[1] += 1
             let (cmd, size) = try decodeCommand(data: data, offset: 0)
             #expect(size == data.count)
-            guard case .guiAgentChat(_, let status, _, _, let prompt, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let decoded, _, _, _, _) = cmd else {
+            guard case .guiAgentChat(_, let status, _, _, let prompt, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let decoded, _, _, _, _, _) = cmd else {
                 Issue.record("Expected .guiAgentChat"); return
             }
             #expect(status == .needsYou)
@@ -2672,7 +2833,7 @@ struct GUIAgentChatDecoderTests {
     func decodeComposerModeMatchesStatusBar(rawValue: UInt8, label: String) throws {
         let data = buildChatData(status: 0, model: "test", prompt: "draft", promptVimMode: rawValue)
         let (cmd, _) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, let promptMode, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = cmd else {
+        guard case .guiAgentChat(_, _, _, _, _, _, _, _, let promptMode, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = cmd else {
             Issue.record("Expected .guiAgentChat"); return
         }
         #expect(promptMode == EditorMode(rawValue: rawValue))
@@ -2686,7 +2847,7 @@ struct GUIAgentChatDecoderTests {
                                  promptLineCount: 2, promptCursorLine: 1, promptCursorCol: 4,
                                  promptVimMode: 1, promptVisibleRows: 2)
         let (command, consumed) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(let visible, let status, _, _, let prompt, _, let line, let col, let mode, let rows, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = command else {
+        guard case .guiAgentChat(let visible, let status, _, _, let prompt, _, let line, let col, let mode, let rows, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = command else {
             Issue.record("Expected agent chat")
             return
         }
@@ -2706,7 +2867,7 @@ struct GUIAgentChatDecoderTests {
         let data = buildChatData(prompt: prompt, promptCursorCol: byteOffset, promptVimMode: 1)
 
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(_, _, _, _, let decodedPrompt, _, _, let decodedCursorCol, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = cmd else {
+        guard case .guiAgentChat(_, _, _, _, let decodedPrompt, _, _, let decodedCursorCol, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = cmd else {
             Issue.record("Expected .guiAgentChat")
             return
         }
@@ -2730,7 +2891,7 @@ struct GUIAgentChatDecoderTests {
         data.insert(contentsOf: retired, at: 2 + buildSectionData(0x01, Data([1, 0])).count)
         data[1] += 1
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(let visible, _, let model, let thinkingLevel, let prompt, _, _, _, _, _, let promptCompletion, let pendingToolName, let pendingToolSummary, _, _, _, _, _, _, _, _, _, _, _) = cmd else { Issue.record("Expected .guiAgentChat"); return }
+        guard case .guiAgentChat(let visible, _, let model, let thinkingLevel, let prompt, _, _, _, _, _, let promptCompletion, let pendingToolName, let pendingToolSummary, _, _, _, _, _, _, _, _, _, _, _, _) = cmd else { Issue.record("Expected .guiAgentChat"); return }
         #expect(size == data.count)
         #expect(visible == true)
         #expect(model == "claude")
@@ -2751,7 +2912,7 @@ struct GUIAgentChatDecoderTests {
 
         let data = buildChatData(status: 2, model: "claude", pending: pendingPayload)
         let (cmd, _) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, let pendingToolName, let pendingToolSummary, _, _, _, _, _, _, _, _, _, _, _) = cmd else { Issue.record("Expected .guiAgentChat"); return }
+        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, let pendingToolName, let pendingToolSummary, _, _, _, _, _, _, _, _, _, _, _, _) = cmd else { Issue.record("Expected .guiAgentChat"); return }
         #expect(pendingToolName == "write_file")
         #expect(pendingToolSummary == "Writing to config.toml")
     }
@@ -3465,7 +3626,16 @@ struct AgentTranscriptDecoderTests {
         return d
     }
 
-    private func approvalBody(toolCallId: String = "tc", sessionId: String = "session-a", requestId: String = "request-a") -> Data {
+    private typealias OfferAction = (key: String, decision: UInt8, label: String)
+
+    private static let standardActions: [OfferAction] = [
+        ("y", 1, "Approve once"), ("a", 2, "Always for this session"), ("t", 3, "This turn"), ("n", 4, "Deny")
+    ]
+
+    private func approvalBody(
+        toolCallId: String = "tc", sessionId: String = "session-a", requestId: String = "request-a",
+        accessLines: [String] = [], ruleText: String = "", actions: [OfferAction] = Self.standardActions
+    ) -> Data {
         var d = Data([0x09, 0])
         appendString16(&d, "edit")
         appendString16(&d, "needs ok")
@@ -3475,6 +3645,16 @@ struct AgentTranscriptDecoderTests {
         d.append(2)
         appendU16(&d, 1)
         appendString16(&d, "mix test")
+        appendU16(&d, UInt16(accessLines.count))
+        for line in accessLines { appendString16(&d, line) }
+        appendString16(&d, ruleText)
+        d.append(UInt8(actions.count))
+        for action in actions {
+            d.append(UInt8(action.key.utf8.count))
+            d.append(contentsOf: Array(action.key.utf8))
+            d.append(action.decision)
+            appendString16(&d, action.label)
+        }
         return d
     }
 
@@ -3511,8 +3691,14 @@ struct AgentTranscriptDecoderTests {
         guard case .styledToolCall("shell", "ran", 2, true, false, 1, 42, let resultLines, 3, let previewLines, _) = messages[4].content else { Issue.record("Expected styled tool"); return }
         #expect(resultLines[0][0].code)
         #expect(previewLines == ["scope"])
-        guard case .approvalToolCall("edit", "needs ok", "tc", "session-a", "request-a", 2, let approvalPreview) = messages[5].content else { Issue.record("Expected approval"); return }
+        guard case .approvalToolCall("edit", "needs ok", "tc", "session-a", "request-a", 2, let approvalPreview, let approvalOffer) = messages[5].content else { Issue.record("Expected approval"); return }
         #expect(approvalPreview == ["mix test"])
+        #expect(approvalOffer == Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: [
+            .init(key: "y", decision: .approve, label: "Approve once"),
+            .init(key: "a", decision: .approveSession, label: "Always for this session"),
+            .init(key: "t", decision: .approveTurn, label: "This turn"),
+            .init(key: "n", decision: .reject, label: "Deny"),
+        ]))
         guard case .assistantMarkdown(let blocks) = messages[6].content else { Issue.record("Expected markdown"); return }
         #expect(blocks[0].isComplete)
     }
@@ -3713,6 +3899,57 @@ struct AgentTranscriptDecoderTests {
         }
     }
 
+    @Test("a shell trust-rule approval decodes its access lines, rule text and actions in the BEAM's order")
+    func ruleApprovalOfferDecodes() throws {
+        let body = approvalBody(
+            accessLines: ["Network access", "Why: read the PR détails"],
+            ruleText: "`gh pr view` with network",
+            actions: [("y", 1, "Approve once"), ("l", 5, "Trust `gh pr view` with network for this session"), ("a", 6, "Always for this project"), ("n", 4, "Deny")]
+        )
+        let data = buildFullReplace(epoch: 1, entries: [(id: 1, body: body)])
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == data.count)
+        guard case .guiAgentTranscript(_, _, _, _, _, let messages) = cmd,
+              case .approvalToolCall(_, _, _, _, _, _, _, let offer) = messages[0].content else {
+            Issue.record("Expected approval"); return
+        }
+        #expect(offer.accessLines == ["Network access", "Why: read the PR détails"])
+        #expect(offer.ruleText == "`gh pr view` with network")
+        #expect(offer.actions == [
+            .init(key: "y", decision: .approve, label: "Approve once"),
+            .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session"),
+            .init(key: "a", decision: .approveRuleProject, label: "Always for this project"),
+            .init(key: "n", decision: .reject, label: "Deny"),
+        ])
+    }
+
+    @Test("an approval action with no key or a decision byte the protocol does not define is malformed",
+          arguments: [("", UInt8(1)), ("y", 0), ("y", 7), ("y", 0xFF)])
+    func invalidApprovalActionThrows(key: String, decision: UInt8) {
+        let body = approvalBody(actions: [(key, decision, "Approve once")])
+        let data = buildFullReplace(epoch: 1, entries: [(id: 1, body: body)])
+        #expect(throws: ProtocolDecodeError.self) {
+            try decodeCommand(data: data, offset: 0)
+        }
+    }
+
+    @Test("an approval body without the offer, or with bytes after it, is malformed")
+    func approvalOfferBoundsAreStrict() {
+        var withoutOffer = Data([0x09, 0])
+        for field in ["edit", "needs ok", "tc", "session-a", "request-a"] { appendString16(&withoutOffer, field) }
+        withoutOffer.append(2)
+        appendU16(&withoutOffer, 1)
+        appendString16(&withoutOffer, "mix test")
+        var trailing = approvalBody()
+        trailing.append(0)
+        for body in [withoutOffer, trailing] {
+            let data = buildFullReplace(epoch: 1, entries: [(id: 1, body: body)])
+            #expect(throws: ProtocolDecodeError.self) {
+                try decodeCommand(data: data, offset: 0)
+            }
+        }
+    }
+
     @Test("protocol 31 approval body is not an identity-free protocol 32 approval")
     func legacyApprovalBodyThrows() {
         var body = Data([0x09, 0])
@@ -3890,7 +4127,7 @@ struct GUIAgentHelpDecoderTests {
             #expect(visible == (payload[1] == 1))
             #expect(groups.isEmpty)
             let (next, consumed) = try decodeCommand(data: packet, offset: size)
-            guard case .guiAgentChat(let chatVisible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = next else {
+            guard case .guiAgentChat(let chatVisible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = next else {
                 Issue.record("Expected following Chat command"); return
             }
             #expect(!chatVisible)

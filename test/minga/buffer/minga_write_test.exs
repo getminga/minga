@@ -7,6 +7,7 @@ defmodule Minga.Buffer.MingaWriteTest do
   alias Minga.Buffer
   alias Minga.Buffer.ControllableFileSystem
   alias Minga.Buffer.EditSource
+  alias Minga.Buffer.EffectAdmission
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.FileMutation.Receipt
   alias Minga.Buffer.Process, as: BufferProcess
@@ -27,6 +28,92 @@ defmodule Minga.Buffer.MingaWriteTest do
     path = Path.join(dir, "file.txt")
     File.write!(path, "one\ntwo\nthree\n")
     %{path: path, swap_dir: Path.join(dir, "swap"), events: registry}
+  end
+
+  test "finishing the last writer falls back to the newest still-active task", ctx do
+    buffer = start_buffer(ctx)
+    first = "cursor-first-#{System.unique_integer([:positive])}"
+    second = "cursor-second-#{System.unique_integer([:positive])}"
+    third = "cursor-third-#{System.unique_integer([:positive])}"
+
+    for {task, old, new} <- [
+          {first, "two", "TWO"},
+          {second, "three", "THREE"},
+          {third, "one", "above\nONE"}
+        ] do
+      assert {:ok, _} =
+               Buffer.conditional_mutate(
+                 buffer,
+                 revision(buffer, ctx.path),
+                 {:edit, [{old, new}]},
+                 {:buffer, ctx.path},
+                 EditSource.minga(task, "step")
+               )
+    end
+
+    assert Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {third, {1, 3}}
+    :ok = Buffer.clear_minga_cursors(second)
+    assert Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {third, {1, 3}}
+    :ok = Buffer.clear_minga_cursors(third)
+    assert Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {first, {2, 3}}
+    :ok = Buffer.clear_minga_cursors(first)
+    refute Buffer.render_snapshot(buffer, 0, 0).minga_cursor
+    assert Buffer.content(buffer) == "above\nONE\nTWO\nTHREE\n"
+  end
+
+  test "a late admitted write cannot resurrect a retired turn's cursor", ctx do
+    buffer = start_buffer(ctx)
+    task = "cursor-late-#{System.unique_integer([:positive])}"
+    turn = EffectAdmission.new_cursor_turn()
+    source = EditSource.minga(task, "step")
+    session = self()
+
+    write = fn old, new, turn ->
+      admission = fn owner ->
+        {:ok, EffectAdmission.new(session, "step", owner, {:file, ctx.path}, turn)}
+      end
+
+      assert {:ok, _} =
+               Buffer.conditional_mutate(
+                 buffer,
+                 revision(buffer, ctx.path),
+                 {:edit, [{old, new}]},
+                 {:buffer, ctx.path},
+                 source,
+                 admission: admission
+               )
+    end
+
+    write.("one", "ONE", turn)
+    assert Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {task, {0, 3}}
+
+    :ok = EffectAdmission.retire_cursor_turn(turn)
+    :ok = Buffer.clear_minga_cursors(task)
+    refute Buffer.render_snapshot(buffer, 0, 0).minga_cursor
+
+    write.("two", "TWO", turn)
+    assert Buffer.content(buffer) == "ONE\nTWO\nthree\n"
+    refute Buffer.render_snapshot(buffer, 0, 0).minga_cursor
+
+    write.("three", "THREE", EffectAdmission.new_cursor_turn())
+    assert Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {task, {2, 5}}
+
+    write.("ONE", "uno", turn)
+    assert Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {task, {2, 5}}
+  end
+
+  test "external reloads carry a live cursor with surviving text and drop it when removed", ctx do
+    buffer = start_buffer(ctx)
+    assert {:ok, _receipt} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
+    assert Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task", {1, 3}}
+
+    File.write!(ctx.path, "above\none\nTWO\nthree\n")
+    assert :ok = Buffer.reload(buffer)
+    assert Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task", {2, 3}}
+
+    File.write!(ctx.path, "above\none\nthree\n")
+    assert :ok = Buffer.reload(buffer)
+    refute Buffer.render_snapshot(buffer, 0, 0).minga_cursor
   end
 
   describe "an edit" do

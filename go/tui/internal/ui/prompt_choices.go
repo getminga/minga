@@ -62,7 +62,7 @@ func (m Model) reviewConfirmationInput() *tea.InputBinding {
 		return nil
 	}
 	yes, no := m.reviewConfirmationChoices(mini)
-	keys := reviewConfirmationKeys{mini.Generation, mini.Prompt, yes != nil, no != nil}
+	keys := reviewConfirmationKeys{mini.Generation, mini.Prompt + mini.Input, yes != nil, no != nil}
 	cache := m.reviewConfirm
 	if cache.binding == nil || cache.keys != keys {
 		cache.keys = keys
@@ -83,12 +83,11 @@ func (m Model) completeReviewQuestion(mini protocol.Minibuffer) bool {
 	return complete
 }
 
-// Use the top border for the first line when the question needs two rows.
-// The committed prompt retains its existing three-row frame and choice row;
-// an affirmative choice still requires the entire question to be displayed.
+// The footer reserves two question lines. Longer questions can cover the
+// editor above it, but affirmative consent still requires the entire question.
 func (m Model) reviewQuestionLines(mini protocol.Minibuffer) ([]string, bool) {
 	room := max(0, m.width-2-spaceSM.cols())
-	question := sanitizeTerminalText(mini.Prompt)
+	question := sanitizeTerminalText(mini.Prompt + mini.Input)
 	if displayWidth(question) <= room {
 		return []string{question}, true
 	}
@@ -98,7 +97,12 @@ func (m Model) reviewQuestionLines(mini protocol.Minibuffer) ([]string, bool) {
 			return []string{first + "?", rest}, true
 		}
 		wrapped := strings.Split(ansi.WrapWc(question, room, ""), "\n")
-		if len(wrapped) <= 2 && displayWidth(wrapped[0]) <= room && displayWidth(wrapped[len(wrapped)-1]) <= room {
+		if len(wrapped) <= m.height-2 {
+			for _, line := range wrapped {
+				if displayWidth(line) > room {
+					return []string{ansi.TruncateWc(question, room, "…")}, false
+				}
+			}
 			return wrapped, true
 		}
 	}
@@ -110,7 +114,7 @@ func (m Model) framedReviewConfirmation(mini protocol.Minibuffer) bool {
 	return mini.Mode == reviewConfirmationMode && m.height >= 5
 }
 
-func (m Model) renderReviewConfirmation(mini protocol.Minibuffer) []string {
+func (m Model) renderReviewQuestion(mini protocol.Minibuffer) ([]string, bool) {
 	border := lipgloss.RoundedBorder()
 	palette := m.palette()
 	surface := lipgloss.NewStyle().Background(palette.PopupSurface())
@@ -120,15 +124,30 @@ func (m Model) renderReviewConfirmation(mini protocol.Minibuffer) []string {
 	inset := gap(spaceSM)
 	question, complete := m.reviewQuestionLines(mini)
 	top := edge.Render(border.TopLeft + strings.Repeat(border.Top, room) + border.TopRight)
-	if len(question) == 2 {
+	if len(question) > 1 {
 		title := inset + question[0]
 		top = edge.Render(border.TopLeft) + text.Render(title) +
 			edge.Render(strings.Repeat(border.Top, room-displayWidth(title))+border.TopRight)
+		question = question[1:]
 	}
-	lines := []string{
-		top,
-		edge.Render(border.Left) + text.Render(fitStyled(inset+question[len(question)-1], room)) + edge.Render(border.Right),
+	lines := []string{top}
+	for _, line := range question {
+		lines = append(lines, edge.Render(border.Left)+text.Render(fitStyled(inset+line, room))+edge.Render(border.Right))
 	}
+	return lines, complete
+}
+
+func (m Model) renderReviewConfirmation(mini protocol.Minibuffer) []string {
+	border := lipgloss.RoundedBorder()
+	palette := m.palette()
+	surface := lipgloss.NewStyle().Background(palette.PopupSurface())
+	edge := surface.Foreground(palette.Accent())
+	text := surface.Foreground(palette.PopupText())
+	room := max(0, m.width-2)
+	inset := gap(spaceSM)
+	lines, complete := m.renderReviewQuestion(mini)
+	// Overflow is painted over the editor by the modal's question layer.
+	lines = lines[max(0, len(lines)-2):]
 	choices := make([]string, 0, len(mini.Items))
 	used := 0
 	for _, item := range mini.Items {
@@ -146,6 +165,19 @@ func (m Model) renderReviewConfirmation(mini protocol.Minibuffer) []string {
 	lines = append(lines, edge.Render(border.BottomLeft+fill)+
 		strings.Join(choices, edge.Render(inset))+edge.Render(strings.Repeat(border.Bottom, min(len(inset), used))+border.BottomRight))
 	return lines
+}
+
+func (m Model) reviewQuestionOverflowLayer() *lipgloss.Layer {
+	mini, _ := m.minibuffer()
+	if !mini.Visible || !m.framedReviewConfirmation(mini) {
+		return nil
+	}
+	lines, _ := m.renderReviewQuestion(mini)
+	extra := len(lines) - 2
+	if extra <= 0 {
+		return nil
+	}
+	return lipgloss.NewLayer(strings.Join(lines[:extra], "\n")).Y(m.layout.footer.Y - extra).Z(10)
 }
 
 // The narrowest confirmable review reserves eight cells for the value.
@@ -250,14 +282,101 @@ func newTaskPrompt(mini protocol.Minibuffer) bool {
 	return mini.Visible && mini.Mode == 10 && len(mini.Items) > 0 && mini.Items[0].ID == "Start"
 }
 
+// framedNewTask matches the BEAM's footer reservation: a very short grid keeps the one-row prompt.
+func (m Model) framedNewTask(mini protocol.Minibuffer) bool {
+	return newTaskPrompt(mini) && m.height >= 6
+}
+
+// New task is a bordered goal field: its name in the top border, the goal
+// and its attached context inside, and the keys in the bottom border, in the
+// order the board teaches them. The goal owns the only caret.
 func (m Model) renderNewTaskPrompt(mini protocol.Minibuffer) []string {
+	border := lipgloss.RoundedBorder()
 	palette := m.palette()
-	style := lipgloss.NewStyle().Foreground(palette.PopupText()).Background(palette.PopupSurface())
-	summary := style.Render(fit(sanitizeTerminalText(mini.Context), m.width))
-	goal := m.charmInput(mini.Prompt, mini.Input, mini.CursorPos, palette.PopupText())
-	actions := mini
-	actions.Prompt, actions.Input, actions.CursorPos = "", "", 0xFFFF
-	return []string{summary, m.renderPromptChoices(actions), goal}
+	surface := lipgloss.NewStyle().Background(palette.PopupSurface())
+	edge := surface.Foreground(palette.Accent())
+	text := surface.Foreground(palette.PopupText())
+	room := max(0, m.width-2)
+	inset := gap(spaceSM)
+	title := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(mini.Prompt), "›"))
+	// The title keeps a rule cell and a space on each side inside the corners.
+	title = ansi.TruncateWc(sanitizeTerminalText(title), max(0, room-2*(displayWidth(border.Top)+spaceMD.cols())), "…")
+	top := edge.Render(border.TopLeft+border.Top) + text.Bold(true).Render(gap(spaceMD)+title+gap(spaceMD)) +
+		edge.Render(strings.Repeat(border.Top, max(0, room-displayWidth(border.Top)-displayWidth(title)-2*spaceMD.cols()))+border.TopRight)
+	goalModel := m
+	goalModel.width = max(1, room-len(inset))
+	goal := goalModel.charmInput("› ", mini.Input, mini.CursorPos, palette.Accent())
+	chips := surface.Foreground(palette.Accent()).Render(fit(sanitizeTerminalText(mini.Context), max(0, room-len(inset))))
+	row := func(content string) string {
+		return edge.Render(border.Left) + text.Render(inset) + fitStyledWithPad(content, room-len(inset), text) + edge.Render(border.Right)
+	}
+	return []string{top, row(goal), row(chips), m.renderNewTaskKeys(mini, border, edge, text, room)}
+}
+
+// newTaskKeyOrder is the board's reading order for the New task controls.
+var newTaskKeyOrder = []string{"Context", "Start", "Cancel"}
+
+// renderNewTaskKeys keeps every control reachable: key and label when they
+// fit, then labels alone, then each control shares the remaining cells.
+func (m Model) renderNewTaskKeys(mini protocol.Minibuffer, border lipgloss.Border, edge, text lipgloss.Style, room int) string {
+	items := make([]protocol.MinibufferCandidate, 0, len(mini.Items))
+	for _, id := range newTaskKeyOrder {
+		for _, item := range mini.Items {
+			if item.ID == id {
+				items = append(items, item)
+			}
+		}
+	}
+	captions := func(withKeys bool) ([]string, int) {
+		out := make([]string, len(items))
+		used := 0
+		for i, item := range items {
+			label := sanitizeTerminalText(item.Label)
+			if withKeys && item.Annotation != "" {
+				label = sanitizeTerminalText(item.Annotation) + " " + label
+			}
+			out[i] = label
+			used += displayWidth(label)
+		}
+		return out, used
+	}
+	separator := gap(spaceXL)
+	// Inside the corners: one leading rule cell, then a space either side of the keys.
+	available := max(0, room-3)
+	labels, used := captions(true)
+	if used+len(separator)*max(0, len(labels)-1) > available {
+		labels, used = captions(false)
+	}
+	if used+len(separator)*max(0, len(labels)-1) > available && len(labels) > 0 {
+		share := max(0, (available-len(separator)*(len(labels)-1))/len(labels))
+		for i := range labels {
+			labels[i] = fit(labels[i], share)
+		}
+	}
+	parts := make([]string, 0, len(labels))
+	width := 0
+	for i, label := range labels {
+		if label == "" {
+			continue
+		}
+		parts = append(parts, m.zones.Mark(zoneIDPromptChoice(mini.Generation, items[i].ID), text.Bold(true).Render(label)))
+		width += displayWidth(label)
+	}
+	width += len(separator) * max(0, len(parts)-1)
+	keys := strings.Join(parts, edge.Render(separator))
+	if len(parts) > 0 {
+		keys = edge.Render(" ") + keys + edge.Render(" ")
+		width += 2
+	}
+	return edge.Render(border.BottomLeft+border.Bottom) + keys +
+		edge.Render(strings.Repeat(border.Bottom, max(0, room-1-width))+border.BottomRight)
+}
+
+// newTaskOwnsCaret reports whether the New task goal has the keyboard.
+func (m Model) newTaskOwnsCaret() bool {
+	mini, _ := m.minibuffer()
+	component, _ := m.focusedComponent()
+	return newTaskPrompt(mini) && component == "prompt"
 }
 
 func exactPromptReturn(mini protocol.Minibuffer) bool {

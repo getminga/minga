@@ -8,18 +8,43 @@ defmodule MingaAgent.Tools.Shell do
   produces no output for 3 seconds, a "running..." indicator is sent.
   Stdout and stderr are merged. The exit code is included in the result
   so the caller knows if the command succeeded.
+
+  With the sandbox on (`:agent_sandbox_enabled`) a command runs confined. The
+  caller must pass a `:sandbox` `MingaAgent.Tools.SandboxPolicy`; without one the
+  command is refused and never started. When no backend can confine, the command
+  is refused too, or, unless `:agent_sandbox_fail_if_unavailable` is set, runs
+  unconfined after the Session has warned and had it approved. A command that
+  matches `:agent_sandbox_excluded_commands` also runs unconfined, through
+  approval. With the sandbox off, commands start exactly as they did before the
+  sandbox existed. A confined command that exits nonzero with output showing the
+  sandbox blocked it gets a `[sandbox: ...]` notice appended.
+
+  The output the model reads is bounded by `MingaAgent.Tools.OutputSink`: the
+  first 20 KiB and a rolling tail within 50 KiB, with a marker where the middle
+  was left out, and lines over 768 bytes cut. A command keeps running however
+  much it prints. With an artifact store, the full output is retained as well:
+  the first 3 MiB stream to the store as they arrive, later output is held as a
+  rolling tail, and the stored capture is at most 16 MiB. A capture that had to
+  leave out the middle holds the first 3 MiB, a marker naming how many bytes
+  were left out, and the tail, and is recorded as incomplete
+  (`:capture_byte_limit`). The exit code is reported through `:on_exit_status`,
+  separately from the output text.
   """
 
   @typedoc "Options for shell execution."
   @type execute_opts :: [
           on_output: (String.t() -> :ok),
           on_exit_status: (integer() -> :ok),
+          on_data: (binary() -> :ok),
+          input?: boolean(),
+          on_input_ready: (port() -> :ok),
           running_indicator_ms: pos_integer(),
           env: [{String.t(), String.t()}],
           artifact_store: GenServer.server() | nil,
           capture_key: term() | nil,
           helper_path: String.t(),
           sandbox: MingaAgent.Tools.SandboxPolicy.t(),
+          sandbox_backend: module(),
           monotonic_ms: (-> integer())
         ]
 
@@ -27,8 +52,15 @@ defmodule MingaAgent.Tools.Shell do
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tools.OutputCapture
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxDenial
+  alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.OutputLimit
+  alias MingaAgent.Tools.OutputSink
+  alias MingaAgent.Tools.RollingTail
   alias MingaAgent.Tools.Shell.OutputReader
+
+  @typedoc "Seconds the command may run, or `:infinity` for a command that runs until it is stopped (a service)."
+  @type timeout_secs :: pos_integer() | :infinity
 
   @type result :: {:ok, String.t() | Output.t()} | {:error, term()}
   @typep capture :: {GenServer.server(), Capture.t()} | nil
@@ -37,6 +69,15 @@ defmodule MingaAgent.Tools.Shell do
   @debounce_ms 200
   @running_indicator_ms 3_000
   @max_output_bytes OutputLimit.default_max_bytes()
+
+  # The retained capture: the first 3 MiB stream to the store, then a rolling tail keeps the capture within 16 MiB
+  # (the artifact store's default per-capture limit), leaving room for the omission marker.
+  @spill_head_bytes 3 * 1024 * 1024
+  @spill_max_bytes 16 * 1024 * 1024
+  @spill_tail_bytes @spill_max_bytes - @spill_head_bytes - 256
+
+  # A command with no deadline still has to start within this long.
+  @startup_ms 60_000
 
   @doc """
   Runs `command` in the given `cwd` with a `timeout_secs` limit.
@@ -50,17 +91,28 @@ defmodule MingaAgent.Tools.Shell do
       produces no output for #{@running_indicator_ms}ms, a "running..."
       indicator is sent.
     - `:on_exit_status` — callback invoked once with the command's exit code when it
-      finishes before the deadline. Not invoked on timeout, start failure, or when
-      uncaptured output reaches the byte limit and the command is stopped.
+      finishes before the deadline. Not invoked on timeout or start failure.
+    - `:on_data` — callback invoked with every raw output chunk as it arrives,
+      undebounced and uncapped, for a caller that keeps its own bounded view.
+    - `:input?` — when true, the command reads standard input from a pipe instead
+      of `/dev/null`, and `:on_input_ready` is invoked once with the port that
+      `MingaAgent.Tools.Shell.Operation.send_input/2` writes to.
     - `:running_indicator_ms` — override the silence threshold before sending
       a "running..." indicator (default: #{@running_indicator_ms})
     - `:monotonic_ms` — clock for output collection, in the VM's monotonic
       millisecond time domain. Startup and teardown always use the VM clock.
-    - `:env` — additional environment variables to include in the command process.
+    - `:env` — additional environment variables for the command. With the
+      sandbox on they join the policy's environment (the host environment minus
+      credential-looking names); with it off they are added to the host
+      environment.
+    - `:sandbox` — the `SandboxPolicy` confining the command and every
+      descendant (required while the sandbox is on).
+    - `:sandbox_backend` — names a real backend explicitly (enforcement tests).
   """
-  @spec execute(String.t(), String.t(), pos_integer(), execute_opts()) :: result()
+  @spec execute(String.t(), String.t(), timeout_secs(), execute_opts()) :: result()
   def execute(command, cwd, timeout_secs, opts \\ [])
-      when is_binary(command) and is_binary(cwd) and is_integer(timeout_secs) do
+      when is_binary(command) and is_binary(cwd) and
+             (is_integer(timeout_secs) or timeout_secs == :infinity) do
     run(command, cwd, timeout_secs, opts, nil)
   end
 
@@ -71,9 +123,10 @@ defmodule MingaAgent.Tools.Shell do
   complete capture. The returned reference addresses only raw producer bytes,
   including trailing whitespace, never status text or presentation markers.
   """
-  @spec capture(String.t(), String.t(), pos_integer(), execute_opts()) :: result()
+  @spec capture(String.t(), String.t(), timeout_secs(), execute_opts()) :: result()
   def capture(command, cwd, timeout_secs, opts)
-      when is_binary(command) and is_binary(cwd) and is_integer(timeout_secs) do
+      when is_binary(command) and is_binary(cwd) and
+             (is_integer(timeout_secs) or timeout_secs == :infinity) do
     store = Keyword.get(opts, :artifact_store)
 
     with {:ok, capture} <- OutputCapture.begin_stream(store, Keyword.get(opts, :capture_key)) do
@@ -81,28 +134,61 @@ defmodule MingaAgent.Tools.Shell do
     end
   end
 
-  @spec run(String.t(), String.t(), pos_integer(), execute_opts(), capture()) :: result()
+  @spec run(String.t(), String.t(), timeout_secs(), execute_opts(), capture()) :: result()
   defp run(command, cwd, timeout_secs, opts, capture) do
     now = System.monotonic_time(:millisecond)
     clock = Keyword.get(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
 
     state = %{
-      deadline: now + timeout_secs * 1_000,
+      deadline: deadline(now, timeout_secs),
       clock: clock,
       on_output: Keyword.get(opts, :on_output),
       on_exit_status: Keyword.get(opts, :on_exit_status),
+      on_data: Keyword.get(opts, :on_data),
+      sandbox: denial_policy(command, opts),
       indicator_ms: Keyword.get(opts, :running_indicator_ms, @running_indicator_ms),
-      acc: empty_output_state(),
+      sink: OutputSink.new(),
       pending: empty_output_state(),
       last_flush: now,
       last_data: now,
       stream_state: {0, false, ""},
-      capture: capture
+      capture: capture,
+      stored_bytes: 0,
+      spill: empty_spill()
     }
 
-    case open_output(command, cwd, Keyword.get(opts, :env, []), capture, state.deadline, opts) do
-      {:ok, port} -> collect_output(port, state)
-      {:error, message} -> failed_start(state, message)
+    startup_deadline = startup_deadline(now, state.deadline)
+
+    case open_output(command, cwd, Keyword.get(opts, :env, []), capture, startup_deadline, opts) do
+      {:ok, port} ->
+        announce_input(port, opts)
+        collect_output(port, state)
+
+      {:error, message} ->
+        failed_start(state, message)
+    end
+  after
+    SandboxResolver.release()
+  end
+
+  @spec deadline(integer(), timeout_secs()) :: integer() | :infinity
+  defp deadline(_now, :infinity), do: :infinity
+  defp deadline(now, timeout_secs), do: now + timeout_secs * 1_000
+
+  @spec startup_deadline(integer(), integer() | :infinity) :: integer()
+  defp startup_deadline(now, :infinity), do: now + @startup_ms
+  defp startup_deadline(_now, deadline), do: deadline
+
+  # Integers sort before atoms, so `now >= :infinity` is false: a command without a deadline never times out.
+  @spec remaining_ms(collect_state()) :: non_neg_integer() | :infinity
+  defp remaining_ms(%{deadline: :infinity}), do: :infinity
+  defp remaining_ms(state), do: max(state.deadline - state.clock.(), 0)
+
+  @spec announce_input(OutputReader.t(), execute_opts()) :: :ok
+  defp announce_input(reader, opts) do
+    case {Keyword.get(opts, :input?, false), Keyword.get(opts, :on_input_ready)} do
+      {true, ready} when is_function(ready, 1) -> ready.(OutputReader.input_port(reader))
+      _no_input -> :ok
     end
   end
 
@@ -115,9 +201,15 @@ defmodule MingaAgent.Tools.Shell do
           execute_opts()
         ) :: {:ok, transport()} | {:error, term()}
   defp open_output(command, cwd, env, _capture, deadline, opts) do
-    case apply_sandbox(command, opts) do
+    case apply_sandbox(command, env, opts) do
       {:ok, wrapped} ->
-        OutputReader.open(wrapped, cwd, safe_env_charlist(env), deadline, opts)
+        # With the sandbox on, the policy carries the environment (the backend clears the host's).
+        # With it off, the command starts exactly as it always did:
+        # the host environment plus the pager and terminal settings.
+        port_env =
+          if SandboxResolver.enabled?(resolver_opts(opts)), do: [], else: normalized_env() ++ env
+
+        OutputReader.open(wrapped, cwd, safe_env_charlist(port_env), deadline, opts)
 
       {:error, reason} ->
         {:error, reason}
@@ -126,11 +218,53 @@ defmodule MingaAgent.Tools.Shell do
     error -> {:error, Exception.message(error)}
   end
 
-  @spec apply_sandbox(String.t(), execute_opts()) :: {:ok, String.t()} | {:error, term()}
-  defp apply_sandbox(command, opts) do
+  # With the sandbox on, the command never reaches the spawn without a policy and a working backend (or an explicit,
+  # approved unconfined fallback).
+  # The caller-supplied and normalized environment become part of the policy,
+  # because the backend clears the host environment before starting the command.
+  @spec apply_sandbox(String.t(), [{String.t(), String.t()}], execute_opts()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp apply_sandbox(command, env, opts) do
+    ropts = resolver_opts(opts)
+
     case Keyword.get(opts, :sandbox) do
-      nil -> {:ok, command}
-      policy -> SandboxResolver.wrap(policy, command)
+      %SandboxPolicy{} = policy ->
+        policy = %{policy | env: normalized_env() ++ policy.env ++ env}
+
+        case SandboxResolver.wrap(policy, command, ropts) do
+          {:ok, wrapped} -> {:ok, wrapped}
+          {:error, refusal} -> {:error, SandboxResolver.refusal_message(refusal)}
+        end
+
+      nil ->
+        if SandboxResolver.enabled?(ropts) do
+          {:error,
+           "Command not run: no sandbox policy was supplied, and the sandbox is on, so Minga does not run agent commands without one."}
+        else
+          {:ok, command}
+        end
+    end
+  end
+
+  # Denial detection explains what the sandbox blocked.
+  # A command that ran unconfined (sandbox off, unavailable, or excluded) was blocked by nothing the sandbox did,
+  # so it must not get a sandbox notice.
+  @spec denial_policy(String.t(), execute_opts()) :: SandboxPolicy.t() | nil
+  defp denial_policy(command, opts) do
+    case Keyword.get(opts, :sandbox) do
+      %SandboxPolicy{} = policy ->
+        if SandboxResolver.confined?(policy, command, resolver_opts(opts)), do: policy, else: nil
+
+      nil ->
+        nil
+    end
+  end
+
+  @spec resolver_opts(execute_opts()) :: keyword()
+  defp resolver_opts(opts) do
+    case Keyword.get(opts, :sandbox_backend) do
+      nil -> []
+      backend -> [backend: backend]
     end
   end
 
@@ -154,23 +288,28 @@ defmodule MingaAgent.Tools.Shell do
            {chunks :: [binary()], retained_bytes :: non_neg_integer(), truncated? :: boolean()}
   @typep stream_state ::
            {sent_bytes :: non_neg_integer(), truncated? :: boolean(), utf8_tail :: binary()}
+  @typep spill :: RollingTail.t()
   @typep collect_state :: %{
-           deadline: integer(),
+           deadline: integer() | :infinity,
            clock: (-> integer()),
            on_output: (String.t() -> :ok) | nil,
            on_exit_status: (integer() -> :ok) | nil,
+           on_data: (binary() -> :ok) | nil,
+           sandbox: SandboxPolicy.t() | nil,
            indicator_ms: pos_integer(),
-           acc: output_state(),
+           sink: OutputSink.t(),
            pending: output_state(),
            last_flush: integer(),
            last_data: integer(),
            stream_state: stream_state(),
-           capture: capture()
+           capture: capture(),
+           stored_bytes: non_neg_integer(),
+           spill: spill()
          }
 
   @spec collect_output(transport(), collect_state()) :: result()
   defp collect_output(reader, state) do
-    remaining = max(state.deadline - state.clock.(), 0)
+    remaining = remaining_ms(state)
 
     if remaining == 0 do
       timeout_result(reader, state)
@@ -225,10 +364,11 @@ defmodule MingaAgent.Tools.Shell do
     if now >= state.deadline do
       timeout_result(port, state)
     else
-      state = %{state | acc: retain_output(state.acc, data), last_data: now}
+      if state.on_data, do: state.on_data.(data)
+      state = %{state | sink: OutputSink.write(state.sink, data), last_data: now}
 
-      case append_capture(state.capture, data) do
-        :ok ->
+      case capture_data(state, data) do
+        {:ok, state} ->
           state = retain_pending(data, state)
           continue_after_append(port, state)
 
@@ -252,26 +392,53 @@ defmodule MingaAgent.Tools.Shell do
     if now >= state.deadline do
       timeout_result(port, state)
     else
-      continue_or_finish_quota(port, now, state)
+      maybe_flush_pending_and_continue(port, now, state)
     end
   end
 
-  @spec append_capture(capture(), binary()) :: :ok | {:error, term()}
-  defp append_capture(nil, _data), do: :ok
+  # The first #{@spill_head_bytes} bytes stream to the store as they arrive; later bytes wait in a rolling tail
+  # that `flush_spill/2` appends when the command ends.
+  @spec capture_data(collect_state(), binary()) :: {:ok, collect_state()} | {:error, term()}
+  defp capture_data(%{capture: nil} = state, _data), do: {:ok, state}
 
-  defp append_capture({store, capture}, data),
-    do: OutputCapture.append_stream(store, capture, data)
+  defp capture_data(state, data) do
+    take = min(max(@spill_head_bytes - state.stored_bytes, 0), byte_size(data))
+    <<head::binary-size(^take), rest::binary>> = data
 
-  @spec continue_or_finish_quota(transport(), integer(), collect_state()) :: result()
-  defp continue_or_finish_quota(port, _now, %{capture: nil, acc: {_chunks, _bytes, true}} = state) do
-    flush_if_needed(state)
-    close_output(port)
-    output = state.acc |> output_state_to_binary() |> String.trim_trailing()
-    {:ok, output}
+    with :ok <- append_capture(state.capture, head) do
+      {:ok, %{state | stored_bytes: state.stored_bytes + take, spill: spill(state.spill, rest)}}
+    end
   end
 
-  defp continue_or_finish_quota(port, now, state),
-    do: maybe_flush_pending_and_continue(port, now, state)
+  @spec empty_spill() :: spill()
+  defp empty_spill, do: RollingTail.new(@spill_tail_bytes)
+
+  @spec spill(spill(), binary()) :: spill()
+  defp spill(spill, data), do: RollingTail.push(spill, data)
+
+  # Appends the held tail. When the middle was left out, a marker says how much, and the capture is incomplete.
+  @spec flush_spill(collect_state(), :complete | {:incomplete, term()}) ::
+          :complete | {:incomplete, term()}
+  defp flush_spill(%{spill: %RollingTail{size: 0, dropped: 0}}, status), do: status
+
+  defp flush_spill(%{capture: capture, spill: %RollingTail{dropped: dropped} = spill}, status) do
+    marker =
+      if dropped > 0,
+        do: "\n\n[... #{dropped} bytes of output omitted ...]\n\n",
+        else: ""
+
+    bytes = marker <> RollingTail.to_binary(spill)
+
+    case append_capture(capture, bytes) do
+      :ok when dropped > 0 and status == :complete -> {:incomplete, :capture_byte_limit}
+      :ok -> status
+      {:error, reason} -> {:incomplete, reason}
+    end
+  end
+
+  @spec append_capture({GenServer.server(), Capture.t()}, binary()) :: :ok | {:error, term()}
+  defp append_capture({store, capture}, data),
+    do: OutputCapture.append_stream(store, capture, data)
 
   @spec handle_port_exit(transport(), integer(), collect_state()) :: result()
   defp handle_port_exit(port, exit_code, state) do
@@ -286,30 +453,82 @@ defmodule MingaAgent.Tools.Shell do
   @spec finish_exit(collect_state(), integer()) :: result()
   defp finish_exit(%{capture: nil} = state, exit_code) do
     flush_if_needed(state)
-    output = state.acc |> output_state_to_binary() |> String.trim_trailing()
+    output = sink_text(state)
 
-    result = if exit_code == 0, do: output, else: "#{output}\n[exit code: #{exit_code}]"
-    {:ok, result}
+    case sandbox_outcome(state, exit_code, output) do
+      :backend_failed -> {:error, SandboxDenial.backend_failure_message(output)}
+      outcome -> {:ok, exit_text(output, exit_code, outcome)}
+    end
   end
 
   defp finish_exit(state, exit_code) do
     flush_if_needed(state)
-    status_text = if exit_code == 0, do: "", else: "\n[exit code: #{exit_code}]"
-    finish_capture(state, :complete, status_text)
+    output = sink_text(state)
+
+    case sandbox_outcome(state, exit_code, output) do
+      :backend_failed ->
+        finish_capture(
+          state,
+          {:incomplete, :capture_failed},
+          "\n[" <> SandboxDenial.backend_failure_message(output) <> "]"
+        )
+
+      outcome ->
+        finish_capture(state, :complete, exit_status_text(exit_code, outcome))
+    end
   end
+
+  @spec sandbox_outcome(collect_state(), integer(), String.t()) ::
+          :ordinary | :backend_failed | SandboxDenial.t()
+  defp sandbox_outcome(%{sandbox: nil}, _exit_code, _output), do: :ordinary
+
+  defp sandbox_outcome(state, exit_code, output) do
+    cond do
+      SandboxDenial.backend_failure?(exit_code, output) ->
+        :backend_failed
+
+      denial = SandboxDenial.classify(state.sandbox, exit_code, output) ->
+        denial
+
+      true ->
+        :ordinary
+    end
+  end
+
+  @spec exit_text(String.t(), integer(), :ordinary | SandboxDenial.t()) :: String.t()
+  defp exit_text(output, 0, _outcome), do: output
+  defp exit_text(output, exit_code, outcome), do: output <> exit_status_text(exit_code, outcome)
+
+  @spec exit_status_text(integer(), :ordinary | SandboxDenial.t()) :: String.t()
+  defp exit_status_text(0, _outcome), do: ""
+  defp exit_status_text(exit_code, :ordinary), do: "\n[exit code: #{exit_code}]"
+
+  defp exit_status_text(exit_code, %SandboxDenial{} = denial),
+    do: "\n[exit code: #{exit_code}]\n" <> SandboxDenial.notice(denial)
 
   @spec finish_capture(collect_state(), :complete | {:incomplete, term()}, String.t()) :: result()
   defp finish_capture(%{capture: {store, capture}} = state, status, status_text) do
     if status_text != "" and state.on_output != nil, do: state.on_output.(status_text)
+    status = flush_spill(state, status)
+    summary = OutputSink.summary(state.sink)
 
-    OutputCapture.finish_stream(
+    omitted =
+      if OutputSink.truncated?(state.sink),
+        do: max(summary.total_bytes - summary.shown_bytes, 1),
+        else: 0
+
+    OutputCapture.finish_stream_view(
       store,
       capture,
-      output_state_content(state.acc),
+      OutputSink.view(state.sink),
+      omitted,
       status,
       status_text
     )
   end
+
+  @spec sink_text(collect_state()) :: String.t()
+  defp sink_text(state), do: state.sink |> OutputSink.view() |> String.trim_trailing()
 
   @spec handle_port_wait(transport(), collect_state()) :: result()
   defp handle_port_wait(port, state) do
@@ -343,8 +562,7 @@ defmodule MingaAgent.Tools.Shell do
   defp timeout_result(port, %{capture: nil} = state) do
     flush_if_needed(state)
     close_output(port)
-    output = state.acc |> output_state_to_binary() |> String.trim_trailing()
-    {:error, {:incomplete, :timeout, output}}
+    {:error, {:incomplete, :timeout, sink_text(state)}}
   end
 
   defp timeout_result(port, state) do
@@ -485,9 +703,6 @@ defmodule MingaAgent.Tools.Shell do
   @spec pending_limit(stream_state()) :: non_neg_integer()
   defp pending_limit({sent_bytes, _truncated?, _tail}), do: max(@max_output_bytes - sent_bytes, 0)
 
-  @spec retain_output(output_state(), binary()) :: output_state()
-  defp retain_output(output_state, data), do: retain_output(output_state, data, @max_output_bytes)
-
   @spec retain_output(output_state(), binary(), non_neg_integer()) :: output_state()
   defp retain_output({_chunks, _retained_bytes, true} = output_state, _data, _max_bytes),
     do: output_state
@@ -509,27 +724,14 @@ defmodule MingaAgent.Tools.Shell do
     chunks |> Enum.reverse() |> IO.iodata_to_binary()
   end
 
-  @spec output_state_to_binary(output_state()) :: String.t()
-  defp output_state_to_binary({_chunks, _retained_bytes, truncated?} = output_state) do
-    output = output_state_content(output_state)
-
-    if truncated? do
-      OutputLimit.utf8_prefix(output, byte_size(output)) <>
-        "\n\n[truncated at #{div(@max_output_bytes, 1000)}KB]"
-    else
-      output
-    end
-  end
+  # Normalization for usability (no pager, dumb terminal).
+  # It is not a confinement mechanism: the sandbox backend is what clears the inherited environment.
+  @spec normalized_env() :: [{String.t(), String.t()}]
+  defp normalized_env, do: [{"PAGER", "cat"}, {"GIT_PAGER", "cat"}, {"TERM", "dumb"}]
 
   @spec safe_env_charlist([{String.t(), String.t()}]) :: [{charlist(), charlist()}]
   defp safe_env_charlist(extra_env) do
-    base = [
-      {"PAGER", "cat"},
-      {"GIT_PAGER", "cat"},
-      {"TERM", "dumb"}
-    ]
-
-    Enum.map(base ++ extra_env, fn {key, value} ->
+    Enum.map(extra_env, fn {key, value} ->
       {String.to_charlist(key), String.to_charlist(value)}
     end)
   end

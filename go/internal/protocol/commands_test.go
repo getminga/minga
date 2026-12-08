@@ -212,6 +212,7 @@ func TestDecodeWindowContentRows(t *testing.T) {
 		1,
 		2,
 		0,
+		0, 0,
 	}
 	rowsPayload := append([]byte{0, 0, 0, 1}, row...)
 	headerPayload := []byte{0, 7, 0x02, 0, 3, 0, 4, 1, 0, 0, 0, 0, 0, 11}
@@ -576,7 +577,7 @@ func TestDecodeWhichKeyChromeDoesNotSwallowFollowingCommands(t *testing.T) {
 	packet = append(packet, string16("")...)
 	packet = append(packet, string16("SPC")...)
 	packet = append(packet, string8("a")...)
-	packet = append(packet, string16("Minga")...)
+	packet = append(packet, string16("Agent")...)
 	packet = append(packet, string16("SPC a")...)
 	packet = append(packet, string16("· 1 needs you")...)
 	packet = append(packet, WhichKeyCountNeedsYou)
@@ -605,7 +606,7 @@ func TestDecodeWhichKeyChromeDoesNotSwallowFollowingCommands(t *testing.T) {
 	if !which.Visible || which.Path != "SPC a" || which.Count != "· 1 needs you" || which.CountTone != WhichKeyCountNeedsYou || len(which.Breadcrumb) != 2 || len(which.Hints) != 1 || len(which.Entries) != 1 {
 		t.Fatalf("which-key decoded incorrectly: %+v", which)
 	}
-	if crumb := which.Breadcrumb[1]; crumb.Key != "a" || crumb.Label != "Minga" || crumb.Path != "SPC a" {
+	if crumb := which.Breadcrumb[1]; crumb.Key != "a" || crumb.Label != "Agent" || crumb.Path != "SPC a" {
 		t.Fatalf("which-key crumb decoded incorrectly: %+v", crumb)
 	}
 	if got := which.Entries[0]; got.Kind != 1 || got.Key != "q" || got.Codepoint != 'q' || got.Label != "Queue ›" || got.Section != "Conversation" || got.Count != "· 2 errors" || got.CountTone != WhichKeyCountError || got.PlatformKey != "⌘." {
@@ -907,6 +908,37 @@ func TestDecodeFileTreeChromeRows(t *testing.T) {
 	}
 	if got := tree.Rows[1]; got.Directory || got.Selected || got.ID != "/repo/lib/minga.ex" || got.Name != "minga.ex" || got.Depth != 2 || got.IconColor != 0xAABBCC || !got.Editing || got.EditingType != 2 || got.EditingToken != 0x05060708 || got.EditingText != "renamed.ex" {
 		t.Fatalf("second file tree row decoded incorrectly: %+v", got)
+	}
+}
+
+func TestDecodeFileTreeEmptyCloseHint(t *testing.T) {
+	body := []byte{4, fileTreeVisibleFlag | fileTreeFocusedFlag, 2}
+	body = append(body, u32Bytes(7)...)
+	body = append(body, string16("")...)
+	body = append(body, string16("/repo")...)
+	body = append(body, 0, 30, 0, 0, 0, 0)
+	body = append(body, 0) // empty glyph
+	body = append(body, string16("Empty folder")...)
+	body = append(body, string16("Make a file")...)
+	body = append(body, 0, 1) // selected, action count
+	action := func(id, key, label string) {
+		body = append(body, byte(len(id)))
+		body = append(body, id...)
+		body = append(body, string16(key)...)
+		body = append(body, string16(label)...)
+	}
+	action("tree_new_file", "a", "New file")
+	action("tree_close:7", "q", "close")
+	packet := append([]byte{generated.OPGuiFileTree}, u32Bytes(uint32(len(body)))...)
+	packet = append(packet, body...)
+	command, err := DecodeCommand(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := command.Chrome.Tree
+	if tree.Empty == nil || len(tree.Empty.Actions) != 1 || tree.Empty.Actions[0].ID != "tree_new_file" ||
+		tree.CloseHint == nil || *tree.CloseHint != (generated.EmptyListAction{ID: "tree_close:7", Key: "q", Label: "close"}) {
+		t.Fatalf("empty tree did not preserve the separate exit: %+v", tree)
 	}
 }
 
@@ -1729,13 +1761,19 @@ func TestDecodeTransientOverlayChrome(t *testing.T) {
 	// The native Focus bit must not hide the terminal's existing actions.
 	actionPayload := append([]byte{1, 0, 0, 0, 0, 0, 0, 0, 42, 0x03}, string16("Open docs")...)
 	actionPayload = append(actionPayload, string16("↩")...)
+	actionPayload = append(actionPayload, string16("g.")...)
 	action := append([]byte{generated.OPGuiHoverAction, 0, byte(len(actionPayload))}, actionPayload...)
 	command, err = DecodeCommand(action)
 	if err != nil {
 		t.Fatalf("DecodeCommand hover action returned error: %v", err)
 	}
-	if command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, OpenLabel: "Open docs", OpenKey: "↩"}) {
+	if command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, FocusDocument: true, OpenLabel: "Open docs", OpenKey: "↩", ActionsKey: "g."}) {
 		t.Fatalf("hover action decoded incorrectly: %+v", command.Chrome.HoverAction)
+	}
+	action[12] = 0x1d
+	command, err = DecodeCommand(action)
+	if err != nil || command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, CopyDocument: true, CloseDocument: true, DocumentLinks: true, OpenLabel: "Open docs", OpenKey: "↩", ActionsKey: "g."}) {
+		t.Fatalf("focused hover capabilities decoded incorrectly: %+v, %v", command.Chrome.HoverAction, err)
 	}
 
 	param := append(string16("arg"), string16("argument docs")...)
@@ -1905,6 +1943,34 @@ func TestDecodeAgentChatInputFocusedSectionRoundTripAndDefault(t *testing.T) {
 				t.Fatalf("InputFocused = %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestDecodeAgentChatContextUsageSection(t *testing.T) {
+	label, detail := "62k / 200k context · 31%", "58,000 reported by the provider + 4,400 estimated tokens"
+	body := binary.BigEndian.AppendUint16(nil, uint16(len(label)))
+	body = append(body, label...)
+	body = binary.BigEndian.AppendUint16(body, uint16(len(detail)))
+	body = append(body, detail...)
+	payload := []byte{generated.OPGuiAgentChat, 2}
+	payload = append(payload, section(0x01, []byte{1, 0})...)
+	payload = append(payload, section(0x13, body)...)
+
+	command, err := DecodeCommand(payload)
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	chat := command.Chrome.AgentChat
+	if chat.ContextLabel != label || chat.ContextDetail != detail {
+		t.Fatalf("context usage = %q, %q; want %q, %q", chat.ContextLabel, chat.ContextDetail, label, detail)
+	}
+
+	absent, err := DecodeCommand(append([]byte{generated.OPGuiAgentChat, 1}, section(0x01, []byte{1, 0})...))
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	if absent.Chrome.AgentChat.ContextLabel != "" {
+		t.Fatalf("absent section left label %q", absent.Chrome.AgentChat.ContextLabel)
 	}
 }
 

@@ -3,8 +3,9 @@ defmodule MingaAgent.Hooks.ModuleRunner do
   Executes Elixir-module hooks in a monitored process with timeout enforcement.
 
   Module hooks receive the payload map as a single argument and return
-  `:allow` or `{:veto, reason}`. The hook runs in a spawned process
-  (not linked) so crashes don't propagate to the caller.
+  `:allow` or `{:veto, reason}`. A `PreCompact` or `PreBranchSwitch` hook may
+  also return `{:summary, text}` to supply the summary itself. The hook runs in
+  a spawned process (not linked) so crashes don't propagate to the caller.
   """
 
   alias Minga.Extension.CodeLease
@@ -32,6 +33,11 @@ defmodule MingaAgent.Hooks.ModuleRunner do
       {^tag, {:veto, reason}} when is_binary(reason) ->
         flush_down(ref)
         Result.veto(hook, reason, {:exit, 1})
+
+      {^tag, {:summary, summary}}
+      when is_binary(summary) and hook.event in [:pre_compact, :pre_branch_switch] ->
+        flush_down(ref)
+        Result.summary(hook, summary)
 
       {^tag, other} ->
         flush_down(ref)

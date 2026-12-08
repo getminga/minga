@@ -4,6 +4,9 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Core.Plural
+  alias Minga.Keymap
+  alias Minga.Keymap.Bindings
+  alias Minga.Keymap.Scope
   alias MingaEditor.Input.Router
   alias MingaEditor.KeyDispatch
   alias MingaEditor.Session.State, as: SessionState
@@ -16,6 +19,61 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   alias MingaEditor.State.TabBar
   alias MingaEditor.VimState
   alias MingaEditor.VimState.PendingKeep
+
+  @normal_prefixes Keymap.NormalPrefixes.trie()
+  @normal_defaults Keymap.Defaults.normal_bindings()
+
+  @doc "The key that reaches a file review command from the active editing model."
+  @spec source_key(State.t(), atom()) :: String.t()
+  def source_key(state, command) do
+    model = Minga.Editing.binding_state(state)
+    server = state.interaction.keymap_server
+    context = [keymap_server: server]
+
+    case Enum.find(Scope.single_key_bindings(:editor, model, context), fn {{_, mods}, bound} ->
+           bound == command and (model == :cua or Bitwise.band(mods, 0x08) != 0)
+         end) do
+      {key, _} -> Bindings.format_key(key)
+      nil -> leader_or_vim_key(state, model, command)
+    end
+  end
+
+  @spec leader_or_vim_key(State.t(), atom(), atom()) :: String.t()
+  defp leader_or_vim_key(state, model, command) do
+    leader? =
+      model in [:normal, :visual] or
+        (model == :cua and
+           Minga.Config.Options.get(state.interaction.options_server, :space_leader) != :off)
+
+    leader = Keymap.leader_keys_for(state.interaction.keymap_server, command)
+
+    if leader? and leader != nil do
+      Bindings.format_sequence([Keymap.Defaults.leader_key() | leader])
+    else
+      vim_source_key(model, command, state.interaction.keymap_server)
+    end
+  end
+
+  @spec vim_source_key(atom(), atom(), Keymap.server()) :: String.t()
+  defp vim_source_key(:normal, command, server) do
+    sequences = Bindings.sequences_for_command(@normal_prefixes, command)
+
+    sequences =
+      if command == :dot_repeat do
+        for {key, {^command, _}} <- Keymap.normal_bindings(server),
+            match?({^command, _}, Map.get(@normal_defaults, key)),
+            do: [key]
+      else
+        sequences
+      end
+
+    case sequences do
+      [] -> ""
+      [keys | _] -> Enum.map_join(keys, "", &Bindings.format_key/1)
+    end
+  end
+
+  defp vim_source_key(_model, _command, _server), do: ""
 
   @type decision :: :keep | :reject
   @typep selection_command ::
@@ -67,6 +125,9 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
       {:error, :stale_selection} when elem(selection, 0) == :lines ->
         NoticeWorkflow.publish(state, "The selection changed. Select the lines again.")
 
+      {:error, :stale_selection} when elem(selection, 0) == :presented_cursor ->
+        NoticeWorkflow.publish(state, "The change moved. Inspect it again.")
+
       {:error, :stale_selection} ->
         NoticeWorkflow.publish(state, "The selection changed. Select the range again.")
     end
@@ -93,6 +154,42 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
 
       _changed ->
         state
+    end
+  end
+
+  @doc "Activates a source modeline action only for the captured pending cursor change."
+  @spec activate_presented(
+          State.t(),
+          :keep | :reject | :act,
+          {non_neg_integer(), pid(), non_neg_integer(), pos_integer(), non_neg_integer()}
+        ) :: State.t()
+  def activate_presented(state, action, {window, buffer, version, revision, point}) do
+    with %{editing: %{mode: :normal}, buffers: %{active: ^buffer}} <- state.workspace,
+         %MingaEditor.Window{id: ^window, content: {:buffer, ^buffer}} <-
+           SessionState.active_window_struct(state.workspace) do
+      selection = {:presented_cursor, version, revision, point}
+
+      case action do
+        :keep ->
+          decide(state, buffer, selection, :keep, {:normal, nil})
+
+        :reject ->
+          MingaEditor.Shell.Traditional.RejectWorkflow.reject_change(
+            state,
+            buffer,
+            {selection, {:normal, nil}}
+          )
+
+        :act ->
+          MingaEditor.Shell.Traditional.ActMenuWorkflow.open_presented(
+            state,
+            window,
+            buffer,
+            selection
+          )
+      end
+    else
+      _retargeted -> NoticeWorkflow.publish(state, "The change moved. Inspect it again.")
     end
   end
 

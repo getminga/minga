@@ -30,6 +30,11 @@ func renderedComposerControl(t *testing.T, model Model, label string) (int, int)
 					break
 				}
 			}
+			// A control label stands alone; placeholder prose that begins with
+			// the same word ("Continue, or ...") is not a control.
+			if next := canvas.CellAt(x+len(label), y); matches && next != nil && next.Content == "," {
+				matches = false
+			}
 			if matches {
 				if foundX != -1 {
 					t.Fatalf("ambiguous rendered %s labels", label)
@@ -50,7 +55,7 @@ func TestComposerSGRClickTargetsRenderedControlAfterResize(t *testing.T) {
 			t.Run(fmt.Sprintf("status%d/focused%t", status, focused), func(t *testing.T) {
 				out := make(chan []byte, 64)
 				model := New(80, 24, out)
-				chat := protocol.AgentChat{Visible: true, Status: status, Prompt: strings.Repeat("draft ", 100), PromptVisibleRows: 8, PromptVimMode: 0, InputFocused: focused, StopTarget: composerTestStopTarget()}
+				chat := protocol.AgentChat{Visible: true, Status: status, Prompt: strings.Repeat("draft ", 100), PromptVisibleRows: 8, PromptVimMode: 0, InputFocused: focused, StopTarget: composerTestStopTargetFor(status)}
 				rows := promptRows("visible row one", "visible row two", "visible row three", "visible row four", "visible row five", "visible row six", "visible row seven", "visible row eight")
 				model = commitPrompt(t, model, chat, decodedPromptCommand(t, rows, 7, 5, 0, 0, protocol.Selection{}), 821)
 				updated, _ := model.Update(port.PacketMsg{Commands: []protocol.Command{

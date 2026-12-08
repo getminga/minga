@@ -28,6 +28,7 @@ defmodule Mix.Tasks.Conformance.Gen do
 
   alias Minga.Config.Options
   alias Minga.Frontend.Adapter.GUI, as: AdapterGUI
+  alias Minga.Frontend.Adapter.GUI.AgentChatEncoder
   alias Minga.Frontend.Adapter.GUI.AgentChatMessageCodec
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
   alias Minga.Frontend.Adapter.GUI.Caches
@@ -38,6 +39,7 @@ defmodule Mix.Tasks.Conformance.Gen do
   alias Minga.Protocol.Opcodes
   alias Minga.RenderModel.UI.AgentChat
   alias Minga.RenderModel.UI.FocusOwner
+  alias Minga.RenderModel.UI.QuestionCard
   alias Minga.RenderModel.UI.Theme
   alias Minga.RenderModel.Window, as: RW
   alias Minga.RenderModel.Window.GutterMetrics
@@ -46,6 +48,7 @@ defmodule Mix.Tasks.Conformance.Gen do
   alias Minga.RenderModel.Window.RowDelta
   alias Minga.RenderModel.Window.ScrollPresentation
   alias Minga.RenderModel.Window.Viewport
+  alias MingaEditor.Frontend.Protocol
 
   @corpus_dir "test/conformance/corpus"
 
@@ -66,6 +69,7 @@ defmodule Mix.Tasks.Conformance.Gen do
     File.mkdir_p!(Path.join(@corpus_dir, "store"))
     File.mkdir_p!(Path.join(@corpus_dir, "input"))
     File.mkdir_p!(Path.join(@corpus_dir, "chat"))
+    File.mkdir_p!(Path.join(@corpus_dir, "question"))
     File.mkdir_p!(Path.join(@corpus_dir, "focus"))
     File.mkdir_p!(Path.join(@corpus_dir, "recovery"))
     File.mkdir_p!(Path.join(@corpus_dir, "pixels"))
@@ -163,6 +167,7 @@ defmodule Mix.Tasks.Conformance.Gen do
       keyframe_decode(),
       rows_delta_ref_resolution(),
       structural_insert_preserves_identity(),
+      minga_edit_cursor(),
       resident_leading_virtual_rows(),
       wrapped_resident_fold_source_lines(),
       ref_miss_full_recovery(),
@@ -182,6 +187,7 @@ defmodule Mix.Tasks.Conformance.Gen do
       trim_front_eviction_midstream(),
       epoch_flip_midstream(),
       streaming_tail_patch(),
+      question_card_lifecycle(),
       picker_focus_survives_window_becoming_key(),
       prompt_returns_to_editor_after_native_modal(),
       inline_edit_survives_swiftui_rebuild(),
@@ -218,6 +224,84 @@ defmodule Mix.Tasks.Conformance.Gen do
           "anchor" => anchor(win),
           "cursor_row" => 0
         })
+      ]
+    )
+  end
+
+  @spec minga_edit_cursor() :: transcript()
+  defp minga_edit_cursor do
+    rows = [source_row(0, 0, "edited"), source_row(1, 1, "next")]
+    [first, second] = rows
+
+    cursor = %{
+      row_id: first.row_id,
+      column: 6,
+      label_column: 7,
+      label: "Minga",
+      title: "Refine lookup",
+      target: "open_minga_cursor:1:<0.1.0>:first"
+    }
+
+    next = %{
+      cursor
+      | row_id: second.row_id,
+        column: 4,
+        label_column: 5,
+        title: "Fix retry",
+        target: "open_minga_cursor:1:<0.1.0>:second"
+    }
+
+    win = %{window(window_id: 1, rows: rows, epoch: 1) | minga_cursor: cursor}
+    moved = %{win | minga_cursor: next, full_refresh: false}
+    cleared = %{moved | minga_cursor: nil}
+    {:ok, no_splices} = RowDelta.new(2, 2, [])
+    {a1, _} = WindowEncoder.encode_viewport_delta(moved, %{}, :replace)
+    {a2, _} = WindowEncoder.encode_rows_delta(cleared, no_splices, %{}, :replace)
+    {retained, _} = WindowEncoder.encode_rows_delta(moved, no_splices, %{}, :retain)
+
+    expect = fn
+      nil ->
+        %{
+          "minga_cursor" => %{
+            "row_id" => "0",
+            "column" => 0,
+            "label_column" => 0,
+            "label" => "",
+            "title" => "",
+            "target" => ""
+          }
+        }
+
+      mark ->
+        %{
+          "minga_cursor" =>
+            Map.new(mark, fn {key, value} ->
+              {Atom.to_string(key), if(key == :row_id, do: Integer.to_string(value), else: value)}
+            end)
+        }
+    end
+
+    transcript(
+      "minga_edit_cursor",
+      "store",
+      %{swift: true, go: true},
+      "A pane's Minga cursor moves, retains its exact conversation in an omitted delta, and explicitly clears without replacing rows.",
+      [
+        frame(
+          @op_window_content,
+          "initial cursor",
+          WindowEncoder.encode_window_content(win),
+          expect.(cursor)
+        ),
+        frame(@op_viewport_delta, "next task and row", a1, expect.(next)),
+        frame(@op_rows_delta, "omission retains", retained, expect.(next)),
+        frame(
+          @op_overlay_delta,
+          "editor cursor move retains Minga",
+          WindowEncoder.encode_overlay_delta(moved),
+          expect.(next)
+        ),
+        frame(@op_rows_delta, "explicit clear", a2, expect.(nil))
       ]
     )
   end
@@ -1494,6 +1578,200 @@ defmodule Mix.Tasks.Conformance.Gen do
         )
       ]
     )
+  end
+
+  # ── Question card lifecycle (0x78 section 0x0B, #5238) ────────────────────
+
+  @spec question_card_lifecycle() :: transcript()
+  defp question_card_lifecycle do
+    first = %QuestionCard{
+      offer: 0x0102030405060708,
+      focused: true,
+      steps: [{"Storage", true}, {"Format", false}],
+      prompt: "Which storage paths should the import preserve?",
+      multi_select: true,
+      options: [
+        %{
+          label:
+            "Keep the existing workspace configuration and all its project-specific overrides",
+          description:
+            "Preserves the user's current settings, including overrides for café and 東京. " <>
+              "The import retains these values as they are today.\n" <>
+              "Changes to shared defaults will still apply to any setting without a local override.",
+          recommended: true,
+          checked: true
+        },
+        %{
+          label: "Keep historical exports",
+          description: "Leave every previous export in place.",
+          recommended: false,
+          checked: false
+        }
+      ],
+      submit_label: "Submit · 1 of 2 answered"
+    }
+
+    selected = %{
+      first
+      | highlight: 1,
+        options: List.update_at(first.options, 1, &%{&1 | checked: true})
+    }
+
+    typed = %{selected | highlight: 2, typed: "café\n東京", editing: true, cursor: 5}
+
+    second = %{
+      first
+      | step: 1,
+        prompt: "Which output format should the import use?",
+        multi_select: false,
+        options: [
+          %{
+            label: "Plain text",
+            description: "Readable on every platform.",
+            recommended: true,
+            checked: false
+          },
+          %{
+            label: "JSON",
+            description: "Retain structured metadata.",
+            recommended: false,
+            checked: false
+          }
+        ]
+    }
+
+    submit = %{
+      second
+      | step: 2,
+        steps: [{"Storage", true}, {"Format", true}],
+        prompt: "",
+        options: [],
+        submit_label: "Submit · 2 of 2 answered"
+    }
+
+    cards = [
+      {"initial recommended multi-select", first},
+      {"second option checked", selected},
+      {"typed answer and caret", typed},
+      {"another step with independent options", second},
+      {"later leaves question present without focus",
+       %{second | focused: false, queue_note: "Queued until you answer Minga's question"}},
+      {"submit step replaces question options", submit},
+      {"answer clears the card without closing the conversation", nil}
+    ]
+
+    {:ok, theme} = MingaEditor.UI.Theme.get(:minga_default)
+
+    {theme_bytes, _caches} =
+      theme
+      |> MingaEditor.RenderModel.UI.ThemeBuilder.build()
+      |> ThemeEncoder.encode(Caches.new())
+
+    {frames, _caches} =
+      cards
+      |> Enum.with_index(1)
+      |> Enum.map_reduce(Caches.new(), fn {{note, card}, sequence}, caches ->
+        question_frame(note, card, sequence, theme_bytes, caches)
+      end)
+
+    [initial, selected_frame, typed_frame, second_frame, later_frame, submit_frame, dismissal] =
+      frames
+
+    transcript(
+      "question_card_lifecycle",
+      "question",
+      %{swift: true, go: true},
+      "Full question labels and descriptions, choice and typed answer facts, independent steps, exact offer-bound actions, and dismissal while chat remains visible.",
+      [
+        initial,
+        question_action(first, 0, 1),
+        selected_frame,
+        question_action(selected, 7, 0),
+        typed_frame,
+        question_action(typed, 1, 1),
+        second_frame,
+        question_action(second, 4, 0),
+        later_frame,
+        question_action(%{second | focused: false}, 0, 0),
+        submit_frame,
+        question_action(submit, 2, 0),
+        dismissal
+      ]
+    )
+  end
+
+  @spec question_frame(String.t(), QuestionCard.t() | nil, pos_integer(), binary(), Caches.t()) ::
+          {map(), Caches.t()}
+  defp question_frame(note, card, sequence, theme_bytes, caches) do
+    model = %AgentChat{visible?: true, pending_question: card}
+    {payload, caches} = AgentChatEncoder.encode(model, caches)
+    theme = if sequence == 1, do: [theme_bytes], else: []
+
+    commands =
+      [Protocol.encode_begin_frame(sequence, sequence - 1, 1)] ++
+        theme ++ [payload, Protocol.encode_commit_frame(sequence)]
+
+    step = %{
+      "kind" => "framed",
+      "note" => note,
+      "payload_base64" => commands |> IO.iodata_to_binary() |> Base.encode64(),
+      "command_sizes" => Enum.map(commands, &byte_size/1),
+      "expect" => %{
+        "question_card" => question_expect(card),
+        "last_committed" => %{"generation" => 1, "frame_seq" => sequence}
+      }
+    }
+
+    {step, caches}
+  end
+
+  @spec question_expect(QuestionCard.t() | nil) :: map() | nil
+  defp question_expect(nil), do: nil
+
+  defp question_expect(%QuestionCard{} = card) do
+    # JSON must not depend on atom allocation order in a freshly compiled VM.
+    fields = Map.from_struct(card)
+
+    fields
+    |> Map.put(
+      :steps,
+      Enum.map(card.steps, fn {header, answered} ->
+        %{"header" => header, "answered" => answered}
+      end)
+    )
+    |> Map.put(
+      :options,
+      Enum.map(card.options, fn option ->
+        Map.new(option, fn {key, value} -> {Atom.to_string(key), value} end)
+      end)
+    )
+    |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+  end
+
+  @spec question_action(QuestionCard.t(), non_neg_integer(), non_neg_integer()) :: map()
+  defp question_action(%QuestionCard{offer: offer, step: step}, action, index) do
+    payload =
+      :question_action
+      |> Writer.new()
+      |> Writer.uint8(:opcode, Opcodes.gui_action())
+      |> Writer.uint8(:action_type, Opcodes.gui_action_agent_question_action())
+      |> Writer.uint64(:offer, offer)
+      |> Writer.uint8(:step, step)
+      |> Writer.uint8(:action, action)
+      |> Writer.uint8(:index, index)
+      |> Writer.finish()
+
+    # The producer only decodes inbound actions. Verify this wire expectation
+    # against that real decoder before giving it to the frontend encoders.
+    {:ok, {:gui_action, {:agent_question_action, ^offer, ^step, ^action, ^index}}} =
+      Protocol.decode_event(payload)
+
+    %{
+      "kind" => "question_action",
+      "action" => action,
+      "index" => index,
+      "payload_base64" => Base.encode64(payload)
+    }
   end
 
   @spec focus_frame(String.t(), FocusOwner.responder(), FocusOwner.surface(), String.t()) :: map()

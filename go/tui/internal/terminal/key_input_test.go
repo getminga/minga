@@ -208,6 +208,7 @@ func TestWithEnhancedKeyReportingTheRuleDoesNothing(t *testing.T) {
 		"Kitty: Esc then Enter, one write":     {[]string{"\x1b[27u\r"}, []decodedKey{escape, enter}},
 		"Kitty: Esc then Enter, both as CSI u": {[]string{"\x1b[27u", "\x1b[13u"}, []decodedKey{escape, enter}},
 		"Kitty: Alt+Enter":                     {[]string{"\x1b[13;3u"}, []decodedKey{altEnter}},
+		"Kitty: Ctrl+Enter":                    {[]string{"\x1b[13;5u"}, []decodedKey{{code: uv.KeyEnter, mod: uv.ModCtrl}}},
 		"modifyOtherKeys: Alt+Enter":           {[]string{"\x1b[27;3;13~"}, []decodedKey{altEnter}},
 		"Kitty: Esc then Space, one write":     {[]string{"\x1b[27u "}, []decodedKey{escape, {code: uv.KeySpace}}},
 		"Kitty: Super+s":                       {[]string{"\x1b[115;9u"}, []decodedKey{{code: 's', mod: uv.ModSuper}}},

@@ -11,14 +11,14 @@ defmodule MingaEditor.UI.Prompt.AgentSessionRename do
   @spec open(State.t()) :: State.t()
   def open(state) do
     case SessionOrganization.origin(state) do
-      nil -> NoticeWorkflow.publish(state, "Open a saved local Agent session to rename it.")
+      nil -> NoticeWorkflow.publish(state, "Open a saved local agent to rename it.")
       origin -> PromptUI.open(state, __MODULE__, context: origin)
     end
   end
 
   @impl true
   @spec label() :: String.t()
-  def label, do: "Rename Agent session: "
+  def label, do: "Rename agent: "
 
   @impl true
   @spec on_submit(String.t(), State.t()) :: State.t()
@@ -33,5 +33,5 @@ defmodule MingaEditor.UI.Prompt.AgentSessionRename do
   end
 
   def on_submit(_title, state, nil),
-    do: NoticeWorkflow.publish(state, "Session changed. Reopen Rename Agent session.")
+    do: NoticeWorkflow.publish(state, "Agent changed. Reopen Rename agent.")
 end

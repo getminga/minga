@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 86
+  def protocol_version, do: 98
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -288,6 +288,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_quickfix_drawer, do: 0xB5
   @spec gui_task_review() :: non_neg_integer()
   def gui_task_review, do: 0xB6
+  @spec gui_drop_result() :: non_neg_integer()
+  def gui_drop_result, do: 0xB7
 
 
   # GUI action sub-opcodes (Frontend to BEAM)
@@ -419,8 +421,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_agent_read_retained_output, do: 0x6A
   @spec gui_action_agent_composer_submit() :: non_neg_integer()
   def gui_action_agent_composer_submit, do: 0x6B
-  @spec gui_action_agent_open_question() :: non_neg_integer()
-  def gui_action_agent_open_question, do: 0x6C
+  @spec gui_action_agent_question_action() :: non_neg_integer()
+  def gui_action_agent_question_action, do: 0x6C
   @spec gui_action_agent_stop_turn() :: non_neg_integer()
   def gui_action_agent_stop_turn, do: 0x6D
   @spec gui_action_agent_composer_queue() :: non_neg_integer()
@@ -459,6 +461,10 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_hover_focus, do: 0x7E
   @spec gui_action_agent_folder_recovery() :: non_neg_integer()
   def gui_action_agent_folder_recovery, do: 0x7F
+  @spec gui_action_drop_files() :: non_neg_integer()
+  def gui_action_drop_files, do: 0x84
+  @spec gui_action_inline_object_action() :: non_neg_integer()
+  def gui_action_inline_object_action, do: 0x85
   @spec gui_action_task_review_action() :: non_neg_integer()
   def gui_action_task_review_action, do: 0x80
   @spec gui_action_agent_open_transcript_source() :: non_neg_integer()

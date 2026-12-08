@@ -1,7 +1,9 @@
 defmodule MingaAgent.Session.PrefixClarificationTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
+  alias MingaAgent.DraftSnapshot
   alias MingaAgent.Session
+  alias MingaAgent.SessionStore
 
   @timeout 5_000
 
@@ -62,6 +64,181 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       assert saved_tool_result(context, session, "clarify-1").content == result.content
       assert Session.list_tool_trust(session) == %{}
     end
+  end
+
+  test "the model receives the broken rule instead of an opaque invalid_question error",
+       context do
+    arguments = %{
+      "questions" => [
+        %{
+          "header" => "Output",
+          "prompt" => "Which output?",
+          "options" => [
+            %{"label" => "A", "recommended" => true},
+            %{"label" => "B", "recommended" => true}
+          ]
+        }
+      ]
+    }
+
+    session =
+      start_session(context,
+        questions?: true,
+        tool_calls: [{"ask_user", arguments, "invalid-question"}]
+      )
+
+    assert :ok = Session.send_prompt(session, "Clarify")
+    assert_receive {:transport_request, 2, messages, _}, @timeout
+
+    assert [%{tool_call_id: "invalid-question"} = result] =
+             Enum.filter(messages, &(&1.role == :tool))
+
+    assert Enum.map_join(result.content, "", & &1.text) =~ "at most one recommended option"
+    refute_receive {:agent_event, ^session, {:question_requested, _, _}}, 0
+    assert Session.pending_question(session) == nil
+  end
+
+  for {response, event, outcome} <- [
+        {
+          {:answers, [%{choices: [0], text: ""}, nil]},
+          :question_answered,
+          %{
+            "status" => "answered",
+            "answers" => [
+              %{
+                "header" => "Output",
+                "status" => "answered",
+                "choices" => ["Keep"],
+                "text" => ""
+              },
+              %{"header" => "Format", "status" => "not_answered"}
+            ]
+          }
+        },
+        {:cancel, :question_cancelled, %{"status" => "declined"}}
+      ] do
+    test "a structured question #{event} delivers its result before queued composer messages",
+         context do
+      arguments = %{
+        "questions" => [
+          %{
+            "header" => "Output",
+            "prompt" => "Which output?",
+            "options" => [
+              %{"label" => "Replace"},
+              %{"label" => "Keep", "description" => "Preserve the output.", "recommended" => true}
+            ]
+          },
+          %{
+            "header" => "Format",
+            "prompt" => "Which format?",
+            "options" => [%{"label" => "JSON"}, %{"label" => "Text"}]
+          }
+        ]
+      }
+
+      session =
+        start_session(context,
+          questions?: true,
+          tool_calls: [{"ask_user", arguments, "structured-question"}]
+        )
+
+      assert :ok = Session.send_prompt(session, "Clarify first")
+      assert_receive {:transport_request, 1, _, _}, @timeout
+      assert_receive {:agent_event, ^session, {:question_requested, target, _}}, @timeout
+
+      assert {:queued, :steering} = Session.send_prompt(session, "First queued message")
+
+      record = Session.session_id(session)
+      assert {:ok, queue_target} = Session.queue_target(session, record)
+      second = "Second queued message"
+      draft = %DraftSnapshot{text: second, cursor: {0, 0}, attachments: [], paste_blocks: []}
+      opts = [artifact_runtime: context.runtime]
+      assert {:ok, 1} = SessionStore.save_presentation(record, 0, draft, context.store_dir, opts)
+      token = "question-queue-token-001"
+
+      assert {:ok, {2, ^token, :steering, 2}} =
+               Session.submit_queued_draft(
+                 session,
+                 queue_target,
+                 :steering,
+                 {1, token, [], second},
+                 second
+               )
+
+      assert Session.get_queued_messages(session) == {["First queued message", second], []}
+      refute_receive {:transport_request, 2, _, _}, 0
+
+      assert {:error, :invalid_answer} =
+               Session.respond_to_question_as(session, self(), target, {:answers, [nil]})
+
+      assert {^target, _} = Session.pending_question(session)
+      refute_receive {:transport_request, 2, _, _}, 0
+
+      assert :ok =
+               Session.respond_to_question_as(
+                 session,
+                 self(),
+                 target,
+                 unquote(Macro.escape(response))
+               )
+
+      assert_receive {:agent_event, ^session, {unquote(event), ^target}}, @timeout
+      assert_receive {:transport_request, 2, messages, _}, @timeout
+
+      assert [
+               %{role: :tool, tool_call_id: "structured-question"} = result,
+               %{role: :user} = steering
+             ] =
+               Enum.take(messages, -2)
+
+      assert JSON.decode!(Enum.map_join(result.content, "", & &1.text)) ==
+               unquote(Macro.escape(outcome))
+
+      assert Enum.map_join(steering.content, "", & &1.text) ==
+               "First queued message\n\nSecond queued message"
+
+      assert Session.get_queued_messages(session) == {[], []}
+      await_done(session, "ask_user")
+      assert saved_tool_result(context, session, "structured-question").content == result.content
+    end
+  end
+
+  test "only pending inputs admitted during this exact question receive the question queue note",
+       context do
+    session =
+      start_session(context,
+        questions?: true,
+        hold_transport: 1,
+        tool_calls: [
+          {"ask_user", %{"prompt" => "Which output?", "choices" => ["A", "B"]}, "question"}
+        ]
+      )
+
+    assert :ok = Session.send_prompt(session, "Clarify")
+    assert_receive {:transport_held, 1, transport}, @timeout
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Before")
+    record = Session.session_id(session)
+    send(transport, :release_transport)
+    assert_receive {:agent_event, ^session, {:question_requested, target, _}}, @timeout
+
+    assert {:ok, %{pending: [%{preview: "Before"}]} = contents} =
+             Session.queue_contents(session, record)
+
+    refute Map.has_key?(contents, :queued_during_question)
+
+    assert {:queued, :steering} = Session.send_prompt(session, "During")
+
+    assert {:ok,
+            %{
+              queued_during_question: ^target,
+              pending: [%{preview: "During"}, %{preview: "Before"}]
+            }} =
+             Session.queue_contents(session, record)
+
+    assert :ok = Session.respond_to_question_as(session, self(), target, {:choice, 0})
+    assert {:ok, contents} = Session.queue_contents(session, record)
+    refute Map.has_key?(contents, :queued_during_question)
   end
 
   test "a session without a capable driver does not advertise clarification", context do
@@ -164,6 +341,120 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     refute_receive {:transport_request, 2, _, _}, 0
   end
 
+  for recovery <- [:continue, :new_message, :reload_checkpoint] do
+    test "a failed subagent and pending question preserve history on #{recovery}", context do
+      assert_recovery(context, unquote(recovery))
+    end
+  end
+
+  defp assert_recovery(context, recovery) do
+    calls = :atomics.new(1, [])
+    owner = self()
+
+    client = fn model, messages, _options ->
+      count = :atomics.add_get(calls, 1, 1)
+      send(owner, {:recovery_request, count, messages})
+
+      chunks =
+        if count == 2 do
+          response_chunks(true, count,
+            tool_calls: [
+              {"task_stop", %{"id" => "missing-child"}, "failed-child"},
+              {"ask_user", %{"prompt" => "Which output?"}, "pending-question"}
+            ]
+          )
+        else
+          response_chunks(false, count, [])
+        end
+
+      stream_response(model, chunks)
+    end
+
+    # Stopping a child that does not exist fails before any child or model route can start.
+    session =
+      start_session(context,
+        questions?: true,
+        provider_opts: [llm_client: client],
+        session_opts: [session_manager: nil]
+      )
+
+    assert :ok = Session.send_prompt(session, "Clarify first")
+    await_idle(session)
+    record = Session.session_id(session)
+    previous = load_continuation(context, record)
+
+    assert :ok = Session.continue(session)
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended, %MingaAgent.Event.ToolEnd{name: "task_stop", is_error: true}}},
+                   @timeout
+
+    assert_receive {:agent_event, ^session, {:question_requested, _, _}}, @timeout
+    checkpointed = load_continuation(context, record)
+    assert checkpointed.tool_checkpoint
+
+    [%{status: {:completed, failure}}, %{tool_call_id: "pending-question"}] =
+      checkpointed.tool_checkpoint.calls
+
+    assert failure.metadata.is_error
+    assert Enum.map_join(failure.content, "", & &1.text) =~ "Child agent not found: missing-child"
+
+    session =
+      if recovery == :reload_checkpoint do
+        # A failed reconciliation on the old code left this last valid checkpoint on disk.
+        assert :ok = stop_supervised!({:session, context.suffix})
+        restored = start_session(context, questions?: true, provider_opts: [llm_client: client])
+        assert :ok = Session.load_session(restored, record)
+        assert Session.source_project_root(restored) == context.project
+        restored
+      else
+        assert :ok = Session.stop_turn(session, Session.editor_snapshot(session).stop_target)
+
+        refute_receive {:agent_event, ^session,
+                        {:error, "Effect reconciliation save failed: " <> _}},
+                       0
+
+        session
+      end
+
+    saved = load_continuation(context, record)
+    assert saved.tool_checkpoint == nil
+    assert saved.active_request == nil
+    assert saved.durable_revision == saved.revision
+    assert Enum.take(saved.messages, length(previous.messages)) == previous.messages
+
+    assert Enum.take(saved.messages, length(checkpointed.tool_checkpoint.messages)) ==
+             checkpointed.tool_checkpoint.messages
+
+    assert Enum.at(saved.messages, -2) == failure
+    result = List.last(saved.messages)
+    assert result.tool_call_id == "pending-question"
+    assert Enum.map_join(result.content, "", & &1.text) =~ "Clarification interrupted"
+
+    case recovery do
+      :continue ->
+        assert :ok =
+                 Session.continue_stopped(
+                   session,
+                   Session.editor_snapshot(session).continue_target
+                 )
+
+      _ ->
+        assert :ok = Session.send_prompt(session, "Use the existing output")
+    end
+
+    assert_receive {:recovery_request, 3, messages}, @timeout
+
+    expected =
+      Enum.map(saved.messages, &MingaAgent.Providers.Native.ReqLLMAdapter.request_message/1)
+
+    assert Enum.take(messages, length(expected)) == expected
+    await_idle(session)
+    completed = load_continuation(context, record)
+    assert Enum.take(completed.messages, length(saved.messages)) == saved.messages
+    assert %{role: :assistant, content: [%{text: "finished"}]} = List.last(completed.messages)
+  end
+
   test "reopening a waiting clarification makes the interruption explicit without asking again",
        context do
     session =
@@ -180,14 +471,27 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
 
     restored = start_session(context, questions?: true, tool_call?: false)
     assert :ok = Session.load_session(restored, record)
+    assert Session.source_project_root(restored) == context.project
     assert Session.pending_question(restored) == nil
 
     assert {:error, :question_not_found} =
              Session.respond_to_question_as(restored, self(), target, {:text, "Too late"})
 
-    result = saved_tool_result(context, restored, "restart-question")
+    assert %ReqLLM.Message{role: :tool} =
+             result =
+             saved_tool_result(context, restored, "restart-question")
+
     assert Enum.map_join(result.content, "", & &1.text) =~ "Clarification interrupted"
     refute_receive {:transport_request, _, _, _}, 0
+  end
+
+  defp load_continuation(context, record) do
+    assert {:ok, saved} =
+             MingaAgent.SessionStore.load(record, context.store_dir,
+               artifact_runtime: context.runtime
+             )
+
+    saved.continuation
   end
 
   defp stop_question_worker(worker) do

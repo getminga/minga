@@ -45,7 +45,7 @@ defmodule Minga.Buffer.RendererConsume do
     :review_damage,
     :review_observation
   ]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [review_unit_tasks: :retain]
 
   @type t :: %__MODULE__{
           version: non_neg_integer(),
@@ -55,6 +55,7 @@ defmodule Minga.Buffer.RendererConsume do
           snapshot: RenderSnapshot.t() | nil,
           review_lease: review_lease() | nil,
           review_damage: review_damage(),
-          review_observation: review_observation()
+          review_observation: review_observation(),
+          review_unit_tasks: :retain | %{pos_integer() => Minga.Buffer.Author.id()}
         }
 end

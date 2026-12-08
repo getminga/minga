@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -27,12 +28,20 @@ const (
 	tasksDrawerClearFilterZone = "tasks-drawer-clear-filter"
 	tasksDrawerWitnessZone     = "tasks-drawer-visible-request"
 	tasksStopWitnessZone       = "tasks-drawer-visible-stop"
+	tasksDiffBackZone          = "tasks-diff-back"
 	tasksDrawerLayerZ          = 2
 )
 
 func zoneIDTasksDrawerRow(id string) string { return "tasks-drawer-row:" + id }
 
 func zoneIDTasksDrawerAction(id, key string) string { return "tasks-drawer-action:" + id + ":" + key }
+
+func zoneIDTasksOutputAction(key string) string { return "tasks-output-action:" + key }
+
+func zoneIDTasksDiffAnswer(key string) string { return "tasks-diff-answer:" + key }
+
+// tasksDiffAnswer reports whether a diff hint answers the shown request.
+func tasksDiffAnswer(key string) bool { return key == "y" || key == "a" || key == "t" || key == "n" }
 
 func zoneIDTasksDrawerEmptyAction(index int) string {
 	return "tasks-drawer-empty-action:" + strconv.Itoa(index)
@@ -144,8 +153,16 @@ func (m Model) renderTasksDrawer(drawer generated.GuiTasksDrawerFields, width, h
 	innerWidth := frame.contentWidth(width)
 	innerHeight := frame.contentHeight(height)
 
-	body := m.tasksDrawerBody(drawer, innerWidth, innerHeight)
-	top := m.tasksDrawerTopBorder(drawer, width, p)
+	top, note := m.tasksDrawerTopBorder(drawer, width, p)
+	bodyHeight := innerHeight
+	if note != "" && innerHeight > 2 {
+		bodyHeight--
+	}
+	body := m.tasksDrawerBody(drawer, innerWidth, bodyHeight)
+	if bodyHeight < innerHeight {
+		style := lipgloss.NewStyle().Background(p.PopupSurface()).Foreground(p.PopupText())
+		body = append([]string{padTo(style.Render(truncateAtWord(note, innerWidth)), innerWidth, style)}, body...)
+	}
 	bottom := m.tasksDrawerBottomBorder(drawer, width, p)
 	middle := frame.renderSides(width, body)
 	lines := append([]string{top}, middle...)
@@ -157,15 +174,23 @@ func (m Model) tasksDrawerBody(drawer generated.GuiTasksDrawerFields, width, hei
 	p := m.palette()
 	surface := lipgloss.NewStyle().Background(p.PopupSurface()).Foreground(p.PopupText())
 	bodyHeight := height
-	prompt := ""
+	var prompt []string
 	if drawer.Prompt != "" && height > 0 {
-		bodyHeight--
-		promptWidth := max(width-listRowGlyphToTitle.cols(), 0)
-		label := sanitizeTerminalText(drawer.Prompt)
-		prompt = padTo(surface.Foreground(p.Role(generated.ColorRoleNeedsYou)).Bold(true).Render(gap(listRowGlyphToTitle)+clipText(label, promptWidth)), width, surface)
-		if displayWidth(label) <= promptWidth {
-			prompt = m.zones.Mark(tasksStopWitnessZone, prompt)
+		// The question wraps, keeping every character of a long path, and leaves the body at least one row. Only a
+		// question shown whole witnesses the decision its keys answer.
+		promptWidth := max(width-listRowGlyphToTitle.cols()-listRowTrailingInset.cols(), 1)
+		label := requestLabelLines(drawer.Prompt, promptWidth)
+		room := max(height-1, 1)
+		whole := len(label) <= room
+		style := surface.Foreground(p.Role(generated.ColorRoleNeedsYou)).Bold(true)
+		for _, part := range takeLines(label, room) {
+			prompt = append(prompt, padTo(style.Render(gap(listRowGlyphToTitle)+clipText(part, promptWidth)), width, surface))
 		}
+		if whole {
+			last := len(prompt) - 1
+			prompt[last] = m.zones.Mark(tasksStopWitnessZone, prompt[last])
+		}
+		bodyHeight -= len(prompt)
 	}
 	var lines []string
 	switch {
@@ -181,10 +206,7 @@ func (m Model) tasksDrawerBody(drawer generated.GuiTasksDrawerFields, width, hei
 	for len(lines) < bodyHeight {
 		lines = append(lines, blank)
 	}
-	if prompt != "" {
-		lines = append(lines, prompt)
-	}
-	return lines
+	return append(lines, prompt...)
 }
 
 // tasksDrawerEmptyLines draws the empty state (docs/design/anatomy.md, "Empty state"): what happened, why, and the next
@@ -240,19 +262,48 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 	budget := max(width-listRowGlyphToTitle.cols()-listRowTrailingInset.cols(), 1)
 	label := []string{sanitizeTerminalText(drawer.ViewTitle)}
 	if drawer.View == tasks.DiffView && drawer.ViewTitle != "" {
-		label = requestLabelLines(drawer.ViewTitle, budget)
+		// The header's lines are the state and task, the operation on its path, and the scope; each wraps on its own.
+		label = nil
+		for _, part := range strings.Split(drawer.ViewTitle, "\n") {
+			label = append(label, requestLabelLines(part, budget)...)
+		}
+	} else if drawer.View != tasks.ListView {
+		summary, reference, _ := strings.Cut(drawer.ViewTitle, "\n")
+		label = []string{sanitizeTerminalText(summary)}
+		// Keep at least one reading row at compact heights; a long goal
+		// or reference must never consume the whole document viewport.
+		refLines := requestLabelLines(reference, budget)
+		room := max(height-2, 0)
+		if len(refLines) > room && room > 0 {
+			refLines[room-1] = clipWithEllipsis(refLines[room-1]+"…", budget)
+		}
+		label = append(label, takeLines(refLines, room)...)
 	}
 	lines := make([]string, 0, min(len(label), height))
 	complete := len(label) <= height
 	for index, part := range takeLines(label, height) {
 		complete = complete && displayWidth(part) <= budget
-		title := padTo(inset+base.Bold(true).Render(clipWithEllipsis(part, budget)), width, base)
+		titleStyle := base.Bold(true)
+		if index == 0 && len(drawer.Counts) == 1 {
+			if state, ok := generated.SpineStateFromWire(drawer.Counts[0].State); ok {
+				titleStyle = titleStyle.Foreground(p.Role(state.Token().Role))
+			}
+		}
+		title := padTo(inset+titleStyle.Render(clipWithEllipsis(part, budget)), width, base)
 		if drawer.View == tasks.DiffView && complete && index == len(label)-1 && part != "" {
 			title = m.zones.Mark(tasksDrawerWitnessZone, title)
 		}
 		lines = append(lines, title)
 	}
 	start := min(int(drawer.ViewOffset), len(drawer.ViewLines))
+	// A diff's file line numbers sit in a muted column wide enough for the largest, so its signs and text align.
+	numberWidth := 0
+	for _, line := range drawer.ViewLines {
+		if line.Number != 0 {
+			numberWidth = max(numberWidth, len(strconv.FormatUint(uint64(line.Number), 10)))
+		}
+	}
+	muted := base.Foreground(p.PopupMutedText())
 	for _, line := range drawer.ViewLines[start:] {
 		if len(lines) >= height {
 			break
@@ -269,7 +320,32 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 				style = base.Foreground(p.Muted())
 			}
 		}
-		lines = append(lines, padTo(inset+style.Render(clipText(text, budget)), width, base))
+		if drawer.View != tasks.DiffView {
+			lines = append(lines, padTo(inset+style.Render(clipText(text, budget)), width, base))
+			continue
+		}
+		// A diff line is the decision's evidence, so it wraps onto continuation rows under a blank gutter rather
+		// than being cut where a cut line would look complete.
+		gutter, blank := "", ""
+		if numberWidth > 0 {
+			number := ""
+			if line.Number != 0 {
+				number = strconv.FormatUint(uint64(line.Number), 10)
+			}
+			gutter = muted.Render(strings.Repeat(" ", numberWidth-len(number))+number) + base.Render(" ")
+			blank = base.Render(strings.Repeat(" ", lipgloss.Width(gutter)))
+		}
+		room := max(budget-lipgloss.Width(gutter), 1)
+		for index, part := range strings.Split(ansi.Hardwrap(text, room, true), "\n") {
+			if len(lines) >= height {
+				break
+			}
+			lead := gutter
+			if index > 0 {
+				lead = blank
+			}
+			lines = append(lines, padTo(inset+lead+style.Render(part), width, base))
+		}
 	}
 	return lines
 }
@@ -279,24 +355,41 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 // column, including on indented child rows.
 type tasksDrawerColumns struct {
 	stateStart, stateWidth, actionWidth, ageWidth int
+	allActions                                    bool
 }
 
 func tasksDrawerColumnsForRows(rows []generated.TasksDrawerRow, width int) tasksDrawerColumns {
 	var columns tasksDrawerColumns
-	leadWidth := 0
+	leadWidth, allActionsWidth := 0, 0
 	for _, row := range rows {
 		leadWidth = max(leadWidth, displayWidth(tasksDrawerIndent(row))+2*listRowGlyphToTitle.cols()+2)
 		columns.stateWidth = max(columns.stateWidth, displayWidth(sanitizeTerminalText(row.Words)))
 		columns.ageWidth = max(columns.ageWidth, displayWidth(sanitizeTerminalText(row.Age)))
 		if tasksDrawerHasInlineAction(row) {
-			action := row.Actions[0]
-			columns.actionWidth = max(columns.actionWidth, displayWidth(sanitizeTerminalText(action.Key))+drawerKeyToHint.cols()+displayWidth(sanitizeTerminalText(action.Label)))
+			groupWidth := 0
+			for i, action := range row.Actions {
+				actionWidth := displayWidth(sanitizeTerminalText(action.Key)) + drawerKeyToHint.cols() + displayWidth(sanitizeTerminalText(action.Label))
+				if i == 0 {
+					columns.actionWidth = max(columns.actionWidth, actionWidth)
+				} else {
+					groupWidth += drawerHintToHint.cols()
+				}
+				groupWidth += actionWidth
+			}
+			allActionsWidth = max(allActionsWidth, groupWidth)
 		}
 	}
 	metaGap := listRowTitleToMeta.cols()
 	trailing := columns.ageWidth + listRowTrailingInset.cols()
 	if columns.ageWidth > 0 {
 		trailing += metaGap
+	}
+	// A long activity message must not consume the goal column of every other row.
+	columns.stateWidth = min(columns.stateWidth, width/2)
+	// Wide rows can keep every offered action in the aligned column. At compact widths, only the primary action is inline.
+	if width-trailing-leadWidth-columns.stateWidth-allActionsWidth-2*metaGap >= width/3 {
+		columns.actionWidth = allActionsWidth
+		columns.allActions = true
 	}
 	if columns.actionWidth > 0 {
 		trailing += columns.actionWidth + metaGap
@@ -344,7 +437,8 @@ func (m Model) tasksDrawerRowLines(row generated.TasksDrawerRow, width int, focu
 	muted := base.Foreground(p.PopupMutedText())
 	stateColor := p.PopupMutedText()
 	glyph := " "
-	if state, ok := generated.SpineStateFromWire(row.State); ok {
+	state, validState := generated.SpineStateFromWire(row.State)
+	if validState {
 		stateColor = p.Role(state.Token().Role)
 		glyph = state.Token().Glyph
 	}
@@ -360,15 +454,49 @@ func (m Model) tasksDrawerRowLines(row generated.TasksDrawerRow, width int, focu
 		edge = glyphStyle.Render("▌")
 	}
 	lead := edge + muted.Render(tasksDrawerIndent(row)) + base.Render(gap(listRowGlyphToTitle)) + glyphStyle.Render(glyph) + base.Render(gap(listRowGlyphToTitle))
+	detailLead := edge + base.Render(strings.Repeat(" ", max(lipgloss.Width(lead)-lipgloss.Width(edge), 0)))
+	detailBudget := max(width-lipgloss.Width(detailLead)-listRowTrailingInset.cols(), 1)
 	titleBudget := max(columns.stateStart-lipgloss.Width(lead)-listRowTitleToMeta.cols(), 0)
-	title := text.Bold(selected).Render(clipWithEllipsis(sanitizeTerminalText(row.Title), titleBudget))
+	goal := sanitizeTerminalText(row.Title)
+	wordsText := sanitizeTerminalText(row.Words)
+	// On the selected row, give the goal the entire line before sacrificing its identity to metadata.
+	separateGoal := selected && displayWidth(goal) > titleBudget
+	separateState := (selected || (validState && state == generated.StateWaiting)) && displayWidth(wordsText) > columns.stateWidth
+	stackedControls := selected && separateState
+	title := text.Bold(selected).Render(truncateAtWord(goal, titleBudget))
+	var lines []string
+	if separateGoal || (selected && separateState) {
+		goalBudget := max(width-lipgloss.Width(lead)-listRowTrailingInset.cols(), 0)
+		first := m.zones.Mark(zoneIDTasksDrawerRow(row.ID), padTo(lead+text.Bold(selected).Render(truncateAtWord(goal, goalBudget)), width, base))
+		lines = append(lines, first)
+		lead = edge
+		title = ""
+	}
 	left := padTo(lead+title, columns.stateStart, base)
-	words := stateStyle.Render(clipWithEllipsis(sanitizeTerminalText(row.Words), columns.stateWidth))
+	words := stateStyle.Render(truncateAtWord(wordsText, columns.stateWidth))
+	var stateLines []string
+	if separateState {
+		// The retry number and unit are more important than a verbose provider explanation.
+		stateLead := edge + base.Render(gap(listRowGlyphToTitle))
+		stateBudget := max(width-lipgloss.Width(stateLead)-listRowTrailingInset.cols(), 1)
+		parts := []string{truncateAtWord(wordsText, stateBudget)}
+		if validState && state == generated.StateWorking {
+			parts = activityLines(wordsText, stateBudget)
+		}
+		for _, part := range parts {
+			stateLines = append(stateLines, padTo(stateLead+stateStyle.Render(part), width, base))
+		}
+		words = ""
+	}
 	left += padTo(words, columns.stateWidth, base)
 	if columns.actionWidth > 0 {
 		action := ""
-		if tasksDrawerHasInlineAction(row) {
-			action, _ = m.tasksDrawerActions(row, row.Actions[:1], base, columns.actionWidth)
+		if tasksDrawerHasInlineAction(row) && !stackedControls {
+			actions := row.Actions
+			if !columns.allActions {
+				actions = actions[:1]
+			}
+			action, _ = m.tasksDrawerActions(row, actions, base, columns.actionWidth)
 		}
 		left += base.Render(gap(listRowTitleToMeta)) + padTo(action, columns.actionWidth, base)
 	}
@@ -376,21 +504,36 @@ func (m Model) tasksDrawerRowLines(row generated.TasksDrawerRow, width int, focu
 		age := muted.Render(sanitizeTerminalText(row.Age))
 		left += base.Render(gap(listRowTitleToMeta)+strings.Repeat(" ", max(columns.ageWidth-lipgloss.Width(age), 0))) + age
 	}
-	first := m.zones.Mark(zoneIDTasksDrawerRow(row.ID), padTo(left, width, base))
-	lines := []string{first}
-	if !tasks.Expanded(row) {
-		return lines
+	first := padTo(left, width, base)
+	if len(lines) == 0 {
+		first = m.zones.Mark(zoneIDTasksDrawerRow(row.ID), first)
 	}
-	// The expanded needs-you row: the request on its own line, then its answers, aligned to the title.
-	// The expanded row's lines carry the same selection edge as its first line.
-	detailLead := edge + base.Render(strings.Repeat(" ", max(lipgloss.Width(lead)-lipgloss.Width(edge), 0)))
-	detailBudget := max(width-lipgloss.Width(detailLead)-listRowTrailingInset.cols(), 1)
-	for index, line := range row.Detail {
-		label := []string{sanitizeTerminalText(line.Text)}
-		approval := index == 0 && row.ApprovalOffer != 0 && line.Text != ""
-		if approval {
-			label = requestLabelLines(line.Text, detailBudget)
+	if selected {
+		lines = append(lines, stateLines...)
+	}
+	// A selected stacked row puts its actions directly beneath the state, not in a mostly empty trailing column.
+	if !stackedControls {
+		lines = append(lines, first)
+	}
+	if !selected {
+		lines = append(lines, stateLines...)
+	}
+	actions := row.Actions
+	if !tasks.Expanded(row) && !stackedControls {
+		if selected && !columns.allActions && len(actions) > 1 {
+			actions = actions[1:]
+		} else {
+			actions = nil
 		}
+	}
+	// Only the selected expanded row owns its request and its visibility witness.
+	details := row.Detail
+	if !tasks.Expanded(row) {
+		details = nil
+	}
+	for index, line := range details {
+		label := requestLabelLines(line.Text, detailBudget)
+		approval := index == 0 && row.ApprovalOffer != 0 && line.Text != ""
 		for partIndex, part := range label {
 			approval = approval && displayWidth(part) <= detailBudget
 			content := padTo(detailLead+text.Render(clipWithEllipsis(part, detailBudget)), width, base)
@@ -401,7 +544,7 @@ func (m Model) tasksDrawerRowLines(row generated.TasksDrawerRow, width int, focu
 		}
 	}
 	// Answers that do not fit on one line wrap onto the next, so every answer stays visible and clickable.
-	for actions := row.Actions; len(actions) > 0; {
+	for len(actions) > 0 {
 		answers, kept := m.tasksDrawerActions(row, actions, base, detailBudget)
 		lines = append(lines, padTo(detailLead+answers, width, base))
 		actions = actions[kept:]
@@ -450,15 +593,13 @@ func clipWithEllipsis(value string, width int) string {
 
 // tasksDrawerTopBorder carries the buffer name, the title and any hidden drawer's note on the left and the state counts on
 // the right, inside the rounded border's top edge.
-func (m Model) tasksDrawerTopBorder(drawer generated.GuiTasksDrawerFields, width int, p palette) string {
+func (m Model) tasksDrawerTopBorder(drawer generated.GuiTasksDrawerFields, width int, p palette) (string, string) {
 	border := m.tasksDrawerBorderStyle(drawer.Focused != 0)
 	edge := lipgloss.RoundedBorder()
 	muted := lipgloss.NewStyle().Foreground(p.PopupMutedText()).Background(p.PopupSurface())
 	title := drawerTitleText.style(p).Foreground(p.PopupText()).Background(p.PopupSurface())
 	left := muted.Render(" "+sanitizeTerminalText(drawer.Name)) + muted.Render(gap(drawerTitleToCounts)) + title.Render(sanitizeTerminalText(drawer.Title)+" ")
-	if drawer.Note != "" {
-		left += title.Render(gap(drawerTitleToCounts) + sanitizeTerminalText(drawer.Note) + " ")
-	}
+	note := sanitizeTerminalText(drawer.Note)
 	counts := make([]string, 0, len(drawer.Counts))
 	for _, count := range drawer.Counts {
 		state, ok := generated.SpineStateFromWire(count.State)
@@ -466,7 +607,11 @@ func (m Model) tasksDrawerTopBorder(drawer generated.GuiTasksDrawerFields, width
 			continue
 		}
 		style := lipgloss.NewStyle().Foreground(p.Role(state.Token().Role)).Background(p.PopupSurface())
-		counts = append(counts, style.Render(state.Token().Glyph+gap(spaceXS)+strconv.Itoa(int(count.Count))))
+		label := state.Token().Glyph + gap(spaceXS) + strconv.Itoa(int(count.Count))
+		if state == generated.StateWaiting || state == generated.StateStopped {
+			label += gap(spaceXS) + state.Token().Word
+		}
+		counts = append(counts, style.Render(label))
 	}
 	right := ""
 	if len(counts) > 0 {
@@ -474,9 +619,13 @@ func (m Model) tasksDrawerTopBorder(drawer generated.GuiTasksDrawerFields, width
 		right = muted.Render(" ") + strings.Join(counts, muted.Render(gap(drawerHintToHint))) + muted.Render(" ")
 	}
 	inner := max(width-2, 0)
+	if note != "" && lipgloss.Width(left)+displayWidth(note)+drawerTitleToCounts.cols()+spaceXS.cols()+lipgloss.Width(right) <= inner {
+		left += title.Render(gap(drawerTitleToCounts) + note + " ")
+		note = ""
+	}
 	left = clipText(left, max(inner-lipgloss.Width(right), 0))
 	fill := border.Render(strings.Repeat(edge.Top, max(inner-lipgloss.Width(left)-lipgloss.Width(right), 0)))
-	return border.Render(edge.TopLeft) + left + fill + right + border.Render(edge.TopRight)
+	return border.Render(edge.TopLeft) + left + fill + right + border.Render(edge.TopRight), note
 }
 
 // tasksDrawerBottomBorder carries the key hints while the drawer has the keyboard, and a click target to close it.
@@ -492,6 +641,24 @@ func (m Model) tasksDrawerBottomBorder(drawer generated.GuiTasksDrawerFields, wi
 			hintKey = key.Foreground(p.PopupText())
 		}
 		part := hintKey.Render(sanitizeTerminalText(hint.Key)) + label.Render(gap(drawerKeyToHint)+sanitizeTerminalText(hint.Label))
+		if drawer.View != tasks.ListView && drawer.View != tasks.DiffView {
+			switch hint.Key {
+			case "r", "f", "↩", "q":
+				part = m.zones.Mark(zoneIDTasksOutputAction(hint.Key), part)
+			}
+			parts = append(parts, part)
+			continue
+		}
+		if drawer.View == tasks.DiffView && drawer.Prompt != "" {
+			switch {
+			case tasksDiffAnswer(hint.Key):
+				part = m.zones.Mark(zoneIDTasksDiffAnswer(hint.Key), part)
+			case hint.Key == "esc" || hint.Key == "q":
+				part = m.zones.Mark(tasksDiffBackZone, part)
+			}
+			parts = append(parts, part)
+			continue
+		}
 		switch hint.Key {
 		case "q":
 			part = m.zones.Mark(tasksDrawerCloseZone, part)
@@ -556,10 +723,10 @@ func (m Model) presentedTasksHandler(layers []*lipgloss.Layer) (func(tea.MouseCl
 	}
 
 	type target struct {
-		box               uiRect
-		row, key, command string
-		offer             uint64
-		targetVisible     bool
+		box           uiRect
+		row, key      string
+		offer         uint64
+		targetVisible bool
 	}
 	var hits []target
 	var stamp uint64
@@ -584,9 +751,22 @@ func (m Model) presentedTasksHandler(layers []*lipgloss.Layer) (func(tea.MouseCl
 		}
 		if drawer.HasEmpty != 0 {
 			for index, action := range drawer.Empty.Actions {
-				add(zoneIDTasksDrawerEmptyAction(index), target{command: action.ID})
+				add(zoneIDTasksDrawerEmptyAction(index), target{key: "empty:" + action.ID})
 			}
 		}
+	} else if drawer.View != tasks.DiffView {
+		for _, hint := range drawer.Hints {
+			add(zoneIDTasksOutputAction(hint.Key), target{key: hint.Key, offer: drawer.KeyOffer})
+		}
+	} else {
+		// A clicked answer names the diff's offer and whether its question was painted whole, like the key.
+		presentation := m.tasksPresentation(drawer)
+		for _, hint := range drawer.Hints {
+			if tasksDiffAnswer(hint.Key) {
+				add(zoneIDTasksDiffAnswer(hint.Key), target{key: hint.Key, offer: presentation.KeyOffer, targetVisible: presentation.KeyVisible})
+			}
+		}
+		add(tasksDiffBackZone, target{key: "q"})
 	}
 	claim := m.presentedClick
 	return func(click tea.MouseClickMsg) {
@@ -602,11 +782,7 @@ func (m Model) presentedTasksHandler(layers []*lipgloss.Layer) (func(tea.MouseCl
 		claim.claimed = true
 		for _, hit := range hits {
 			if hit.box.Contains(click.X, click.Y) {
-				if hit.command != "" {
-					claim.packet = protocol.EncodeGUIExecuteCommand(hit.command)
-				} else {
-					claim.packet = protocol.EncodeGUITasksDrawerAction(hit.row, hit.key, hit.offer, hit.targetVisible)
-				}
+				claim.packet = protocol.EncodeGUITasksDrawerAction(hit.row, hit.key, hit.offer, hit.targetVisible)
 				return
 			}
 		}
@@ -620,8 +796,7 @@ func (m Model) appendTasksActMenuHits(hits []actMenuChromeHit) []actMenuChromeHi
 		return hits
 	}
 	for _, row := range drawer.Rows {
-		state, ok := generated.SpineStateFromWire(row.State)
-		if row.ID == "" || !ok || state != generated.StateNeedsYou {
+		if row.ID == "" {
 			continue
 		}
 		if zone := m.zones.Get(zoneIDTasksDrawerRow(row.ID)); zone != nil {
@@ -642,6 +817,15 @@ func requestLabelLines(label string, width int) []string {
 		label = strconv.QuoteToGraphic(label)
 	}
 	return strings.Split(ansi.Hardwrap(label, width, true), "\n")
+}
+
+// activityLines wraps a working task's activity at spaces and path separators, so a file name or step count is split only when it alone is wider than the drawer.
+func activityLines(activity string, width int) []string {
+	lines := strings.Split(ansi.Wrap(activity, width, "/"), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRightFunc(line, unicode.IsSpace)
+	}
+	return lines
 }
 
 func padTo(line string, width int, style lipgloss.Style) string {

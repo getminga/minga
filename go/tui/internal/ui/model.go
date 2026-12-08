@@ -105,6 +105,7 @@ type Model struct {
 	agentHelpScroll    int
 	pickerRemedyScroll pickerRemedyScroll
 	agent              agentPanel
+	questionScroll     questionScroll
 	feedback           feedbackState
 	now                func() time.Time
 	// latency records end-to-end keystroke-to-write samples (ticket #2215).
@@ -152,6 +153,7 @@ type Model struct {
 	resyncPending bool
 	// A hover names a fact from the flushed view, not a slot in the next model.
 	modelineHover modelineHover
+	twistHover    twistHover
 	// lastFrameOutcome is set by the production transaction gate itself. Corpus
 	// tests observe it after submission; they never infer or pre-populate status.
 	lastFrameOutcome renderframe.Outcome
@@ -417,6 +419,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.modelineHover = modelineHover{}
+		m.twistHover = twistHover{}
 		m.modelineHitRevision++
 		// Resize is a structural change: every cached line was composed at the
 		// old width, so drop the cache and take the full composition path
@@ -458,7 +461,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case presentedTaskReviewMore:
 		m.navigateTaskReviewMore(msg)
 	case tea.KeyPressMsg:
+		if msg.Code == tea.KeyEsc && msg.Mod == 0 {
+			m.modelineHover = modelineHover{}
+			m.twistHover = twistHover{}
+		}
 		component, _ := m.focusedComponent()
+		// The committed card owns its keys, including text editing. No local
+		// transcript or preview may reinterpret them before the BEAM sees them.
+		if chat, ok := m.agentChat(); ok && component == "agent" && chat.Question != nil && chat.Question.Focused {
+			if packet, encoded := keyPacket(msg, m.latency.Stamp()); encoded {
+				m.send(packet)
+			}
+			m.questionScroll = questionScroll{}
+			break
+		}
 		if component == "agent_queue" || component == "act_menu" {
 			if packet, ok := keyPacket(msg, m.latency.Stamp()); ok {
 				m.send(packet)
@@ -476,6 +492,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
+		if m.presentWhichKeyPageKey(msg) {
+			break
+		}
 		if component == "picker" && m.presentPickerRemedyKey(msg) {
 			break
 		}
@@ -486,8 +505,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if chat, ok := m.agentChat(); ok && component == "agent" {
 			if pane, focused := m.focusedSubagentPeek(); focused {
 				if pane.Flags&peekEditing == 0 && m.peekTranscript != nil {
-					if rows, scroll := agentTranscriptScrollRows(msg, int(pane.PeekRect.Height)); scroll {
-						m.peekTranscript.scrollBy(rows)
+					if !m.scrollPeekResultKey(pane, msg) {
+						if rows, scroll := agentTranscriptScrollRows(msg, int(pane.PeekRect.Height)); scroll {
+							m.peekTranscript.scrollBy(rows)
+						}
 					}
 				}
 				if packet, sent := keyPacket(msg, m.latency.Stamp()); sent {
@@ -554,8 +575,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if _, motion := msg.(tea.MouseMotionMsg); motion && msg.Mouse().Button == tea.MouseNone {
 			m.modelineHover = modelineHover{}
-			if !m.presentedClick.publicationChanged() && m.presentedClick.modelineHover.revision == m.modelineHitRevision {
-				m.modelineHover = m.presentedClick.modelineHover
+			m.twistHover = twistHover{}
+			if !m.presentedClick.publicationChanged() {
+				if m.presentedClick.modelineHover.revision == m.modelineHitRevision {
+					m.modelineHover = m.presentedClick.modelineHover
+				}
+				m.twistHover = m.presentedClick.twistHover
 			}
 		}
 		if m.textDrag != nil && isEditorTextDragContinuation(msg) {
@@ -677,6 +702,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			if m.scrollAgentQueue(mouse, delta) {
+				break
+			}
+			if m.scrollQuestion(mouse, delta) {
 				break
 			}
 			if m.scrollSubagentPeek(msg, delta) {
@@ -814,7 +842,7 @@ func (m Model) agentTranscriptScrollTarget() bool {
 		return false
 	}
 	chat, ok := m.agentChat()
-	return ok && chat.Visible && !chat.InputFocused
+	return ok && chat.Visible && !chat.InputFocused && (chat.Question == nil || !chat.Question.Focused)
 }
 
 // queueAgentTranscriptScroll queues a local transcript scroll for a nav key when
@@ -986,8 +1014,10 @@ func (m Model) View() tea.View {
 	frame, layers, gutterHits := m.composeFrameCovering(content, menu, coversFrame, paintedOutput.layer)
 	// A new layer may cover a previously exposed pointer. Use the very
 	// layers that will own the click, including the picker's mode exception.
-	if m.modelineHover.valid && paintedLayersContain(layers, m.modelineHover.point.X, m.modelineHover.point.Y) {
+	if (m.modelineHover.valid && paintedLayersContain(layers, m.modelineHover.point.X, m.modelineHover.point.Y)) ||
+		(m.twistHover.valid && paintedLayersContain(layers, m.twistHover.point.X, m.twistHover.point.Y)) {
 		m.modelineHover = modelineHover{}
+		m.twistHover = twistHover{}
 		return m.View()
 	}
 	out := m.cursorStyleSequence() + frame + m.latencyHUDSequence()
@@ -1057,10 +1087,16 @@ func (m Model) View() tea.View {
 	if m.outputDrawerFocused() {
 		return view
 	}
+	if m.newTaskOwnsCaret() {
+		return view // The goal paints the only caret; the covered source keeps none.
+	}
 	if _, focused := m.focusedSubagentPeek(); focused {
 		return view
 	}
 	if m.agentChatVisible() {
+		if chat, ok := m.agentChat(); ok && chat.Question != nil && chat.Question.Focused {
+			return view // The card paints the committed grapheme cursor in the typed field.
+		}
 		view.Cursor = m.agentPromptCursor()
 	}
 	if view.Cursor == nil {
@@ -1230,6 +1266,12 @@ func (m *Model) applyMutation(command protocol.Command) {
 		}
 		if command.Chrome.Opcode == generated.OPGuiAgentQueue {
 			m.reconcileAgentQueue(command.Chrome.AgentQueue)
+		}
+		if command.Chrome.Opcode == generated.OPGuiAgentChat {
+			next := command.Chrome.AgentChat.Question
+			if next == nil || !m.questionScroll.matches(next, m.questionScroll.width, m.questionScroll.height) {
+				m.questionScroll = questionScroll{}
+			}
 		}
 		if command.Chrome.Opcode == generated.OPGuiSubagentPeek {
 			m.reconcilePeekMetadata(command.Chrome.SubagentPeek)

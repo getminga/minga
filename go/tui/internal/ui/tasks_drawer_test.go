@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ func tasksDrawerModel(t *testing.T, focused uint8) Model {
 	model := New(100, 24, nil)
 	model.chrome = map[byte]protocol.ChromePayload{
 		generated.OPGuiTasksDrawer: {TasksDrawer: generated.GuiTasksDrawerFields{
-			Visible: 1, Focused: focused, Name: "*minga-tasks*", Title: "Minga Tasks",
+			Visible: 1, Focused: focused, Name: "*minga-tasks*", Title: "Agents",
 			KeyOffer: 51,
 			Counts:   []generated.TasksDrawerCount{{State: 2, Count: 1}, {State: 1, Count: 2}},
 			Hints:    []generated.TasksDrawerHint{{Key: "/", Label: "Filter"}, {Key: "esc", Label: "Clear filter"}, {Key: "j/k", Label: "move"}, {Key: "q", Label: "close"}},
@@ -52,7 +53,7 @@ func TestTasksDrawerIsARealSplitWithItsHeaderRowsAndHints(t *testing.T) {
 	}
 	lines := model.renderTasksDrawer(model.chrome[generated.OPGuiTasksDrawer].TasksDrawer, 100, 9)
 	text := ansi.Strip(strings.Join(lines, "\n"))
-	for _, want := range []string{"*minga-tasks*", "Minga Tasks", "◉ 1", "◐ 2", "◉", "Add tests for the classifier",
+	for _, want := range []string{"*minga-tasks*", "Agents", "◉ 1", "◐ 2", "◉", "Add tests for the classifier",
 		"Needs you · wants to change a file", "Create test/usage_limit_test.exs +86", "y Approve once", "n Deny",
 		"└─", "Fact-check", "j/k move", "q close", "╭", "╰"} {
 		if !strings.Contains(text, want) {
@@ -100,6 +101,41 @@ func TestTasksDrawerClicksUseTheFlushedRowOffer(t *testing.T) {
 		if got := model.presentedClick.take(); !got.claimed || !bytes.Equal(got.packet, test.want) {
 			t.Fatalf("published click at %v sent %x, want %x", test.click.Mouse(), got.packet, test.want)
 		}
+	}
+}
+
+func TestTasksOutputOffersExactRecoveryAtBothWidths(t *testing.T) {
+	model := tasksDrawerModel(t, 1)
+	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 14}}
+	drawer := model.chrome[generated.OPGuiTasksDrawer]
+	drawer.TasksDrawer.View = 2
+	drawer.TasksDrawer.Name, drawer.TasksDrawer.Title = "*minga-output*", "Read only"
+	drawer.TasksDrawer.ViewTitle = "◆ Failed · Run tests\nOpen test/first.exs:3"
+	drawer.TasksDrawer.ViewLines = []generated.TasksDrawerLine{{Text: "$ shell: mix test"}, {Text: "failure bytes: α  β"}}
+	drawer.TasksDrawer.Hints = []generated.TasksDrawerHint{{Key: "r", Label: "Retry"}, {Key: "f", Label: "Ask Minga to fix"}, {Key: "↩", Label: "Open file:line"}, {Key: "j/k", Label: "scroll"}, {Key: "q", Label: "Back"}}
+	drawer.TasksDrawer.KeyOffer = 82
+	model.chrome[generated.OPGuiTasksDrawer] = drawer
+	for _, width := range []int{120, 80} {
+		model.width, model.layout.drawer.Width = width, width
+		shown := model.View()
+		text := ansi.Strip(shown.Content)
+		for _, want := range []string{"*minga-output*", "◆ Failed", "Open test/first.exs:3", "$ shell: mix test", "failure bytes: α  β", "r Retry", "f Ask Minga to fix", "↩ Open file:line", "q Back"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%d-column output lost %q:\n%s", width, want, text)
+			}
+		}
+		for _, key := range []string{"r", "f", "↩", "q"} {
+			shown.OnMouse(clickAt(waitForZone(t, model, zoneIDTasksOutputAction(key))))
+			if got := model.presentedClick.take(); !bytes.Equal(got.packet, protocol.EncodeGUITasksDrawerAction("", key, 82, false)) {
+				t.Fatalf("%q pointer did not carry the displayed output offer: %x", key, got.packet)
+			}
+		}
+	}
+	// The pinned heading must not hide all reading rows in the compact drawer.
+	drawer.TasksDrawer.ViewTitle = "◆ Failed · " + strings.Repeat("long goal ", 100) + "\nOpen " + strings.Repeat("folder/", 100) + "file.ex:3"
+	text := ansi.Strip(strings.Join(model.renderTasksDrawer(drawer.TasksDrawer, 80, 9), "\n"))
+	if !strings.Contains(text, "$ shell: mix test") {
+		t.Fatalf("a long heading displaced the entire retained body:\n%s", text)
 	}
 }
 
@@ -336,7 +372,7 @@ func TestHiddenTasksDrawerReservesNothing(t *testing.T) {
 func TestTasksDrawerShowsADiffFromItsOffsetAndAsksItsQuestion(t *testing.T) {
 	model := New(100, 24, nil)
 	drawer := generated.GuiTasksDrawerFields{
-		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks",
+		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Agents",
 		View: tasks.DiffView, ViewTitle: "Add tests · Create a_test.exs +2", ViewOffset: 1,
 		ViewLines: []generated.TasksDrawerLine{{Text: "@@ -0,0 +1,2 @@"}, {Text: "+ defmodule ATest do"}, {Text: "+ end"}},
 		Prompt:    "Stop “Plan limit”? y stop · n keep it running",
@@ -359,7 +395,7 @@ func TestTasksDrawerKeepsTheSelectedRowOnScreen(t *testing.T) {
 		rows = append(rows, generated.TasksDrawerRow{ID: title, State: 1, Title: title, Words: "Working"})
 	}
 	rows[6].Flags = tasks.Selected
-	drawer := generated.GuiTasksDrawerFields{Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks", Rows: rows}
+	drawer := generated.GuiTasksDrawerFields{Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Agents", Rows: rows}
 	text := ansi.Strip(strings.Join(model.renderTasksDrawer(drawer, 100, 6), "\n"))
 	if !strings.Contains(text, "seven") || strings.Contains(text, " one ") {
 		t.Fatalf("the selected last row must be visible in a short drawer:\n%s", text)
@@ -383,15 +419,15 @@ func TestEmptyTasksDrawerSaysWhatHappenedAndItsStepsRunTheirCommands(t *testing.
 	model := New(100, 24, nil)
 	model.chrome = map[byte]protocol.ChromePayload{
 		generated.OPGuiTasksDrawer: {TasksDrawer: generated.GuiTasksDrawerFields{
-			Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks",
+			Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Agents",
 			Hints:    []generated.TasksDrawerHint{{Key: "↩", Label: "run"}, {Key: "q", Label: "close"}},
 			HasEmpty: 1,
 			Empty: generated.EmptyList{
 				Title: "No one's at the table yet.",
-				Why:   "Give Minga a task. Each one gets its own conversation, review and place in the modeline.",
+				Why:   "Start an agent. Each one gets its own review and place in the modeline.",
 				Actions: []generated.EmptyListAction{
-					{ID: "agent_new_task", Key: "c", Label: "New task"},
-					{ID: "agent_session_history", Key: "SPC a S h", Label: "Resume an earlier session"},
+					{ID: "agent_new_task", Key: "c", Label: "New background agent"},
+					{ID: "agent_session_history", Key: "SPC a S h", Label: "Resume an earlier agent"},
 				},
 			},
 		}},
@@ -403,7 +439,7 @@ func TestEmptyTasksDrawerSaysWhatHappenedAndItsStepsRunTheirCommands(t *testing.
 	shown := model.View()
 
 	text := ansi.Strip(strings.Join(model.renderTasksDrawer(model.chrome[generated.OPGuiTasksDrawer].TasksDrawer, 100, 9), "\n"))
-	for _, want := range []string{"No one's at the table yet.", "Give Minga a task.", "c", "New task", "SPC a S h", "Resume an earlier session"} {
+	for _, want := range []string{"No one's at the table yet.", "Start an agent.", "c", "New background agent", "SPC a S h", "Resume an earlier agent"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("empty drawer is missing %q:\n%s", want, text)
 		}
@@ -411,7 +447,7 @@ func TestEmptyTasksDrawerSaysWhatHappenedAndItsStepsRunTheirCommands(t *testing.
 
 	step := waitForZone(t, model, zoneIDTasksDrawerEmptyAction(1))
 	shown.OnMouse(clickAt(step))
-	if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUIExecuteCommand("agent_session_history")) {
+	if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUITasksDrawerAction("", "empty:agent_session_history", 0, false)) {
 		t.Fatalf("a next step runs its command, claimed=%v packet=%v", hit.claimed, hit.packet)
 	}
 }
@@ -467,7 +503,7 @@ func TestNarrowTasksDrawerRowsCutWithEllipsisAndKeepTheirGaps(t *testing.T) {
 func TestNarrowTasksDrawerViewHeadingKeepsItsTrailingInset(t *testing.T) {
 	model := New(100, 24, nil)
 	drawer := generated.GuiTasksDrawerFields{
-		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks", View: tasks.DiffView,
+		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Agents", View: tasks.DiffView,
 		ViewTitle: "Add tests for the usage-limit classifier · Create test/minga_agent/usage_limit_test.exs +86",
 		ViewLines: []generated.TasksDrawerLine{{Text: "+ defmodule ATest do"}},
 	}
@@ -534,6 +570,60 @@ func TestTasksDrawerColumnsAndPresentedActionsAtWideAndCompactWidths(t *testing.
 			if got := model.presentedClick.take(); !bytes.Equal(got.packet, protocol.EncodeGUITasksDrawerAction(rows[0].ID, action.Key, 51, true)) {
 				t.Fatalf("%d columns: action %q sent %x", width, action.Label, got.packet)
 			}
+		}
+	}
+}
+
+func TestTasksDrawerSelectedActivityWrapsAtPathBoundaries(t *testing.T) {
+	model := tasksDrawerModel(t, 1)
+	model.width, model.layout.drawer.Width = 80, 80
+	drawer := model.chrome[generated.OPGuiTasksDrawer]
+	const path = "lib/native/usage_limit/provider_retry_and_reset_times/retry_classifier.ex"
+	drawer.TasksDrawer.Rows = []generated.TasksDrawerRow{
+		{ID: "working", State: 1, Flags: tasks.Selected, Title: "Clarify the retry classifier",
+			Words: "Editing " + path + " · step 2 of 3", Age: "now",
+			Actions: []generated.TasksDrawerHint{{Key: "i", Label: "Inspect"}, {Key: "↩", Label: "Open"}}},
+	}
+	model.chrome[generated.OPGuiTasksDrawer] = drawer
+	text := ansi.Strip(model.View().Content)
+	for _, want := range []string{"retry_classifier.ex", "step 2 of 3", "i Inspect"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the activity split %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestTasksDrawerSelectedRetryIdentityAndCountsStayReadable(t *testing.T) {
+	for _, width := range []int{120, 80} {
+		model := tasksDrawerModel(t, 1)
+		model.width, model.layout.drawer.Width = width, width
+		drawer := model.chrome[generated.OPGuiTasksDrawer]
+		drawer.TasksDrawer.Counts = []generated.TasksDrawerCount{{State: 3, Count: 1}, {State: 4, Count: 1}}
+		const goal = "Refactor the picker sources so every source owns its own fetch"
+		drawer.TasksDrawer.Rows = []generated.TasksDrawerRow{
+			{ID: "waiting", State: 3, Flags: tasks.Selected, Title: goal,
+				Words: "Waiting · retry in 123 s · " + strings.Repeat("provider busy ", 20), Age: "now",
+				Actions: []generated.TasksDrawerHint{{Key: "r", Label: "Retry now"}}},
+			{ID: "stopped", State: 4, Title: "Rename the queue buffer", Words: "Stopped", Age: "2m",
+				Actions: []generated.TasksDrawerHint{{Key: "r", Label: "Continue"}, {Key: "o", Label: "Output"}}},
+		}
+		model.chrome[generated.OPGuiTasksDrawer] = drawer
+		view := model.View()
+		text := ansi.Strip(view.Content)
+		for _, want := range []string{goal, "1 Waiting", "1 Stopped", "retry in 123 s", "r Retry now", "r Continue"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%d columns: missing %q:\n%s", width, want, text)
+			}
+		}
+		view.OnMouse(clickAt(waitForZone(t, model, zoneIDTasksDrawerAction("waiting", "r"))))
+		if got := model.presentedClick.take(); !bytes.Equal(got.packet, protocol.EncodeGUITasksDrawerAction("waiting", "r", 0, false)) {
+			t.Fatalf("%d columns: retry hit %x", width, got.packet)
+		}
+		click := clickAt(waitForZone(t, model, zoneIDTasksDrawerRow("waiting")))
+		click.Button = tea.MouseRight
+		view.OnMouse(click)
+		if got := model.presentedClick.take(); !bytes.Equal(got.packet, protocol.EncodeGUIActMenuTasksTarget("waiting", 0)) {
+			t.Fatalf("%d columns: identity inspection hit %x", width, got.packet)
 		}
 	}
 }
@@ -612,5 +702,107 @@ func TestTerminalFocusKeepsTasksAndSourcePresentation(t *testing.T) {
 		if border.Content != "╭" || !sameColor(border.Style.Fg, want) {
 			t.Fatalf("%T: drawer corner %v, want %v", transition.msg, border, want)
 		}
+	}
+}
+
+// The approval document (board Batch2_minga_approval_diff): the numbered lines, the whole question at normal and
+// compact widths, and answers a pointer gives with the diff's own offer, gated like the key on the painted question.
+func TestTasksApprovalDiffNumbersLinesAsksWholeAndAnswersByPointer(t *testing.T) {
+	path := "test/minga_agent/a/deeply/nested/directory/that/names/the/exact/usage_limit_test.exs"
+	for _, size := range []struct{ width, height int }{{120, 40}, {80, 24}} {
+		model := tasksDrawerModel(t, 1)
+		model.width, model.height = size.width, size.height
+		payload := model.chrome[generated.OPGuiTasksDrawer]
+		payload.TasksDrawer = generated.GuiTasksDrawerFields{
+			Visible: 1, Focused: 1, Name: "*minga-approval*", Title: "Add tests", KeyOffer: 77,
+			Counts:    []generated.TasksDrawerCount{{State: 2, Count: 1}},
+			View:      tasks.DiffView,
+			ViewTitle: "◉ Needs you · Add tests\nwants to create " + path + " +12\nnew file · 12 lines",
+			Hints: []generated.TasksDrawerHint{{Key: "y", Label: "once"}, {Key: "a", Label: "always"}, {Key: "t", Label: "this turn"},
+				{Key: "n", Label: "deny"}, {Key: "]h", Label: "next"}, {Key: "esc", Label: "back"}},
+			Prompt: "Create " + path + "?",
+		}
+		for n := 1; n <= 12; n++ {
+			payload.TasksDrawer.ViewLines = append(payload.TasksDrawer.ViewLines, generated.TasksDrawerLine{Text: "+line " + strconv.Itoa(n), Number: uint32(n)})
+		}
+		model.chrome[generated.OPGuiTasksDrawer] = payload
+		model.surfacePlacements = []generated.SurfacePlacement{{
+			SurfaceID: surfaceIDTasksDrawer, Rect: generated.Rect{Row: uint16(size.height - 12), Col: 0, Width: uint16(size.width), Height: 10}, Z: 175, HitKind: 8,
+		}}
+		model.layout = model.computeLayout()
+		shown := model.View()
+		text := ansi.Strip(shown.Content)
+		flat := strings.ReplaceAll(text, "\n", "")
+		if strings.Contains(text, `\n`) || strings.Contains(text, `"◉`) {
+			t.Fatalf("%dx%d the header's lines are lines, not a quoted string:\n%s", size.width, size.height, text)
+		}
+		for _, want := range []string{"◉ Needs you · Add tests", "new file · 12 lines", " 1 +line 1", " 2 +line 2", "y once", "esc back"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%dx%d approval document is missing %q:\n%s", size.width, size.height, want, text)
+			}
+		}
+		// The question wraps rather than cutting the path, so each part of it is on screen.
+		for _, part := range strings.Split(path, "/") {
+			if !strings.Contains(flat, part) {
+				t.Fatalf("%dx%d question lost %q:\n%s", size.width, size.height, part, text)
+			}
+		}
+		presentation := model.tasksPresentation(payload.TasksDrawer)
+		if !presentation.KeyVisible || presentation.KeyOffer != 77 {
+			t.Fatalf("%dx%d a whole question witnesses its keys: %+v", size.width, size.height, presentation)
+		}
+		for key, want := range map[string][]byte{
+			"y": protocol.EncodeGUITasksDrawerAction("", "y", 77, true),
+			"n": protocol.EncodeGUITasksDrawerAction("", "n", 77, true),
+		} {
+			shown.OnMouse(clickAt(waitForZone(t, model, zoneIDTasksDiffAnswer(key))))
+			if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
+				t.Fatalf("%dx%d a click on %s answers the shown offer: %v", size.width, size.height, key, hit.packet)
+			}
+		}
+		shown.OnMouse(clickAt(waitForZone(t, model, tasksDiffBackZone)))
+		if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUITasksDrawerAction("", "q", 0, false)) {
+			t.Fatalf("%dx%d esc back returns to the list: %v", size.width, size.height, hit.packet)
+		}
+	}
+}
+
+func TestTasksApprovalQuestionTooTallForTheDrawerAuthorizesNoKeys(t *testing.T) {
+	model := New(100, 24, nil)
+	drawer := generated.GuiTasksDrawerFields{
+		Visible: 1, Focused: 1, KeyOffer: 9, View: tasks.DiffView, ViewTitle: "◉ Needs you · Add tests",
+		Prompt: "Create " + strings.Repeat("deep/", 60) + "a.exs?",
+	}
+	model.chrome = map[byte]protocol.ChromePayload{generated.OPGuiTasksDrawer: {TasksDrawer: drawer}}
+	_ = model.renderTasksDrawer(drawer, 40, 5)
+	if model.zones.Get(tasksStopWitnessZone) != nil {
+		t.Fatal("a question cut short by the drawer must not witness a decision")
+	}
+}
+
+// A diff line wider than the compact drawer wraps under a blank gutter, so every character of the evidence is on screen.
+func TestTasksApprovalDiffWrapsLinesWiderThanTheCompactDrawer(t *testing.T) {
+	model := New(80, 24, nil)
+	long := `+      error = %{status: 429, body: %{"error" => %{"type" => "usage_limit_reached"}}} # END`
+	drawer := generated.GuiTasksDrawerFields{
+		Visible: 1, Focused: 1, View: tasks.DiffView, KeyOffer: 3, ViewTitle: "◉ Needs you · Add tests",
+		ViewLines: []generated.TasksDrawerLine{{Text: long, Number: 8}, {Text: "+    end", Number: 9}},
+		Prompt:    "Create a_test.exs?",
+	}
+	lines := model.tasksDrawerViewLines(drawer, 78, 10)
+	var text []string
+	for _, line := range lines {
+		stripped := ansi.Strip(line)
+		if ansi.StringWidth(stripped) != 78 {
+			t.Fatalf("every row fills the drawer: %q", stripped)
+		}
+		text = append(text, stripped)
+	}
+	if !strings.HasPrefix(text[1], " 8 +") || !strings.HasPrefix(text[2], "   ") || strings.TrimSpace(text[2]) == "" || !strings.HasPrefix(text[3], " 9 +") {
+		t.Fatalf("a wrapped line continues under a blank gutter before the next numbered line:\n%s", strings.Join(text, "\n"))
+	}
+	shown := strings.TrimRight(text[1][len(" 8 "):], " ") + strings.TrimSpace(text[2])
+	if shown != long {
+		t.Fatalf("every character of the wide line is on screen: %q", shown)
 	}
 }

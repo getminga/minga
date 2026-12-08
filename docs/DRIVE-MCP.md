@@ -4,7 +4,7 @@
 
 Each instance is a checkout's debug build with its own private profile and project copy. It takes input in its own window, never the shared pointer or keyboard focus, and it never comes to the front, so you can keep typing while an agent drives one or several instances. Two agents can each run their own server at the same time for the same reason. [Out of the way](#out-of-the-way) explains how.
 
-This server is unrelated to `docs/MCP.md`, which covers Minga's own agent connecting to MCP servers as a client.
+This server is for visual UI testing of isolated debug `Minga.app` windows. It is separate from [docs/MCP.md](MCP.md), which covers both Minga's opt-in BEAM MCP server (`minga mcp`) for external harnesses and Minga's own agent connecting to external MCP servers as a client.
 
 ## Add the server to a harness
 

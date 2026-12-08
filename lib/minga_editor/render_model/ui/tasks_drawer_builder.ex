@@ -2,7 +2,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @moduledoc """
   Builds the tasks drawer's semantic model (`Minga.RenderModel.UI.TasksDrawer`) from the editor's tasks and the drawer's presentation state.
 
-  Pure: the caller supplies the tasks, drawer state, covered title and frame time.
+  The caller supplies the tasks, drawer state, covered title and frame time. TaskOutput shares the active record's captured source evidence with input dispatch.
   """
 
   alias Minga.Design.Tokens
@@ -12,24 +12,23 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.TaskFiles
+  alias MingaEditor.Agent.TaskOutput
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.Tasks.Starting
-  alias MingaEditor.Agent.Tasks.Subagent
+  alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.Drawers
+  alias MingaAgent.ToolApproval.Preview
 
-  @approval_actions [
-    {"y", "Approve once"},
-    {"a", "Always for this session"},
-    {"t", "This turn"},
-    {"n", "Deny"},
-    {"=", "Show diff"},
-    {"↩", "Open conversation"}
-  ]
+  # A request's decisions come from the card the Session offered; these follow them.
+  @request_actions [{"=", "Show diff"}, {"↩", "Open agent"}]
 
-  @save_wait_actions [{"↩", "Open conversation"}, {"x", "Stop"}]
+  @save_wait_actions [{"↩", "Open agent"}, {"x", "Stop"}]
 
-  # Each state offers its one relevant action (docs/design/surfaces.md, "Tasks").
+  # A child agent's row inspects it beside its parent's view, or opens its own view.
+  @child_actions [{"i", "Inspect"}, {"↩", "Open agent"}]
+
+  # Each state offers its one relevant action (docs/design/surfaces.md, "Agents").
   @state_actions %{
     working: [{"i", "Inspect"}, {"↩", "Open"}],
     waiting: [{"r", "Retry now"}],
@@ -42,7 +41,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     {"/", "Filter"},
     {"j/k", "move"},
     {"↩", "open"},
-    {"c", "new task"},
+    {"c", "new agent"},
     {"x", "stop"},
     {"q", "close"}
   ]
@@ -54,14 +53,13 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     {"]h", "next"},
     {"esc", "back"}
   ]
-  @output_hints [{"r", "retry"}, {"j/k", "scroll"}, {"q", "back"}]
 
-  # The empty state (docs/design/surfaces.md, "Tasks"; board Batch1_minga_tasks_empty): what happened, why, next steps.
+  # The empty state (docs/design/surfaces.md, "Agents"; board Batch1_minga_tasks_empty): what happened, why, next steps.
   @empty_title "No one's at the table yet."
-  @empty_why "Give Minga a task. Each one gets its own conversation, review and place in the modeline."
+  @empty_why "Start an agent. Each one gets its own review and place in the modeline."
   @empty_steps [
-    {:agent_new_task, "New task", "c"},
-    {:agent_session_history, "Resume an earlier session"}
+    {:agent_new_task, "New background agent", "c"},
+    {:agent_session_history, "Resume an earlier agent"}
   ]
   @empty_hints [{"j/k", "move"}, {"↩", "run"}, {"q", "close"}]
 
@@ -76,8 +74,25 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @max_line_bytes 16_384
 
   @doc "Builds the drawer with the frame's effective keyboard focus and covered title."
-  @spec build(Tasks.t(), Drawers.t(), integer(), boolean(), String.t() | nil) :: TasksDrawer.t()
-  def build(%Tasks{} = tasks, %Drawers{} = drawers, now, focused?, covered_title)
+  @spec build(
+          Tasks.t(),
+          Drawers.t(),
+          integer(),
+          boolean(),
+          String.t() | nil,
+          map(),
+          TaskOutput.width()
+        ) ::
+          TasksDrawer.t()
+  def build(
+        %Tasks{} = tasks,
+        %Drawers{} = drawers,
+        now,
+        focused?,
+        covered_title,
+        conversations \\ %{},
+        width \\ nil
+      )
       when is_integer(now) do
     if Drawers.showing?(drawers, :tasks) do
       nodes = visible_nodes(tasks, drawers.task_filter)
@@ -95,7 +110,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         prompt: prompt(tasks, drawers.pending),
         empty: empty
       }
-      |> with_view(tasks, view, drawers.offset, now)
+      |> with_view(tasks, view, {drawers.offset, drawers.reference}, now, conversations, width)
       |> with_key_offer(drawers.pending)
     else
       TasksDrawer.hidden()
@@ -134,7 +149,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   def current_view(_tasks, :list), do: :list
 
-  @doc "The task a row belongs to: the row's own task, or a foreground subagent's parent task."
+  @doc "The task a row belongs to."
   @spec owner_for(Tasks.t(), String.t() | nil) :: Entry.t() | nil
   def owner_for(%Tasks{} = tasks, row_id) when is_binary(row_id) do
     Enum.find_value(Tasks.tree(tasks), fn node ->
@@ -147,7 +162,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @spec owner(Tasks.t(), Tasks.node_t()) :: Entry.t() | nil
   defp owner(_tasks, %{item: %Entry{} = entry}), do: entry
 
-  defp owner(tasks, %{item: %Subagent{}, parent: parent}) do
+  defp owner(tasks, %{item: %JobRecord{}, parent: parent}) do
     case Tasks.fetch(tasks, parent) do
       {:ok, entry} -> entry
       :error -> nil
@@ -156,19 +171,34 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   defp owner(_tasks, %{item: %Starting{}}), do: nil
 
-  @doc "Resolves an Inspect action without dropping a foreground child's invocation."
+  @doc "The session and shell job a job row names, or nil for any other row or a job that ended."
+  @spec job_for(Tasks.t(), String.t() | nil) :: {pid(), JobRecord.t()} | nil
+  def job_for(%Tasks{} = tasks, row_id) when is_binary(row_id) do
+    Enum.find_value(Tasks.tree(tasks), fn
+      %{item: %JobRecord{} = job, parent: parent} = node ->
+        if row_id(node) == row_id, do: {parent, job}
+
+      _other ->
+        nil
+    end)
+  end
+
+  def job_for(%Tasks{}, nil), do: nil
+
+  @doc "Resolves an Inspect action: a child agent opens in the peek beside its parent, any other task opens its conversation."
   @spec inspect_target(Tasks.t(), String.t() | nil) ::
-          Entry.t() | {pid(), MingaAgent.SessionManager.foreground_identity()} | nil
+          Entry.t() | {pid(), MingaEditor.Agent.Tasks.Subagent.identity()} | nil
   def inspect_target(%Tasks{}, nil), do: nil
 
   def inspect_target(%Tasks{} = tasks, row_id) when is_binary(row_id) do
     case Enum.find(Tasks.tree(tasks), &(row_id(&1) == row_id)) do
+      # The child names the parent record it was started in, so an older record's child never resolves to a newer one's.
+      %{item: %Entry{spawn: %{child_id: child, parent_task: task}}, parent: parent}
+      when is_binary(child) and is_binary(task) ->
+        {parent, {task, child}}
+
       %{item: %Entry{} = entry} ->
         entry
-
-      %{item: %Subagent{invocation_key: {_, _, _} = key}, parent: parent, parent_task_id: task}
-      when is_binary(task) ->
-        {parent, {task, key}}
 
       _missing ->
         nil
@@ -176,33 +206,38 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   end
 
   @doc """
-  The lines a request's diff view shows: what it asks, then the preview's lines, within `bound/1`.
+  The lines a request's diff view shows: the preview's lines, within `bound/1`. The header names the file, so a diff's `file: path` line is not repeated.
 
   The drawer's scrolling, change jumps and the view itself all read these lines, so they agree on what is on screen.
   """
   @spec diff_lines(Entry.t()) :: [String.t()]
-  def diff_lines(%Entry{} = entry) do
-    case entry.approval do
-      %PendingApproval{approval: %{preview: preview}} -> bound(preview.lines)
-      nil -> []
-    end
+  def diff_lines(%Entry{} = entry), do: entry |> diff_rows() |> Enum.map(&elem(&1, 1))
+
+  # Each line the diff view shows with its file line number, 0 for a line that is not a file line.
+  @spec diff_rows(Entry.t()) :: [{non_neg_integer(), String.t()}]
+  defp diff_rows(%Entry{approval: %PendingApproval{approval: %{preview: preview}}}) do
+    rows = Enum.zip(Preview.line_numbers(preview), preview.lines)
+
+    rows =
+      case rows do
+        [{0, "file: " <> path} | rest] when preview.kind == :diff and path == preview.summary ->
+          rest
+
+        rows ->
+          rows
+      end
+
+    {numbers, lines} = Enum.unzip(rows)
+    lines = bound(lines)
+    numbers = Enum.take(numbers, @max_view_lines)
+    Enum.zip(numbers ++ List.duplicate(0, length(lines) - length(numbers)), lines)
   end
 
-  @doc "The lines a task's output view shows: each tool result in order, then the failure, if any, within `bound/1`."
+  defp diff_rows(%Entry{approval: nil}), do: []
+
+  @doc "The reading rows of a task's retained output record."
   @spec output_lines(Entry.t()) :: [String.t()]
-  def output_lines(%Entry{} = entry) do
-    results =
-      Enum.flat_map(Entry.outputs(entry), fn {name, result} ->
-        ["$ #{name}" | String.split(result, "\n")] ++ [""]
-      end)
-
-    failure = if entry.failure, do: String.split(entry.failure, "\n"), else: []
-
-    case results ++ failure do
-      [] -> ["Nothing has run yet."]
-      lines -> bound(lines)
-    end
-  end
+  def output_lines(%Entry{} = entry), do: Enum.map(TaskOutput.rows(entry), &elem(&1, 0))
 
   @doc "The identity of a tree node, as rows and clicks carry it."
   @spec row_id(Tasks.node_t()) :: String.t()
@@ -210,13 +245,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   def row_id(%{item: %Starting{id: id}}) when is_binary(id), do: "failed-conversation:" <> id
   def row_id(%{item: %Starting{seq: seq}}), do: "t#{seq}"
 
-  def row_id(%{item: %Subagent{invocation_key: key}, parent_seq: seq, parent_task_id: task})
-      when is_integer(seq) and not is_nil(key) do
-    digest = :crypto.hash(:sha256, :erlang.term_to_binary({task, key}))
-    "t#{seq}.i.#{Base.url_encode64(digest, padding: false)}"
-  end
-
-  def row_id(%{item: %Subagent{id: id}, parent_seq: seq}) when is_integer(seq),
+  def row_id(%{item: %JobRecord{id: id}, parent_seq: seq}) when is_integer(seq),
     do: "t#{seq}.#{id}"
 
   @doc "The row ids in display order, for moving the selection."
@@ -256,6 +285,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       Entry.title(entry),
       Entry.request(entry),
       entry.activity.active_action,
+      entry.host,
       state_text(Entry.state(entry))
     ]
 
@@ -271,8 +301,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         query
       )
 
-  defp matches?(%{item: %Subagent{} = child}, query),
-    do: matches_text?([child.title, child.brief, state_text(child.state)], query)
+  defp matches?(%{item: %JobRecord{} = job}, query),
+    do: matches_text?([job.name, job.command, job.id, job_words(job)], query)
 
   @spec state_text(Entry.state() | nil) :: String.t()
   defp state_text(nil), do: "Starting"
@@ -293,15 +323,54 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @spec rows([Tasks.node_t()], String.t() | nil, integer()) :: [Row.t()]
   defp rows(nodes, selected, now) do
     last_children = last_children(nodes)
+    mixed_parents = mixed_host_parents(nodes)
 
     Enum.map(nodes, fn node ->
       id = row_id(node)
-      row(node, id, id == selected, MapSet.member?(last_children, id), now)
+      mixed? = MapSet.member?(mixed_parents, Map.get(node, :parent))
+      row(node, id, id == selected, MapSet.member?(last_children, id), mixed?, now)
     end)
   end
 
-  @spec row(Tasks.node_t(), String.t(), boolean(), boolean(), integer()) :: Row.t()
-  defp row(%{item: %Entry{} = entry, depth: depth}, id, selected?, last?, now) do
+  @spec mixed_host_parents([Tasks.node_t()]) :: MapSet.t(pid())
+  defp mixed_host_parents(nodes) do
+    nodes
+    |> Enum.filter(&match?(%{depth: 1, item: %Entry{}, parent: p} when is_pid(p), &1))
+    |> Enum.group_by(& &1.parent, & &1.item)
+    |> Enum.reduce(MapSet.new(), fn {parent, children}, acc ->
+      has_remote? = Enum.any?(children, &is_binary(&1.host))
+      has_local? = Enum.any?(children, &is_nil(&1.host))
+      if has_remote? and has_local?, do: MapSet.put(acc, parent), else: acc
+    end)
+  end
+
+  # A subagent row names its model and host after what it is doing; top-level remote tasks add "on <host>".
+  @spec entry_words(Entry.t(), 0 | 1, boolean(), integer()) :: String.t()
+  defp entry_words(%Entry{} = entry, 0, _mixed?, now) do
+    host_word = if is_binary(entry.host), do: "on #{entry.host}", else: nil
+    join_words([Entry.words(entry, now), host_word])
+  end
+
+  defp entry_words(%Entry{model: model, host: host} = entry, 1, mixed_hosts?, now) do
+    host_word =
+      cond do
+        is_binary(host) -> host
+        mixed_hosts? -> "local"
+        true -> nil
+      end
+
+    join_words([Entry.words(entry, now), model, host_word])
+  end
+
+  @spec join_words([String.t() | nil]) :: String.t()
+  defp join_words(parts) do
+    parts
+    |> Enum.reject(&(&1 == "" or is_nil(&1)))
+    |> Enum.join(" · ")
+  end
+
+  @spec row(Tasks.node_t(), String.t(), boolean(), boolean(), boolean(), integer()) :: Row.t()
+  defp row(%{item: %Entry{} = entry, depth: depth}, id, selected?, last?, mixed_hosts?, now) do
     state = Entry.state(entry)
 
     %Row{
@@ -310,7 +379,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       last?: last?,
       state: state,
       title: fit(Entry.title(entry)),
-      words: fit(Entry.words(entry, now)),
+      words: fit(entry_words(entry, depth, mixed_hosts?, now)),
       age: age(now - entry.changed_at),
       detail: detail(state, entry, selected?),
       actions: actions(state, entry, selected?),
@@ -320,42 +389,52 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     }
   end
 
-  defp row(%{item: %Starting{} = start}, id, selected?, _last?, now) do
+  defp row(%{item: %Starting{} = start}, id, selected?, _last?, _mixed_hosts?, now) do
     %Row{
       id: id,
       state: Starting.state(start),
       title: fit(start.title),
       words: fit(Starting.words(start)),
       age: if(start.started_at, do: age(now - start.started_at), else: ""),
-      actions: if(is_binary(start.id), do: [{"↩", "Open conversation"}], else: []),
+      actions: if(is_binary(start.id), do: [{"↩", "Open agent"}], else: []),
       selected?: selected?
     }
   end
 
-  defp row(
-         %{item: %Subagent{} = subagent, depth: depth, parent_task_id: task},
-         id,
-         selected?,
-         last?,
-         now
-       ) do
+  defp row(%{item: %JobRecord{} = job, depth: depth}, id, selected?, last?, _mixed_hosts?, now) do
     %Row{
       id: id,
       depth: depth,
       last?: last?,
-      state: subagent.state,
-      title: fit(subagent.title),
-      words: Tokens.state_word(subagent.state),
-      age: age(now - subagent.changed_at),
-      actions: child_actions(task, subagent.invocation_key),
+      state: :working,
+      title: fit(job_title(job)),
+      words: job_words(job),
+      age: age(now - DateTime.to_unix(job.started_at, :millisecond)),
+      actions: [{"x", "Stop"}],
       selected?: selected?
     }
   end
 
-  @spec child_actions(String.t() | nil, MingaAgent.Tool.Invocation.key() | nil) ::
-          [TasksDrawer.hint()]
-  defp child_actions(task, {_, _, _}) when is_binary(task), do: [{"i", "Inspect"}]
-  defp child_actions(_task, _key), do: []
+  # A service shows its name; a job shows the first line of its command.
+  @spec job_title(JobRecord.t()) :: String.t()
+  defp job_title(%JobRecord{name: name}) when is_binary(name), do: name
+  defp job_title(%JobRecord{command: command}), do: first_line(command)
+
+  @doc ~S(What a running shell job or service is doing, in words: "Job · job-3", "Service · ready · job-4".)
+  @spec job_words(JobRecord.t()) :: String.t()
+  def job_words(%JobRecord{name: nil, id: id}), do: "Job · #{id}"
+
+  def job_words(%JobRecord{readiness: readiness, id: id}) do
+    case readiness do
+      :none -> "Service · #{id}"
+      :waiting -> "Service · starting · #{id}"
+      :ready -> "Service · ready · #{id}"
+      :timed_out -> "Service · not ready · #{id}"
+    end
+  end
+
+  @spec first_line(String.t()) :: String.t()
+  defp first_line(text), do: text |> String.split("\n", parts: 2) |> hd() |> String.trim()
 
   # The needs-you row expands, while selected, to show what it is asking.
   @spec detail(Entry.state() | nil, Entry.t(), boolean()) :: [String.t()]
@@ -365,13 +444,20 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         []
 
       request ->
+        # What a shell command needs beyond the sandbox's defaults is part of what is approved here.
         if request_fits?(entry),
-          do: [request],
-          else: ["Open the task to inspect its request."]
+          do: [request | access_lines(entry)],
+          else: ["Open the agent to inspect its request."]
     end
   end
 
   defp detail(_state, _entry, _selected?), do: []
+
+  @spec access_lines(Entry.t()) :: [String.t()]
+  defp access_lines(%Entry{approval: %PendingApproval{approval: approval}}),
+    do: Enum.map(approval.offer.access_lines, &fit/1)
+
+  defp access_lines(_entry), do: []
 
   @spec request_fits?(Entry.t()) :: boolean()
   defp request_fits?(entry) do
@@ -383,12 +469,22 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   # A task that waits for you to save a file asks nothing to answer here: you save the file, or stop the task.
   @spec actions(Entry.state() | nil, Entry.t(), boolean()) :: [TasksDrawer.hint()]
-  defp actions(:needs_you, %Entry{approval: %PendingApproval{}} = entry, true) do
-    if request_fits?(entry), do: @approval_actions, else: [{"↩", "Open conversation"}]
+  defp actions(:needs_you, %Entry{approval: %PendingApproval{approval: approval}} = entry, true) do
+    if request_fits?(entry),
+      do: Enum.map(approval.offer.actions, &{&1.key, &1.label}) ++ @request_actions,
+      else: [{"↩", "Open agent"}]
   end
 
   defp actions(:needs_you, %Entry{approval: %PendingApproval{}}, false), do: []
+
+  defp actions(:needs_you, %Entry{question: {_, _}}, _selected?),
+    do: [{"↩", "Answer"}, {"x", "Stop"}]
+
   defp actions(:needs_you, %Entry{approval: nil}, _selected?), do: @save_wait_actions
+
+  defp actions(_state, %Entry{spawn: %{child_id: child}}, _selected?) when is_binary(child),
+    do: @child_actions
+
   defp actions(state, _entry, _selected?), do: Map.get(@state_actions, state, [])
 
   @spec counts(Tasks.t()) :: [TasksDrawer.count()]
@@ -404,7 +500,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   @spec hints(Drawers.view(), EmptyList.t() | nil, String.t()) :: [TasksDrawer.hint()]
   defp hints(:list, %EmptyList{}, query) when query != "",
-    do: @filter_hints ++ [{"c", "new task"}, {"q", "close"}]
+    do: @filter_hints ++ [{"c", "new agent"}, {"q", "close"}]
 
   defp hints(:list, _empty, query) when query != "",
     do: @filter_hints ++ Enum.drop(@list_hints, 1)
@@ -412,13 +508,13 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp hints(:list, %EmptyList{}, ""), do: [{"/", "Filter"} | @empty_hints]
   defp hints(:list, nil, ""), do: @list_hints
   defp hints({:diff, _row, _offer}, _empty, _query), do: @diff_hints
-  defp hints({:output, _row}, _empty, _query), do: @output_hints
+  defp hints({:output, _row}, _empty, _query), do: []
 
   @spec list_empty([Tasks.node_t()], Drawers.t()) :: EmptyList.t() | nil
   defp list_empty([], %Drawers{task_filter: ""} = drawers), do: empty_list(drawers.empty_selected)
 
   defp list_empty([], %Drawers{}),
-    do: %EmptyList{title: "No matching tasks.", why: "Esc clears the filter."}
+    do: %EmptyList{title: "No matching agents.", why: "Esc clears the filter."}
 
   defp list_empty(_nodes, _drawers), do: nil
 
@@ -444,40 +540,88 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     end
   end
 
-  @spec with_view(TasksDrawer.t(), Tasks.t(), Drawers.view(), non_neg_integer(), integer()) ::
-          TasksDrawer.t()
-  defp with_view(drawer, tasks, {:diff, row, offer}, offset, now) do
-    entry = entry_for(tasks, row)
-    set_view(%{drawer | key_offer: offer}, :diff, entry, diff_lines(entry), offset, now)
-  end
-
-  defp with_view(drawer, tasks, {:output, row}, offset, now) do
-    entry = entry_for(tasks, row)
-    set_view(drawer, :output, entry, output_lines(entry), offset, now)
-  end
-
-  defp with_view(drawer, _tasks, :list, _offset, _now), do: drawer
-
-  @spec set_view(
+  @spec with_view(
           TasksDrawer.t(),
-          :diff | :output,
-          Entry.t(),
-          [String.t()],
-          non_neg_integer(),
-          integer()
+          Tasks.t(),
+          Drawers.view(),
+          TaskOutput.position(),
+          integer(),
+          map(),
+          TaskOutput.width()
         ) ::
           TasksDrawer.t()
-  defp set_view(drawer, kind, entry, lines, offset, now) do
+  # The approval document (board Batch2_minga_approval_diff): who asks and that it needs you, the operation on the
+  # exact path with its exact size, the numbered lines, and the question the answer keys answer.
+  defp with_view(drawer, tasks, {:diff, row, offer}, {offset, _}, _now, _conversations, _width) do
+    entry = entry_for(tasks, row)
+    {numbers, lines} = entry |> diff_rows() |> Enum.unzip()
+
     %{
       drawer
-      | view: kind,
-        view_title: view_title(kind, entry, now),
+      | name: TasksDrawer.approval_buffer_name(),
+        title: fit(Entry.title(entry)),
+        counts: [{:needs_you, 1}],
+        view: :diff,
+        view_title: approval_header(entry),
         view_lines: lines,
-        view_offset: min(offset, max(length(lines) - 1, 0))
+        view_numbers: numbers,
+        view_offset: min(offset, max(length(lines) - 1, 0)),
+        key_offer: offer,
+        prompt: if(drawer.prompt == "", do: approval_question(entry), else: drawer.prompt)
     }
   end
 
+  defp with_view(drawer, tasks, {:output, row}, {offset, reference}, now, conversations, width) do
+    entry = entry_for(tasks, row)
+    conversation = Map.get(conversations, entry.task_id)
+    rows = TaskOutput.rows(entry, conversation, width)
+    lines = Enum.map(rows, &elem(&1, 0))
+    offset = min(offset, max(length(lines) - 1, 0))
+    offer = TaskOutput.offer(entry, {offset, reference}, conversation, rows)
+    state = Entry.state(entry)
+
+    location =
+      case offer.location do
+        {path, _, line, _source_line} -> "Open #{path}:#{line}"
+        nil -> "No valid local file:line in the remaining output"
+      end
+
+    summary = if state == :failed, do: "◆ Failed", else: Entry.words(entry, now)
+    summary = "#{summary} · #{fit(Entry.title(entry))}"
+
+    summary =
+      if state == :failed and not offer.ask?, do: "#{summary} · Ask unavailable", else: summary
+
+    actions =
+      for {true, action} <- [
+            {offer.retry?, {"r", "Retry"}},
+            {offer.ask?, {"f", "Ask Minga to fix"}},
+            {not is_nil(offer.location), {"↩", "Open file:line"}}
+          ],
+          do: action
+
+    navigation = if drawer.focused?, do: [{"j/k", "scroll"}, {"q", "Back"}], else: [{"q", "Back"}]
+    hints = actions ++ navigation
+
+    %{
+      drawer
+      | name: TasksDrawer.output_buffer_name(),
+        title: "Read only",
+        counts: if(state, do: [{state, 1}], else: []),
+        hints: hints,
+        view: :output,
+        view_title: summary <> "\n" <> location,
+        view_lines: lines,
+        view_offset: offset,
+        key_offer: offer.identity
+    }
+  end
+
+  defp with_view(drawer, _tasks, :list, _position, _now, _conversations, _width), do: drawer
+
   @spec with_key_offer(TasksDrawer.t(), Drawers.pending_stop() | nil) :: TasksDrawer.t()
+  defp with_key_offer(%TasksDrawer{view: :output} = drawer, _pending), do: drawer
+
   defp with_key_offer(%TasksDrawer{focused?: false} = drawer, _pending),
     do: %{drawer | key_offer: 0}
 
@@ -494,15 +638,78 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   defp with_key_offer(drawer, _pending), do: drawer
 
-  @spec view_title(:diff | :output, Entry.t(), integer()) :: String.t()
-  defp view_title(:diff, entry, _now) do
-    request = Entry.request(entry) || Entry.words(entry, 0)
-    title = "#{fit(Entry.title(entry))} · #{request}"
-    if byte_size(title) <= @max_request_bytes, do: title, else: request
+  # Three lines: the state and task, what it wants to do to which path with its exact size, and the change's scope.
+  @spec approval_header(Entry.t()) :: String.t()
+  defp approval_header(%Entry{approval: %PendingApproval{approval: %{preview: preview}}} = entry) do
+    operation = Entry.operation(entry)
+
+    [
+      "#{Tokens.state(:needs_you).tui_glyph} #{Tokens.state_word(:needs_you)} · #{fit(Entry.title(entry))}",
+      Enum.join(Enum.reject([wants(operation, preview), size(preview)], &(&1 == "")), " "),
+      scope(operation, preview)
+    ]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n")
+    |> bound_text()
   end
 
-  defp view_title(:output, entry, now),
-    do: "#{fit(Entry.title(entry))} · #{fit(Entry.words(entry, now))}"
+  @spec wants(Entry.operation(), Preview.t()) :: String.t()
+  defp wants(:create, preview), do: "wants to create #{preview.summary}"
+  defp wants(:write, preview), do: "wants to write #{preview.summary}"
+  defp wants(:edit, preview), do: "wants to edit #{preview.summary}"
+  defp wants(:change, preview), do: "wants to change #{preview.summary}"
+  defp wants(:run, _preview), do: "wants to run a command"
+  defp wants({:use, name}, _preview), do: "wants to use #{name}"
+
+  # The exact size of a file change, counted over the whole change rather than the lines shown.
+  @spec size(Preview.t()) :: String.t()
+  defp size(%Preview{kind: :diff, added: 0, removed: 0}), do: ""
+  defp size(%Preview{kind: :diff, added: added, removed: 0}), do: "+#{added}"
+  defp size(%Preview{kind: :diff, added: 0, removed: removed}), do: "-#{removed}"
+  defp size(%Preview{kind: :diff, added: added, removed: removed}), do: "+#{added} -#{removed}"
+  defp size(%Preview{}), do: ""
+
+  @spec scope(Entry.operation(), Preview.t()) :: String.t()
+  defp scope(:create, preview), do: "new file · #{lines(preview.added)}"
+  defp scope(:write, preview), do: "replaces the whole file · #{changed(preview)}"
+  defp scope(operation, preview) when operation in [:edit, :change], do: changed(preview)
+  defp scope(_operation, _preview), do: ""
+
+  @spec changed(Preview.t()) :: String.t()
+  defp changed(%Preview{added: 0, removed: 0}), do: "no textual changes"
+
+  defp changed(%Preview{added: added, removed: removed}),
+    do: "#{lines(added)} added, #{removed} removed"
+
+  @spec lines(non_neg_integer()) :: String.t()
+  defp lines(1), do: "1 line"
+  defp lines(count), do: "#{count} lines"
+
+  # The question the answer keys answer, naming the operation and the exact path, so an answer is to this file.
+  @spec approval_question(Entry.t()) :: String.t()
+  defp approval_question(
+         %Entry{approval: %PendingApproval{approval: %{preview: preview}}} = entry
+       ) do
+    entry
+    |> Entry.operation()
+    |> question(preview)
+    |> bound_text()
+  end
+
+  @spec question(Entry.operation(), Preview.t()) :: String.t()
+  defp question(:create, preview), do: "Create #{preview.summary}?"
+  defp question(:write, preview), do: "Write #{preview.summary}?"
+  defp question(:edit, preview), do: "Edit #{preview.summary}?"
+  defp question(:change, preview), do: "Change #{preview.summary}?"
+  defp question(:run, _preview), do: "Run this command?"
+  defp question({:use, name}, _preview), do: "Allow #{name}?"
+
+  # A header or question is one wire string; a path is not bounded upstream.
+  @spec bound_text(String.t()) :: String.t()
+  defp bound_text(text) when byte_size(text) <= @max_request_bytes, do: text
+
+  defp bound_text(text),
+    do: String.replace_invalid(binary_part(text, 0, @max_request_bytes - 3)) <> "…"
 
   @doc "Text cut to what a row shows: at most #{@max_text} characters, ending in an ellipsis when cut."
   @spec fit(String.t()) :: String.t()
@@ -529,7 +736,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   @spec more_lines(non_neg_integer()) :: [String.t()]
   defp more_lines(0), do: []
-  defp more_lines(count), do: ["… #{count} more lines, in the conversation"]
+  defp more_lines(count), do: ["… #{count} more lines, in the agent view"]
 
   @spec note(String.t() | nil, String.t()) :: String.t()
   defp note(nil, ""), do: ""

@@ -26,24 +26,27 @@ func whichKeyFixture() protocol.WhichKey {
 		Path:    "SPC a",
 		Breadcrumb: []generated.WhichKeyCrumb{
 			{Key: "SPC", Path: "SPC"},
-			{Key: "a", Label: "Minga", Path: "SPC a"},
+			{Key: "a", Label: "Agent", Path: "SPC a"},
 		},
 		Count:     "· 1 needs you",
 		CountTone: protocol.WhichKeyCountNeedsYou,
 		Hints:     []generated.WhichKeyHint{{Key: "⌫", Label: "back"}, {Key: "esc", Label: "close"}},
 		Entries: []generated.WhichKeyEntry{
-			needsYou(entry("Tasks", "a", "Agent view", 0, "· 1 needs you")),
-			entry("Tasks", "n", "New session", 0, ""),
-			entry("Tasks", "s", "Stop", 0, ""),
-			entry("Conversation", "v", "Conversation split", 0, ""),
-			entry("Conversation", "?", "Ask about this", 0, ""),
-			entry("Conversation", "e", "Rewrite selection", 0, ""),
-			entry("Conversation", "q", "Queue ›", whichKeyKindGroup, ""),
-			entry("Changes", "r", "Pending reviews", 0, "· 3"),
-			entry("Changes", "u", "Undo all agent edits", 0, ""),
-			entry("Changes", "p", "Publish edits…", 0, ""),
+			needsYou(entry("Agents", "l", "Agents", 0, "· 1 needs you")),
+			entry("Agents", "t", "New background agent", 0, ""),
+			entry("Agents", "i", "Inspect subagent", 0, ""),
+			entry("Agents", "s", "Stop", 0, ""),
+			entry("Agent", "n", "New agent", 0, ""),
+			entry("Agent", "v", "Agent split", 0, ""),
+			entry("Agent", "?", "Ask about this", 0, ""),
+			entry("Agent", "e", "Rewrite selection", 0, ""),
+			entry("Agent", "q", "Queue ›", whichKeyKindGroup, ""),
+			entry("Changes", "r", "Review agent changes", 0, "· 2"),
+			entry("Changes", "y", "Keep Minga change", 0, ""),
+			entry("Changes", "d", "Reject Minga change", 0, ""),
+			entry("Changes", "u", "Reject all…", 0, ""),
 			entry("More", "x", "Context ›", whichKeyKindGroup, ""),
-			entry("More", "S", "Session ›", whichKeyKindGroup, ""),
+			entry("More", "S", "Agent ›", whichKeyKindGroup, ""),
 			entry("More", "W", "Why this line", 0, ""),
 			entry("More", "A", "Code autobiography", 0, ""),
 		},
@@ -85,11 +88,11 @@ func TestWhichKeyPanelIsFullWidthAboveTheModelineWithoutAShadow(t *testing.T) {
 func TestWhichKeyBordersCarryTheBreadcrumbAndHints(t *testing.T) {
 	model := whichKeyModel(120, 40)
 	lines := strings.Split(ansi.Strip(model.renderFloatingWhichKey(whichKeyFixture())), "\n")
-	if top := lines[0]; !strings.HasPrefix(top, "╭ SPC › a Minga · 1 needs you ─") || !strings.HasSuffix(top, "╮") {
+	if top := lines[0]; !strings.HasPrefix(top, "╭ SPC › a Agent · 1 needs you ─") || !strings.HasSuffix(top, "╮") {
 		t.Fatalf("top border should carry the breadcrumb and the group count: %q", top)
 	}
 	// One leading edge: the breadcrumb starts in the column where section names start.
-	if crumb, section := strings.Index(lines[0], "SPC"), strings.Index(lines[1], "Tasks"); len([]rune(lines[0][:crumb])) != len([]rune(lines[1][:section])) {
+	if crumb, section := strings.Index(lines[0], "SPC"), strings.Index(lines[1], "Agents"); len([]rune(lines[0][:crumb])) != len([]rune(lines[1][:section])) {
 		t.Fatalf("breadcrumb and section names should share a leading edge: %q / %q", lines[0], lines[1])
 	}
 	if bottom := lines[len(lines)-1]; !strings.HasSuffix(bottom, " ⌫ back  esc close ─╯") {
@@ -101,74 +104,123 @@ func TestWhichKeySectionsFormColumnsFilledTopToBottom(t *testing.T) {
 	model := whichKeyModel(150, 38)
 	lines := strings.Split(ansi.Strip(model.renderFloatingWhichKey(whichKeyFixture())), "\n")
 	heading := lines[1]
-	for _, name := range []string{"Tasks", "Conversation", "Changes", "More"} {
+	for _, name := range []string{"Agents", "Agent", "Changes", "More"} {
 		if !strings.Contains(heading, name) {
 			t.Fatalf("heading row should name every section: %q", heading)
 		}
 	}
 	// Column-major: the first entry row reads across the sections' first entries.
 	first := lines[2]
-	for _, want := range []string{"a Agent view · 1 needs you", "v Conversation split", "r Pending reviews · 3", "x Context ›"} {
+	for _, want := range []string{"l Agents · 1 needs you", "n New agent", "r Review agent changes · 2", "x Context ›"} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("first row should start each section: want %q in %q", want, first)
 		}
 	}
-	if !strings.Contains(lines[3], "n New session") {
-		t.Fatalf("Tasks should continue down its column: %q", lines[3])
+	if !strings.Contains(lines[3], "t New background agent") {
+		t.Fatalf("Agents should continue down its column: %q", lines[3])
 	}
 	// The column gap is the panel token, with no rule between columns.
 	if strings.Count(first, "│") != 2 {
 		t.Fatalf("columns are separated by space, not a rule: %q", first)
 	}
-	gapText := "1 needs you" + strings.Repeat(" ", whichKeyColumnGap.cols()) + "v"
+	gapText := "1 needs you" + strings.Repeat(" ", whichKeyColumnGap.cols()) + "n"
 	if !strings.Contains(first, gapText) {
 		t.Fatalf("columns should sit %d columns apart after the widest entry: %q", whichKeyColumnGap.cols(), first)
 	}
 }
 
-func TestWhichKeyNarrowTerminalTruncatesLabelsWithEllipsisAndKeepsRowsInside(t *testing.T) {
-	for _, width := range []uint16{60, 18} {
+func TestWhichKeyNarrowTerminalKeepsEveryEntryReachable(t *testing.T) {
+	for _, width := range []uint16{80, 60, 18} {
 		model := whichKeyModel(width, 24)
-		layer := model.floatingWhichKeyLayer()
-		popup := ansi.Strip(layer.GetContent())
-		lines := strings.Split(popup, "\n")
-		for i, line := range lines {
-			if got := lipgloss.Width(line); got != int(width) {
-				t.Fatalf("every row should be exactly %d columns, got %d: %q", width, got, line)
+		seen := map[uint32]bool{}
+		for {
+			layer := model.floatingWhichKeyLayer()
+			zones := model.zones.whichKey
+			for _, line := range strings.Split(ansi.Strip(layer.GetContent()), "\n") {
+				if got := lipgloss.Width(line); got != int(width) {
+					t.Fatalf("every row should be exactly %d columns, got %d: %q", width, got, line)
+				}
 			}
-			left, right := "│", "│"
-			if i == 0 {
-				left, right = "╭", "╮"
-			} else if i == len(lines)-1 {
-				left, right = "╰", "╯"
+			if lipgloss.Height(layer.GetContent()) > int(24)-model.footerRows() {
+				t.Fatalf("width %d: panel exceeds the viewport", width)
 			}
-			if !strings.HasPrefix(line, left) || !strings.HasSuffix(line, right) {
-				t.Fatalf("border must stay at the panel edges: %q", line)
+			for _, zone := range zones.entries {
+				packet, ok := model.whichKeyMousePacket(tea.MouseClickMsg(tea.Mouse{
+					X: zone.rect.X, Y: zone.rect.Y + zone.rect.Height - 1, Button: tea.MouseLeft,
+				}))
+				if !ok || string(packet) != string(protocol.EncodeGUIWhichKeyPress("SPC a", zone.entry.Codepoint, 0)) {
+					t.Fatalf("width %d: row %s did not activate its key", width, zone.entry.Key)
+				}
+				seen[zone.entry.Codepoint] = true
 			}
-		}
-		if !strings.Contains(popup, "…") {
-			t.Fatalf("a label that does not fit should end in an ellipsis:\n%s", popup)
-		}
-		if !strings.Contains(lines[0], "SPC ›") || strings.Contains(lines[len(lines)-1], "esc close") != (width == 60) {
-			t.Fatalf("breadcrumb and hints did not fit as expected:\n%s", popup)
-		}
-		click := func(x, y int) ([]byte, bool) {
-			return model.whichKeyMousePacket(tea.MouseClickMsg(tea.Mouse{X: x, Y: layer.GetY() + y, Button: tea.MouseLeft}))
-		}
-		if !strings.HasPrefix(lines[2], "│ a ") {
-			t.Fatalf("first entry should start under its section heading: %q", lines[2])
-		}
-		if packet, ok := click(2, 2); !ok || string(packet) != string(protocol.EncodeGUIWhichKeyPress("SPC a", 'a', 0)) {
-			t.Fatalf("narrow first entry click = %v %q", ok, packet)
-		}
-		if packet, ok := click(2, 0); !ok || string(packet) != string(protocol.EncodeGUIWhichKeyBack("SPC")) {
-			t.Fatalf("narrow breadcrumb click = %v %q", ok, packet)
-		}
-		for _, x := range []int{0, int(width) - 1} {
-			if packet, ok := click(x, 2); !ok || packet != nil {
-				t.Fatalf("narrow border click should be swallowed, got %v %q", ok, packet)
+			if zones.page+1 == zones.pages {
+				break
+			}
+			packet, ok := model.whichKeyMousePacket(tea.MouseClickMsg(tea.Mouse{
+				X: zones.pager.X + zones.pager.Width - 1, Y: zones.pager.Y, Button: tea.MouseLeft,
+			}))
+			if !ok || packet != nil {
+				t.Fatal("pagination must stay local to the offer")
 			}
 		}
+		if len(seen) != len(whichKeyFixture().Entries) {
+			t.Fatalf("width %d: %d of %d entries reachable", width, len(seen), len(whichKeyFixture().Entries))
+		}
+	}
+}
+
+func TestWhichKeyWrapsLongLabelAndDiscardsReplacedRow(t *testing.T) {
+	model := whichKeyModel(80, 24)
+	which := whichKeyFixture()
+	which.Entries[0].Label = strings.Repeat("long description ", 5) + "unique tail"
+	model.chrome[generated.OPGuiWhichKey] = protocol.ChromePayload{Which: which}
+	layer := model.floatingWhichKeyLayer()
+	if !strings.Contains(ansi.Strip(layer.GetContent()), "unique tail") {
+		t.Fatal("full wrapped label is not displayed")
+	}
+	zone := model.zones.whichKey.entries[0].rect
+	if zone.Height < 2 {
+		t.Fatal("wrapped row must have a multiline pointer target")
+	}
+	replaced := whichKeyFixture()
+	replaced.Entries[0].Label = "Different action"
+	model.chrome[generated.OPGuiWhichKey] = protocol.ChromePayload{Which: replaced}
+	packet, ok := model.whichKeyMousePacket(tea.MouseClickMsg(tea.Mouse{X: zone.X, Y: zone.Y, Button: tea.MouseLeft}))
+	if !ok || packet != nil {
+		t.Fatal("a stale row was forwarded to the replacement offer")
+	}
+}
+
+func TestWhichKeyOverflowPagesByKeyWithoutStealingOfferedTab(t *testing.T) {
+	model := whichKeyModel(80, 24)
+	which := whichKeyFixture()
+	for i := range 48 {
+		which.Entries = append(which.Entries, generated.WhichKeyEntry{
+			Key: string(rune('0' + i)), Codepoint: uint32('0' + i), Label: strings.Repeat("extension command ", 2), Section: "Extensions",
+		})
+	}
+	model.chrome[generated.OPGuiWhichKey] = protocol.ChromePayload{Which: which}
+	layer := model.floatingWhichKeyLayer()
+	if model.zones.whichKey.pages < 2 || !strings.Contains(ansi.Strip(layer.GetContent()), "Tab next") {
+		t.Fatal("overflow should teach keyboard pagination")
+	}
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
+	model = updated.(Model)
+	model.floatingWhichKeyLayer()
+	if model.zones.whichKey.page != 1 {
+		t.Fatal("Tab did not reveal the next page")
+	}
+	updated, _ = model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab, Mod: tea.ModShift}))
+	model = updated.(Model)
+	model.floatingWhichKeyLayer()
+	if model.zones.whichKey.page != 0 {
+		t.Fatal("Shift-Tab did not return to the first page")
+	}
+	which.Entries = append(which.Entries, generated.WhichKeyEntry{Key: "TAB", Codepoint: 9, Label: "Actual Tab action", Section: "Extensions"})
+	model.chrome[generated.OPGuiWhichKey] = protocol.ChromePayload{Which: which}
+	model.floatingWhichKeyLayer()
+	if model.presentWhichKeyPageKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})) {
+		t.Fatal("pagination stole an offered Tab command")
 	}
 }
 
@@ -176,10 +228,10 @@ func TestWhichKeyGroupsUseTheGroupColourRoleAndKeysOneColour(t *testing.T) {
 	model := whichKeyModel(120, 24)
 	model.activePalette = paletteFromTheme(protocol.Theme{Colors: map[byte]uint32{byte(generated.ColorRoleGroup): 0xCA9EE6}})
 	columns := whichKeyColumnsFor(whichKeySections(whichKeyFixture().Entries), 4)
-	group := generated.WhichKeyEntry{Kind: whichKeyKindGroup, Key: "S", Label: "Session ›"}
+	group := generated.WhichKeyEntry{Kind: whichKeyKindGroup, Key: "S", Label: "Agent ›"}
 	leaf := generated.WhichKeyEntry{Key: "s", Label: "+ looks like a group but is a command"}
 	// #CA9EE6 is 202;158;230.
-	if cell := model.renderWhichKeyEntry(group, columns[0]); !strings.Contains(cell, "38;2;202;158;230mSession ›") {
+	if cell := model.renderWhichKeyEntry(group, columns[0]); !strings.Contains(cell, "38;2;202;158;230mAgent ›") {
 		t.Fatalf("group label should draw in the group colour role: %q", cell)
 	}
 	if cell := model.renderWhichKeyEntry(leaf, columns[0]); strings.Contains(cell, "202;158;230") {
@@ -212,7 +264,7 @@ func TestWhichKeyCountsDrawInTheRoleTheirToneNames(t *testing.T) {
 		{protocol.WhichKeyCountMuted, "148;156;187"},
 	}
 	for _, c := range cases {
-		entry := generated.WhichKeyEntry{Key: "a", Label: "Tasks", Count: "· 1", CountTone: c.tone}
+		entry := generated.WhichKeyEntry{Key: "l", Label: "Agents", Count: "· 1", CountTone: c.tone}
 		if cell := model.renderWhichKeyEntry(entry, columns[0]); !strings.Contains(cell, "38;2;"+c.rgb+"m· 1") {
 			t.Fatalf("tone %d should draw the count in %s: %q", c.tone, c.rgb, cell)
 		}
@@ -225,7 +277,7 @@ func TestWhichKeyCountsDrawInTheRoleTheirToneNames(t *testing.T) {
 func TestWhichKeyBreadcrumbTitleIsBold(t *testing.T) {
 	model := whichKeyModel(120, 24)
 	border, _, _ := strings.Cut(model.renderFloatingWhichKey(whichKeyFixture()), "\n")
-	title := lipgloss.NewStyle().Bold(true).Foreground(model.palette().PopupText()).Background(model.palette().PopupSurface()).Render("Minga")
+	title := lipgloss.NewStyle().Bold(true).Foreground(model.palette().PopupText()).Background(model.palette().PopupSurface()).Render("Agent")
 	if !strings.Contains(border, strings.TrimSuffix(title, "\x1b[m")) {
 		t.Fatalf("the open group's name should be bold: %q", border)
 	}
@@ -273,7 +325,7 @@ func TestWhichKeyClicksPressRowsAndClimbTheBreadcrumb(t *testing.T) {
 	if packet, ok := click(x, y); !ok || string(packet) != string(protocol.EncodeGUIWhichKeyBack("SPC")) {
 		t.Fatalf("SPC crumb click = %v %q", ok, packet)
 	}
-	x, y = find("a Minga")
+	x, y = find("a Agent")
 	if packet, ok := click(x+3, y); !ok || packet != nil {
 		t.Fatalf("the open group's crumb is swallowed without a packet, got %v %q", ok, packet)
 	}

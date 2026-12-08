@@ -72,7 +72,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   test "submitting the New task goal opens the named conversation beside source", %{tmp_dir: dir} do
     ctx = open_editor(dir)
 
-    send_keys_sync(ctx, "<SPC>anRead README")
+    send_keys_sync(ctx, "<SPC>atRead README")
     submit_new_task(ctx)
 
     assert %{visible?: true, lifecycle: :conversation, title: "Read README"} =
@@ -83,7 +83,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     tmp_dir: dir
   } do
     ctx = open_editor(dir)
-    send_keys_sync(ctx, "<SPC>an")
+    send_keys_sync(ctx, "<SPC>at")
 
     assert MingaEditor.MinibufferData.from_state(editor_state(ctx)).context ==
              "No context attached"
@@ -93,7 +93,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     send_keys_sync(ctx, "<Esc>")
 
     Buffer.insert_text(ctx.buffer, String.duplicate("x", 32_769))
-    send_keys_sync(ctx, "0V<SPC>anExplain")
+    send_keys_sync(ctx, "0V<SPC>atExplain")
     assert MingaEditor.MinibufferData.from_state(editor_state(ctx)).context =~ "exceeds 32 KiB"
     submit_new_task(ctx)
 
@@ -109,7 +109,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     ctx = open_editor(dir)
     secret_tail = "private captured tail"
     Buffer.insert_text(ctx.buffer, String.duplicate("x", 600) <> secret_tail)
-    send_keys_sync(ctx, "0V<SPC>anExplain")
+    send_keys_sync(ctx, "0V<SPC>atExplain")
     {:prompt, %{prompt_ui: before}} = editor_state(ctx).shell_runtime.state.modal
     assert [{_, {_, _, _, captured}}] = before.context.offers
     assert captured =~ secret_tail
@@ -147,7 +147,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     assert {:ok, snapshot} = MingaEditor.Agent.SelectionAttachment.capture(before)
     assert elem(snapshot, 3) == "UNSAVED"
 
-    send_keys_sync(ctx, "<SPC>anExplain")
+    send_keys_sync(ctx, "<SPC>atExplain")
     opened = editor_state(ctx)
     {:prompt, %{prompt_ui: prompt}} = opened.shell_runtime.state.modal
     assert prompt.text == "Explain"
@@ -176,7 +176,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   test "New Task inspection uses captured bytes, and removal and old offers cannot change a reopened prompt",
        %{tmp_dir: dir} do
     ctx = open_editor(dir)
-    send_keys_sync(ctx, "iUNSAVED<Esc>0vllllll<SPC>anExplain")
+    send_keys_sync(ctx, "iUNSAVED<Esc>0vllllll<SPC>atExplain")
     {:prompt, %{prompt_ui: original}} = editor_state(ctx).shell_runtime.state.modal
     [{first, snapshot}] = original.context.offers
     opening = original.context.opening
@@ -222,12 +222,49 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     assert removed.context.offers == [{first, snapshot}]
     assert removed.generation != attached.generation
 
-    send_keys_sync(ctx, "<Esc><SPC>an")
+    send_keys_sync(ctx, "<Esc><SPC>at")
     reopened = editor_state(ctx)
     assert MingaEditor.UI.Prompt.NewTask.attach(reopened, opening, snapshot) == reopened
     assert MingaEditor.PromptUI.activate(reopened, removed.generation, "Start") == reopened
     send_keys_sync(ctx, "<Esc>")
     assert editor_state(ctx).conversations == %{}
+  end
+
+  test "New task shows each admitted snapshot as a chip and Start sends only the ones still shown",
+       %{tmp_dir: dir} do
+    ctx = open_editor(dir)
+    send_keys_sync(ctx, "iUNSAVED<Esc>0vllllll<SPC>atExplain@")
+    choose_attachment(ctx, &(&1.label == "Attach current buffer"))
+
+    {:prompt, %{prompt_ui: attached}} = editor_state(ctx).shell_runtime.state.modal
+
+    assert [{selection, {:selection, _, _, "UNSAVED"}}, {buffer, {:buffer, _, _, buffer_text}}] =
+             attached.context.offers
+
+    shown = MingaEditor.MinibufferData.from_state(editor_state(ctx))
+
+    assert shown.context ==
+             ~s(@journey.txt selection "UNSAVED"  @journey.txt buffer #{inspect(String.slice(buffer_text, 0, 32))}…)
+
+    opening = attached.context.opening
+    send_keys_sync(ctx, "@")
+    await_picker_fetch(ctx)
+    choose_attachment(ctx, &match?({:page, {:new_task, ^opening}, {^buffer, 0, []}}, &1.id))
+    choose_attachment(ctx, &match?({:confirm_remove, _, ^buffer}, &1.id))
+    choose_attachment(ctx, &match?({:remove, _, ^buffer}, &1.id))
+
+    {:prompt, %{prompt_ui: removed}} = editor_state(ctx).shell_runtime.state.modal
+    assert removed.text == "Explain"
+    assert [{^selection, selection_snapshot}] = removed.context.offers
+
+    assert MingaEditor.MinibufferData.from_state(editor_state(ctx)).context ==
+             ~s(@journey.txt selection "UNSAVED")
+
+    submit_new_task(ctx)
+    await_conversation(ctx, title: "Explain")
+    # Start hands the session exactly the snapshots the chips showed, not the removed one.
+    assert [%{work: {:attached_task, "Explain", _, [^selection_snapshot]}}] =
+             Map.values(editor_state(ctx).agent_connection.session_follow_ups)
   end
 
   test "New Task chooser, file and diagnostic destinations keep captured bytes out of renderer and crash status",
@@ -268,7 +305,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     ctx = open_editor(dir, project_server: project)
 
     Buffer.insert_text(ctx.buffer, String.duplicate("x", 100) <> selection_tail)
-    send_keys_sync(ctx, "0V<SPC>anExplain@")
+    send_keys_sync(ctx, "0V<SPC>atExplain@")
     await_picker_fetch(ctx)
     state = editor_state(ctx)
     assert {:picker, payload} = state.shell_runtime.state.modal
@@ -290,13 +327,19 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
 
     choose_attachment(ctx, &match?(%ProjectFileCandidate{path: "other.txt"}, &1.id))
     await_picker_fetch(ctx)
-    assert_private_picker_projection(ctx, [selection_tail, file_bytes], "This new task")
+
+    assert_private_picker_projection(
+      ctx,
+      [selection_tail, file_bytes],
+      "This new background agent"
+    )
+
     # The real destination still carries exactly the captured bytes, even after the file changes.
     assert [{_, _, %{meta: %{source: {:file, ^path, _, ^file_bytes}}}}] =
              modal_picker!(ctx).picker_ui.activation_offer.items
 
     File.write!(path, "changed after capture")
-    choose_attachment(ctx, &(&1.label == "This new task"))
+    choose_attachment(ctx, &(&1.label == "This new background agent"))
 
     uri = SyncServer.path_to_uri(Path.join(dir, "journey.txt"))
 
@@ -307,7 +350,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     }
 
     :ok = Diagnostics.publish(:new_task_attachment_projection, uri, [diagnostic])
-    on_exit(fn -> Diagnostics.publish(:new_task_attachment_projection, uri, []) end)
+    on_exit(fn -> Diagnostics.clear(:new_task_attachment_projection, uri) end)
     send_keys_sync(ctx, "@")
     choose_attachment(ctx, &(&1.label == "Attach current diagnostics"))
     await_picker_fetch(ctx)
@@ -315,7 +358,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     assert_private_picker_projection(
       ctx,
       [selection_tail, file_bytes, diagnostic_text],
-      "This new task"
+      "This new background agent"
     )
 
     assert [{_, _, %{meta: %{source: {:diagnostics, _, _, captured_diagnostics}}}}] =
@@ -328,7 +371,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
         %{diagnostic | message: "changed after capture"}
       ])
 
-    choose_attachment(ctx, &(&1.label == "This new task"))
+    choose_attachment(ctx, &(&1.label == "This new background agent"))
 
     assert {:prompt, %{prompt_ui: %{context: %{offers: offers}}}} =
              editor_state(ctx).shell_runtime.state.modal
@@ -352,7 +395,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     ctx = open_editor(dir)
     marker = "PRIVATE_ACTIVE_SCHEDULER_ATTACHMENT_TAIL"
     Buffer.insert_text(ctx.buffer, String.duplicate("x", 100) <> marker)
-    send_keys_sync(ctx, "0V<SPC>anExplain@")
+    send_keys_sync(ctx, "0V<SPC>atExplain@")
     await_picker_fetch(ctx)
     state = editor_state(ctx)
     picker = modal_picker!(ctx).picker_ui
@@ -531,7 +574,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
 
   test "Sessions opens the selected live conversation and its exact draft", %{tmp_dir: dir} do
     ctx = open_editor(dir)
-    send_keys_sync(ctx, "<SPC>anAlpha goal")
+    send_keys_sync(ctx, "<SPC>atAlpha goal")
     submit_new_task(ctx)
     await_conversation(ctx, title: "Alpha goal")
     send_keys_sync(ctx, "iarrival draft<Esc>")
@@ -540,7 +583,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     record = Conversations.focused_id(alpha)
     session = Conversations.session(alpha)
 
-    send_keys_sync(ctx, "<Esc>q<SPC>anBeta goal")
+    send_keys_sync(ctx, "<Esc>q<SPC>atBeta goal")
     submit_new_task(ctx)
     await_conversation(ctx, title: "Beta goal")
     send_keys_sync(ctx, "isecond draft<Esc>")
@@ -574,7 +617,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     handle = announce_background_session(ctx)
     refute match?(%{visible?: true}, agent_chat(ctx))
 
-    send_keys_sync(ctx, "<SPC>aa<CR>")
+    send_keys_sync(ctx, "<SPC>al<CR>")
     assert Conversations.focused_id(editor_state(ctx)) == handle.session_id
 
     assert %{visible?: true, lifecycle: :conversation, prompt: ""} =

@@ -23,6 +23,8 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
   @type review_target ::
           {:next_minga_change, non_neg_integer(), pid(), non_neg_integer(), pos_integer(),
            non_neg_integer()}
+          | {:in_file_review, :keep | :reject | :act, non_neg_integer(), pid(), non_neg_integer(),
+             pos_integer(), non_neg_integer()}
           | {:task_review_selection, :task_review_next | :diagnostics_list,
              task_review_selection()}
 

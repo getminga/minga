@@ -17,6 +17,7 @@ defmodule MingaEditor.StatusBar.Data do
   alias Minga.RenderModel.UI.StatusBar.Agent, as: SemanticStatusAgent
   alias Minga.RenderModel.UI.StatusBar.Cursor, as: StatusCursor
   alias Minga.RenderModel.UI.StatusBar.Data, as: SemanticStatusData
+  alias Minga.RenderModel.UI.TasksDrawer
   alias Minga.RenderModel.UI.StatusBar.Diagnostics, as: StatusDiagnostics
   alias Minga.RenderModel.UI.StatusBar.File, as: StatusFile
   alias Minga.RenderModel.UI.StatusBar.Git, as: StatusGit
@@ -38,8 +39,11 @@ defmodule MingaEditor.StatusBar.Data do
   alias MingaEditor.Editing
   alias MingaEditor.RenderPipeline.WorkspaceIntent
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.State.Session, as: EditorSessionState
+  alias MingaEditor.ResultListWorkflow
   alias MingaEditor.Shell.Traditional.Modeline
   alias MingaEditor.Shell.Traditional.Notice
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
@@ -47,6 +51,7 @@ defmodule MingaEditor.StatusBar.Data do
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.OperationFeedback
+  alias MingaEditor.State.Prompt, as: PromptState
   alias MingaEditor.State.RouteUsage
   alias MingaEditor.StatusBar.Data.Agent, as: StatusAgent
   alias MingaEditor.StatusBar.Data.Buffer, as: StatusBuffer
@@ -91,7 +96,8 @@ defmodule MingaEditor.StatusBar.Data do
 
     state
     |> from_window(file_identities)
-    |> with_tasks_focus(focus_owner)
+    |> with_tasks_focus(state, focus_owner)
+    |> with_new_task_focus(state, focus_owner)
     |> with_commands_key(state, focus_owner)
   end
 
@@ -118,12 +124,14 @@ defmodule MingaEditor.StatusBar.Data do
   end
 
   # Names the focused Tasks drawer while retaining its covered source facts.
-  @spec with_tasks_focus(t(), Minga.RenderModel.UI.FocusOwner.t() | nil) :: t()
+  @spec with_tasks_focus(t(), EditorState.t() | map(), Minga.RenderModel.UI.FocusOwner.t() | nil) ::
+          t()
   defp with_tasks_focus(
          %__MODULE__{common: %Common{status: status} = common, content: content} = data,
+         state,
          %Minga.RenderModel.UI.FocusOwner{surface: :tasks}
        ) do
-    name = Minga.RenderModel.UI.TasksDrawer.buffer_name()
+    name = tasks_focus_name(state)
 
     content =
       case content do
@@ -132,10 +140,80 @@ defmodule MingaEditor.StatusBar.Data do
       end
 
     status = %{status | file: %{status.file | name: name}, dirty?: false}
-    %{data | common: %{common | status: status, compact_file_name: nil}, content: content}
+
+    %{
+      data
+      | common: %{common | status: status, compact_file_name: nil, result_list_hint: nil},
+        content: content
+    }
   end
 
-  defp with_tasks_focus(%__MODULE__{} = data, _focus_owner), do: data
+  defp with_tasks_focus(%__MODULE__{} = data, _state, _focus_owner), do: data
+
+  # The New task goal owns the keyboard while its source and Tasks row stay put
+  # behind it, so the modeline names the prompt being typed into, not the covered buffer.
+  # The editing mode is unchanged; the pill reports that typing inserts into the goal.
+  @spec with_new_task_focus(
+          t(),
+          EditorState.t() | map(),
+          Minga.RenderModel.UI.FocusOwner.t() | nil
+        ) :: t()
+  defp with_new_task_focus(
+         %__MODULE__{common: %Common{status: status} = common} = data,
+         %EditorState{
+           shell_runtime: %{
+             state: %{modal: {:prompt, %{prompt_ui: %PromptState{kind: :new_task} = prompt}}}
+           }
+         },
+         %Minga.RenderModel.UI.FocusOwner{surface: :prompt}
+       ) do
+    {_label, _input, cursor} = PromptState.render_data(prompt)
+
+    # The pill is a presentation fact about the goal field, not an editing-mode transition.
+    status =
+      struct!(status,
+        mode: :insert,
+        file: %StatusFile{name: MingaEditor.UI.Prompt.NewTask.title(), filetype: :text},
+        dirty?: false,
+        cursor: %StatusCursor{line: 0, col: cursor, line_count: 1},
+        selection: %StatusSelection{},
+        pending_keys: ""
+      )
+
+    %{
+      data
+      | common: %{
+          common
+          | status: status,
+            mode_state: nil,
+            prompt_focus?: true,
+            # Leader keys type into the goal here, so the modeline teaches none of them.
+            key_hints?: false,
+            compact_file_name: nil,
+            result_list_hint: nil
+        }
+    }
+  end
+
+  defp with_new_task_focus(%__MODULE__{} = data, _state, _focus_owner), do: data
+
+  @spec tasks_focus_name(EditorState.t() | map()) :: String.t()
+  defp tasks_focus_name(
+         %EditorState{shell_runtime: %{state: %TraditionalState{} = shell}} = state
+       ) do
+    view = TraditionalState.drawers(shell).view
+
+    case MingaEditor.RenderModel.UI.TasksDrawerBuilder.current_view(
+           state.agent_connection.tasks,
+           view
+         ) do
+      {:output, _row} -> TasksDrawer.output_buffer_name()
+      {:diff, _row, _offer} -> TasksDrawer.approval_buffer_name()
+      :list -> TasksDrawer.buffer_name()
+    end
+  end
+
+  defp tasks_focus_name(_state), do: TasksDrawer.buffer_name()
 
   @doc "Attaches GUI-ready configured modeline segments to status bar data."
   @spec with_modeline_segments(t(), Theme.t()) :: t()
@@ -168,10 +246,22 @@ defmodule MingaEditor.StatusBar.Data do
     common = build_common_data(state, buf, filename)
 
     %__MODULE__{
-      common: %{common | compact_file_name: compact, source_caret?: is_pid(buf)},
+      common: %{
+        common
+        | compact_file_name: compact,
+          source_caret?: is_pid(buf),
+          result_list_hint: result_list_hint(state, buf)
+      },
       content: %StatusBuffer{}
     }
   end
+
+  @spec result_list_hint(EditorState.t() | map(), pid() | nil) ::
+          ResultListWorkflow.discovery() | nil
+  defp result_list_hint(%EditorState{} = state, buffer) when is_pid(buffer),
+    do: ResultListWorkflow.discovery(state, buffer)
+
+  defp result_list_hint(_state, _buffer), do: nil
 
   @spec build_focused_buffer_data(
           EditorState.t() | map(),
@@ -234,7 +324,8 @@ defmodule MingaEditor.StatusBar.Data do
       | common: %{
           data.common
           | change_position: {ordinal, total},
-            change_target: {:task_review_selection, :task_review_next, target}
+            change_target: {:task_review_selection, :task_review_next, target},
+            change_key: "]h"
         }
     }
   end
@@ -337,7 +428,8 @@ defmodule MingaEditor.StatusBar.Data do
       merge_conflict_count: merge_conflict_count(buf),
       plan_limit: plan_limit(state),
       needs_you_count: needs_you_count(state, agent_status),
-      unreviewed_count: unreviewed_count(state),
+      unreviewed_count: unreviewed_count(state, file_path),
+      minga_queued_count: minga_queued_count(ui, id),
       minga_id: id,
       minga_state: minga_state,
       minga_title: task_title(entry, ui),
@@ -347,10 +439,17 @@ defmodule MingaEditor.StatusBar.Data do
       minga_here?: minga_here?,
       change_position: change_position,
       change_target: change_target,
+      change_key:
+        if(change_target && match?(%EditorState{}, state),
+          do: MingaEditor.Shell.Traditional.InFileReview.source_key(state, :next_minga_change),
+          else: ""
+        ),
       failed_language_servers: failed_language_servers(state),
       config_problem: config_problem(state),
+      remote_upgrade_required: remote_upgrade_required(state),
       keymap_server: keymap_server(state),
-      key_hints?: key_hints?(state)
+      key_hints?: key_hints?(state),
+      mcp_mode: mcp_mode(state)
     }
   end
 
@@ -407,6 +506,15 @@ defmodule MingaEditor.StatusBar.Data do
 
   defp minga_state(nil, _ui, status), do: Minga.Design.Tokens.agent_status_state(status)
 
+  @spec minga_queued_count(UIState.t() | nil, String.t() | nil) :: non_neg_integer()
+  defp minga_queued_count(
+         %UIState{queue: %QueueSurface{origin: {id, _, id}, contents: %{pending: pending}}},
+         id
+       ),
+       do: length(pending)
+
+  defp minga_queued_count(_ui, _id), do: 0
+
   @spec task_title(Entry.t() | nil, UIState.t() | nil) :: String.t() | nil
   defp task_title(%Entry{title: title}, _ui), do: title
 
@@ -459,6 +567,12 @@ defmodule MingaEditor.StatusBar.Data do
     do: failure.message
 
   defp config_problem(_state), do: nil
+
+  @spec remote_upgrade_required(EditorState.t() | map()) :: [String.t()]
+  defp remote_upgrade_required(%{feedback: %MingaEditor.State.Feedback{} = feedback}),
+    do: MingaEditor.State.Feedback.upgrade_required_hosts(feedback)
+
+  defp remote_upgrade_required(_state), do: []
 
   @spec failed_language_servers(EditorState.t() | map()) :: [String.t()]
   defp failed_language_servers(%{lsp: %MingaEditor.State.LSP{status: :error} = lsp}) do
@@ -542,20 +656,25 @@ defmodule MingaEditor.StatusBar.Data do
   def notice_actions(
         %{shell_runtime: %{state: %{notice: %Notice{actions: [_ | _]} = notice}}} = state
       ) do
-    keymap = keymap_server(state)
-    hints? = key_hints?(state)
+    if NoticeWorkflow.source_identity_current?(state, notice.action_source) do
+      keymap = keymap_server(state)
+      hints? = key_hints?(state)
 
-    Enum.map(notice.actions, fn action ->
-      key =
-        if hints?,
-          do: notice_action_key(action, keymap),
-          else: ""
-
-      %{action | id: Notice.action_target(notice, action), key: key}
-    end)
+      Enum.map(notice.actions, fn action ->
+        key = notice_action_key(action, keymap, hints?)
+        %{action | id: Notice.action_target(notice, action), key: key}
+      end)
+    else
+      []
+    end
   end
 
   def notice_actions(_state), do: []
+
+  @spec notice_action_key(Minga.RenderModel.UI.EmptyList.Action.t(), term(), boolean()) ::
+          String.t()
+  defp notice_action_key(action, keymap, true), do: notice_action_key(action, keymap)
+  defp notice_action_key(_action, _keymap, false), do: ""
 
   # The blocked Review notice names a captured decision, not the ordinary
   # cursor-based command whose leader sequence enters that decision.
@@ -936,6 +1055,7 @@ defmodule MingaEditor.StatusBar.Data do
       safe_mode: status.safe_mode?,
       file_name: status.file.name,
       compact_file_name: common.compact_file_name,
+      result_list_hint: common.result_list_hint,
       filetype: status.file.filetype,
       dirty_marker: if(status.dirty?, do: " ● ", else: ""),
       cursor_line: status.cursor.line,
@@ -963,23 +1083,28 @@ defmodule MingaEditor.StatusBar.Data do
       plan_limit: common.plan_limit,
       needs_you_count: common.needs_you_count,
       unreviewed_count: common.unreviewed_count,
+      minga_queued_count: common.minga_queued_count,
       minga_id: common.minga_id,
       minga_state: common.minga_state,
       minga_title: common.minga_title,
       minga_detail: common.minga_detail,
       conversation_focus?: common.conversation_focus?,
       source_caret?: common.source_caret?,
+      prompt_focus?: common.prompt_focus?,
       review: common.review,
       minga_progress: common.minga_progress,
       minga_file: common.minga_file,
       minga_here?: common.minga_here?,
       change_position: common.change_position,
       change_target: common.change_target,
+      change_key: common.change_key,
       failed_language_servers: common.failed_language_servers,
       config_problem: common.config_problem,
+      remote_upgrade_required: common.remote_upgrade_required,
       keymap_server: common.keymap_server,
       key_hints?: common.key_hints?,
-      commands_key?: common.commands_key?
+      commands_key?: common.commands_key?,
+      mcp_mode: common.mcp_mode
     }
   end
 
@@ -995,20 +1120,27 @@ defmodule MingaEditor.StatusBar.Data do
   defp needs_you_count(_state, agent_status), do: active_needs_you(agent_status)
 
   # The project's files with unreviewed Minga changes, open or not (ADR-0012, decision 7).
-  @spec unreviewed_count(EditorState.t() | map()) :: non_neg_integer()
-  defp unreviewed_count(%{workspace: %MingaEditor.Session.State{} = workspace}) do
-    case MingaEditor.Session.State.project_root(workspace) do
+  @spec unreviewed_count(EditorState.t() | map(), String.t() | nil) :: non_neg_integer()
+  defp unreviewed_count(%{workspace: %MingaEditor.Session.State{} = workspace}, path) do
+    root = if is_binary(path), do: ReviewIndex.root_for_path(path)
+
+    case root || MingaEditor.Session.State.project_root(workspace) do
       root when is_binary(root) -> ReviewIndex.count(root)
       nil -> 0
     end
   end
 
-  defp unreviewed_count(_state), do: 0
+  defp unreviewed_count(_state, _path), do: 0
 
   @spec active_needs_you(atom() | nil) :: 0 | 1
   defp active_needs_you(agent_status) do
     if Minga.Design.Tokens.agent_status_state(agent_status) == :needs_you, do: 1, else: 0
   end
+
+  @spec mcp_mode(EditorState.t() | map()) :: EditorSessionState.mcp_mode() | nil
+  defp mcp_mode(%EditorState{session: session}), do: EditorSessionState.mcp_mode(session)
+  defp mcp_mode(%{mcp_mode: mode}) when mode in [:read_only, :sessions], do: mode
+  defp mcp_mode(_state), do: nil
 
   @spec background_subagent_summary(EditorState.t() | map()) :: %{
           count: non_neg_integer(),

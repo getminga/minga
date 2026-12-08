@@ -127,7 +127,7 @@ func chromeFrameScenarios() []chromeFrameScenario {
 	failedTool.Status = 2
 	failedTool.Step = "Could not read lib/minga.ex"
 	failedTool.State = 5
-	approval := protocol.AgentChatMessage{ID: 8, Kind: agentKindApprovalTool, Name: "write_file", Summary: "Write lib/minga.ex?", PreviewLines: []string{"+ defmodule Minga do", "+ end"}, ApprovalTarget: approvalControlTarget("A")}
+	approval := protocol.AgentChatMessage{ID: 8, Kind: agentKindApprovalTool, Name: "write_file", Summary: "Write lib/minga.ex?", PreviewLines: []string{"+ defmodule Minga do", "+ end"}, ApprovalTarget: approvalControlTarget("A"), ApprovalActions: standardApprovalActions()}
 	return []chromeFrameScenario{
 		{"git_status_panel", func(m Model) []string {
 			git := protocol.GitStatus{Branch: "main", Entries: []protocol.GitStatusEntry{{Section: 0, Path: "lib/a.ex"}, {Section: 1, Path: "lib/b.ex"}, {Section: 2, Path: "new.txt"}}}
@@ -209,6 +209,8 @@ func chromeFrameScenarios() []chromeFrameScenario {
 			return m.renderAgentLifecycleNotice(failed, m.width, 10)
 		}},
 		{"agent_messages", func(m Model) []string {
+			m.chrome[generated.OPGuiAgentChat] = protocol.ChromePayload{AgentChat: chat}
+			m.chrome[generated.OPGuiFocusOwner] = focusOwnerCommand(0, 2).Chrome
 			var lines []string
 			for _, msg := range []protocol.AgentChatMessage{
 				{Kind: agentKindUser, Text: "Explain the chrome token scale"},

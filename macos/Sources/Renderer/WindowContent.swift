@@ -165,6 +165,32 @@ public struct GUIHighlightSpan: Sendable, Equatable {
 
 // MARK: - Visual row
 
+/// An object a row draws in place of its text between two display columns.
+///
+/// The row text still holds the object's label (`󰋩 [Image 1]` for an image), so wrapping and cursor columns are the BEAM's; the GUI draws a capsule over `startCol..<endCol`. `objectId` names the object in the BEAM's draft and goes back in `inline_object_action`.
+public struct GUIInlineObject: Sendable, Equatable {
+    public enum Kind: UInt8, Sendable, Equatable {
+        case image = 1
+    }
+
+    public let startCol: UInt16
+    public let endCol: UInt16
+    public let kind: Kind
+    public let objectId: UInt32
+    public let label: String
+    /// What VoiceOver reads for the object, written by the BEAM: "Image 2, shot.png, PNG, 412 kilobytes".
+    public let accessibilityLabel: String
+
+    public init(startCol: UInt16, endCol: UInt16, kind: Kind, objectId: UInt32, label: String, accessibilityLabel: String = "") {
+        self.startCol = startCol
+        self.endCol = endCol
+        self.kind = kind
+        self.objectId = objectId
+        self.label = label
+        self.accessibilityLabel = accessibilityLabel
+    }
+}
+
 /// A single visual row as the GUI should render it.
 ///
 /// The BEAM has already resolved word wrap, folding, virtual text splicing,
@@ -203,14 +229,20 @@ public struct GUIVisualRow: Sendable, Equatable {
     public let contentHash: UInt32
     public let text: String
     public let spans: [GUIHighlightSpan]
+    /// Objects drawn over the row's text between two display columns, such as the composer's image markers.
+    public let inlineObjects: [GUIInlineObject]
 
-    public init(kind: Kind, rowId: UInt64, bufLine: UInt32, contentHash: UInt32, text: String, spans: [GUIHighlightSpan]) {
+    public init(
+        kind: Kind, rowId: UInt64, bufLine: UInt32, contentHash: UInt32, text: String, spans: [GUIHighlightSpan],
+        inlineObjects: [GUIInlineObject] = []
+    ) {
         self.kind = kind
         self.rowId = rowId
         self.bufLine = bufLine
         self.contentHash = contentHash
         self.text = text
         self.spans = spans
+        self.inlineObjects = inlineObjects
     }
 
     /// The wire row type, without a fold header's count.
@@ -255,7 +287,8 @@ public struct GUIVisualRow: Sendable, Equatable {
     /// The same row with a different buffer line, used to project a resident row onto its current line.
     public func placed(atBufferLine line: UInt32) -> GUIVisualRow {
         guard line != bufLine else { return self }
-        return GUIVisualRow(kind: kind, rowId: rowId, bufLine: line, contentHash: contentHash, text: text, spans: spans)
+        return GUIVisualRow(kind: kind, rowId: rowId, bufLine: line, contentHash: contentHash, text: text, spans: spans,
+                            inlineObjects: inlineObjects)
     }
 }
 
@@ -590,6 +623,51 @@ public enum GUIReviewSourceUpdate: Sendable, Equatable {
     }
 }
 
+/// The row and columns of a task's current edit, and its exact activation.
+public struct GUIMingaCursor: Sendable, Equatable {
+    public let rowID: UInt64
+    public let column: UInt32
+    public let labelColumn: UInt32
+    public let label: String
+    public let title: String
+    public let target: String
+
+    /// Creates a committed cursor fact in the identified visual row.
+    public init(rowID: UInt64, column: UInt32, labelColumn: UInt32, label: String = "Minga", title: String, target: String) {
+        self.rowID = rowID
+        self.column = column
+        self.labelColumn = labelColumn
+        self.label = label
+        self.title = title
+        self.target = target
+    }
+}
+
+/// Delta omission retains the cursor list; an explicit clear removes all cursors.
+public enum GUIMingaCursorUpdate: Sendable, Equatable {
+    case set(GUIMingaCursor)
+    case setMany([GUIMingaCursor])
+    case clear
+
+    /// A primary replacement cursor, or nil when the section explicitly clears it.
+    public var cursor: GUIMingaCursor? {
+        switch self {
+        case .set(let cursor): return cursor
+        case .setMany(let cursors): return cursors.first
+        case .clear: return nil
+        }
+    }
+
+    /// Complete replacement cursor list, or empty when cleared.
+    public var cursors: [GUIMingaCursor] {
+        switch self {
+        case .set(let cursor): return [cursor]
+        case .setMany(let cursors): return cursors
+        case .clear: return []
+        }
+    }
+}
+
 public struct GUIHitRegion: Sendable, Equatable {
     public enum Kind: UInt8, Sendable {
         case text = 1
@@ -705,6 +783,7 @@ public struct GUIWindowRowsDelta: Sendable, Equatable {
     public let hiddenRows: HiddenRowRanges?
     public let fileIdentityUpdate: GUIFileIdentityUpdate?
     public let reviewSourceUpdate: GUIReviewSourceUpdate?
+    public let mingaCursorUpdate: GUIMingaCursorUpdate?
 
     public init(windowId: UInt16, contentEpoch: UInt32, cursorVisible: Bool, cursorRow: UInt16,
          cursorCol: UInt16, cursorShape: CursorShape, scrollLeft: UInt16,
@@ -719,10 +798,12 @@ public struct GUIWindowRowsDelta: Sendable, Equatable {
          accessibilitySelectionRanges: [GUIAccessibilityRange] = [],
          hiddenRows: HiddenRowRanges? = nil,
          fileIdentityUpdate: GUIFileIdentityUpdate? = nil,
-         reviewSourceUpdate: GUIReviewSourceUpdate? = nil) {
+         reviewSourceUpdate: GUIReviewSourceUpdate? = nil,
+         mingaCursorUpdate: GUIMingaCursorUpdate? = nil) {
         self.hiddenRows = hiddenRows
         self.fileIdentityUpdate = fileIdentityUpdate
         self.reviewSourceUpdate = reviewSourceUpdate
+        self.mingaCursorUpdate = mingaCursorUpdate
         self.windowId = windowId
         self.contentEpoch = contentEpoch
         self.cursorVisible = cursorVisible
@@ -763,10 +844,12 @@ public struct GUIWindowRowsDelta: Sendable, Equatable {
          accessibilitySelectionRanges: [GUIAccessibilityRange] = [],
          hiddenRows: HiddenRowRanges? = nil,
          fileIdentityUpdate: GUIFileIdentityUpdate? = nil,
-         reviewSourceUpdate: GUIReviewSourceUpdate? = nil) {
+         reviewSourceUpdate: GUIReviewSourceUpdate? = nil,
+         mingaCursorUpdate: GUIMingaCursorUpdate? = nil) {
         self.hiddenRows = hiddenRows
         self.fileIdentityUpdate = fileIdentityUpdate
         self.reviewSourceUpdate = reviewSourceUpdate
+        self.mingaCursorUpdate = mingaCursorUpdate
         self.windowId = windowId
         self.contentEpoch = contentEpoch
         self.cursorVisible = cursorVisible
@@ -1256,6 +1339,8 @@ public final class GUIWindowContent: Sendable {
     /// Pane-local identity captured with the window's rows and geometry.
     public let fileIdentity: GUIFileIdentity?
     public let reviewSource: GUIReviewSource?
+    public let mingaCursor: GUIMingaCursor?
+    public let mingaCursors: [GUIMingaCursor]
 
     /// User-facing buffer identity for the pane's accessibility text area.
     public let accessibilityLabel: String
@@ -1287,7 +1372,11 @@ public final class GUIWindowContent: Sendable {
          hiddenRows: HiddenRowRanges = .empty,
          fileIdentity: GUIFileIdentity? = nil,
          reviewSource: GUIReviewSource? = nil,
+         mingaCursor: GUIMingaCursor? = nil,
+         mingaCursors: [GUIMingaCursor]? = nil,
          residentLimit: FrameResourceWeight = FrameResourcePolicy.default.resident.weightPerWindow) throws {
+        let resolvedCursors = mingaCursors ?? mingaCursor.map { [$0] } ?? []
+        let resolvedPrimaryCursor = resolvedCursors.first
         let rowWeight = try ResidentRowStore.weight(of: rows)
         let completeWeight = try Self.resourceWeight(
             rowWeight: rowWeight, selection: selection, searchMatches: searchMatches,
@@ -1296,6 +1385,7 @@ public final class GUIWindowContent: Sendable {
             paneGeometry: paneGeometry, accessibilityLabel: accessibilityLabel,
             fileIdentity: fileIdentity,
             reviewSource: reviewSource,
+            mingaCursors: resolvedCursors,
             accessibilitySelectionRanges: accessibilitySelectionRanges
         )
         try Self.validate(completeWeight, limit: residentLimit)
@@ -1327,6 +1417,8 @@ public final class GUIWindowContent: Sendable {
         self.residentAnchorRank = Self.residentAnchor(in: store, hiddenRows: hiddenRows, presentation: scrollPresentation)
         self.fileIdentity = fileIdentity
         self.reviewSource = reviewSource
+        self.mingaCursor = resolvedPrimaryCursor
+        self.mingaCursors = resolvedCursors
         self.accessibilityLabel = accessibilityLabel
         self.accessibilityGeneration = accessibilityGeneration
         self.accessibilityCursor = accessibilityCursor
@@ -1348,6 +1440,8 @@ public final class GUIWindowContent: Sendable {
          hiddenRows: HiddenRowRanges,
          fileIdentity: GUIFileIdentity?,
          reviewSource: GUIReviewSource?,
+         mingaCursor: GUIMingaCursor?,
+         mingaCursors: [GUIMingaCursor],
          rowsUpdate: RowsUpdate,
          resourceWeight: FrameResourceWeight) {
         self.renderIdentity = renderIdentity
@@ -1375,6 +1469,8 @@ public final class GUIWindowContent: Sendable {
         self.accessibilityLabel = accessibilityLabel
         self.fileIdentity = fileIdentity
         self.reviewSource = reviewSource
+        self.mingaCursor = mingaCursor
+        self.mingaCursors = mingaCursors
         self.accessibilityGeneration = accessibilityGeneration
         self.accessibilityCursor = accessibilityCursor
         self.accessibilitySelectionRanges = accessibilitySelectionRanges
@@ -1400,6 +1496,8 @@ public final class GUIWindowContent: Sendable {
             hiddenRows: hiddenRows,
             fileIdentity: fileIdentity,
             reviewSource: reviewSource,
+            mingaCursor: mingaCursor,
+            mingaCursors: mingaCursors,
             rowsUpdate: rowsUpdate,
             resourceWeight: resourceWeight
         )
@@ -1422,6 +1520,8 @@ public final class GUIWindowContent: Sendable {
             hiddenRows: presentedRows,
             fileIdentity: fileIdentity,
             reviewSource: reviewSource,
+            mingaCursor: mingaCursor,
+            mingaCursors: mingaCursors,
             rowsUpdate: rowsUpdate,
             resourceWeight: resourceWeight
         )
@@ -1474,6 +1574,8 @@ public final class GUIWindowContent: Sendable {
             hiddenRows: hiddenRows,
             fileIdentity: fileIdentity,
             reviewSource: reviewSource,
+            mingaCursor: mingaCursor,
+            mingaCursors: mingaCursors,
             rowsUpdate: rowsUpdate,
             resourceWeight: nextWeight
         )
@@ -1694,6 +1796,8 @@ public final class GUIWindowContent: Sendable {
         let nextPaneGeometry = delta.paneGeometry ?? paneGeometry
         let nextFileIdentity = if let update = delta.fileIdentityUpdate { update.identity } else { fileIdentity }
         let nextReviewSource = if let update = delta.reviewSourceUpdate { update.source } else { reviewSource }
+        let nextMingaCursors = if let update = delta.mingaCursorUpdate { update.cursors } else { mingaCursors }
+        let nextMingaCursor = nextMingaCursors.first
         let resultingWeight = try Self.resourceWeight(
             rowWeight: store.resourceWeight, selection: delta.selection,
             searchMatches: delta.searchMatches,
@@ -1703,6 +1807,7 @@ public final class GUIWindowContent: Sendable {
             accessibilityLabel: delta.accessibilityLabel,
             fileIdentity: nextFileIdentity,
             reviewSource: nextReviewSource,
+            mingaCursors: nextMingaCursors,
             accessibilitySelectionRanges: delta.accessibilitySelectionRanges
         )
         try Self.validate(resultingWeight, limit: residentLimit)
@@ -1733,6 +1838,8 @@ public final class GUIWindowContent: Sendable {
             hiddenRows: delta.hiddenRows ?? .empty,
             fileIdentity: nextFileIdentity,
             reviewSource: nextReviewSource,
+            mingaCursor: nextMingaCursor,
+            mingaCursors: nextMingaCursors,
             rowsUpdate: delta.rowSplices == nil ? .snapshot : .splices,
             resourceWeight: resultingWeight
         )
@@ -1747,6 +1854,7 @@ public final class GUIWindowContent: Sendable {
         accessibilityLabel: String,
         fileIdentity: GUIFileIdentity?,
         reviewSource: GUIReviewSource?,
+        mingaCursors: [GUIMingaCursor],
         accessibilitySelectionRanges: [GUIAccessibilityRange]
     ) throws -> FrameResourceWeight {
         let overlayCount = try [
@@ -1765,7 +1873,15 @@ public final class GUIWindowContent: Sendable {
         guard !labelOverflow else { throw FrameResourceError.arithmeticOverflow }
         let (paneLabelBytes, sourceOverflow) = labelBytes.addingReportingOverflow(reviewSource?.path.utf8.count ?? 0)
         guard !sourceOverflow else { throw FrameResourceError.arithmeticOverflow }
-        let annotationBytes = try lineAnnotations.reduce(into: paneLabelBytes) { total, annotation in
+        let cursorBytes = try mingaCursors.reduce(into: 0) { total, cursor in
+            let bytes = cursor.title.utf8.count + cursor.target.utf8.count + cursor.label.utf8.count
+            let (next, overflow) = total.addingReportingOverflow(bytes)
+            guard !overflow else { throw FrameResourceError.arithmeticOverflow }
+            total = next
+        }
+        let (paneBytes, cursorOverflow) = paneLabelBytes.addingReportingOverflow(cursorBytes)
+        guard !cursorOverflow else { throw FrameResourceError.arithmeticOverflow }
+        let annotationBytes = try lineAnnotations.reduce(into: paneBytes) { total, annotation in
             let (next, overflow) = total.addingReportingOverflow(annotation.text.utf8.count)
             guard !overflow else { throw FrameResourceError.arithmeticOverflow }
             total = next

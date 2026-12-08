@@ -63,6 +63,10 @@ defmodule Minga.Services.Independent do
       StartupTimer.timed_child_spec(:ind_cmd_registry, Minga.Command.Registry),
       StartupTimer.timed_child_spec(:ind_status_cmd, MingaAgent.StatusCommand),
       StartupTimer.timed_child_spec(:ind_conn_mgr, Minga.Distribution.ConnectionManager),
+      StartupTimer.timed_child_spec(
+        :ind_remote_log_fwd,
+        Minga.Distribution.RemoteLogForwarder
+      ),
       StartupTimer.timed_child_spec(:ind_diagnostics, Minga.Diagnostics),
       StartupTimer.timed_child_spec(:ind_search_index, Minga.Search.IndexOwner),
       StartupTimer.timed_child_spec(:ind_event_recorder, Minga.Session.EventRecorder),

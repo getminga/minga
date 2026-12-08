@@ -789,6 +789,11 @@ func (b *taskReviewKeyBinding) capture(key tea.KeyPressMsg) tea.Msg {
 		}
 		return presentedTaskReviewFieldKey{field, b.width, b.height}
 	}
+	// Empty Review has no decision to witness. Forward leader continuations even
+	// if the frame showing the pending sequence has not been drawn yet.
+	if b.empty && !key.IsRepeat && (cp == 'y' || cp == 'n' || cp == 'Y') {
+		return key
+	}
 	var kind byte
 	switch cp {
 	case 'y':

@@ -461,7 +461,8 @@ defmodule MingaEditor.Remote.EventReplayTest do
       {:context_usage, %{"estimated_tokens" => "12", "context_limit" => 100},
        {:context_usage, 12, 100, nil, :unknown}},
       {:turn_limit_reached, %{"current" => 3, "limit" => "5"}, {:turn_limit_reached, 3, 5}},
-      {:driver_changed, %{}, nil}
+      {:driver_changed, %{}, nil},
+      {:model_changed, %{"model" => "other-model", "thinking_level" => "high"}, nil}
     ]
   end
 

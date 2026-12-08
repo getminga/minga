@@ -80,6 +80,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xB3` | gui_diagnostics_drawer | variable | Commit a Diagnostics drawer offer and its resident rows; see [GUI protocol](GUI_PROTOCOL.md#0xb3-gui_diagnostics_drawer) |
 | `0xB5` | gui_quickfix_drawer | variable | Commit the shared quickfix list shown in the `*quickfix*` drawer; see [GUI protocol](GUI_PROTOCOL.md#0xb5-gui_quickfix_drawer) |
 | `0xB6` | gui_task_review | variable | Commit a mounted Review pane's semantic document and exact decision offer; see [GUI protocol](GUI_PROTOCOL.md#0xb6-gui_task_review) |
+| `0xB7` | gui_drop_result | variable | Answer one `drop_files` action with its outcome and screen-reader announcement; see [GUI protocol](GUI_PROTOCOL.md#0xb7-gui_drop_result) |
 
 ### BEAM → Frontend (Config Commands)
 
@@ -1102,6 +1103,24 @@ Total size: 4 + msg_len bytes.
 ## Protocol Version Negotiation
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `generated.ProtocolVersion` (Go), `PROTOCOL_VERSION` (Swift), `PROTOCOL_VERSION` (Zig parser). Bump it whenever the wire contract changes incompatibly.
+
+Version 96 (#5294) appends an `id` and a `tag` to each prompt completion candidate in `gui_agent_chat` section 0x07 and a `note` after them, limits the section to 8 candidates around the selection, and adds `semantic_item_activate` surface 7 so a click on a completion row accepts it (see [gui_agent_chat](GUI_PROTOCOL.md)).
+
+Version 95 (#5234) appends `access_lines`, `rule_text` and the card's `actions` (key, decision, label) to `approval_tool_call` agent chat messages, and adds approval decisions `5` (trust the card's rule for the session) and `6` (always for this project), so frontends draw the controls the BEAM offers instead of a fixed set (see [agent chat messages](GUI_PROTOCOL.md)).
+
+Version 94 (#5227) appends a file line number (`u32`, `0` for none) to `tasks_drawer_line` in `gui_tasks_drawer` (0xAC), so the Tasks approval diff numbers each added and removed line.
+
+Version 93 carries the Minga edit cursor on semantic window content and window deltas, including the exact conversation target for activation.
+
+Version 92 appends `actions_key` to `gui_hover_action` (0x96), so frontends display the resolved source shortcut only when it applies at the caret (see [gui_hover_action](GUI_PROTOCOL.md#0x96-gui_hover_action)).
+
+Version 91 (#5226) routes Tasks empty-state clicks through `tasks_drawer_action` with the presented command identity, so a stale click cannot run after the drawer changes or a prompt takes focus.
+
+Version 90 adds offer-scoped hover Copy, Close and Focus action IDs and the focused hover's Copy, Close and Links capability flags.
+
+Version 89 appends the empty File Tree's actionable close hint after its empty list in `gui_file_tree` (0x93).
+
+Version 88 replaces the question picker offer with the inline [question card](GUI_PROTOCOL.md#0x78-gui_agent_chat-sectioned-format) and offer/step-bound question actions.
 
 Version 74 takes diagnostics out of the gutter: `gui_gutter` sign types 4 to 7 and 10 are retired, and sections 0x0A and 0x0B carry the document's diagnostic overview for the native scrollbar (see [gui_gutter](GUI_PROTOCOL.md#0x7b-gui_gutter-sectioned-format)). Version 66 keeps the rows a closed fold hides in an unwrapped resident store: every line keeps its row, a fold header counts one line, and section 0x0D on `gui_window_content`, A1 and A2 names the hidden rows (see [Resident source lines](GUI_PROTOCOL.md#resident-source-lines)). Version 59 requires the shared You shade and kept Minga ink slots in `gui_theme`. Version 58 adds independent authored-region revisions to `gui_gutter`.
 

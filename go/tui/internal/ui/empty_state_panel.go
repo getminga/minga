@@ -2,9 +2,11 @@ package ui
 
 import (
 	"image/color"
+	"regexp"
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
 )
@@ -23,15 +25,12 @@ const (
 	emptyStateKindTask       byte = 5
 )
 
-// The home is a resting view laid out like a buffer: the empty-state inset
-// (spacePanel), a short top margin, then the header and sections. A row puts
-// spacePanel between its key column and its label, and spaceXL between the
-// label and its muted detail and meta.
+// Home uses the empty-state anatomy's inset and key column. Its extra detail
+// follows the shared list-row rhythm.
 const (
-	homeInset        = spacePanel
-	homeKeyToLabel   = spaceSM
+	homeInset        = emptyStateInset
+	homeKeyToLabel   = emptyStateKeyColumnGap
 	homeLabelToMuted = spaceXL
-	homeTopMargin    = 1
 )
 
 // focusableEmptyStateItems returns the home rows that take focus and clicks,
@@ -78,12 +77,19 @@ func (m Model) renderEmptyState(state protocol.EmptyState) []string {
 	p := m.palette()
 
 	lines := make([]string, 0, height)
-	for i := 0; i < homeTopMargin && height > 8; i++ {
+	for i := 0; i < homeInset.rows() && height > 8; i++ {
 		lines = append(lines, m.homeBlank(width))
 	}
 
-	lines = append(lines, m.homeText(state.Title, p.Text(), true, width))
-	for _, line := range []string{state.Path, state.Status, state.Note} {
+	header := lipgloss.NewStyle().Foreground(p.Text()).Background(m.editorBackground()).Bold(true).Render(state.Title)
+	if state.Path != "" {
+		header += gap(spaceLG) + lipgloss.NewStyle().Foreground(p.Muted()).Background(m.editorBackground()).Render(state.Path)
+	}
+	for _, line := range wrapHomeStyles(header, max(width-homeInset.cols()-spaceLG.cols(), 1)) {
+		lines = append(lines, padExactWith(m.emptyBg().Render(gap(homeInset))+line, width, m.emptyBg()))
+	}
+	focusedStart, focusedEnd := 0, 0
+	for _, line := range []string{state.Status, state.Note} {
 		if line != "" {
 			lines = append(lines, m.homeText(line, p.Muted(), false, width))
 		}
@@ -99,7 +105,14 @@ func (m Model) renderEmptyState(state protocol.EmptyState) []string {
 		}
 		keyWidth := homeKeyWidth(section)
 		for _, item := range section.Items {
-			lines = append(lines, m.homeRow(item, keyWidth, width, item.ID == focusID))
+			focused := item.ID == focusID
+			if focused {
+				focusedStart = len(lines)
+			}
+			lines = append(lines, strings.Split(m.homeRow(item, keyWidth, width, focused), "\n")...)
+			if focused {
+				focusedEnd = len(lines)
+			}
 		}
 	}
 
@@ -107,7 +120,12 @@ func (m Model) renderEmptyState(state protocol.EmptyState) []string {
 	for len(lines) < height {
 		lines = append(lines, blank)
 	}
-	return takeLines(lines, height)
+	// Keep the selected row in view when the project has more rows than fit.
+	start := 0
+	if focusedEnd > height {
+		start = min(focusedEnd-height, focusedStart)
+	}
+	return takeLines(lines[start:], height)
 }
 
 // homeKeyWidth is the fixed key column of a section: the widest number or
@@ -150,7 +168,7 @@ func homeState(name string) (generated.SpineState, bool) {
 
 // homeRow draws one row: the key column in the accent colour (a task's glyph
 // in its state colour), the label, then muted detail and meta. The focused row
-// is a full-width selection bar whose key is a reverse-video chip.
+// has a full-width selection background and a leading edge in the row colour.
 func (m Model) homeRow(item protocol.EmptyStateItem, keyWidth int, width int, focused bool) string {
 	p := m.palette()
 	var rowBg color.Color = m.editorBackground()
@@ -174,17 +192,16 @@ func (m Model) homeRow(item protocol.EmptyStateItem, keyWidth int, width int, fo
 
 	key := homeKey(item)
 	keyCell := lipgloss.NewStyle().Foreground(keyColor).Background(rowBg).Bold(true).Render(key)
-	// The focused key is a reverse-video chip on the selection bar.
-	if focused && key != "" {
-		keyCell = lipgloss.NewStyle().Reverse(true).Bold(true).Render(key)
-	}
 	keyPad := base.Render(strings.Repeat(" ", max(keyWidth-lipgloss.Width(key), 0)))
-
-	row := base.Render(gap(homeInset)) + keyCell + keyPad + base.Render(gap(homeKeyToLabel))
-	if item.Kind == emptyStateKindRecentFile && strings.TrimSpace(item.Icon) != "" {
-		row += m.emptyIcon(item, rowBg, text, focused) + base.Render(" ")
+	edge := base.Render(" ")
+	if focused {
+		edge = base.Foreground(keyColor).Render("▌")
 	}
-	row += base.Bold(focused).Render(item.Label)
+	prefix := edge + base.Render(strings.Repeat(" ", max(homeInset.cols()-lipgloss.Width(edge), 0))) + keyCell + keyPad + base.Render(gap(homeKeyToLabel))
+	if item.Kind == emptyStateKindRecentFile && strings.TrimSpace(item.Icon) != "" {
+		prefix += m.emptyIcon(item, rowBg, text, focused) + base.Render(" ")
+	}
+	row := base.Bold(focused).Render(item.Label)
 
 	if item.Detail != "" {
 		detailColor := muted
@@ -197,8 +214,43 @@ func (m Model) homeRow(item protocol.EmptyStateItem, keyWidth int, width int, fo
 		row += base.Render(gap(homeLabelToMuted)) + lipgloss.NewStyle().Foreground(muted).Background(rowBg).Render(item.Meta)
 	}
 
-	row = padExactWith(row, width, base)
-	return m.zones.Mark(zoneIDEmptyStateItem(item.ID), row)
+	// Wrap rather than discard a destination's distinguishing path or state.
+	// The entire marked row (including continuations) activates the same ID.
+	labelColumn := lipgloss.Width(prefix)
+	wrapped := wrapHomeStyles(row, max(width-labelColumn-spaceLG.cols(), 1))
+	for i, line := range wrapped {
+		if i == 0 {
+			line = prefix + line
+		} else {
+			line = base.Render(strings.Repeat(" ", labelColumn)) + line
+		}
+		wrapped[i] = padExactWith(line, width, base)
+	}
+	return m.zones.Mark(zoneIDEmptyStateItem(item.ID), strings.Join(wrapped, "\n"))
+}
+
+var homeSGR = regexp.MustCompile(`\x1b\[[0-9;:]*m`)
+
+// Wrap inserts newlines inside Lip Gloss style runs. Close each line and
+// reopen the active run on the next before adding independent styled padding.
+func wrapHomeStyles(text string, width int) []string {
+	lines := strings.Split(ansi.Wrap(text, width, "/"), "\n")
+	active := ""
+	for i, line := range lines {
+		lines[i] = active + line
+		for _, sgr := range homeSGR.FindAllString(line, -1) {
+			switch sgr {
+			case "\x1b[m", "\x1b[0m":
+				active = ""
+			default:
+				active += sgr
+			}
+		}
+		if active != "" {
+			lines[i] += ansi.ResetStyle
+		}
+	}
+	return lines
 }
 
 // homeText draws one header or section line at the inset.

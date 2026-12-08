@@ -323,7 +323,10 @@ defmodule MingaEditor.Input.ScopedEditorAgentTest do
       state: state
     } do
       state = %{state | frontend: MingaEditor.State.Frontend.new(rendering: :disabled)}
-      state = Enum.reduce(~c"keep\rwords to remove", state, &Router.dispatch(&2, &1, 0))
+      state = Enum.reduce(~c"keep", state, &Router.dispatch(&2, &1, 0))
+      # Alt+Enter adds the newline; Enter sends.
+      state = Router.dispatch(state, 13, 0x04)
+      state = Enum.reduce(~c"words to remove", state, &Router.dispatch(&2, &1, 0))
       cleared = Router.dispatch(state, ?u, 0x02)
       assert PromptBuffer.input_text(cleared.workspace.agent_ui) == "keep\n"
 

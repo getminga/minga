@@ -2,7 +2,7 @@ defmodule MingaAgent.Tools.ShellTest do
   # Spawns shell OS processes, which must not run async.
   use ExUnit.Case, async: false
 
-  alias MingaAgent.Tools.Shell
+  alias Minga.Test.ShellHarness, as: Shell
   alias MingaAgent.Tools.OutputLimit
 
   @collector_debounce_ms 200
@@ -121,7 +121,7 @@ defmodule MingaAgent.Tools.ShellTest do
 
     {worker, monitor} =
       spawn_monitor(fn ->
-        assert {:ok, port} = Shell.Operation.open([command], dir, [])
+        assert {:ok, port} = MingaAgent.Tools.Shell.Operation.open([command], dir, [])
 
         receive do
           {^port, {:data, "armed\n"}} ->
@@ -145,9 +145,11 @@ defmodule MingaAgent.Tools.ShellTest do
     replacement_command =
       "while [ ! -f release-replacement ]; do sleep 0.05; done; printf replacement"
 
-    assert {:ok, replacement} = Shell.Operation.open([replacement_command], dir, [])
-    assert :ok = Shell.Operation.cancel(old_port)
-    assert :ok = Shell.Operation.cancel(old_port)
+    assert {:ok, replacement} =
+             MingaAgent.Tools.Shell.Operation.open([replacement_command], dir, [])
+
+    assert :ok = MingaAgent.Tools.Shell.Operation.cancel(old_port)
+    assert :ok = MingaAgent.Tools.Shell.Operation.cancel(old_port)
     File.write!(Path.join(dir, "release-replacement"), "")
     assert_receive {^replacement, {:data, "replacement"}}, 1_000
     assert_receive {^replacement, {:exit_status, 0}}, 1_000
@@ -452,7 +454,8 @@ defmodule MingaAgent.Tools.ShellTest do
 
       combined = collect_shell_chunks() |> IO.iodata_to_binary()
       assert combined == kept <> "\n\n[stream truncated at 51KB]\n"
-      assert output == kept <> "\n\n[truncated at 51KB]"
+      # The final view caps the one long line at 768 bytes.
+      assert output == binary_part(kept, 0, 768) <> "…"
       assert is_binary(JSON.encode!(%{output: combined}))
       assert is_binary(JSON.encode!(%{output: output}))
     end
@@ -481,22 +484,45 @@ defmodule MingaAgent.Tools.ShellTest do
       assert output =~ "error"
     end
 
-    test "truncates verbose command output before returning it to the model", %{tmp_dir: dir} do
-      File.write!(Path.join(dir, "verbose.txt"), :binary.copy("x", 70_000))
-      assert {:ok, output} = Shell.execute("cat verbose.txt", dir, 5)
+    test "keeps the head and the tail of verbose output, with a marker between them", %{
+      tmp_dir: dir
+    } do
+      line = :binary.copy("x", 99) <> "\n"
+      bytes = :binary.copy(line, 700) <> "last line\n"
+      File.write!(Path.join(dir, "verbose.txt"), bytes)
 
-      marker = "\n\n[truncated at 51KB]"
-      assert String.ends_with?(output, marker)
-      assert byte_size(String.replace_suffix(output, marker, "")) == 51_200
+      assert {:ok, output} =
+               Shell.execute("cat verbose.txt; echo exit-status-is-separate", dir, 5)
+
+      assert String.starts_with?(output, binary_part(bytes, 0, 20_480))
+      assert output =~ ~r/\[\.\.\. \d+ bytes of output omitted \.\.\.\]/
+      assert String.ends_with?(output, "last line\nexit-status-is-separate")
+      assert byte_size(output) <= 51_200 + 64
+    end
+
+    test "keeps a command running past the view budget instead of stopping it", %{tmp_dir: dir} do
+      assert {:ok, output} =
+               Shell.execute("yes line | head -n 20000; echo finished", dir, 5)
+
+      assert String.ends_with?(output, "line\nfinished")
+    end
+
+    test "cuts lines over 768 bytes with an ellipsis and drops the rest of the line", %{
+      tmp_dir: dir
+    } do
+      File.write!(Path.join(dir, "wide.txt"), :binary.copy("w", 2_000) <> "\nnext\n")
+      assert {:ok, output} = Shell.execute("cat wide.txt", dir, 5)
+
+      assert output == :binary.copy("w", 768) <> "…\nnext"
     end
 
     test "preserves valid UTF-8 when truncating multibyte output", %{tmp_dir: dir} do
-      File.write!(Path.join(dir, "utf8.txt"), :binary.copy("€", 30_000))
+      File.write!(Path.join(dir, "utf8.txt"), :binary.copy(:binary.copy("€", 100) <> "\n", 300))
       assert {:ok, output} = Shell.execute("cat utf8.txt", dir, 5)
 
       assert String.valid?(output)
       assert output =~ "€"
-      assert output =~ "[truncated at 51KB]"
+      assert output =~ "bytes of output omitted"
       assert is_binary(JSON.encode!(%{output: output}))
     end
 
@@ -537,9 +563,15 @@ defmodule MingaAgent.Tools.ShellTest do
       assert String.trim(output) == "3"
     end
 
-    test "disables pager via environment", %{tmp_dir: dir} do
+    test "disables the pager with the sandbox off", %{tmp_dir: dir} do
+      # The suite turns the sandbox on; this is about the path without it.
+      {:ok, false} = Minga.Config.Options.set(:agent_sandbox_enabled, false)
+      on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_enabled, true) end)
+      refute MingaAgent.Tools.SandboxBackend.Resolver.enabled?()
+
       # git log would normally open a pager, but our env sets PAGER=cat
-      assert {:ok, _} = Shell.execute("echo $PAGER", dir, 5)
+      assert {:ok, output} = Shell.execute(~S|echo "$PAGER $GIT_PAGER $TERM"|, dir, 5)
+      assert String.trim(output) == "cat cat dumb"
     end
   end
 end

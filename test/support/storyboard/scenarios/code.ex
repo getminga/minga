@@ -71,8 +71,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
   def entries do
     [
       Entry.built("code.diagnostics.in_file",
-        start: [diagnostics: diagnostics()],
-        reach: "] e",
+        start: [diagnostics: diagnostics(), options: [scroll_margin: 0]],
+        reach: "] e z t",
         recognize: &in_file_diagnostics?/1,
         checks: [
           Check.new("the diagnostic key lands on the error without a duplicate echo", fn model ->
@@ -132,11 +132,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
       ),
       Entry.built("code.diagnostics.none",
         reach: "1 SPC c x",
-        recognize: &empty_diagnostics_drawer?/1,
+        recognize: &empty_diagnostics_drawer?(&1, "This file is not checked."),
         checks: [
-          Check.new("an empty list says so and points somewhere", fn model ->
+          Check.new("an unchecked file says so and offers the applicable remedies", fn model ->
             empty = model.ui.diagnostics_drawer.empty
-            assert empty.title == "No problems in this file."
+            assert model.ui.diagnostics_drawer.focused?
+            assert empty.title == "This file is not checked."
+            assert empty.selected == 0
             assert empty.why == "No language server checks this file."
 
             assert Enum.map(empty.actions, &{&1.key, &1.label}) == [
@@ -146,15 +148,35 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
           end)
         ]
       ),
+      Entry.built("code.diagnostics.clean",
+        start: [diagnostics: {:connected_empty, :expert}],
+        reach: "SPC c x",
+        recognize: &empty_diagnostics_drawer?(&1, "No problems reported."),
+        checks: [
+          Check.new("the current file's explicit empty report identifies its checker", fn model ->
+            empty = model.ui.diagnostics_drawer.empty
+            assert model.ui.diagnostics_drawer.focused?
+            assert empty.title == "No problems reported."
+            assert empty.why == "expert reported no problems in project_search.ex."
+            assert empty.selected == 0
+
+            assert Enum.map(empty.actions, &{&1.id, &1.key, &1.label}) == [
+                     {"lsp_restart", "r", "Restart language server"},
+                     {"lsp_info", "", "Show what ran"}
+                   ]
+          end)
+        ]
+      ),
       Entry.built("code.actions.none",
-        reach: "1 SPC c a",
-        recognize: &(is_binary(&1.echo) and &1.echo =~ ~r/^No code actions/),
+        reach: "SPC c a",
+        start: [lsp_replies: %{"textDocument/codeAction" => []}],
+        recognize: &(notice_answer?(&1, "No code actions", "(no language server)") == :connected),
         checks: [
           Check.new(
             "the echo line answers and names the next step, and nothing opens",
             fn model ->
               model
-              |> assert_notice("No code actions at 294:22 (no language server)", [
+              |> assert_notice("No code actions at 294:22", [
                 {"SPC a ?", "ask Minga"}
               ])
               |> assert_resting()
@@ -163,11 +185,47 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
         ]
       ),
       Entry.built("code.references.none",
-        reach: "1 SPC c D",
-        recognize: &(is_binary(&1.echo) and &1.echo =~ ~r/^No references/),
+        reach: "SPC c D",
+        start: [
+          lsp_replies: %{
+            "textDocument/references" => [],
+            "textDocument/definition" => &definition_location/1
+          }
+        ],
+        recognize: &(notice_answer?(&1, "No references", "(no server)") == :connected),
         checks: [
           Check.new(
             "the echo line answers and names the next step, and nothing opens",
+            fn model ->
+              model
+              |> assert_notice("No references to normalize_path", [
+                {"SPC c d", "go to definition"}
+              ])
+              |> assert_resting()
+            end
+          )
+        ]
+      ),
+      Entry.built("code.actions.no_server",
+        reach: "1 SPC c a",
+        recognize:
+          &(notice_answer?(&1, "No code actions", "(no language server)") == :unavailable),
+        checks: [
+          Check.new("the unavailable server is distinct from an empty reply", fn model ->
+            model
+            |> assert_notice("No code actions at 294:22 (no language server)", [
+              {"SPC a ?", "ask Minga"}
+            ])
+            |> assert_resting()
+          end)
+        ]
+      ),
+      Entry.built("code.references.no_server",
+        reach: "1 SPC c D",
+        recognize: &(notice_answer?(&1, "No references", "(no server)") == :unavailable),
+        checks: [
+          Check.new(
+            "without a server, references offer project search rather than definition",
             fn model ->
               model
               |> assert_notice("No references to normalize_path (no server)", [
@@ -192,19 +250,40 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
     ]
   end
 
+  @spec notice_answer?(Model.t(), String.t(), String.t()) :: :connected | :unavailable | nil
+  defp notice_answer?(%Model{echo: echo}, prefix, qualifier) when is_binary(echo) do
+    if String.starts_with?(echo, prefix) do
+      if String.ends_with?(echo, qualifier), do: :unavailable, else: :connected
+    end
+  end
+
+  defp notice_answer?(_model, _prefix, _qualifier), do: nil
+
+  @spec definition_location(map()) :: map()
+  defp definition_location(%{"textDocument" => %{"uri" => uri}}) do
+    {line, col} = Session.fixture_position(@search, 404, "normalize_path")
+    position = %{"line" => line, "character" => col}
+
+    %{
+      "uri" => uri,
+      "range" => %{"start" => position, "end" => position}
+    }
+  end
+
   @spec diagnostics_listing?(Model.t()) :: boolean()
   defp diagnostics_listing?(%Model{ui: %{diagnostics_drawer: %{offer: offer, rows: rows}}}),
     do: offer > 0 and tuple_size(rows) > 0
 
   defp diagnostics_listing?(_model), do: false
 
-  @spec empty_diagnostics_drawer?(Model.t()) :: boolean()
-  defp empty_diagnostics_drawer?(%Model{
-         ui: %{diagnostics_drawer: %{offer: offer, empty: empty}}
-       }),
-       do: offer > 0 and empty != nil
+  @spec empty_diagnostics_drawer?(Model.t(), String.t()) :: boolean()
+  defp empty_diagnostics_drawer?(
+         %Model{ui: %{diagnostics_drawer: %{offer: offer, empty: %{title: title}}}},
+         title
+       ),
+       do: offer > 0
 
-  defp empty_diagnostics_drawer?(_model), do: false
+  defp empty_diagnostics_drawer?(_model, _title), do: false
 
   @spec hover_position() :: Minga.Buffer.Document.position()
   defp hover_position, do: Session.fixture_position(@search, @hover_line, "parse_rg_json_line")
@@ -255,6 +334,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
     assert heading =~ "elixir"
     assert signature =~ @hover_signature
     assert %{actions?: true, open_label: nil} = model.ui.hover_popup
+    assert Enum.count(model.ui.hover_popup.content_lines, &(&1.line_type == :rule)) == 1
     model
   end
 
@@ -287,10 +367,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
     assert signature =~ @hover_signature
     assert docs =~ @hover_summary
     assert %{actions?: true, open_label: nil} = model.ui.hover_popup
+    assert Enum.count(model.ui.hover_popup.content_lines, &(&1.line_type == :rule)) == 2
     model
   end
 
-  # A diagnostic longer than the hover wraps: rejoin its lines up to the blank separator, and return the lines after it.
+  # A diagnostic longer than the hover wraps: rejoin its lines up to the section divider, and return the lines after it.
   @spec leading_diagnostic([String.t()]) :: {String.t(), [String.t()]} | nil
   defp leading_diagnostic([]), do: nil
 
@@ -307,7 +388,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
   @spec focused_hover(Model.t()) :: Model.t()
   defp focused_hover(model) do
     assert focused_hover?(model)
-    assert %{actions?: true, open_label: nil} = model.ui.hover_popup
+
+    assert %{
+             actions?: true,
+             open_label: nil,
+             copy_document?: true,
+             close_document?: true,
+             document_links?: true
+           } =
+             model.ui.hover_popup
+
     model
   end
 

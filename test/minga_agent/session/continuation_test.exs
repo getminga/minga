@@ -1,5 +1,6 @@
 defmodule MingaAgent.Session.ContinuationTest do
   use ExUnit.Case, async: true
+  use ExUnitProperties
 
   alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.ContinuationCodec
@@ -485,6 +486,46 @@ defmodule MingaAgent.Session.ContinuationTest do
     assert Continuation.interrupt_request(restored).messages == request.messages
   end
 
+  describe "a yielded outcome" do
+    test "is accepted only as the exact frozen dispatch source, and records the completed tool results" do
+      {request, checkpoint_id, completed, source, saved} = completed_checkpoint()
+      steering = Context.user("Keep the existing output")
+
+      assert {:ok, exact, frozen} =
+               Continuation.freeze_dispatch_source(completed, checkpoint_id, [steering], nil)
+
+      assert exact == source ++ [saved, steering]
+
+      assert {:error, :invalid_checkpoint_progression} =
+               Continuation.complete(frozen, Outcome.yielded(request, Enum.drop(exact, -1)), 2)
+
+      assert {:error, :invalid_checkpoint_progression} =
+               Continuation.complete(
+                 frozen,
+                 Outcome.yielded(request, exact ++ [Context.assistant("more")]),
+                 2
+               )
+
+      assert {:ok, yielded} = Continuation.complete(frozen, Outcome.yielded(request, exact), 2)
+      assert yielded.messages == exact
+      assert yielded.active_request == nil
+    end
+
+    test "is refused before a tool round has been frozen" do
+      {request, _checkpoint_id, completed, source, saved} = completed_checkpoint()
+
+      assert {:error, :invalid_checkpoint_progression} =
+               Continuation.complete(completed, Outcome.yielded(request, source ++ [saved]), 2)
+    end
+
+    test "is refused without any tool round" do
+      {:ok, request, active} = Continuation.begin_request(Continuation.new(), "r", 1, "hello")
+
+      assert {:error, :invalid_checkpoint_progression} =
+               Continuation.complete(active, Outcome.yielded(request, request.messages), 2)
+    end
+  end
+
   test "stale and duplicate outcomes cannot replace a newer boundary" do
     continuation = Continuation.new()
 
@@ -540,6 +581,136 @@ defmodule MingaAgent.Session.ContinuationTest do
 
     assert resumed.messages == Enum.concat(request.messages, [Context.user("continue")])
   end
+
+  test "interrupting a same-user continuation preserves the previous answer's exact branch" do
+    {:ok, request, active} = Continuation.begin_request(Continuation.new(), "first", 1, "hello")
+    outcome = Outcome.new(request, request.messages ++ [Context.assistant("answer")])
+    {:ok, completed} = Continuation.complete(active, outcome, 2)
+    {:ok, next, active} = Continuation.begin_request(completed, "continue", 1, "continue")
+
+    interrupted = Continuation.interrupt_request(active)
+    assert interrupted.messages == next.messages
+    assert interrupted.boundaries == completed.boundaries
+
+    assert {:ok, ^interrupted} =
+             interrupted |> ContinuationCodec.encode() |> ContinuationCodec.decode()
+
+    assert {:ok, branch} = Continuation.branch_at(interrupted, "before-stop", 2)
+    assert branch.messages == completed.messages
+    assert {:ok, restored} = Continuation.switch_branch(branch, "before-stop")
+    assert restored.messages == next.messages
+  end
+
+  property "append, compaction, branch restore and interrupted requests retain valid boundaries" do
+    operations =
+      member_of([
+        :append,
+        :append_empty,
+        :complete,
+        :compact,
+        :compact_empty,
+        :branch,
+        :restore,
+        :abort,
+        :abort_continue,
+        :abort_checkpoint
+      ])
+
+    check all(steps <- list_of(operations, min_length: 1, max_length: 40)) do
+      steps
+      |> Enum.with_index(1)
+      |> Enum.reduce(Continuation.new(), fn {operation, index}, continuation ->
+        updated = boundary_operation(continuation, operation, index * 3)
+
+        assert {:ok, restored} =
+                 updated |> ContinuationCodec.encode() |> ContinuationCodec.decode()
+
+        assert restored.messages == updated.messages
+        assert restored.boundaries == updated.boundaries
+        assert restored.branch_messages == updated.branch_messages
+        restored
+      end)
+    end
+  end
+
+  defp boundary_operation(continuation, :append, id) do
+    {:ok, updated} = Continuation.seed_messages(continuation, [Context.user("append")], id)
+    updated
+  end
+
+  defp boundary_operation(continuation, :append_empty, id) do
+    {:ok, updated} = Continuation.seed_messages(continuation, [], id)
+    assert updated.messages == continuation.messages
+    updated
+  end
+
+  defp boundary_operation(continuation, :complete, id) do
+    {:ok, request, active} =
+      Continuation.begin_request(continuation, "complete-#{id}", id, "prompt")
+
+    outcome = Outcome.new(request, request.messages ++ [Context.assistant("answer")])
+    {:ok, updated} = Continuation.complete(active, outcome, id + 1)
+    updated
+  end
+
+  defp boundary_operation(continuation, operation, _id)
+       when operation in [:compact, :compact_empty] do
+    messages = if operation == :compact, do: [Context.user("summary")], else: []
+    {:ok, updated} = Continuation.replace_messages(continuation, messages)
+    assert updated.messages == messages
+    updated
+  end
+
+  defp boundary_operation(%{boundaries: [first | _]} = continuation, :branch, _id) do
+    {:ok, updated} = Continuation.branch_at(continuation, "saved", first.transcript_id)
+    assert updated.messages == Enum.take(continuation.messages, first.message_count)
+    updated
+  end
+
+  defp boundary_operation(
+         %{branch_messages: %{"saved" => snapshot}} = continuation,
+         :restore,
+         _id
+       ) do
+    {:ok, updated} = Continuation.switch_branch(continuation, "saved")
+    assert updated.messages == snapshot.messages
+    assert updated.boundaries == snapshot.boundaries
+    updated
+  end
+
+  defp boundary_operation(continuation, operation, id)
+       when operation in [:abort, :abort_continue, :abort_checkpoint] do
+    turn_id = if operation == :abort, do: id, else: 1
+
+    {:ok, request, active} =
+      Continuation.begin_request(continuation, "abort-#{id}", turn_id, "stop")
+
+    if operation == :abort_checkpoint do
+      assistant = Context.assistant("", tool_calls: [ToolCall.new("question", "ask_user", "{}")])
+
+      {:ok, _, checkpointed} =
+        Continuation.checkpoint_tool_group(
+          active,
+          request.request_id,
+          request.messages ++ [assistant],
+          [
+            %{tool_call_id: "question", name: "ask_user", arguments: %{}}
+          ]
+        )
+
+      interrupted = Continuation.interrupt_request(checkpointed)
+      {updated, [_]} = Continuation.reconcile_interrupted(interrupted, id + 1)
+      assert Enum.take(updated.messages, length(request.messages)) == request.messages
+      updated
+    else
+      updated = Continuation.interrupt_request(active)
+      assert updated.messages == request.messages
+      updated
+    end
+  end
+
+  defp boundary_operation(continuation, operation, _id) when operation in [:branch, :restore],
+    do: continuation
 
   test "structured provider content is preserved in a completed continuation" do
     continuation = Continuation.new()

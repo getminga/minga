@@ -13,12 +13,14 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
   alias Minga.Session.{ReviewIndex, Swap}
+  alias MingaAgent.SessionStore
   alias MingaEditor.Commands.Editing
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.RejectWorkflow
+  alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.{FileTree, Interaction, Session}
   alias MingaEditor.UI.Prompt.RejectTask
@@ -114,7 +116,105 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert File.read!(first_path) == "a\n"
       assert File.read!(second_path) == "b\n"
       assert File.read!(third_path) == "C\n"
-      assert NoticeWorkflow.message(state) == "Rejected task task in 2 files"
+      assert NoticeWorkflow.message(state) == "Rejected agent task in 2 files"
+    end
+
+    test "a named task's full title and scope match the rejected bytes, not another followed task",
+         ctx do
+      title = "Clarify the plan limit message and explain when it resets"
+      {first_path, first} = file_buffer(ctx, "first.txt", "a\nhuman\n")
+      {second_path, second} = file_buffer(ctx, "second.txt", "b\n")
+      minga_edit(first, first_path, {:edit, [{"a\n", "A\n"}]}, "task")
+      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, "task")
+      user_edit(first, {1, 0}, "local ")
+      :ok = Buffer.save(first)
+
+      state = state_with([first, second])
+
+      connection =
+        state.agent_connection
+        |> AgentConnection.follow_task(first, 0, session_id: "task", title: title)
+        |> AgentConnection.follow_task(second, 1, session_id: "other", title: "Different task")
+
+      prompt = open_offer(%{state | agent_connection: connection})
+      assert label(prompt) == "Reject all 2 changes in 2 files from “#{title}”? Your edits stay."
+
+      {canceled, nil} = PromptUI.handle_key(prompt, 27, 0)
+      assert File.read!(first_path) == "A\nlocal human\n"
+      assert File.read!(second_path) == "B\n"
+
+      canceled |> open_offer() |> confirm_task()
+      assert File.read!(first_path) == "a\nlocal human\n"
+      assert File.read!(second_path) == "b\n"
+    end
+
+    test "a closed conversation uses its saved custom title instead of its task id", ctx do
+      id = "closed-review-#{System.unique_integer([:positive])}"
+      title = "Clarify the plan limit after closing the conversation"
+      on_exit(fn -> SessionStore.delete(id) end)
+
+      assert :ok =
+               SessionStore.save(%{
+                 id: id,
+                 timestamp: "2026-12-01T00:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "Original goal"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               })
+
+      assert {:ok, ^title} = SessionStore.rename_conversation(id, title, nil, [])
+      {path, buffer} = file_buffer(ctx, "one.txt", "before\n")
+      minga_edit(buffer, path, {:edit, [{"before", "after"}]}, id)
+      state = state_with([buffer])
+
+      connection =
+        state.agent_connection
+        |> AgentConnection.follow_task(buffer, 0, session_id: id, title: "Original goal")
+        |> AgentConnection.forget_task(buffer)
+
+      prompt = open_offer(%{state | agent_connection: connection})
+      assert label(prompt) == "Reject all 1 change in 1 file from “#{title}”? Your edits stay."
+      confirm_task(prompt)
+      assert File.read!(path) == "before\n"
+    end
+
+    test "a title too long for the wire label stays visible in its readonly value", ctx do
+      title = "Clarify usage limits: " <> String.duplicate("利用制限 ", 18)
+      {path, buffer} = file_buffer(ctx, "one.txt", "before\n")
+      minga_edit(buffer, path, {:edit, [{"before", "after"}]}, "task")
+      state = state_with([buffer])
+
+      connection =
+        AgentConnection.follow_task(state.agent_connection, buffer, 0,
+          session_id: "task",
+          title: title
+        )
+
+      state = %{state | agent_connection: connection} |> start_offer()
+      outcome = claim_offer(state)
+
+      # The title was known when the exact task was captured, even if its session leaves before presentation.
+      state = %{state | agent_connection: AgentConnection.forget_task(connection, buffer)}
+      {prompt, applied} = RejectWorkflow.apply(state, outcome)
+      :ok = EffectScheduler.finalize(state.effect_scheduler, applied)
+
+      mini =
+        prompt
+        |> MingaEditor.MinibufferData.from_state()
+        |> MingaEditor.RenderModel.UI.MinibufferBuilder.build()
+
+      assert mini.prompt =~ "Reject all 1 change in 1 file from “Clarify usage limits:"
+      assert mini.prompt =~ "…”? Your edits stay."
+      assert byte_size(mini.prompt) <= 255
+      assert String.valid?(mini.prompt)
+      assert mini.input == " Agent: “#{String.trim(title)}”."
+
+      assert <<0x7F, 1, 11, 0xFFFF::16, _::binary>> =
+               Minga.Frontend.Adapter.GUI.MinibufferEncoder.encode_command(mini)
+
+      confirm_task(prompt)
+      assert File.read!(path) == "before\n"
     end
 
     for scope <- [:complete, :incomplete] do
@@ -214,6 +314,24 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert File.read!(path) == "A\nB\n"
     end
 
+    test "changing the selected buffer after presentation cannot redirect Yes to another task",
+         ctx do
+      {first_path, first} = file_buffer(ctx, "first.txt", "a\n")
+      {second_path, second} = file_buffer(ctx, "second.txt", "b\n")
+      minga_edit(first, first_path, {:edit, [{"a", "A"}]}, "task-a")
+      minga_edit(second, second_path, {:edit, [{"b", "B"}]}, "task-b")
+
+      prompt = open_offer(state_with([first, second]))
+      moved = update_in(prompt.workspace.buffers, &Buffers.switch_to_pid(&1, second))
+      next = confirm_task(moved)
+
+      assert File.read!(first_path) == "A\n"
+      assert File.read!(second_path) == "B\n"
+
+      assert NoticeWorkflow.message(next) ==
+               "Nothing rejected: the changes moved; run SPC a u again."
+    end
+
     test "confirmation cannot reject a new unit or a newly indexed file", ctx do
       {first_path, first} = file_buffer(ctx, "first.txt", "a\n")
       {other_path, other} = file_buffer(ctx, "other.txt", "b\nc\n")
@@ -249,7 +367,9 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       minga_edit(second, second_path, {:edit, [{"b", "B"}]}, "task")
       user_edit(second, {0, 0}, "offered ")
       prompt = open_offer(state_with([first, second]))
-      assert label(prompt) == "Save 1 file, then reject 2 changes in 2 files?"
+
+      assert label(prompt) ==
+               "Save 1 file, then reject 2 changes in 2 files from agent task? Your edits stay."
 
       user_edit(second, {0, 0}, "new ")
       confirm_task(prompt)
@@ -267,16 +387,26 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       user_edit(second, {0, 0}, "2 ")
 
       prompt = open_offer(state_with([first, second]))
-      assert label(prompt) == "Save 2 files, then reject 2 changes in 2 files?"
+
+      assert label(prompt) ==
+               "Save 2 files, then reject 2 changes in 2 files from agent task? Your edits stay."
+
       assert File.read!(first_path) == "A\n"
       assert File.read!(second_path) == "B\n"
-      state = confirm_task(prompt)
+      %{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: ui}}}}} = prompt
+      canceled = PromptUI.activate(prompt, ui.generation, "No")
+      refute PromptUI.open?(canceled)
+      assert File.read!(first_path) == "A\n"
+      assert File.read!(second_path) == "B\n"
+      assert Buffer.content(first) == "1 A\n"
+      assert Buffer.content(second) == "2 B\n"
+      state = canceled |> open_offer() |> confirm_task()
 
       assert File.read!(first_path) == "1 a\n"
       assert File.read!(second_path) == "2 b\n"
       refute Buffer.dirty?(first)
       refute Buffer.dirty?(second)
-      assert NoticeWorkflow.message(state) == "Rejected task task in 2 files"
+      assert NoticeWorkflow.message(state) == "Rejected agent task in 2 files"
     end
 
     test "a file that fails is named in *Messages*, the rest stay rejected, and pressing it again finishes",
@@ -296,7 +426,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert NoticeWorkflow.message(state) == "Nothing rejected. See *Messages*."
 
       assert messages(state) =~
-               "Did not reject task task in first.txt (kept until the other files are rejected; " <>
+               "Did not reject agent task in first.txt (kept until the other files are rejected; " <>
                  "run SPC a u here again), second.txt (was not saved: the file changed on disk)."
 
       # Once the outside change is taken in, pressing it again finishes the task.
@@ -305,7 +435,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       state = state |> open_offer() |> confirm_task()
       assert File.read!(first_path) == "a\n"
       assert File.read!(second_path) == "changed outside\n"
-      assert NoticeWorkflow.message(state) == "Rejected task task in 2 files"
+      assert NoticeWorkflow.message(state) == "Rejected agent task in 2 files"
     end
   end
 
@@ -425,4 +555,17 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
   defp messages(state),
     do: state.render.message_store.rows |> :gb_trees.values() |> Enum.map_join("\n", & &1.text)
+
+  describe "RejectTask vocabulary" do
+    test "task_label/1 and presentation/4 use agent terminology" do
+      alias MingaEditor.UI.Prompt.RejectTask
+
+      assert RejectTask.task_label({:minga, :untasked}) == "Minga's edits without an agent"
+      assert RejectTask.task_label({:minga, "agent-123"}) == "agent agent-123"
+      assert RejectTask.task_label(:multiple_tasks) == "the selected agents"
+
+      assert [label: "Reject all 1 change from Minga (no agent)? Your edits stay."] =
+               RejectTask.presentation({:minga, :untasked}, nil, %{changes: 1, files: 0}, 0)
+    end
+  end
 end

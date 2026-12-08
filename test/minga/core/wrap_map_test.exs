@@ -73,6 +73,29 @@ defmodule Minga.Core.WrapMapTest do
     end
   end
 
+  describe "compute/3 with unbreakable ranges" do
+    test "a range with spaces in it never splits across rows" do
+      label = "󰋩 [Image 1]"
+      text = "see " <> label <> " ok"
+      start = byte_size("see ")
+      ranges = [{start, start + byte_size(label)}]
+
+      for width <- 5..16 do
+        rows = text |> List.wrap() |> WrapMap.compute(width, unbreakable: ranges) |> hd()
+
+        assert Enum.any?(rows, &String.contains?(&1.source_text, label)),
+               "width #{width} split the label: #{inspect(Enum.map(rows, & &1.source_text))}"
+
+        assert WrapMap.count_rows(text, width, unbreakable: ranges) == length(rows)
+      end
+    end
+
+    test "without the option the same text breaks inside the label" do
+      rows = WrapMap.compute(["see 󰋩 [Image 1] ok"], 8) |> hd()
+      refute Enum.any?(rows, &String.contains?(&1.source_text, "󰋩 [Image 1]"))
+    end
+  end
+
   describe "compute/3 with linebreak: false" do
     test "breaks at exact width, not at word boundaries" do
       [entry] = WrapMap.compute(["hello world foobar"], 10, linebreak: false)

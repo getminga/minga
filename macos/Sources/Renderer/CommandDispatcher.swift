@@ -71,6 +71,8 @@ enum ApplicationCommitEffect: Equatable {
     case agentChatVisibilityChanged(Bool)
     case agentDesktopNotification(AgentDesktopNotification)
     case nativeFileLocationAction(NativeFileLocationAction)
+    /// The BEAM's answer to a drop: the editor announces it and flashes a refusal it did not foresee.
+    case dropResult(DropResult)
     /// How many tasks need you changed; the app shows it on the Dock badge while it is in the background.
     case needsYouCountChanged(Int)
 }
@@ -511,7 +513,7 @@ final class CommandDispatcher {
                 applyLocal(command)
             }
 
-        case .applicationQuitResponse, .agentDesktopNotification, .guiFileLocationAction:
+        case .applicationQuitResponse, .agentDesktopNotification, .guiFileLocationAction, .guiDropResult:
             applyLocal(command)
 
         case .guiRequest(let request):
@@ -1183,6 +1185,9 @@ final class CommandDispatcher {
         case .guiFileLocationAction(let action):
             effects.append(.application(.nativeFileLocationAction(action)))
 
+        case .guiDropResult(let result):
+            effects.append(.application(.dropResult(result)))
+
         case .guiRequest:
             break
 
@@ -1281,11 +1286,11 @@ final class CommandDispatcher {
                 guiState.observatoryState.hide()
             }
 
-        case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, let empty):
+        case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, let empty, let closeHint):
             let visible = treeState != FileTreeVisibilityState.hidden.rawValue
             let focused = treeFlags & 0x02 != 0
             if visible {
-                guiState.fileTreeState.update(version: version, generation: generation, treeFlags: treeFlags, selectedId: selectedId, focused: focused, treeWidth: treeWidth, rootPath: rootPath, rawEntries: entries, treeState: treeState, errorReason: errorReason, empty: empty)
+                guiState.fileTreeState.update(version: version, generation: generation, treeFlags: treeFlags, selectedId: selectedId, focused: focused, treeWidth: treeWidth, rootPath: rootPath, rawEntries: entries, treeState: treeState, errorReason: errorReason, empty: empty, closeHint: closeHint)
             } else {
                 guiState.fileTreeState.hide(rootPath: rootPath)
             }
@@ -1340,11 +1345,12 @@ final class CommandDispatcher {
                 guiState.pickerState.clearPreview()
             }
 
-        case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, let queueTarget, let lifecycle, let composerHints, let continueTarget, let promptFocused, let title):
+        case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, let queueTarget, let lifecycle, let composerHints, let continueTarget, let promptFocused, let title, let contextUsage):
             let wasVisible = guiState.agentChatState.visible
             if visible {
                 guiState.agentChatState.update(visible: true, status: status, model: model, thinkingLevel: thinkingLevel, prompt: prompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: promptMode, promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused)
                 guiState.agentChatState.setTitle(title)
+                guiState.agentChatState.setContextUsage(contextUsage)
             } else {
                 guiState.agentChatState.hide()
             }

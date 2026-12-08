@@ -21,6 +21,11 @@
           "rows": 45,
           "prompt": {"cols": 86, "rows": 8}
         },
+        "agent_chat:whole": {
+          "cols": 183,
+          "rows": 45,
+          "prompt": {"cols": 177, "rows": 8}
+        },
         "agent_chat+edit_timeline": {
           "cols": 183,
           "rows": 44,
@@ -77,6 +82,9 @@
         },
         "tasks_drawer+minibuffer:2": {
           "rows": 28
+        },
+        "tasks_drawer+new_task": {
+          "rows": 29
         }
       }
     },
@@ -91,7 +99,7 @@
           "rows": 40
         },
         "review_confirm": {
-          "rows": 37
+          "rows": 36
         },
         "review_confirm+task_review": {
           "cols": 61,

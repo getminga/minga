@@ -31,6 +31,29 @@ private func captureFrame(_ action: (ProtocolEncoder) -> Void) -> Data {
     return raw.subdata(in: 4..<(4 + len))
 }
 
+@Suite("Encoder Binary: Agent Question")
+struct EncoderAgentQuestionTests {
+    @Test("A question click carries the displayed offer, displayed step, action and index",
+          arguments: [(AgentQuestionOffer.Action.choose, UInt8(0)), (.step, 1), (.submit, 2),
+                      (.decline, 3), (.later, 4), (.previousRow, 5), (.nextRow, 6), (.type, 7), (.confirm, 8)])
+    func questionAction(action: AgentQuestionOffer.Action, code: UInt8) {
+        let payload = captureFrame {
+            #expect($0.send(.agentQuestionAction(offer: 0x0102_0304_0506_0708, step: 2, action: action, index: 3)).wasAccepted)
+        }
+        #expect(payload == Data([OP_GUI_ACTION, 0x6C, 1, 2, 3, 4, 5, 6, 7, 8, 2, code, 3]))
+    }
+
+    @Test("A question action without an offer is not sent; only its warning log reaches the wire")
+    func rejectMissingOffer() {
+        let wire = captureWire {
+            #expect(!$0.send(.agentQuestionAction(offer: 0, step: 0, action: .decline, index: 0)).wasAccepted)
+        }
+        let payloadSize = wire.prefix(4).reduce(0) { ($0 << 8) | Int($1) }
+        #expect(wire.count == 4 + payloadSize)
+        #expect(wire.dropFirst(4).first == OP_LOG_MESSAGE)
+    }
+}
+
 @Suite("Encoder Binary: Review")
 struct EncoderTaskReviewTests {
     @Test("Field presses preserve reserved logical lines and the displayed offer")
@@ -579,17 +602,25 @@ struct EncoderGUIActionTests {
 
     @Test("hover footer decoder preserves the independent Actions and Focus bits")
     func hoverOfferLayout() throws {
-        let data = Data([OP_GUI_HOVER_ACTION, 0, 14, 1, 0xE1, 2, 3, 4, 5, 6, 7, 8, 0x03, 0, 0, 0, 0])
+        let data = Data([OP_GUI_HOVER_ACTION, 0, 18, 1, 0xE1, 2, 3, 4, 5, 6, 7, 8, 0x03, 0, 0, 0, 0, 0, 2, 0x67, 0x2E])
         let (command, used) = try decodeCommand(data: data, offset: 0)
         #expect(used == data.count)
         guard case .guiHoverAction(let offer) = command else {
             Issue.record("Expected hover offer")
             return
         }
-        #expect(offer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canFocusDocument: true, openLabel: ""))
+        #expect(offer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canFocusDocument: true, openLabel: "", actionsKey: "g."))
         #expect(throws: ProtocolDecodeError.self) {
             _ = try decodeCommand(data: Data(data.dropLast()), offset: 0)
         }
+        var focused = data
+        focused[12] = 0x1d
+        let (focusedCommand, _) = try decodeCommand(data: focused, offset: 0)
+        guard case .guiHoverAction(let focusedOffer) = focusedCommand else {
+            Issue.record("Expected focused hover offer")
+            return
+        }
+        #expect(focusedOffer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: true, openLabel: "", actionsKey: "g."))
     }
 
     @Test("hover footer decoder keeps the Open verb and its key apart")
@@ -597,6 +628,7 @@ struct EncoderGUIActionTests {
         var data = Data([OP_GUI_HOVER_ACTION, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9, 0])
         data.append(contentsOf: [0, 4] + Array("Open".utf8))
         data.append(contentsOf: [0, 3] + Array("↩".utf8))
+        data.append(contentsOf: [0, 0])
         data[2] = UInt8(data.count - 3)
         let (command, used) = try decodeCommand(data: data, offset: 0)
         #expect(used == data.count)
@@ -1279,7 +1311,7 @@ struct EncoderAgentToolApprovalTests {
     @Test("all decisions encode the immutable IDs in session request tool order")
     func approvalLayout() throws {
         let decisions: [(AgentApprovalDecision, UInt8)] = [
-            (.approve, 1), (.approveSession, 2), (.approveTurn, 3), (.reject, 4)
+            (.approve, 1), (.approveSession, 2), (.approveTurn, 3), (.reject, 4), (.approveRuleSession, 5), (.approveRuleProject, 6)
         ]
         for (decision, rawValue) in decisions {
             let payload = captureFrame {
@@ -1330,5 +1362,93 @@ struct EncoderAgentToolApprovalTests {
         }
         #expect(encoder.send(.agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "tool-a", decision: .reject)) == .accepted)
         #expect(encoder.waitForPendingWritesForTesting())
+    }
+}
+
+// MARK: - File drops and inline objects (#5297)
+
+private let composerPosition = EditorTextTarget(
+    windowID: 65534, presentationID: 0x0102_0304_0506_0708, rowIndex: 3, rowID: 0x1122_3344_5566_7788, utf16Offset: 9)
+
+/// Checks the 26-byte text position at `offset`.
+private func expectPosition(_ payload: Data, at offset: Int, _ position: EditorTextTarget) {
+    #expect(readU16(payload, offset) == position.windowID)
+    #expect(readU64(payload, offset + 2) == position.presentationID)
+    #expect(readU32(payload, offset + 10) == position.rowIndex)
+    #expect(readU64(payload, offset + 14) == position.rowID)
+    #expect(readU32(payload, offset + 22) == position.utf16Offset)
+}
+
+@Suite("Encoder Binary: Drop Files")
+struct EncoderDropFilesTests {
+    @Test("a drop on text carries its id, target 0, the text position and every path")
+    func textTarget() {
+        let payload = captureFrame {
+            _ = $0.send(.dropFiles(dropID: 0xA1B2_C3D4, target: .text(composerPosition), paths: ["/tmp/shot.png", "/tmp/b c.jpg"]))
+        }
+        #expect(payload[0] == OP_GUI_ACTION)
+        #expect(payload[1] == GUI_ACTION_DROP_FILES)
+        #expect(readU32(payload, 2) == 0xA1B2_C3D4)
+        #expect(payload[6] == 0)
+        expectPosition(payload, at: 7, composerPosition)
+        #expect(readU16(payload, 33) == 2)
+        let (first, next) = readString16(payload, 35)
+        let (second, end) = readString16(payload, next)
+        #expect(first == "/tmp/shot.png")
+        #expect(second == "/tmp/b c.jpg")
+        #expect(end == payload.count)
+    }
+
+    @Test("a drop on the transcript carries target 1 and no position")
+    func transcriptTarget() {
+        let payload = captureFrame {
+            _ = $0.send(.dropFiles(dropID: 7, target: .agentTranscript, paths: ["/tmp/shot.png"]))
+        }
+        #expect(payload[1] == GUI_ACTION_DROP_FILES)
+        #expect(readU32(payload, 2) == 7)
+        #expect(payload[6] == 1)
+        #expect(readU16(payload, 7) == 1)
+        let (path, end) = readString16(payload, 9)
+        #expect(path == "/tmp/shot.png")
+        #expect(end == payload.count)
+    }
+
+    @Test("a drop with no paths or no window is not sent")
+    func rejects() {
+        let noWindow = EditorTextTarget(windowID: 0, presentationID: 1, rowIndex: 0, rowID: 1, utf16Offset: 0)
+        _ = captureWire {
+            #expect(!$0.send(.dropFiles(dropID: 1, target: .agentTranscript, paths: [])).wasAccepted)
+            #expect(!$0.send(.dropFiles(dropID: 2, target: .text(noWindow), paths: ["/tmp/a.png"])).wasAccepted)
+        }
+    }
+}
+
+@Suite("Encoder Binary: Inline Object Action")
+struct EncoderInlineObjectActionTests {
+    @Test("open, remove and act menu carry the object id and their action code", arguments: [
+        (InlineObjectIntent.open, UInt8(0)), (.remove, 1), (.actMenu, 2),
+    ])
+    func simpleActions(intent: InlineObjectIntent, code: UInt8) {
+        let payload = captureFrame { _ = $0.send(.inlineObjectAction(objectID: 0x0A0B_0C0D, intent: intent)) }
+        #expect(payload == Data([OP_GUI_ACTION, GUI_ACTION_INLINE_OBJECT_ACTION, 0x0A, 0x0B, 0x0C, 0x0D, code]))
+    }
+
+    @Test("move carries the landing text position")
+    func move() {
+        let payload = captureFrame { _ = $0.send(.inlineObjectAction(objectID: 5, intent: .move(composerPosition))) }
+        #expect(payload.count == 7 + 26)
+        #expect(payload[1] == GUI_ACTION_INLINE_OBJECT_ACTION)
+        #expect(readU32(payload, 2) == 5)
+        #expect(payload[6] == 3)
+        expectPosition(payload, at: 7, composerPosition)
+    }
+
+    @Test("an action without an object, or a move without a window, is not sent")
+    func rejects() {
+        let noWindow = EditorTextTarget(windowID: 0, presentationID: 1, rowIndex: 0, rowID: 1, utf16Offset: 0)
+        _ = captureWire {
+            #expect(!$0.send(.inlineObjectAction(objectID: 0, intent: .open)).wasAccepted)
+            #expect(!$0.send(.inlineObjectAction(objectID: 1, intent: .move(noWindow))).wasAccepted)
+        }
     }
 }

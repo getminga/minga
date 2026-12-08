@@ -7,6 +7,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   alias Minga.Core.Unicode
   alias Minga.Design.Tokens
   alias Minga.Editing.Fold.Range, as: FoldRange
+  alias Minga.RenderModel.AgentLabel
   alias MingaEditor.Agent.TaskReview
   alias MingaEditor.UI.Theme
 
@@ -105,12 +106,23 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     paths = inventory(review, pending_files)
     outcomes = decisions(review.decisions)
 
+    header_fields =
+      if review.multiple_agents? do
+        [
+          {"*minga-review*", :title},
+          {" · " <> AgentLabel.short(title(review, paths)), :title},
+          {" · SPC a r", :meta}
+        ]
+      else
+        [{"*minga-review*", :title}, {" · SPC a r", :meta}]
+      end
+
     chrome_rows = [
       tag(
         {:header},
         nil,
         :header,
-        {[{"*minga-review*", :title}, {" · SPC a r", :meta}], false, :header}
+        {header_fields, false, :header}
       )
       | shortcuts(review)
     ]
@@ -284,12 +296,20 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   defp title(%TaskReview{} = review, paths) do
     title = one_line(review.title)
 
-    if String.downcase(title) in ["", "new task", "minga task", "untitled task"] do
+    if String.downcase(title) in [
+         "",
+         "new agent",
+         "new task",
+         "new background agent",
+         "minga task",
+         "untitled task",
+         "untitled agent"
+       ] do
       if MapSet.size(paths) == 1 do
         path = Enum.at(paths, 0)
         "Changes to #{one_line(Path.basename(path))}"
       else
-        "Task · #{review.task |> one_line() |> String.slice(0, 20)}"
+        "Agent · #{review.task |> one_line() |> String.slice(0, 20)}"
       end
     else
       title
@@ -405,10 +425,10 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   defp outcome(%TaskReview{decisions: []}, _decisions) do
     [
       row("Nothing to review.", :title),
-      row("Minga’s changes appear here when a task finishes or asks you to look.", :meta),
+      row("Minga’s changes appear here when an agent finishes or asks you to look.", :meta),
       blank(),
-      shortcut_row([{"SPC a a", "Show tasks", :primary_key, :agent_tasks, false}], true),
-      shortcut_row([{"SPC a n", "New task", :key, :agent_new_task, false}])
+      shortcut_row([{"SPC a l", "Show agents", :primary_key, :agent_tasks, false}], true),
+      shortcut_row([{"SPC a t", "New background agent", :key, :agent_new_task, false}])
     ]
   end
 
@@ -804,7 +824,19 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
 
   @spec display_path(Path.t(), Path.t() | nil) :: String.t()
   defp display_path(path, nil), do: one_line(path)
-  defp display_path(path, root), do: path |> Path.relative_to(root) |> one_line()
+
+  defp display_path(path, root) do
+    label =
+      case Minga.Session.ReviewIndex.root_for_path(path) do
+        sibling when is_binary(sibling) and sibling != root ->
+          Path.basename(sibling) <> ":" <> Path.relative_to(path, sibling)
+
+        _ ->
+          Path.relative_to(path, root)
+      end
+
+    one_line(label)
+  end
 
   @spec one_line(String.t()) :: String.t()
   defp one_line(text), do: text |> String.replace(~r/[\x00-\x1F\x7F]+/, " ") |> String.trim()

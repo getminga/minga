@@ -29,8 +29,11 @@ That's it. Save the file and press `SPC h r`. The status bar shows "Config reloa
 | `:autopair` | boolean | `true` | Auto-insert matching brackets and quotes |
 | `:autopair_block` | boolean | `true` | Auto-insert language-aware block-closing keywords on Enter |
 | `:scroll_margin` | non-negative integer | `5` | Lines to keep visible above/below cursor when scrolling |
+| `:chat_enter_sends` | boolean | `true` | Whether the Vim agent composer uses Claude Code's keys: `↩` sends from Insert and Normal mode and queues while the agent works, `⌃↩` or `⌃X ⌃S` sends now (steering a working turn) and `⌥↩` adds a new line. Set `false` for `↩` to add a new line in Insert mode, `⌥↩` to queue, and `↩` in Normal mode or `⌘↩` to send and steer |
 | `:hover_delay_ms` | positive integer | `300` | Milliseconds the pointer rests on code before Minga offers a hover. The hover appears only when there is something to show: documentation, a diagnostic under the pointer, or Minga's edit attribution |
 | `:max_file_size` | positive integer | `10485760` | Maximum file size in bytes Minga will open. Larger files show a text-only "file too large" surface instead of loading a buffer; checked with a pre-read stat so the gap buffer and tree-sitter parser never touch the content. Default 10 MB. Raise it for the brave. |
+| `:update_check` | boolean | `true` | Whether installed Minga builds check periodically in the background for a newer release. Set `false` or export `MINGA_NO_UPDATE_CHECK=1` to disable. |
+| `:remote_auto_upgrade` | `:prompt`, `:when_idle`, `:off` | `:prompt` | How to handle Minga version drift on connected remote hosts: `:prompt` shows one dismissible notification per version pair with an upgrade action, `:when_idle` automatically drains and upgrades lagging hosts with zero active tasks, and `:off` disables automatic prompts and upgrades. |
 | `:resident_store_max_lines` | non-negative integer | `65536` | Maximum number of laid-out rows that can stay loaded in each frontend for immediate scrolling. Continuations count as rows. Set to `0` to disable residence. See [Fast scrolling (residence)](#fast-scrolling-residence) below. |
 | `:resident_store_max_bytes` | positive integer | `10485760` | Maximum buffer byte size that still gets full-document residence. Residence needs both this and `:resident_store_max_lines`; set `:resident_store_max_lines` to `0` to disable residence regardless of byte size. Default 10 MB. |
 | `:theme` | theme name atom | `:catppuccin_frappe` | Color theme (see [Themes](#themes) below) |
@@ -45,13 +48,18 @@ That's it. Save the file and press `SPC h r`. The status bar shows "Config reloa
 | `:persist_recent_files` | boolean | `true` | Write recent file history to disk (see [Projects](PROJECTS.md)) |
 | `:agent_model` | string or `nil` | `nil` | Default model intent; resolves to one exact executable route before activation (see [Agent model selection](AGENT-MODEL-SELECTION.md)) |
 | `:agent_thinking_level` | string or `nil` | `nil` | Default thinking level for the configured agent model, when supported by that route |
+| `:agent_thinking_level_model_overrides` | map or `nil` | `nil` | Per-model thinking levels keyed by `"provider/model"`, for example `%{"anthropic/claude-sonnet-4-5" => "high"}`. Switching to a model starts at its level here, otherwise at `:agent_thinking_level`, otherwise at the level in use, limited to the levels the model supports |
 | `:agent_model_favorites` | list of strings | `[]` | Stable model-route IDs or named hosted `provider:model` IDs pinned to the top of the picker |
 | `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:destructive` | When to prompt before executing agent tools |
-| `:agent_destructive_tools` | list of strings | `["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename"]` | Which tools are classified as destructive |
+| `:agent_destructive_tools` | list of strings | `["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree"]` | Which tools are classified as destructive |
 | `:agent_session_retention_days` | positive integer | `30` | Days to keep saved agent sessions before auto-pruning |
 | `:agent_session_idle_timeout_ms` | non-negative integer | `14_400_000` | Milliseconds before an idle detached remote agent session is reclaimed; `0` disables idle reclamation |
 | `:agent_auto_context` | boolean | `true` | Load CLI file as agent preview context on startup |
 | `:agent_mcp_servers` | list of maps | `[]` | MCP servers to launch for native agent sessions (see [MCP servers](MCP.md)) |
+| `:agent_compaction` | boolean | `true` | Compact the conversation automatically before a model request (a prompt, a queued prompt, or the next tool round) when its context estimate is over the model's window minus the reserve; `/compact` works either way and `/context` shows the estimate |
+| `:agent_compaction_reserve_tokens` | non-negative integer | `16_384` | Tokens kept free below the context window; automatic compaction runs when the estimate crosses into them |
+| `:agent_compaction_keep_recent_tokens` | non-negative integer | `20_000` | About how many tokens of the newest conversation compaction keeps verbatim; older history becomes a structured summary |
+| `:agent_compaction_model_overrides` | map or `nil` | `nil` | Per-model compaction settings keyed by `"provider/model"`, for example `%{"anthropic/claude-sonnet-4-5" => %{reserve_tokens: 32_000, keep_recent_tokens: 40_000}}` |
 | `:whichkey_layout` | `:bottom` or `:float` | `:bottom` | Which-key popup display mode (see [Which-key popup](#which-key-popup) below) |
 | `:font_family` | string | `"Menlo"` | Font family or name (see [Fonts](#fonts) below) |
 | `:font_size` | positive integer | `13` | Font size in points (see [Fonts](#fonts) below) |
@@ -83,9 +91,9 @@ Invalid values show a clear error. Setting `:tab_width` to `-1` tells you it mus
 
 ### Agent desktop notifications
 
-When you switch to another app, you still want to know the moment an agent is stuck waiting on you. Minga sends one alert when a task starts needing you (it asks for a tool approval or asks you a question) while Minga is in the background. That is the only thing that alerts: a finished turn or a failed one waits in the tasks drawer (`SPC a a`) and the modeline until you come back. A task that keeps needing you does not alert again, and nothing alerts while you are looking at Minga.
+When you switch to another app, you still want to know the moment an agent is stuck waiting on you. Minga sends one alert when an agent starts needing you (it asks for a tool approval or asks you a question) while Minga is in the background. That is the only thing that alerts: a finished turn or a failed one waits in the agents drawer (`SPC a l`) and the modeline until you come back. An agent that keeps needing you does not alert again, and nothing alerts while you are looking at Minga.
 
-On macOS the alert is a notification that says "Minga needs you" and nothing more: no project name, command or conversation detail leaves Minga. The first one asks for macOS permission. Clicking it brings Minga forward with the tasks drawer open on that task, ready to answer. The click itself answers nothing, and for the first 300 ms the drawer ignores single-letter keys, so a letter you were typing in another app cannot approve a request.
+On macOS the alert is a notification that says "Minga needs you" and nothing more: no project name, command or agent detail leaves Minga. The first one asks for macOS permission. Clicking it brings Minga forward with the agents drawer open on that agent, ready to answer. The click itself answers nothing, and for the first 300 ms the drawer ignores single-letter keys, so a letter you were typing in another app cannot approve a request.
 
 Answer the task anywhere, in its conversation, in the drawer or from another window, and Minga removes the notification. If you click a notification for a task that was already answered, the drawer opens on that task as it is now; the click answers nothing. An approval answered somewhere else first says "Already answered in Minga" where you tried to answer it. Dismissing a notification does not approve or deny anything. macOS controls whether a notification is temporary or stays until you dismiss it: set this under **System Settings → Notifications → Minga**.
 
@@ -126,7 +134,7 @@ By default it reads, left to right: the mode, needs-you (only when a task needs 
 | Segment | Shows |
 |---------|-------|
 | `:mode` | Current editing mode, such as `NORMAL`, `INSERT`, or `VISUAL` |
-| `:needs_you` | How many of Minga's tasks need you, only when one does. Click or `SPC a a` opens them. It is the only segment that says "needs you": the `:minga` segment then shows just its mark and "Minga", so without `:needs_you` only that mark says it |
+| `:needs_you` | How many agents need you, only when one does. Click or `SPC a l` opens them. It is the only segment that says "needs you": the `:minga` segment then shows just its mark and "Minga", so without `:needs_you` only that mark says it |
 | `:filename` | Buffer name, with a dot when unsaved. Click or `SPC ,` opens the switcher |
 | `:change` | Your position among Minga's changes in this file ("change 1/2"), while the cursor is inside one |
 | `:git` | Git branch and changed-line count ("main +11"). Click runs whatever `SPC g g` runs |
@@ -308,7 +316,7 @@ Use `/trust list` to inspect trusted tools, `/trust revoke <tool>` to remove one
 
 ### Controlling when approval is required
 
-The `:agent_tool_approval` option controls the gate. Set it to `:destructive` to prompt only for destructive tools, `:all` to prompt for every tool call, or `:none` to auto-approve everything:
+The `:agent_tool_approval` option controls the gate. Set it to `:destructive` to prompt only for destructive tools, `:all` to prompt for every tool call, or `:none` to auto-approve tools. Changing the working root with `set_worktree` always requires approval:
 
 ```elixir
 # Default: prompt only for destructive tools
@@ -317,27 +325,29 @@ set :agent_tool_approval, :destructive
 # Prompt for every tool call (read_file, list_directory, etc.)
 set :agent_tool_approval, :all
 
-# Auto-approve everything, never prompt
+# Auto-approve tools except working-root changes
 set :agent_tool_approval, :none
 ```
 
 ### Customizing the destructive tools list
 
-The `:agent_destructive_tools` option controls which tools are classified as destructive. Only tools in this list trigger the approval prompt when `agent_tool_approval` is `:destructive`.
+The `:agent_destructive_tools` option controls which tools are classified as destructive. In `:destructive` mode, these tools trigger the approval prompt. The `set_worktree` tool requires approval even if you remove it from the list.
 
 ```elixir
 # Default
-set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename"]
+set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree"]
 
-# Trust file edits, only prompt for shell commands
+# Trust file edits, prompt for shell commands and working-root changes
 set :agent_destructive_tools, ["shell"]
 
 # Add a custom tool to the list
-set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "deploy"]
+set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree", "deploy"]
 
-# Empty list with :destructive mode = no prompts for built-in tools
+# Empty list with :destructive mode = still prompt for working-root changes
 set :agent_destructive_tools, []
 ```
+
+Approval never changes what a command can access. With `:agent_sandbox_enabled` on, every command the agent runs is confined by an operating-system sandbox (no network, writes only to the project and a temp directory), whatever the approval mode. The sandbox is off by default. With it on, a shell command that stays inside the sandbox runs without asking, and one that needs network, an extra write path or to run without the sandbox asks with a card that names the access and offers to trust that kind of command. `:agent_allow_unsandboxed_commands` (default `true`) set to `false` refuses every request to run without the sandbox. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
 
 The two options are orthogonal. `:agent_tool_approval` controls *whether* to prompt. `:agent_destructive_tools` controls *which tools* count as destructive when the mode is `:destructive`.
 
@@ -399,7 +409,7 @@ Minga always opens in the editor, at a project, so the place you land depends on
 | `minga foo.ex` | The file, open in its project |
 | `minga` outside any project | The home with your recent projects, numbered |
 
-The agent is a key away from any of these: `SPC a n` starts a task, and the home lists the project's tasks.
+The agent is a key away from any of these: `SPC a n` starts a conversation, `SPC a t` starts a task, and the home lists the project's tasks.
 
 ### Migrating from `:startup_view`
 
@@ -1243,16 +1253,17 @@ This section is the reference for installing, loading and updating extensions fr
 
 ### Optional extensions
 
-These extensions install only when you opt in. Add the lines you want to `config.exs` and restart Minga:
+These are documented examples of optional extensions, not a list of your installed extensions or a live package catalogue. To opt in, add the lines you want to `~/.config/minga/config.exs` and restart Minga. Use `SPC f p` to open your config.
 
 ```elixir
 extension :minga_adversarial, git: "https://github.com/getminga/minga-adversarial"
 extension :minga_knowledge_graph, git: "https://github.com/getminga/minga-knowledge-graph"
-extension :minga_ghost_cursors, git: "https://github.com/getminga/minga-ghost-cursors"
 extension :minga_git_extended, git: "https://github.com/getminga/minga-git-extended"
 ```
 
 If you used Knowledge Graph before this change, keep the name `:minga_knowledge_graph` to continue using your saved graph. The Git checkout is separate from its data.
+
+Minga now shows its own live edit cursor. Remove the `:minga_ghost_cursors` extension declaration and any `:ghost_cursor_follow` binding from your config if you used the optional ghost-cursors extension.
 
 GitExtended adds the Git status panel, staging, commits, and branch commands. The branch in the modeline and the changed-line signs in the gutter work without it.
 
@@ -1336,7 +1347,7 @@ end
 
 ### Loading extensions
 
-Extensions can be loaded from three sources: local paths, git repositories, and Hex packages. Declare them in your config file:
+Extensions can be loaded from three sources: local paths, git repositories, and Hex packages. Declare them in your config file.
 
 ```elixir
 # ~/.config/minga/config.exs

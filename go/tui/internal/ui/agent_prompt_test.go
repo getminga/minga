@@ -45,6 +45,17 @@ func decodedPromptCommand(t *testing.T, rows []protocol.WindowRow, cursorRow, cu
 			encodedRows = binary.BigEndian.AppendUint16(encodedRows, span.EndCol)
 			encodedRows = append(encodedRows, byte(span.FG>>16), byte(span.FG>>8), byte(span.FG), byte(span.BG>>16), byte(span.BG>>8), byte(span.BG), span.Attrs, span.FontWeight, span.FontID)
 		}
+		encodedRows = binary.BigEndian.AppendUint16(encodedRows, uint16(len(row.InlineObjects)))
+		for _, object := range row.InlineObjects {
+			encodedRows = binary.BigEndian.AppendUint16(encodedRows, object.StartCol)
+			encodedRows = binary.BigEndian.AppendUint16(encodedRows, object.EndCol)
+			encodedRows = append(encodedRows, object.Kind)
+			encodedRows = binary.BigEndian.AppendUint32(encodedRows, object.ObjectID)
+			for _, text := range []string{object.Label, object.AccessibilityLabel} {
+				encodedRows = binary.BigEndian.AppendUint16(encodedRows, uint16(len(text)))
+				encodedRows = append(encodedRows, text...)
+			}
+		}
 	}
 	scroll := binary.BigEndian.AppendUint16(nil, protocol.AgentPromptWindowID)
 	scroll = append(scroll, 0)
@@ -332,6 +343,15 @@ func composerTestStopTarget() protocol.AgentStopTarget {
 	return protocol.AgentStopTarget{SessionID: "displayed-session", RequestID: "displayed-request"}
 }
 
+// composerTestStopTargetFor offers a stop target only for a running status,
+// as the BEAM does; a stop target by itself makes the composer draw Stop.
+func composerTestStopTargetFor(status byte) protocol.AgentStopTarget {
+	if !agentHasActiveTurn(status) {
+		return protocol.AgentStopTarget{}
+	}
+	return composerTestStopTarget()
+}
+
 func updateFromPublishedView(model Model, view tea.View, msg tea.Msg) (tea.Model, tea.Cmd) {
 	msg = normalizeTerminalInput(msg)
 	if mouse, ok := msg.(tea.MouseMsg); ok && view.OnMouse != nil {
@@ -391,6 +411,24 @@ func TestContinueWithEmptyComposerUsesDisplayedRequest(t *testing.T) {
 	model = next.(Model)
 	_, _ = updateFromPublishedView(model, model.View(), click)
 	assertPacketCount(t, drainOutboundPackets(out), protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget), 1)
+}
+
+func TestComposerSendQueuesQuestionWhenStopAndContinueTargetsCoexist(t *testing.T) {
+	out := make(chan []byte, 64)
+	model := New(80, 24, out)
+	chat := protocol.AgentChat{
+		Visible: true, Prompt: "draft", PromptVisibleRows: 1,
+		StopTarget: composerTestStopTarget(), Question: &protocol.QuestionCard{},
+		ContinueTarget: protocol.AgentStopTarget{SessionID: "displayed-session", RequestID: "previous-request"},
+	}
+	chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 3}
+	model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("draft"), 0, 0, 0, 0, protocol.Selection{}), 800)
+	x, y := renderedComposerControl(t, model, "Send")
+	drainOutboundPackets(out)
+	_, _ = updateFromPublishedView(model, model.View(), tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))
+	packets := drainOutboundPackets(out)
+	assertPacketCount(t, packets, protocol.EncodeGUIAgentComposerQueue(800, 0, false, chat.QueueTarget), 1)
+	assertPacketCount(t, packets, protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget), 0)
 }
 
 func TestPublishedSendCannotBecomeStopAfterTurnStarts(t *testing.T) {
@@ -486,7 +524,7 @@ func TestPromptControlsUseCommandsAndNewlineRemainsKeyInput(t *testing.T) {
 	for _, status := range []byte{0, 1, 2} {
 		out := make(chan []byte, 64)
 		model := New(12, 6, out)
-		chat := protocol.AgentChat{Visible: true, Status: status, Prompt: "raw", PromptVisibleRows: 8, InputFocused: true, StopTarget: composerTestStopTarget()}
+		chat := protocol.AgentChat{Visible: true, Status: status, Prompt: "raw", PromptVisibleRows: 8, InputFocused: true, StopTarget: composerTestStopTargetFor(status)}
 		model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("one", "two", "three"), 0, 0, 0, 0, protocol.Selection{}), 700)
 		label := "Send"
 		if status != 0 {
@@ -692,7 +730,7 @@ func TestComposerControlConsumerOnlyActivatesVisibleLabel(t *testing.T) {
 			t.Run(fmt.Sprintf("width%d/status%d", width, status), func(t *testing.T) {
 				out := make(chan []byte, 64)
 				model := New(width, 16, out)
-				chat := protocol.AgentChat{Visible: true, Status: status, Prompt: "draft", PromptVisibleRows: 1, InputFocused: true, DraftAttachmentCount: 2, DraftAttachmentOffer: 0x1122334455667788, StopTarget: composerTestStopTarget()}
+				chat := protocol.AgentChat{Visible: true, Status: status, Prompt: "draft", PromptVisibleRows: 1, InputFocused: true, DraftAttachmentCount: 2, DraftAttachmentOffer: 0x1122334455667788, StopTarget: composerTestStopTargetFor(status)}
 				chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 3}
 				model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("draft"), 0, 0, 0, 0, protocol.Selection{}), 818)
 				p, _ := model.agentPromptPlacement()
@@ -766,18 +804,17 @@ func TestComposerControlConsumerOnlyActivatesVisibleLabel(t *testing.T) {
 	}
 }
 
-func TestComposerQuestionAndAttachmentsStayClickableAcrossWidthChanges(t *testing.T) {
+func TestComposerAttachmentsStayClickableAcrossWidthChanges(t *testing.T) {
 	for _, width := range []uint16{35, 36, 51, 52} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			out := make(chan []byte, 64)
 			model := New(width, 20, out)
-			chat := protocol.AgentChat{Visible: true, Status: 2, Prompt: "draft", PromptVisibleRows: 1, QuestionOffer: 257, QuestionPrompt: "A question", DraftAttachmentCount: 2}
+			chat := protocol.AgentChat{Visible: true, Status: 2, Prompt: "draft", PromptVisibleRows: 1, DraftAttachmentCount: 2}
 			model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("draft"), 0, 0, 0, 0, protocol.Selection{}), 818)
 			for _, action := range []struct {
 				labels []string
 				packet []byte
 			}{
-				{[]string{"Answer question", "Question"}, protocol.EncodeGUIAgentOpenQuestion(257)},
 				{[]string{"Attachments (2)", "+2"}, protocol.EncodeGUIExecuteCommand("agent_draft_attachments")},
 			} {
 				p, _ := model.agentPromptPlacement()
@@ -872,8 +909,11 @@ func TestCompactConversationControlsKeepDraftAndDisplayedTargets(t *testing.T) {
 			model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows(""), 0, 0, 0, 0, protocol.Selection{}), 820)
 			split(&model)
 			frame = ansi.Strip(model.View().Content)
-			if !strings.Contains(frame, "Ask Minga") || !strings.Contains(frame, "Continue") {
+			if !(strings.Contains(frame, "Draft a follow-up") || strings.Contains(frame, "Continue, or tell Minga what to do instead")) || !strings.Contains(frame, "Continue") {
 				t.Fatalf("stopped composer lost its complete placeholder or action: %q", frame)
+			}
+			if strings.Contains(frame, "Queue Next") || strings.Contains(frame, "Steer") || strings.Contains(frame, " · Stop") {
+				t.Fatalf("stopped composer advertises working actions: %q", frame)
 			}
 			x, y := renderedComposerControl(t, model, "Continue")
 			drainOutboundPackets(out)
@@ -890,10 +930,10 @@ func TestTinyParentComposerDisclosesActionsWithoutTakingChildCells(t *testing.T)
 				t.Run(fmt.Sprintf("%dx%d/status%d", width, height, status), func(t *testing.T) {
 					out := make(chan []byte, 64)
 					model := New(40, uint16(height), out)
-					chat := protocol.AgentChat{Visible: true, Status: status, Prompt: "d", PromptVisibleRows: 1, InputFocused: true, StopTarget: composerTestStopTarget()}
+					chat := protocol.AgentChat{Visible: true, Status: status, Prompt: "d", PromptVisibleRows: 1, InputFocused: true, StopTarget: composerTestStopTargetFor(status)}
 					chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 3}
 					if status == 7 {
-						chat.ContinueTarget = chat.StopTarget
+						chat.ContinueTarget = composerTestStopTarget()
 					}
 					model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("d"), 0, 0, 0, 0, protocol.Selection{}), 818)
 					body := model.layout.body
@@ -933,6 +973,9 @@ func TestTinyParentComposerDisclosesActionsWithoutTakingChildCells(t *testing.T)
 					start := model.layout.body.X + p.col - p.prefix
 					controlY := model.layout.body.Y + p.controlsRow
 					x, y := -1, -1
+					// A stopped turn offers only Continue; when that one action
+					// fits, nothing is hidden and Help is not needed.
+					want := protocol.EncodeGUIExecuteCommand("agent_toggle_help")
 					for row := range p.controls.rows {
 						line := ansi.Cut(lines[controlY+row], start, start+p.innerWidth)
 						if strings.ContainsAny(line, "↑↪▶■") {
@@ -944,10 +987,13 @@ func TestTinyParentComposerDisclosesActionsWithoutTakingChildCells(t *testing.T)
 						}
 						if off := strings.Index(line, label); off >= 0 {
 							x, y = start+displayWidth(line[:off]), controlY+row
+						} else if off := strings.Index(line, "Continue"); status == 7 && off >= 0 {
+							x, y = start+displayWidth(line[:off]), controlY+row
+							want = protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)
 						}
 					}
 					if x < 0 {
-						t.Fatal("tiny parent has no discoverable Help control")
+						t.Fatal("tiny parent has no discoverable Help or Continue control")
 					}
 					draft := ansi.Cut(lines[model.layout.body.Y+p.row], model.layout.body.X+p.col, model.layout.body.X+p.col+p.width)
 					if !strings.Contains(draft, "d") {
@@ -960,7 +1006,7 @@ func TestTinyParentComposerDisclosesActionsWithoutTakingChildCells(t *testing.T)
 					}
 					drainOutboundPackets(out)
 					_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))
-					assertPacketCount(t, drainOutboundPackets(out), protocol.EncodeGUIExecuteCommand("agent_toggle_help"), 1)
+					assertPacketCount(t, drainOutboundPackets(out), want, 1)
 				})
 			}
 		}
@@ -979,10 +1025,10 @@ func TestComposerOfferReplacementPublishesNewMouseHandler(t *testing.T) {
 		t.Run(tc.label, func(t *testing.T) {
 			out := make(chan []byte, 128)
 			model := withoutMotion(New(80, 24, out))
-			chat := protocol.AgentChat{Visible: true, Status: tc.status, Prompt: "draft", PromptVisibleRows: 1, InputFocused: true, DraftAttachmentOffer: 12, StopTarget: composerTestStopTarget()}
+			chat := protocol.AgentChat{Visible: true, Status: tc.status, Prompt: "draft", PromptVisibleRows: 1, InputFocused: true, DraftAttachmentOffer: 12, StopTarget: composerTestStopTargetFor(tc.status)}
 			chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 3}
 			if tc.status == 7 {
-				chat.ContinueTarget = chat.StopTarget
+				chat.ContinueTarget = composerTestStopTarget()
 			}
 			chat.PromptPresentation = 818
 			model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("draft"), 0, 0, 0, 0, protocol.Selection{}), 818)
@@ -1069,7 +1115,12 @@ func TestComposerClickDispatchesCommandAcrossCommittedModesAndFocus(t *testing.T
 					model := New(80, 20, out)
 					chat := protocol.AgentChat{
 						Visible: true, Status: status, Prompt: "draft", PromptVisibleRows: 1,
-						PromptVimMode: mode, InputFocused: focused, StopTarget: composerTestStopTarget(),
+						PromptVimMode: mode, InputFocused: focused,
+					}
+					// The BEAM offers a stop target only for a running turn, and a
+					// stop target alone makes the composer draw Stop.
+					if status != 0 {
+						chat.StopTarget = composerTestStopTarget()
 					}
 					model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("draft"), 0, 0, 0, 0, protocol.Selection{}), 819)
 					// Publish the real agent owner while retaining the committed source.

@@ -140,6 +140,7 @@ test "generated opcode constants match schema" {
     try std.testing.expectEqual(@as(u8, 0xB4), opcodes.OP_GUI_OUTPUT_DRAWER);
     try std.testing.expectEqual(@as(u8, 0xB5), opcodes.OP_GUI_QUICKFIX_DRAWER);
     try std.testing.expectEqual(@as(u8, 0xB6), opcodes.OP_GUI_TASK_REVIEW);
+    try std.testing.expectEqual(@as(u8, 0xB7), opcodes.OP_GUI_DROP_RESULT);
     try std.testing.expectEqual(@as(u8, 0x07), opcodes.GUI_ACTION_TOGGLE_PANEL);
     try std.testing.expectEqual(@as(u8, 0x0C), opcodes.GUI_ACTION_OPEN_FILE);
     try std.testing.expectEqual(@as(u8, 0x0F), opcodes.GUI_ACTION_FILE_TREE_COLLAPSE_ALL);
@@ -204,7 +205,7 @@ test "generated opcode constants match schema" {
     try std.testing.expectEqual(@as(u8, 0x69), opcodes.GUI_ACTION_SCROLL_TO_VISUAL_RANK);
     try std.testing.expectEqual(@as(u8, 0x6A), opcodes.GUI_ACTION_AGENT_READ_RETAINED_OUTPUT);
     try std.testing.expectEqual(@as(u8, 0x6B), opcodes.GUI_ACTION_AGENT_COMPOSER_SUBMIT);
-    try std.testing.expectEqual(@as(u8, 0x6C), opcodes.GUI_ACTION_AGENT_OPEN_QUESTION);
+    try std.testing.expectEqual(@as(u8, 0x6C), opcodes.GUI_ACTION_AGENT_QUESTION_ACTION);
     try std.testing.expectEqual(@as(u8, 0x6D), opcodes.GUI_ACTION_AGENT_STOP_TURN);
     try std.testing.expectEqual(@as(u8, 0x6E), opcodes.GUI_ACTION_AGENT_COMPOSER_QUEUE);
     try std.testing.expectEqual(@as(u8, 0x6F), opcodes.GUI_ACTION_AGENT_START_REMEDY);
@@ -224,6 +225,8 @@ test "generated opcode constants match schema" {
     try std.testing.expectEqual(@as(u8, 0x7D), opcodes.GUI_ACTION_QUICKFIX_DRAWER_ACTION);
     try std.testing.expectEqual(@as(u8, 0x7E), opcodes.GUI_ACTION_HOVER_FOCUS);
     try std.testing.expectEqual(@as(u8, 0x7F), opcodes.GUI_ACTION_AGENT_FOLDER_RECOVERY);
+    try std.testing.expectEqual(@as(u8, 0x84), opcodes.GUI_ACTION_DROP_FILES);
+    try std.testing.expectEqual(@as(u8, 0x85), opcodes.GUI_ACTION_INLINE_OBJECT_ACTION);
     try std.testing.expectEqual(@as(u8, 0x80), opcodes.GUI_ACTION_TASK_REVIEW_ACTION);
     try std.testing.expectEqual(@as(u8, 0x81), opcodes.GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE);
 }
@@ -362,6 +365,7 @@ test "protocol re-exports generated opcode constants" {
     try std.testing.expectEqual(opcodes.OP_GUI_OUTPUT_DRAWER, protocol.OP_GUI_OUTPUT_DRAWER);
     try std.testing.expectEqual(opcodes.OP_GUI_QUICKFIX_DRAWER, protocol.OP_GUI_QUICKFIX_DRAWER);
     try std.testing.expectEqual(opcodes.OP_GUI_TASK_REVIEW, protocol.OP_GUI_TASK_REVIEW);
+    try std.testing.expectEqual(opcodes.OP_GUI_DROP_RESULT, protocol.OP_GUI_DROP_RESULT);
     try std.testing.expectEqual(opcodes.GUI_ACTION_TOGGLE_PANEL, protocol.GUI_ACTION_TOGGLE_PANEL);
     try std.testing.expectEqual(opcodes.GUI_ACTION_OPEN_FILE, protocol.GUI_ACTION_OPEN_FILE);
     try std.testing.expectEqual(opcodes.GUI_ACTION_FILE_TREE_COLLAPSE_ALL, protocol.GUI_ACTION_FILE_TREE_COLLAPSE_ALL);
@@ -426,7 +430,7 @@ test "protocol re-exports generated opcode constants" {
     try std.testing.expectEqual(opcodes.GUI_ACTION_SCROLL_TO_VISUAL_RANK, protocol.GUI_ACTION_SCROLL_TO_VISUAL_RANK);
     try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_READ_RETAINED_OUTPUT, protocol.GUI_ACTION_AGENT_READ_RETAINED_OUTPUT);
     try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_COMPOSER_SUBMIT, protocol.GUI_ACTION_AGENT_COMPOSER_SUBMIT);
-    try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_OPEN_QUESTION, protocol.GUI_ACTION_AGENT_OPEN_QUESTION);
+    try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_QUESTION_ACTION, protocol.GUI_ACTION_AGENT_QUESTION_ACTION);
     try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_STOP_TURN, protocol.GUI_ACTION_AGENT_STOP_TURN);
     try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_COMPOSER_QUEUE, protocol.GUI_ACTION_AGENT_COMPOSER_QUEUE);
     try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_START_REMEDY, protocol.GUI_ACTION_AGENT_START_REMEDY);
@@ -446,6 +450,8 @@ test "protocol re-exports generated opcode constants" {
     try std.testing.expectEqual(opcodes.GUI_ACTION_QUICKFIX_DRAWER_ACTION, protocol.GUI_ACTION_QUICKFIX_DRAWER_ACTION);
     try std.testing.expectEqual(opcodes.GUI_ACTION_HOVER_FOCUS, protocol.GUI_ACTION_HOVER_FOCUS);
     try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_FOLDER_RECOVERY, protocol.GUI_ACTION_AGENT_FOLDER_RECOVERY);
+    try std.testing.expectEqual(opcodes.GUI_ACTION_DROP_FILES, protocol.GUI_ACTION_DROP_FILES);
+    try std.testing.expectEqual(opcodes.GUI_ACTION_INLINE_OBJECT_ACTION, protocol.GUI_ACTION_INLINE_OBJECT_ACTION);
     try std.testing.expectEqual(opcodes.GUI_ACTION_TASK_REVIEW_ACTION, protocol.GUI_ACTION_TASK_REVIEW_ACTION);
     try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE, protocol.GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE);
 }
@@ -585,6 +591,7 @@ test "protocol exposes generated opcode declarations" {
         if (!@hasDecl(protocol, "OP_GUI_OUTPUT_DRAWER")) @compileError("missing OP_GUI_OUTPUT_DRAWER");
         if (!@hasDecl(protocol, "OP_GUI_QUICKFIX_DRAWER")) @compileError("missing OP_GUI_QUICKFIX_DRAWER");
         if (!@hasDecl(protocol, "OP_GUI_TASK_REVIEW")) @compileError("missing OP_GUI_TASK_REVIEW");
+        if (!@hasDecl(protocol, "OP_GUI_DROP_RESULT")) @compileError("missing OP_GUI_DROP_RESULT");
         if (!@hasDecl(protocol, "GUI_ACTION_TOGGLE_PANEL")) @compileError("missing GUI_ACTION_TOGGLE_PANEL");
         if (!@hasDecl(protocol, "GUI_ACTION_OPEN_FILE")) @compileError("missing GUI_ACTION_OPEN_FILE");
         if (!@hasDecl(protocol, "GUI_ACTION_FILE_TREE_COLLAPSE_ALL")) @compileError("missing GUI_ACTION_FILE_TREE_COLLAPSE_ALL");
@@ -649,7 +656,7 @@ test "protocol exposes generated opcode declarations" {
         if (!@hasDecl(protocol, "GUI_ACTION_SCROLL_TO_VISUAL_RANK")) @compileError("missing GUI_ACTION_SCROLL_TO_VISUAL_RANK");
         if (!@hasDecl(protocol, "GUI_ACTION_AGENT_READ_RETAINED_OUTPUT")) @compileError("missing GUI_ACTION_AGENT_READ_RETAINED_OUTPUT");
         if (!@hasDecl(protocol, "GUI_ACTION_AGENT_COMPOSER_SUBMIT")) @compileError("missing GUI_ACTION_AGENT_COMPOSER_SUBMIT");
-        if (!@hasDecl(protocol, "GUI_ACTION_AGENT_OPEN_QUESTION")) @compileError("missing GUI_ACTION_AGENT_OPEN_QUESTION");
+        if (!@hasDecl(protocol, "GUI_ACTION_AGENT_QUESTION_ACTION")) @compileError("missing GUI_ACTION_AGENT_QUESTION_ACTION");
         if (!@hasDecl(protocol, "GUI_ACTION_AGENT_STOP_TURN")) @compileError("missing GUI_ACTION_AGENT_STOP_TURN");
         if (!@hasDecl(protocol, "GUI_ACTION_AGENT_COMPOSER_QUEUE")) @compileError("missing GUI_ACTION_AGENT_COMPOSER_QUEUE");
         if (!@hasDecl(protocol, "GUI_ACTION_AGENT_START_REMEDY")) @compileError("missing GUI_ACTION_AGENT_START_REMEDY");
@@ -669,6 +676,8 @@ test "protocol exposes generated opcode declarations" {
         if (!@hasDecl(protocol, "GUI_ACTION_QUICKFIX_DRAWER_ACTION")) @compileError("missing GUI_ACTION_QUICKFIX_DRAWER_ACTION");
         if (!@hasDecl(protocol, "GUI_ACTION_HOVER_FOCUS")) @compileError("missing GUI_ACTION_HOVER_FOCUS");
         if (!@hasDecl(protocol, "GUI_ACTION_AGENT_FOLDER_RECOVERY")) @compileError("missing GUI_ACTION_AGENT_FOLDER_RECOVERY");
+        if (!@hasDecl(protocol, "GUI_ACTION_DROP_FILES")) @compileError("missing GUI_ACTION_DROP_FILES");
+        if (!@hasDecl(protocol, "GUI_ACTION_INLINE_OBJECT_ACTION")) @compileError("missing GUI_ACTION_INLINE_OBJECT_ACTION");
         if (!@hasDecl(protocol, "GUI_ACTION_TASK_REVIEW_ACTION")) @compileError("missing GUI_ACTION_TASK_REVIEW_ACTION");
         if (!@hasDecl(protocol, "GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE")) @compileError("missing GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE");
     }

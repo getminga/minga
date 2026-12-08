@@ -52,7 +52,11 @@ defmodule MingaEditor.Agent.SlashCommand do
       description: "Set thinking level: /thinking [off|low|medium|high]"
     },
     %Command{name: "model", description: "Set the model: /model <name>"},
-    %Command{name: "trust", description: "Manage tool trust: /trust list|revoke <tool>|clear"},
+    %Command{
+      name: "trust",
+      description:
+        "Manage tool trust and command rules: /trust list|revoke <number or tool>|clear"
+    },
     %Command{name: "mcp", description: "Show configured MCP servers and lazy status"},
     %Command{name: "help", description: "Show available slash commands"},
     %Command{name: "plan", description: "Enter plan mode (destructive tools blocked)"},
@@ -79,7 +83,13 @@ defmodule MingaEditor.Agent.SlashCommand do
     },
     %Command{
       name: "compact",
-      description: "Compact conversation context (summarize older turns)"
+      description:
+        "Compact conversation context: summarize older turns, keep recent ones. /compact <instructions> focuses the summary"
+    },
+    %Command{
+      name: "context",
+      description:
+        "Show how full the context is: reported and estimated tokens against the model's window"
     },
     %Command{
       name: "clear-chat",
@@ -99,9 +109,17 @@ defmodule MingaEditor.Agent.SlashCommand do
       name: "memory",
       description: "Show or update memory: /memory, /memory add <text>, /memory clear"
     },
-    %Command{name: "branch", description: "Branch at a turn: /branch <turn_number>"},
+    %Command{
+      name: "branch",
+      description:
+        "Branch at a turn, offering a summary of the work after it: /branch <turn_number> [summary focus]"
+    },
     %Command{name: "branches", description: "List all conversation branches"},
-    %Command{name: "switch", description: "Switch to a branch: /switch <branch_number>"},
+    %Command{
+      name: "switch",
+      description:
+        "Switch to a branch, offering a summary of the one you leave: /switch <branch_number> [summary focus]"
+    },
     %Command{
       name: "login",
       description:
@@ -444,7 +462,8 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp dispatch(state, "instructions", _args, _config_dir), do: {:ok, do_instructions(state)}
   defp dispatch(state, "system-prompt", _args, _config_dir), do: {:ok, do_system_prompt(state)}
   defp dispatch(state, "budget", args, _config_dir), do: do_budget(state, args)
-  defp dispatch(state, "compact", _args, _config_dir), do: do_compact(state)
+  defp dispatch(state, "compact", args, _config_dir), do: do_compact(state, args)
+  defp dispatch(state, "context", _args, _config_dir), do: do_context(state)
 
   defp dispatch(state, "clear-chat", _args, _config_dir),
     do: {:ok, AgentCommands.clear_chat_display(state)}
@@ -646,39 +665,134 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec do_trust_parts([String.t()], state()) :: {:ok, state()} | {:error, String.t()}
   defp do_trust_parts(["list"], state) do
     with {:ok, session} <- require_session(state) do
-      # minga:allow-blocking — Editor, user-run /trust list; one-shot read
-      trust = Session.list_tool_trust(session)
-      {:ok, emit_system_message(state, trust_list_message(trust))}
+      {:ok, emit_system_message(state, trust_list_message(trust_entries(session)))}
     end
   end
 
   defp do_trust_parts(["revoke", name], state) do
     with {:ok, session} <- require_session(state) do
-      tool_name = String.trim(name)
-      :ok = Session.revoke_tool_trust(session, tool_name)
-      {:ok, emit_system_message(state, "Trust cleared for #{tool_name}")}
+      name = String.trim(name)
+
+      case Integer.parse(name) do
+        {number, ""} -> revoke_numbered(state, session, number)
+        _tool_name -> revoke_tool(state, session, name)
+      end
     end
   end
 
   defp do_trust_parts(["clear"], state) do
     with {:ok, session} <- require_session(state) do
       :ok = Session.revoke_tool_trust(session, :all)
-      {:ok, emit_system_message(state, "All tool trust cleared")}
+
+      {:ok,
+       emit_system_message(
+         state,
+         "All session trust cleared. Rules saved for this project stay; remove them with /trust revoke <number>."
+       )}
     end
   end
 
-  defp do_trust_parts(_parts, _state), do: {:error, "Usage: /trust list|revoke <tool-name>|clear"}
+  defp do_trust_parts(_parts, _state),
+    do: {:error, "Usage: /trust list|revoke <number or tool-name>|clear"}
 
-  @spec trust_list_message(%{String.t() => Session.trust_scope()}) :: String.t()
-  defp trust_list_message(trust) when map_size(trust) == 0, do: "No trusted tools"
+  @typep trust_entry ::
+           {:session, String.t(), Session.trust_scope()}
+           | {:project, String.t(), MingaAgent.ShellRules.Rule.t()}
 
-  defp trust_list_message(trust) do
-    entries =
-      trust
-      |> Enum.sort_by(fn {name, _scope} -> name end)
-      |> Enum.map_join(", ", fn {name, scope} -> "#{name} (#{scope})" end)
+  # Session trust (tools, exact commands and command rules) then the rules saved for this project, in a stable order
+  # so `/trust revoke <number>` names what `/trust list` showed.
+  @spec trust_entries(pid()) :: [trust_entry()]
+  defp trust_entries(session) do
+    # minga:allow-blocking — Editor, user-run /trust; one-shot read
+    session_entries =
+      session
+      |> Session.list_tool_trust()
+      |> Enum.sort_by(fn {key, _scope} -> key end)
+      |> Enum.map(fn {key, scope} -> {:session, key, scope} end)
 
-    "Trusted tools: #{entries}\nTurn trust is cleared when the current response finishes or errors."
+    # minga:allow-blocking — Editor, user-run /trust; one-shot read
+    project_entries =
+      case Session.source_project_root(session) do
+        root when is_binary(root) ->
+          case MingaAgent.ProjectRules.load(root) do
+            {:ok, rules} -> Enum.map(rules, &{:project, root, &1})
+            {:error, _reason} -> []
+          end
+
+        nil ->
+          []
+      end
+
+    session_entries ++ project_entries
+  end
+
+  @spec revoke_numbered(state(), pid(), integer()) :: {:ok, state()} | {:error, String.t()}
+  defp revoke_numbered(state, session, number) do
+    case Enum.at(trust_entries(session), number - 1) do
+      _missing when number < 1 ->
+        {:error, "No trust entry #{number}. /trust list shows the numbers."}
+
+      {:session, key, _scope} ->
+        :ok = Session.revoke_tool_trust(session, key)
+        {:ok, emit_system_message(state, "Trust cleared for #{trust_name(key)}")}
+
+      {:project, root, rule} ->
+        # minga:allow-blocking — Editor, user-run /trust revoke; one-shot write through the rules file's owner
+        case MingaAgent.ProjectRules.remove(root, rule) do
+          {:ok, _left} ->
+            {:ok,
+             emit_system_message(
+               state,
+               "Removed from this project: #{MingaAgent.ShellRules.Rule.describe(rule)}"
+             )}
+
+          {:error, reason} ->
+            {:error, "Could not remove the rule: #{inspect(reason)}"}
+        end
+
+      nil ->
+        {:error, "No trust entry #{number}. /trust list shows the numbers."}
+    end
+  end
+
+  @spec revoke_tool(state(), pid(), String.t()) :: {:ok, state()}
+  defp revoke_tool(state, session, tool_name) do
+    :ok = Session.revoke_tool_trust(session, tool_name)
+    {:ok, emit_system_message(state, "Trust cleared for #{tool_name}")}
+  end
+
+  @spec trust_list_message([trust_entry()]) :: String.t()
+  defp trust_list_message([]), do: "No trusted tools or command rules"
+
+  defp trust_list_message(entries) do
+    lines =
+      entries
+      |> Enum.with_index(1)
+      |> Enum.map_join("\n", fn {entry, number} -> "#{number}. #{trust_entry_line(entry)}" end)
+
+    "Trusted:\n#{lines}\nTurn trust is cleared when the current response finishes or errors. " <>
+      "Remove one with /trust revoke <number>."
+  end
+
+  @spec trust_entry_line(trust_entry()) :: String.t()
+  defp trust_entry_line({:session, key, scope}), do: "#{trust_name(key)} (#{scope})"
+
+  defp trust_entry_line({:project, _root, rule}),
+    do: "#{MingaAgent.ShellRules.Rule.describe(rule)} (always, this project)"
+
+  # A command rule's key is data, so it is listed by what it trusts.
+  @spec trust_name(String.t()) :: String.t()
+  defp trust_name(key) do
+    with :error <- MingaAgent.ShellRules.Rule.from_key(key),
+         :error <- MingaAgent.Session.TurnExecution.shell_access_key(key) do
+      key
+    else
+      {:ok, rule} ->
+        "commands like #{MingaAgent.ShellRules.Rule.describe(rule)}"
+
+      {:ok, command, access} ->
+        "shell:#{command} #{MingaAgent.Tools.SandboxPolicy.Access.describe(access, nil)}"
+    end
   end
 
   @spec do_help(state()) :: state()
@@ -1005,7 +1119,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     :exit, _ -> ""
   end
 
-  @spec do_compact(state()) :: {:ok, state()} | {:error, String.t()}
+  @spec do_compact(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   @spec do_continue(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_continue(state) do
     session = MingaEditor.State.Conversations.session(state)
@@ -1197,13 +1311,16 @@ defmodule MingaEditor.Agent.SlashCommand do
     Session.get_provider(session_pid)
   end
 
-  defp do_compact(state) do
+  # The Session shows the running line, then the summary or the failure, in the transcript, so
+  # the editor only starts the compaction and never waits on the model.
+  defp do_compact(state, args) do
     session = MingaEditor.State.Conversations.session(state)
+    focus = if String.trim(args) == "", do: nil, else: String.trim(args)
 
     if is_pid(session) do
-      case Session.compact(session) do
-        {:ok, info} ->
-          {:ok, NoticeWorkflow.publish(state, info)}
+      case Session.compact(session, focus: focus, await: false) do
+        :ok ->
+          {:ok, state}
 
         # The conversation can only be read here. It has said so in its transcript and on its card.
         {:error, {:conversation_read_only, _line}} ->
@@ -1215,7 +1332,70 @@ defmodule MingaEditor.Agent.SlashCommand do
     else
       {:error, "No active agent session"}
     end
+  catch
+    :exit, _reason -> {:error, "The agent session did not answer."}
   end
+
+  @spec do_context(state()) :: {:ok, state()} | {:error, String.t()}
+  defp do_context(state) do
+    session = MingaEditor.State.Conversations.session(state)
+
+    if is_pid(session) do
+      # minga:allow-blocking — Editor, user-run slash command; the Session answers from its own state
+      {:ok, emit_system_message(state, context_report(Session.context_usage(session)))}
+    else
+      {:error, "No active agent session"}
+    end
+  catch
+    :exit, _reason -> {:error, "The agent session did not answer."}
+  end
+
+  @doc "The breakdown `/context` shows: the total against the window, its reported and estimated parts, and the compaction threshold."
+  @spec context_report(Session.context_usage()) :: String.t()
+  def context_report(usage) do
+    total =
+      case usage.context_window do
+        nil ->
+          "Context: #{delimit(usage.tokens)} tokens. This model's context limit is unknown, so automatic compaction cannot run."
+
+        window ->
+          "Context: #{delimit(usage.tokens)} of #{delimit(window)} tokens (#{div(usage.tokens * 100, window)}%)."
+      end
+
+    parts =
+      if usage.reported? do
+        "#{delimit(usage.reported_tokens)} reported by the provider for the last response, plus #{delimit(usage.estimated_tokens)} estimated for #{plural(usage.estimated_messages, "newer message")}."
+      else
+        "All #{delimit(usage.tokens)} are estimated (characters / 4) across #{plural(usage.messages, "message")}, because no provider-reported usage is current."
+      end
+
+    threshold =
+      case {usage.compacts_above, usage.auto_compaction?} do
+        {nil, _enabled} ->
+          nil
+
+        {above, true} ->
+          "Compacts automatically above #{delimit(above)} tokens (#{delimit(usage.reserve_tokens)} reserved for the response)."
+
+        {above, false} ->
+          "Automatic compaction is off; /compact would make room above #{delimit(above)} tokens."
+      end
+
+    [total, parts, threshold] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
+  end
+
+  @spec delimit(non_neg_integer()) :: String.t()
+  defp delimit(n) do
+    n
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+    |> String.reverse()
+  end
+
+  @spec plural(non_neg_integer(), String.t()) :: String.t()
+  defp plural(1, noun), do: "1 #{noun}"
+  defp plural(n, noun), do: "#{n} #{noun}s"
 
   @spec do_memory(state(), String.t(), String.t() | nil) :: {:ok, state()} | {:error, String.t()}
   defp do_memory(state, "", config_dir),
@@ -1251,10 +1431,9 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp do_branch(_state, ""), do: {:error, "Usage: /branch <turn_number>"}
 
   defp do_branch(state, args) do
-    with {:ok, session} <- require_session(state),
-         {:ok, turn_index} <- parse_int(args, "Invalid turn number. Use /branch <number>"),
-         {:ok, message} <- Session.branch_at(session, turn_index) do
-      {:ok, emit_system_message(state, message)}
+    with {:ok, turn_index, focus} <-
+           parse_branch_args(args, "Invalid turn number. Use /branch <number>") do
+      offer_branch_move(state, {:turn, turn_index}, focus)
     end
   end
 
@@ -1275,12 +1454,76 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp do_switch_branch(_state, ""), do: {:error, "Usage: /switch <branch_number>"}
 
   defp do_switch_branch(state, args) do
-    with {:ok, session} <- require_session(state),
-         {:ok, idx} <- parse_int(args, "Invalid branch number. Use /branches to list.") do
-      case Session.switch_branch(session, idx) do
-        :ok -> {:ok, emit_system_message(state, "Switched to branch #{idx}.")}
-        {:error, reason} -> {:error, "Could not switch: #{ErrorWords.describe(reason)}"}
+    with {:ok, idx, focus} <-
+           parse_branch_args(args, "Invalid branch number. Use /branches to list.") do
+      offer_branch_move(state, {:branch, idx}, focus)
+    end
+  end
+
+  # pi's /tree offer: leaving a branch with work on it asks whether to carry that work over as a
+  # summary. Text after the number is the summary's focus and skips the question.
+  @spec offer_branch_move(state(), Session.branch_target(), String.t() | nil) ::
+          {:ok, state()} | {:error, String.t()}
+  defp offer_branch_move(state, target, focus) do
+    with {:ok, session} <- require_session(state) do
+      # minga:allow-blocking — Editor, user-run /branch or /switch; one-shot read
+      case {focus, Session.branch_leaving(session, target)} do
+        {focus, _leaving} when is_binary(focus) ->
+          move_branch(state, target, summarize: true, instructions: focus)
+
+        {nil, {:ok, leaving}} when leaving > 0 ->
+          {:ok, MingaEditor.UI.Picker.BranchSummarySource.open(state, target, leaving)}
+
+        {nil, {:ok, 0}} ->
+          move_branch(state, target, [])
+
+        {nil, {:error, reason}} ->
+          {:error, branch_error(target, reason)}
       end
+    end
+  end
+
+  @doc """
+  Moves the agent conversation to another branch, with or without a summary of the branch being left.
+
+  A move that waits for its summary or a `PreBranchSwitch` hook reports itself in the transcript, so only an immediate move is announced here.
+  """
+  @spec move_branch(state(), Session.branch_target(), [Session.branch_option()]) ::
+          {:ok, state()} | {:error, String.t()}
+  def move_branch(state, target, opts) do
+    with {:ok, session} <- require_session(state) do
+      case {target, branch_move(session, target, opts)} do
+        {_target, {:ok, :started}} -> {:ok, state}
+        {{:turn, _turn}, {:ok, message}} -> {:ok, emit_system_message(state, message)}
+        {{:branch, idx}, :ok} -> {:ok, emit_system_message(state, "Switched to branch #{idx}.")}
+        {target, {:error, reason}} -> {:error, branch_error(target, reason)}
+      end
+    end
+  end
+
+  @spec branch_move(pid(), Session.branch_target(), [Session.branch_option()]) :: term()
+  defp branch_move(session, {:turn, turn}, opts), do: Session.branch_at(session, turn, opts)
+  defp branch_move(session, {:branch, idx}, opts), do: Session.switch_branch(session, idx, opts)
+
+  @spec branch_error(Session.branch_target(), term()) :: String.t()
+  defp branch_error({:turn, _turn}, reason) when is_binary(reason), do: reason
+
+  defp branch_error({:turn, _turn}, reason),
+    do: "Could not branch: #{ErrorWords.describe(reason)}"
+
+  defp branch_error({:branch, _idx}, reason),
+    do: "Could not switch: #{ErrorWords.describe(reason)}"
+
+  @spec parse_branch_args(String.t(), String.t()) ::
+          {:ok, integer(), String.t() | nil} | {:error, String.t()}
+  defp parse_branch_args(args, error_message) do
+    case Integer.parse(String.trim(args)) do
+      {n, rest} ->
+        focus = String.trim(rest)
+        {:ok, n, if(focus == "", do: nil, else: focus)}
+
+      :error ->
+        {:error, error_message}
     end
   end
 
@@ -1292,14 +1535,6 @@ defmodule MingaEditor.Agent.SlashCommand do
       {:ok, session}
     else
       {:error, "No active agent session"}
-    end
-  end
-
-  @spec parse_int(String.t(), String.t()) :: {:ok, integer()} | {:error, String.t()}
-  defp parse_int(str, error_message) do
-    case Integer.parse(String.trim(str)) do
-      {n, _} -> {:ok, n}
-      :error -> {:error, error_message}
     end
   end
 

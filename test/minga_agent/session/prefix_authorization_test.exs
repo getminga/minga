@@ -27,6 +27,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   @source {:extension, :prefix_authority_fixture}
 
   setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  setup do
     Advice.reset()
     on_exit(&Advice.reset/0)
     :ok
@@ -369,7 +373,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.send_prompt(session, "write once")
     assert_receive {:before_start, worker}, @timeout
     assert {:error, :request_active} = Session.activate_skill(session, "selected")
-    assert {:error, :request_active} = Session.set_model(session, "openai:other-model")
+    # A model switch while busy is accepted and queued (see ModelSwitchSessionTest).
     selection = Session.editor_snapshot(session).model_selection
     assert {:error, :request_active} = Session.set_thinking_level(session, "low")
     assert Session.editor_snapshot(session).model_selection == selection
@@ -738,7 +742,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
              Options.set(context.options_name, :agent_tool_permissions, %{"shell" => :ask})
 
     {folder, launch, view} = pinned_task_view(context)
-    command = "awk 'BEGIN { for (i = 0; i < 40000; i++) printf \"x\" }'; exit 42"
+    command = "awk 'BEGIN { for (i = 0; i < 4000; i++) print \"xxxxxxxxx\" }'; exit 42"
 
     session =
       start_session(context,
@@ -1527,7 +1531,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert {:ok, _} = Options.set(context.options_name, :agent_tool_permissions, permissions)
 
     config = %MingaAgent.Config{
-      compaction_threshold: nil,
       tool_approval: Options.get(context.options_name, :agent_tool_approval),
       tool_permissions: permissions,
       destructive_tools: Options.get(context.options_name, :agent_destructive_tools),
@@ -1608,7 +1611,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     end
 
     config = %MingaAgent.Config{
-      compaction_threshold: nil,
       tool_approval: Options.get(context.options_name, :agent_tool_approval),
       tool_permissions: Options.get(context.options_name, :agent_tool_permissions),
       destructive_tools: Options.get(context.options_name, :agent_destructive_tools),
@@ -2706,7 +2708,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   defp approval_config(context, fields) do
     struct!(
       %MingaAgent.Config{
-        compaction_threshold: nil,
         tool_approval: Options.get(context.options_name, :agent_tool_approval),
         tool_permissions: Options.get(context.options_name, :agent_tool_permissions),
         destructive_tools: Options.get(context.options_name, :agent_destructive_tools)

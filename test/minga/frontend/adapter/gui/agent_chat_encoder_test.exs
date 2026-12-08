@@ -117,6 +117,52 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(%AgentChat{visible?: true}), 0x10) == nil
     end
 
+    test "context usage section carries the BEAM's label and detail, and is omitted before any context" do
+      usage = {"62k / 200k context · 31%", "58,000 reported by the provider + 4,000 estimated"}
+
+      payload = section!(encode(%AgentChat{visible?: true, context_usage: usage}), 0x13)
+      {label, detail} = usage
+
+      assert payload ==
+               <<byte_size(label)::16, label::binary, byte_size(detail)::16, detail::binary>>
+
+      assert section!(encode(%AgentChat{visible?: true}), 0x13) == nil
+    end
+
+    test "question card encodes the whole option and removes the offer when resolved" do
+      option = %{
+        label: "Choose λ",
+        description: "A long description\nwith a second line.",
+        recommended: true,
+        checked: true
+      }
+
+      card = %Minga.RenderModel.UI.QuestionCard{
+        offer: 90_000_000_001,
+        focused: true,
+        steps: [{"Where", true}, {"When", false}],
+        prompt: "Where?",
+        multi_select: true,
+        options: [option],
+        highlight: 1,
+        typed: "é",
+        editing: true,
+        cursor: 1,
+        submit_label: "Submit"
+      }
+
+      model = %AgentChat{visible?: true, pending_question: card, prompt: "draft"}
+
+      assert <<90_000_000_001::64, 1, 0, 2, 5::16, "Where", 1, 4::16, "When", 0, 6::16, "Where?",
+               1, 1, 9::16, "Choose λ", 38::16, "A long description\nwith a second line.", 1, 1,
+               1, 2::16, "é", 1, 1::16, 6::16, "Submit", 0::16>> =
+               section!(encode(model), 0x0B)
+
+      {_, caches} = AgentChatEncoder.encode(model, Caches.new())
+      {resolved, _} = AgentChatEncoder.encode(%{model | pending_question: nil}, caches)
+      assert section!(resolved, 0x0B) == nil
+    end
+
     test "header carries the status byte" do
       for {status, byte} <- [
             {:idle, 0},
@@ -198,8 +244,16 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
   end
 
   describe "prompt completion section" do
-    test "encodes slash candidates with names and descriptions" do
-      candidates = for i <- 1..25, do: {"candidate-#{i}.", "desc #{i}"}
+    test "encodes each candidate's name, detail, id and tag, then the note" do
+      candidates = [
+        %PromptCompletion.Candidate{
+          id: "macos/Sources/Views/Agent/AgentPromptView.swift",
+          name: "AgentPromptView.swift",
+          detail: "macos/Sources/Views/Agent",
+          tag: "open"
+        },
+        %PromptCompletion.Candidate{id: "help", name: "/help", detail: "Show help"}
+      ]
 
       binary =
         encode(%AgentChat{
@@ -207,33 +261,34 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
           prompt_completion: %PromptCompletion{
             type: :slash,
             candidates: candidates,
-            selected: 3,
+            selected: 1,
             anchor_line: 1,
-            anchor_col: 2
+            anchor_col: 2,
+            note: "+40 more"
           }
         })
 
-      <<1::8, type::8, selected::8, anchor_line::16, anchor_col::16, count::8, _rest::binary>> =
-        section!(binary, 0x07)
+      <<1::8, 1::8, 1::8, 1::16, 2::16, 2::8, rows::binary>> = section!(binary, 0x07)
 
-      assert type == 1
-      assert selected == 3
-      assert anchor_line == 1
-      assert anchor_col == 2
-      assert count == 25
+      assert decode_rows(rows, 2) == {
+               [
+                 {"AgentPromptView.swift", "macos/Sources/Views/Agent",
+                  "macos/Sources/Views/Agent/AgentPromptView.swift", "open"},
+                 {"/help", "Show help", "help", ""}
+               ],
+               "+40 more"
+             }
     end
 
-    test "encodes bare-name mention candidates with empty descriptions" do
+    test "a bare @ with nothing likely is visible with only its note" do
       binary =
         encode(%AgentChat{
           visible?: true,
-          prompt_completion: %PromptCompletion{type: :mention, candidates: ["alpha", "beta"]}
+          prompt_completion: %PromptCompletion{type: :mention, note: "Type to search files"}
         })
 
-      <<1::8, 0::8, 0::8, 0::16, 0::16, 2::8, nlen::16, name::binary-size(nlen), 0::16,
-        _rest::binary>> = section!(binary, 0x07)
-
-      assert name == "alpha"
+      assert section!(binary, 0x07) ==
+               <<1, 0, 0, 0::16, 0::16, 0, 20::16, "Type to search files">>
     end
 
     test "empty candidates encode as not visible" do
@@ -249,6 +304,17 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
     test "nil completion encodes as not visible" do
       assert section!(encode(%AgentChat{visible?: true}), 0x07) == <<0::8>>
     end
+  end
+
+  defp decode_rows(<<len::16, note::binary-size(len)>>, 0), do: {[], note}
+
+  defp decode_rows(
+         <<nlen::16, name::binary-size(nlen), dlen::16, detail::binary-size(dlen), ilen::16,
+           id::binary-size(ilen), tlen::16, tag::binary-size(tlen), rest::binary>>,
+         count
+       ) do
+    {rows, note} = decode_rows(rest, count - 1)
+    {[{name, detail, id, tag} | rows], note}
   end
 
   describe "pending approval section" do
@@ -289,11 +355,43 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
         body = AgentChatMessageCodec.encode_message_body({:approval_tool_call, approval})
 
         assert <<0x09, 0, 9::16, "edit_file", 6::16, "app.ex", 4::16, "tc-7", 9::16, "session-A",
-                 9::16, "request-B", ^byte::8, 2::16, 4::16, "-old", 4::16, "+new">> = body
+                 9::16, "request-B", ^byte::8, 2::16, 4::16, "-old", 4::16, "+new", 0::16, 0::16,
+                 0>> = body
 
         assert AgentChatMessageCodec.resident_entry_size({7, {:approval_tool_call, approval}}) ==
                  8 + byte_size(body)
       end
+    end
+
+    test "carries the access lines, the rule text and the card's actions after the preview" do
+      approval = %ApprovalView{
+        name: "shell",
+        summary: "Run `gh pr view 1`?",
+        tool_call_id: "tc-7",
+        session_id: "session-A",
+        request_id: "request-B",
+        preview_kind: :command,
+        preview_lines: ["$ gh pr view 1"],
+        access_lines: ["Network access", "Why: read the PR"],
+        rule_text: "`gh pr view` with network",
+        actions: [
+          %{key: "y", decision: :approve, label: "Approve once"},
+          %{key: "l", decision: :approve_rule_session, label: "Trust it"},
+          %{key: "a", decision: :approve_rule_project, label: "Always for this project"},
+          %{key: "n", decision: :reject, label: "Deny"},
+          %{key: "s", decision: :approve_session, label: "Session"},
+          %{key: "t", decision: :approve_turn, label: "Turn"}
+        ]
+      }
+
+      body = AgentChatMessageCodec.encode_message_body({:approval_tool_call, approval})
+
+      assert <<0x09, 0, 5::16, "shell", 19::16, "Run `gh pr view 1`?", 4::16, "tc-7", 9::16,
+               "session-A", 9::16, "request-B", 2, 1::16, 14::16, "$ gh pr view 1", 2::16, 14::16,
+               "Network access", 16::16, "Why: read the PR", 25::16, "`gh pr view` with network",
+               6, 1, "y", 1, 12::16, "Approve once", 1, "l", 5, 8::16, "Trust it", 1, "a", 6,
+               23::16, "Always for this project", 1, "n", 4, 4::16, "Deny", 1, "s", 2, 7::16,
+               "Session", 1, "t", 3, 4::16, "Turn">> = body
     end
 
     test "rejects each overflowing identity instead of truncating a control target" do

@@ -4135,6 +4135,7 @@ struct CommandDispatcherStagingTests {
             case .agentDesktopNotification: events.append("agent-desktop-notification")
             case .nativeFileLocationAction: events.append("native-file-location")
             case .needsYouCountChanged: events.append("needs-you-count")
+            case .dropResult: events.append("drop-result")
             }
         }
         gui.frontendExtensions.register(

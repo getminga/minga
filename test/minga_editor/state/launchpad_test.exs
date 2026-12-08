@@ -212,6 +212,51 @@ defmodule MingaEditor.State.LaunchpadTest do
     end
   end
 
+  test "a cold project Home with no open buffer learns the repository's real status", %{
+    tmp_dir: dir
+  } do
+    registry = :"home_git_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+    Minga.Git.Stub.set_root(dir, dir)
+    Minga.Git.Stub.set_branch(dir, "main")
+    entry = %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    Minga.Git.Stub.set_status(dir, [entry])
+    at = System.system_time(:second) - 7_500
+    Minga.Git.Stub.set_head_commit(dir, String.duplicate("1", 40), "Fixture commit", at)
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(dir) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(dir)
+    end)
+
+    launchpad =
+      Launchpad.new(
+        project_root: dir,
+        place: :project,
+        recents: ["lib/a.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^dir,
+                      branch: "main",
+                      entries: [^entry],
+                      last_commit_at: ^at
+                    } = event}
+
+    expected = %{branch: "main", changed: 1, last_commit_at: at}
+    assert Launchpad.accept_git(launchpad, event).git == expected
+
+    assert Launchpad.new(project_root: dir, place: :project, recents: [], projects: []).git ==
+             expected
+  end
+
   describe "accept_git/2" do
     test "takes the branch and change count of the repository the root is in" do
       event = %Minga.Events.GitStatusEvent{

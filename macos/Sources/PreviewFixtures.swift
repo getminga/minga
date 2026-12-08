@@ -167,13 +167,13 @@ public enum PreviewFixtures {
                 Wire.EmptyStateItem(kind: 1, id: "recent-2", label: "retry.ex", detail: "lib/minga_agent", jumpKey: "2", chord: "", icon: "\u{E62D}", iconColorRGB: 0xA074C4),
                 Wire.EmptyStateItem(kind: 1, id: "recent-3", label: "ContentView.swift", detail: "macos/Sources", jumpKey: "3", chord: "", icon: "\u{E755}", iconColorRGB: 0xF05138),
             ], empty: "Nothing opened here yet."),
-            Wire.EmptyStateSection(sectionId: 5, title: "Minga tasks", items: [
+            Wire.EmptyStateSection(sectionId: 5, title: "Minga agents", items: [
                 Wire.EmptyStateItem(kind: 5, id: "task-3", label: "Add tests for the usage-limit classifier", detail: "Needs you", jumpKey: "", chord: "", icon: "", iconColorRGB: 0, state: "needs_you"),
                 Wire.EmptyStateItem(kind: 5, id: "task-4", label: "Update the agent docs for the Spine", detail: "Done · 2 files to review", jumpKey: "", chord: "", icon: "", iconColorRGB: 0, state: "done"),
             ]),
             Wire.EmptyStateSection(sectionId: 6, title: "Next", items: [
                 Wire.EmptyStateItem(kind: 2, id: "action-project_find_file", label: "Find a file", detail: "", jumpKey: "", chord: "SPC SPC", icon: "", iconColorRGB: 0),
-                Wire.EmptyStateItem(kind: 2, id: "action-agent_new_session", label: "New task", detail: "", jumpKey: "", chord: "SPC a n", icon: "", iconColorRGB: 0),
+                Wire.EmptyStateItem(kind: 2, id: "action-agent_new_task", label: "New background agent", detail: "", jumpKey: "", chord: "SPC a t", icon: "", iconColorRGB: 0),
                 Wire.EmptyStateItem(kind: 2, id: "action-toggle_file_tree", label: "File tree", detail: "", jumpKey: "", chord: "SPC o p", icon: "", iconColorRGB: 0),
                 Wire.EmptyStateItem(kind: 2, id: "action-project_switch", label: "Switch project", detail: "", jumpKey: "", chord: "SPC p p", icon: "", iconColorRGB: 0),
             ]),

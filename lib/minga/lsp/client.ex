@@ -1144,7 +1144,16 @@ defmodule Minga.LSP.Client do
         convert_diagnostic(raw, uri, state)
       end)
 
-    Diagnostics.publish(state.diagnostics, state.server_config.name, uri, diagnostics)
+    source = {state.server_config.name, self()}
+
+    # Servers may send a final empty notification for a closed document.
+    # It removes findings but must not retain a checked receipt for an unowned URI.
+    if diagnostics == [] and not Map.has_key?(state.open_documents, uri) do
+      Diagnostics.clear(state.diagnostics, source, uri)
+    else
+      Diagnostics.publish(state.diagnostics, source, uri, diagnostics)
+    end
+
     state
   end
 
@@ -1402,7 +1411,7 @@ defmodule Minga.LSP.Client do
   @spec close_document(State.t(), String.t()) :: State.t()
   defp close_document(state, uri) do
     send_notification(state, "textDocument/didClose", %{"textDocument" => %{"uri" => uri}})
-    Diagnostics.clear(state.diagnostics, state.server_config.name, uri)
+    Diagnostics.clear(state.diagnostics, {state.server_config.name, self()}, uri)
     %{state | open_documents: Map.delete(state.open_documents, uri)}
   end
 

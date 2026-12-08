@@ -20,7 +20,8 @@ defmodule MingaAgent.Hooks.Dispatcher do
   @type runner :: (Hook.t(), map() -> Result.t())
 
   @doc "Runs all matching hooks for an event in registration order."
-  @spec dispatch(Hook.event(), [Hook.t()], map(), keyword()) :: :ok | {:error, Result.t()}
+  @spec dispatch(Hook.event(), [Hook.t()], map(), keyword()) ::
+          :ok | {:summary, String.t()} | {:error, Result.t()}
   def dispatch(event, hooks, payload_map, opts \\ [])
       when is_atom(event) and is_list(hooks) and is_map(payload_map) and is_list(opts) do
     runner_override = Keyword.get(opts, :runner)
@@ -106,12 +107,40 @@ defmodule MingaAgent.Hooks.Dispatcher do
     dispatch(:user_prompt_submit, hooks, payload_map, Keyword.put(opts, :veto_capable, true))
   end
 
-  @doc "Runs all matching `PreCompact` hooks (veto-capable)."
-  @spec pre_compact([Hook.t()], map()) :: :ok | {:error, Result.t()}
-  @spec pre_compact([Hook.t()], map(), keyword()) :: :ok | {:error, Result.t()}
+  @doc """
+  Runs all matching `PreCompact` hooks (veto-capable).
+
+  A veto cancels the compaction. The first module hook that returns `{:summary, text}` supplies the summary, and later hooks do not run.
+  """
+  @spec pre_compact([Hook.t()], map()) :: :ok | {:summary, String.t()} | {:error, Result.t()}
+  @spec pre_compact([Hook.t()], map(), keyword()) ::
+          :ok | {:summary, String.t()} | {:error, Result.t()}
   def pre_compact(hooks, payload_map, opts \\ [])
       when is_list(hooks) and is_map(payload_map) do
     dispatch(:pre_compact, hooks, payload_map, Keyword.put(opts, :veto_capable, true))
+  end
+
+  @doc """
+  Runs all matching `PreBranchSwitch` hooks (veto-capable).
+
+  A veto cancels the move to another branch. When the user asked for a summary of the branch being left, the first module hook that returns `{:summary, text}` supplies it, and later hooks do not run.
+  """
+  @spec pre_branch_switch([Hook.t()], map()) ::
+          :ok | {:summary, String.t()} | {:error, Result.t()}
+  @spec pre_branch_switch([Hook.t()], map(), keyword()) ::
+          :ok | {:summary, String.t()} | {:error, Result.t()}
+  def pre_branch_switch(hooks, payload_map, opts \\ [])
+      when is_list(hooks) and is_map(payload_map) do
+    dispatch(:pre_branch_switch, hooks, payload_map, Keyword.put(opts, :veto_capable, true))
+  end
+
+  @doc "Runs all matching `CompactFailed` hooks (notification-only)."
+  @spec compact_failed([Hook.t()], map()) :: :ok
+  @spec compact_failed([Hook.t()], map(), keyword()) :: :ok
+  def compact_failed(hooks, payload_map, opts \\ [])
+      when is_list(hooks) and is_map(payload_map) do
+    dispatch(:compact_failed, hooks, payload_map, Keyword.put(opts, :veto_capable, false))
+    :ok
   end
 
   @doc "Runs all matching `Notification` hooks (notification-only)."
@@ -124,7 +153,7 @@ defmodule MingaAgent.Hooks.Dispatcher do
   end
 
   @spec run_matching_hooks([Hook.t()], Hook.event(), map(), runner() | nil, boolean()) ::
-          :ok | {:error, Result.t()}
+          :ok | {:summary, String.t()} | {:error, Result.t()}
   defp run_matching_hooks([], _event, _payload_map, _runner_override, _veto_capable), do: :ok
 
   defp run_matching_hooks([hook | rest], event, payload_map, runner_override, veto_capable) do
@@ -132,6 +161,10 @@ defmodule MingaAgent.Hooks.Dispatcher do
     broadcast(:started, event, hook, payload_map, nil)
 
     case runner.(hook, payload_map) do
+      %Result{status: :allow, summary: summary} = result when is_binary(summary) ->
+        broadcast(:allowed, event, hook, payload_map, result)
+        {:summary, summary}
+
       %Result{status: :allow} = result ->
         broadcast(:allowed, event, hook, payload_map, result)
         run_matching_hooks(rest, event, payload_map, runner_override, veto_capable)

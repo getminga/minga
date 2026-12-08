@@ -94,11 +94,13 @@ const (
 type AgentApprovalDecision uint8
 
 const (
-	AgentApprovalDecisionUnknown        AgentApprovalDecision = 0
-	AgentApprovalDecisionApprove        AgentApprovalDecision = 1
-	AgentApprovalDecisionApproveSession AgentApprovalDecision = 2
-	AgentApprovalDecisionApproveTurn    AgentApprovalDecision = 3
-	AgentApprovalDecisionReject         AgentApprovalDecision = 4
+	AgentApprovalDecisionUnknown            AgentApprovalDecision = 0
+	AgentApprovalDecisionApprove            AgentApprovalDecision = 1
+	AgentApprovalDecisionApproveSession     AgentApprovalDecision = 2
+	AgentApprovalDecisionApproveTurn        AgentApprovalDecision = 3
+	AgentApprovalDecisionReject             AgentApprovalDecision = 4
+	AgentApprovalDecisionApproveRuleSession AgentApprovalDecision = 5
+	AgentApprovalDecisionApproveRuleProject AgentApprovalDecision = 6
 )
 
 // FrameRejectionReason is a generated enum (repr u8).
@@ -307,13 +309,23 @@ type Span struct {
 }
 
 type Row struct {
-	RowType     uint8
-	RowID       uint64
-	BufLine     uint32
-	ContentHash uint32
-	SourceLines uint32
-	Text        string
-	Spans       []Span
+	RowType       uint8
+	RowID         uint64
+	BufLine       uint32
+	ContentHash   uint32
+	SourceLines   uint32
+	Text          string
+	Spans         []Span
+	InlineObjects []InlineObject
+}
+
+type InlineObject struct {
+	StartCol           uint16
+	EndCol             uint16
+	Kind               uint8
+	ObjectID           uint32
+	Label              string
+	AccessibilityLabel string
 }
 
 type SearchMatch struct {
@@ -378,6 +390,15 @@ type PaneReviewFrame struct {
 	Keys   string
 }
 
+type PaneMingaCursor struct {
+	RowID       uint64
+	Column      uint32
+	LabelColumn uint32
+	Title       string
+	Target      string
+	Label       string
+}
+
 type HitRegion struct {
 	Kind uint8
 	Rect Rect
@@ -416,6 +437,11 @@ type GutterAuthoredRegion struct {
 	FirstLine   uint32
 	FirstColumn uint32
 	LastLine    uint32
+}
+
+type GutterAuthoredLabel struct {
+	Unit  uint64
+	Label string
 }
 
 type ActMenuRow struct {
@@ -588,7 +614,8 @@ type OutputDrawerRow struct {
 }
 
 type TasksDrawerLine struct {
-	Text string
+	Text   string
+	Number uint32
 }
 
 type TasksDrawerRow struct {
@@ -780,6 +807,10 @@ type GuiWindowContentReviewFrame struct {
 	Frame PaneReviewFrame
 }
 
+type GuiWindowContentMingaCursor struct {
+	Cursor PaneMingaCursor
+}
+
 type GuiStatusBarIdentity struct {
 	ContentKind uint8
 	Mode        uint8
@@ -932,6 +963,10 @@ type GuiWindowViewportDeltaReviewFrame struct {
 	Frame PaneReviewFrame
 }
 
+type GuiWindowViewportDeltaMingaCursor struct {
+	Cursor PaneMingaCursor
+}
+
 type GuiWindowRowsDeltaHeader struct {
 	WindowID     uint16
 	ContentEpoch uint32
@@ -960,6 +995,10 @@ type GuiWindowRowsDeltaReviewSource struct {
 
 type GuiWindowRowsDeltaReviewFrame struct {
 	Frame PaneReviewFrame
+}
+
+type GuiWindowRowsDeltaMingaCursor struct {
+	Cursor PaneMingaCursor
 }
 
 type GuiPickerHeader struct {
@@ -1040,6 +1079,11 @@ type GuiAgentChatContinueTarget struct {
 
 type GuiAgentChatConversationTitle struct {
 	Title string
+}
+
+type GuiAgentChatContextUsage struct {
+	Label  string
+	Detail string
 }
 
 type GuiPickerPreviewHeader struct {

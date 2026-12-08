@@ -30,7 +30,7 @@ The needs-you colour is never a warning colour and never decorative. If somethin
 
 A ribbon of two strands in the gutter's authorship column, 10 pt wide, between the sign column and the text.
 
-**Where.** The strands cross once, on the first line of a change. That crossing is the change's handle: click it for Keep, Reject, Show Diff and Open Conversation. The crossing is always on the first line, never centred, because the change grows while Minga writes and a handle must not move.
+**Where.** The strands cross once, on the first line of a change. That crossing is the change's handle: click it for Keep, Reject, Show Diff and Open Agent. The crossing is always on the first line, never centred, because the change grows while Minga writes and a handle must not move. When two or more agents are active or have pending edits in the same buffer, hovering or clicking a twist head displays the owning agent's short goal label alongside Keep, Reject, Show Diff and Open; single-agent buffers keep the quiet `Minga` presentation with no extra goal label. All gutter twists remain in the `minga` colour role.
 
 Pending edits from the same task on the same or consecutive source lines form one ribbon, even when the editor preserved unchanged bytes between edits. An untouched line, another task's pending edit, or a separate deletion anchor between the edits breaks the ribbon. The ribbon is one in-file navigation stop and counts as one change. Keep and Reject act on the whole history units represented by that ribbon, including any disjoint pieces of those units.
 
@@ -57,6 +57,10 @@ Each line draws its own segment, so the ribbon stays aligned at any line height.
 **Sticky twist.** When part of a long change is visible but its first line has scrolled above the viewport, the twist head pins to the top of the gutter column with a hairline shadow, like a sticky section header. It stays clickable and lets go when the change scrolls away.
 
 **Small mark.** Lists, the switcher and menus use the head shape scaled to 10 × 14 pt, with the gap drawn in the surrounding background colour.
+
+## The Minga cursor chip
+
+Show the last edit position of each active task working in this buffer with a thin caret in the `minga` theme role and a compact label after it. When only one agent is active and has pending changes in the buffer, the chip keeps its quiet `Minga` label with no extra chrome. When two or more agents are active or have pending edits in the same buffer, each agent's chip displays its short goal label computed once by the BEAM (truncated cleanly to fit available free space) in the `minga` colour role rather than repeating `Minga`. Put each label in free space, after code, any trailing annotations and earlier chips on the same row, never over text. Keep the caret when there is no room for the label. In the terminal the label is reverse video with one cell of horizontal padding; an occupied caret cell keeps its text and uses the Minga underline instead. Off-screen or hidden edit positions have no chip. Click a chip to open the exact conversation that made that edit; expose that task's name to accessibility. The buffer owns each edit position, which follows the text through subsequent edits and retires when that text is removed, the task ends or its changes in this buffer are settled.
 
 ## The orbit
 

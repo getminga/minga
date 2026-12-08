@@ -38,28 +38,34 @@ public struct AgentChatView: View {
         case composerQueue(generation: UInt64, offer: UInt64, followUp: Bool, target: AgentQueueTarget)
         case queue(AgentQueueRequest)
         case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
-        case openQuestion(offer: UInt64)
+        case question(AgentQuestionRequest)
         case stopTurn(AgentStopTarget)
         case continueTurn(AgentStopTarget)
         /// Runs the remedy a failed start offers, as sent by the BEAM.
         case startRemedy(AgentStartRemedy.Kind)
         case chatScrolledAwayFromBottom
         case chatReturnedToBottom
+        /// Accepts the composer completion row the BEAM named with this id, as Enter does.
+        case acceptPromptCompletion(id: String)
     }
 
     public init(
         state: AgentChatState, queueState: AgentQueueState? = nil, peekState: SubagentPeekState? = nil,
+        dropState: ConversationDropState? = nil,
         isInsertMode: Bool, sendAction: ViewActionHandler<Action>?
     ) {
         self.state = state
         self.queueState = queueState
         self.peekState = peekState
+        self.dropState = dropState
         self.isInsertMode = isInsertMode
         self.sendAction = sendAction
     }
     public let state: AgentChatState
     private let queueState: AgentQueueState?
     private let peekState: SubagentPeekState?
+    /// Drag feedback over the conversation, drawn on top of it.
+    private let dropState: ConversationDropState?
     @Environment(\.themeColors) private var theme
 
     public let isInsertMode: Bool
@@ -88,22 +94,6 @@ public struct AgentChatView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { Color.clear.anatomyPart("conversation.transcript").accessibilityHidden(true).allowsHitTesting(false) }
 
-            if state.lifecycle == .conversation, let question = state.question {
-                HStack(spacing: Spacing.md) {
-                    Text(question.prompt)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Answer question") {
-                        sendAction?(.openQuestion(offer: question.offer))
-                    }
-                    .fixedSize()
-                }
-                .padding(.horizontal, Spacing.lg)
-                .padding(.vertical, Spacing.sm)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { questionHeight = $0 }
-                .onDisappear { questionHeight = 0 }
-            }
-
             if let queue {
                 // Leave the composer its own allocation, then share the rest with the transcript.
                 let spareHeight = max(0, availableHeight - headerHeight - questionHeight - composerHeight)
@@ -115,6 +105,17 @@ public struct AgentChatView: View {
                 .layoutPriority(1)
             }
 
+            if state.lifecycle == .conversation, let question = state.question {
+                AgentQuestionCard(
+                    question: question,
+                    sendAction: childAction { .question($0) }
+                )
+                .id(question.offer)
+                .layoutPriority(2)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { questionHeight = $0 }
+                .onDisappear { questionHeight = 0 }
+            }
+
             // Prompt (completion popup + input capsule)
             if state.lifecycle == .conversation || state.promptVisibleRows > 0 {
                 AgentPromptView(state: state, isInsertMode: isInsertMode, sendAction: childAction { [generation = state.promptPresentation, offer = state.draftAttachmentOffer] action in
@@ -124,15 +125,21 @@ public struct AgentChatView: View {
                     case .abort(let target): .stopTurn(target)
                     case .resume(let target): .continueTurn(target)
                     case .attachments: .executeCommand(name: "agent_draft_attachments")
+                    case .acceptCompletion(let id): .acceptPromptCompletion(id: id)
                     }
                 }, maximumHeight: max(0, availableHeight - headerHeight))
-                .layoutPriority(queue == nil ? 0 : 2)
+                .layoutPriority(state.question != nil ? 3 : (queue == nil ? 0 : 2))
                 .background { Color.clear.anatomyPart("conversation.composer").accessibilityHidden(true).allowsHitTesting(false) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { Color.clear.anatomyPart("conversation.pane").accessibilityHidden(true).allowsHitTesting(false) }
+        .overlay {
+            if let dropState {
+                ConversationDropOverlay(state: dropState, composerHeight: composerHeight)
+            }
+        }
         .backgroundPreferenceValue(AgentPromptApertureKey.self) { aperture in
             GeometryReader { geometry in
                 Path { path in
@@ -422,8 +429,8 @@ struct AgentConversationList: View {
             AgentToolCallCard(messageID: id, name: name, summary: summary, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: result, resultLines: nil, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, sendAction: toolCallAction)
         case .styledToolCall(let id, let name, let summary, _, _, let collapsed, let autoApprovedScope, _, let resultLines, _, let previewLines, let offer, let sourceOffer, let step):
             AgentToolCallCard(messageID: id, name: name, summary: summary, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: nil, resultLines: resultLines, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, sendAction: toolCallAction)
-        case .approvalToolCall(_, let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines):
-            AgentApprovalCard(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, sendAction: childAction { .toolApproval($0) })
+        case .approvalToolCall(_, let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer):
+            AgentApprovalCard(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer, sendAction: childAction { .toolApproval($0) })
         case .system(_, let text, let isError):
             systemMessage(text, isError: isError)
         case .usage(_, let input, let output, _, _, let costMicros):
@@ -607,16 +614,17 @@ struct AgentConversationList: View {
 
     @ViewBuilder
     private func systemMessage(_ text: String, isError: Bool) -> some View {
-        HStack(spacing: Spacing.sm) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
             Image(systemName: isError ? "exclamationmark.triangle" : "info.circle")
                 .font(Typography.font(.caption))
             Text(text)
                 .font(Typography.font(.small))
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
         // A notice is quiet, not faint: "Stopped" and a notice that names the next step are read, so it draws in the theme's muted text role. At 40% of the text colour it drew at about 2:1.
         .foregroundStyle(theme.roleColor(isError ? .failure : .textMuted))
-        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder

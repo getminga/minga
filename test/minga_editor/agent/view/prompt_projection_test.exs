@@ -412,6 +412,81 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
     assert PromptProjection.build(down.panel, 80).scroll == 1
   end
 
+  describe "image markers" do
+    setup do
+      reference = %MingaAgent.Tool.Output.Reference{
+        token: "artifact:1:#{String.duplicate("a", 64)}:#{String.duplicate("b", 32)}",
+        media_type: "image/png",
+        bytes: 10,
+        sha256: String.duplicate("c", 64)
+      }
+
+      images =
+        MingaAgent.DraftImages.new()
+        |> MingaAgent.DraftImages.put(1, MingaAgent.DraftImages.Image.new(1, reference, "/a.png"))
+        |> MingaAgent.DraftImages.put(2, MingaAgent.DraftImages.Image.new(2, reference, "/b.png"))
+
+      %{
+        images: images,
+        one: MingaAgent.DraftImages.marker(1),
+        two: MingaAgent.DraftImages.marker(2)
+      }
+    end
+
+    test "a marker draws as its label and the cursor lands on either edge of it", %{
+      images: images,
+      one: one
+    } do
+      text = "see " <> one <> " ok"
+      panel = %{panel(text) | draft_images: images}
+      projection = PromptProjection.build(panel, 40)
+
+      assert [%{text: "see 󰋩 [Image 1] ok", objects: [object]}] = projection.rows
+      assert %{start_col: 4, end_col: 15, object_id: 1} = object
+      assert PromptProjection.position(projection, {0, byte_size("see ")}) == {0, 4}
+      assert PromptProjection.position(projection, {0, byte_size("see " <> one)}) == {0, 15}
+    end
+
+    test "a marker label never wraps across two rows", %{images: images, one: one, two: two} do
+      text = "ab " <> one <> " cd " <> two
+
+      for width <- 12..20 do
+        panel = %{panel(text) | draft_images: images}
+        rows = PromptProjection.build(panel, width).rows
+
+        for label <- ["󰋩 [Image 1]", "󰋩 [Image 2]"] do
+          assert Enum.any?(rows, &String.contains?(&1.text, label)),
+                 "width #{width}: #{inspect(Enum.map(rows, & &1.text))}"
+        end
+      end
+    end
+
+    test "an unknown marker draws as a replacement character, untinted", %{images: images} do
+      panel = %{panel("x" <> MingaAgent.DraftImages.marker(40)) | draft_images: images}
+      assert [%{text: "x\u{FFFD}", objects: []}] = PromptProjection.build(panel, 20).rows
+    end
+
+    test "the label is tinted like the fold capsule", %{images: images, one: one} do
+      panel = %{panel("see " <> one) | draft_images: images}
+      theme = Theme.get!(:doom_one)
+      colors = Theme.fold_summary_colors(theme)
+
+      {model, _lease} =
+        PromptRenderWindow.build_presented(context(panel), 40, nil,
+          project_files: [],
+          project_root: nil
+        )
+
+      [row] = model.rows
+
+      assert Enum.any?(
+               row.spans,
+               &(&1.start_col == 4 and &1.end_col == 15 and &1.bg == colors.capsule_bg and
+                   &1.fg == colors.capsule_fg)
+             )
+    end
+  end
+
   defp panel(text) do
     {:ok, buffer} = Buffer.start_link(content: text)
     Buffer.move_to(buffer, {0, 0})

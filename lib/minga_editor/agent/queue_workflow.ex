@@ -201,6 +201,22 @@ defmodule MingaEditor.Agent.QueueWorkflow do
        ),
        do: recalled(state)
 
+  # Put back into a queue drawn with nothing waiting names only the removed message. A source that is no
+  # longer removed does nothing, so a stale click stays inert.
+  defp apply_click(
+         state,
+         %{focus: {:focused, _}, contents: %{removed: removed}} = queue,
+         action,
+         nil,
+         {_, _} = source
+       )
+       when action in [:paste_after, :paste_before] do
+    case Enum.find(removed, &(&1.identity == source)) do
+      nil -> state
+      entry -> paste_from(state, queue, paste_side(action), nil, entry)
+    end
+  end
+
   defp apply_click(state, %{focus: {:focused, _}} = queue, action, identity, source) do
     case QueueSurface.pending_row(queue, identity) do
       %QueuedInputSummary{} = row -> click_row(state, queue, action, row, source)
@@ -229,12 +245,15 @@ defmodule MingaEditor.Agent.QueueWorkflow do
         state
 
       entry ->
-        side = if action == :paste_before, do: :before, else: :after
-        paste_from(state, queue, side, row, entry)
+        paste_from(state, queue, paste_side(action), row, entry)
     end
   end
 
   defp click_row(state, _queue, _action, _row, _source), do: state
+
+  @spec paste_side(:paste_after | :paste_before) :: :after | :before
+  defp paste_side(:paste_after), do: :after
+  defp paste_side(:paste_before), do: :before
 
   @doc "Leaves the queue without restoring its previous focus when another surface takes over."
   @spec blur(State.t()) :: State.t()
@@ -286,31 +305,14 @@ defmodule MingaEditor.Agent.QueueWorkflow do
           QueuedInputSummary.t() | nil,
           QueuedInputSummary.t()
         ) :: State.t()
-  defp paste_from(state, %{origin: origin, contents: %{pending: pending}}, side, row, entry) do
-    case pasting_position(entry.kind, pending, side, row) do
+  defp paste_from(state, %{origin: origin} = queue, side, row, entry) do
+    case QueueSurface.restore_position(queue, side, row, entry) do
       {:ok, position} ->
         change(state, origin, {:place_queued_input, entry.identity, {:removed, position}})
 
       {:error, reason} ->
         refuse(state, reason)
     end
-  end
-
-  @spec pasting_position(
-          TurnExecution.prompt_kind(),
-          [QueuedInputSummary.t()],
-          :before | :after,
-          QueuedInputSummary.t() | nil
-        ) :: {:ok, TurnExecution.restore_position()} | {:error, :different_queue}
-  defp pasting_position(kind, _pending, side, %QueuedInputSummary{kind: kind, identity: identity}),
-       do: {:ok, {side, identity}}
-
-  defp pasting_position(_kind, _pending, _side, nil), do: {:ok, {:empty_queue, nil}}
-
-  defp pasting_position(kind, pending, _side, %QueuedInputSummary{identity: identity}) do
-    if Enum.any?(pending, &(&1.kind == kind)),
-      do: {:error, :different_queue},
-      else: {:ok, {:empty_queue, identity}}
   end
 
   @spec edit_message(State.t(), origin(), QueuedInputSummary.identity()) :: State.t()
@@ -546,6 +548,10 @@ defmodule MingaEditor.Agent.QueueWorkflow do
 
   defp refusal(:draft_attachments_changed),
     do: "Draft attachments changed. Reload the saved attachments before recalling the message."
+
+  defp refusal(:queued_images_not_recallable),
+    do:
+      "This message has images, which can't come back into the composer. It remains queued and sends with them."
 
   defp refusal(:queue_content_not_recallable),
     do: "This message cannot be moved into the composer. It remains queued."

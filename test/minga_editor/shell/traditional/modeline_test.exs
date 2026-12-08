@@ -241,6 +241,25 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       assert segment(%{data | unreviewed_count: 0}, :minga).text == "Minga done"
     end
 
+    test "a stopped task reports known review changes without attributing project files to that task" do
+      data = Map.merge(@base_data, %{agent_status: :stopped, unreviewed_count: 2})
+      assert segment(data, :minga).text == "Minga stopped · 2 files to review in project"
+      assert segment(data, :minga).label =~ "2 files to review in this project"
+
+      assert segment(Map.put(data, :review, {:stopped, 1, :review}), :minga).text ==
+               "Minga stopped · 1 to review"
+
+      assert segment(%{data | unreviewed_count: 0}, :minga).text == "Minga stopped"
+    end
+
+    test "the stopped modeline names the retained queue from the same conversation" do
+      data = Map.merge(@base_data, %{agent_status: :stopped, minga_queued_count: 2})
+      assert segment(data, :minga).text == "Minga stopped · 2 queued, kept"
+      assert segment(data, :minga).label =~ "2 queued, kept"
+      assert segment(%{data | minga_queued_count: 0}, :minga).text == "Minga stopped"
+      assert segment(%{data | agent_status: :thinking}, :minga).text == "Minga working · 2 queued"
+    end
+
     test "the focused Review names the special pane and its selected task even when the agent is idle" do
       data =
         Map.merge(@base_data, %{
@@ -304,11 +323,11 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       refute :needs_you in ids(@base_data)
 
       one = segment(@full_data, :needs_you)
-      assert %Segment{text: "Needs you", state: :needs_you, label: "1 task needs you"} = one
+      assert %Segment{text: "Needs you", state: :needs_you, label: "1 agent needs you"} = one
       assert one.fg == Theme.state_color(@theme, :needs_you)
 
       two = segment(%{@full_data | needs_you_count: 2}, :needs_you)
-      assert %Segment{text: "Needs you 2", label: "2 tasks need you"} = two
+      assert %Segment{text: "Needs you 2", label: "2 agents need you"} = two
     end
   end
 
@@ -403,7 +422,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       expected = [
         # The mode pill is the mouse's front door: a click opens which-key, as SPC and a pause do.
         mode: {"SPC", :which_key_open},
-        needs_you: {"SPC a a", :agent_tasks},
+        needs_you: {"SPC a l", :agent_tasks},
         filename: {"SPC ,", :buffer_list},
         minga: {"SPC a v", :toggle_agent_split},
         errors: {"SPC c x", :diagnostics_list},

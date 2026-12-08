@@ -58,7 +58,7 @@ These are what the layout audit measures.
 3. **One baseline per row.** Text in a row shares a baseline; glyphs are centred on the line.
 4. **Right-hand meta is right-aligned** with the panel's trailing inset, and keeps at least `xl` from the label before it. When space runs out, the label truncates with `…` before the meta drops.
 5. **Nothing clips.** Text either fits, truncates with `…` at a word boundary, or wraps where the part allows wrapping. A clipped glyph or half a key is a failure.
-6. **The same part measures the same everywhere.** A list row in the tasks drawer and a list row in the diagnostics drawer have identical insets, gaps and pitch.
+6. **The same part measures the same everywhere.** A list row in the agents drawer and a list row in the diagnostics drawer have identical insets, gaps and pitch.
 
 ## Title bar
 
@@ -123,7 +123,9 @@ One row of a list buffer: tasks, review, diagnostics, the switcher, quickfix.
 
 The title uses `body`; state words and age use `small` in the secondary colour. A needs-you row that expands shows its request and its actions on sub-lines aligned with the title, with the actions laid out like drawer hints (`xs` inside a hint, `xl` between hints).
 
-In Tasks, keep the selected row readable when the drawer loses focus. The fill changes from the active selection to a muted one, but the state words, age and action key use the same readable text colour as the title. The mark and the selection edge keep the state colour.
+In Agents, keep the selected row readable when the drawer loses focus. The fill changes from the active selection to a muted one, but the state words, age and action key use the same readable text colour as the title. The mark and the selection edge keep the state colour.
+
+Agents counts label Waiting and Stopped because those marks are intentionally identical. The selected goal and the full approval request take precedence over secondary activity and age. Fit whole state words and retry numbers with their units before ellipsizing secondary text; wrap the selected goal or use a word-safe ellipsis with the full goal available from the row's actions or accessible name.
 
 ## Conversation queue
 
@@ -229,6 +231,19 @@ The prompt label uses `body` semibold; the query uses `body`. Picker results are
 
 When the selected picker row reports an error, the terminal wraps its explanation above the ordinary key hints, leaving room for the selected row and its section headers. If the explanation is taller than the available space, the footer pages it with `⇧↑` and `⇧↓` or the clickable previous and next controls. Paging changes only the reading position, not the selected model or item fit. A current-value mark keeps its column across the whole offered list, including when the marked row scrolls out of view.
 
+## Inline attachment
+
+An image in a composer draft, drawn where it was pasted as its icon and number: `󰋩 [Image 1]`. In the text it is one character, so motions, operators, undo and Visual selections take it whole ([surfaces.md](surfaces.md#conversation-and-composer)). The board is `Composer_Image`. It is measured in cells, because the BEAM lays it out in the composer's text.
+
+| Part | Token | macOS | TUI |
+|---|---|---|---|
+| Icon to label | one cell | one cell | 1 column |
+| Label | `[Image N]` | the cells of the label | the columns of the label |
+| Tint | the fold capsule's | the capsule's background behind the icon and label | the capsule's background on every cell |
+| Wrapping | never split | the whole marker moves to the next row | the whole marker moves to the next row |
+
+The icon and label use the fold capsule's colours (`Theme.fold_summary_colors`), so an image reads as an object in the sentence and not as typed text. A cursor on the marker or a selection that touches it colours all of its cells. A marker whose image is unknown, from an old register, is drawn as `�` and is left out when the message is sent. On macOS the marker is drawn as a capsule over exactly the label's cells: the fold capsule's tint, a `photo` symbol in a 2-cell icon slot and "Image N" in the editor font, so it wraps exactly as the terminal's label does. A Normal-mode cursor on it fills the whole capsule with the cursor colour, and a Visual selection fills it with the selection colour. Hovering lightens it, shows the pointing hand and turns the icon slot into ×, in the same 2 cells. A capsule that appears after a drop or paste fades in over 160 ms, except with Reduce Motion. VoiceOver reads each one as "Image 2, shot.png, PNG, 412 kilobytes", with Open and Remove actions.
+
 ## Empty state
 
 Every empty state and every notice with actions, as listed in [surfaces.md](surfaces.md#empty-states-and-notices-with-actions).
@@ -244,7 +259,7 @@ Every empty state and every notice with actions, as listed in [surfaces.md](surf
 | Action key column | fixed | widest key plus `lg` | widest key plus 1 column |
 
 The title uses `emphasis` semibold; the why line uses `body` in the secondary colour; action keys use `Typography.monospacedSmall` in the accent colour; labels use `body`. The first action is preselected with a list-row selection.
-In the macOS Tasks drawer, the selected action uses the panel foreground for both key and label on a softer selection fill to keep both readable.
+In the macOS Agents drawer, the selected action uses the panel foreground for both key and label on a softer selection fill to keep both readable.
 
 ## Fold summary
 
@@ -270,10 +285,12 @@ Notices live in the echo line, not in floating toasts, on both frontends. A noti
 |---|---|---|---|
 | Leading inset | `sm` | 6 pt, same as the modeline | 1 column |
 | Message to first action | `md` around a `·` | 8 pt each side | 1 column each side |
+| Echo lane to adjacent modeline cluster | `xl` | 16 pt | 2 columns |
 | Action to action | `md` around a `·` | 8 pt each side | 1 column each side |
 | Key to its action word | `xs` | 4 pt | 1 column |
 
 The message uses `body`; keys use `Typography.monospacedSmall` in the accent colour; action words use `body` in the chrome text colour (78% on macOS), because the next step is what the notice is for. Only the `·` separators are muted. A notice with next steps may take up to three quarters of the modeline, so droppable segments give way to it. When space runs out, the steps drop their words first and then the explanation shortens with an ellipsis in the middle, retaining the outcome and its qualifier alongside the complete keys in their original order. Click the explanation to inspect the full notice and its next steps. When even the complete keys cannot fit, `Actions…` opens the same inspection. Reserve this smallest complete recovery control before fitting essential segments, so hidden facts remain accessible through More. If More and Actions… cannot share the row with mode and attention, one More opens the complete modeline with an explicit entry for the exact notice and its next steps.
+The echo lane starts at its leading edge, just after the retained left modeline cluster and its wider boundary gap. It does not center a short notice in spare width. The right cluster stays trailing-aligned; no extra row is reserved. In the TUI, a boundary gap is only needed beside a retained cluster, and a clipped plain notice can use the extra cell of the trailing gap. When the minimum recovery control would otherwise not fit, ordinary chip spacing takes precedence over the wider gap.
 
 ## Hover popover
 
@@ -289,13 +306,16 @@ The message uses `body`; keys use `Typography.monospacedSmall` in the accent col
 | Footer | `caption` | actions right-aligned, `lg` apart | in the bottom border, 3 columns apart |
 | Label to its key | `xs` | 4 pt | 1 column |
 
-The footer row lists the hover's actions, for example "Open conversation `↩`" and "Actions `g.`". Each action is a verb label followed by its key, the way menus show their shortcuts on the right. The label is what you click: it uses the accent colour, and on macOS it takes a hover highlight and the pointing-hand cursor. The key is a plain glyph, never a boxed keycap, in `caption` monospace and the secondary colour on macOS, dimmed in the TUI; an action that no key runs shows only its label ("Open location"). A click on the label runs the same action as its key on both frontends. In the TUI an action that does not fit the bottom border is left out whole.
+The footer row lists the hover's actions, for example "Open agent `↩`" and "Actions `g.`". Each action is a verb label followed by its key, the way menus show their shortcuts on the right. The label is what you click: it uses the accent colour, and on macOS it takes a hover highlight and the pointing-hand cursor. The key is a plain glyph, never a boxed keycap, in `caption` monospace and the secondary colour on macOS, dimmed in the TUI; an action that no key runs shows only its label ("Open location"). A click on the label runs the same action as its key on both frontends. In the TUI an action that does not fit the bottom border is left out whole.
 
 An unfocused hover with more documentation on macOS includes **Focus `K`** before **Actions `g.`**. The control disappears after it reveals the full documentation. It does not change the hit targets inside the documentation.
 
+The focused code hover keeps its scroll and link-navigation guidance visible above the scrolling document. Copy `y` and Close `q/Esc` are clickable footer actions; Tab and Return are only named when the document actually contains links. A short attribution card fits the longer of its document and its footer, bounded by the same maximum width as a documentation card.
+
 The section order is diagnostic, signature, docs, attribution, as in [surfaces.md](surfaces.md#hover). Headings use `body` semibold, prose `body`, code `Typography.monospacedSmall`, attribution `caption` in the secondary colour. Pointer tooltips in the TUI normally go to the echo line.
 
-On a narrow terminal, optional modeline segments can give way to a full hover hint, but the segment under the pointer stays in place. If the hint cannot fit, the echo area names Inspect modeline or its active key where there is room. The More control and `SPC h m` open the existing focused hover document, with its normal placement, focus, scrolling and hit containment. The document wraps long labels and keys without cutting them. Actionable facts are underlined, and the selected fact is bold across its continuations; Tab selects one fact, Enter or a click runs it. There is no action footer in this document, so even a one-row body remains usable. No separate modeline overlay paints on pointer motion.
+On a narrow terminal, optional modeline segments can give way to a full hover hint. If the complete explanation still does not fit, the compact labels can replace essential labels, but every fact remains visible, and the pointer must still sit on the segment it explains. If the hint cannot fit, the echo area names Inspect modeline or its active key where there is room. The More control and `SPC h m` open the existing focused hover document, with its normal placement, focus, scrolling and hit containment. The document wraps long labels and keys without cutting them. Actionable facts are underlined, and the selected fact is bold across its continuations; Tab selects one fact, Enter or a click runs it. There is no action footer in this document, so even a one-row body remains usable. No separate modeline overlay paints on pointer motion.
+The same wider gap separates a pointer explanation from adjacent facts. The hint uses only the existing echo lane; Escape or moving the pointer away restores the resting row.
 
 The macOS card uses a border without a shadow, so it does not darken the text outside the card. Documentation and footer actions use the popup's text colour; links and actions are underlined.
 

@@ -16,11 +16,15 @@ defmodule MingaEditor.Input.ScopedFileTreeTest do
   defp ft_tree(state), do: state |> ft() |> FileTreeState.tree()
 
   describe "file tree scope" do
-    test "q closes tree", %{tmp_dir: tmp_dir} do
+    test "q dismisses the tree and returns editing focus without retiring its data", %{
+      tmp_dir: tmp_dir
+    } do
       state = make_tree_state(tmp_dir)
       {:handled, new_state} = FileTreeHandler.handle_key(state, ?q, 0)
       assert new_state.workspace.keymap_scope == :editor
-      assert ft_tree(new_state) == nil
+      assert FileTreeState.status(ft(new_state)) == :hidden
+      assert ft_tree(new_state) == ft_tree(state)
+      assert ft(new_state).buffer == ft(state).buffer
     end
 
     test "unbound key delegates to mode FSM for vim nav", %{tmp_dir: tmp_dir} do

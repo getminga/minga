@@ -140,7 +140,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     send_keys_sync(ctx, "q")
     assert TaskReviewWorkflow.focused(editor_state(ctx))
     send_keys_sync(ctx, "j<CR>")
-    assert minibuffer(ctx) =~ "New task ›"
+    assert minibuffer(ctx) =~ "New background agent ›"
     send_keys_sync(ctx, "<Esc>")
     assert TaskReviewWorkflow.focused(editor_state(ctx))
 
@@ -159,15 +159,15 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
         assert TasksDrawerWorkflow.focused?(state)
         send_keys_sync(ctx, "q")
       else
-        assert minibuffer(ctx) =~ "New task ›"
+        assert minibuffer(ctx) =~ "New background agent ›"
         send_keys_sync(ctx, "<Esc>")
       end
     end
 
-    send_keys_sync(ctx, "<SPC>aa")
+    send_keys_sync(ctx, "<SPC>al")
     assert TasksDrawerWorkflow.focused?(editor_state(ctx))
-    send_keys_sync(ctx, "q<SPC>an")
-    assert minibuffer(ctx) =~ "New task ›"
+    send_keys_sync(ctx, "q<SPC>at")
+    assert minibuffer(ctx) =~ "New background agent ›"
     send_keys_sync(ctx, "<Esc>q")
     assert active_window_buffer(ctx) == ctx.buffer
     assert Buffer.content(ctx.buffer) == @original
@@ -195,7 +195,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     state = editor_state(ctx)
     assert {_, {^review, _, _}} = TaskReviewWorkflow.focused(state)
-    refute minibuffer(ctx) =~ "New task ›"
+    refute minibuffer(ctx) =~ "New background agent ›"
     refute TasksDrawerWorkflow.focused?(state)
     send_keys_sync(ctx, "<CR>")
     assert active_window_buffer(ctx) == ctx.buffer
@@ -811,20 +811,22 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     ]
   end
 
-  test "the first new file moves an already open empty Review beside its launcher",
+  test "an empty Review opens beside its launcher and stays there when the first new file arrives",
        %{tmp_dir: dir} do
     ctx = start_conversation_editor(dir, "sibling.ex")
-    {ctx, launch, sibling, _} = open_review_split(ctx, dir)
+    {ctx, launch, _sibling, _} = open_review_split(ctx, dir)
     task = open_task(ctx, "Review a new edit")
     before = editor_state(ctx).workspace.windows
 
     review = open_conversation_review(ctx)
     empty = editor_state(ctx)
     id = empty.workspace.windows.active
-    %{editor_area: {_, col, width, _}, window_layouts: layouts} = Layout.compute(empty)
-    assert {drawer_row, ^col, ^width, _} = layouts[id].total
-    assert drawer_row > elem(layouts[launch].total, 0)
-    assert drawer_row > elem(layouts[sibling].total, 0)
+    assert Buffer.content(review) =~ "Nothing to review."
+    %{editor_area: {_, _, width, _}, window_layouts: layouts} = Layout.compute(empty)
+    sidebar = layouts[id].total
+    assert elem(sidebar, 0) == elem(layouts[launch].total, 0)
+    assert elem(sidebar, 1) < elem(layouts[launch].total, 1)
+    assert elem(sidebar, 2) < width
     assert {:ok, tree} = WindowTree.close(empty.workspace.windows.tree, id)
     assert tree == before.tree
 
@@ -857,10 +859,8 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert Buffer.content(review) =~ "new.ex  new · 1"
     assert Buffer.content(review) =~ "+1 −0"
     assert active.workspace.windows.active == id
-    %{window_layouts: layouts} = Layout.compute(active)
-    assert elem(layouts[id].total, 0) == elem(layouts[launch].total, 0)
-    assert elem(layouts[id].total, 1) < elem(layouts[launch].total, 1)
-    assert elem(layouts[id].total, 2) < width
+    assert active.workspace.windows.tree == empty.workspace.windows.tree
+    assert Layout.compute(active).window_layouts[id].total == sidebar
     assert send_keys_sync(ctx, "q").workspace.windows.active == launch
   end
 
@@ -1158,7 +1158,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   end
 
   defp open_task(ctx, draft) do
-    send_keys_sync(ctx, "<SPC>anReview #{draft}")
+    send_keys_sync(ctx, "<SPC>atReview #{draft}")
     submit_new_task(ctx)
 
     ready =

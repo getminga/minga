@@ -71,7 +71,9 @@ defmodule MingaEditor.UI.Picker.Context do
     project_server: Minga.Project,
     pins: %MingaEditor.State.Pins{root: nil},
     open_buffers: [],
-    tasks: []
+    tasks: [],
+    remote_versions: %{},
+    remote_upgrade_required: %{}
   ]
 
   @typedoc "A task Minga is working on, as the switcher groups its changes: its task id, its title and its state word."
@@ -97,6 +99,8 @@ defmodule MingaEditor.UI.Picker.Context do
           pins: MingaEditor.State.Pins.t(),
           open_buffers: [pid()],
           tasks: [task()],
+          remote_versions: %{optional(String.t()) => String.t()},
+          remote_upgrade_required: %{optional(String.t()) => term()},
           theme: Theme.t()
         }
 
@@ -143,6 +147,8 @@ defmodule MingaEditor.UI.Picker.Context do
       pins: State.pins(state),
       open_buffers: MingaEditor.Handlers.BufferRegistry.buffer_inventory(state),
       tasks: MingaEditor.Agent.Tasks.with_task_ids(state.agent_connection.tasks),
+      remote_versions: state.feedback.remote_versions,
+      remote_upgrade_required: state.feedback.remote_upgrade_required,
       theme: state.appearance.theme
     }
   end

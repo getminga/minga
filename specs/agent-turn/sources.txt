@@ -1,0 +1,5 @@
+# Session, continuation validation, durable checkpoint and transcript position owners.
+lib/minga_agent/session.ex
+lib/minga_agent/session/**
+lib/minga_agent/session_store.ex
+lib/minga_agent/compaction.ex

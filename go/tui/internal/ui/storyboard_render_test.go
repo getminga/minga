@@ -104,6 +104,17 @@ func renderStoryboardTranscript(t *testing.T, transcript storyboardTranscript) (
 	model := withoutMotion(New(uint16(transcript.Cols), uint16(transcript.Rows), nil))
 	updated, _ := model.Update(tea.ColorProfileMsg{Profile: colorprofile.TrueColor})
 	model = updated.(Model)
+	// The diagnostic board shows the shapes a modern terminal can draw. All
+	// other scenes retain the ordinary fallback unless they exercise a capability.
+	if transcript.Scenario == "code.diagnostics.in_file" {
+		for _, msg := range []tea.Msg{
+			tea.CapabilityMsg{Content: "Smulx=\x1b[4:%p1%dm"},
+			tea.CapabilityMsg{Content: "Setulc=\x1b[58:2::%p1%dm"},
+		} {
+			updated, _ := model.Update(msg)
+			model = updated.(Model)
+		}
+	}
 	var warnings []string
 	warn := func(_ byte, text string) { warnings = append(warnings, text) }
 	for i, encoded := range transcript.Packets {
@@ -131,14 +142,25 @@ func renderStoryboardTranscript(t *testing.T, transcript storyboardTranscript) (
 	if transcript.Scenario == "chrome.tooltip" {
 		model = dwellOnStoryboardModeline(t, model)
 	}
-	return serializeStoryboardFrame(transcript, model)
+	frame, parts := serializeStoryboardFrame(t, transcript, model)
+	if transcript.Scenario == "code.diagnostics.in_file" {
+		text, styles, _ := strings.Cut(frame, "## styles")
+		if !strings.Contains(styles, "underline-curly") || !strings.Contains(styles, "underline-dotted") {
+			t.Fatal("the diagnostic frame must visibly distinguish error and warning underline shapes")
+		}
+		if strings.Count(text, "Expert:") != 1 {
+			t.Fatal("only the cursor line should contain the inline checker message")
+		}
+	}
+	return frame, parts
 }
 
 func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 	t.Helper()
-	const hint = "1 task needs you · SPC a a"
+	const hint = "1 agent needs you · SPC a l"
 	view := model.View()
 	resting := view.Content
+	restingFooter := ansi.Strip(model.footerLines()[0])
 	if strings.Contains(ansi.Strip(resting), hint) {
 		t.Fatal("the modeline hint was visible before pointer motion")
 	}
@@ -158,15 +180,13 @@ func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 			updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(point))
 			dwell := updated.(Model)
 			footer := strings.TrimSpace(ansi.Strip(dwell.footerLines()[0]))
-			_, echo, found := strings.Cut(footer, " 1 task needs you")
-			body, _, _ := strings.Cut(echo, "  ")
-			if !found || "1 task needs you"+body != hint {
-				// The real working fixture's compact row may have room only for the active inspection key.
-				// At normal widths the full explanation remains required.
-				key := status.ModelineInspectionKey
-				if model.width > 80 || key == "" || strings.Contains(ansi.Strip(resting), key) || !strings.Contains(footer, key) {
-					t.Fatalf("pointer over needs-you did not draw the exact echo %q or its compact inspection key: %q", hint, footer)
-				}
+			if !strings.Contains(footer, "  "+hint+"  ") && !strings.HasSuffix(footer, "  "+hint) {
+				t.Fatalf("pointer over needs-you did not draw a separated explanation %q: %q", hint, footer)
+			}
+			restRows := strings.Split(strings.TrimSuffix(ansi.Strip(resting), "\n"), "\n")
+			dwellRows := strings.Split(strings.TrimSuffix(ansi.Strip(dwell.View().Content), "\n"), "\n")
+			if len(restRows) != len(dwellRows) || strings.Join(restRows[:len(restRows)-1], "\n") != strings.Join(dwellRows[:len(dwellRows)-1], "\n") {
+				t.Fatal("modeline dwell changed or covered the source rows")
 			}
 			point.Button = tea.MouseLeft
 			dwell.View().OnMouse(tea.MouseClickMsg(point))
@@ -176,6 +196,11 @@ func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 			updated, _ = dwell.Update(tea.MouseMotionMsg(tea.Mouse{X: 0, Y: 0}))
 			if updated.(Model).View().Content != resting {
 				t.Fatal("leaving the modeline did not restore the resting frame")
+			}
+			updated, _ = dwell.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEsc}))
+			cleared := updated.(Model)
+			if after := ansi.Strip(cleared.footerLines()[0]); cleared.modelineHover.valid || after != restingFooter {
+				t.Fatalf("Escape did not restore the resting modeline:\nbefore %q\nafter  %q", restingFooter, after)
 			}
 			return dwell
 		}
@@ -188,14 +213,18 @@ func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 //
 // Colours are the effective colours a viewer sees: cells without a colour take the view's default foreground or background, and reverse video swaps them.
 // Wide glyphs occupy their cells; the continuation cell adds no text, so a text row can be shorter in runes than the terminal is wide.
-func serializeStoryboardFrame(transcript storyboardTranscript, model Model) (string, []byte) {
+func serializeStoryboardFrame(t *testing.T, transcript storyboardTranscript, model Model) (string, []byte) {
 	view := model.View()
 	buffer := uv.NewScreenBuffer(transcript.Cols, transcript.Rows)
 	buffer.Method = ansi.GraphemeWidth
 	uv.NewStyledString(view.Content).Draw(buffer, buffer.Bounds())
+	grid := newCellGrid(buffer, transcript.Cols, transcript.Rows)
+	if transcript.Scenario == "edit.visual" {
+		assertVisualFoldChevrons(t, model, grid)
+	}
 	parts, err := json.MarshalIndent(map[string]any{
 		"version": 1, "scenario": transcript.Scenario, "frontend": "tui", "theme": transcript.Theme,
-		"size": transcript.Size, "parts": storyboardParts(model, newCellGrid(buffer, transcript.Cols, transcript.Rows)),
+		"size": transcript.Size, "parts": storyboardParts(model, grid),
 	}, "", " ")
 	if err != nil {
 		panic(err)
@@ -243,6 +272,38 @@ func serializeStoryboardFrame(transcript storyboardTranscript, model Model) (str
 	return text.String() + styles.String(), parts
 }
 
+// The Visual fixture closes two nearby clauses before selecting text. Check both actual gutter cells, not just the parser's fold ranges or the presence of a triangle elsewhere in the frame.
+func assertVisualFoldChevrons(t *testing.T, model Model, grid cellGrid) {
+	t.Helper()
+	want := map[uint32]bool{299: false, 303: false}
+	for _, id := range model.windowOrder {
+		window := model.frames.Windows[id]
+		gutter, hasGutter := model.windowGutter(id)
+		placement, placed := model.semanticWindowPlacement(window)
+		if !hasGutter || !placed {
+			continue
+		}
+		_, height := model.windowRenderDimensions(window, hasGutter, gutter)
+		painted := model.windowVisibleRows(window, model.presentationSourceStart(window, height), height)
+		x := model.layout.body.X + placement.col + gutterFoldCell(gutter)
+		for index, row := range painted.rows {
+			if _, expected := want[row.BufferLine]; !expected {
+				continue
+			}
+			y := model.layout.body.Y + placement.row + index
+			if row.Kind != protocol.WindowRowFoldStart || y < 0 || y >= len(grid) || x < 0 || x >= len(grid[y]) || grid[y][x] != "▸" {
+				t.Fatalf("source line %d: expected a closed-fold chevron in gutter cell (%d,%d)", row.BufferLine+1, x, y)
+			}
+			want[row.BufferLine] = true
+		}
+	}
+	for line, found := range want {
+		if !found {
+			t.Fatalf("closed fold on source line %d is missing from the visible Visual fixture", line+1)
+		}
+	}
+}
+
 // styleRun is a span of cells in one row with the same effective style.
 type styleRun struct {
 	start, end int
@@ -274,8 +335,17 @@ func effectiveStyle(style uv.Style, defaultFg, defaultBg string) styleRun {
 			attrs = append(attrs, attr.name)
 		}
 	}
-	if style.Underline != uv.UnderlineStyleNone {
+	switch style.Underline {
+	case uv.UnderlineStyleCurly:
+		attrs = append(attrs, "underline-curly")
+	case uv.UnderlineStyleDotted:
+		attrs = append(attrs, "underline-dotted")
+	case uv.UnderlineStyleNone:
+	default:
 		attrs = append(attrs, "underline")
+	}
+	if style.Underline != uv.UnderlineStyleNone && style.UnderlineColor != nil {
+		attrs = append(attrs, "underline-color:"+hexColor(style.UnderlineColor, fg))
 	}
 	if style.Attrs&uv.AttrReverse != 0 {
 		fg, bg = bg, fg

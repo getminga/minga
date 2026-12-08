@@ -10,6 +10,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
   alias Minga.Distribution.Events.NodeConnectedEvent
   alias Minga.Distribution.Events.NodeDisconnectedEvent
+  alias Minga.Distribution.Events.NodeUpgradeRequiredEvent
   alias Minga.Events
   alias Minga.FileWatcher.ReadyEvent
   alias Minga.LSP.DocumentSyncedEvent
@@ -20,12 +21,14 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias MingaEditor.Agent.SessionEventWorkflow
   alias MingaEditor.Agent.SubagentPeekSession
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Effects.RemoteStatusCheck
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.Handlers.ToolHandler
   alias MingaEditor.MessageLog
+  alias MingaEditor.Remote.HostDrift
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Renderer
   alias MingaEditor.SemanticTokenSync
@@ -33,6 +36,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
   alias MingaEditor.State.{Conversation, Conversations}
+  alias MingaEditor.State.Feedback
   alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.Remote
   alias MingaEditor.State.Conversation.RemoteSession
@@ -226,6 +230,19 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   def dispatch(
         state,
         :option_changed,
+        %Events.OptionChangedEvent{source: source, name: :remote_auto_upgrade},
+        _msg
+      ) do
+    if option_source_matches?(source, state.interaction.options_server) do
+      HostDrift.recheck_auto_upgrade(state)
+    else
+      state
+    end
+  end
+
+  def dispatch(
+        state,
+        :option_changed,
         %Events.OptionChangedEvent{source: source, name: name, value: value},
         _msg
       ) do
@@ -290,20 +307,15 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     handle_node_disconnected(state, event)
   end
 
-  def dispatch(state, :foreground_subagent_changed, %{manager: manager} = child, _msg) do
-    if GenServer.whereis(state.agent_connection.session_manager) == manager do
-      state |> SubagentPeekSession.child_changed(child) |> MingaEditor.schedule_render(16)
-    else
-      state
-    end
-  end
-
-  def dispatch(state, :foreground_subagent_disposed, %{manager: manager} = child, _msg) do
-    if GenServer.whereis(state.agent_connection.session_manager) == manager do
-      state |> SubagentPeekSession.child_disposed(child) |> MingaEditor.schedule_render(16)
-    else
-      state
-    end
+  def dispatch(
+        state,
+        :node_upgrade_required,
+        %NodeUpgradeRequiredEvent{} = event,
+        _msg
+      ) do
+    state
+    |> HostDrift.handle_upgrade_required(event.server_name, event.reason)
+    |> MingaEditor.schedule_render(16)
   end
 
   def dispatch(
@@ -312,7 +324,14 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         %Subagent.Handle{} = handle,
         _msg
       ) do
-    case subscribe_to_session(state, handle.pid) do
+    subscribe_opts =
+      if node(handle.pid) != node() do
+        [session_id: handle.session_id, token: handle.token, questions?: true]
+      else
+        [questions?: true]
+      end
+
+    case subscribe_to_session(state, handle.pid, subscribe_opts) do
       :ok ->
         conversation =
           handle.session_id
@@ -367,7 +386,9 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end
 
     state
+    |> SubagentPeekSession.session_stopped(pid)
     |> MingaEditor.Agent.TaskWorkflow.stopped(pid)
+    |> MingaEditor.Control.Sessions.on_session_stopped(id, pid, reason)
     |> MingaEditor.Agent.Arrival.retire(pid)
     |> end_conversation(id, pid, reason)
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
@@ -635,19 +656,43 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   # token deltas are batched before reaching the Editor mailbox. Falls back to a
   # direct Editor subscription if the coalescer is not running (e.g. headless
   # boot races); correctness is unaffected, only mailbox pressure.
-  @spec subscribe_to_session(EditorState.t(), pid()) :: :ok | {:error, term()}
-  defp subscribe_to_session(state, pid) do
-    subscribe_through_ingest(state.agent_connection.agent_ingest, pid)
+  @spec subscribe_to_session(EditorState.t(), pid(), keyword()) :: :ok | {:error, term()}
+  defp subscribe_to_session(state, pid, opts \\ [questions?: true]) do
+    subscribe_through_ingest(state.agent_connection.agent_ingest, pid, opts)
   catch
     :exit, reason -> {:error, reason}
   end
 
-  @spec subscribe_through_ingest(pid() | nil, pid()) :: :ok | {:error, term()}
-  defp subscribe_through_ingest(ingest, pid) when is_pid(ingest) do
-    MingaEditor.Agent.Ingest.subscribe_session(ingest, pid, questions?: true)
+  @spec subscribe_through_ingest(pid() | nil, pid(), keyword()) :: :ok | {:error, term()}
+  defp subscribe_through_ingest(ingest, pid, opts) when is_pid(ingest) do
+    MingaEditor.Agent.Ingest.subscribe_session(ingest, pid, opts)
   end
 
-  defp subscribe_through_ingest(_ingest, pid) do
+  defp subscribe_through_ingest(_ingest, pid, opts) when node(pid) != node() do
+    session_id = Keyword.get(opts, :session_id)
+    token = Keyword.get(opts, :token)
+
+    if is_binary(session_id) and is_binary(token) do
+      case :erpc.call(
+             node(pid),
+             MingaAgent.RemoteAPI,
+             :attach,
+             [session_id, token, self(), [role: :viewer]],
+             5_000
+           ) do
+        {:ok, _attach_result} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, :missing_remote_credentials}
+    end
+  rescue
+    error in ErlangError -> {:error, error.original}
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+
+  defp subscribe_through_ingest(_ingest, pid, _opts) do
     # minga:allow-blocking — Editor, only when Ingest is down during a session restart
     AgentSession.subscribe(pid, self(), questions?: true)
   end
@@ -702,18 +747,21 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   defp handle_node_connected(state, %{server_name: server_name, node: remote_node}) do
     sessions = discover_remote_sessions(remote_node, server_name)
 
-    state =
-      %{
-        state
-        | remote:
-            (fn remote ->
-               remote
-               |> Remote.put_sessions(server_name, sessions)
-               |> Remote.put_server_status(server_name, :connected)
-             end).(state.remote)
-      }
+    state = %{
+      state
+      | feedback: Feedback.clear_remote_upgrade_required(state.feedback, server_name),
+        remote:
+          (fn remote ->
+             remote
+             |> Remote.put_sessions(server_name, sessions)
+             |> Remote.put_server_status(server_name, :connected)
+           end).(state.remote)
+    }
 
-    state = reconnect_remote_conversations(state, server_name)
+    state =
+      state
+      |> reconnect_remote_conversations(server_name)
+      |> RemoteStatusCheck.schedule(server_name, remote_node)
 
     count = Enum.count(sessions)
     status = remote_connected_status(server_name, count)
@@ -725,6 +773,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     state =
       state
       |> MingaEditor.Shell.Workflow.ensure_available()
+      |> MingaEditor.Agent.SubagentPeekSession.node_disconnected(node)
       |> MingaEditor.Agent.TaskWorkflow.node_disconnected(node)
 
     {remote, retired} = Remote.disconnect_attaches(state.remote, server_name)
@@ -732,7 +781,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     for {_server, _id, _session, endpoint} <- retired,
         do: MingaEditor.Remote.SessionClient.Attachment.retire(endpoint)
 
-    state = %{state | remote: Remote.put_server_status(remote, server_name, :disconnected)}
+    state = %{
+      state
+      | feedback: Feedback.clear_remote_host_connection(state.feedback, server_name),
+        remote: Remote.put_server_status(remote, server_name, :disconnected)
+    }
 
     state = disconnect_remote_conversations(state, server_name)
 

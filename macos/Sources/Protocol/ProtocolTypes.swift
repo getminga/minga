@@ -15,14 +15,70 @@
 
 import Foundation
 
-/// A pending clarification as shown in the committed Agent workspace.
+/// A committed pending clarification card in the Agent workspace.
 public struct AgentQuestionOffer: Sendable, Equatable {
-    public let offer: UInt64
-    public let prompt: String
+    /// One step in a multi-question card.
+    public struct Step: Sendable, Equatable {
+        public let header: String
+        public let answered: Bool
 
-    public init(offer: UInt64, prompt: String) {
+        public init(header: String, answered: Bool) {
+            self.header = header
+            self.answered = answered
+        }
+    }
+
+    /// A displayed option, including recommendation and selection facts.
+    public struct Option: Sendable, Equatable {
+        public let label: String
+        public let description: String
+        public let recommended: Bool
+        public let checked: Bool
+
+        public init(label: String, description: String, recommended: Bool, checked: Bool) {
+            self.label = label
+            self.description = description
+            self.recommended = recommended
+            self.checked = checked
+        }
+    }
+
+    /// A semantic pointer action on the exact displayed question.
+    public enum Action: UInt8, Sendable, Equatable {
+        case choose = 0, step = 1, submit = 2, decline = 3, later = 4
+        case previousRow = 5, nextRow = 6, type = 7, confirm = 8
+    }
+
+    public let offer: UInt64
+    public let focused: Bool
+    public let step: UInt8
+    public let steps: [Step]
+    public let prompt: String
+    public let multiSelect: Bool
+    public let options: [Option]
+    public let highlight: UInt8
+    public let typed: String
+    public let editing: Bool
+    public let cursor: UInt16
+    public let submitLabel: String
+    public let queueNote: String
+
+    public init(offer: UInt64, focused: Bool, step: UInt8, steps: [Step], prompt: String,
+                multiSelect: Bool, options: [Option], highlight: UInt8, typed: String,
+                editing: Bool, cursor: UInt16, submitLabel: String, queueNote: String = "") {
         self.offer = offer
+        self.focused = focused
+        self.step = step
+        self.steps = steps
         self.prompt = prompt
+        self.multiSelect = multiSelect
+        self.options = options
+        self.highlight = highlight
+        self.typed = typed
+        self.editing = editing
+        self.cursor = cursor
+        self.submitLabel = submitLabel
+        self.queueNote = queueNote
     }
 }
 
@@ -34,6 +90,18 @@ public struct AgentComposerHint: Sendable, Equatable {
     public init(keys: String, action: String) {
         self.keys = keys
         self.action = action
+    }
+}
+
+/// How full the conversation's context is, as the BEAM authors it (gui_agent_chat section 0x13):
+/// the short label the header shows and the detail that separates reported tokens from estimated ones.
+public struct AgentContextUsage: Sendable, Equatable {
+    public let label: String
+    public let detail: String
+
+    public init(label: String, detail: String) {
+        self.label = label
+        self.detail = detail
     }
 }
 
@@ -98,6 +166,19 @@ public enum NotificationLevel: Sendable, Equatable {
         case .unknown(let rawValue): return "unknown \(rawValue)"
         }
     }
+}
+
+/// Semantic tool-approval decisions; wire values belong to the generated protocol.
+/// The BEAM names the decision each approval card control sends, and the frontend sends it back unchanged.
+public enum AgentApprovalDecision: Equatable, Sendable {
+    case approve
+    case approveSession
+    case approveTurn
+    case reject
+    /// Trust the rule the displayed card names (a program and subcommand, with its access) for this session.
+    case approveRuleSession
+    /// Trust the rule the displayed card names in every later session in this project.
+    case approveRuleProject
 }
 
 /// Namespace for all binary protocol data types decoded from the BEAM.
@@ -541,8 +622,10 @@ public enum Wire {
         public let view: View
         public let viewTitle: String
         public let viewLines: [String]
+        /// Each view line's number in the file a request's diff changes, 0 where a line has none; empty when no line is numbered.
+        public let viewLineNumbers: [UInt32]
         public let viewOffset: Int
-        /// A question the drawer is asking (a stop to confirm), or empty.
+        /// A question the drawer is asking (a stop to confirm, or the shown request's "Create lib/a.ex?"), or empty.
         public let prompt: String
         /// The empty-state anatomy when the drawer has no tasks: what happened, why, and the next steps.
         public let empty: EmptyList?
@@ -552,8 +635,8 @@ public enum Wire {
         public init(
             visible: Bool, focused: Bool, name: String, title: String, note: String,
             counts: [(state: SpineState, count: Int)], hints: [Hint], rows: [Row],
-            view: View = .list, viewTitle: String = "", viewLines: [String] = [], viewOffset: Int = 0,
-            prompt: String = "", empty: EmptyList? = nil, keyOffer: UInt64 = 0
+            view: View = .list, viewTitle: String = "", viewLines: [String] = [], viewLineNumbers: [UInt32] = [],
+            viewOffset: Int = 0, prompt: String = "", empty: EmptyList? = nil, keyOffer: UInt64 = 0
         ) {
             self.visible = visible
             self.focused = focused
@@ -566,6 +649,7 @@ public enum Wire {
             self.view = view
             self.viewTitle = viewTitle
             self.viewLines = viewLines
+            self.viewLineNumbers = viewLineNumbers
             self.viewOffset = viewOffset
             self.prompt = prompt
             self.empty = empty
@@ -580,6 +664,7 @@ public enum Wire {
             lhs.visible == rhs.visible && lhs.focused == rhs.focused && lhs.name == rhs.name
                 && lhs.title == rhs.title && lhs.note == rhs.note && lhs.hints == rhs.hints && lhs.rows == rhs.rows
                 && lhs.view == rhs.view && lhs.viewTitle == rhs.viewTitle && lhs.viewLines == rhs.viewLines
+                && lhs.viewLineNumbers == rhs.viewLineNumbers
                 && lhs.viewOffset == rhs.viewOffset && lhs.prompt == rhs.prompt && lhs.empty == rhs.empty
                 && lhs.keyOffer == rhs.keyOffer
                 && lhs.counts.map(\.state) == rhs.counts.map(\.state) && lhs.counts.map(\.count) == rhs.counts.map(\.count)
@@ -1372,17 +1457,25 @@ public enum Wire {
         public let id: UInt64
         public let showsActions: Bool
         public let canFocusDocument: Bool
+        public let canCopyDocument: Bool
+        public let canCloseDocument: Bool
+        public let hasDocumentLinks: Bool
         /// The Open action's verb, for example "Open conversation". Empty means no Open action.
         public let openLabel: String
         /// The key that runs the Open action, for example "↩". Empty means no key runs it.
         public let openKey: String
+        public let actionsKey: String
 
-        public init(id: UInt64, showsActions: Bool, canFocusDocument: Bool = false, openLabel: String, openKey: String = "") {
+        public init(id: UInt64, showsActions: Bool, canFocusDocument: Bool = false, canCopyDocument: Bool = false, canCloseDocument: Bool = false, hasDocumentLinks: Bool = false, openLabel: String, openKey: String = "", actionsKey: String = "") {
             self.id = id
             self.showsActions = showsActions
             self.canFocusDocument = canFocusDocument
+            self.canCopyDocument = canCopyDocument
+            self.canCloseDocument = canCloseDocument
+            self.hasDocumentLinks = hasDocumentLinks
             self.openLabel = openLabel
             self.openKey = openKey
+            self.actionsKey = actionsKey
         }
 
         public static let hidden = HoverOffer(id: 0, showsActions: false, openLabel: "")
@@ -1729,8 +1822,14 @@ public enum Wire {
 
         public let revision: UInt64
         fileprivate let index: [IndexedRegion]
+        public let unitLabels: [UInt64: String]
 
         public var isEmpty: Bool { index.isEmpty }
+
+        public func unitLabel(for unit: UInt64) -> String? {
+            guard unit != 0 else { return nil }
+            return unitLabels[unit]
+        }
 
         /// Returns the committed strand on a source line, not the visual row index.
         public func region(at line: UInt32, pin: Bool, continuation: Bool) -> (region: AuthoredGutterRegion, head: Bool, shared: Bool)? {
@@ -1776,26 +1875,38 @@ public enum Wire {
     }
 
     public enum GutterAuthorshipUpdate: Sendable {
-        case snapshot(revision: UInt64, regions: [AuthoredGutterRegion])
+        public enum LabelsUpdate: Sendable, Equatable {
+            case retain
+            case replace([UInt64: String])
+        }
+
+        case snapshot(revision: UInt64, regions: [AuthoredGutterRegion], unitLabels: [UInt64: String] = [:])
         case retain(revision: UInt64)
-        case patch(base: UInt64, revision: UInt64, added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion])
+        case patch(base: UInt64, revision: UInt64, added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion], labelsUpdate: LabelsUpdate = .retain)
 
         func resolved(reusing previous: GutterAuthorship?, sourceLineCount: UInt32?) -> GutterAuthorship? {
             switch self {
-            case .snapshot(let revision, let added):
-                return replacing(revision: revision, previous: [], added: added, removed: [], sourceLineCount: sourceLineCount)
+            case .snapshot(let revision, let added, let unitLabels):
+                return replacing(revision: revision, previous: [], added: added, removed: [], unitLabels: unitLabels, sourceLineCount: sourceLineCount)
             case .retain(let revision):
                 guard let previous, previous.revision == revision,
                       Self.fits(previous.index.last?.maxLast, sourceLineCount) else { return nil }
                 return previous
-            case .patch(let base, let revision, let added, let removed):
+            case .patch(let base, let revision, let added, let removed, let labelsUpdate):
                 guard let previous, previous.revision == base else { return nil }
+                let nextLabels: [UInt64: String]
+                switch labelsUpdate {
+                case .retain:
+                    nextLabels = previous.unitLabels
+                case .replace(let labels):
+                    nextLabels = labels
+                }
                 if added.isEmpty && removed.isEmpty {
                     guard Self.fits(previous.index.last?.maxLast, sourceLineCount) else { return nil }
-                    return GutterAuthorship(revision: revision, index: previous.index)
+                    return GutterAuthorship(revision: revision, index: previous.index, unitLabels: nextLabels)
                 }
                 return replacing(revision: revision, previous: previous.index, added: added,
-                                 removed: removed, sourceLineCount: sourceLineCount)
+                                 removed: removed, unitLabels: nextLabels, sourceLineCount: sourceLineCount)
             }
         }
 
@@ -1806,7 +1917,8 @@ public enum Wire {
 
         private func replacing(
             revision: UInt64, previous: [GutterAuthorship.IndexedRegion],
-            added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion], sourceLineCount: UInt32?
+            added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion],
+            unitLabels: [UInt64: String], sourceLineCount: UInt32?
         ) -> GutterAuthorship? {
             guard removed.count <= previous.count else { return nil }
             var removals = Set(removed)
@@ -1832,7 +1944,7 @@ public enum Wire {
             for region in additions[next...] {
                 guard append(region) else { return nil }
             }
-            return GutterAuthorship(revision: revision, index: index)
+            return GutterAuthorship(revision: revision, index: index, unitLabels: unitLabels)
         }
     }
 
@@ -1987,7 +2099,7 @@ public enum Wire {
                 cursorLine: gutter.cursorLine, lineNumberStyle: gutter.lineNumberStyle,
                 lineNumberWidth: gutter.lineNumberWidth, signColWidth: gutter.signColWidth,
                 entryUpdate: .replace(gutter.entries),
-                authorshipUpdate: gutter.authorship.map { .snapshot(revision: $0.revision, regions: $0.index.map(\.region)) },
+                authorshipUpdate: gutter.authorship.map { .snapshot(revision: $0.revision, regions: $0.index.map(\.region), unitLabels: $0.unitLabels) },
                 cursorDiagnostic: gutter.cursorDiagnostic,
                 diagnosticOverviewUpdate: gutter.diagnosticOverview.map { .replace($0) },
                 reviewMarks: gutter.reviewMarks
@@ -2054,20 +2166,38 @@ public enum Wire {
     // MARK: - Prompt completion
 
     /// Inline completion popup for the agent prompt (mention or slash command).
+    /// The BEAM sends at most 8 rows around the selection, then an optional quiet note ("+N more" or "Type to search files").
     public struct PromptCompletion: Sendable {
+        /// One row: `name` leads, `detail` follows in the secondary colour (a file's directory or a command's description), `tag` sits on the right ("open", "edited" or "M"), and `id` is what a click sends back.
+        public struct Candidate: Sendable, Equatable {
+            public let name: String
+            public let detail: String
+            public let id: String
+            public let tag: String
+
+            public init(name: String, detail: String = "", id: String, tag: String = "") {
+                self.name = name
+                self.detail = detail
+                self.id = id
+                self.tag = tag
+            }
+        }
+
         /// 0 = mention (@file), 1 = slash (/command).
         public let type: UInt8
         public let selected: UInt8
         public let anchorLine: UInt16
         public let anchorCol: UInt16
-        public let candidates: [(name: String, description: String)]
+        public let candidates: [Candidate]
+        public let note: String
 
-        public init(type: UInt8, selected: UInt8, anchorLine: UInt16, anchorCol: UInt16, candidates: [(name: String, description: String)]) {
+        public init(type: UInt8, selected: UInt8, anchorLine: UInt16, anchorCol: UInt16, candidates: [Candidate], note: String = "") {
             self.type = type
             self.selected = selected
             self.anchorLine = anchorLine
             self.anchorCol = anchorCol
             self.candidates = candidates
+            self.note = note
         }
     }
 
@@ -2212,6 +2342,33 @@ public enum Wire {
         }
     }
 
+    /// One control on an approval card, authored by the BEAM: the key that answers the card, the decision the control sends, and its words.
+    public struct ApprovalAction: Equatable, Sendable {
+        public let key: String
+        public let decision: AgentApprovalDecision
+        public let label: String
+
+        public init(key: String, decision: AgentApprovalDecision, label: String) {
+            self.key = key
+            self.decision = decision
+            self.label = label
+        }
+    }
+
+    /// What an approval card asks for and the controls that answer it, all authored by the BEAM.
+    /// `accessLines` say what the call needs beyond the sandbox's defaults, `ruleText` names the trust rule a rule decision grants (empty when none is offered), and `actions` are the card's controls in display order.
+    public struct ApprovalOffer: Equatable, Sendable {
+        public let accessLines: [String]
+        public let ruleText: String
+        public let actions: [ApprovalAction]
+
+        public init(accessLines: [String], ruleText: String, actions: [ApprovalAction]) {
+            self.accessLines = accessLines
+            self.ruleText = ruleText
+            self.actions = actions
+        }
+    }
+
     /// A chat message from gui_agent_transcript, with a stable BEAM-assigned ID.
     public struct ChatMessage: Sendable {
         /// Stable uint32 ID assigned by the BEAM. Persists across streaming updates.
@@ -2240,7 +2397,7 @@ public enum Wire {
         case toolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, result: String, previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
         /// Tool call with pre-styled result runs from tree-sitter.
         case styledToolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, resultLines: [[StyledTextRun]], previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
-        case approvalToolCall(name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String])
+        case approvalToolCall(name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String], offer: ApprovalOffer)
         case system(text: String, isError: Bool)
         case usage(input: UInt32, output: UInt32, cacheRead: UInt32, cacheWrite: UInt32, costMicros: UInt32)
     }

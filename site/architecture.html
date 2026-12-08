@@ -153,12 +153,85 @@
           <p>The process map, the supervision tree and the wire protocol are in <a href="/docs/architecture.html">the Architecture reference</a>.</p>
         </section>
 
+        <section class="essay-section" id="distributed-beam">
+          <h2>One BEAM runtime across two machines</h2>
+          <p>Inside one Minga window, keystrokes, open buffers, language server clients, and agent sessions run in separate BEAM processes that communicate by sending messages. Erlang distribution extends that same message passing across a private network such as Tailscale or a local LAN. In today's build, you can run <code>minga --headless</code> on a Linux or macOS server and connect with <code>minga attach ssh://devbox/work/app</code>, so agent sessions keep running after your laptop sleeps (<a href="/docs/remote_agents.html">Remote Agents</a>).</p>
+          <p>Remote-window editors (such as VS Code Remote-SSH or Cursor Remote-SSH) start a separate backend over an SSH tunnel and lock a whole window to one host. Your local files and your remote files sit in two isolated windows, and losing the network breaks that remote window. Because Minga already separates UI presentation, buffer ownership, and task execution into BEAM processes, your local frontend can attach to a remote headless node today, and the planned worker routing builds on that separation so a remote Linux machine can join your editor as a compute node without needing its own window.</p>
+
+          <div class="planned-block" data-status="planned" data-since="v0.1.0">
+            <h3>How distributed worker routing works</h3>
+            <figure class="away-figure">
+              <div class="away-row" role="img" aria-label="Your MacBook runs the native GUI, open buffers, and macOS tasks, connected over Erlang distribution on Tailscale or LAN to a headless Linux worker running heavy builds and subagent worktrees.">
+                <div class="away-box">
+                  <span class="away-where">Your MacBook · Native GUI</span>
+                  <span class="away-what">Open buffers, unsaved edits, key handling, macOS tasks</span>
+                </div>
+                <div class="away-link">Erlang distribution · Tailscale or LAN</div>
+                <div class="away-box away-remote">
+                  <span class="away-where">Remote Linux host · minga --headless</span>
+                  <span class="away-what">Elixir, Go, Zig builds, tests, and subagent worktrees</span>
+                </div>
+              </div>
+              <figcaption>Your laptop keeps the single native window, open buffers, and macOS work. The headless Linux node runs Linux-capable subagent worktrees when reachable and streams live transcripts and high-signal logs back.</figcaption>
+            </figure>
+
+            <ul>
+              <li><strong>Route at the Git worktree boundary, not unsaved buffers.</strong> Quick edits against uncommitted files in your local editor stay on the laptop, so a remote worker never fails because your unsaved buffer text lives only in memory. Subagents already isolate work in Git worktrees, so Linux-capable Elixir, Go, Zig, and research subagents route to an online Linux worker that has the repository, stream progress into the same subagent peek and Tasks drawer, and leave their branch or summary for the parent session.</li>
+              <li><strong>Capability discovery and automatic fallback.</strong> When a headless Linux worker connects, it advertises its OS, architecture, core count, and toolchains, and withdraws them on disconnect or during an upgrade drain. Tasks that require macOS stay on the laptop. When the Linux host is offline or draining, new subagent tasks fall back to your laptop automatically; if a worker disconnects mid-task, your local session reports the disconnect without crashing open buffers while the remote daemon keeps durable session state.</li>
+              <li><strong>Visibility and safe upgrades without SSHing in.</strong> High-signal warnings, errors, and lifecycle notices from connected workers appear in your local <code>*Messages*</code> buffer prefixed with the host name, and you can inspect a host's full log buffer on demand or open <code>*minga-hosts*</code> with <kbd>SPC a h</kbd>. One-command setup (<code>minga remote setup</code>) installs the daemon, creates a mode-<code>0600</code> cookie, and pins distribution and EPMD to the private network interface, while <code>minga remote upgrade</code> stages a new versioned directory and drains active tool rounds before restarting (following ADR-0003).</li>
+              <li><strong>What remote workers still require.</strong> Even with automatic routing, the remote Linux host needs the repository reachable on that machine, and offloaded subagent commands execute with that host's user permissions, credentials, and installed toolchains.</li>
+            </ul>
+            <p class="section-foot-link"><a href="/getting-started#remote-worker">Walk through the remote worker setup</a> or read <a href="/why-minga#one-editor-two-machines">why this differs from remote-window editors</a>.</p>
+          </div>
+
+          <h3>Where this promise stops</h3>
+          <ul>
+            <li><strong>Erlang distribution is not encrypted on its own.</strong> In today's build, you configure a long random <code>RELEASE_COOKIE</code> and bind or firewall the headless daemon on a private network such as Tailscale or a locked-down LAN yourself (<a href="/docs/remote_agents.html">Remote Agents</a>). Never expose Erlang distribution or EPMD (port 4369) to the public internet.</li>
+            <li><strong>Remote commands run on the remote host.</strong> When you attach to <code>minga --headless</code>, the session uses a server-side checkout rather than copying your laptop's working tree, and shell commands execute with that host's user permissions, credentials, and installed tools.</li>
+          </ul>
+        </section>
+
+        <section class="essay-section" id="beam-mcp">
+          <h2>A BEAM MCP server and a fast Go stdio bridge</h2>
+          <p>External CLI harnesses spawn one MCP stdio process per session. Booting a full BEAM VM for each client would add seconds of startup lag and waste memory, so Minga splits the job in two: a lightweight Go stdio bridge (<code>minga-mcp</code>) handles client startup in milliseconds, while the long-lived BEAM editor owns the socket, permissions, and state.</p>
+
+          <figure class="away-figure">
+            <div class="away-row" role="img" aria-label="An external harness such as Claude Code, Codex, or Cursor speaks MCP over stdio to minga-mcp, which connects over an authenticated, inode-pinned AF_UNIX socket to MingaEditor.MCP.Supervisor inside Minga.">
+              <div class="away-box">
+                <span class="away-where">External harness · minga-mcp</span>
+                <span class="away-what">Claude Code, Codex, pi, omp, or Cursor over stdio</span>
+              </div>
+              <div class="away-link">AF_UNIX · 0o600 socket · inode-pinned</div>
+              <div class="away-box away-remote">
+                <span class="away-where">Minga · MingaEditor.MCP.Supervisor</span>
+                <span class="away-what">Layer 1 buffer/diagnostics/log reads and warm sessions</span>
+              </div>
+            </div>
+            <figcaption><code>minga-mcp</code> discovers live Minga instances in the per-user runtime directory and forwards length-prefixed frames over a local Unix socket.</figcaption>
+          </figure>
+
+          <ul>
+            <li><strong>Per-generation endpoint ownership.</strong> <code>MingaEditor.MCP.Supervisor</code> runs under <code>GenerationSupervisor</code>, so each VM generation owns its own endpoint and bearer token. Running <code>:mcp-stop</code> revokes the token, stops active connection tasks, and unlinks the socket immediately.</li>
+            <li><strong>Layer 1 off-mailbox reads.</strong> <code>read_buffer</code>, <code>list_diagnostics</code>, and <code>get_messages</code> bypass <code>MingaEditor</code>'s mailbox completely, so an external harness reading an unsaved buffer or checking diagnostics never blocks your typing. Only <code>get_context</code> and <code>open_location</code> serialize through the <code>MingaEditor</code> generation owner.</li>
+            <li><strong>Multi-instance discovery with inode pinning.</strong> When multiple Minga windows are open, <code>minga-mcp</code> inspects the <code>0o700</code> per-user runtime directory, matches the active workspace, and pins the socket's ownership and inode before authenticating with the generation's bearer token.</li>
+            <li><strong>Isolated <code>:sessions</code> execution.</strong> When <code>:mcp_server</code> is set to <code>:sessions</code>, external session tools drive dedicated <code>MingaAgent.Session</code> processes marked as MCP-owned, so they cannot touch or hijack your interactive UI sessions while still surfacing live progress in the Agents drawer (<kbd>SPC a l</kbd>).</li>
+          </ul>
+
+          <h3>Where this promise stops</h3>
+          <ul>
+            <li><strong>Local user only, zero TCP ports.</strong> Connections are restricted to the same local user through <code>0o700</code> runtime directory permissions, <code>0o600</code> socket and descriptor files, and bearer token authentication.</li>
+            <li><strong>Sensitive files and non-file buffers stay denied.</strong> <code>read_buffer</code> is pinned to the workspace root and denies <code>.env*</code>, <code>*.pem</code>, <code>*.key</code>, <code>*.ppk</code>, SSH key files, and non-file buffers such as <code>*Agent*</code> or terminal buffers.</li>
+            <li><strong>Session mode exposes agent execution.</strong> <code>:read_only</code> cannot start agent turns or run tools; enable <code>:sessions</code> only when you want external harnesses to drive warm multi-turn sessions in Minga.</li>
+          </ul>
+          <p>Read <a href="/docs/mcp.html">the MCP reference</a> for the tool reference, wire protocol, and discovery rules.</p>
+        </section>
+
         <section class="essay-section" id="buffer-aware-agents">
           <h2>When Minga edits a file you are working in</h2>
           <p>Suppose Minga is updating the retry rule in <code>retry.ex</code> while you change its timeout. You should not have to choose between the retry rule and the timeout you just typed.</p>
           <ol>
             <li><strong>Minga reads the buffer.</strong> It sees your unsaved timeout. The read identifies that exact version of the text.</li>
-            <li><strong>You approve the edit.</strong> Since the buffer has unsaved changes, Tasks says it is waiting for you to save <code>retry.ex</code>. Minga does not save it for you.</li>
+            <li><strong>You approve the edit.</strong> Since the buffer has unsaved changes, Agents says it is waiting for you to save <code>retry.ex</code>. Minga does not save it for you.</li>
             <li><strong>You save the file.</strong> Minga checks that the retry edit still fits before writing it. If you changed that line in the meantime and the edit no longer fits, Minga leaves your text alone and must read the file again.</li>
             <li><strong>You review what Minga wrote.</strong> Git, your tests and file watchers see the change as soon as the write succeeds. Keep leaves the file alone. Reject removes Minga's change without undoing your timeout edit.</li>
           </ol>
@@ -168,7 +241,7 @@
             <li><strong>A batch is not a transaction across files.</strong> A rename writes one file at a time. A watcher can see the first write before the last one finishes.</li>
             <li><strong>Quit does not remove an agent's finished edits.</strong> Those changes are already in the files. A forced quit gives up your unsaved edits, not Minga's written work.</li>
           </ul>
-          <p>Read <a href="/docs/buffer-aware-agents.html">Buffer-Aware Agents</a> for the write and recovery rules, or <a href="/docs/agentic-keymap.html#in-the-task-review">the task review keys</a> to keep or reject changes. When there is nothing to review, Return runs the selected action: Show tasks or New task.</p>
+          <p>Read <a href="/docs/buffer-aware-agents.html">Buffer-Aware Agents</a> for the write and recovery rules, or <a href="/docs/agentic-keymap.html#in-the-agent-review">the agent review keys</a> to keep or reject changes. When there is nothing to review, Return runs the selected action: Show agents or New background agent.</p>
         </section>
 
         <section class="essay-section" id="adrs">

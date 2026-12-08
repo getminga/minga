@@ -110,7 +110,7 @@ defmodule MingaEditor.Commands.Helpers do
         reset_active_register(state)
 
       "+" ->
-        Clipboard.write_async(text, state.interaction.clipboard_server)
+        Clipboard.write_async(clipboard_text(state, text), state.interaction.clipboard_server)
 
         state
         |> write_unnamed(text, reg_type)
@@ -181,7 +181,13 @@ defmodule MingaEditor.Commands.Helpers do
         end
 
       {final_text, final_type} =
-        maybe_read_clipboard(key, text, reg_type, clipboard, state.interaction.clipboard_server)
+        maybe_read_clipboard(
+          key,
+          {text, text && clipboard_text(state, text)},
+          reg_type,
+          clipboard,
+          state.interaction.clipboard_server
+        )
 
       {final_text, final_type, reset_active_register(state)}
     end
@@ -191,9 +197,11 @@ defmodule MingaEditor.Commands.Helpers do
   # check the system clipboard. If its content differs from what we stored,
   # the user copied something externally, so prefer the clipboard content.
   # Clipboard reads are always :charwise since we have no type metadata.
+  # `stored` pairs the register text with what it puts on the clipboard; they differ
+  # when the text holds an image marker, which the clipboard gets as its label.
   @spec maybe_read_clipboard(
           String.t(),
-          String.t() | nil,
+          {String.t() | nil, String.t() | nil},
           Registers.reg_type(),
           clipboard_mode(),
           GenServer.server()
@@ -202,19 +210,23 @@ defmodule MingaEditor.Commands.Helpers do
     if clipboard in [:unnamedplus, :unnamed] do
       read_clipboard_or_fallback(stored, reg_type, server)
     else
-      {stored, reg_type}
+      {elem(stored, 0), reg_type}
     end
   end
 
-  defp maybe_read_clipboard(_key, stored, reg_type, _clipboard, _server), do: {stored, reg_type}
+  defp maybe_read_clipboard(_key, {stored, _copied}, reg_type, _clipboard, _server),
+    do: {stored, reg_type}
 
-  @spec read_clipboard_or_fallback(String.t() | nil, Registers.reg_type(), GenServer.server()) ::
-          {String.t() | nil, Registers.reg_type()}
-  defp read_clipboard_or_fallback(stored, reg_type, server) do
+  @spec read_clipboard_or_fallback(
+          {String.t() | nil, String.t() | nil},
+          Registers.reg_type(),
+          GenServer.server()
+        ) :: {String.t() | nil, Registers.reg_type()}
+  defp read_clipboard_or_fallback({stored, copied}, reg_type, server) do
     case Clipboard.read(server) do
       nil -> {stored, reg_type}
       "" -> {stored, reg_type}
-      clipboard_text when clipboard_text != stored -> {clipboard_text, :charwise}
+      clipboard_text when clipboard_text not in [stored, copied] -> {clipboard_text, :charwise}
       _same -> {stored, reg_type}
     end
   end
@@ -257,10 +269,22 @@ defmodule MingaEditor.Commands.Helpers do
   """
   @spec force_clipboard_sync(state(), String.t()) :: state()
   def force_clipboard_sync(state, text) do
-    Clipboard.write_async(text, state.interaction.clipboard_server)
+    Clipboard.write_async(clipboard_text(state, text), state.interaction.clipboard_server)
 
     state
   end
+
+  # The system clipboard gets an image marker's label, never its invisible
+  # character. The register keeps the marker, so a put in the composer brings
+  # the image back.
+  @spec clipboard_text(state(), String.t()) :: String.t()
+  defp clipboard_text(%{workspace: %{agent_ui: %{panel: %{draft_images: images}}}}, text) do
+    if MingaAgent.DraftImages.markers?(text),
+      do: MingaAgent.DraftImages.labelled(images, text),
+      else: text
+  end
+
+  defp clipboard_text(_state, text), do: MingaAgent.DraftImages.strip(text)
 
   @spec reset_active_register(state()) :: state()
   def reset_active_register(state),

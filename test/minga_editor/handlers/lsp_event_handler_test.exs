@@ -400,7 +400,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert_receive {:lsp_request, "textDocument/references", _params, caller, ref}
       assert caller == self()
 
-      assert {:ok, {:operation, :references, operation_id, nil, :utf16}} =
+      assert {:ok,
+              {:response, {:references, operation_id, :utf16}, ^client, ^buffer, _, nil, {0, 0}}} =
                LSPState.fetch_pending_request(state.lsp, ref)
 
       assert OperationFeedback.selected(state.feedback.operation_feedback).id == operation_id
@@ -975,7 +976,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
                "Code action rejected because its source document changed"
     end
 
-    test "operation response remains correlated after the active workspace changes" do
+    test "references response terminalizes without recovery after the active workspace changes" do
       state = file_buffer_state("hello\n")
       client = start_fake_lsp_client()
       buffer = state.workspace.buffers.active
@@ -984,7 +985,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       assert_receive {:lsp_request, "textDocument/references", _params, _caller, ref}
 
-      {:ok, {:operation, :references, operation_id, nil, :utf16}} =
+      {:ok, {:response, {:references, operation_id, :utf16}, ^client, ^buffer, _, nil, _}} =
         LSPState.fetch_pending_request(state.lsp, ref)
 
       switched_state = %{state | workspace: base_state().workspace}
@@ -993,14 +994,58 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert effects == [:render_now]
       assert LSPState.fetch_pending_request(result.lsp, ref) == :error
       assert OperationFeedback.selected(result.feedback.operation_feedback).id == operation_id
-      assert OperationFeedback.selected(result.feedback.operation_feedback).status == :success
+      assert OperationFeedback.selected(result.feedback.operation_feedback).status == :stale
 
       assert OperationFeedback.selected(result.feedback.operation_feedback).message ==
-               "No references found"
+               "References response ignored after source changed"
+
+      assert NoticeWorkflow.message(result) == nil
     end
 
-    test "operation response for a different active tab terminalizes without domain effects" do
-      state = base_state()
+    test "a reference reply from a previous cursor or document revision cannot navigate or offer recovery" do
+      for change <- [:cursor, :revision], empty? <- [true, false] do
+        state = file_buffer_state("hello\nworld\n")
+        client = start_fake_lsp_client()
+        buffer = state.workspace.buffers.active
+        register_lsp_client(buffer, client)
+        state = MingaEditor.LspActions.find_references(state)
+        assert_receive {:lsp_request, "textDocument/references", _, _, ref}
+
+        case change do
+          :cursor -> Minga.Buffer.move_to(buffer, {1, 0})
+          :revision -> Minga.Buffer.insert_text(buffer, "changed ")
+        end
+
+        cursor = Minga.Buffer.cursor(buffer)
+
+        reply =
+          if empty?,
+            do: [],
+            else: [
+              %{
+                "uri" => Minga.LSP.SyncServer.path_to_uri(Minga.Buffer.file_path(buffer)),
+                "range" => %{
+                  "start" => %{"line" => 0, "character" => 0},
+                  "end" => %{"line" => 0, "character" => 5}
+                }
+              }
+            ]
+
+        {result, [:render_now]} =
+          LspEventHandler.handle(state, {:lsp_response, ref, {:ok, reply}})
+
+        assert OperationFeedback.selected(result.feedback.operation_feedback).status == :stale
+        assert NoticeWorkflow.message(result) == nil
+        assert result.shell_runtime.state.modal == :none
+        assert Minga.Buffer.cursor(buffer) == cursor
+      end
+    end
+
+    test "references response for a different active tab terminalizes without domain effects" do
+      state = file_buffer_state("hello\n")
+      buffer = state.workspace.buffers.active
+      client = start_fake_lsp_client()
+      register_lsp_client(buffer, client)
 
       {operation_feedback, operation} =
         OperationFeedback.start(
@@ -1020,7 +1065,17 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       state = %{
         state
-        | lsp: LSPState.track_operation_request(state.lsp, ref, :references, operation.id, 999)
+        | lsp:
+            LSPState.track_response_request(
+              state.lsp,
+              ref,
+              {:references, operation.id, :utf16},
+              client,
+              buffer,
+              Minga.Buffer.version(buffer),
+              999,
+              Minga.Buffer.cursor(buffer)
+            )
       }
 
       {result, effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, []}})
@@ -1030,7 +1085,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert LSPState.fetch_pending_request(result.lsp, ref) == :error
       assert selected.id == operation.id
       assert selected.status == :stale
-      assert selected.message == "References response ignored after tab switch"
+      assert selected.message == "References response ignored after source changed"
+      assert NoticeWorkflow.message(result) == nil
     end
 
     test "tracked current-origin response deletes pending ref and returns render_now" do
@@ -1368,6 +1424,64 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert Minga.Buffer.cursor(buffer) == {0, 0}
     end
 
+    test "focused copy and close are scoped to the offered document and keep the caret" do
+      state = file_buffer_state("hello\n")
+      buffer = state.workspace.buffers.active
+      Minga.Buffer.set_option(buffer, :clipboard, :none)
+      register_lsp_client(buffer, start_fake_lsp_client())
+      state = CodeHoverWorkflow.open_cursor(state)
+      assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
+
+      markdown = "First paragraph.\n\n[Local guide](http://localhost:8080/guide)"
+
+      {state, [:render_now]} =
+        LspEventHandler.handle(state, {:lsp_response, ref, {:ok, %{"contents" => markdown}}})
+
+      assert {:handled, focused} = Hover.handle_key(state, ?K, 0)
+      popup = Runtime.state(focused.shell_runtime).hover_popup
+      offer = popup.offer_id
+      copied = GuiActionHandler.dispatch(focused, {:hover_open_action, offer, :copy})
+      assert {:handled, keyboard_copy} = Hover.handle_key(focused, ?y, 0)
+      assert MingaEditor.Editing.registers(copied) == MingaEditor.Editing.registers(keyboard_copy)
+
+      assert MingaEditor.State.Registers.get(MingaEditor.Editing.registers(copied), "") ==
+               {"First paragraph.\n\nLocal guide", :charwise}
+
+      replacement = CodeHoverWorkflow.open_cursor(copied)
+      assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
+
+      {replacement, [:render_now]} =
+        LspEventHandler.handle(
+          replacement,
+          {:lsp_response, ref, {:ok, %{"contents" => "Second doc"}}}
+        )
+
+      assert {:handled, replacement} = Hover.handle_key(replacement, ?K, 0)
+
+      assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :copy}) ==
+               replacement
+
+      assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :close}) ==
+               replacement
+
+      popup = Runtime.state(replacement.shell_runtime).hover_popup
+      current_offer = popup.offer_id
+      assert current_offer != offer
+
+      :ok = Minga.Buffer.insert_text(buffer, "changed ")
+      caret = Minga.Buffer.cursor(buffer)
+      refute CodeHoverWorkflow.source_live?(replacement, popup.code_source)
+
+      assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :close}) ==
+               replacement
+
+      assert {:handled, keyboard_closed} = Hover.handle_key(replacement, ?q, 0)
+      closed = GuiActionHandler.dispatch(replacement, {:hover_open_action, current_offer, :close})
+      assert closed == keyboard_closed
+      assert Runtime.state(closed.shell_runtime).hover_popup == nil
+      assert Minga.Buffer.cursor(buffer) == caret
+    end
+
     test "a disconnected or replaced provider cannot discard focused local diagnostics or add stale docs" do
       for {client_change, response} <- [
             {:removed, {:error, :connection_closed}},
@@ -1428,7 +1542,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       state = CodeHoverWorkflow.open_cursor(state)
       popup = Runtime.state(state.shell_runtime).hover_popup
       assert {:open_session, "writer", "tool-42"} = popup.open_action
-      assert HoverPopup.copy_text(popup) =~ "Minga · Task writer\nUnreviewed · "
+      assert HoverPopup.copy_text(popup) =~ "Minga · Agent writer\nUnreviewed · "
       assert HoverPopup.copy_text(popup) =~ "Change 1 of 1 in file · 1 line written"
 
       assert {:ok, target, {:minga, "writer"}, 1} =
@@ -1446,7 +1560,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       popup = Runtime.state(state.shell_runtime).hover_popup
       assert {:open_session, "writer", "tool-42"} = popup.open_action
-      assert HoverPopup.copy_text(popup) =~ "Docs first.\n\nMinga · Task writer\nUnreviewed · "
+      assert HoverPopup.copy_text(popup) =~ "Docs first.\n\nMinga · Agent writer\nUnreviewed · "
       assert HoverPopup.copy_text(popup) =~ "Change 1 of 1 in file · 1 line written"
       assert focus_hover_offer(state, popup.offer_id) == state
       assert Minga.Buffer.cursor(buffer) == {0, 0}

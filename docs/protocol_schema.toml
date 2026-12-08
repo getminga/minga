@@ -128,7 +128,19 @@ version = "2.0.0"
 # protocol_version 84 (#4809) appends picker presentation (0 popup, 1 switcher drawer) and adds the switcher's action hints section.
 # protocol_version 85 replaces speculative native Space insertion/retraction with an ordered physical gesture and adds atomic committed text input.
 # protocol_version 86 adds terminal bell, desktop, and combined delivery kinds to the identity-bound agent_desktop_notification; native and withdrawal kinds retain their payload.
-protocol_version = 86
+# protocol_version 87 (#3431) carries the conversation's context usage in gui_agent_chat section 0x13: a short label and a detail line, both authored by the BEAM.
+# protocol_version 88 replaces the question picker offer with the inline question card and offer/step-bound actions (#5238).
+# protocol_version 89 (#5222) appends the empty file tree's actionable close hint after its empty_list.
+# protocol_version 90 (#5218) adds focused hover Copy, Close and link-navigation capability bits and reserves exact offer action IDs 65533–65535 for Focus, Copy and Close.
+# protocol_version 91 (#5226) routes Tasks empty-state actions by their committed command identity through tasks_drawer_action.
+# protocol_version 92 (#5224) carries the resolved source shortcut in gui_hover_action, empty when unbound or the caret is elsewhere.
+# protocol_version 93 (#5235) adds the pane-local Minga edit cursor and its exact conversation activation.
+# protocol_version 94 (#5227) appends a file line number (u32, 0 for none) to tasks_drawer_line, so the Tasks approval diff shows each added and removed line's number.
+# protocol_version 95 (#5234) appends access lines, rule text and the card's actions to approval_tool_call messages, and adds the approve_rule_session and approve_rule_project approval decisions.
+# protocol_version 96 (#5294) appends an id and tag to each gui_agent_chat prompt completion candidate and a note after them, caps the list at 8 rows, and adds semantic_item_activate surface 7 for clicking one.
+# protocol_version 97 (#5320) appends label(string16) to pane_minga_cursor, adds window section 0x12 (minga_cursors) for parallel agent edit cursors, and adds gui_gutter section 0x0D (authorship_labels) for twist goal labels.
+# protocol_version 98 (#5297) appends inline_objects to every row (the composer's image markers, drawn as capsules over their columns), adds the drop_files (0x84) and inline_object_action (0x85) gui_actions, and adds gui_drop_result (0xB7), the BEAM's answer to a drop.
+protocol_version = 98
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -991,7 +1003,7 @@ framing = "len16"
 
 [[opcodes]]
 category = "gui_semantic"
-# Payload: valid(u8); when set, offer_id(u64) + flags(u8: Actions=0x01, Focus=0x02) + open_label(string16) + open_key(string16).
+# Payload: valid(u8); when set, offer_id(u64) + flags(u8: Actions=0x01, Focus=0x02, Copy=0x04, Close=0x08, Links=0x10) + open_label(string16) + open_key(string16) + actions_key(string16).
 name = "gui_hover_action"
 value = 0x96
 direction = "beam_to_frontend"
@@ -1278,6 +1290,18 @@ direction = "beam_to_frontend"
 consumers = ["swift", "go"]
 framing = "len32"
 
+# The BEAM's answer to one drop_files action, sent once its files are attached, refused or opened.
+# drop_id(u32) echoes the action; outcome(u8): 0 attached, 1 refused (nothing attached or opened), 2 opened in an editor pane;
+# announcement(string16) is the sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_drop_result"
+value = 0xB7
+direction = "beam_to_frontend"
+consumers = ["swift"]
+skip = { go = "A terminal receives dropped files as a paste and never sends drop_files" }
+framing = "len32"
+
 # Sub-opcodes inside gui_action (0x07).
 [[gui_actions]]
 name = "toggle_panel"
@@ -1414,7 +1438,7 @@ name = "git_pull_and_retry"
 value = 0x3C
 
 [[gui_actions]]
-# Payload: offer_id(u64) + action_id(u16); 0 = Open, 1 = Act menu, 2+ = documentation link.
+# Payload: offer_id(u64) + action_id(u16); 0 = Open, 1 = Act menu, 2–65532 = documentation link, 65533 = Focus, 65534 = Copy, 65535 = Close.
 name = "hover_open_action"
 value = 0x3F
 
@@ -1567,7 +1591,8 @@ value = 0x64
 # Activates one exact item from a frontend-local presentation. Payload:
 # surface(u8) + intent(u8) + generation(u32) + item_id(string16). `item_id` is
 # opaque bytes authored by the owning BEAM surface; frontends only echo it.
-# Surfaces: 1 completion, 2 picker, 3 file_tree, 4 command_completion, 5 timeline, 6 review.
+# Surfaces: 1 completion, 2 picker, 3 file_tree, 4 command_completion, 5 timeline, 6 review, 7 agent_prompt_completion.
+# Agent prompt completion intent 1 accepts the candidate whose id is item_id, as Enter does; its generation is 0.
 # File-tree intents 7/8 create a file/folder under the named parent (empty = root).
 # Command-completion intent 1 accepts a candidate; timeline intent 1 navigates to an entry ID and intent 2 reviews the full offered file path.
 # Review intents: 1 back to chat, 2 review latest, 3 keep the human version, 4 use the Agent version. Intents 3/4 require an exact current conflict offer.
@@ -1608,9 +1633,9 @@ value = 0x6A
 name = "agent_composer_submit"
 value = 0x6B
 
-# Opaque u64 offer for the current displayed Agent clarification.
+# Exact displayed question offer(u64), displayed step(u8), action(u8), index(u8).
 [[gui_actions]]
-name = "agent_open_question"
+name = "agent_question_action"
 value = 0x6C
 
 # session_id(string16) + request_id(string16) from the committed Stop control.
@@ -1642,6 +1667,7 @@ value = 0x70
 # Payload: flags(u8) + offer(u64). Bit 0 selects keyboard (codepoint(u32) + modifiers(u8))
 # rather than pointer (row_id(string8) + action(string8)). Bit 1 reports that the whole request
 # or Stop prompt was visible. Exact offer permits disclosure; only visible targets can be answered.
+# An empty-list pointer action carries an empty row_id and action "empty:" followed by the offered command ID.
 [[gui_actions]]
 name = "tasks_drawer_action"
 value = 0x71
@@ -1730,6 +1756,20 @@ value = 0x7E
 [[gui_actions]]
 name = "agent_folder_recovery"
 value = 0x7F
+
+# Files dropped on the frontend. drop_id(u32), which gui_drop_result echoes, then target(u8): 0 a text position, followed by window_id(u16), presentation_id(u64),
+# row_index(u32), row_id(u64) and utf16_offset(u32), as editor_text_event names one; 1 the agent transcript, which
+# attaches at the composer's cursor. Then path_count(u16) and each path(string16). The BEAM decides what the drop means.
+[[gui_actions]]
+name = "drop_files"
+value = 0x84
+
+# An action on an inline object a frontend drew: object_id(u32) + action(u8): 0 open, 1 remove, 2 show the act menu,
+# 3 move. A move follows with the landing text position: window_id(u16), presentation_id(u64), row_index(u32),
+# row_id(u64) and utf16_offset(u32).
+[[gui_actions]]
+name = "inline_object_action"
+value = 0x85
 
 # window_id(u16) + document_generation(u64) + decision_offer(u64) + kind(u8).
 # Field press (0) follows with logical_line(u32) and field_index(u16).
@@ -1894,6 +1934,8 @@ values = [
   { name = "approve_session", value = 2 },
   { name = "approve_turn", value = 3 },
   { name = "reject", value = 4 },
+  { name = "approve_rule_session", value = 5 },
+  { name = "approve_rule_project", value = 6 },
 ]
 
 [[enums]]
@@ -2140,6 +2182,20 @@ fields = [
   { name = "source_lines", type = "u32" },
   { name = "text", type = "string32" },
   { name = "spans", type = "counted_array", count_type = "u16", element = "span" },
+  { name = "inline_objects", type = "counted_array", count_type = "u16", element = "inline_object" },
+]
+
+# An object drawn in place of a row's text between two display columns, such as a composer image marker. kind 1 is an image.
+# object_id names the object in the BEAM's draft; frontends send it back in inline_object_action.
+[[structures]]
+name = "inline_object"
+fields = [
+  { name = "start_col", type = "u16" },
+  { name = "end_col", type = "u16" },
+  { name = "kind", type = "u8" },
+  { name = "object_id", type = "u32" },
+  { name = "label", type = "string16" },
+  { name = "accessibility_label", type = "string16" },
 ]
 
 [[structures]]
@@ -2224,6 +2280,17 @@ fields = [
 ]
 
 [[structures]]
+name = "pane_minga_cursor"
+fields = [
+  { name = "row_id", type = "u64" },
+  { name = "column", type = "u32" },
+  { name = "label_column", type = "u32" },
+  { name = "title", type = "string16" },
+  { name = "target", type = "string16" },
+  { name = "label", type = "string16" },
+]
+
+[[structures]]
 name = "hit_region"
 fields = [
   { name = "kind", type = "u8" },
@@ -2281,6 +2348,13 @@ fields = [
   { name = "first_line", type = "u32" },
   { name = "first_column", type = "u32" },
   { name = "last_line", type = "u32" },
+]
+
+[[structures]]
+name = "gutter_authored_label"
+fields = [
+  { name = "unit", type = "u64" },
+  { name = "label", type = "string16" },
 ]
 
 [[structures]]
@@ -2507,6 +2581,8 @@ fields = [
 name = "tasks_drawer_line"
 fields = [
   { name = "text", type = "string16" },
+  # The line's number in the file a request's diff changes, or 0 when the line is not a file line.
+  { name = "number", type = "u32" },
 ]
 
 [[structures]]
@@ -2824,6 +2900,20 @@ id = 0x10
 name = "review_frame"
 fields = [{ name = "frame", type = "struct", element = "pane_review_frame" }]
 
+[[sections]]
+opcode = "gui_window_content"
+id = 0x11
+name = "minga_cursor"
+fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
+
+[[sections]]
+opcode = "gui_window_content"
+id = 0x12
+name = "minga_cursors"
+layout = "counted_array"
+count_type = "u16"
+element = "pane_minga_cursor"
+
 # gui_status_bar (0x76) sections
 
 [[sections]]
@@ -3098,6 +3188,14 @@ layout = "counted_array"
 count_type = "u16"
 element = "gutter_review_mark"
 
+[[sections]]
+opcode = "gui_gutter"
+id = 0x0D
+name = "authorship_labels"
+layout = "counted_array"
+count_type = "u16"
+element = "gutter_authored_label"
+
 # gui_window_viewport_delta (0xA1) sections
 
 [[sections]]
@@ -3161,6 +3259,20 @@ opcode = "gui_window_viewport_delta"
 id = 0x10
 name = "review_frame"
 fields = [{ name = "frame", type = "struct", element = "pane_review_frame" }]
+
+[[sections]]
+opcode = "gui_window_viewport_delta"
+id = 0x11
+name = "minga_cursor"
+fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
+
+[[sections]]
+opcode = "gui_window_viewport_delta"
+id = 0x12
+name = "minga_cursors"
+layout = "counted_array"
+count_type = "u16"
+element = "pane_minga_cursor"
 
 # gui_window_rows_delta (0xA2) sections
 
@@ -3238,6 +3350,20 @@ opcode = "gui_window_rows_delta"
 id = 0x10
 name = "review_frame"
 fields = [{ name = "frame", type = "struct", element = "pane_review_frame" }]
+
+[[sections]]
+opcode = "gui_window_rows_delta"
+id = 0x11
+name = "minga_cursor"
+fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
+
+[[sections]]
+opcode = "gui_window_rows_delta"
+id = 0x12
+name = "minga_cursors"
+layout = "counted_array"
+count_type = "u16"
+element = "pane_minga_cursor"
 
 # gui_surface_layout (0xA4) sections
 
@@ -3414,6 +3540,19 @@ fields = [
   { name = "title", type = "string16" },
 ]
 
+# How full the conversation's context is. `label` is the short form the chat shows
+# ("62k / 200k context · 31%", with a leading "~" when nothing reported is current); `detail` separates the provider-reported
+# tokens from the estimated ones and names the compaction threshold. Omitted while
+# the conversation has no context yet.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x13
+name = "context_usage"
+fields = [
+  { name = "label", type = "string16" },
+  { name = "detail", type = "string16" },
+]
+
 # gui_picker_preview (0x7D) sections
 
 [[sections]]
@@ -3554,7 +3693,7 @@ fields = [
 # gui_tasks_drawer: state is the design-token state wire byte (docs/design_tokens.toml [[states]].wire), 0 for none.
 # Row flags: bit 0 last subagent of its task (draw `└─`), bit 1 selected. view: 0 the list, 1 the selected request's
 # diff, 2 a task's output; a diff or output shows view_title over view_lines from view_offset. prompt is a question the
-# drawer is asking (stop confirmation), or empty. has_empty = 1 when the drawer has no tasks: empty is then the
+# drawer is asking (stop confirmation, or the shown request's question, such as "Create lib/a.ex?"), or empty. has_empty = 1 when the drawer has no tasks: empty is then the
 # empty-state anatomy with its next steps (an action's id is the command a click sends with execute_command);
 # otherwise empty is all zero. A hidden drawer sends visible = 0 and empty fields.
 [[command_fields]]

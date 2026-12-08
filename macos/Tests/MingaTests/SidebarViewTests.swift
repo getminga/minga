@@ -31,9 +31,10 @@ private func publishGitStatus(
     lastCommitMessage: String = "",
     stashCount: UInt16 = 0,
     panelID: UInt64 = 1,
-    commitTargetID: UInt64 = 101
+    commitTargetID: UInt64 = 101,
+    cleanTree: Wire.EmptyList? = nil
 ) {
-    state.update(repoState: repoState, branchName: branchName, ahead: 0, behind: 0, syncing: false, entries: entries, toast: nil, entryBasePath: "/repo", lastCommitMessage: lastCommitMessage, stashCount: stashCount, panelID: panelID, commitTargetID: commitTargetID)
+    state.update(repoState: repoState, branchName: branchName, ahead: 0, behind: 0, syncing: false, entries: entries, toast: nil, entryBasePath: "/repo", lastCommitMessage: lastCommitMessage, stashCount: stashCount, panelID: panelID, commitTargetID: commitTargetID, cleanTree: cleanTree)
 }
 
 // MARK: - SidebarContainer
@@ -242,6 +243,45 @@ struct GitStatusViewEmptyStateTests {
         #expect(strings.contains("Nothing to commit"))
         #expect(strings.contains("Working tree clean"))
     }
+
+    @Test("The synchronized offer is local and a click keeps the displayed panel identity")
+    @MainActor func synchronizedInspectionUsesRenderedPanel() throws {
+        let state = GitStatusState()
+        let spy = SpyEncoder()
+        let empty = Wire.EmptyList(
+            glyph: "●", title: "Nothing to commit on main.", why: "Up to date with its upstream.", selected: 0,
+            actions: [
+                Wire.EmptyListAction(id: "git_log", key: "L", label: "Show log"),
+                Wire.EmptyListAction(id: "git_blame_line", key: "B", label: "Blame line")
+            ]
+        )
+
+        func logButton(in panelID: UInt64) throws -> InspectableView<ViewType.Button> {
+            publishGitStatus(state, panelID: panelID, cleanTree: empty)
+            let view = GitStatusView(
+                state: state,
+                sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) }
+            )
+            .environment(\.themeColors, ThemeColors())
+            let inspected = try view.inspect()
+            let texts = inspected.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+            #expect(texts.contains("Show log"))
+            #expect(!texts.contains("Fetch"))
+            return try #require(inspected.findAll(ViewType.Button.self).first {
+                guard let label = try? $0.labelView() else { return false }
+                return label.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }.contains("Show log")
+            })
+        }
+
+        let oldLog = try logButton(in: 41)
+        let newLog = try logButton(in: 42)
+        try oldLog.tap()
+        try newLog.tap()
+        #expect(spy.actions == [
+            .executeCommand(name: "git_status_clean_action:41:git_log"),
+            .executeCommand(name: "git_status_clean_action:42:git_log")
+        ])
+    }
 }
 
 // MARK: - GitStatusView Branch Header
@@ -363,6 +403,25 @@ struct FileTreeViewTests {
             .fileTreeRefresh,
             .fileTreeCollapseAll,
         ])
+    }
+
+    @Test("Empty file tree header renders the offered key and sends the offered close command")
+    @MainActor func emptyHeaderCloseUsesPresentedGeneration() throws {
+        let state = FileTreeState()
+        state.treeState = .empty
+        state.generation = 41
+        state.closeHint = .init(id: "tree_close:41", key: "x", label: "leave")
+        let spy = SpyEncoder()
+        let sut = FileTreeHeaderView(fileTreeState: state, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }, branchName: "", leadingPadding: SidebarSizing.headerLeadingInset)
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let close = try #require(buttons.last { button in
+            (try? button.labelView().text().string()) == "x leave"
+        })
+        try close.tap()
+        #expect(spy.actions == [.executeCommand(name: "tree_close:41")])
     }
 
     @Test("Header accessibility summarizes project and branch context")

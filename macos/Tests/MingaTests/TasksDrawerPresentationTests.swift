@@ -43,9 +43,9 @@ struct TasksDrawerPresentationTests {
     }
 
     private func drawer(focused: Bool, rows: [Wire.TasksDrawer.Row]) -> Wire.TasksDrawer {
-        .init(visible: true, focused: focused, name: "*minga-tasks*", title: "Minga Tasks", note: "",
+        .init(visible: true, focused: focused, name: "*minga-tasks*", title: "Agents", note: "",
               counts: [(.needsYou, 1), (.working, 1), (.waiting, 1), (.failed, 1), (.done, 1)],
-              hints: [.init(key: "j/k", label: "move"), .init(key: "↩", label: "open"), .init(key: "c", label: "new task"),
+              hints: [.init(key: "j/k", label: "move"), .init(key: "↩", label: "open"), .init(key: "c", label: "new agent"),
                       .init(key: "x", label: "stop"), .init(key: "q", label: "close")],
               rows: rows, keyOffer: focused ? 81 : 0)
     }
@@ -115,7 +115,8 @@ struct TasksDrawerPresentationTests {
         window.contentView = host
         defer { window.contentView = nil }
         host.layoutSubtreeIfNeeded()
-        let title = try #require(recorder.frames.first { $0.name == "listRow.title" && $0.text == tasks[0].title })
+        // The selected goal wraps to its own lines, so measure an unselected goal, which keeps one line at the column width.
+        let title = try #require(recorder.frames.first { $0.name == "listRow.title" && $0.text == tasks[1].title })
         #expect(title.frame.width >= min(200, width * 0.23))
         let controls = recorder.frames.filter { $0.name == "listRow.action" }
         #expect(controls.count == tasks.flatMap(\.actions).count)

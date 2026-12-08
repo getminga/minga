@@ -178,6 +178,60 @@ defmodule MingaEditor.State do
   def accept_file_dialog_transition(%__MODULE__{} = state, %FrontendState{} = frontend),
     do: %{state | frontend: frontend}
 
+  @doc "Records the active generation-owned MCP server handle."
+  @spec accept_mcp_server(t(), pid(), reference(), EditorSessionState.mcp_mode()) :: t()
+  def accept_mcp_server(%__MODULE__{} = state, pid, monitor, mode) do
+    %{state | session: EditorSessionState.accept_mcp_server(state.session, pid, monitor, mode)}
+  end
+
+  @doc "Clears the active generation-owned MCP server handle."
+  @spec clear_mcp_server(t()) :: t()
+  def clear_mcp_server(%__MODULE__{} = state) do
+    %{state | session: EditorSessionState.clear_mcp_server(state.session)}
+  end
+
+  @doc "Registers a presentation waiter for a correlated native navigation jump."
+  @spec register_presentation_waiter(
+          t(),
+          reference(),
+          pid(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: t()
+  def register_presentation_waiter(%__MODULE__{} = state, ref, pid, token, window_id, revision) do
+    %{
+      state
+      | frontend:
+          FrontendState.register_presentation_waiter(
+            state.frontend,
+            ref,
+            pid,
+            token,
+            window_id,
+            revision
+          )
+    }
+  end
+
+  @doc "Takes any presentation waiters satisfied by `observation`."
+  @spec take_matching_presentation_waiters(
+          t(),
+          MingaEditor.NativeIPC.NativePresentationObservation.t()
+        ) :: {[{reference(), pid()}], t()}
+  def take_matching_presentation_waiters(%__MODULE__{} = state, observation) do
+    {matched, frontend} =
+      FrontendState.take_matching_presentation_waiters(state.frontend, observation)
+
+    {matched, %{state | frontend: frontend}}
+  end
+
+  @doc "Cancels a pending presentation waiter on timeout or client disconnect."
+  @spec cancel_presentation_waiter(t(), reference()) :: t()
+  def cancel_presentation_waiter(%__MODULE__{} = state, ref) do
+    %{state | frontend: FrontendState.cancel_presentation_waiter(state.frontend, ref)}
+  end
+
   @doc "Installs the Editor-owned local Agent arrival correlation."
   @spec install_agent_arrival(t(), MingaEditor.Agent.Arrival.t() | nil) :: t()
   def install_agent_arrival(%__MODULE__{} = state, arrival) do
@@ -270,6 +324,14 @@ defmodule MingaEditor.State do
     do: %{
       state
       | agent_connection: AgentConnection.put_task_receipts(state.agent_connection, receipts)
+    }
+
+  @doc "Installs updated MCP session registry and receipt state."
+  @spec put_mcp_sessions(t(), MingaEditor.Agent.MCPSessions.t()) :: t()
+  def put_mcp_sessions(%__MODULE__{} = state, mcp_sessions),
+    do: %{
+      state
+      | agent_connection: AgentConnection.put_mcp_sessions(state.agent_connection, mcp_sessions)
     }
 
   @doc "Applies one session event to the task it belongs to, at wall-clock time `now`."
@@ -706,7 +768,11 @@ defmodule MingaEditor.State do
 
   @spec home_opts(t()) :: keyword()
   defp home_opts(%__MODULE__{} = state) do
-    [project_root: SessionState.project_root(state.workspace)]
+    [
+      project_root: SessionState.project_root(state.workspace),
+      project_server: state.interaction.project_server,
+      events_registry: state.extension_surfaces.events_registry
+    ]
   end
 
   @doc "Restores a tab context and installs synthesized defaults for a brand-new tab."
@@ -773,11 +839,11 @@ defmodule MingaEditor.State do
 
   @spec tab_operation_identity(LSPState.operation_request(), Tab.id()) ::
           {:references | :rename, Operation.id()}
-  defp tab_operation_identity({:operation, kind, operation_id, tab_id, _encoding}, tab_id),
-    do: {kind, operation_id}
-
-  defp tab_operation_identity({:operation, kind, operation_id, tab_id}, tab_id),
-    do: {kind, operation_id}
+  defp tab_operation_identity(
+         {:response, {:references, operation_id, _encoding}, _, _, _, tab_id, _cursor},
+         tab_id
+       ),
+       do: {:references, operation_id}
 
   defp tab_operation_identity(
          {:workspace_operation, kind, operation_id, tab_id, _context},

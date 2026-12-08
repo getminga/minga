@@ -113,6 +113,12 @@ defmodule MingaAgent.ToolsTest do
       end
     end
 
+    test "built-in tool schemas have no provider-incompatible top-level combinators" do
+      for spec <- Tools.builtin_specs(), keyword <- ~w(oneOf anyOf allOf not) do
+        refute Map.has_key?(spec.parameter_schema, keyword), "#{spec.name} uses #{keyword}"
+      end
+    end
+
     test "exposes only the revision-checked mutation schemas", %{tmp_dir: dir} do
       specs = Map.new(Tools.all(project_root: dir), &{&1.name, &1})
       refute Map.has_key?(specs, "multi_edit_file")
@@ -137,22 +143,44 @@ defmodule MingaAgent.ToolsTest do
       assert write["properties"]["mode"]["enum"] == ["create", "replace"]
       assert specs["delete_file"].parameter_schema["required"] == ["path", "expected_revision"]
     end
+  end
 
-    test "subagent accepts background and model input without backend selection", %{
-      tmp_dir: dir
-    } do
-      subagent = Tools.all(project_root: dir) |> Enum.find(&(&1.name == "subagent"))
-      schema = subagent.parameter_schema
+  describe "the shell tool's contract with the model" do
+    test "its description sends file changes to Minga's file tools and explains asking for access" do
+      %{description: description, parameter_schema: schema} =
+        Enum.find(Tools.specs(), &(&1.name == "shell"))
 
-      assert schema["required"] == ["task"]
-      assert Map.has_key?(schema["properties"], "task")
+      for tool <- ["write_file", "edit_file", "delete_file"], do: assert(description =~ tool)
+      assert description =~ "untracked change"
+      assert description =~ "network: true"
 
-      # Background flag
-      assert schema["properties"]["background"]["type"] == "boolean"
-      refute "background" in schema["required"]
+      for argument <- ["network", "write_paths", "unconfined", "reason"],
+          do: assert(Map.has_key?(schema["properties"], argument))
+    end
 
-      assert Map.has_key?(schema["properties"], "model")
-      refute Map.has_key?(schema["properties"], "provider")
+    test "a shell call asking for more than the defaults is destructive whatever the list says" do
+      for args <- [
+            %{"command" => "gh pr view", "network" => true},
+            %{"command" => "cp a b", "write_paths" => ["~/out"]},
+            %{"command" => "ls", "unconfined" => true}
+          ],
+          sandboxed <- [true, false] do
+        assert Tools.destructive?("shell", args, [], sandboxed: sandboxed), inspect(args)
+      end
+
+      refute Tools.destructive?("shell", %{"command" => "ls"}, [], sandboxed: false)
+    end
+
+    test "a command with the sandbox's default access is not destructive when sandboxed" do
+      refute Tools.destructive?("shell", %{"command" => "rg foo"}, ["shell"], sandboxed: true)
+      assert Tools.destructive?("shell", %{"command" => "rg foo"}, ["shell"], sandboxed: false)
+
+      assert Tools.destructive?(
+               "shell",
+               %{"command" => "gh pr view", "network" => true},
+               ["shell"],
+               sandboxed: true
+             )
     end
   end
 

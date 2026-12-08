@@ -31,6 +31,10 @@ defmodule Minga.Buffer.DocumentChange do
   @max_regions 64
   @max_split_bytes 2 * 1024 * 1024
 
+  @type description ::
+          {:ok, [EditDelta.t(), ...]} | {:cursor_only, CursorShift.t()} | :unchanged | :too_large
+  @type changed_span :: {non_neg_integer(), non_neg_integer(), non_neg_integer()}
+
   @doc """
   Returns the deltas that turn `old` into `new`, in the order to apply them: the one nearest the end of the document first.
 
@@ -39,20 +43,27 @@ defmodule Minga.Buffer.DocumentChange do
   Returns `:unchanged` when both hold the same bytes, and `:too_large` when the replaced or the inserted text is over `max_bytes`: consumers keep inserted text, and past that size a full resync costs them less than following the edits.
   If a change over the byte limit is an exact insertion or deletion of whole lines, `{:cursor_only, shift}` supplies its bounded geometry without a text delta.
   """
-  @spec describe(Document.t(), Document.t(), pos_integer()) ::
-          {:ok, [EditDelta.t(), ...]} | {:cursor_only, CursorShift.t()} | :unchanged | :too_large
-  def describe(%Document{} = old, %Document{} = new, max_bytes)
+  @spec describe(Document.t(), Document.t(), pos_integer()) :: description()
+  def describe(%Document{} = old, %Document{} = new, max_bytes) do
+    {description, _span} = describe_with_span(old, new, max_bytes)
+    description
+  end
+
+  @doc "Also returns the changed byte span, aligned to UTF-8 code points but not widened to whole lines. The span remains available when the edit description is over budget."
+  @spec describe_with_span(Document.t(), Document.t(), pos_integer()) ::
+          {description(), changed_span()}
+  def describe_with_span(%Document{} = old, %Document{} = new, max_bytes)
       when is_integer(max_bytes) and max_bytes > 0 do
     {first, old_end, new_end} = raw_span = UndoPatch.changed_byte_span(old, new)
 
     if first == old_end and first == new_end do
-      :unchanged
+      {:unchanged, raw_span}
     else
       # The text delta may widen across a shared UTF-8 leading byte. Infer line
       # geometry from the exact splice before that widening turns it into a replacement.
       shift = whole_line_shift(old, new, raw_span)
       text_span = span(old, first, old_end - first, new_end - first)
-      describe_span(old, new, text_span, max_bytes, shift)
+      {describe_span(old, new, text_span, max_bytes, shift), text_span}
     end
   end
 

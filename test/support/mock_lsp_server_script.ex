@@ -92,20 +92,25 @@ defmodule Minga.Test.MockLSPServer.Script do
     put_document(uri, text, version)
     record_transcript("textDocument/didOpen", %{"uri" => uri, "version" => version})
 
+    diagnostics =
+      if "--empty-diagnostics" in args(),
+        do: [],
+        else: [
+          %{
+            "range" => %{
+              "start" => %{"line" => 0, "character" => 0},
+              "end" => %{"line" => 0, "character" => 5}
+            },
+            "severity" => 2,
+            "source" => "mock_lsp",
+            "message" => "mock warning on line 1",
+            "code" => "W001"
+          }
+        ]
+
     send_notification("textDocument/publishDiagnostics", %{
       "uri" => uri,
-      "diagnostics" => [
-        %{
-          "range" => %{
-            "start" => %{"line" => 0, "character" => 0},
-            "end" => %{"line" => 0, "character" => 5}
-          },
-          "severity" => 2,
-          "source" => "mock_lsp",
-          "message" => "mock warning on line 1",
-          "code" => "W001"
-        }
-      ]
+      "diagnostics" => diagnostics
     })
   end
 
@@ -133,6 +138,10 @@ defmodule Minga.Test.MockLSPServer.Script do
     uri = get_in(params, ["textDocument", "uri"])
     Process.put(:documents, Map.delete(Process.get(:documents, %{}), uri))
     record_transcript("textDocument/didClose", %{"uri" => uri})
+
+    if "--empty-diagnostics" in args() do
+      send_notification("textDocument/publishDiagnostics", %{"uri" => uri, "diagnostics" => []})
+    end
   end
 
   defp handle_message(%{"method" => "mock/stall", "id" => id}) do

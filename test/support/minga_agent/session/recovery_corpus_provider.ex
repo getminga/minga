@@ -7,8 +7,8 @@ defmodule Minga.Test.RecoveryCorpusProvider do
   until the test calls `release/1`. Multiple barriers in a single script
   create multi-step control points.
 
-  Supports `compact/2` with a configurable compacted-messages response so
-  recovery tests can exercise the full Session compaction path.
+  Supports `compaction_summarizer/1` with a configurable summary so recovery
+  tests can exercise the full Session compaction path.
   """
 
   @behaviour MingaAgent.Provider
@@ -35,7 +35,7 @@ defmodule Minga.Test.RecoveryCorpusProvider do
           pending_script: [script_step()],
           active_request: Request.t() | nil,
           response_text: String.t(),
-          compacted_messages: [ReqLLM.Message.t()] | nil,
+          summary: String.t(),
           prompt_count: non_neg_integer()
         }
 
@@ -89,11 +89,9 @@ defmodule Minga.Test.RecoveryCorpusProvider do
   def set_model(_pid, _model), do: :ok
 
   @impl MingaAgent.Provider
-  @spec compact(GenServer.server(), [ReqLLM.Message.t()]) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, term()}
-  def compact(pid, messages) do
-    GenServer.call(pid, {:compact, messages})
-  end
+  @spec compaction_summarizer(GenServer.server()) ::
+          {:ok, MingaAgent.Compaction.summarize_fn()}
+  def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
 
   @impl GenServer
   @spec init(keyword()) :: {:ok, state()}
@@ -109,7 +107,7 @@ defmodule Minga.Test.RecoveryCorpusProvider do
        pending_script: [],
        active_request: nil,
        response_text: "",
-       compacted_messages: Keyword.get(opts, :compacted_messages),
+       summary: Keyword.get(opts, :summary, "recovery test compaction summary"),
        prompt_count: 0
      }}
   end
@@ -148,9 +146,9 @@ defmodule Minga.Test.RecoveryCorpusProvider do
     {:reply, :ok, run_steps(state.pending_script, %{state | pending_script: []})}
   end
 
-  def handle_call({:compact, messages}, _from, state) do
-    compacted = state.compacted_messages || messages
-    {:reply, {:ok, compacted, "recovery test compaction summary"}, state}
+  def handle_call(:compaction_summarizer, _from, state) do
+    summary = state.summary
+    {:reply, {:ok, fn _messages, _opts -> {:ok, summary, %{}} end}, state}
   end
 
   @spec pop_script([[script_step()]]) :: {[script_step()], [[script_step()]]}

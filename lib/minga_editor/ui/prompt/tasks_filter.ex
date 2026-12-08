@@ -1,5 +1,5 @@
 defmodule MingaEditor.UI.Prompt.TasksFilter do
-  @moduledoc "The Tasks drawer's query prompt. An empty query restores the full tree."
+  @moduledoc "The Agents drawer's query prompt. An empty query restores the full tree."
   @behaviour MingaEditor.UI.Prompt.Handler
 
   alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
@@ -7,7 +7,7 @@ defmodule MingaEditor.UI.Prompt.TasksFilter do
 
   @impl true
   @spec label() :: String.t()
-  def label, do: "Filter tasks › "
+  def label, do: "Filter agents › "
 
   @impl true
   @spec on_submit(String.t(), State.t()) :: State.t()

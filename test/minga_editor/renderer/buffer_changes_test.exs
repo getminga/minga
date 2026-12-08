@@ -242,7 +242,9 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :act_menu,
                :backend,
                :capabilities,
+               :chat_enter_sends,
                :conversation_title,
+               :ctrl_enter,
                :cursor_animate,
                :diagnostics_drawer,
                :diff_views,
@@ -252,6 +254,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :focus_owner,
                :focus_tree,
                :force_keyframe?,
+               :git_clean_tree,
                :git_syncing,
                :gui_config_state,
                :highlighting,
@@ -260,6 +263,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :last_input_seq,
                :layout,
                :line_spacing,
+               :minga_tasks,
                :notifications,
                :output_drawer,
                :port_manager,
@@ -274,6 +278,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :shell_state,
                :sidebar_registry,
                :status_bar_data,
+               :task_titles,
                :tasks_drawer,
                :terminal_viewport,
                :theme,
@@ -321,7 +326,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     end
 
     window_intent_fields =
-      ~w(accessibility_generation authoritative_scroll_seq content content_fit cursor fold_map fold_ranges horizontal_pan_ack popup_meta scroll_detach_cursor scroll_echo_anchor scroll_velocity viewport)a
+      ~w(accessibility_generation authoritative_scroll_seq content content_fit cursor fills_editor fold_map fold_ranges horizontal_pan_ack popup_meta scroll_detach_cursor scroll_echo_anchor scroll_velocity viewport)a
 
     render_window_fields =
       [:id, :render_cache, :source_authorship | window_intent_fields] |> Enum.sort()

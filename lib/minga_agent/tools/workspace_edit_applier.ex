@@ -226,6 +226,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
 
   @spec containment_error(WriteTarget.error()) :: String.t()
   defp containment_error(:outside_project_root), do: "outside the project root"
+  defp containment_error(:git_metadata), do: "Git metadata cannot be modified by file tools"
   defp containment_error(:invalid_path), do: "not a file path inside the project"
   defp containment_error(reason), do: "could not resolve the path: #{inspect(reason)}"
 

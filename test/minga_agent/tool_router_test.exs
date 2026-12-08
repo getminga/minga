@@ -57,6 +57,30 @@ defmodule MingaAgent.ToolRouterTest do
     assert File.read!(path) =~ "defmodule Foo"
   end
 
+  test "Git metadata cannot be mutated through a live file owner", %{ctx: ctx, project: project} do
+    File.mkdir_p!(Path.join(project, ".git"))
+    path = Path.join(project, ".git/config")
+    File.write!(path, "fixture\n")
+    buffer = start_supervised!({Buffer.Process, file_path: path})
+    expected = revision(ctx, path)
+
+    for operation <- [{:replace, "new\n"}, {:edit, [{"fixture", "new"}]}, :delete] do
+      assert {:error, :git_metadata} =
+               ToolRouter.conditional_mutate(ctx, path, expected, operation)
+    end
+
+    assert {:error, :git_metadata} =
+             ToolRouter.conditional_mutate(
+               ctx,
+               Path.join(project, ".git/new"),
+               :absent,
+               {:create, "new"}
+             )
+
+    assert Buffer.content(buffer) == "fixture\n"
+    assert File.read!(path) == "fixture\n"
+  end
+
   test "a live mutation is visible through directory listings and search paths", %{
     ctx: ctx,
     path: path,

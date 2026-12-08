@@ -67,6 +67,21 @@ defmodule MingaAgent.ToolApprovalTest do
       assert preview.summary == path
       assert "-old" in preview.lines
       assert "+new" in preview.lines
+      refute preview.creates_file?
+    end
+
+    test "a write_file to a path that does not exist yet creates its file" do
+      path =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-approval-preview-#{System.unique_integer([:positive])}.txt"
+        )
+
+      preview = ToolApproval.build_preview("write_file", %{"path" => path, "content" => "new\n"})
+
+      assert preview.kind == :diff
+      assert preview.creates_file?
+      assert "+new" in preview.lines
     end
 
     test "keeps blank-line-only write_file diffs visible" do
@@ -83,6 +98,115 @@ defmodule MingaAgent.ToolApprovalTest do
 
       assert "+" in preview.lines
       refute "No textual changes detected" in preview.lines
+    end
+
+    test "a created file's preview numbers every new line and counts them exactly" do
+      content = "defmodule A do\n  def a, do: 1\n\nend\n"
+      preview = ToolApproval.build_write_preview("lib/a.ex", :absent, content)
+
+      assert preview.creates_file?
+      assert {preview.added, preview.removed} == {4, 0}
+
+      assert Enum.zip(preview.numbers, preview.lines) == [
+               {0, "file: lib/a.ex"},
+               {1, "+defmodule A do"},
+               {2, "+  def a, do: 1"},
+               {3, "+"},
+               {4, "+end"}
+             ]
+    end
+
+    test "a replaced file's preview numbers removed lines where they were and added lines where they will be" do
+      preview = ToolApproval.build_write_preview("a.txt", "a\nb\nc\n", "a\nB\nc\nd\n")
+
+      refute preview.creates_file?
+      assert {preview.added, preview.removed} == {2, 1}
+      assert Enum.zip(preview.numbers, preview.lines) |> tl() == [{2, "-b"}, {2, "+B"}, {4, "+d"}]
+    end
+
+    test "a write larger than the bound counts every line and says how many it does not show" do
+      content = Enum.map_join(1..5_003, &"line #{&1}\n")
+      preview = ToolApproval.build_write_preview("big.txt", :absent, content)
+
+      assert preview.added == 5_003
+
+      assert Enum.drop(preview.lines, 4_999) == [
+               "+line 4999",
+               "… 4 more changed lines are not shown"
+             ]
+
+      assert Enum.drop(preview.numbers, 4_999) == [4_999, 0]
+    end
+
+    test "an edit's removed lines keep their number in the current file and its added lines take their number in the edited one" do
+      path = edit_target("one\ntwo\nthree\nfour\n")
+
+      preview =
+        ToolApproval.build_preview("edit_file", %{
+          "path" => path,
+          "edits" => [
+            %{"old_text" => "two\n", "new_text" => "2\n2b\n"},
+            %{"old_text" => "four", "new_text" => "4"}
+          ]
+        })
+
+      assert {preview.added, preview.removed} == {3, 2}
+
+      # "four" is line 4 of the file on disk; after the first edit adds a line, "4" lands on line 5.
+      assert Enum.zip(preview.numbers, preview.lines) |> tl() == [
+               {2, "-two"},
+               {2, "+2"},
+               {3, "+2b"},
+               {4, "-four"},
+               {5, "+4"}
+             ]
+    end
+
+    test "a later edit above an earlier one moves the earlier edit's added lines down" do
+      path = edit_target("one\ntwo\nthree\nfour\n")
+
+      preview =
+        ToolApproval.build_preview("edit_file", %{
+          "path" => path,
+          "edits" => [
+            %{"old_text" => "four", "new_text" => "4"},
+            %{"old_text" => "one\n", "new_text" => "zero\none\n"}
+          ]
+        })
+
+      assert Enum.zip(preview.numbers, preview.lines) |> tl() == [
+               {1, "+zero"},
+               {4, "-four"},
+               {5, "+4"}
+             ]
+    end
+
+    test "an edit with an empty old text has no place in the file, so the batch is unnumbered" do
+      path = edit_target("one\ntwo\n")
+
+      preview =
+        ToolApproval.build_preview("edit_file", %{
+          "path" => path,
+          "edits" => [
+            %{"old_text" => "one", "new_text" => "1"},
+            %{"old_text" => "", "new_text" => "three\n"}
+          ]
+        })
+
+      assert preview.lines == ["file: #{path}", "-one", "+1", "+three"]
+      assert preview.numbers == [0, 0, 0, 0]
+    end
+
+    test "an edit whose text is not in the file still shows its lines, unnumbered" do
+      preview =
+        ToolApproval.build_preview("edit_file", %{
+          "path" => "/nonexistent/file.ex",
+          "edits" => [%{"old_text" => "old", "new_text" => "new"}]
+        })
+
+      assert preview.lines == ["file: /nonexistent/file.ex", "-old", "+new"]
+      assert preview.numbers == [0, 0, 0]
+      assert {preview.added, preview.removed} == {1, 1}
     end
 
     test "truncates oversized preview lines of a sampled change" do
@@ -185,5 +309,17 @@ defmodule MingaAgent.ToolApprovalTest do
       assert preview.summary == "fix approval flow"
       assert "commit message: fix approval flow" in preview.lines
     end
+  end
+
+  defp edit_target(content) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "minga-approval-preview-#{System.unique_integer([:positive])}.ex"
+      )
+
+    File.write!(path, content)
+    on_exit(fn -> File.rm(path) end)
+    path
   end
 end

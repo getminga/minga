@@ -580,13 +580,13 @@ func TestTaskReviewEmptyRecoveryReturnFollowsBEAMCursor(t *testing.T) {
 	out := make(chan []byte, 128)
 	nodes := []generated.TaskReviewNode{
 		reviewNode("show", "", 0, generated.TaskReviewNodeKindEmptyAction, 0,
-			reviewField(generated.TaskReviewFieldRolePrimaryKey, "SPC a a", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRolePrimaryAction, " Show tasks", protocol.TaskReviewCommand)),
+			reviewField(generated.TaskReviewFieldRolePrimaryKey, "SPC a l", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRolePrimaryAction, " Show agents", protocol.TaskReviewCommand)),
 		reviewNode("new", "", 1, generated.TaskReviewNodeKindEmptyAction, 0,
-			reviewField(generated.TaskReviewFieldRoleKey, "SPC a n", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " New task", protocol.TaskReviewCommand)),
+			reviewField(generated.TaskReviewFieldRoleKey, "SPC a t", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " New background agent", protocol.TaskReviewCommand)),
 	}
 	rows := []protocol.WindowRow{
-		{ID: 1, BufferLine: 0, ContentHash: 10, SourceLines: 1, Text: "SPC a a Show tasks"},
-		{ID: 2, BufferLine: 1, ContentHash: 11, SourceLines: 1, Text: "SPC a n New task"},
+		{ID: 1, BufferLine: 0, ContentHash: 10, SourceLines: 1, Text: "SPC a l Show agents"},
+		{ID: 2, BufferLine: 1, ContentHash: 11, SourceLines: 1, Text: "SPC a t New background agent"},
 	}
 	window := rankWindow(rows, 0, 0)
 	window.CursorVisible, window.CursorRow = true, 0
@@ -611,6 +611,16 @@ func TestTaskReviewEmptyRecoveryReturnFollowsBEAMCursor(t *testing.T) {
 	if len(packets) != 2 || !bytes.Equal(packets[0][:6], protocol.EncodeKeyPress('j', 0, 0)[:6]) ||
 		!bytes.Equal(packets[1][:6], protocol.EncodeKeyPress(13, 0, 0)[:6]) {
 		t.Fatalf("empty recovery did not preserve raw move and Return: %x", packets)
+	}
+	// The whole leader can arrive before the BEAM commits another frame.
+	for _, cp := range []rune{' ', 'a', 'n'} {
+		model = reviewKey(t, model, tea.Key{Code: cp, Text: string(cp)})
+	}
+	packets = drainOutboundPackets(out)
+	if len(packets) != 3 || !bytes.Equal(packets[0][:6], protocol.EncodeKeyPress(' ', 0, 0)[:6]) ||
+		!bytes.Equal(packets[1][:6], protocol.EncodeKeyPress('a', 0, 0)[:6]) ||
+		!bytes.Equal(packets[2][:6], protocol.EncodeKeyPress('n', 0, 0)[:6]) {
+		t.Fatalf("empty recovery swallowed a leader continuation: %x", packets)
 	}
 	window.CursorRow = 1
 	model = applyTo(t, model, beginFrame(2, 1), protocol.Command{Kind: protocol.CommandWindowContent, Window: window}, commitFrame(2))

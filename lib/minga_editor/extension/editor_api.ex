@@ -36,9 +36,14 @@ defmodule MingaEditor.Extension.EditorAPI do
   def project_root(%EditorState{workspace: %{file_tree: tree}}),
     do: tree.original_root || tree.project_root
 
-  @doc "Resolves Git for the selected project, or the active file when no project is open."
+  @doc "Resolves the active file's Git worktree, falling back to the selected project."
   @spec git_root(state()) :: {:ok, String.t()} | :not_git
-  def git_root(state), do: Minga.Git.root_for(project_root(state) || active_path(state))
+  def git_root(state) do
+    case Minga.Git.root_for(active_path(state)) do
+      {:ok, _root} = result -> result
+      :not_git -> Minga.Git.root_for(project_root(state))
+    end
+  end
 
   @doc """
   Opens a file by path in the current window.

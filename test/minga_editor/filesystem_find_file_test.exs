@@ -526,16 +526,18 @@ defmodule MingaEditor.FilesystemFindFileTest do
   end
 
   describe "Find file in project from a conversation" do
-    test "a semantic choice opens the first ordinary file from Home; SPC a v returns to B, not A",
+    test "a semantic choice from a whole-window conversation opens the file beside it; SPC a v returns to B, not A",
          %{tmp_dir: dir} do
       api = project_file!(dir, "apps/api/config/settings.txt", "identical")
       web = project_file!(dir, "apps/web/config/settings.txt", "identical")
       home = project_home(dir)
-      assert %Window{id: source, content: {:empty, :semantic}} = active_window(home)
+      assert %Window{id: home_pane, content: {:empty, :semantic}} = active_window(home)
 
       {first, b, draft_b} = add_conversation(home, "Draft for B")
       {newest, a, draft_a} = add_conversation(first, "Draft for A")
       second = AgentCommands.open_session(newest, b)
+      assert {chat, _window} = Windows.find_conversation(second.workspace.windows, b)
+      assert WindowTree.leaves(second.workspace.windows.tree) == [chat]
       :ok = Events.subscribe(:buffer_opened, second.extension_surfaces.events_registry)
 
       selected =
@@ -544,7 +546,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
       buffer = selected.workspace.buffers.active
       on_exit(fn -> stop_added_buffers(selected, home) end)
 
-      assert %Window{id: ^source, content: {:buffer, ^buffer}} = active_window(selected)
+      # The file opens in the home's own window, which the conversation gave back on its left.
+      assert %Window{id: ^home_pane, content: {:buffer, ^buffer}} = active_window(selected)
+      source = home_pane
+      assert WindowTree.leaves(selected.workspace.windows.tree) == [source, chat]
       assert Buffer.file_path(buffer) == web
 
       assert_received {:minga_event, :buffer_opened,
@@ -1994,16 +1999,24 @@ defmodule MingaEditor.FilesystemFindFileTest do
       end
     end
 
-    test "without an ordinary pane an unmounted source is refused unchanged", %{tmp_dir: dir} do
+    test "from a conversation that fills the window, an unmounted source opens in a new pane beside it",
+         %{tmp_dir: dir} do
       path = project_file!(dir, "source.txt", "source")
-      {conversation, b, _draft} = dir |> project_home() |> add_conversation("Keep this")
-      windows = conversation.workspace.windows
-      {:ok, remaining} = Windows.remove_window(windows, Windows.first_ordinary(windows))
-      workspace = SessionState.set_windows(conversation.workspace, remaining)
-      only_chat = %{conversation | workspace: workspace}
+      {only_chat, b, draft} = dir |> project_home() |> add_conversation("Keep this")
+      assert {chat, _window} = Windows.find_conversation(only_chat.workspace.windows, b)
+      assert WindowTree.leaves(only_chat.workspace.windows.tree) == [chat]
+      assert is_nil(Windows.first_ordinary(only_chat.workspace.windows))
 
-      assert {:error, ^only_chat, :source_pane_unavailable} =
+      assert {:ok, opened} =
                BufferRegistry.open_verified_source(only_chat, path, project_scope(), b)
+
+      on_exit(fn -> stop_added_buffers(opened, only_chat) end)
+      assert %Window{id: source, content: {:buffer, buffer}} = active_window(opened)
+      assert Buffer.file_path(buffer) == path
+      assert WindowTree.leaves(opened.workspace.windows.tree) == [source, chat]
+      assert opened.workspace.windows.map[chat].launched_from == source
+      assert opened |> keys(" av") |> Conversations.focused_id() == b
+      assert Buffer.content(draft) == "Keep this"
     end
   end
 

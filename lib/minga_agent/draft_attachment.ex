@@ -142,26 +142,40 @@ defmodule MingaAgent.DraftAttachment do
       when kind in [:selection, :buffer, :file, :diagnostics] and is_binary(source) and
              is_binary(label) and
              is_binary(text) and byte_size(text) in 1..@max_bytes do
-    key =
-      {:delivery, "composer-attachment",
-       Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)}
-
     with true <- String.valid?(text) || {:error, :invalid_attachment_text},
-         {:ok, spec} <-
-           CaptureSpec.new(
-             delivery_key: key,
-             owner_pid: self(),
-             media_type: @media_type,
-             mode: :bytes,
-             expected_bytes: byte_size(text)
-           ),
-         {:ok, capture} <- ArtifactStore.begin(store, spec),
-         {:ok, reference} <- write_capture(store, capture, text, key) do
+         {:ok, reference, key} <- capture_bytes(store, text, @media_type) do
       {:ok, {kind, source, label, reference.sha256, {:snapshot, reference}}, key}
     end
   end
 
   def capture_text(_store, _snapshot), do: {:error, :invalid_attachment_text}
+
+  @doc """
+  Stores exact bytes for a composer draft with a delivery pin, which the record writer transfers or releases.
+
+  Text snapshots and composer images both store their copies through this, so a stalled or failed write is settled the same way for both.
+  """
+  @spec capture_bytes(GenServer.server(), binary(), String.t()) ::
+          {:ok, Reference.t(), {:delivery, String.t(), String.t()}} | {:error, term()}
+  def capture_bytes(store, bytes, media_type)
+      when is_binary(bytes) and byte_size(bytes) > 0 and is_binary(media_type) do
+    key =
+      {:delivery, "composer-attachment",
+       Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)}
+
+    with {:ok, spec} <-
+           CaptureSpec.new(
+             delivery_key: key,
+             owner_pid: self(),
+             media_type: media_type,
+             mode: :bytes,
+             expected_bytes: byte_size(bytes)
+           ),
+         {:ok, capture} <- ArtifactStore.begin(store, spec),
+         {:ok, reference} <- write_capture(store, capture, bytes, key) do
+      {:ok, reference, key}
+    end
+  end
 
   @doc "Reads only complete, matching bytes from this record. It never reopens the source."
   @spec read_text(GenServer.server(), DraftSnapshot.attachment()) ::
@@ -187,6 +201,22 @@ defmodule MingaAgent.DraftAttachment do
   end
 
   def read_text(_store, _attachment), do: {:error, :unsupported_attachment}
+
+  @doc "Reads the complete stored bytes a reference names, checking their size and hash."
+  @spec read_bytes(GenServer.server(), Reference.t()) :: {:ok, binary()} | {:error, term()}
+  def read_bytes(store, %Reference{bytes: bytes, sha256: sha256} = reference) when bytes > 0 do
+    with {:ok, range} <- Range.new(:full, :bytes, 0, bytes, bytes),
+         {:ok, %Fetched{capture: :complete, reference: ^reference, bytes: data}} <-
+           ArtifactStore.fetch(store, reference, range),
+         ^sha256 <- Reference.digest(data) do
+      {:ok, data}
+    else
+      {:error, _reason} = error -> error
+      _invalid -> {:error, :invalid_attachment_snapshot}
+    end
+  end
+
+  def read_bytes(_store, _reference), do: {:error, :invalid_attachment_snapshot}
 
   @spec write_capture(GenServer.server(), Capture.t(), binary(), tuple()) ::
           {:ok, Reference.t()} | {:error, term()}

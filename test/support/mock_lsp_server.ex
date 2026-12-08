@@ -27,6 +27,7 @@ defmodule Minga.Test.MockLSPServer do
           | {:formatting, boolean()}
           | {:stderr_banner, boolean()}
           | {:position_encoding, String.t()}
+          | {:empty_diagnostics, boolean()}
           | {:initialize, :stall | {:gate, Path.t()}}
           | {:settings, map()}
 
@@ -48,6 +49,7 @@ defmodule Minga.Test.MockLSPServer do
         {Keyword.get(opts, :semantic_tokens, false), "--semantic-tokens"},
         {Keyword.get(opts, :formatting, false), "--formatting"},
         {Keyword.get(opts, :stderr_banner, false), "--stderr-banner"},
+        {Keyword.get(opts, :empty_diagnostics, false), "--empty-diagnostics"},
         {true, "--position-encoding=#{Keyword.get(opts, :position_encoding, "utf-8")}"}
       ]
       |> Enum.flat_map(fn

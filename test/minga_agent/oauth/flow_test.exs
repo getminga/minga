@@ -150,18 +150,30 @@ defmodule MingaAgent.OAuth.FlowTest do
 
   describe "callback server" do
     test "cancelling while the browser launcher blocks releases the listener and registration" do
-      [port, fallback_port] = free_ports(2)
-      ports = [port: port, fallback_port: fallback_port]
+      port = reserved_port()
+      fallback_port = reserved_port()
+
+      ports = [
+        port: port,
+        fallback_port: fallback_port,
+        start_server_fun: reserved_server(self())
+      ]
+
       launch = blocking_launcher(self())
       operation = make_ref()
 
       first =
         Task.async(fn -> Flow.run([operation_ref: operation, launch_fun: launch] ++ ports) end)
 
+      assert_receive {:listener_started, socket}, 1_000
+      assert {:ok, {{127, 0, 0, 1}, ^port}} = :inet.sockname(socket)
       assert_receive {:launching, helper, ^port}, 1_000
       monitor = Process.monitor(helper)
       send(first.pid, {:connection_cancelled, operation})
       assert {:error, :cancelled} = Task.await(first, 1_000)
+
+      # The test's reservation keeps the port bound, so verify the actual flow socket closed.
+      assert {:error, :einval} = :inet.sockname(socket)
 
       # The launcher can exit before it processes the monitor signal from this test process.
       assert_receive {:DOWN, ^monitor, :process, ^helper, reason}
@@ -173,14 +185,18 @@ defmodule MingaAgent.OAuth.FlowTest do
       second =
         Task.async(fn -> Flow.run([operation_ref: replacement, launch_fun: launch] ++ ports) end)
 
+      assert_receive {:listener_started, replacement_socket}, 1_000
+      assert {:ok, {{127, 0, 0, 1}, ^port}} = :inet.sockname(replacement_socket)
       assert_receive {:launching, _helper, ^port}, 1_000
       send(second.pid, {:connection_cancelled, replacement})
       assert {:error, :cancelled} = Task.await(second, 1_000)
+      assert {:error, :einval} = :inet.sockname(replacement_socket)
     end
 
     test "a busy callback port falls back to the second port" do
       {_socket, busy_port} = busy_port()
-      [fallback_port] = free_ports(1)
+      fallback_port = reserved_port()
+      start_server = reserved_server(self())
       launch = blocking_launcher(self())
       operation = make_ref()
 
@@ -188,15 +204,19 @@ defmodule MingaAgent.OAuth.FlowTest do
         Task.async(fn ->
           Flow.run(
             operation_ref: operation,
+            start_server_fun: start_server,
             launch_fun: launch,
             port: busy_port,
             fallback_port: fallback_port
           )
         end)
 
+      assert_receive {:listener_started, socket}, 1_000
+      assert {:ok, {{127, 0, 0, 1}, ^fallback_port}} = :inet.sockname(socket)
       assert_receive {:launching, _helper, ^fallback_port}, 1_000
       send(flow.pid, {:connection_cancelled, operation})
       assert {:error, :cancelled} = Task.await(flow, 1_000)
+      assert {:error, :einval} = :inet.sockname(socket)
     end
 
     test "busy callback and fallback ports return an error without exiting the flow process" do
@@ -257,19 +277,39 @@ defmodule MingaAgent.OAuth.FlowTest do
     end
   end
 
-  # Reserves distinct ephemeral ports from the OS and releases them for the flow to bind.
-  # No test then depends on the fixed OAuth callback ports being free.
-  @spec free_ports(pos_integer()) :: [:inet.port_number()]
-  defp free_ports(count) do
-    reserved = Enum.map(1..count, fn _ -> busy_port() end)
-    Enum.each(reserved, fn {socket, _port} -> :ok = :gen_tcp.close(socket) end)
-    Enum.map(reserved, fn {_socket, port} -> port end)
+  # Hold the port for the test's lifetime so other tests or CI partitions cannot receive it as an ephemeral port.
+  # The flow binds its own listener with SO_REUSEPORT while this reservation stays open.
+  @spec reserved_port() :: :inet.port_number()
+  defp reserved_port do
+    {_socket, port} = busy_port(reuseaddr: true, reuseport: true)
+    port
+  end
+
+  @spec reserved_server(pid()) :: (keyword() -> Supervisor.on_start())
+  defp reserved_server(parent) do
+    fn opts ->
+      opts =
+        Keyword.update!(opts, :thousand_island_options, fn options ->
+          Keyword.put(options, :transport_options, reuseport: true)
+        end)
+
+      case Bandit.start_link(opts) do
+        {:ok, pid} = result ->
+          listener = ThousandIsland.Server.listener_pid(pid)
+          {socket, _span} = ThousandIsland.Listener.acceptor_info(listener, 1)
+          send(parent, {:listener_started, socket})
+          result
+
+        error ->
+          error
+      end
+    end
   end
 
   # Holds an ephemeral loopback port open for the rest of the test process.
-  @spec busy_port() :: {:gen_tcp.socket(), :inet.port_number()}
-  defp busy_port do
-    {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+  @spec busy_port([:gen_tcp.listen_option()]) :: {:gen_tcp.socket(), :inet.port_number()}
+  defp busy_port(opts \\ []) do
+    {:ok, socket} = :gen_tcp.listen(0, [ip: {127, 0, 0, 1}] ++ opts)
     {:ok, port} = :inet.port(socket)
     {socket, port}
   end

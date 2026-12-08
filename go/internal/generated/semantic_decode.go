@@ -217,14 +217,72 @@ func DecodeRow(data []byte, offset int, windowEnd int) (Row, int, error) {
 		pos = nextPos
 		spans = append(spans, item)
 	}
+	if err := decodeRequireWindow(windowEnd, pos+2, "inline_objects count"); err != nil {
+		return Row{}, offset, err
+	}
+	inlineObjectsCount := int(decodeU16(data, pos))
+	pos += 2
+	if inlineObjectsCount < 0 || inlineObjectsCount > (windowEnd-pos)/13 {
+		return Row{}, offset, fmt.Errorf("inline_objects count exceeds decode window")
+	}
+	inlineObjects := make([]InlineObject, 0, inlineObjectsCount)
+	for i := 0; i < inlineObjectsCount; i++ {
+		item, nextPos, err := DecodeInlineObject(data, pos, windowEnd)
+		if err != nil {
+			return Row{}, offset, err
+		}
+		pos = nextPos
+		inlineObjects = append(inlineObjects, item)
+	}
 	return Row{
-		RowType:     rowType,
-		RowID:       rowID,
-		BufLine:     bufLine,
-		ContentHash: contentHash,
-		SourceLines: sourceLines,
-		Text:        text,
-		Spans:       spans,
+		RowType:       rowType,
+		RowID:         rowID,
+		BufLine:       bufLine,
+		ContentHash:   contentHash,
+		SourceLines:   sourceLines,
+		Text:          text,
+		Spans:         spans,
+		InlineObjects: inlineObjects,
+	}, pos, nil
+}
+
+func DecodeInlineObject(data []byte, offset int, windowEnd int) (InlineObject, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "start_col"); err != nil {
+		return InlineObject{}, offset, err
+	}
+	startCol := decodeU16(data, pos)
+	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+2, "end_col"); err != nil {
+		return InlineObject{}, offset, err
+	}
+	endCol := decodeU16(data, pos)
+	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+1, "kind"); err != nil {
+		return InlineObject{}, offset, err
+	}
+	kind := data[pos]
+	pos++
+	if err := decodeRequireWindow(windowEnd, pos+4, "object_id"); err != nil {
+		return InlineObject{}, offset, err
+	}
+	objectID := decodeU32(data, pos)
+	pos += 4
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return InlineObject{}, offset, err
+	}
+	accessibilityLabel, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return InlineObject{}, offset, err
+	}
+	return InlineObject{
+		StartCol:           startCol,
+		EndCol:             endCol,
+		Kind:               kind,
+		ObjectID:           objectID,
+		Label:              label,
+		AccessibilityLabel: accessibilityLabel,
 	}, pos, nil
 }
 
@@ -484,6 +542,45 @@ func DecodePaneReviewFrame(data []byte, offset int, windowEnd int) (PaneReviewFr
 	}, pos, nil
 }
 
+func DecodePaneMingaCursor(data []byte, offset int, windowEnd int) (PaneMingaCursor, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+8, "row_id"); err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	rowID := decodeU64(data, pos)
+	pos += 8
+	if err := decodeRequireWindow(windowEnd, pos+4, "column"); err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	column := decodeU32(data, pos)
+	pos += 4
+	if err := decodeRequireWindow(windowEnd, pos+4, "label_column"); err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	labelColumn := decodeU32(data, pos)
+	pos += 4
+	title, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	target, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	return PaneMingaCursor{
+		RowID:       rowID,
+		Column:      column,
+		LabelColumn: labelColumn,
+		Title:       title,
+		Target:      target,
+		Label:       label,
+	}, pos, nil
+}
+
 func DecodeHitRegion(data []byte, offset int, windowEnd int) (HitRegion, int, error) {
 	pos := offset
 	if err := decodeRequireWindow(windowEnd, pos+1, "kind"); err != nil {
@@ -651,6 +748,23 @@ func DecodeGutterAuthoredRegion(data []byte, offset int, windowEnd int) (GutterA
 		FirstLine:   firstLine,
 		FirstColumn: firstColumn,
 		LastLine:    lastLine,
+	}, pos, nil
+}
+
+func DecodeGutterAuthoredLabel(data []byte, offset int, windowEnd int) (GutterAuthoredLabel, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+8, "unit"); err != nil {
+		return GutterAuthoredLabel{}, offset, err
+	}
+	unit := decodeU64(data, pos)
+	pos += 8
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GutterAuthoredLabel{}, offset, err
+	}
+	return GutterAuthoredLabel{
+		Unit:  unit,
+		Label: label,
 	}, pos, nil
 }
 
@@ -1399,8 +1513,14 @@ func DecodeTasksDrawerLine(data []byte, offset int, windowEnd int) (TasksDrawerL
 	if err != nil {
 		return TasksDrawerLine{}, offset, err
 	}
+	if err := decodeRequireWindow(windowEnd, pos+4, "number"); err != nil {
+		return TasksDrawerLine{}, offset, err
+	}
+	number := decodeU32(data, pos)
+	pos += 4
 	return TasksDrawerLine{
-		Text: text,
+		Text:   text,
+		Number: number,
 	}, pos, nil
 }
 
@@ -1442,7 +1562,7 @@ func DecodeTasksDrawerRow(data []byte, offset int, windowEnd int) (TasksDrawerRo
 	}
 	detailCount := int(data[pos])
 	pos += 1
-	if detailCount < 0 || detailCount > (windowEnd-pos)/2 {
+	if detailCount < 0 || detailCount > (windowEnd-pos)/6 {
 		return TasksDrawerRow{}, offset, fmt.Errorf("detail count exceeds decode window")
 	}
 	detail := make([]TasksDrawerLine, 0, detailCount)
@@ -2006,6 +2126,22 @@ func DecodeGuiAgentChatConversationTitle(data []byte, offset int, windowEnd int)
 	}, pos, nil
 }
 
+func DecodeGuiAgentChatContextUsage(data []byte, offset int, windowEnd int) (GuiAgentChatContextUsage, int, error) {
+	pos := offset
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GuiAgentChatContextUsage{}, offset, err
+	}
+	detail, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GuiAgentChatContextUsage{}, offset, err
+	}
+	return GuiAgentChatContextUsage{
+		Label:  label,
+		Detail: detail,
+	}, pos, nil
+}
+
 // Section decoders for gui_gutter
 
 func DecodeGuiGutterWindow(data []byte, offset int, windowEnd int) (GuiGutterWindow, int, error) {
@@ -2274,6 +2410,25 @@ func DecodeGuiGutterReviewMarks(data []byte, offset int, windowEnd int) ([]Gutte
 	items := make([]GutterReviewMark, 0, count)
 	for i := 0; i < count; i++ {
 		item, nextPos, err := DecodeGutterReviewMark(data, pos, windowEnd)
+		if err != nil {
+			return nil, offset, err
+		}
+		pos = nextPos
+		items = append(items, item)
+	}
+	return items, pos, nil
+}
+
+func DecodeGuiGutterAuthorshipLabels(data []byte, offset int, windowEnd int) ([]GutterAuthoredLabel, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "authorship_labels count"); err != nil {
+		return nil, offset, err
+	}
+	count := int(decodeU16(data, pos))
+	pos += 2
+	items := make([]GutterAuthoredLabel, 0, min(count, len(data)-pos))
+	for i := 0; i < count; i++ {
+		item, nextPos, err := DecodeGutterAuthoredLabel(data, pos, windowEnd)
 		if err != nil {
 			return nil, offset, err
 		}
@@ -3452,6 +3607,36 @@ func DecodeGuiWindowContentReviewFrame(data []byte, offset int, windowEnd int) (
 	}, pos, nil
 }
 
+func DecodeGuiWindowContentMingaCursor(data []byte, offset int, windowEnd int) (GuiWindowContentMingaCursor, int, error) {
+	pos := offset
+	cursor, pos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+	if err != nil {
+		return GuiWindowContentMingaCursor{}, offset, err
+	}
+	return GuiWindowContentMingaCursor{
+		Cursor: cursor,
+	}, pos, nil
+}
+
+func DecodeGuiWindowContentMingaCursors(data []byte, offset int, windowEnd int) ([]PaneMingaCursor, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "minga_cursors count"); err != nil {
+		return nil, offset, err
+	}
+	count := int(decodeU16(data, pos))
+	pos += 2
+	items := make([]PaneMingaCursor, 0, min(count, len(data)-pos))
+	for i := 0; i < count; i++ {
+		item, nextPos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+		if err != nil {
+			return nil, offset, err
+		}
+		pos = nextPos
+		items = append(items, item)
+	}
+	return items, pos, nil
+}
+
 // Section decoders for gui_window_rows_delta
 
 func DecodeGuiWindowRowsDeltaHeader(data []byte, offset int, windowEnd int) (GuiWindowRowsDeltaHeader, int, error) {
@@ -3623,6 +3808,36 @@ func DecodeGuiWindowRowsDeltaReviewFrame(data []byte, offset int, windowEnd int)
 	}, pos, nil
 }
 
+func DecodeGuiWindowRowsDeltaMingaCursor(data []byte, offset int, windowEnd int) (GuiWindowRowsDeltaMingaCursor, int, error) {
+	pos := offset
+	cursor, pos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+	if err != nil {
+		return GuiWindowRowsDeltaMingaCursor{}, offset, err
+	}
+	return GuiWindowRowsDeltaMingaCursor{
+		Cursor: cursor,
+	}, pos, nil
+}
+
+func DecodeGuiWindowRowsDeltaMingaCursors(data []byte, offset int, windowEnd int) ([]PaneMingaCursor, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "minga_cursors count"); err != nil {
+		return nil, offset, err
+	}
+	count := int(decodeU16(data, pos))
+	pos += 2
+	items := make([]PaneMingaCursor, 0, min(count, len(data)-pos))
+	for i := 0; i < count; i++ {
+		item, nextPos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+		if err != nil {
+			return nil, offset, err
+		}
+		pos = nextPos
+		items = append(items, item)
+	}
+	return items, pos, nil
+}
+
 // Section decoders for gui_window_viewport_delta
 
 func DecodeGuiWindowViewportDeltaHeader(data []byte, offset int, windowEnd int) (GuiWindowViewportDeltaHeader, int, error) {
@@ -3792,6 +4007,36 @@ func DecodeGuiWindowViewportDeltaReviewFrame(data []byte, offset int, windowEnd 
 	return GuiWindowViewportDeltaReviewFrame{
 		Frame: frame,
 	}, pos, nil
+}
+
+func DecodeGuiWindowViewportDeltaMingaCursor(data []byte, offset int, windowEnd int) (GuiWindowViewportDeltaMingaCursor, int, error) {
+	pos := offset
+	cursor, pos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+	if err != nil {
+		return GuiWindowViewportDeltaMingaCursor{}, offset, err
+	}
+	return GuiWindowViewportDeltaMingaCursor{
+		Cursor: cursor,
+	}, pos, nil
+}
+
+func DecodeGuiWindowViewportDeltaMingaCursors(data []byte, offset int, windowEnd int) ([]PaneMingaCursor, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "minga_cursors count"); err != nil {
+		return nil, offset, err
+	}
+	count := int(decodeU16(data, pos))
+	pos += 2
+	items := make([]PaneMingaCursor, 0, min(count, len(data)-pos))
+	for i := 0; i < count; i++ {
+		item, nextPos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+		if err != nil {
+			return nil, offset, err
+		}
+		pos = nextPos
+		items = append(items, item)
+	}
+	return items, pos, nil
 }
 
 // Command field decoder for gui_theme
@@ -4315,7 +4560,7 @@ func DecodeGuiTasksDrawerFields(data []byte, offset int, windowEnd int) (GuiTask
 	}
 	viewLinesCount := int(decodeU16(data, pos))
 	pos += 2
-	if viewLinesCount < 0 || viewLinesCount > (windowEnd-pos)/2 {
+	if viewLinesCount < 0 || viewLinesCount > (windowEnd-pos)/6 {
 		return GuiTasksDrawerFields{}, offset, fmt.Errorf("view_lines count exceeds decode window")
 	}
 	viewLines := make([]TasksDrawerLine, 0, viewLinesCount)

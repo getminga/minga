@@ -236,9 +236,10 @@ defmodule MingaEditor.Agent.SessionStart do
 
         state
         |> Conversations.update(id, &Conversation.attach(&1, session))
-        |> MingaEditor.Agent.TaskWorkflow.follow(session, session_id: id)
+        |> MingaEditor.Agent.TaskWorkflow.follow(session, follow_opts(id, start))
         |> install_conversation_cache(id, session)
         |> run_follow_up(start, session)
+        |> MingaEditor.Control.Sessions.on_session_bound(id, session)
 
       _gone_or_remote ->
         stop_orphan(state, session)
@@ -316,8 +317,20 @@ defmodule MingaEditor.Agent.SessionStart do
         failure.headline
       )
 
-    install_failure(state, start.workspace, failure)
+    state
+    |> install_failure(start.workspace, failure)
+    |> MingaEditor.Control.Sessions.on_session_start_failed(start.workspace)
   end
+
+  @spec follow_opts(String.t(), t()) :: keyword()
+  defp follow_opts(id, %__MODULE__{
+         start_request: %StartRequest{follow_up: {:mcp_session, label, _}}
+       })
+       when is_binary(label) and label != "" do
+    [session_id: id, title: label]
+  end
+
+  defp follow_opts(id, _start), do: [session_id: id]
 
   @spec install_failure(EditorState.t(), String.t(), StartFailure.t()) ::
           EditorState.t()

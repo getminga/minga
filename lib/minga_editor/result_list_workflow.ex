@@ -2,6 +2,8 @@ defmodule MingaEditor.ResultListWorkflow do
   @moduledoc "Opens exported picker buffers and applies actions to their captured rows."
 
   alias Minga.Buffer
+  alias Minga.Keymap
+  alias Minga.Keymap.{Bindings, NormalPrefixes}
   alias Minga.Mode.VisualState
   alias MingaEditor.{BufferActivation, Commands, WindowFocus}
   alias MingaEditor.Commands.{BufferManagement, InlineAsk, Movement}
@@ -28,6 +30,7 @@ defmodule MingaEditor.ResultListWorkflow do
   @type source :: {Window.id(), pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
   @type action :: :open | :splits | :ask | :quickfix | :copy
   @type applied :: {State.t(), :ok | {:error, String.t()}}
+  @type discovery :: {full :: String.t(), compact :: String.t()}
   @typep placement :: :open | :splits
   @typep anchor :: {Tab.id() | nil, Window.id(), pid() | nil}
   @typep destination ::
@@ -44,6 +47,8 @@ defmodule MingaEditor.ResultListWorkflow do
             failures: non_neg_integer(),
             outcome: Outcome.t() | nil
           }
+
+  @act_sequences NormalPrefixes.trie() |> Bindings.sequences_for_command(:act_menu)
 
   @doc "Opens a read-only buffer with one document line per source result."
   @spec export(State.t(), ResultList.t(), String.t()) :: applied()
@@ -73,15 +78,25 @@ defmodule MingaEditor.ResultListWorkflow do
           |> leave_selection()
           |> BufferRegistry.register_buffer(buffer, name)
           |> publish_locations(list, buffer)
-          |> NoticeWorkflow.publish(
-            "#{ResultList.size(list)} results · #{ResultList.origin(list)}"
-          )
+          |> announce_export(list)
 
         {next, :ok}
 
       {:error, _reason} ->
         message = "Could not open #{name}"
         {NoticeWorkflow.publish(state, message), {:error, message}}
+    end
+  end
+
+  @spec announce_export(State.t(), ResultList.t()) :: State.t()
+  defp announce_export(state, list) do
+    if ResultList.kind(list) == :files and ResultList.size(list) > 0 do
+      state
+    else
+      NoticeWorkflow.publish(
+        state,
+        "#{ResultList.size(list)} results · #{ResultList.origin(list)}"
+      )
     end
   end
 
@@ -112,6 +127,70 @@ defmodule MingaEditor.ResultListWorkflow do
     else
       _not_a_list -> nil
     end
+  end
+
+  @doc "The lasting source and selection cue for a displayed exported file list."
+  @spec discovery(State.t(), pid()) :: discovery() | nil
+  def discovery(state, buffer) do
+    case BufferLifecycle.result_list(state.buffer_lifecycle, buffer) do
+      {_, list} ->
+        if ResultList.kind(list) == :files and ResultList.size(list) > 0 do
+          origin = ResultList.origin(list)
+          count = ResultList.size(list)
+          full = "#{origin} · #{count}"
+          {full <> selection_cue(state), "#{compact_query(origin)} · #{count}"}
+        end
+
+      nil ->
+        nil
+    end
+  end
+
+  @spec selection_cue(State.t()) :: String.t()
+  defp selection_cue(state) do
+    if Minga.Editing.binding_state(state) == :cua do
+      ""
+    else
+      server = state.interaction.keymap_server
+      context = [keymap_server: server]
+
+      select = selection_key(server, context)
+      act = act_key(context)
+
+      if select && act, do: " · Select rows: #{select} then #{act}", else: ""
+    end
+  end
+
+  @spec selection_key(Keymap.server(), keyword()) :: String.t() | nil
+  defp selection_key(server, context) do
+    server
+    |> Keymap.normal_bindings()
+    |> Enum.find_value(fn
+      {key, {:enter_visual_line, _}} ->
+        if unshadowed?(key, :normal, context), do: Bindings.format_key(key)
+
+      _ ->
+        nil
+    end)
+  end
+
+  @spec act_key(keyword()) :: String.t() | nil
+  defp act_key(context) do
+    Enum.find_value(@act_sequences, fn [first | _] = keys ->
+      if unshadowed?(first, :visual, context), do: Enum.map_join(keys, &Bindings.format_key/1)
+    end)
+  end
+
+  @spec unshadowed?(Bindings.key(), Keymap.Scope.vim_state(), keyword()) :: boolean()
+  defp unshadowed?(key, mode, context) do
+    Keymap.resolve_scoped_key(:result_list, mode, key, context) == :not_found and
+      Keymap.resolve_scoped_key(:editor, mode, key, context) == :not_found
+  end
+
+  @spec compact_query(String.t()) :: String.t()
+  defp compact_query(origin) do
+    query = origin |> String.split(": ", parts: 2) |> List.last()
+    if String.length(query) > 16, do: String.slice(query, 0, 15) <> "…", else: query
   end
 
   @doc "Closes this view without retiring a result buffer still shown in another pane."

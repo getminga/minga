@@ -2,15 +2,15 @@ defmodule Minga.Test.FakeTaskSession do
   @moduledoc """
   A stand-in agent session for tests and storyboards that need tasks in the tasks drawer without a provider.
 
-  `start/2` starts one under the test supervisor and replays the events that put it in the requested state. An answer replies `:ok`, resolves the approval and reports `{:fake_task_answered, pid, target, decision}` to `:observer`.
+  `start/2` starts one under the test supervisor and replays the events that put it in the requested state. An answer replies `:ok`, resolves the approval and reports `{:fake_task_answered, pid, target, decision}` to `:observer`. Cancelling a shell job clears the task's jobs and reports `{:fake_job_cancelled, pid, job_id}`.
 
-  Seeds, as `{title, state}`: `:needs_you`, `:waiting_for_save` (an edit that waits for you to save `lib/ledger.ex`), `:working`, `:waiting`, `:stopped`, `:failed`, `:done`, `{:working, subagents: [titles]}`, or `:opened`, a conversation that was opened and never prompted, so it has no goal and is not a task (its title is unused).
+  Seeds, as `{title, state}`: `:needs_you`, `:waiting_for_save` (an edit that waits for you to save `lib/ledger.ex`), `:working`, `:waiting`, `:stopped`, `:failed`, `:done`, `{:working, subagents: [titles]}` (a working task with one working child agent per title, announced beneath it the way `MingaAgent.SessionManager` announces background children), or `:opened`, a conversation that was opened and never prompted, so it has no goal and is not a task (its title is unused).
   """
 
   use GenServer
 
   alias MingaAgent.Event.ToolEnd
-  alias MingaAgent.ToolApproval.Preview
+  alias MingaAgent.ToolApproval
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
 
@@ -22,39 +22,118 @@ defmodule Minga.Test.FakeTaskSession do
           | :waiting
           | :stopped
           | :failed
+          | :failed_output
           | :done
           | :opened
           | {:working, keyword()}
 
   @doc "Starts a fake task titled `title` in `seed`, attached to `editor`. Options: `:observer`."
   @spec start(pid(), String.t(), seed(), keyword()) :: pid()
-  def start(editor, title, seed, opts \\ []) do
-    id = {__MODULE__, System.unique_integer([:positive])}
+  def start(editor, title, seed, opts \\ [])
 
-    pid =
-      ExUnit.Callbacks.start_supervised!(
-        %{
-          id: id,
-          start: {GenServer, :start_link, [__MODULE__, {editor, Keyword.get(opts, :observer)}]}
-        },
-        []
-      )
+  def start(editor, title, {:working, subagents: titles}, opts) do
+    parent = start(editor, title, :working, opts)
+    call = {"fake-request", "fake-checkpoint", "fake-task-call"}
 
+    titles
+    |> Enum.with_index(1)
+    |> Enum.each(fn {child, index} -> start_child(editor, parent, child, {call, index}, opts) end)
+
+    parent
+  end
+
+  def start(editor, title, seed, opts) do
+    pid = start_process(editor, opts)
     send(editor, {:agent_event, pid, {:credentials_status, true}})
     Enum.each(events(pid, title, seed), &send(editor, {:agent_event, pid, &1}))
     pid
   end
 
-  @doc "The approval a `:needs_you` fake task asks for."
+  # Announces the child the way `SessionManager` does for one a `task` call started.
+  @spec start_child(
+          pid(),
+          pid(),
+          String.t(),
+          {MingaAgent.Tool.Invocation.key(), pos_integer()},
+          keyword()
+        ) ::
+          pid()
+  defp start_child(editor, parent, title, {call, index}, opts) do
+    pid = start_process(editor, opts)
+    id = "fake-child-#{System.unique_integer([:positive])}"
+
+    handle =
+      MingaAgent.Subagent.Handle.new(
+        session_id: id,
+        pid: pid,
+        parent_pid: parent,
+        task: title,
+        call: call,
+        child_id: "child-#{index}"
+      )
+
+    send(editor, {:minga_event, :background_subagent_started, handle})
+    send(editor, {:agent_event, pid, {:credentials_status, true}})
+    Enum.each(events(pid, title, :working), &send(editor, {:agent_event, pid, &1}))
+    pid
+  end
+
+  @spec start_process(pid(), keyword()) :: pid()
+  defp start_process(editor, opts) do
+    id = {__MODULE__, System.unique_integer([:positive])}
+
+    ExUnit.Callbacks.start_supervised!(
+      %{
+        id: id,
+        start: {GenServer, :start_link, [__MODULE__, {editor, Keyword.get(opts, :observer)}]}
+      },
+      []
+    )
+  end
+
+  @path "test/minga_agent/usage_limit_test.exs"
+
+  # The file a `:needs_you` fake task asks to create: a real multiline write, so its preview is the real one.
+  @content """
+  defmodule MingaAgent.UsageLimitTest do
+    use ExUnit.Case, async: true
+
+    alias MingaAgent.UsageLimit
+
+    describe "classify/1" do
+      test "a 429 with usage_limit_reached is a usage limit" do
+        error = %{status: 429, body: %{"error" => %{"type" => "usage_limit_reached"}}}
+        assert UsageLimit.classify(error) == :usage_limit
+      end
+
+      test "a 429 without a usage limit body is a rate limit" do
+        error = %{status: 429, body: %{"error" => %{"type" => "rate_limit_exceeded"}}}
+        assert UsageLimit.classify(error) == :rate_limit
+      end
+
+      test "any other error is not a limit" do
+        assert UsageLimit.classify(%{status: 500, body: %{}}) == :other
+      end
+    end
+  end
+  """
+
+  @doc "The path a `:needs_you` fake task asks to create."
+  @spec path() :: String.t()
+  def path, do: @path
+
+  @doc "The content a `:needs_you` fake task asks to write."
+  @spec content() :: String.t()
+  def content, do: @content
+
+  @doc "The approval a `:needs_you` fake task asks for: creating `path/0` with `content/0`, previewed as the real approval is."
   @spec approval(pid()) :: Public.t()
   def approval(pid) do
     Public.new(
       Target.new("fake-#{inspect(pid)}", "request-1", "call-1"),
       "write_file",
-      %{"path" => "test/minga_agent/usage_limit_test.exs"},
-      Preview.new(:diff, "Create test/minga_agent/usage_limit_test.exs +86", [
-        "+ defmodule MingaAgent.UsageLimitTest do"
-      ])
+      %{"path" => @path, "content" => @content},
+      ToolApproval.build_write_preview(@path, :absent, @content)
     )
   end
 
@@ -95,26 +174,6 @@ defmodule Minga.Test.FakeTaskSession do
       {:tool_started, %MingaAgent.Event.ToolStart{tool_call_id: "edit-1", name: "edit_file"}}
     ]
 
-  defp events(_pid, title, {:working, subagents: titles}) do
-    starts =
-      titles
-      |> Enum.with_index()
-      |> Enum.map(fn {task, index} ->
-        {:tool_started,
-         %MingaAgent.Event.ToolStart{
-           tool_call_id: "sub-#{index}",
-           name: "subagent",
-           args: %{"task" => task}
-         }}
-      end)
-
-    [
-      {:title_changed, title},
-      {:status_changed, :tool_executing},
-      {:stop_target_changed, {"fake", "request-1"}} | starts
-    ]
-  end
-
   defp events(_pid, title, :waiting),
     do: [
       {:title_changed, title},
@@ -135,6 +194,29 @@ defmodule Minga.Test.FakeTaskSession do
          is_error: true,
          result:
            "1) test resume keeps the queued inputs\n   test/minga_agent/session_test.exs:142\n** (MatchError) no match of right hand side value"
+       }},
+      {:error, "Test run crashed"}
+    ]
+  end
+
+  defp events(_pid, title, :failed_output) do
+    [
+      {:title_changed, title},
+      {:status_changed, :tool_executing},
+      {:tool_started,
+       %MingaAgent.Event.ToolStart{
+         tool_call_id: "test-1",
+         name: "shell",
+         args: %{"command" => "mix test test/ledger/search/project_search_test.exs"}
+       }},
+      {:tool_ended,
+       %ToolEnd{
+         tool_call_id: "test-1",
+         name: "shell",
+         outcome: :error,
+         is_error: true,
+         result:
+           "1) test parses search results\n   test/ledger/search/project_search_test.exs:3\n** (MatchError) no match of right hand side value\n   lib/ledger/search/project_search.ex:294\n1 test, 1 failure"
        }},
       {:error, "Test run crashed"}
     ]
@@ -175,6 +257,15 @@ defmodule Minga.Test.FakeTaskSession do
     send(state.editor, {:agent_event, self(), {:stop_target_changed, nil}})
     send(state.editor, {:agent_event, self(), {:status_changed, :stopped}})
     if state.observer, do: send(state.observer, {:fake_task_stopped, self(), target})
+    {:reply, :ok, state}
+  end
+
+  # The editor subscribes to an announced child before following it; the fake sends its events directly.
+  def handle_call({:subscribe, _subscriber, _opts}, _from, state), do: {:reply, :ok, state}
+
+  def handle_call({:cancel_job, job_id}, _from, state) do
+    send(state.editor, {:agent_event, self(), {:jobs_changed, []}})
+    if state.observer, do: send(state.observer, {:fake_job_cancelled, self(), job_id})
     {:reply, :ok, state}
   end
 

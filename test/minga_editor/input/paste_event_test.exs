@@ -531,7 +531,7 @@ defmodule MingaEditor.Input.PasteEventTest do
 
     test "focused Tasks drawer does not paste into the document underneath" do
       ctx = start_editor("document", backend: :tui)
-      send_keys_sync(ctx, " aa")
+      send_keys_sync(ctx, " al")
       assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :tasks
 
       paste(ctx, "α\nβ")

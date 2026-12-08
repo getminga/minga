@@ -20,7 +20,10 @@ defmodule MingaEditor.Frontend.Capabilities do
             float_support: :emulated,
             text_rendering: :monospace,
             semantic_ui: false,
-            resource_policy: ResourcePolicy.unadvertised()
+            resource_policy: ResourcePolicy.unadvertised(),
+            platform: :tui,
+            presentation_boundary: :none,
+            focus_evidence: :none
 
   @type frontend_type :: :tui | :native_gui | :web
   @type color_depth :: :mono | :color_256 | :rgb
@@ -28,6 +31,9 @@ defmodule MingaEditor.Frontend.Capabilities do
   @type image_support :: :none | :kitty | :sixel | :native
   @type float_support :: :emulated | :native
   @type text_rendering :: :monospace | :proportional
+  @type platform :: :macos | :gtk4 | :tui | :web | :headless
+  @type presentation_boundary :: :metal_drawable_completed | :beam_applied | :none
+  @type focus_evidence :: :native_app_focus | :terminal_focus_reporting | :none
 
   @type t :: %__MODULE__{
           frontend_type: frontend_type(),
@@ -37,19 +43,118 @@ defmodule MingaEditor.Frontend.Capabilities do
           float_support: float_support(),
           text_rendering: text_rendering(),
           semantic_ui: boolean(),
-          resource_policy: ResourcePolicy.t()
+          resource_policy: ResourcePolicy.t(),
+          platform: platform(),
+          presentation_boundary: presentation_boundary(),
+          focus_evidence: focus_evidence()
         }
 
   @doc "Returns the default capabilities (TUI with full RGB, monospace)."
   @spec default() :: t()
   def default, do: %__MODULE__{}
 
-  @doc "Decodes capability fields, including the capability-format-2 resource-policy tail."
+  @doc "Returns default capabilities appropriate for a startup backend."
+  @spec for_backend(atom()) :: t()
+  def for_backend(:gui) do
+    %__MODULE__{
+      frontend_type: :native_gui,
+      semantic_ui: true,
+      platform: :macos,
+      presentation_boundary: :metal_drawable_completed,
+      focus_evidence: :native_app_focus
+    }
+  end
+
+  def for_backend(:gtk) do
+    %__MODULE__{
+      frontend_type: :native_gui,
+      semantic_ui: true,
+      platform: :gtk4,
+      presentation_boundary: :none,
+      focus_evidence: :none
+    }
+  end
+
+  def for_backend(:headless) do
+    %__MODULE__{
+      frontend_type: :tui,
+      platform: :headless,
+      presentation_boundary: :none,
+      focus_evidence: :none
+    }
+  end
+
+  def for_backend(:native_gui),
+    do: with_backend(%__MODULE__{frontend_type: :native_gui, semantic_ui: true}, :native_gui)
+
+  def for_backend(_backend), do: default()
+
+  @doc "Refines decoded capabilities with the runtime frontend backend when the wire format predates platform fields."
+  @spec with_backend(t(), atom()) :: t()
+  def with_backend(%__MODULE__{} = caps, :gui) do
+    %{
+      caps
+      | platform: :macos,
+        presentation_boundary: :metal_drawable_completed,
+        focus_evidence: :native_app_focus
+    }
+  end
+
+  def with_backend(%__MODULE__{} = caps, :gtk) do
+    %{caps | platform: :gtk4, presentation_boundary: :none, focus_evidence: :none}
+  end
+
+  def with_backend(%__MODULE__{frontend_type: :native_gui} = caps, :headless), do: caps
+
+  def with_backend(%__MODULE__{} = caps, :headless) do
+    %{caps | platform: :headless, presentation_boundary: :none, focus_evidence: :none}
+  end
+
+  def with_backend(%__MODULE__{} = caps, :tui) do
+    %{caps | platform: :tui}
+  end
+
+  def with_backend(%__MODULE__{} = caps, _backend), do: caps
+
+  @doc "Decodes capability fields, including the capability-format-2 resource-policy tail and optional format-3 platform tail."
   @spec from_binary(binary()) :: t()
   def from_binary(data), do: from_binary(data, inferred_version(data))
 
   @doc "Decodes capability fields under the explicitly reported capability format version."
   @spec from_binary(binary(), non_neg_integer()) :: t()
+  def from_binary(
+        <<frontend_type::8, color_depth::8, unicode_width::8, image_support::8, float_support::8,
+          text_rendering::8, semantic_ui::8, policy_version::8, max_frame_bytes::32,
+          max_frame_commands::32, max_window_rows::32, platform::8, presentation_boundary::8,
+          focus_evidence::8>>,
+        version
+      )
+      when version >= 3 do
+    caps =
+      from_fields(
+        frontend_type,
+        color_depth,
+        unicode_width,
+        image_support,
+        float_support,
+        text_rendering,
+        semantic_ui,
+        ResourcePolicy.new(
+          policy_version,
+          max_frame_bytes,
+          max_frame_commands,
+          max_window_rows
+        )
+      )
+
+    %{
+      caps
+      | platform: decode_platform(platform),
+        presentation_boundary: decode_presentation_boundary(presentation_boundary),
+        focus_evidence: decode_focus_evidence(focus_evidence)
+    }
+  end
+
   def from_binary(
         <<frontend_type::8, color_depth::8, unicode_width::8, image_support::8, float_support::8,
           text_rendering::8, semantic_ui::8, policy_version::8, max_frame_bytes::32,
@@ -130,15 +235,23 @@ defmodule MingaEditor.Frontend.Capabilities do
          semantic_ui,
          resource_policy
        ) do
+    decoded_frontend_type = decode_frontend_type(frontend_type)
+
+    {platform, presentation_boundary, focus_evidence} =
+      default_platform_meta(decoded_frontend_type)
+
     %__MODULE__{
-      frontend_type: decode_frontend_type(frontend_type),
+      frontend_type: decoded_frontend_type,
       color_depth: decode_color_depth(color_depth),
       unicode_width: decode_unicode_width(unicode_width),
       image_support: decode_image_support(image_support),
       float_support: decode_float_support(float_support),
       text_rendering: decode_text_rendering(text_rendering),
       semantic_ui: semantic_ui != 0,
-      resource_policy: resource_policy
+      resource_policy: resource_policy,
+      platform: platform,
+      presentation_boundary: presentation_boundary,
+      focus_evidence: focus_evidence
     }
   end
 
@@ -148,20 +261,80 @@ defmodule MingaEditor.Frontend.Capabilities do
   @spec gui?(t()) :: boolean()
   def gui?(%__MODULE__{frontend_type: :native_gui}), do: true
   def gui?(%__MODULE__{}), do: false
+
   @doc "Returns true if the frontend can consume semantic render-model protocol commands."
   @spec semantic_ui?(t()) :: boolean()
   def semantic_ui?(%__MODULE__{semantic_ui: true}), do: true
   def semantic_ui?(%__MODULE__{}), do: false
 
+  @doc "Returns true when the frontend reports native presentation completion acknowledgements."
+  @spec supports_presented_wait?(t()) :: boolean()
+  def supports_presented_wait?(%__MODULE__{presentation_boundary: :metal_drawable_completed}),
+    do: true
+
+  def supports_presented_wait?(%__MODULE__{}), do: false
+
   @doc "Returns the safe production width oracle, monospace for now."
   @spec width_oracle(t()) :: WidthOracle.t()
   def width_oracle(%__MODULE__{}), do: %Monospace{}
 
+  @doc "Returns a JSON-serializable map summary of the frontend's capabilities."
+  @spec to_map(t()) :: map()
+  def to_map(%__MODULE__{} = caps) do
+    %{
+      "frontend_type" => Atom.to_string(caps.frontend_type),
+      "platform" => Atom.to_string(caps.platform),
+      "presentation_boundary" => Atom.to_string(caps.presentation_boundary),
+      "focus_evidence" => Atom.to_string(caps.focus_evidence),
+      "supports_presented_wait" => supports_presented_wait?(caps),
+      "semantic_ui" => caps.semantic_ui,
+      "color_depth" => Atom.to_string(caps.color_depth),
+      "unicode_width" => Atom.to_string(caps.unicode_width),
+      "image_support" => Atom.to_string(caps.image_support),
+      "float_support" => Atom.to_string(caps.float_support),
+      "text_rendering" => Atom.to_string(caps.text_rendering)
+    }
+  end
+
   # ── Decoders ──
 
   @spec inferred_version(binary()) :: non_neg_integer()
+  defp inferred_version(data) when byte_size(data) == 23, do: 3
   defp inferred_version(data) when byte_size(data) == 20, do: 2
   defp inferred_version(_data), do: 1
+
+  @spec default_platform_meta(frontend_type()) ::
+          {platform(), presentation_boundary(), focus_evidence()}
+  defp default_platform_meta(:tui), do: {:tui, :none, :none}
+  defp default_platform_meta(:web), do: {:web, :none, :none}
+
+  defp default_platform_meta(:native_gui) do
+    if :os.type() == {:unix, :darwin} do
+      {:macos, :metal_drawable_completed, :native_app_focus}
+    else
+      {:gtk4, :none, :none}
+    end
+  end
+
+  @spec decode_platform(non_neg_integer()) :: platform()
+  defp decode_platform(0), do: :tui
+  defp decode_platform(1), do: :macos
+  defp decode_platform(2), do: :gtk4
+  defp decode_platform(3), do: :web
+  defp decode_platform(4), do: :headless
+  defp decode_platform(_), do: :tui
+
+  @spec decode_presentation_boundary(non_neg_integer()) :: presentation_boundary()
+  defp decode_presentation_boundary(0), do: :none
+  defp decode_presentation_boundary(1), do: :beam_applied
+  defp decode_presentation_boundary(2), do: :metal_drawable_completed
+  defp decode_presentation_boundary(_), do: :none
+
+  @spec decode_focus_evidence(non_neg_integer()) :: focus_evidence()
+  defp decode_focus_evidence(0), do: :none
+  defp decode_focus_evidence(1), do: :native_app_focus
+  defp decode_focus_evidence(2), do: :terminal_focus_reporting
+  defp decode_focus_evidence(_), do: :none
 
   @spec decode_frontend_type(non_neg_integer()) :: frontend_type()
   defp decode_frontend_type(0), do: :tui

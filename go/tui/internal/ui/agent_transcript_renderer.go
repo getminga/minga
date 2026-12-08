@@ -16,9 +16,10 @@ const (
 )
 
 type transcriptCacheKey struct {
-	slot     uint64
-	revision uint64
-	chunk    int
+	slot         uint64
+	revision     uint64
+	chunk        int
+	retainedHint bool
 }
 
 type transcriptCacheEntry struct {
@@ -343,7 +344,8 @@ func (r *agentTranscriptRenderer) messageRows(m Model, entry *transcriptEntry, s
 	out := make([]string, 0, count)
 	for chunk := start / transcriptChunkRows; chunk <= (end-1)/transcriptChunkRows; chunk++ {
 		chunkStart := chunk * transcriptChunkRows
-		key := transcriptCacheKey{slot: entry.slot, revision: entry.revision, chunk: chunk}
+		key := transcriptCacheKey{slot: entry.slot, revision: entry.revision, chunk: chunk,
+			retainedHint: agentToolOffersRetainedOutput(entry.message) && m.retainedOutputKeyHint()}
 		rows, found := r.cached(key)
 		if !found {
 			chunkCount := min(transcriptChunkRows, entry.height-chunkStart)
@@ -433,7 +435,8 @@ func measureAgentMessage(message protocol.AgentChatMessage, width int) (int, age
 		return len(rows) + boolInt(separate), agentProseLayout{}
 	}
 	if message.Kind == agentKindApprovalTool {
-		return approvalCardFrameRows + len(approvalPreviewRows(message, approvalPreviewWidth(width))), agentProseLayout{}
+		return approvalCardFrameRows + len(approvalPreviewRows(message, approvalPreviewWidth(width))) +
+			len(approvalAccessRows(message, approvalPreviewWidth(width))) + approvalActionRowCount(message, width), agentProseLayout{}
 	}
 	if agentMessageHasPlainProse(message) {
 		rows, lead := agentPlainProseRows(message, width)
@@ -442,6 +445,8 @@ func measureAgentMessage(message protocol.AgentChatMessage, width int) (int, age
 	count := agentMessageRowCount(message)
 	if message.FolderRecovery != nil {
 		count += layoutAgentFolderRecovery(message, width).rows() - 1 // replaces the ordinary one-line step
+	} else if (message.Kind == agentKindTool || message.Kind == agentKindStyledTool) && message.SourceLink == nil {
+		count += len(agentToolStepRows(message, width)) - 1
 	}
 	if !agentMessageHasStyledProse(message) {
 		return count, agentProseLayout{}
@@ -492,8 +497,8 @@ func agentMarkdownBlockIsProse(block protocol.AgentMarkdownBlock) bool {
 	return block.Kind >= 0x01 && block.Kind <= 0x04
 }
 
-// approvalCardFrameRows are an approval card's rows other than its preview: two borders, the question and two rows of actions.
-const approvalCardFrameRows = 5
+// approvalCardFrameRows are an approval card's rows other than its preview, access lines and actions: two borders and the question.
+const approvalCardFrameRows = 3
 
 func agentMessageRowCount(message protocol.AgentChatMessage) int {
 	switch message.Kind {
@@ -522,7 +527,7 @@ func agentMessageRowCount(message protocol.AgentChatMessage) int {
 		return count + cappedRows(len(agentToolTextLines(message.Result)), agentToolExpandedLines)
 	case agentKindApprovalTool:
 		// A command's rows depend on the card's width; measureAgentMessage counts them.
-		return approvalCardFrameRows + min(len(message.PreviewLines), 2)
+		return approvalCardFrameRows + min(len(message.PreviewLines), 2) + len(message.ApprovalAccessLines) + 2
 	default:
 		return 1
 	}

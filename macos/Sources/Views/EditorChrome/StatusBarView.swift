@@ -42,12 +42,6 @@ public struct StatusBarView: View {
         .frame(height: barHeight)
         .anatomyPart("modeline")
         .background(theme.roleColor(.surfaceBar))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(theme.roleColor(.border))
-                .frame(height: Spacing.pixel)
-                .allowsHitTesting(false)
-        }
         .focusable(false)
         .focusEffectDisabled()
     }
@@ -98,18 +92,18 @@ public struct StatusBarView: View {
         let fit = rowFit(width: width)
         let fitted = fit.segments
         let echo = fit.echo
+        let echoGap = noticeMinimumWidth > 0 && echo < noticeMinimumWidth + 2 * (Spacing.xl - Spacing.md) ? Spacing.md : Spacing.xl
         let moreLabel = "More ›"
 
         return HStack(spacing: 0) {
             cluster(fitted.left)
-            Spacer(minLength: 0)
-            if echo > 2 * Spacing.md {
-                centerSegment(width: echo - 2 * Spacing.md)
-                    .frame(width: echo - 2 * Spacing.md)
-                    .padding(.horizontal, Spacing.md)
+            if echo > 2 * echoGap {
+                centerSegment(width: echo - 2 * echoGap)
+                    .frame(width: echo - 2 * echoGap, alignment: .leading)
+                    .padding(.horizontal, echoGap)
                     .clipped()
-                Spacer(minLength: 0)
             }
+            Spacer(minLength: 0)
             if !state.pendingKeys.isEmpty {
                 showcmdBadge
                     .frame(width: pendingWidth(in: width) - Spacing.md)
@@ -187,9 +181,9 @@ public struct StatusBarView: View {
     /// When that does not fit, `noticeLine` falls back to the keys alone in whatever room the three quarters leave.
     func echoWidth(in width: CGFloat) -> CGFloat {
         guard hasCenterStatus else { return 0 }
-        let plain = min(ModelineMetrics.textWidth(centerText) + 2 * Spacing.md, width * 0.34)
+        let plain = min(ModelineMetrics.textWidth(centerText) + 2 * Spacing.xl, width * 0.34)
         guard !state.messageActions.isEmpty, centerText == state.message else { return plain }
-        return max(noticeMinimumWidth, plain, min(fullNoticeWidth + 2 * Spacing.md, width * 0.75))
+        return max(noticeMinimumWidth, plain, min(fullNoticeWidth + 2 * Spacing.xl, width * 0.75))
     }
 
     private func pendingWidth(in width: CGFloat) -> CGFloat {

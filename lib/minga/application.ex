@@ -67,6 +67,7 @@ defmodule Minga.Application do
       │   ├── MingaAgent.SessionManager
       │   └── MingaAgent.ReactiveDiagnostics
       ├── MingaAgent.Supervisor (DynamicSupervisor, one_for_one)
+      ├── MingaAgent.Subagent.RunnerSupervisor (DynamicSupervisor, one_for_one; child agent runners)
       ├── Minga.Runtime.Supervisor (one_for_one, conditional)
       │   ├── MingaEditor.Watchdog          (independent leaf)
       │   ├── Minga.FileWatcher              (independent leaf)
@@ -87,6 +88,7 @@ defmodule Minga.Application do
   use Application
 
   alias MingaAgent.SessionStore
+  alias Minga.CLI
   alias Minga.Config
   alias Minga.Telemetry.DevHandler
   alias Minga.Telemetry.StartupTimer
@@ -169,7 +171,10 @@ defmodule Minga.Application do
         else
           [
             {Minga.Services.Supervisor, startup_directory: startup_workspace_directory()},
-            MingaAgent.Supervisor
+            MingaAgent.Tools.SandboxPlaceholders,
+            MingaAgent.Supervisor,
+            {DynamicSupervisor,
+             name: MingaAgent.Subagent.RunnerSupervisor, strategy: :one_for_one}
           ]
         end
 
@@ -181,8 +186,7 @@ defmodule Minga.Application do
     # rest-for-one restarts quota/registry/store actors together without a
     # storage failure restarting an editor or agent session.
     children =
-      base_children ++
-        Enum.concat(editor_children, artifact_children ++ [Minga.SystemObserver])
+      Enum.concat([base_children, editor_children, artifact_children, [Minga.SystemObserver]])
 
     opts = [strategy: :rest_for_one, name: Minga.Supervisor]
     StartupTimer.mark(:children_built)
@@ -191,7 +195,7 @@ defmodule Minga.Application do
 
     unless minimal? do
       if match?({:ok, _}, result) do
-        Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, &prune_old_sessions/0)
+        start_boot_tasks()
       end
     end
 
@@ -310,15 +314,40 @@ defmodule Minga.Application do
     Application.get_env(:minga, :start_editor, false)
   end
 
+  # The first sandbox probe starts a real process and can take seconds,
+  # so it runs here and the Session never waits for it.
+  @spec start_boot_tasks() :: :ok
+  defp start_boot_tasks do
+    Enum.each(
+      [&prune_old_sessions/0, &MingaAgent.Tools.SandboxBackend.Resolver.warm/0],
+      &Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, &1)
+    )
+  end
+
   @spec editor_children(boolean()) :: [{module(), keyword()}]
   defp editor_children(minimal?) do
-    if start_editor?() do
-      backend = Application.get_env(:minga, :backend, :tui)
-      task_mcp = Minga.CLI.task_mcp_launch(backend, minimal?)
-      [{Minga.Runtime.Supervisor, backend: backend, task_mcp: task_mcp}]
-    else
-      []
+    cond do
+      start_editor?() ->
+        backend = Application.get_env(:minga, :backend, :tui)
+        mcp_server = if minimal?, do: :off, else: :from_config
+
+        [
+          {Minga.Runtime.Supervisor, backend: backend, mcp_server: mcp_server}
+        ]
+
+      not minimal? and (cli_boot?() or headless_mcp_boot?()) ->
+        [{Minga.Runtime.Supervisor, mode: :headless_mcp, mcp_server: :from_config}]
+
+      true ->
+        []
     end
+  end
+
+  @spec headless_mcp_boot?() :: boolean()
+  defp headless_mcp_boot? do
+    CLI.headless_args?(CLI.argv())
+  rescue
+    _ -> false
   end
 
   @spec startup_workspace_directory() :: String.t() | nil

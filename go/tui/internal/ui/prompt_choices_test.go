@@ -76,39 +76,107 @@ func TestPromptChoicesUseAuthoredMinibufferRowAtNarrowWidths(t *testing.T) {
 }
 
 func TestNewTaskPromptKeepsContextGoalAndExactStartReachable(t *testing.T) {
-	for _, width := range []uint16{60, 100} {
+	// 39 and 33 columns are exactly filled by the keys with and without key names; 45 and 32 sit beside them.
+	for _, width := range []uint16{32, 33, 39, 40, 45, 80, 120} {
 		model := New(width, 24, nil)
 		model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
-		mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 71, Prompt: "New task › ", Input: "Explain", CursorPos: 7, Context: `a.ex: "UNSAVED" (selection snapshot)`, Items: []protocol.MinibufferCandidate{
-			{ID: "Start", Label: "Start", Annotation: "Enter"},
-			{ID: "Cancel", Label: "Cancel", Annotation: "Escape"},
+		mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 71, Prompt: "New background agent › ", Input: "Explain", CursorPos: 7, Context: `@a.ex selection "UNSAVED"`, Items: []protocol.MinibufferCandidate{
+			{ID: "Start", Label: "Start", Annotation: "↩"},
+			{ID: "Cancel", Label: "Cancel", Annotation: "esc"},
 			{ID: "Context", Label: "@ Add context"},
 		}}
 		rendered := renderPromptChoiceFixture(&model, mini)
-		for _, text := range []string{"UNSAVED", "Explain", "Start", "Cancel", "@ Add context"} {
-			if !strings.Contains(rendered, text) {
-				t.Fatalf("%d-column prompt hid %q: %s", width, text, rendered)
+		if model.layout.footer.Height != 5 {
+			t.Fatalf("%d columns: New task must reserve its bordered goal, chips and keys plus the modeline", width)
+		}
+		lines := strings.Split(rendered, "\n")
+		if len(lines) != 24 {
+			t.Fatalf("%d columns: a line wrapped, %d lines:\n%s", width, len(lines), rendered)
+		}
+		for i, line := range lines {
+			if w := ansi.StringWidth(line); w > int(width) {
+				t.Fatalf("%d columns: line %d is %d cells: %q", width, i, w, line)
 			}
 		}
-		if model.layout.footer.Height != 4 {
-			t.Fatal("New Task must reserve three rows plus its modeline")
+		y := model.layout.footer.Y
+		// The question and goal come first, then the attached chips, then the keys in the bottom border.
+		if !strings.Contains(lines[y], "New background agent") || !strings.Contains(lines[y+1], "› Explain") ||
+			!strings.Contains(lines[y+2], `@a.ex selection "UNSAVED"`) {
+			t.Fatalf("%d columns: goal and chips are out of order:\n%s", width, strings.Join(lines[y:], "\n"))
+		}
+		keys := lines[y+3]
+		want := []string{"@ Add context", "Start", "Cancel"}
+		if width < 33 {
+			want = []string{"@ Add", "Start", "Cancel"} // The controls share the cells; each stays clickable below.
+		}
+		for _, text := range want {
+			if !strings.Contains(keys, text) {
+				t.Fatalf("%d columns: the key border hid %q: %q", width, text, keys)
+			}
+		}
+		if width >= 39 && !strings.Contains(keys, "@ Add context  ↩ Start  esc Cancel") {
+			t.Fatalf("%d columns: keys lost the board's order or key names: %q", width, keys)
+		}
+		if strings.Contains(rendered, "Submit") {
+			t.Fatal("New task repeated the generic Submit label")
+		}
+		presented, _ := model.presentedPromptReviewHandler()
+		if presented == nil {
+			t.Fatal("displayed New task controls have no exact activation")
 		}
 		for _, item := range mini.Items {
 			zone := waitForZone(t, model, zoneIDPromptChoice(mini.Generation, item.ID))
-			if zone.StartY != model.layout.footer.Y+1 || zone.EndY != zone.StartY {
-				t.Fatalf("choice escaped action row: %+v", zone)
+			if zone.StartY != y+3 || zone.EndY != zone.StartY {
+				t.Fatalf("%s escaped the key border: %+v", item.ID, zone)
+			}
+			click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX, Y: zone.StartY})
+			packet, ok := presented(click)
+			if !ok || !bytes.Equal(packet, protocol.EncodeGUISemanticItemActivate(4, 1, 71, []byte(item.ID))) {
+				t.Fatalf("clicking %s sent %x", item.ID, packet)
 			}
 		}
 		start, _ := model.presentedPromptReviewHandler()
-		if start == nil {
-			t.Fatal("displayed Start has no exact activation")
-		}
 		mini.Generation++
 		renderPromptChoiceFixture(&model, mini)
 		packet, ok := start(promptReviewReturn())
 		if !ok || !bytes.Equal(packet, protocol.EncodeGUISemanticItemActivate(4, 1, 71, []byte("Start"))) {
 			t.Fatal("Return did not preserve the displayed offer")
 		}
+	}
+}
+
+func TestNewTaskGoalOwnsTheOnlyCaret(t *testing.T) {
+	model := New(80, 24, nil)
+	mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 72, Prompt: "New background agent › ", Input: "fix", CursorPos: 3, Context: "No context attached", Items: []protocol.MinibufferCandidate{
+		{ID: "Start", Label: "Start", Annotation: "↩"},
+		{ID: "Cancel", Label: "Cancel", Annotation: "esc"},
+		{ID: "Context", Label: "@ Add context"},
+	}}
+	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
+	renderPromptChoiceFixture(&model, mini)
+	if !model.newTaskOwnsCaret() {
+		t.Fatal("the focused New task goal must own the caret")
+	}
+	if cursor := model.View().Cursor; cursor != nil {
+		t.Fatalf("the covered source kept a terminal caret beside the goal: %+v", cursor)
+	}
+	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 0}}
+	if model.newTaskOwnsCaret() {
+		t.Fatal("an unfocused New task cannot claim the caret")
+	}
+}
+
+func TestNewTaskShortGridKeepsOneRowPrompt(t *testing.T) {
+	model := New(80, 5, nil)
+	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
+	mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 73, Prompt: "New background agent › ", Input: "fix", CursorPos: 3, Items: []protocol.MinibufferCandidate{
+		{ID: "Start", Label: "Start", Annotation: "↩"},
+		{ID: "Cancel", Label: "Cancel", Annotation: "esc"},
+		{ID: "Context", Label: "@ Add context"},
+	}}
+	rendered := renderPromptChoiceFixture(&model, mini)
+	if model.layout.footer.Height != 2 || !strings.Contains(rendered, "New background agent › fix") || !strings.Contains(rendered, "[Start") {
+		t.Fatalf("a 5-row grid must keep the one-row New task prompt:\n%s", rendered)
 	}
 }
 
@@ -177,6 +245,34 @@ func TestReviewConfirmationShowsWholeKeepAllConsequenceAt80x24(t *testing.T) {
 	}
 }
 
+func TestReviewConfirmationWrapsLongTaskTitleAboveChoices(t *testing.T) {
+	for _, width := range []uint16{80, 120} {
+		model := New(width, 24, nil)
+		model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
+		mini := protocol.Minibuffer{Visible: true, Mode: reviewConfirmationMode, Generation: 74, CursorPos: 0xFFFF,
+			Prompt: "Reject all 3 changes in 2 files from “Clarify the plan limit message and explain the reset time…”? Your edits stay.",
+			Input:  " Task: “Clarify the plan limit message and explain the reset time when the workspace reaches the usage threshold without retrying the request or hiding the underlying reason”.",
+			Items:  []protocol.MinibufferCandidate{{ID: "Yes", Label: "Yes", Annotation: "y"}, {ID: "No", Label: "No", Annotation: "n / Esc"}},
+		}
+		shown := renderPromptChoiceFixture(&model, mini)
+		lines, complete := model.reviewQuestionLines(mini)
+		if !complete || strings.Join(strings.Fields(strings.Join(lines, " ")), " ") != strings.Join(strings.Fields(mini.Prompt+mini.Input), " ") {
+			t.Fatalf("%d columns cannot show the whole question", width)
+		}
+		last := -1
+		for _, line := range lines {
+			at := strings.Index(shown, line)
+			if at <= last {
+				t.Fatalf("question line %q missing or out of order:\n%s", line, shown)
+			}
+			last = at
+		}
+		if strings.Index(shown, "y Yes") <= last || model.reviewConfirm.keys.capture(tea.KeyPressMsg{Code: 'y', Text: "y"}) != (presentedReviewChoice{74, "Yes"}) {
+			t.Fatalf("complete question did not precede its active controls:\n%s", shown)
+		}
+	}
+}
+
 func TestReviewConfirmationCarriesOnlyTheQuestionAcquiredBeforeInput(t *testing.T) {
 	model := New(80, 24, nil)
 	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
@@ -197,7 +293,8 @@ func TestReviewConfirmationCarriesOnlyTheQuestionAcquiredBeforeInput(t *testing.
 	repeat.IsRepeat = true
 
 	mini.Generation++
-	mini.Prompt = strings.Repeat("Unseen", 40)
+	// A question taller than the entire viewport still must not authorize Yes.
+	mini.Prompt = strings.Repeat("Unseen ", 400)
 	if shown := renderPromptChoiceFixture(&model, mini); strings.Contains(shown, "y Yes") {
 		t.Fatalf("clipped question still shows Yes: %q", shown)
 	}

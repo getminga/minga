@@ -21,6 +21,7 @@ defmodule Minga.Git.Repo.StatusSnapshot do
     behind: 0,
     head_oid: nil,
     last_commit_message: "",
+    last_commit_at: nil,
     stash_count: 0,
     degraded?: false,
     degraded_reason: nil
@@ -35,6 +36,7 @@ defmodule Minga.Git.Repo.StatusSnapshot do
           behind: non_neg_integer(),
           head_oid: String.t() | nil,
           last_commit_message: String.t(),
+          last_commit_at: integer() | nil,
           stash_count: non_neg_integer(),
           degraded?: boolean(),
           degraded_reason: degraded_reason() | nil

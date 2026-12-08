@@ -58,6 +58,16 @@ defmodule Minga.RenderModel.Window do
           focused: boolean()
         }
 
+  @typedoc "The committed row identity, caret and trailing label columns, display label, task title, and conversation activation."
+  @type minga_cursor :: %{
+          row_id: non_neg_integer(),
+          column: non_neg_integer(),
+          label_column: non_neg_integer(),
+          label: String.t(),
+          title: String.t(),
+          target: String.t()
+        }
+
   @enforce_keys [:window_id, :content_kind, :rect, :rows, :cursor_row, :cursor_col, :cursor_shape]
   defstruct window_id: 0,
             text_presentation_id: 0,
@@ -66,6 +76,8 @@ defmodule Minga.RenderModel.Window do
             file_identity: nil,
             review_source: nil,
             review_frame: nil,
+            minga_cursor: nil,
+            minga_cursors: [],
             accessibility_generation: 0,
             accessibility_cursor: nil,
             accessibility_selection_ranges: [],
@@ -106,6 +118,8 @@ defmodule Minga.RenderModel.Window do
           file_identity: file_identity() | nil,
           review_source: review_source() | nil,
           review_frame: review_frame() | nil,
+          minga_cursor: minga_cursor() | nil,
+          minga_cursors: [minga_cursor()],
           accessibility_generation: non_neg_integer(),
           accessibility_cursor: {non_neg_integer(), non_neg_integer()} | nil,
           accessibility_selection_ranges: [

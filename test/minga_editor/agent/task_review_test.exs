@@ -88,6 +88,39 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     assert text =~ "apps/web/settings/config.ex"
   end
 
+  @tag :tmp_dir
+  test "review labels use each worktree root without conflating identical relative files", %{
+    tmp_dir: dir
+  } do
+    main = Path.join(dir, "main")
+    sibling = Path.join(dir, "feature")
+    File.mkdir_p!(main)
+    File.mkdir_p!(sibling)
+    events = :"review_worktree_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    {:ok, index} = Minga.Session.ReviewIndex.ensure_started(sibling, events_registry: events)
+
+    on_exit(fn ->
+      DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, index)
+    end)
+
+    review =
+      TaskReview.new("task", "Fix both files")
+      |> TaskReview.describe("Fix both files", main, nil)
+      |> TaskReview.refresh(
+        [
+          offer(changed_buffer("main"), Path.join(main, "lib/code.ex")),
+          offer(changed_buffer("feature"), Path.join(sibling, "lib/code.ex"))
+        ],
+        []
+      )
+
+    text = Presentation.build(review).text
+    assert text =~ "lib/code.ex"
+    assert text =~ "feature:lib/code.ex"
+    refute text =~ sibling
+  end
+
   test "mixed review shows full paths, kept counts and the selected change" do
     kept = changed_buffer("fixed")
     assert {[{_, target, _, _}], _, _} = Buffer.task_review_entries(kept, "task")
@@ -300,17 +333,38 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     refute projection.text =~ "↩"
   end
 
-  test "an empty review highlights Show tasks and offers New task instead of decisions" do
+  test "an empty review highlights Show agents and offers New background agent instead of decisions" do
     projection = Presentation.build(TaskReview.new("draft-abcdef", "Minga task"))
     %{text: text, cursor_row: row} = projection
 
     assert text =~ "Nothing to review."
-    assert Enum.at(String.split(text, "\n"), row) =~ "SPC a a Show tasks"
+    assert Enum.at(String.split(text, "\n"), row) =~ "SPC a l Show agents"
     assert Presentation.action_at(projection.targets, row, 2) == {:command, :agent_tasks}
     assert Presentation.action_at(projection.targets, row + 1, 2) == {:command, :agent_new_task}
     refute text =~ "Unreviewed"
     refute text =~ "Kept"
     refute text =~ "Rejected"
+  end
+
+  test "review header stays quiet for one agent and names the goal when multiple agents have reviewable changes" do
+    buffer = changed_buffer("updated")
+    files = [offer(buffer, "a.ex")]
+
+    quiet = TaskReview.new("task", "Fix auth lookup") |> TaskReview.refresh(files, [])
+    quiet_header = Presentation.node_at(Presentation.build(quiet), 0xFFFFFFF0)
+    assert Enum.map(quiet_header.fields, & &1.text) == ["*minga-review*", " · SPC a r"]
+
+    parallel =
+      quiet
+      |> TaskReview.with_multiple_agents(true)
+
+    parallel_header = Presentation.node_at(Presentation.build(parallel), 0xFFFFFFF0)
+
+    assert Enum.map(parallel_header.fields, & &1.text) == [
+             "*minga-review*",
+             " · Fix auth lookup",
+             " · SPC a r"
+           ]
   end
 
   defp changed_buffer(text) do

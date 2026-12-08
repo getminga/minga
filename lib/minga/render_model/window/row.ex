@@ -14,6 +14,7 @@ defmodule Minga.RenderModel.Window.Row do
 
   import Bitwise
 
+  alias Minga.RenderModel.Window.InlineObject
   alias Minga.RenderModel.Window.Span
 
   @kind_shift 60
@@ -31,7 +32,8 @@ defmodule Minga.RenderModel.Window.Row do
             text: "",
             spans: [],
             content_hash: 0,
-            source_lines: nil
+            source_lines: nil,
+            inline_objects: []
 
   @type row_type :: :normal | :fold_start | :virtual_line | :block | :wrap_continuation
   @type identity_kind ::
@@ -52,7 +54,8 @@ defmodule Minga.RenderModel.Window.Row do
           text: String.t(),
           spans: [Span.t()],
           content_hash: non_neg_integer(),
-          source_lines: pos_integer() | nil
+          source_lines: pos_integer() | nil,
+          inline_objects: [InlineObject.t()]
         }
 
   @doc "Builds an injective row id from identity kind, durable source, and stable slot."
@@ -85,6 +88,11 @@ defmodule Minga.RenderModel.Window.Row do
   """
   @spec compute_hash(String.t(), [Span.t()]) :: non_neg_integer()
   def compute_hash(text, spans), do: :erlang.phash2({text, spans})
+
+  @doc "Computes the content hash of a row that also carries inline objects. A row without any hashes as `compute_hash/2` does."
+  @spec compute_hash(String.t(), [Span.t()], [InlineObject.t()]) :: non_neg_integer()
+  def compute_hash(text, spans, []), do: compute_hash(text, spans)
+  def compute_hash(text, spans, inline_objects), do: :erlang.phash2({text, spans, inline_objects})
 
   @doc "Computes the content hash of a fold header, which also covers the number of source lines it stands for."
   @spec compute_fold_hash(String.t(), [Span.t()], pos_integer()) :: non_neg_integer()

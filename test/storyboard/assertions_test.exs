@@ -193,15 +193,15 @@ defmodule Minga.Storyboard.AssertionsTest do
 
   describe "which-key" do
     test "groups read like leaves with a trailing chevron" do
-      ok = model(which_key: which_key([%{key: "a", label: "Minga ›", kind: :group}]))
+      ok = model(which_key: which_key([%{key: "a", label: "Agent ›", kind: :group}]))
 
       ok
       |> assert_which_key("SPC")
-      |> assert_group("a", "Minga")
+      |> assert_group("a", "Agent")
       |> assert_groups_read_like_leaves()
 
       old = model(which_key: which_key([%{key: "a", label: "+ai", kind: :group}]))
-      assert_raise ExUnit.AssertionError, fn -> assert_group(old, "a", "Minga") end
+      assert_raise ExUnit.AssertionError, fn -> assert_group(old, "a", "Agent") end
       assert_raise ExUnit.AssertionError, ~r/\+ai/, fn -> assert_groups_read_like_leaves(old) end
     end
 

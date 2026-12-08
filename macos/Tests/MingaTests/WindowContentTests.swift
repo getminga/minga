@@ -37,6 +37,8 @@ struct WindowContentBuilder {
     var hiddenRowsFirst = false
     var fileIdentityPayload: Data?
     var reviewSourcePayload: Data?
+    var mingaCursorPayload: Data?
+    var mingaCursorsPayload: Data?
 
     static func fileIdentityPayload(flags: UInt8, basename: String, directory: String, qualifier: String) -> Data {
         var data = Data([flags])
@@ -69,6 +71,17 @@ struct WindowContentBuilder {
         var spans: [SpanBuilder] = []
         /// Wire bytes sent instead of `text`, for rows whose bytes are not valid UTF-8.
         var rawText: [UInt8]? = nil
+        var inlineObjects: [InlineObjectBuilder] = []
+    }
+
+    /// One wire inline object: `start_col(u16) end_col(u16) kind(u8) object_id(u32) label(string16) accessibility_label(string16)`.
+    struct InlineObjectBuilder {
+        var startCol: UInt16 = 0
+        var endCol: UInt16 = 0
+        var kind: UInt8 = 1  // image
+        var objectId: UInt32 = 0
+        var label: String = ""
+        var accessibilityLabel: String = ""
     }
 
     struct SpanBuilder {
@@ -115,6 +128,7 @@ struct WindowContentBuilder {
                 rowsPayload.append(span.fontWeight)
                 rowsPayload.append(span.fontId)
             }
+            Self.appendInlineObjects(&rowsPayload, row.inlineObjects)
         }
 
         var selPayload = Data()
@@ -203,6 +217,12 @@ struct WindowContentBuilder {
         if let reviewSourcePayload {
             sections.append(buildSection(0x0F, reviewSourcePayload))
         }
+        if let mingaCursorPayload {
+            sections.append(buildSection(0x11, mingaCursorPayload))
+        }
+        if let mingaCursorsPayload {
+            sections.append(buildSection(0x12, mingaCursorsPayload))
+        }
 
         var data = Data()
         var payload = Data()
@@ -273,6 +293,21 @@ struct WindowContentBuilder {
         appendU16(&data, col)
         appendU16(&data, width)
         appendU16(&data, height)
+    }
+
+    /// Appends a row's `inline_object_count(u16)` and its objects.
+    static func appendInlineObjects(_ data: inout Data, _ objects: [InlineObjectBuilder]) {
+        appendU16(&data, UInt16(objects.count))
+        for object in objects {
+            appendU16(&data, object.startCol)
+            appendU16(&data, object.endCol)
+            data.append(object.kind)
+            appendU32(&data, object.objectId)
+            for text in [object.label, object.accessibilityLabel] {
+                appendU16(&data, UInt16(text.utf8.count))
+                data.append(contentsOf: text.utf8)
+            }
+        }
     }
 
     private static func appendU16(_ data: inout Data, _ value: UInt16) {
@@ -377,7 +412,8 @@ struct WindowContentDecoderTests {
             let text = Data("new".utf8)
             deltaAppendU32(&rows, UInt32(text.count))
             rows.append(text)
-            deltaAppendU16(&rows, 0)
+            deltaAppendU16(&rows, 0) // spans
+            deltaAppendU16(&rows, 0) // inline objects
             sections.append(deltaSection(0x02, rows))
         }
 
@@ -911,6 +947,70 @@ struct WindowContentDecoderTests {
         #expect(content.rows[1].text == "world")
         #expect(content.rows[1].rowId == 0x1000_0001_0000_0000)
         #expect(content.rows[1].bufLine == 1)
+    }
+
+    @Test("Decode multiple Minga cursors with goal labels across 0x11 and 0x12")
+    func decodeMultipleMingaCursors() throws {
+        func encodeCursor(rowID: UInt64, column: UInt32, labelColumn: UInt32, title: String, target: String, label: String) -> Data {
+            var data = Data()
+            func putU64(_ value: UInt64) {
+                for shift in stride(from: 56, through: 0, by: -8) {
+                    data.append(UInt8((value >> shift) & 0xFF))
+                }
+            }
+            func putU32(_ value: UInt32) {
+                for shift in stride(from: 24, through: 0, by: -8) {
+                    data.append(UInt8((value >> shift) & 0xFF))
+                }
+            }
+            func putStr16(_ text: String) {
+                let bytes = Array(text.utf8)
+                data.append(UInt8((bytes.count >> 8) & 0xFF))
+                data.append(UInt8(bytes.count & 0xFF))
+                data.append(contentsOf: bytes)
+            }
+            putU64(rowID)
+            putU32(column)
+            putU32(labelColumn)
+            putStr16(title)
+            putStr16(target)
+            putStr16(label)
+            return data
+        }
+        var builder = WindowContentBuilder(windowId: 7)
+        builder.rows = [
+            .init(rowType: 0, rowId: 0x1001, bufLine: 0, text: "alpha"),
+            .init(rowType: 0, rowId: 0x1002, bufLine: 1, text: "beta"),
+        ]
+        builder.mingaCursorPayload = encodeCursor(
+            rowID: 0x1001, column: 2, labelColumn: 6,
+            title: "Fix auth lookup", target: "open_minga_cursor:7:<0.1.0>:auth", label: "Fix auth lookup"
+        )
+        var extra = Data([0, 1])
+        extra.append(encodeCursor(
+            rowID: 0x1002, column: 1, labelColumn: 5,
+            title: "Add retry", target: "open_minga_cursor:7:<0.1.0>:retry", label: "Add retry"
+        ))
+        builder.mingaCursorsPayload = extra
+
+        let (cmd, _) = try decodeCommand(data: builder.build(), offset: 0)
+        guard case .guiWindowContent(let content) = cmd else {
+            Issue.record("Expected .guiWindowContent"); return
+        }
+        #expect(content.mingaCursors.count == 2)
+        #expect(content.mingaCursor?.label == "Fix auth lookup")
+        #expect(content.mingaCursors[1].label == "Add retry")
+        #expect(content.mingaCursors[1].target == "open_minga_cursor:7:<0.1.0>:retry")
+
+        // Explicit 0x11 clear clears all cursors via delta.
+        let cleared = try #require(content.applyingRowsDelta(GUIWindowRowsDelta(
+            windowId: 7, contentEpoch: 0, cursorVisible: true, cursorRow: 0, cursorCol: 0,
+            cursorShape: .block, scrollLeft: 0, rows: [], selection: nil, searchMatches: [],
+            diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
+            paneGeometry: nil, cursorline: nil, mingaCursorUpdate: .clear
+        )))
+        #expect(cleared.mingaCursor == nil)
+        #expect(cleared.mingaCursors.isEmpty)
     }
 
     @Test("Decode all row types")

@@ -11,6 +11,7 @@ defmodule Minga.Storyboard.RenderTest do
 
   alias Minga.Test.EditorCase
   alias Minga.Test.Storyboard.Inventory
+  alias Minga.Test.Storyboard.QuestionProvider
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Render
   alias Minga.Test.Storyboard.Session
@@ -140,6 +141,75 @@ defmodule Minga.Storyboard.RenderTest do
     end
   end
 
+  @tag scenario: "minga.question"
+  @tag :storyboard_export
+  test "captures the full four-step question and its long typed answer" do
+    entry =
+      "minga.question"
+      |> Registry.fetch!()
+      |> Minga.Test.Storyboard.Entry.with_start_options(
+        conversation: QuestionProvider.conversation(:long)
+      )
+
+    [reset, where | _] = QuestionProvider.questions(:long)
+    answer = QuestionProvider.long_answer()
+
+    for target <- Render.strip_targets() do
+      session = Render.drive(entry, target, ["j j"], "minga.question.long")
+
+      try do
+        model = Session.model(session)
+        assert Registry.classify(model) == "minga.question"
+        card = model.ui.agent_chat.pending_question
+        offer = card.offer
+        assert card.focused and card.highlight == 2 and card.step == 0
+        assert card.prompt == reset["prompt"]
+
+        assert Enum.map(card.options, &{&1.label, &1.description}) ==
+                 Enum.map(reset["options"], &{&1["label"], &1["description"]})
+
+        assert card.steps == [
+                 {"Reset time", false},
+                 {"Where", true},
+                 {"Retry", false},
+                 {"Tests", false}
+               ]
+
+        assert card.submit_label == "Submit · 1 of 4 answered"
+        capture_question_state(session, target, "minga.question.long")
+
+        session =
+          session |> Session.press("TAB i") |> Session.paste(answer) |> Session.await_frame()
+
+        card = Session.model(session).ui.agent_chat.pending_question
+        assert card.focused and card.editing and card.multi_select
+        assert card.offer == offer
+        assert card.step == 1 and card.highlight == 3
+        assert card.prompt == where["prompt"]
+
+        assert Enum.map(card.options, &{&1.label, &1.description}) ==
+                 Enum.map(where["options"], &{&1["label"], &1["description"]})
+
+        assert Enum.map(card.options, &{&1.recommended, &1.checked}) ==
+                 [{true, true}, {false, false}, {false, false}]
+
+        assert card.typed == answer and card.cursor == String.length(answer)
+        capture_question_state(session, target, "minga.question.typed")
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
+  @spec capture_question_state(Session.t(), Render.target(), String.t()) :: :ok
+  defp capture_question_state(session, target, name) do
+    if dir = System.get_env("MINGA_STORYBOARD_OUT") do
+      Render.export_capture!(Path.join(dir, "transcripts"), name, session, target)
+    end
+
+    :ok
+  end
+
   defp present_signature(session, buffer, index) do
     editor = session.ctx.editor
     {row, col} = Minga.Buffer.cursor(buffer)
@@ -243,8 +313,12 @@ defmodule Minga.Storyboard.RenderTest do
   defp press_grid_reach(session, "1 /limit_lable ↩"),
     do: paste_grid_prompt(session, "1 /", "limit_lable")
 
-  defp press_grid_reach(session, "1 SPC s p limit_lable ↩"),
-    do: paste_grid_prompt(session, "1 SPC s p", "limit_lable")
+  defp press_grid_reach(session, "1 SPC s p limit_lable") do
+    session
+    |> Session.press("1 SPC s p")
+    |> Session.paste("limit_lable")
+    |> Session.press([])
+  end
 
   defp press_grid_reach(
          session,

@@ -85,6 +85,25 @@ defmodule MingaEditor.UI.Picker.Scorer do
     end
   end
 
+  @typedoc "How well a query matches one name or path: `0` exact, `1` prefix, `2` fuzzy (in order)."
+  @type match_tier :: 0 | 1 | 2
+
+  @doc """
+  Returns the match tier of a lowercase `query` against lowercase `text`, or `nil` when it does not match.
+
+  This is the file-name weighting `@` mention completion ranks by: an exact name beats a name prefix, which beats a fuzzy (in-order characters) match. It uses the same fuzzy walk as `score_candidate/2`.
+  """
+  @spec match_tier(String.t(), String.t()) :: match_tier() | nil
+  def match_tier(text, query) when text == query, do: 0
+
+  def match_tier(text, query) when is_binary(text) and is_binary(query) do
+    cond do
+      String.starts_with?(text, query) -> 1
+      fuzzy_match?(text, query) -> 2
+      true -> nil
+    end
+  end
+
   # Maintain `kept` as a list sorted worst-first so the weakest entry is the head
   # and cheap to evict once the window exceeds `k`.
   @spec bounded_insert(

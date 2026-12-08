@@ -2071,7 +2071,9 @@ defmodule MingaEditor.Renderer.ServerTest do
       end)
 
     assert Enum.map(rows, & &1.text) == expected_text
-    assert {:patch, _, _, added, removed} = Authorship.update(previous, frame.gutter.authorship)
+
+    assert {:patch, _, _, added, removed, _labels_update} =
+             Authorship.update(previous, frame.gutter.authorship)
 
     applied =
       previous
@@ -2597,6 +2599,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     %WindowIntent{
       accessibility_generation: 1,
       content: {:empty, :semantic},
+      fills_editor: false,
       viewport: MingaEditor.Viewport.new(24, 80),
       cursor: {0, 0},
       fold_map: %MingaEditor.FoldMap{folds: []},

@@ -49,7 +49,6 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.Hooks.Dispatcher, as: HookDispatcher
   alias MingaAgent.Hooks.PostToolUsePayload
-  alias MingaAgent.Hooks.PreCompactPayload
   alias MingaAgent.Hooks.PreToolUsePayload
   alias MingaAgent.Hooks.Result, as: HookResult
   alias MingaAgent.Hooks.Registry, as: HookRegistry
@@ -66,6 +65,7 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Providers.Native.LoopCtx
   alias MingaAgent.Providers.Native.OutputHydration
   alias MingaAgent.Providers.Native.ReqLLMAdapter
+  alias MingaAgent.Providers.Native.ServerCompaction
   alias MingaAgent.Providers.Native.SystemPrompt
   alias MingaAgent.Providers.Native.ToolResultBound
   alias MingaAgent.Providers.Native.UsageLimitSignal
@@ -80,7 +80,6 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Session.PortableHistory
   alias MingaAgent.Credentials
   alias MingaAgent.Skills
-  alias MingaAgent.TokenEstimator
   alias MingaAgent.UsageLimit
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Invocation
@@ -92,7 +91,10 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Tool.Spec, as: ToolSpec
   alias MingaAgent.Tools
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.WorkingFolder
+  alias MingaAgent.WorktreeScope
   alias Minga.Config
   alias ReqLLM.Context
   alias ReqLLM.Message.ContentPart
@@ -106,6 +108,9 @@ defmodule MingaAgent.Providers.Native do
                          {:ok, ReqLLM.StreamResponse.t()} | {:error, term()})
 
   @typedoc "Function that executes a matching hook."
+  # A length stop with less output than this is an early stop: the input filled the window.
+  @early_length_stop_bytes 2_000
+
   @type hook_runner :: (MingaAgent.Hooks.Hook.t(), PreToolUsePayload.t() -> HookResult.t())
 
   @typedoc """
@@ -131,6 +136,8 @@ defmodule MingaAgent.Providers.Native do
           project_root: String.t(),
           working_folder: WorkingFolder.t(),
           project_view: ProjectView.t() | nil,
+          worktree_views: WorktreeScope.t() | nil,
+          worktree_scope?: boolean(),
           max_retries: non_neg_integer(),
           credential_opts: keyword(),
           authentication: MingaAgent.Credentials.Binding.t() | nil,
@@ -161,7 +168,7 @@ defmodule MingaAgent.Providers.Native do
           mcp_errors: %{String.t() => String.t()},
           mcp_registry: MCPRegistry.t() | nil,
           read_only?: boolean(),
-          tool_allowlist: :all | [String.t()],
+          tool_allowlist: :all | [String.t()] | {:except, [String.t()]},
           inference_routes: GenServer.server()
         }
 
@@ -216,20 +223,28 @@ defmodule MingaAgent.Providers.Native do
     GenServer.call(pid, :get_available_models, 10_000)
   end
 
-  @doc "Manually compacts an immutable continuation snapshot."
-  @spec compact(GenServer.server(), [ReqLLM.Message.t()]) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  @impl MingaAgent.Provider
-  def compact(pid, messages) when is_list(messages) do
-    GenServer.call(pid, {:compact, messages}, 30_000)
-  end
+  @doc """
+  Returns the function that runs one compaction summary request on this route.
 
-  @doc "Compacts messages only when they exceed the configured context threshold."
-  @spec compact(GenServer.server(), [ReqLLM.Message.t()], keyword()) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  def compact(pid, messages, opts) when is_list(messages) and is_list(opts) do
-    GenServer.call(pid, {:compact, messages, opts}, 30_000)
-  end
+  The function binds the route's credentials when it runs and sends every hosted summary request through the same `on_finch_request` admission as a turn, so Session can run it in its own worker.
+  """
+  @spec compaction_summarizer(GenServer.server()) ::
+          {:ok, MingaAgent.Compaction.summarize_fn()} | {:error, term()}
+  @impl MingaAgent.Provider
+  def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
+
+  @doc """
+  Returns the function that compacts the conversation on the provider's server, on routes that support it (`MingaAgent.Providers.Native.ServerCompaction`).
+
+  The function takes the stored history, converts it for this route as a turn does, and binds credentials and admission when it runs, so Session can run it in its own worker. Other routes answer `{:error, :unsupported}`.
+  """
+  @spec server_compactor(GenServer.server()) ::
+          {:ok,
+           ([ReqLLM.Message.t()] ->
+              {:ok, ReqLLM.Message.t(), non_neg_integer(), map()} | {:error, term()})}
+          | {:error, :unsupported}
+  @impl MingaAgent.Provider
+  def server_compactor(pid), do: GenServer.call(pid, :server_compactor)
 
   @impl MingaAgent.Provider
   @spec set_model(GenServer.server(), ModelSelection.t()) :: :ok | {:error, term()}
@@ -321,7 +336,8 @@ defmodule MingaAgent.Providers.Native do
       shell_output_callback: Keyword.get(opts, :shell_output_callback),
       process_backend: Keyword.get(opts, :process_backend, SystemProcessBackend),
       tool_registry: Keyword.get(opts, :tool_registry, ToolRegistry),
-      session_jobs?: Keyword.get(opts, :session_jobs?, false)
+      session_jobs?: Keyword.get(opts, :session_jobs?, false),
+      session_worktree?: Keyword.get(opts, :session_worktree?, false)
     }
 
     custom_tools = Keyword.get(opts, :tools)
@@ -402,6 +418,10 @@ defmodule MingaAgent.Providers.Native do
       max_cost: max_cost,
       session_cost: 0.0,
       project_view: project_view,
+      worktree_views: nil,
+      worktree_scope?:
+        WorkingFolder.available?(working_folder) and not read_only? and
+          tool_allowlist == :all and Keyword.get(opts, :worktree_scope?, true),
       base_tools: base_tools,
       mcp_tools: mcp_tools,
       custom_tools?: custom_tools?,
@@ -666,8 +686,13 @@ defmodule MingaAgent.Providers.Native do
 
   defp filter_base_tools_for_read_only(base_tools, false), do: base_tools
 
-  @spec filter_tool_allowlist([Tool.t()], :all | [String.t()]) :: [Tool.t()]
+  @spec filter_tool_allowlist([Tool.t()], :all | [String.t()] | {:except, [String.t()]}) ::
+          [Tool.t()]
   defp filter_tool_allowlist(tools, :all) when is_list(tools), do: tools
+
+  defp filter_tool_allowlist(tools, {:except, denied}) when is_list(tools) and is_list(denied) do
+    Enum.reject(tools, &(&1.name in denied))
+  end
 
   defp filter_tool_allowlist(tools, allowlist) when is_list(tools) and is_list(allowlist) do
     Enum.filter(tools, &(&1.name in allowlist))
@@ -679,7 +704,7 @@ defmodule MingaAgent.Providers.Native do
          %Request{epoch_id: id, prefix: %Prefix{epoch_id: id, schemas: schemas}} = request
        ) do
     with :ok <- validate_tool_capability(state.selection, schemas),
-         :ok <- validate_image_capability(state.selection, request.messages) do
+         :ok <- validate_image_capability(state.selection, new_input(request.messages)) do
       validate_video_capability(state.selection, request.messages)
     end
   end
@@ -689,6 +714,16 @@ defmodule MingaAgent.Providers.Native do
       {:error,
        {:portable_context_transition_required,
         "The request has unknown prefix evidence. Retain the saved conversation or use /new for a fresh conversation."}}
+
+  # Images already in the history reach a model without image input as placeholders
+  # (`PortableHistory.for_model/2`), so only an image the user is sending now is refused.
+  @spec new_input([ReqLLM.Message.t()]) :: [ReqLLM.Message.t()]
+  defp new_input(messages) do
+    case Enum.take(messages, -1) do
+      [%ReqLLM.Message{role: :user}] = input -> input
+      _other -> []
+    end
+  end
 
   @spec validate_tool_capability(ModelSelection.t(), [term()]) :: :ok | {:error, String.t()}
   defp validate_tool_capability(_selection, []), do: :ok
@@ -780,15 +815,22 @@ defmodule MingaAgent.Providers.Native do
   defp validate_file_capability(_selection, messages),
     do: ReqLLM.Provider.Defaults.validate_image_only_attachments(Context.new(messages))
 
-  @spec validate_retained_history(Prefix.t(), [ReqLLM.Message.t()]) :: :ok | {:error, String.t()}
-  defp validate_retained_history(%Prefix{identity: %{native_contract: :unknown}}, messages) do
-    case PortableHistory.convert(messages, :retain) do
-      {:ok, _portable, _counts} -> :ok
+  # Only the history the new model reads must convert: a provider compaction it cannot read is
+  # left out, and it reads the portable summary and raw history kept beside it instead.
+  @spec validate_retained_history(Prefix.t(), ModelSelection.t(), [ReqLLM.Message.t()]) ::
+          :ok | {:error, String.t()}
+  defp validate_retained_history(
+         %Prefix{identity: %{native_contract: :unknown}},
+         selection,
+         messages
+       ) do
+    case PortableHistory.convert_for_reader(messages, selection, :retain) do
+      {:ok, _portable} -> :ok
       {:error, reason} -> {:error, PortableHistory.message(reason)}
     end
   end
 
-  defp validate_retained_history(_prefix, _messages), do: :ok
+  defp validate_retained_history(_prefix, _selection, _messages), do: :ok
 
   @impl GenServer
   def handle_call({:send_prompt, %Request{} = request}, _from, state) do
@@ -871,10 +913,9 @@ defmodule MingaAgent.Providers.Native do
       ) do
     result =
       with :ok <- validate_tool_capability(preview.selection, preview.prefix.schemas),
-           :ok <- validate_image_capability(preview.selection, messages),
            :ok <- validate_video_capability(preview.selection, messages),
            :ok <- validate_file_capability(preview.selection, messages) do
-        validate_retained_history(preview.prefix, messages)
+        validate_retained_history(preview.prefix, preview.selection, messages)
       end
 
     {:reply, result, state}
@@ -959,7 +1000,8 @@ defmodule MingaAgent.Providers.Native do
       state
       | execution: execution,
         session_cost: 0.0,
-        prefix_preview: nil
+        prefix_preview: nil,
+        worktree_views: nil
     }
 
     Log.info(:agent, "[Agent.Native] new session started")
@@ -982,6 +1024,32 @@ defmodule MingaAgent.Providers.Native do
   def handle_call(:working_folder, _from, state) do
     {:reply, state.working_folder, state}
   end
+
+  def handle_call({:tool_worktree_scope, selection}, _from, state) do
+    state = load_worktree_scope(state)
+    views = [state.project_view | state.worktree_views || []] |> Enum.reject(&is_nil/1)
+
+    {view, reset} =
+      resolve_tool_worktree(selection, available_worktree_views(state), state.project_view)
+
+    root = if view, do: view.project_root, else: state.project_root
+    {:reply, {root, view, views, reset}, state}
+  end
+
+  def handle_call({:select_tool_worktree, path}, _from, state) do
+    state = load_worktree_scope(state)
+
+    case find_worktree(available_worktree_views(state), path) do
+      nil ->
+        {:reply, {:error, "Not an available registered worktree of this project: #{path}"}, state}
+
+      _view ->
+        {:reply, {:ok, path}, state}
+    end
+  end
+
+  def handle_call(:invalidate_worktree_scope, _from, state),
+    do: {:reply, :ok, %{state | worktree_views: nil}}
 
   def handle_call(:get_state, _from, state) do
     system_prompt =
@@ -1051,47 +1119,24 @@ defmodule MingaAgent.Providers.Native do
     {:reply, {:ok, candidates}, state}
   end
 
-  def handle_call({:compact, _messages}, _from, state) when state.execution.tag == :active do
-    {:reply, {:error, "Cannot compact while streaming"}, state}
+  # A route that declares `compaction: :unsupported` (Apple, or a contributed route that opts out) is never summarized.
+  def handle_call(
+        :compaction_summarizer,
+        _from,
+        %{selection: %ModelSelection{policy: %{compaction: :unsupported}}} = state
+      ),
+      do: {:reply, {:error, "This model route does not support compaction."}, state}
+
+  def handle_call(:compaction_summarizer, _from, state),
+    do: {:reply, {:ok, summary_client(state)}, state}
+
+  def handle_call(:server_compactor, _from, %{selection: %ModelSelection{} = selection} = state) do
+    if ServerCompaction.supported?(selection),
+      do: {:reply, {:ok, server_compaction_client(state)}, state},
+      else: {:reply, {:error, :unsupported}, state}
   end
 
-  def handle_call({:compact, messages}, _from, state) when is_list(messages) do
-    context = Context.new(messages)
-
-    case dispatch_pre_compact(context, state.config) do
-      :ok ->
-        result = dispatch_compact(context, state)
-        {:reply, result, state}
-
-      {:error, _result} ->
-        {:reply, {:error, "compaction blocked by hook"}, state}
-    end
-  end
-
-  def handle_call({:compact, _messages, _opts}, _from, state)
-      when state.execution.tag == :active do
-    {:reply, {:error, "Cannot compact while streaming"}, state}
-  end
-
-  def handle_call({:compact, messages, opts}, _from, state)
-      when is_list(messages) and is_list(opts) do
-    threshold = Keyword.get(opts, :threshold, state.config.compaction_threshold)
-
-    if is_nil(threshold) do
-      {:reply, {:ok, messages, "Context compaction is disabled."}, state}
-    else
-      context = Context.new(messages)
-
-      case dispatch_pre_compact(context, state.config) do
-        :ok ->
-          result = dispatch_maybe_compact(context, state, opts)
-          {:reply, result, state}
-
-        {:error, _result} ->
-          {:reply, {:error, "compaction blocked by hook"}, state}
-      end
-    end
-  end
+  def handle_call(:server_compactor, _from, state), do: {:reply, {:error, :unsupported}, state}
 
   def handle_call({:set_model, %ModelSelection{}}, _from, %{prefix_preview: %{}} = state),
     do: {:reply, {:error, :prefix_transition_active}, state}
@@ -1167,7 +1212,8 @@ defmodule MingaAgent.Providers.Native do
       provider_pid: self(),
       request: request,
       generation: ExecutionState.next_generation(state.execution),
-      history_projection: portable_request_history(request, state.prefix_candidate),
+      history_projection:
+        portable_request_history(request, state.prefix_candidate, state.selection),
       session_pid: state.subscriber,
       selection: state.selection,
       config: state.config,
@@ -1188,7 +1234,36 @@ defmodule MingaAgent.Providers.Native do
 
     task = Task.async(fn -> run_agent_loop(%{loop_context | turn_pid: self()}, :initial) end)
     execution = ExecutionState.start(state.execution, task, request)
-    %{state | execution: execution}
+    %{state | execution: execution, worktree_views: nil}
+  end
+
+  @spec load_worktree_scope(state()) :: state()
+  defp load_worktree_scope(%{worktree_views: nil, worktree_scope?: true} = state),
+    do: %{state | worktree_views: WorktreeScope.discover(state.project_view)}
+
+  defp load_worktree_scope(state), do: state
+
+  @spec available_worktree_views(state()) :: WorktreeScope.t()
+  defp available_worktree_views(state) do
+    if (state.worktree_scope? and state.project_view) && ProjectView.active?(state.project_view),
+      do: [state.project_view | state.worktree_views || []],
+      else: []
+  end
+
+  @spec find_worktree(WorktreeScope.t(), String.t()) :: ProjectView.t() | nil
+  defp find_worktree(views, path),
+    do: Enum.find(views, &(&1.project_root == path and ProjectView.active?(&1)))
+
+  @spec resolve_tool_worktree(WorktreeScope.selection(), WorktreeScope.t(), ProjectView.t() | nil) ::
+          {ProjectView.t() | nil, String.t() | nil}
+  defp resolve_tool_worktree(nil, _views, origin), do: {origin, nil}
+  defp resolve_tool_worktree({:reset, path}, _views, origin), do: {origin, path}
+
+  defp resolve_tool_worktree({:selected, path}, views, origin) do
+    case find_worktree(views, path) do
+      nil -> {origin, path}
+      view -> {view, nil}
+    end
   end
 
   @spec handle_cast(
@@ -1750,6 +1825,9 @@ defmodule MingaAgent.Providers.Native do
       )
 
     case result do
+      {:ok, {:yield, messages}} ->
+        yield_round(lctx, messages)
+
       {:ok, {context, stream_response}} ->
         process_and_continue(lctx, context, stream_response)
 
@@ -1772,10 +1850,23 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
+  # Session answers `{:yield, messages}` between tool rounds when the conversation must change before
+  # the next model request: it would pass the compaction threshold, or the user switched models. The
+  # request then ends at the completed round, and Session compacts or switches and resumes the task.
   @spec dispatch_stream(loop_ctx(), Dispatch.source()) ::
-          {:ok, {Context.t(), ReqLLM.StreamResponse.t()}} | {:error, term()}
+          {:ok, {Context.t(), ReqLLM.StreamResponse.t()} | {:yield, [ReqLLM.Message.t()]}}
+          | {:error, term()}
   defp dispatch_stream(lctx, source) do
-    with {:ok, attempt, canonical_messages} <- begin_native_dispatch(lctx, source),
+    case begin_native_dispatch(lctx, source) do
+      {:yield, messages} -> {:ok, {:yield, messages}}
+      begun -> dispatch_begun_stream(lctx, begun)
+    end
+  end
+
+  @spec dispatch_begun_stream(loop_ctx(), term()) ::
+          {:ok, {Context.t(), ReqLLM.StreamResponse.t()}} | {:error, term()}
+  defp dispatch_begun_stream(lctx, begun) do
+    with {:ok, attempt, canonical_messages} <- begun,
          {:ok, messages} <- prepare_outbound_messages(lctx, canonical_messages),
          {:ok, auth_opts} <-
            GenServer.call(
@@ -1790,7 +1881,7 @@ defmodule MingaAgent.Providers.Native do
              auth_opts
            ),
          context = Context.new(canonical_messages),
-         :ok <- emit_context_usage(lctx, context),
+         stream_opts = thinking_opts(lctx.selection, messages, stream_opts),
          stream_opts = prepared_stream_opts(lctx, attempt, stream_opts),
          :ok <- admission_transport(lctx.selection.request_model, stream_opts),
          {:ok, stream_response} <-
@@ -1807,8 +1898,25 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
+  # A task that switched to an Anthropic model between tool rounds continues a tool loop whose
+  # assistant message lost its thinking; the API accepts that request only without thinking.
+  @spec thinking_opts(ModelSelection.t(), [ReqLLM.Message.t()], keyword()) :: keyword()
+  defp thinking_opts(
+         %ModelSelection{route: %{execution: %{wire_protocol: "anthropic_messages"}}},
+         messages,
+         opts
+       ) do
+    if PortableHistory.thinking_continuable?(messages),
+      do: opts,
+      else: Keyword.delete(opts, :reasoning_effort)
+  end
+
+  defp thinking_opts(_selection, _messages, opts), do: opts
+
   @spec begin_native_dispatch(loop_ctx(), Dispatch.source()) ::
-          {:ok, Dispatch.t(), [ReqLLM.Message.t()]} | {:error, term()}
+          {:ok, Dispatch.t(), [ReqLLM.Message.t()]}
+          | {:yield, [ReqLLM.Message.t()]}
+          | {:error, term()}
   defp begin_native_dispatch(lctx, source) do
     GenServer.call(
       lctx.session_pid,
@@ -1913,6 +2021,7 @@ defmodule MingaAgent.Providers.Native do
           {:ok, [ReqLLM.Message.t()]} | {:error, term()}
   defp outbound_messages(lctx, messages) do
     with {:ok, messages} <- project_request_history(lctx.history_projection, messages) do
+      messages = PortableHistory.for_model(messages, lctx.selection)
       delivery = ModelSelection.image_tool_result_delivery(lctx.selection)
 
       case project_outbound_messages(lctx, messages, delivery, nil) do
@@ -1922,20 +2031,40 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec portable_request_history(Request.t(), Prefix.t() | :unknown) ::
+  # The retained history is replaced by what this route reads of it, converted; a provider
+  # compaction it can read is replayed as stored.
+  @spec portable_request_history(Request.t(), Prefix.t() | :unknown, ModelSelection.t()) ::
           :unchanged | {:ok, non_neg_integer(), [ReqLLM.Message.t()]} | {:error, term()}
-  defp portable_request_history(%Request{messages: messages}, %Prefix{
-         identity: %{native_contract: :unknown}
-       }) do
-    retained_count = length(messages) - 1
+  defp portable_request_history(
+         %Request{messages: messages},
+         %Prefix{identity: %{native_contract: :unknown}},
+         selection
+       ) do
+    retained_count = length(messages) - length(request_input(messages))
 
-    case PortableHistory.convert(Enum.take(messages, retained_count), :retain) do
-      {:ok, portable, _counts} -> {:ok, retained_count, portable}
+    case PortableHistory.convert_for_reader(
+           Enum.take(messages, retained_count),
+           selection,
+           :retain
+         ) do
+      {:ok, portable} -> {:ok, retained_count, portable}
       {:error, reason} -> {:error, {:portable_history_incompatible, reason}}
     end
   end
 
-  defp portable_request_history(_request, _current_prefix), do: :unchanged
+  defp portable_request_history(_request, _current_prefix, _selection), do: :unchanged
+
+  # What the request adds to the retained history: the new prompt, or, for a request that resumes
+  # a task from completed tool results, the tool round it continues.
+  @spec request_input([ReqLLM.Message.t()]) :: [ReqLLM.Message.t()]
+  defp request_input(messages) do
+    case Enum.split_while(Enum.reverse(messages), &(&1.role == :tool)) do
+      {[], [input | _]} -> [input]
+      {[], []} -> []
+      {results, [%ReqLLM.Message{role: :assistant} = call | _]} -> Enum.reverse([call | results])
+      {results, _rest} -> Enum.reverse(results)
+    end
+  end
 
   @spec project_request_history(term(), [ReqLLM.Message.t()]) ::
           {:ok, [ReqLLM.Message.t()]} | {:error, term()}
@@ -1987,6 +2116,14 @@ defmodule MingaAgent.Providers.Native do
 
   defp outbound_artifact_store(_lctx, _message, _delivery, store), do: {:ok, store}
 
+  # The request ends after its completed tool round, with no new response, so Session can compact
+  # the conversation or switch its model and resume it. The outcome is exactly the round's dispatch source.
+  @spec yield_round(loop_ctx(), [ReqLLM.Message.t()]) :: :ok
+  defp yield_round(lctx, messages) do
+    emit(lctx, %Event.AgentEnd{usage: nil, outcome: Outcome.yielded(lctx.request, messages)})
+    :ok
+  end
+
   # Processes a stream response and decides whether to continue (tool calls) or finish.
   @spec process_and_continue(loop_ctx(), Context.t(), ReqLLM.StreamResponse.t()) ::
           :ok | {:error, term()}
@@ -2012,6 +2149,17 @@ defmodule MingaAgent.Providers.Native do
   # Streamed text is already projected to the user. Do not append an incomplete
   # assistant response to the model context as if it were a completed turn.
   @spec handle_stream_error(loop_ctx(), String.t(), term()) :: {:error, term()}
+  # A length stop before the model wrote much means the input left no room for output: it is
+  # reported as an overflow, which Session recovers with one compaction and one retry.
+  defp handle_stream_error(lctx, partial_text, {:incomplete_response, :length} = reason)
+       when byte_size(partial_text) < @early_length_stop_bytes do
+    reported_error(
+      lctx,
+      "The response stopped almost at once because the conversation no longer leaves room for it in this model's context window.",
+      reason
+    )
+  end
+
   defp handle_stream_error(lctx, _partial_text, {:incomplete_response, finish_reason}) do
     emit(lctx, %Event.TextDelta{
       delta:
@@ -2056,10 +2204,9 @@ defmodule MingaAgent.Providers.Native do
            usage: usage
          }
        ) do
-    updated_context = Context.append(context, assistant_message)
+    updated_context = Context.append(context, recorded_response(lctx, assistant_message, usage))
     normalized = normalize_usage(usage, lctx.selection)
     report_turn_cost(lctx, normalized)
-    emit_reported_context_usage(lctx, usage, normalized)
     outcome = Outcome.new(lctx.request, updated_context.messages)
     emit(lctx, %Event.AgentEnd{usage: normalized, outcome: outcome})
     :ok
@@ -2074,11 +2221,10 @@ defmodule MingaAgent.Providers.Native do
            usage: usage
          }
        ) do
-    updated_context = Context.append(context, assistant_message)
+    updated_context = Context.append(context, recorded_response(lctx, assistant_message, usage))
     normalized = normalize_usage(usage, lctx.selection)
     turn_cost = turn_cost_from_usage(normalized)
     report_turn_cost(lctx, normalized)
-    emit_reported_context_usage(lctx, usage, normalized)
 
     with {:ok, checkpoint_id} <-
            checkpoint_tool_group(lctx, updated_context.messages, tool_calls),
@@ -2592,6 +2738,50 @@ defmodule MingaAgent.Providers.Native do
     }
   end
 
+  @spec tool_worktree_context(loop_ctx(), String.t(), map()) ::
+          {String.t(), ProjectView.t() | nil, map()}
+  defp tool_worktree_context(lctx, checkpoint_id, tool_call) do
+    managed? = lctx.tool_metadata.session_worktree?
+    selection = if managed?, do: GenServer.call(lctx.session_pid, :tool_worktree)
+
+    {root, view, views, reset} =
+      GenServer.call(lctx.provider_pid, {:tool_worktree_scope, selection})
+
+    if match?({:selected, ^reset}, selection) and is_binary(reset) do
+      case GenServer.call(
+             lctx.session_pid,
+             {:reset_tool_worktree, lctx.request.request_id, reset}
+           ) do
+        :ok -> :ok
+        {:error, reason} -> throw({:effect_admission_failed, reason})
+      end
+    end
+
+    metadata =
+      lctx.tool_metadata
+      |> Map.put(:worktree_views, views)
+      |> Map.put(:worktree_reset, reset)
+
+    metadata =
+      if managed? and tool_call.name == "set_worktree" do
+        invocation = Invocation.new(lctx.request, checkpoint_id, tool_call)
+
+        Map.put(metadata, :select_worktree, fn path ->
+          with {:ok, root} <- GenServer.call(lctx.provider_pid, {:select_tool_worktree, path}),
+               :ok <- GenServer.call(lctx.session_pid, {:select_tool_worktree, invocation, root}) do
+            {:ok, "Working root changed to #{root}."}
+          else
+            {:error, reason} when is_binary(reason) -> {:error, reason}
+            {:error, reason} -> {:error, "Could not save working root: #{inspect(reason)}"}
+          end
+        end)
+      else
+        metadata
+      end
+
+    {root, view, metadata}
+  end
+
   @spec execute_tool_call(
           loop_ctx(),
           String.t(),
@@ -2603,22 +2793,30 @@ defmodule MingaAgent.Providers.Native do
 
     result =
       try do
+        {root, view, metadata} = tool_worktree_context(lctx, checkpoint_id, tool_call)
+
         tool_context =
           native_tool_context(
-            lctx.project_root,
-            lctx.project_view,
-            lctx.tool_metadata,
+            root,
+            view,
+            metadata,
             ModelSelection.image_tool_result_delivery(lctx.selection)
           )
           |> ToolContext.put_working_folder(lctx.working_folder)
 
         execution = execute_with_approval(lctx, tool_call, tool_context, signal_execution)
 
+        if tool_call.name in ["shell", "job_status", "job_cancel", "task_wait"] do
+          GenServer.call(lctx.provider_pid, :invalidate_worktree_scope)
+        end
+
         {{result_text, outcome, reason, post_dispatched?, output}, mutation} =
           case execution do
             {formatted, %MingaAgent.Tool.FileMutationResult{} = receipt} -> {formatted, receipt}
             formatted -> {formatted, nil}
           end
+
+        {result_text, output} = worktree_result(tool_call, metadata, result_text, output)
 
         output = output || deterministic_output(result_text)
         is_error = outcome != :complete
@@ -2699,7 +2897,7 @@ defmodule MingaAgent.Providers.Native do
         case persist_tool_execution_result(lctx, completion, 3) do
           :ok ->
             emit_receipt_preview(lctx, tool_call, Map.get(result, :mutation))
-            emit_tool_end(lctx, checkpoint_id, tool_call, result)
+            emit_tool_end(lctx, tool_call, result)
             result
 
           {:error, {:tool_outcome_call_failed, _reason} = reason} ->
@@ -2755,12 +2953,11 @@ defmodule MingaAgent.Providers.Native do
       {:error, {:tool_outcome_call_failed, reason}}
   end
 
-  @spec emit_tool_end(loop_ctx(), String.t(), map(), tool_execution_result()) :: :ok
-  defp emit_tool_end(lctx, checkpoint_id, tool_call, result) do
+  @spec emit_tool_end(loop_ctx(), map(), tool_execution_result()) :: :ok
+  defp emit_tool_end(lctx, tool_call, result) do
     emit(lctx, %Event.ToolEnd{
       tool_call_id: tool_call.id,
       name: tool_call.name,
-      invocation_key: subagent_invocation_key(lctx, checkpoint_id, tool_call),
       result: result.result_text,
       output: result.output,
       outcome: result.outcome,
@@ -2768,12 +2965,6 @@ defmodule MingaAgent.Providers.Native do
       is_error: result.outcome != :complete
     })
   end
-
-  @spec subagent_invocation_key(loop_ctx(), String.t(), map()) :: Invocation.key() | nil
-  defp subagent_invocation_key(lctx, checkpoint_id, %{name: "subagent", id: id}),
-    do: Invocation.key(lctx.request.request_id, checkpoint_id, to_string(id))
-
-  defp subagent_invocation_key(_lctx, _checkpoint_id, _tool_call), do: nil
 
   @spec tool_result_message(tool_execution_result()) :: ReqLLM.Message.t()
   defp tool_result_message(%{
@@ -2792,18 +2983,64 @@ defmodule MingaAgent.Providers.Native do
 
   defp tool_result_reason(meta, reason), do: Map.put(meta, :tool_outcome_reason, reason)
 
+  @spec worktree_result(map(), map(), String.t(), Output.t() | nil) ::
+          {String.t(), Output.t() | nil}
+  defp worktree_result(%{name: "set_worktree"}, %{worktree_reset: path}, result, _output)
+       when is_binary(path),
+       do: {"The previous working root #{path} is no longer registered.\n#{result}", nil}
+
+  defp worktree_result(_call, _metadata, result, output), do: {result, output}
+
   @spec execute_with_approval(
           loop_ctx(),
           map(),
           ToolContext.t(),
           execution_signal()
         ) :: approved_tool_result()
+  defp execute_with_approval(
+         _lctx,
+         %{name: name},
+         %ToolContext{metadata: %{worktree_reset: path}, project_root: root},
+         _signal_execution
+       )
+       when is_binary(path) and name != "set_worktree" do
+    {"The selected working root #{path} is no longer registered. No tool ran. Use set_worktree with approval to choose a working root (project root: #{root}).",
+     :denied, nil, false, nil}
+  end
+
   defp execute_with_approval(lctx, tool_call, tool_context, signal_execution) do
     case folder_refusal(lctx, tool_call.name) do
-      nil -> execute_admitted(lctx, tool_call, tool_context, signal_execution)
+      nil -> execute_confinable(lctx, tool_call, tool_context, signal_execution)
       line -> {line, :denied, :no_working_folder, false, nil}
     end
   end
+
+  # With `agent_sandbox_fail_if_unavailable` set and no working sandbox, the command would be refused when spawned,
+  # so it is refused here instead of after the user approves it.
+  @spec execute_confinable(loop_ctx(), map(), ToolContext.t(), execution_signal()) ::
+          approved_tool_result()
+  defp execute_confinable(lctx, tool_call, tool_context, signal_execution) do
+    case sandbox_refusal(tool_call) do
+      nil -> execute_admitted(lctx, tool_call, tool_context, signal_execution)
+      line -> {line, :error, nil, false, nil}
+    end
+  end
+
+  # A command that asked to run without the sandbox does not need one, so a missing sandbox is no reason to refuse it.
+  @spec sandbox_refusal(map()) :: String.t() | nil
+  defp sandbox_refusal(%{name: "shell", arguments: %{"unconfined" => true}}), do: nil
+
+  defp sandbox_refusal(%{name: name} = tool_call) do
+    if Tools.command_backed?(name),
+      do: SandboxResolver.refusal_before_approval(shell_command(tool_call))
+  end
+
+  @spec shell_command(map()) :: String.t() | nil
+  defp shell_command(%{name: "shell", arguments: %{"command" => command}})
+       when is_binary(command),
+       do: command
+
+  defp shell_command(_tool_call), do: nil
 
   # A session without a folder answers before it asks for approval: there is nothing to approve.
   # The executor refuses the same tools again, so a path that skips this check still fails closed.
@@ -2838,6 +3075,9 @@ defmodule MingaAgent.Providers.Native do
       {:ok, :approval_required} ->
         request_approval(lctx, tool_call, invocation, tool_context, signal_execution)
 
+      {:refused, :unsandboxed_commands_disabled} ->
+        {SandboxPolicy.unsandboxed_refusal(), :denied, nil, false, nil}
+
       {:refused, reason} ->
         {"Tool refused: #{inspect(reason)}", :denied, nil, false, nil}
 
@@ -2848,6 +3088,8 @@ defmodule MingaAgent.Providers.Native do
 
   # Scheduling hints only. Session re-reads authoritative policy after all waits.
   @spec tool_requires_approval?(map(), loop_ctx(), approval_mode()) :: boolean()
+  defp tool_requires_approval?(%{name: "set_worktree"}, _lctx, _mode), do: true
+
   defp tool_requires_approval?(tool_call, lctx, mode) do
     case tool_permission(tool_call.name, lctx.config) do
       :ask -> true
@@ -2945,7 +3187,7 @@ defmodule MingaAgent.Providers.Native do
       name: tool_call.name,
       args: tool_call.arguments,
       reply_to: self(),
-      working_directory: lctx.project_root
+      working_directory: tool_context.project_root
     })
 
     call_id = tool_call.id
@@ -3135,78 +3377,6 @@ defmodule MingaAgent.Providers.Native do
     _, reason -> Log.warning(:agent, "PostToolUse hook dispatch failed: #{inspect(reason)}")
   end
 
-  @spec dispatch_pre_compact(Context.t(), AgentConfig.t()) :: :ok | {:error, HookResult.t()}
-  defp dispatch_pre_compact(context, config) do
-    message_count = Enum.count(context.messages)
-    payload = PreCompactPayload.new(message_count)
-    HookDispatcher.pre_compact(config.agent_hooks, PreCompactPayload.to_map(payload))
-  rescue
-    e ->
-      Log.warning(:agent, "PreCompact hook dispatch failed: #{Exception.message(e)}")
-      {:error, HookResult.dispatch_error(Exception.message(e))}
-  catch
-    _, reason ->
-      Log.warning(:agent, "PreCompact hook dispatch failed: #{inspect(reason)}")
-      {:error, HookResult.dispatch_error(inspect(reason))}
-  end
-
-  # ── Compaction dispatch ─────────────────────────────────────────────────────
-
-  # Every route compacts through the portable summary, which sends history only through the
-  # route's bound credentials and keeps the system prompt. Provider-native compaction must
-  # meet both guarantees before it can be routed here again (#3434).
-  @spec dispatch_compact(Context.t(), state()) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  defp dispatch_compact(context, state), do: portable_compact(context, state)
-
-  @spec dispatch_maybe_compact(Context.t(), state(), keyword()) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  defp dispatch_maybe_compact(context, state, opts) do
-    compact_opts = [
-      model: state.selection.request_model,
-      context_limit: state.selection.policy.limits.context,
-      llm_client: summary_client(state),
-      threshold: Keyword.get(opts, :threshold, state.config.compaction_threshold),
-      keep_recent: Keyword.get(opts, :keep_recent, state.config.compaction_keep_recent)
-    ]
-
-    normalize_compact_result(maybe_compact_with_opts(context, compact_opts))
-  end
-
-  @spec normalize_compact_result(
-          {:compacted, Context.t(), String.t()}
-          | {:ok, Context.t()}
-          | {:error, String.t()}
-        ) :: {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  defp normalize_compact_result({:compacted, new_context, summary_info}),
-    do: {:ok, new_context.messages, summary_info}
-
-  defp normalize_compact_result({:ok, unchanged}),
-    do: {:ok, unchanged.messages, "Context is already below the compaction threshold."}
-
-  defp normalize_compact_result({:error, _reason} = error), do: error
-
-  @spec portable_compact(Context.t(), state()) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  defp portable_compact(context, state) do
-    compact_opts = [
-      model: state.selection.request_model,
-      context_limit: state.selection.policy.limits.context,
-      llm_client: summary_client(state)
-    ]
-
-    case Compaction.compact(context, compact_opts) do
-      {:compacted, new_context, summary_info} ->
-        {:ok, new_context.messages, summary_info}
-
-      {:ok, unchanged} ->
-        {:ok, unchanged.messages, "Context is already small enough, no compaction needed."}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
   # ── Helpers ─────────────────────────────────────────────────────────────────
 
   @spec initial_selection!(keyword(), AgentConfig.t(), String.t(), String.t() | nil) ::
@@ -3253,9 +3423,55 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec summary_client(state()) :: Compaction.summary_fn()
+  @spec summary_client(state()) :: Compaction.summarize_fn()
   defp summary_client(state) do
-    authentication = fn ->
+    ReqLLMAdapter.summary_client(
+      state.llm_client,
+      state.selection,
+      state.config,
+      request_authentication(state),
+      summary_request_opts(state)
+    )
+  end
+
+  # The stored history is converted for this route, as a turn converts it, and the route's
+  # tools are advertised so the request shares the turn's prefix.
+  @spec server_compaction_client(state()) :: ReqLLMAdapter.server_compact_fn()
+  defp server_compaction_client(state) do
+    selection = state.selection
+
+    tools =
+      case state.prefix_candidate do
+        %Prefix{} = prefix -> ReqLLMAdapter.advertised_tools(prefix)
+        :unknown -> []
+      end
+
+    compact =
+      ReqLLMAdapter.server_compaction_client(
+        state.llm_client,
+        selection,
+        state.config,
+        request_authentication(state),
+        tools,
+        summary_request_opts(state)
+      )
+
+    fn stored ->
+      messages =
+        stored
+        |> PortableHistory.for_model(selection)
+        |> Enum.map(&ReqLLMAdapter.request_message/1)
+
+      with {:ok, message, tokens, usage} <- compact.(messages) do
+        {:ok, PortableHistory.stamp(message, selection), tokens, usage}
+      end
+    end
+  end
+
+  # Credentials are bound when a side request runs, and refused when they changed since the turn.
+  @spec request_authentication(state()) :: (-> {:ok, keyword()} | {:error, term()})
+  defp request_authentication(state) do
+    fn ->
       with %Credentials.Binding{identity: expected} <- state.authentication,
            {:ok, binding} <-
              Credentials.bind_request(
@@ -3270,14 +3486,6 @@ defmodule MingaAgent.Providers.Native do
           {:error, {:portable_context_transition_required, :authentication_continuity_unknown}}
       end
     end
-
-    ReqLLMAdapter.summary_client(
-      state.llm_client,
-      state.selection,
-      state.config,
-      authentication,
-      summary_request_opts(state)
-    )
   end
 
   # A compaction summary is an isolated query: a contributed route gets a fresh `:summary` identity per request.
@@ -3302,7 +3510,28 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  defp summary_request_opts(_state), do: fn -> [] end
+  # Apple counts the exact prompt on device and asks for admission with that count, as a turn does.
+  defp summary_request_opts(%{selection: %{route: %{request_provider: :apple}} = selection}) do
+    limits = selection.policy.limits
+
+    admission = fn _digest, tokens, prefix, cap, context ->
+      RequestCapacity.assess(limits, {:provider_count, tokens, prefix}, {:encoded, cap}, context).decision
+    end
+
+    fn -> [apple_admission: admission] end
+  end
+
+  # A hosted summary request is measured and admitted in the HTTP hook, against the same limits as a turn.
+  defp summary_request_opts(%{selection: selection}) do
+    hook =
+      HostedAdmission.finch_hook(
+        selection.policy.limits,
+        selection.route.request_provider,
+        fn _digest, evidence -> evidence.decision end
+      )
+
+    fn -> [on_finch_request: hook] end
+  end
 
   @spec summary_epoch(Prefix.t() | :unknown) :: String.t() | nil
   defp summary_epoch(%Prefix{epoch_id: epoch_id}) when is_binary(epoch_id), do: epoch_id
@@ -3313,16 +3542,6 @@ defmodule MingaAgent.Providers.Native do
     opts
     |> Keyword.get(:model_resolver_opts, [])
     |> Keyword.get(:inference_routes, MingaAgent.InferenceRouteRegistry)
-  end
-
-  @spec maybe_compact_with_opts(Context.t(), keyword()) ::
-          {:compacted, Context.t(), String.t()} | {:ok, Context.t()} | {:error, String.t()}
-  defp maybe_compact_with_opts(context, opts) do
-    if Keyword.get(opts, :threshold) == nil do
-      {:ok, context}
-    else
-      Compaction.maybe_compact(context, opts)
-    end
   end
 
   @spec refresh_tool_registry_contributions(state()) :: {:ok, state()} | {:error, term()}
@@ -3400,7 +3619,7 @@ defmodule MingaAgent.Providers.Native do
           :current
           | {:activate, String.t()}
           | {:deactivate, String.t()}
-          | {:model, ModelSelection.t(), :exact | {:handoff, :retain | :reject}}
+          | {:model, ModelSelection.t(), MingaAgent.Session.ModelSwitch.transition()}
           | {:selected, term(), [String.t()]}
         ) ::
           {:ok, [Skills.skill()], term()} | {:error, term()}
@@ -3791,14 +4010,17 @@ defmodule MingaAgent.Providers.Native do
   # The model reads the same sentence the person and the tools give, so it asks for a folder instead of trying tools.
   @spec environment_line(String.t(), WorkingFolder.t()) :: String.t()
   defp environment_line(project_root, working_folder) do
-    case WorkingFolder.refusal(working_folder) do
-      nil ->
-        WorkingFolder.root_line(project_root)
+    base =
+      case WorkingFolder.refusal(working_folder) do
+        nil ->
+          WorkingFolder.root_line(project_root)
 
-      line ->
-        "- No working folder. #{line} " <>
-          "File, search, Git, language server and shell tools answer with that sentence until then, so do not call them."
-    end
+        line ->
+          "- No working folder. #{line} " <>
+            "File, search, Git, language server and shell tools answer with that sentence until then, so do not call them."
+      end
+
+    Enum.join([base | MingaAgent.Subagent.Router.environment_lines()], "\n")
   end
 
   # If the value looks like a file path, read it. Otherwise return as-is.
@@ -3869,40 +4091,29 @@ defmodule MingaAgent.Providers.Native do
 
   defdelegate detect_project_root, to: Minga.Project, as: :resolve_root
 
-  # Context admission uses only the exact resolved model limit. Unknown remains
-  # nil so the UI does not display an invented capacity.
-  @spec emit_context_usage(loop_ctx(), Context.t()) :: :ok
-  defp emit_context_usage(lctx, context) do
-    estimated = TokenEstimator.estimate(context.messages)
+  # The stored response records its context total and the model that produced it, so a later
+  # request on another model converts it (`PortableHistory.for_model/2`).
+  @spec recorded_response(loop_ctx(), ReqLLM.Message.t(), map() | nil) :: ReqLLM.Message.t()
+  defp recorded_response(lctx, message, usage),
+    do: lctx |> with_context_usage(message, usage) |> PortableHistory.stamp(lctx.selection)
 
-    emit(lctx, %Event.ContextUsage{
-      estimated_tokens: estimated,
-      context_limit: lctx.selection.policy.limits.context,
-      reported_tokens: nil,
-      estimation_method: :estimated
-    })
-  end
+  # The response carries the provider's context total (pi's `calculateContextTokens`: input with
+  # cache reads and writes, plus output), so Session can estimate the context from it. A route whose
+  # usage is disabled, or that reports nothing, leaves the response unmarked.
+  @spec with_context_usage(loop_ctx(), ReqLLM.Message.t(), map() | nil) :: ReqLLM.Message.t()
+  defp with_context_usage(%{selection: %{policy: %{usage: :none}}}, message, _usage), do: message
 
-  # Emits the provider-reported prompt size for the turn. Routes whose usage is disabled report nothing.
-  @spec emit_reported_context_usage(loop_ctx(), map() | nil, Event.token_usage() | nil) :: :ok
-  defp emit_reported_context_usage(_lctx, _usage, nil), do: :ok
+  defp with_context_usage(lctx, message, usage) when is_map(usage) do
+    case {reported_prompt_tokens(usage), usage_value(usage, [:output_tokens, :output], 0)} do
+      {input, output} when is_integer(input) and is_integer(output) ->
+        Compaction.put_usage(message, input + output, lctx.request.epoch_id)
 
-  defp emit_reported_context_usage(lctx, usage, %MingaAgent.TurnUsage{}) when is_map(usage) do
-    case reported_prompt_tokens(usage) do
-      tokens when is_integer(tokens) and tokens > 0 ->
-        emit(lctx, %Event.ContextUsage{
-          estimated_tokens: tokens,
-          context_limit: lctx.selection.policy.limits.context,
-          reported_tokens: tokens,
-          estimation_method: :reported
-        })
-
-      _none ->
-        :ok
+      _incomplete ->
+        message
     end
   end
 
-  defp emit_reported_context_usage(_lctx, _usage, _normalized), do: :ok
+  defp with_context_usage(_lctx, message, _usage), do: message
 
   # Some providers (Anthropic) exclude prompt-cache reads and writes from input tokens;
   # ReqLLM flags that with `input_includes_cached: false`, so add them back for the full prompt.
@@ -4033,9 +4244,21 @@ defmodule MingaAgent.Providers.Native do
     }
   end
 
-  # A contributed route classifies its own failures; admission and tool-state failures keep core wording.
+  # A request that did not fit the context window asks Session to compact and retry once.
   @spec loop_error_event(loop_ctx(), String.t(), term()) :: Event.Error.t()
-  defp loop_error_event(
+  defp loop_error_event(lctx, message, reason) do
+    case route_error_event(lctx, message, reason) do
+      %Event.Error{recovery: nil} = event ->
+        if Compaction.overflow?(reason), do: %{event | recovery: :compact}, else: event
+
+      event ->
+        event
+    end
+  end
+
+  # A contributed route classifies its own failures; admission and tool-state failures keep core wording.
+  @spec route_error_event(loop_ctx(), String.t(), term()) :: Event.Error.t()
+  defp route_error_event(
          %{selection: %{route: %{request_provider: :contributed}}} = lctx,
          message,
          reason
@@ -4049,7 +4272,7 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  defp loop_error_event(lctx, message, reason), do: error_event(message, reason, lctx.selection)
+  defp route_error_event(lctx, message, reason), do: error_event(message, reason, lctx.selection)
 
   @spec contributed_error_event(loop_ctx(), term()) :: Event.Error.t()
   defp contributed_error_event(lctx, reason) do
@@ -4345,6 +4568,20 @@ defmodule MingaAgent.Providers.Native do
        ),
        do:
          "Retained history and input use #{format_tokens(history)} provider-counted tokens on top of #{format_tokens(prefix)} for the fixed instructions and tools. With #{format_tokens(reserve)} reserved for the response, that exceeds this model's #{format_tokens(context)}-token context. Shorten the input or start a new conversation. The saved history was retained."
+
+  defp format_error(
+         {:request_admission_refused,
+          {:item_exceeded, %{item: item, reserve: reserve, limit: limit, input: input}}}
+       ) do
+    # The input limit counts the request alone; the context limit also holds the response.
+    fit =
+      if limit == input,
+        do: "more than this model's #{format_tokens(limit)}-token input limit",
+        else:
+          "with #{format_tokens(reserve)} reserved for the response, more than this model's #{format_tokens(limit)}-token context window"
+
+    "One message or tool result in this request, with the instructions and tools, is about #{format_tokens(item)} tokens, #{fit}. Compaction cannot shrink a single item, so shorten that input or choose a model with a larger context window. The saved history was retained."
+  end
 
   defp format_error({:request_admission_refused, reason})
        when reason in [:input_limit_exceeded, :context_reservation_exceeded],

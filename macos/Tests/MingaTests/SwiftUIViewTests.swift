@@ -255,19 +255,29 @@ struct SemanticPopupViewTests {
                 Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Minga · Task writer"),
             ]),
         ])
-        state.updateOpenAction(.init(id: 45, showsActions: true, openLabel: "Open conversation", openKey: "↩"))
+        state.updateOpenAction(.init(id: 45, showsActions: true, openLabel: "Open conversation", openKey: "↩", actionsKey: "g."))
 
-        let strings = try HoverPopupOverlay(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
-            .findAll(ViewInspectorQuery.text)
-            .compactMap { try? $0.string() }
+        let strings = try footerStrings(state)
 
         #expect(strings.contains("Open conversation"))
         #expect(strings.contains("↩"))
         #expect(strings.contains("Actions"))
         #expect(strings.contains("g."))
         #expect(!strings.contains("Focus"))
+
+        // When the active bindings leave Actions unbound, the BEAM sends no key and the footer teaches none.
+        state.updateOpenAction(.init(id: 46, showsActions: true, openLabel: "Open conversation", openKey: "↩"))
+        let unbound = try footerStrings(state)
+        #expect(unbound.contains("Actions"))
+        #expect(!unbound.contains("g."))
+    }
+
+    @MainActor private func footerStrings(_ state: HoverPopupState) throws -> [String] {
+        try HoverPopupOverlay(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .findAll(ViewInspectorQuery.text)
+            .compactMap { try? $0.string() }
     }
 
     @Test("Each hover footer label runs the action its key runs")
@@ -287,6 +297,45 @@ struct SemanticPopupViewTests {
         #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Open conversation", "Focus", "Actions"])
         for button in buttons { try button.tap() }
         #expect(actions == [.activate(offer: 45, action: 0), .focus(offer: 45), .activate(offer: 45, action: 1)])
+    }
+
+    @Test("Focused code hovers offer copy and close, and only teach link navigation when links exist")
+    @MainActor func focusedHoverControls() throws {
+        for hasLinks in [false, true] {
+            let state = HoverPopupState()
+            state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
+                Wire.HoverLine(lineType: .text, segments: [
+                    Wire.HoverSegment(style: hasLinks ? .link : .plain, fgColor: nil, flags: 0, text: "Guide", linkID: hasLinks ? 2 : nil),
+                ]),
+            ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: hasLinks, openLabel: ""))
+            var actions: [HoverPopupOverlay.Action] = []
+            let overlay = HoverPopupOverlay(state: state, sendAction: { actions.append($0) })
+                .environment(\.themeColors, ThemeColors())
+            let texts = try overlay.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+            #expect(texts.contains(hasLinks ? "Focused · j/k scroll · Tab/↩ link" : "Focused · j/k scroll"))
+            let buttons = try overlay.inspect().findAll(ViewType.Button.self)
+            #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Copy", "Close", "Actions"])
+            for button in buttons { try button.tap() }
+            #expect(actions == [.activate(offer: 45, action: 65534), .activate(offer: 45, action: 65535), .activate(offer: 45, action: 1)])
+        }
+    }
+
+    @Test("Selecting a documentation link retains the preceding selectable text")
+    @MainActor func focusedHoverKeepsDocumentAboveLink() throws {
+        let state = HoverPopupState()
+        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 1, rawLines: [
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "First paragraph"),
+            ]),
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .selectedLink, fgColor: nil, flags: 0, text: "Guide", linkID: 2),
+            ]),
+        ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: true, openLabel: ""))
+        let content = try #require(state.content)
+        let document = HoverSelectableDocument(content: content, theme: ThemeColors(), maximumWidth: 320, sendAction: nil).document(foreground: .labelColor)
+        #expect(document.text.string == "First paragraph\nGuide")
+        #expect(document.anchorRange?.location == "First paragraph\n".utf16.count)
+        #expect(document.selectedLink == URL(string: "minga-hover://45/2"))
     }
 
     @Test("An inline-only hover renders the same selected action across fragments without a footer")
@@ -483,7 +532,7 @@ struct WhichKeyOverlayViewTests {
     @MainActor func visibleWhichKey() throws {
         let model = Wire.WhichKey(
             visible: true, path: "SPC a",
-            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
+            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
             count: "· 1 needs you",
             hints: [.init(key: "⌫", label: "back")],
             entries: [
@@ -498,7 +547,7 @@ struct WhichKeyOverlayViewTests {
                 .findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         }
 
-        for text in ["SPC", "a", "Minga", "· 1 needs you", "back", "Files", "f", "Find file", "· 2", "b", "Buffers ›", "⌘S"] {
+        for text in ["SPC", "a", "Agent", "· 1 needs you", "back", "Files", "f", "Find file", "· 2", "b", "Buffers ›", "⌘S"] {
             #expect(strings.contains(text), "missing \(text)")
         }
     }
@@ -507,7 +556,7 @@ struct WhichKeyOverlayViewTests {
     @MainActor func rowAndCrumbClicks() throws {
         let model = Wire.WhichKey(
             visible: true, path: "SPC a",
-            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
+            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
             entries: [.init(kind: 1, key: "q", codepoint: 0x71, label: "Queue ›", section: "Conversation")])
         var sent: [WhichKeyOverlay.Action] = []
         let sut = WhichKeyOverlay(state: WhichKeyState(model: model), sendAction: { sent.append($0) })
@@ -521,6 +570,14 @@ struct WhichKeyOverlayViewTests {
         for button in buttons { try button.tap() }
         #expect(sent.contains(.back(path: "SPC")))
         #expect(sent.contains(.press(path: "SPC a", codepoint: 0x71, modifiers: 0)))
+
+        // These are the actions of the painted offer, not of a new offer on
+        // the same path that arrived before the old callbacks could run.
+        sut.state.update(.init(visible: true, path: "SPC a", breadcrumb: model.breadcrumb,
+                               entries: [.init(kind: 0, key: "q", codepoint: 0x71, label: "Different action")]))
+        sent.removeAll()
+        for button in buttons { try button.tap() }
+        #expect(sent.isEmpty)
     }
 
     @Test("Mounted picker Commands fits its window without moving the picker, source or modeline")
@@ -653,7 +710,7 @@ struct WhichKeyOverlayViewTests {
                                platformKey: index == 0 ? "⌘S" : "")
         }
         let state = WhichKeyState(model: .init(visible: true, path: "SPC a",
-            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
+            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
             hints: [.init(key: "⌫", label: "back"), .init(key: "esc", label: "close")], entries: entries))
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder
@@ -728,7 +785,7 @@ struct StatusBarViewViewTests {
     private var boardLeft: [Wire.StatusBarSegment] {
         [
             segment(0, "NORMAL", kind: "mode", label: "Normal mode"),
-            segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", state: .needsYou, key: "SPC a a", label: "1 task needs you"),
+            segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", state: .needsYou, key: "SPC a l", label: "1 agent needs you"),
             segment(2, "chrome_state.ex ●", kind: "filename", command: "buffer_list", key: "SPC ,", label: "chrome_state.ex, unsaved"),
             segment(3, "change 1/2", kind: "change", label: "Minga's change 1 of 2"),
             segment(4, "main +11", kind: "git", drop: 4, label: "Branch main, 11 changed lines"),
@@ -900,7 +957,7 @@ struct StatusBarViewViewTests {
     @Test("Measured compact modeline keeps every editing fact and the exact command; overflow keeps whole chips")
     @MainActor func richModelineFits() {
         var left = boardLeft
-        left[1] = segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a a", label: "1 task needs you")
+        left[1] = segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a l", label: "1 agent needs you")
         left[2] = segment(2, "project_search_timeout_and_retry_policy.ex  search ●", kind: "filename", command: "buffer_list", compact: "project…icy.ex  search ●", key: "SPC ,", label: "project_search_timeout_and_retry_policy.ex  search, unsaved")
         left.append(segment(8, "config: defaults", kind: "problem", command: "open_config"))
         let state = statusBarState(leftSegments: left, rightSegments: boardRight)
@@ -993,9 +1050,9 @@ struct StatusBarViewViewTests {
         }
 
         let labels = body.findAll(ViewType.Button.self).compactMap { try? $0.accessibilityLabel().string() }
-        #expect(labels.contains("1 task needs you"))
+        #expect(labels.contains("1 agent needs you"))
         let hints = body.findAll(ViewType.Button.self).compactMap { try? $0.accessibilityHint().string() }
-        #expect(hints.contains("Press SPC a a"))
+        #expect(hints.contains("Press SPC a l"))
     }
 
     @Test("A segment without a command is not a button")
@@ -1014,8 +1071,8 @@ struct StatusBarViewViewTests {
         let state = StatusBarState()
         state.announce = { said.append($0) }
         let mode = segment(0, "NORMAL", kind: "mode")
-        let one = segment(1, "Needs you", kind: "needs_you", state: .needsYou, label: "1 task needs you")
-        let two = segment(1, "Needs you 2", kind: "needs_you", state: .needsYou, label: "2 tasks need you")
+        let one = segment(1, "Needs you", kind: "needs_you", state: .needsYou, label: "1 agent needs you")
+        let two = segment(1, "Needs you 2", kind: "needs_you", state: .needsYou, label: "2 agents need you")
 
         func send(_ left: [Wire.StatusBarSegment]) {
             state.update(from: statusBarUpdate(leftSegments: left))
@@ -1026,8 +1083,8 @@ struct StatusBarViewViewTests {
         send([mode, two])
         send([mode])
         send([mode, one])
-        #expect(said == ["1 task needs you", "1 task needs you"])
-        #expect(StatusBarState.needsYouAnnouncement(previous: "1 task needs you", current: "2 tasks need you") == nil)
+        #expect(said == ["1 agent needs you", "1 agent needs you"])
+        #expect(StatusBarState.needsYouAnnouncement(previous: "1 agent needs you", current: "2 agents need you") == nil)
     }
 
     @Test("Private-use glyph detection covers Nerd Font symbols")
@@ -1073,6 +1130,14 @@ struct StatusBarViewViewTests {
 
 @Suite("AgentChatView View Structure")
 struct AgentChatViewTests {
+
+    /// The standard card's actions as the BEAM sends them.
+    private static let standardApprovalOffer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: [
+        .init(key: "y", decision: .approve, label: "Approve once"),
+        .init(key: "a", decision: .approveSession, label: "Always for this session"),
+        .init(key: "t", decision: .approveTurn, label: "This turn"),
+        .init(key: "n", decision: .reject, label: "Deny")
+    ])
 
     @MainActor private func chatState(messages: [ChatMessageEntry] = []) -> AgentChatState {
         let state = AgentChatState()
@@ -1327,7 +1392,7 @@ struct AgentChatViewTests {
     @MainActor func approvalButtonsKeepDisplayedIdentity() throws {
         let spy = SpyEncoder()
         let state = chatState(messages: [
-            .approvalToolCall(id: 1, name: "shell", summary: "git diff --cached", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["git diff --cached"])
+            .approvalToolCall(id: 1, name: "shell", summary: "git diff --cached", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["git diff --cached"], offer: Self.standardApprovalOffer)
         ])
         state.promptMode = .insert
         state.prompt = "unfinished draft"
@@ -1340,7 +1405,7 @@ struct AgentChatViewTests {
         // Keep the rendered closures, then switch to a different session whose
         // pending tool has the same tool-call ID. Current state cannot retarget them.
         state.applyTranscript(mode: 0, epoch: 2, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 2, content: .approvalToolCall(name: "shell", summary: "other command", toolCallId: "call-1", sessionId: "session-b", requestId: "request-b", previewKind: 2, previewLines: []))
+            Wire.ChatMessage(beamId: 2, content: .approvalToolCall(name: "shell", summary: "other command", toolCallId: "call-1", sessionId: "session-b", requestId: "request-b", previewKind: 2, previewLines: [], offer: Self.standardApprovalOffer))
         ])
 
         func tap(_ title: String) throws {
@@ -1350,10 +1415,10 @@ struct AgentChatViewTests {
             try button.tap()
         }
 
-        try tap("Approve (y)")
-        try tap("Trust for session (a)")
-        try tap("Trust for this turn (t)")
-        try tap("Deny (n)")
+        try tap("[y] Approve once")
+        try tap("[a] Always for this session")
+        try tap("[t] This turn")
+        try tap("[n] Deny")
 
         #expect(spy.actions == [
             .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .approve),
@@ -1366,10 +1431,68 @@ struct AgentChatViewTests {
         #expect(state.promptMode == .insert)
     }
 
+    @Test("A shell trust-rule card draws its access lines and the BEAM's actions in order, each sending its own decision")
+    @MainActor func ruleApprovalCardDrawsTheOffer() throws {
+        let spy = SpyEncoder()
+        let offer = Wire.ApprovalOffer(
+            accessLines: ["Network access", "Why: read the pull request"],
+            ruleText: "`gh pr view` with network",
+            actions: [
+                .init(key: "y", decision: .approve, label: "Approve once"),
+                .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session"),
+                .init(key: "a", decision: .approveRuleProject, label: "Always for this project"),
+                .init(key: "n", decision: .reject, label: "Deny")
+            ]
+        )
+        let state = chatState(messages: [
+            .approvalToolCall(id: 1, name: "shell", summary: "Run `gh pr view 42`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["$ gh pr view 42"], offer: offer)
+        ])
+
+        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
+            .environment(\.themeColors, ThemeColors())
+        let body = try sut.inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("Network access"))
+        #expect(strings.contains("Why: read the pull request"))
+
+        // Only the card's own controls: the composer below it has buttons of its own.
+        let card = try body.find(AgentApprovalCard.self)
+        let buttons = card.findAll(ViewType.Button.self)
+        let titles = buttons.compactMap { try? $0.labelView().text().string() }
+        // The labels are drawn verbatim, backticks included, in the BEAM's order. The card offers them as a row and as a
+        // column (`ViewThatFits`), and the inspector sees both, so each layout must carry the same four, in that order.
+        let expected = ["[y] Approve once", "[l] Trust `gh pr view` with network for this session", "[a] Always for this project", "[n] Deny"]
+        #expect(titles == expected + expected)
+        for button in buttons.prefix(expected.count) { try button.tap() }
+
+        #expect(spy.actions == [
+            .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .approve),
+            .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .approveRuleSession),
+            .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .approveRuleProject),
+            .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .reject)
+        ])
+        #expect(spy.keyPressCalls.isEmpty)
+    }
+
+    @Test("An approval card with no access lines draws nothing for them, and one with no actions draws no buttons")
+    @MainActor func approvalCardDrawsOnlyWhatTheOfferCarries() throws {
+        let state = chatState(messages: [
+            .approvalToolCall(id: 1, name: "shell", summary: "Run `ls`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["$ ls"], offer: Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: []))
+        ])
+        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let body = try sut.inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("Run `ls`?"))
+        #expect(strings.contains("$ ls"))
+        let titles = body.findAll(ViewType.Button.self).compactMap { try? $0.labelView().text().string() }
+        #expect(!titles.contains { $0.hasPrefix("[") })
+    }
+
     @Test("An approval card's title is the BEAM's question, with no words of the frontend's and no raw tool name")
     @MainActor func approvalCardTitleIsTheQuestion() throws {
         let state = chatState(messages: [
-            .approvalToolCall(id: 1, name: "write_file", summary: "Write ./notes.txt?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 1, previewLines: ["+hello"])
+            .approvalToolCall(id: 1, name: "write_file", summary: "Write ./notes.txt?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 1, previewLines: ["+hello"], offer: Self.standardApprovalOffer)
         ])
 
         let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
@@ -1384,7 +1507,7 @@ struct AgentChatViewTests {
     @Test("An approval card draws every line of a command: a long or many-line command makes the card taller, and is never cut")
     @MainActor func approvalCardDrawsTheWholeCommand() throws {
         func cardHeight(_ lines: [String]) -> CGFloat {
-            let card = AgentApprovalCard(name: "shell", summary: "Run `echo`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: lines, sendAction: nil)
+            let card = AgentApprovalCard(name: "shell", summary: "Run `echo`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: lines, offer: Self.standardApprovalOffer, sendAction: nil)
                 .environment(\.themeColors, ThemeColors())
                 .frame(width: 480)
             return NSHostingView(rootView: card).fittingSize.height
@@ -1400,7 +1523,7 @@ struct AgentChatViewTests {
         #expect(cardHeight([long]) >= oneLine + 6 * rowHeight)
 
         let state = chatState(messages: [
-            .approvalToolCall(id: 1, name: "shell", summary: "Run `echo`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: [long, "cwd: /tmp/project"])
+            .approvalToolCall(id: 1, name: "shell", summary: "Run `echo`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: [long, "cwd: /tmp/project"], offer: Self.standardApprovalOffer)
         ])
         let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())

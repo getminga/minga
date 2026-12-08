@@ -29,7 +29,8 @@ func residentTestEncodeRow(row protocol.WindowRow) []byte {
 	body = binary.BigEndian.AppendUint32(body, row.SourceLines)
 	body = binary.BigEndian.AppendUint32(body, uint32(len(row.Text)))
 	body = append(body, row.Text...)
-	return binary.BigEndian.AppendUint16(body, 0)
+	body = binary.BigEndian.AppendUint16(body, 0) // spans
+	return binary.BigEndian.AppendUint16(body, 0) // inline objects
 }
 
 func residentTestRowsDelta(t *testing.T, windowID uint16, contentEpoch, baseCount, resultCount, start, deleteCount uint32, inserted []protocol.WindowRow) protocol.Command {
@@ -244,6 +245,13 @@ func TestFoldGutterPreservesLineNumberAndCursorLineCells(t *testing.T) {
 						}
 					} else if sign == nil || sign.Content != fold.glyph || effectiveStyle(sign.Style, "", "").fg != "#112233" {
 						t.Fatalf("fold sign lost its glyph or ink: %+v", sign)
+					}
+					if current {
+						for col := range width {
+							if cell := got.CellAt(col, 0); cell == nil || effectiveStyle(cell.Style, "", "").bg != "#223344" {
+								t.Errorf("current gutter cell %d breaks the cursor-line tint: %+v", col, cell)
+							}
+						}
 					}
 					for col := 0; col < width; col++ {
 						if col == foldCol {

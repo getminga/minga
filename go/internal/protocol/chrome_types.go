@@ -93,7 +93,7 @@ type Picker struct {
 	Items        []PickerItem
 	// Empty is set while the picker offers its source's next steps instead of results: the header says what happened and why, and Items are the next-step rows.
 	Empty *generated.EmptyList
-	// ListKeys is true while the picker has nothing to filter: it takes no text, and j and k move, q closes.
+	// ListKeys is true while the picker has nothing to filter: it takes no text, and j and k move, esc closes (q too).
 	ListKeys bool
 	// Hints name the actions provided by the live BEAM keymap.
 	Hints []generated.KeyHint
@@ -156,6 +156,8 @@ type FileTree struct {
 	Rows       []FileTreeRow
 	// Empty is the empty-folder anatomy (status 2): what happened and the next steps, which run their command on click.
 	Empty *generated.EmptyList
+	// CloseHint is the empty folder's non-row exit, including its exact offered command.
+	CloseHint *generated.EmptyListAction
 }
 
 type FileTreeRow struct {
@@ -291,11 +293,22 @@ type HoverPopup struct {
 // HoverAction is the footer of the visible hover offer. OpenLabel is the Open action's verb and OpenKey the key
 // that runs it, empty when no key does.
 type HoverAction struct {
-	Offer     uint64
-	Actions   bool
-	OpenLabel string
-	OpenKey   string
+	Offer         uint64
+	Actions       bool
+	FocusDocument bool
+	CopyDocument  bool
+	CloseDocument bool
+	DocumentLinks bool
+	OpenLabel     string
+	OpenKey       string
+	ActionsKey    string
 }
+
+const (
+	HoverActionFocus uint16 = 65533
+	HoverActionCopy  uint16 = 65534
+	HoverActionClose uint16 = 65535
+)
 
 type SignatureHelp struct {
 	Visible         bool
@@ -496,18 +509,28 @@ type AgentLifecycleNotice struct {
 	Note     string
 }
 
-// AgentPromptCompletion is the BEAM's slash or mention suggestion list.
+// AgentPromptCompletion is the BEAM's slash or mention suggestion list: at
+// most 8 rows around the selection, then an optional quiet note ("+N more" or
+// "Type to search files"). A visible completion may have no rows when its note
+// says why.
 type AgentPromptCompletion struct {
+	Visible    bool
 	Type       byte
 	Selected   byte
 	AnchorLine uint16
 	AnchorCol  uint16
 	Candidates []AgentPromptCandidate
+	Note       string
 }
 
+// AgentPromptCandidate is one completion row. Name leads, Description follows
+// in the secondary colour (a file's directory or a command's description), Tag
+// sits on the right ("open", "edited" or "M"), and ID is what a click sends back.
 type AgentPromptCandidate struct {
 	Name        string
 	Description string
+	ID          string
+	Tag         string
 }
 
 type AgentChat struct {
@@ -534,8 +557,7 @@ type AgentChat struct {
 	DraftAttachmentOffer uint64
 	QueueTarget          AgentQueueTarget
 	PromptPresentation   uint64
-	QuestionOffer        uint64
-	QuestionPrompt       string
+	Question             *QuestionCard
 	StopTarget           AgentStopTarget
 	ContinueTarget       AgentStopTarget
 	Pending              string
@@ -543,6 +565,40 @@ type AgentChat struct {
 	// ComposerHints are the focused composer's key hints, authored by the BEAM
 	// (0x78 section 0x10). Absent while the composer does not have focus.
 	ComposerHints []generated.ComposerHint
+	// ContextLabel and ContextDetail say how full the conversation's context is,
+	// authored by the BEAM (0x78 section 0x13). Both are empty before the
+	// conversation has any context.
+	ContextLabel  string
+	ContextDetail string
+}
+
+// QuestionCard is the committed question card. Step == len(Steps) is Submit.
+type QuestionCard struct {
+	Offer       uint64
+	Focused     bool
+	Step        int
+	Steps       []QuestionStep
+	Prompt      string
+	MultiSelect bool
+	Options     []QuestionOption
+	Highlight   int
+	Typed       string
+	Editing     bool
+	Cursor      int
+	SubmitLabel string
+	QueueNote   string
+}
+
+type QuestionStep struct {
+	Header   string
+	Answered bool
+}
+
+type QuestionOption struct {
+	Label       string
+	Description string
+	Recommended bool
+	Checked     bool
 }
 
 type AgentChatMessage struct {
@@ -563,6 +619,12 @@ type AgentChatMessage struct {
 	PreviewKind       byte
 	PreviewLines      []string
 	ApprovalTarget    AgentApprovalTarget
+	// ApprovalAccessLines say what an approval needs beyond the sandbox's defaults,
+	// ApprovalRuleText names the rule a rule decision grants, and ApprovalActions
+	// are the card's controls in display order. All three are drawn as sent.
+	ApprovalAccessLines []string
+	ApprovalRuleText    string
+	ApprovalActions     []AgentApprovalAction
 	// Step is the tool call's one-line sentence and State its shared state
 	// byte (generated.SpineStateFromWire), both authored by the BEAM.
 	Step  string
@@ -721,16 +783,19 @@ type AuthoredGutterRegion struct {
 
 // GutterAuthorship is the committed, immutable authored-region snapshot.
 type GutterAuthorship struct {
-	Revision uint64
-	regions  []indexedGutterRegion
+	Revision   uint64
+	regions    []indexedGutterRegion
+	UnitLabels map[uint64]string
 }
 
 type GutterAuthorshipUpdate struct {
-	Kind     byte
-	Base     uint64
-	Revision uint64
-	Added    []AuthoredGutterRegion
-	Removed  []AuthoredGutterRegion
+	Kind      byte
+	Base      uint64
+	Revision  uint64
+	Added     []AuthoredGutterRegion
+	Removed   []AuthoredGutterRegion
+	Labels    []generated.GutterAuthoredLabel
+	LabelsSet bool
 }
 
 // ResidentGutterEntries carries the document-sized gutter contract. Every
@@ -838,6 +903,7 @@ type EmptyStateItem struct {
 }
 
 type RichLine struct {
+	LineType byte
 	Segments []RichSegment
 }
 

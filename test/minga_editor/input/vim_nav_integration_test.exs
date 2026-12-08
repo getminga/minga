@@ -163,12 +163,15 @@ defmodule MingaEditor.Input.VimNavIntegrationTest do
       assert Enum.count(entries_with_hidden) != Enum.count(entries_default)
     end
 
-    test "q closes the file tree", %{tmp_dir: tmp_dir} do
+    test "q closes the file tree without losing its resident data", %{tmp_dir: tmp_dir} do
       state = make_tree_state(tmp_dir)
 
-      {:handled, state} = FileTreeHandler.handle_key(state, ?q, 0)
-      assert tree(state) == nil
-      refute FileTreeState.focused?(ft(state))
+      {:handled, closed} = FileTreeHandler.handle_key(state, ?q, 0)
+      refute FileTreeState.visible?(ft(closed))
+      refute FileTreeState.focused?(ft(closed))
+      assert tree(closed) == tree(state)
+      assert ft(closed).buffer == ft(state).buffer
+      assert closed.workspace.keymap_scope == :editor
     end
   end
 

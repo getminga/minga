@@ -89,6 +89,11 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
     |> Writer.uint8(:preview_kind, preview_kind_byte(approval.preview_kind))
     |> Writer.uint16(:preview_line_count, Enum.count(approval.preview_lines))
     |> Writer.append(Enum.map(approval.preview_lines, &encode_preview_line/1))
+    |> Writer.uint16(:access_line_count, Enum.count(approval.access_lines))
+    |> Writer.append(Enum.map(approval.access_lines, &encode_preview_line/1))
+    |> Writer.string16(:rule_text, approval.rule_text)
+    |> Writer.uint8(:action_count, Enum.count(approval.actions))
+    |> Writer.append(Enum.map(approval.actions, &encode_approval_action/1))
     |> Writer.finish()
   end
 
@@ -210,6 +215,24 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
     |> Writer.string16(:preview_line, line)
     |> Writer.finish()
   end
+
+  @spec encode_approval_action(ApprovalView.action()) :: binary()
+  defp encode_approval_action(%{key: key, decision: decision, label: label}) do
+    Writer.new(@command)
+    |> Writer.string8(:action_key, key)
+    |> Writer.uint8(:action_decision, approval_decision_byte(decision))
+    |> Writer.string16(:action_label, label)
+    |> Writer.finish()
+  end
+
+  # The `agent_approval_decision` wire enum: the byte a frontend sends back in `agent_tool_approval`.
+  @spec approval_decision_byte(ApprovalView.decision()) :: 1..6
+  defp approval_decision_byte(:approve), do: 1
+  defp approval_decision_byte(:approve_session), do: 2
+  defp approval_decision_byte(:approve_turn), do: 3
+  defp approval_decision_byte(:reject), do: 4
+  defp approval_decision_byte(:approve_rule_session), do: 5
+  defp approval_decision_byte(:approve_rule_project), do: 6
 
   @spec encode_markdown_block(MarkdownBlock.t()) :: binary()
   defp encode_markdown_block(%MarkdownBlock{kind: :paragraph} = block),

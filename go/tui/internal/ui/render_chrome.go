@@ -26,8 +26,8 @@ func (m Model) footerRows() int {
 		if m.framedReviewConfirmation(mini) {
 			return 4
 		}
-		if newTaskPrompt(mini) && m.height >= 5 {
-			return 4
+		if m.framedNewTask(mini) {
+			return 5
 		}
 		return 2
 	}
@@ -79,7 +79,7 @@ func (m Model) footerLines() []string {
 		if m.framedReviewConfirmation(mini) {
 			return append(m.renderReviewConfirmation(mini), lines...)
 		}
-		if newTaskPrompt(mini) && m.height >= 5 {
+		if m.framedNewTask(mini) {
 			return append(m.renderNewTaskPrompt(mini), lines...)
 		}
 		lines = append(lines, m.renderMinibuffer(mini))
@@ -87,36 +87,44 @@ func (m Model) footerLines() []string {
 	return lines
 }
 
+// The echo lane is distinct from the one-cell spacing between persistent chips.
+const modelineEchoGap = spaceXL
+
 // renderStatusSegments draws the modeline: the left cluster from the leading inset, the right cluster at the trailing inset, and the echo text between them.
 // The BEAM sends the segments in order with drop ranks; this frontend measures its own width (ADR-0001) and applies the ranks, lowest first, until everything fits.
 // When the essential labels cannot share a row, More opens the BEAM's focused modeline inspection.
 func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	surface := lipgloss.NewStyle().Background(m.palette().ChromeSurface())
 	message := m.renderStatusNotice(status)
+	echoGap := modelineEchoGap.cols()
 	reserved := 0
 	if width := lipgloss.Width(message); width > 0 {
-		reserved = min(width+2*modelineSegmentGap.cols(), m.width*34/100)
+		reserved = min(width+2*echoGap, m.width*34/100)
 	}
 	// Reserve the indivisible details control before fitting essentials. A
 	// requested full notice is soft; its last recovery route is not.
 	noticeMinimum := 0
 	if m.shortestNotice(status) > 0 {
 		noticeMinimum = ansi.StringWidth(noticeDetailsLabel) + 2*modelineSegmentGap.cols()
-		reserved = max(noticeMinimum, min(lipgloss.Width(message)+2*modelineSegmentGap.cols(), m.width*75/100))
+		reserved = max(noticeMinimum, min(lipgloss.Width(message)+2*echoGap, m.width*75/100))
 	}
 	hovered := -1
 	hoverWidth := 0
 	hoverFallbackWidth := 0
 	hoverCue := false
+	twistCue := ""
 	if message == "" {
 		if index, cue := m.modelineHoverCue(status); cue != "" {
 			hovered = index
 			message = surface.Foreground(m.palette().ChromeText()).Render(sanitizeTerminalText(cue))
 			hoverCue = true
-			hoverWidth = lipgloss.Width(message) + 2*modelineSegmentGap.cols()
+			hoverWidth = lipgloss.Width(message) + 2*echoGap
 			if status.ModelineInspectionKey != "" {
-				hoverFallbackWidth = ansi.StringWidth(status.ModelineInspectionKey) + 2*modelineSegmentGap.cols()
+				hoverFallbackWidth = ansi.StringWidth(status.ModelineInspectionKey) + 2*echoGap
 			}
+		} else if m.twistHover.valid && m.twistHover.text != "" && !m.pickerVisible() && !m.whichKeyVisible() && m.actMenu().Visible == 0 {
+			twistCue = sanitizeTerminalText(m.twistHover.text)
+			message = surface.Foreground(m.palette().ChromeText()).Render(twistCue)
 		}
 	}
 	// showcmd: echo the pending key sequence as a dim segment at the head of the right cluster so every keypress is acknowledged instantly (issue #2666).
@@ -131,7 +139,11 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	segments := make([]protocol.StatusSegment, 0, len(status.Left)+len(status.Right))
 	segments = append(append(segments, status.Left...), status.Right...)
 	essentialBudget := max(budget-noticeMinimum, 0)
-	fitted := fitModeline(segments, len(status.Left), budget-reserved, essentialBudget, hovered, hoverWidth, hoverFallbackWidth, m.modelineSegmentWidth)
+	hoverOffset := m.modelineHover.point.X - inset
+	if hovered >= len(status.Left) {
+		hoverOffset = m.width - inset - 1 - m.modelineHover.point.X
+	}
+	fitted := fitModeline(segments, len(status.Left), budget-reserved, essentialBudget, hovered, hoverWidth, hoverFallbackWidth, hoverOffset, m.modelineSegmentWidth)
 	more := ""
 	moreZone := ""
 	if fitted.width(m.modelineSegmentWidth) > essentialBudget || m.modelinePendingText(status) != status.PendingKeys {
@@ -151,10 +163,31 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	left := m.renderModelineCluster(fitted.left)
 	right := pending + m.renderModelineCluster(fitted.right) + more
 	available := max(m.width-2*inset-lipgloss.Width(left)-lipgloss.Width(right), 0)
-	if lipgloss.Width(message) > max(available-2*modelineSegmentGap.cols(), 0) {
+	leadingGap, trailingGap := echoGap, echoGap
+	if left == "" {
+		leadingGap = 0
+	}
+	if right == "" {
+		trailingGap = 0
+	}
+	room := max(available-leadingGap-trailingGap, 0)
+	// Plain echo text can use the trailing boundary's extra cell before clipping.
+	// Keep the leading boundary distinct from the persistent facts.
+	if !hoverCue && noticeMinimum == 0 && lipgloss.Width(message) > room {
+		trailingGap = min(trailingGap, modelineSegmentGap.cols())
+		room = max(available-leadingGap-trailingGap, 0)
+	}
+	// Keep the original minimum recovery route even when wider boundaries
+	// cannot coexist with the protected facts and More.
+	if noticeMinimum > 0 && room < ansi.StringWidth(noticeDetailsLabel) {
+		leadingGap = min(leadingGap, modelineSegmentGap.cols())
+		trailingGap = min(trailingGap, modelineSegmentGap.cols())
+		room = max(available-leadingGap-trailingGap, 0)
+	}
+	if lipgloss.Width(message) > room {
 		if hoverCue {
 			message = ""
-			room := max(available-2*modelineSegmentGap.cols(), 0)
+			// Never leave a partial key or explanation beside the chips.
 			cue := "Inspect modeline"
 			if status.ModelineInspectionKey != "" && ansi.StringWidth(status.ModelineInspectionKey) <= room {
 				cue = status.ModelineInspectionKey
@@ -162,12 +195,22 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 			if ansi.StringWidth(cue) <= room {
 				message = surface.Foreground(m.palette().ChromeText()).Render(cue)
 			}
+		} else if twistCue != "" {
+			if room > 0 {
+				message = surface.Foreground(m.palette().ChromeText()).Render(ansi.TruncateWc(twistCue, room, "…"))
+			} else {
+				message = ""
+			}
 		} else {
-			message = m.fitStatusNotice(status, max(available-2*modelineSegmentGap.cols(), 0))
+			message = m.fitStatusNotice(status, room)
 		}
 	}
 	messageWidth := lipgloss.Width(message)
-	leftSpacer := strings.Repeat(" ", max((available-messageWidth)/2, 0))
+	// Anchor the echo at the leading edge of its lane; unused width belongs before the right cluster.
+	leftSpacer := ""
+	if messageWidth > 0 {
+		leftSpacer = strings.Repeat(" ", leadingGap)
+	}
 	rightSpacer := strings.Repeat(" ", max(available-messageWidth-len(leftSpacer), 0))
 	// Hover can itself change fitting. Do not teach a fact if the resulting chip
 	// no longer contains the pointer (for example after compacting a neighbour).
@@ -276,11 +319,10 @@ func (f fittedModeline) prefix(width int, measure func(protocol.StatusSegment, b
 
 // fitModeline applies the BEAM's drop ranks in ascending order until the segments, with one segment gap between neighbours in each cluster, fit in width.
 // Every segment at the current rank goes at once; a segment with a compact form collapses instead and stays. Rank 0 never drops.
-func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essentialWidth int, hovered int, hoverWidth, hoverFallbackWidth int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
+func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essentialWidth int, hovered int, hoverWidth, hoverFallbackWidth, hoverOffset int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
 	compact := make([]bool, len(segments))
 	dropped := make([]bool, len(segments))
-	// The left cluster is anchored to its left edge, the right cluster to its right edge.
-	// Keep the hovered segment and all segments between it and its edge unchanged.
+	// Keep the segments between the hovered chip and its anchored edge unchanged.
 	canYield := func(i int) bool {
 		return hovered < leftCount && i > hovered || hovered >= leftCount && i < hovered
 	}
@@ -340,8 +382,35 @@ func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essent
 	}
 	if hovered >= 0 && !dropped[hovered] {
 		limit := width - hoverWidth
-		// If the full explanation cannot fit, an active inspection key is still useful.
-		// Reserve only that key, and only when doing so keeps the hovered chip fixed.
+		// Try authored compact essentials only for the complete explanation, and only
+		// if the resulting hovered chip still contains the pointer. Never hide an
+		// essential just to make room for an explanation.
+		if total(true, true) > limit {
+			resting := append([]bool(nil), compact...)
+			for i, segment := range segments {
+				if total(true, true) <= limit {
+					break
+				}
+				if canYield(i) && segment.Drop == 0 && segment.HasCompact {
+					compact[i] = true
+				}
+			}
+			if total(true, true) > limit && segments[hovered].HasCompact {
+				offset := hoverOffset
+				for i, segment := range segments {
+					if i != hovered && !canYield(i) && !dropped[i] {
+						offset -= measure(segment, compact[i]) + modelineSegmentGap.cols()
+					}
+				}
+				if offset >= 0 && offset < measure(segments[hovered], true) {
+					compact[hovered] = true
+				}
+			}
+			if total(true, true) > limit {
+				compact = resting
+			}
+		}
+		// If the complete explanation still cannot fit, reserve the active inspection key instead.
 		if hoverFallbackWidth > 0 && total(true, true) > limit {
 			limit = width - hoverFallbackWidth
 		}
@@ -733,7 +802,17 @@ func (m Model) renderGitStatusPanel(git protocol.GitStatus, style, selected lipg
 	}
 	lines[0] = style.Bold(true).Render(fit(title, width))
 	startRow := 1
-	if toast.Visible && toast.Action == 1 && toast.ID != 0 && height >= 4 {
+	closeHint := "q close"
+	if git.PanelID != 0 && width >= lipgloss.Width(closeHint) {
+		if lipgloss.Width(title)+spaceSM.cols()+lipgloss.Width(closeHint) <= width {
+			room := width - lipgloss.Width(closeHint) - spaceSM.cols()
+			lines[0] = style.Bold(true).Render(fit(title, room) + gap(spaceSM) + m.zones.Mark(zoneIDGitClose, closeHint))
+		} else if height > startRow {
+			lines[startRow] = style.Render(m.zones.Mark(zoneIDGitClose, closeHint))
+			startRow++
+		}
+	}
+	if toast.Visible && toast.Action == 1 && toast.ID != 0 && height > startRow {
 		lines[startRow] = style.Bold(true).Render(fit("Pull & Retry (r)", width))
 		if startRow < hits.box.Height {
 			hits.retryID = toast.ID
@@ -925,15 +1004,23 @@ func (m Model) renderCompletionItemRow(item protocol.CompletionItem, selected bo
 }
 
 func (m Model) renderPicker(picker protocol.Picker, preview protocol.PickerPreview) []string {
-	title := picker.Title
-	if picker.Query != "" {
-		title += gap(promptLabelToQuery) + picker.Query
-	}
+	title := sanitizeTerminalText(picker.Title)
+	suffix := ""
 	if picker.LoadStatus == 1 {
-		title += gap(spaceXL) + m.feedback.spinner() + " loading"
+		suffix = gap(spaceXL) + m.feedback.spinner() + " loading"
 	} else if picker.LoadStatus == 2 && picker.LoadError != "" {
-		title += gap(spaceXL) + picker.LoadError
+		suffix = gap(spaceXL) + sanitizeTerminalText(picker.LoadError)
 	}
+	if query := sanitizeTerminalText(picker.ModePrefix + picker.Query); query != "" {
+		lead := title + gap(promptLabelToQuery)
+		room := max(m.width-displayWidth(" "+lead+suffix), 1)
+		// The prompt edits at the end in the terminal. Keep the typed end visible, even when the pattern is wider than the popup.
+		if overflow := displayWidth(query) - room; overflow > 0 {
+			query = ansi.TruncateLeft(query, overflow+displayWidth("…"), "…")
+		}
+		title = lead + query
+	}
+	title += suffix
 
 	layout := m.pickerLayout(picker, preview)
 	if layout.sidePreview {
@@ -998,7 +1085,13 @@ func (m Model) pickerHeight(picker protocol.Picker) int {
 		return height
 	}
 	need := 2 + len(emptyListHeader(*picker.Empty, m.width, m.pickerEmptyColors(), m.palette())) + len(picker.Items) + 1
-	return max(height, min(need, max(m.layout.grid.Height-1, 4)))
+	limit := max(m.layout.grid.Height-1, 4)
+	if picker.ListKeys {
+		// A recovery-only list has no results arriving as the user types.
+		// Fit its actual rows rather than reserving a search result viewport.
+		return min(need, limit)
+	}
+	return max(height, min(need, limit))
 }
 
 // pickerListHeaderRows is the title row, plus the separator when the list has room for it.
@@ -1037,7 +1130,7 @@ func (m Model) pickerEmptyHeaderInRows(picker protocol.Picker, rows int, width i
 		titleRoom -= ansi.StringWidth(empty.Glyph) + emptyStateGlyphToTitle.cols()
 	}
 	empty.Title = truncateAtWord(empty.Title, max(titleRoom, 1))
-	empty.Why = truncateAtWord(empty.Why, room)
+	empty.Why = fitLines(empty.Why, room)
 	header = emptyListHeader(empty, width, colors, theme)
 	if len(header) > budget {
 		header = header[emptyStateInset.rows():]

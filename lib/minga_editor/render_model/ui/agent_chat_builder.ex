@@ -27,6 +27,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias Minga.RenderModel.UI.AgentChat
   alias Minga.RenderModel.UI.AgentChat.ApprovalView
   alias Minga.RenderModel.UI.AgentChat.PromptCompletion
+  alias MingaEditor.Agent.MentionCompletion
   alias Minga.RenderModel.UI.AgentChat.StartRemedy
   alias Minga.Keymap.Scope.Agent, as: AgentScope
   alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
@@ -81,29 +82,38 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     {presentation, session} =
       chat_presentation(
         lifecycle,
-        remedy_focus(ctx.intent.frame.editing_model, ctx.workspace.editing.mode, agent_ui)
+        remedy_focus(ctx.intent.frame, ctx.workspace.editing.mode, agent_ui)
       )
 
     shell_agent = TraditionalState.agent(ctx.intent.frame.shell_state)
     panel = agent_ui.panel
 
     projection = ctx.prompt.projection
-    prompt_text = Enum.join(projection.lines, "\n")
+    # Image markers are private-use characters; the semantic text carries their labels,
+    # as the composer draws them, so no frontend ever receives a marker.
+    prompt_text =
+      MingaAgent.DraftImages.labelled(
+        agent_ui.panel.draft_images,
+        Enum.join(projection.lines, "\n")
+      )
+
     {cursor_line, cursor_col} = projection.cursor
     visible_rows = projection.visible_rows
 
     {resident_messages, resident_truncated?, transcript_epoch} = resident_transcript(ctx)
     stop_target = bound_turn(shell_agent.stop_target, session)
     continue_target = bound_turn(shell_agent.continue_target, session)
+    status = chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation)
 
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
+      context_usage: context_usage(panel),
       lifecycle: presentation,
       lifecycle_headline: lifecycle_headline(lifecycle),
       draft_note: draft_note(lifecycle, visible_rows, ctx.intent.frame.editing_model),
-      status: chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation),
-      model_name: UIState.model_label(agent_ui),
+      status: status,
+      model_name: model_name(agent_ui, status),
       thinking_level: panel.thinking_level,
       prompt: prompt_text,
       prompt_line_count: length(projection.lines),
@@ -114,7 +124,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       prompt_presentation: submission_generation(ctx.prompt),
       draft_attachment_count: attachment_count(agent_ui.draft_save),
       draft_attachment_offer: DraftSave.attachment_offer(agent_ui.draft_save),
-      pending_question: pending_question(shell_agent.pending_question, session),
+      pending_question:
+        pending_question(
+          shell_agent.pending_question,
+          session,
+          question_focused?(ctx, panel),
+          agent_ui.queue
+        ),
       stop_target: stop_target,
       continue_target: continue_target,
       queue_target: queue_target(shell_agent.queue_target, agent_ui.draft_save, session),
@@ -125,6 +141,68 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       resident_truncated?: resident_truncated?,
       transcript_epoch: transcript_epoch
     }
+  end
+
+  # How full the context is: the short label the chat shows and the detail that separates the
+  # provider-reported tokens from the estimated ones. An unknown window stays unknown.
+  @spec context_usage(Panel.t()) :: AgentChat.context_usage() | nil
+  defp context_usage(%{context_estimate: 0}), do: nil
+
+  defp context_usage(%{
+         context_estimate: tokens,
+         context_reported: reported,
+         context_window: window
+       }) do
+    estimated = tokens - (reported || 0)
+    total = if(is_nil(reported), do: "~", else: "") <> compact_tokens(tokens)
+
+    label =
+      case window do
+        nil -> total <> " context · limit unknown"
+        window -> "#{total} / #{compact_tokens(window)} context · #{div(tokens * 100, window)}%"
+      end
+
+    parts =
+      case reported do
+        nil ->
+          "#{delimit(tokens)} estimated tokens"
+
+        reported ->
+          "#{delimit(reported)} reported by the provider + #{delimit(estimated)} estimated tokens"
+      end
+
+    detail =
+      case window do
+        nil -> parts <> "; this model's context limit is unknown"
+        window -> parts <> " of a #{delimit(window)}-token window"
+      end
+
+    {label, detail}
+  end
+
+  @spec compact_tokens(non_neg_integer()) :: String.t()
+  defp compact_tokens(n) when n >= 1_000_000, do: trim_decimal(n / 1_000_000) <> "M"
+  defp compact_tokens(n) when n >= 1_000, do: trim_decimal(n / 1_000) <> "k"
+  defp compact_tokens(n), do: Integer.to_string(n)
+
+  @spec trim_decimal(float()) :: String.t()
+  defp trim_decimal(value) when value >= 10, do: Integer.to_string(trunc(value))
+
+  defp trim_decimal(value) do
+    rounded = Float.floor(value * 10) / 10
+
+    if rounded == trunc(rounded),
+      do: Integer.to_string(trunc(rounded)),
+      else: Float.to_string(rounded)
+  end
+
+  @spec delimit(non_neg_integer()) :: String.t()
+  defp delimit(n) do
+    n
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+    |> String.reverse()
   end
 
   # The resident root was admitted with this attempt's intent. Enumerating its
@@ -299,16 +377,22 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   # Key dispatch resolves CUA keys through one trie, a focused Vim composer's
-  # keys through the prompt (Enter runs the remedy), and other Vim keys through
-  # chat navigation (`r` runs it), so the hint follows the same facts.
-  @spec remedy_focus(atom(), atom(), UIState.t()) :: AgentScope.start_remedy_focus()
-  defp remedy_focus(:cua, _mode, _ui), do: :cua
+  # keys through the prompt (Enter runs the remedy, from Insert too while Enter
+  # sends), and other Vim keys through chat navigation (`r` runs it), so the hint
+  # follows the same facts.
+  @spec remedy_focus(MingaEditor.RenderPipeline.FrameIntent.t(), atom(), UIState.t()) ::
+          AgentScope.start_remedy_focus()
+  defp remedy_focus(%{editing_model: :cua}, _mode, _ui), do: :cua
 
-  defp remedy_focus(_vim, :insert, %UIState{panel: %Panel{input_focused: true}}),
-    do: :composer_insert
+  defp remedy_focus(
+         %{chat_enter_sends: false},
+         :insert,
+         %UIState{panel: %Panel{input_focused: true}}
+       ),
+       do: :composer_insert
 
-  defp remedy_focus(_vim, _mode, %UIState{panel: %Panel{input_focused: true}}), do: :composer
-  defp remedy_focus(_vim, _mode, %UIState{}), do: :chat
+  defp remedy_focus(_frame, _mode, %UIState{panel: %Panel{input_focused: true}}), do: :composer
+  defp remedy_focus(_frame, _mode, %UIState{}), do: :chat
 
   # The label and key hint come from the BEAM so no frontend authors remedy copy;
   # the hint is the key the Agent scope binds at the current focus.
@@ -333,11 +417,27 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp chat_status(_shell, _ui, {:failed, _reason, _remedy}, _conversation), do: :needs_you
   defp chat_status(_shell, _ui, _unavailable, _conversation), do: :idle
 
+  # A running or stopped turn may not have reported a model identity. Preserve
+  # known names and explicit resolver problems without claiming discovery.
+  @spec model_name(UIState.t(), atom()) :: String.t()
+  defp model_name(ui, status) when status in [:thinking, :tool_executing, :stopped] do
+    if UIState.model_resolving?(ui), do: "Model unknown", else: UIState.model_label(ui)
+  end
+
+  defp model_name(ui, _status), do: UIState.model_label(ui)
+
   # The composer has the keys only while it is focused and nothing (a picker, an
   # overlay) holds them above it.
   @spec composer_focused?(Context.t(), Panel.t()) :: boolean()
   defp composer_focused?(ctx, panel) do
     ctx.workspace.keymap_scope != :subagent_peek and panel.input_focused and
+      ctx.intent.frame.focus_owner.responder == :editor_view and
+      ctx.intent.frame.focus_owner.surface == :agent
+  end
+
+  @spec question_focused?(Context.t(), Panel.t()) :: boolean()
+  defp question_focused?(ctx, panel) do
+    ctx.workspace.keymap_scope == :agent and not panel.input_focused and
       ctx.intent.frame.focus_owner.responder == :editor_view and
       ctx.intent.frame.focus_owner.surface == :agent
   end
@@ -364,12 +464,22 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp focused_composer_hints(ctx, stoppable?, continuable?) do
     AgentScope.composer_key_hints(
       composer_focus(ctx.intent.frame.editing_model, ctx.workspace.editing.mode),
-      native_gui: MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
+      native_gui:
+        ctx.intent.frame.backend != :gtk and
+          MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
+      busy: busy?(ctx.intent.frame.shell_state),
+      enter_sends: ctx.intent.frame.chat_enter_sends,
+      ctrl_enter: ctx.intent.frame.ctrl_enter,
       working: stoppable?,
       stopped: continuable?,
       remedy: UIState.start_remedy(ctx.workspace.agent_ui) != nil
     )
   end
+
+  # ↩ queues exactly while the send command would queue (`MingaEditor.Commands.Agent.scope_send_or_queue/1`).
+  @spec busy?(term()) :: boolean()
+  defp busy?(shell_state),
+    do: MingaAgent.RuntimeState.busy?(TraditionalState.agent(shell_state).runtime)
 
   @spec composer_focus(atom(), atom()) :: AgentScope.composer_focus()
   defp composer_focus(:cua, _mode), do: :cua
@@ -398,15 +508,27 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp pending_approval(_approval, _session), do: nil
 
-  @spec pending_question(PendingQuestion.t() | nil, pid() | nil) ::
-          {pos_integer(), String.t()} | nil
-  defp pending_question(
-         %PendingQuestion{session: session, offer: offer, question: question},
-         session
-       ),
-       do: {offer, question.prompt}
+  @spec pending_question(
+          PendingQuestion.t() | nil,
+          pid() | nil,
+          boolean(),
+          MingaEditor.Agent.QueueSurface.t()
+        ) ::
+          Minga.RenderModel.UI.QuestionCard.t() | nil
+  defp pending_question(%PendingQuestion{session: session} = pending, session, focused, queue) do
+    card = PendingQuestion.card(pending, focused)
+    target = pending.target
 
-  defp pending_question(_question, _session), do: nil
+    case queue.contents do
+      %{queued_during_question: ^target} ->
+        %{card | queue_note: "Queued until you answer Minga's question"}
+
+      _ ->
+        card
+    end
+  end
+
+  defp pending_question(_question, _session, _focused, _queue), do: nil
 
   @spec bound_turn({pid(), {String.t(), String.t()}} | nil, pid() | nil) ::
           {String.t(), String.t()} | nil
@@ -447,34 +569,75 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec build_prompt_completion(MingaEditor.Agent.UIState.Panel.t()) :: PromptCompletion.t() | nil
   defp build_prompt_completion(%{mention_completion: %{candidates: candidates} = comp})
        when is_list(candidates) and candidates != [] do
-    {type, formatted_candidates} =
-      case comp[:slash_candidates] do
-        slash when is_list(slash) and slash != [] ->
-          {:slash, slash}
+    {type, rows} = completion_rows(comp)
 
-        _ ->
-          {:mention, candidates}
-      end
-
-    # The model inventory can exceed the wire count and available composer height.
-    # Keep a small moving window while the BEAM retains every searchable candidate.
-    start = if Map.has_key?(comp, :model_lookup), do: max(comp.selected - 7, 0), else: 0
-
-    formatted_candidates =
-      if Map.has_key?(comp, :model_lookup),
-        do: Enum.slice(formatted_candidates, start, 8),
-        else: formatted_candidates
+    # The BEAM keeps every candidate; the frontends get a moving window of at
+    # most `PromptCompletion.max_rows/0` rows that keeps the selection in view.
+    limit = PromptCompletion.max_rows()
+    start = max(comp.selected - (limit - 1), 0)
+    shown = Enum.slice(rows, start, limit)
 
     %PromptCompletion{
       type: type,
-      candidates: formatted_candidates,
+      candidates: shown,
       selected: comp.selected - start,
       anchor_line: comp.anchor_line,
-      anchor_col: comp.anchor_col
+      anchor_col: comp.anchor_col,
+      note: more_note(Map.get(comp, :total, 0) - Enum.count(shown))
+    }
+  end
+
+  # A bare `@` with no open, conversation or uncommitted files says how to go on.
+  defp build_prompt_completion(%{mention_completion: %{index: _, prefix: ""} = comp}) do
+    %PromptCompletion{
+      type: :mention,
+      anchor_line: comp.anchor_line,
+      anchor_col: comp.anchor_col,
+      note: "Type to search files"
     }
   end
 
   defp build_prompt_completion(_panel), do: nil
+
+  @spec more_note(integer()) :: String.t()
+  defp more_note(more) when more > 0, do: "+#{more} more"
+  defp more_note(_none), do: ""
+
+  # Slash rows insert `candidates` and show `slash_candidates`, index for index.
+  # A file row leads with the file name and follows with its directory.
+  @spec completion_rows(map()) :: {:mention | :slash, [PromptCompletion.Candidate.t()]}
+  defp completion_rows(%{slash_candidates: [_ | _] = labels, candidates: inserts}) do
+    rows =
+      Enum.zip_with(inserts, labels, fn insert, {label, description} ->
+        %PromptCompletion.Candidate{id: insert, name: label, detail: description}
+      end)
+
+    {:slash, rows}
+  end
+
+  defp completion_rows(%{candidates: paths} = comp),
+    do: {:mention, Enum.map(paths, &mention_row(&1, MentionCompletion.tag(comp, &1)))}
+
+  @spec mention_row(String.t(), MingaEditor.Agent.MentionRanking.tag()) ::
+          PromptCompletion.Candidate.t()
+  defp mention_row(id, tag) do
+    path = String.trim_trailing(id, "/")
+    name = if path == id, do: Path.basename(path), else: Path.basename(path) <> "/"
+    directory = Path.dirname(path)
+
+    %PromptCompletion.Candidate{
+      id: id,
+      name: name,
+      detail: if(directory == ".", do: "", else: directory),
+      tag: tag_word(tag)
+    }
+  end
+
+  @spec tag_word(MingaEditor.Agent.MentionRanking.tag()) :: String.t()
+  defp tag_word(:open), do: "open"
+  defp tag_word(:edited), do: "edited"
+  defp tag_word(:changed), do: "M"
+  defp tag_word(nil), do: ""
 
   @spec maybe_style_message(TranscriptProjection.Index.item(), approval() | nil) ::
           {pos_integer(), term()}
@@ -633,7 +796,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       # The card's headline: the question in the decision's words, from the admitted call.
       summary: ToolStep.question(approval.name, approval.args),
       preview_kind: preview.kind,
-      preview_lines: preview.lines
+      preview_lines: preview.lines,
+      access_lines: approval.offer.access_lines,
+      rule_text: approval.offer.rule_text,
+      actions: approval.offer.actions
     }
   end
 

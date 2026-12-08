@@ -9,6 +9,7 @@
 
 import MingaUI
 import AppKit
+import SwiftUI
 import os
 import Synchronization
 import MetalKit
@@ -82,6 +83,9 @@ final class EditorNSView: MTKView {
         let peekWindowID: UInt16?
         let peekComposerToken: String?
         let parentComposerPresentation: UInt64?
+        let questionOffer: UInt64?
+        let questionStep: UInt8?
+        let questionEditing: Bool
         let actMenuOfferID: UInt64?
         let tasksKeyOrigin: TasksKeyOrigin?
     }
@@ -121,10 +125,11 @@ final class EditorNSView: MTKView {
     private var lastMoveModifiers: UInt8 = 0
     private var lastPointerPoint: NSPoint?
 
-    /// Gutter hover state used for fold chevron visibility and range highlight.
+    /// Gutter hover state used for fold chevron visibility, range highlight, and twist owner tooltip.
     private var isMouseInGutter: Bool = false
     private var gutterHoverWindowId: UInt16?
     private var gutterHoverRowIndex: Int?
+    private var ribbonHoverToolTip: String?
 
     /// Current resize cursor pushed for split divider hover or drag.
     private var dividerCursorState: DividerCursorState = .none
@@ -243,8 +248,8 @@ final class EditorNSView: MTKView {
         if encoder.send(action) == .accepted { lastPromptFit = action }
     }
 
-    /// Border overlay shown during file drag-and-drop hover.
-    private var dropHighlightLayer: CAShapeLayer?
+    /// File drops, inline object capsules and their pointer state (#5297); the logic is in `EditorNSView+InlineObjects.swift`.
+    var inlineObjectState = EditorInlineObjectState()
 
     /// Status bar state from the BEAM. Used by the space leader key-chord logic to decide whether SPC is typed text or a leader key.
     var statusBarState: StatusBarState?
@@ -285,6 +290,7 @@ final class EditorNSView: MTKView {
     /// Stable virtual accessibility elements keyed by core, pane, and buffer lifetime.
     private var accessibilityPaneCache: [EditorAccessibilityIdentity: EditorPaneAccessibilityElement] = [:]
     private var accessibilityFileLabelCache: [EditorAccessibilityIdentity: EditorFileLabelAccessibilityElement] = [:]
+    private var mingaCursorButtons: [String: NSButton] = [:]
     private let accessibilityElementsSnapshot = AccessibilityElementsSnapshot()
     private var accessibilityProjections: [EditorAccessibilityProjection] = []
     private var accessibilityProjectionKey: AccessibilityProjectionKey?
@@ -716,7 +722,7 @@ final class EditorNSView: MTKView {
         dividerDragState = .none
         setDividerCursorState(.none)
         setLinkCursorActive(false)
-        hideDropHighlight()
+        resetInlineObjectInteraction()
     }
 
     /// Enables input only after replacement transport construction succeeds.
@@ -778,6 +784,8 @@ final class EditorNSView: MTKView {
         let connectionID = dispatcher.connectionID
         let presentationAvailabilityEpoch = presentationAvailabilityEpoch
         let textAttempt = dispatcher.textPresentationLeases.beginAttempt(committedSnapshot)
+        let inlineObjectOpacity = inlineObjectOpacities(
+            snapshot: committedSnapshot, composerShown: promptPlacement != nil, reduceMotion: !scrollAnimateEnabled)
         let submissionOutcome = coreTextRenderer.render(
             snapshot: committedSnapshot,
             fontManager: fontManager,
@@ -801,6 +809,8 @@ final class EditorNSView: MTKView {
             presentationWindowId: localScrollPresentation?.windowId,
             foldMotion: foldMotion,
             foldCapsuleHoverPoint: hoveredFoldCapsule.map { CGPoint(x: $0.midX, y: $0.midY) },
+            inlineObjectHover: inlineObjectState.hover,
+            inlineObjectOpacity: inlineObjectOpacity,
             promptPlacement: promptPlacement,
             presentationInputSeq: presentationInputSeq,
             latencyRecorder: dispatcher.latency,
@@ -836,6 +846,10 @@ final class EditorNSView: MTKView {
         }
         // A fold in motion draws its next step on the next vsync, until it reaches its final state.
         if foldTransition != nil, submissionOutcome == .submitted {
+            needsDisplay = true
+        }
+        // A capsule fading in draws its next step on the next vsync.
+        if inlineObjectState.fade.isAnimating, submissionOutcome == .submitted {
             needsDisplay = true
         }
         os_signpost(.event, log: renderLog, name: "DrawComplete")
@@ -921,9 +935,11 @@ final class EditorNSView: MTKView {
             clearFileLabelPointerState()
         }
         cancelIMECompositionIfTargetChanged()
+        updateMingaCursorButtons(geometry.mingaCursors, snapshot: snapshot)
         publishAccessibilityPresentationChanges()
         // A capsule the presented frame no longer draws there (opened at once, edited away) is no longer hovered.
         if let hovered = hoveredFoldCapsule, !geometry.foldCapsules.contains(hovered) { setFoldCapsuleHover(nil) }
+        reconcileInlineObjects(with: geometry)
         Task { @MainActor [weak self] in
             await Task.yield()
             guard let self else { return }
@@ -1109,7 +1125,7 @@ final class EditorNSView: MTKView {
         installWindowObserversIfNeeded(for: window)
         focusPolicy.attach(to: window)
 
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes(Self.draggedFileTypes)
 
         window.acceptsMouseMovedEvents = true
         updateTrackingArea()
@@ -1992,6 +2008,11 @@ final class EditorNSView: MTKView {
 
         if !ownsActMenu, focusOwner?.ownsOutputDrawer != true {
             dispatcher.previewAgentHelpNavigation(event, in: window)
+            let peek = dispatcher.guiState.subagentPeekState
+            if let pane = peek.metadata.pane, focusOwner?.ownsAgentConversation == true,
+               focusOwner?.windowID == UInt32(pane.windowID) {
+                peek.previewResultNavigation(event, in: window)
+            }
         }
 
         // Special keys outside composition bypass IME.
@@ -2186,6 +2207,8 @@ final class EditorNSView: MTKView {
         consumeLeftGestureTail = false
         leftMousePressActive = true
         focusPolicy.pointerReturnedToEditor()
+        // A capsule's click, remove button and drag are the object's, never a text click (#5297).
+        if beginInlineObjectPress(event) { return }
 
         let point = convert(event.locationInWindow, from: nil)
         let label = fileLabel(at: point)
@@ -2263,6 +2286,10 @@ final class EditorNSView: MTKView {
             leftMousePressActive = false
             return
         }
+        if endInlineObjectPress(event) {
+            leftMousePressActive = false
+            return
+        }
         guard !inLiveResize else { return }
         leftMousePressActive = false
         if isDraggingScrollIndicator {
@@ -2313,6 +2340,10 @@ final class EditorNSView: MTKView {
             return
         }
         if fileLabel(at: point) != nil {
+            consumeRightGestureTail = true
+            return
+        }
+        if inlineObjectSecondaryPress(at: point) {
             consumeRightGestureTail = true
             return
         }
@@ -2394,6 +2425,7 @@ final class EditorNSView: MTKView {
     override func mouseDragged(with event: NSEvent) {
         guard !consumeLeftGestureTail, !controlClickIsSecondary else { return }
         guard !inLiveResize else { return }
+        if continueInlineObjectPress(event) { return }
         if isDraggingScrollIndicator {
             let point = convert(event.locationInWindow, from: nil)
             updateThumbDragPresentation(atY: point.y)
@@ -2435,12 +2467,15 @@ final class EditorNSView: MTKView {
         }
         let divider = dividerHitState(at: point)
         let capsule = divider == .none ? editorPresentation?.geometry?.foldCapsuleHit(at: point) : nil
-        let pointerOnChrome = divider != .none || capsule != nil
+        let objectHover = divider == .none && capsule == nil ? inlineObjectHover(at: point) : nil
+        let pointerOnChrome = divider != .none || capsule != nil || objectHover != nil
         if pointerOnChrome { clearCommandHoverOnLeave() }
         // Pop the hand before the divider pushes its cursor; push it only after the divider popped.
         if capsule == nil { setFoldCapsuleHover(nil) }
+        if objectHover == nil { setInlineObjectHover(nil) }
         setDividerCursorState(divider)
         if capsule != nil { setFoldCapsuleHover(capsule) }
+        if objectHover != nil { setInlineObjectHover(objectHover) }
         updateGutterHover(at: point)
         if pointerOnChrome {
             clearMotionHistory()
@@ -2475,6 +2510,7 @@ final class EditorNSView: MTKView {
         }
         clearGutterHover()
         setFoldCapsuleHover(nil)
+        setInlineObjectHover(nil)
         if trackpadGesture == nil, scrollHorizontalWindowId == nil { resetSmoothScrollState() }
         super.mouseExited(with: event)
     }
@@ -3599,53 +3635,74 @@ final class EditorNSView: MTKView {
             .windowId
     }
 
-    /// Discrete mouse wheel: one event per click, no accumulation.
+    /// Discrete mouse wheel. AppKit reports a notched wheel's `scrollingDeltaY` in lines, already
+    /// scaled by the system scroll speed and wheel acceleration, and NSScrollView moves that many
+    /// lines. Minga does the same so a slow notch moves about one line and a fast spin moves many.
     private func handleDiscreteScroll(event: NSEvent, row: Int16, col: Int16, mods: UInt8) {
         if scrollTargetWindowId == nil {
             trackpadGesture = nil
         }
-        if event.scrollingDeltaY > 0 {
-            if encoder.send(.mouse(row: row, column: col, button: MOUSE_SCROLL_UP, modifiers: mods, eventType: MOUSE_PRESS, clickCount: 1)).wasAccepted {
-                seedDiscreteScrollAnimation(row: row, col: col, lineDelta: -1)
-            }
-        } else if event.scrollingDeltaY < 0 {
-            if encoder.send(.mouse(row: row, column: col, button: MOUSE_SCROLL_DOWN, modifiers: mods, eventType: MOUSE_PRESS, clickCount: 1)).wasAccepted {
-                seedDiscreteScrollAnimation(row: row, col: col, lineDelta: 1)
+        // AppKit's positive deltaY scrolls up; Minga's positive line delta scrolls down.
+        let lineDelta = -Self.discreteWheelLines(event.scrollingDeltaY)
+        if lineDelta != 0 {
+            if let windowID = smoothScrollTargetWindowId(row: row, col: col) {
+                let wire = Int16(clamping: lineDelta)
+                if encoder.send(.scrollBatch(windowID: windowID, deltaLines: wire, direction: wire > 0 ? 0 : 1)).wasAccepted {
+                    seedDiscreteScrollAnimation(row: row, col: col, lineDelta: Int(wire))
+                }
+            } else {
+                let button = lineDelta > 0 ? MOUSE_SCROLL_DOWN : MOUSE_SCROLL_UP
+                for _ in 0..<min(abs(lineDelta), Self.maxDiscreteWheelLines) {
+                    sendWheelMouse(button, row: row, col: col, mods: mods)
+                }
             }
         }
-        guard event.scrollingDeltaX != 0 else { return }
+        let columnDelta = Self.discreteWheelLines(event.scrollingDeltaX)
+        guard columnDelta != 0 else { return }
         if let windowID = smoothScrollTargetWindowId(row: row, col: col) {
             guard let content = dispatcher.committedEditorSnapshot?.content(for: windowID),
                   let scroll = content.scrollPresentation, scroll.canPanHorizontally, !scroll.isWrapped else { return }
             scrollHorizontalAnimator.cancel()
             scrollAccumulator.snapHorizontal()
-            let deltaX = event.scrollingDeltaX > 0 ? cellWidth : -cellWidth
-            applyHorizontalWheelDelta(deltaX, content: content, scroll: scroll)
+            applyHorizontalWheelDelta(CGFloat(columnDelta) * cellWidth, content: content, scroll: scroll)
         } else {
-            let button = event.scrollingDeltaX > 0 ? MOUSE_SCROLL_LEFT : MOUSE_SCROLL_RIGHT
-            sendWheelMouse(button, row: row, col: col, mods: mods)
+            let button = columnDelta > 0 ? MOUSE_SCROLL_LEFT : MOUSE_SCROLL_RIGHT
+            for _ in 0..<min(abs(columnDelta), Self.maxDiscreteWheelLines) {
+                sendWheelMouse(button, row: row, col: col, mods: mods)
+            }
         }
     }
 
-    /// Whether a discrete tick may seed a predicted line, given the boundary availability for the
-    /// target pane. A tick INTO a document edge (scroll up at the top, scroll down at the bottom)
-    /// seeds a line the BEAM can never commit: the eased residual decays to zero while
-    /// `scrollUnconfirmedLines` sticks at ±1, parking content one cell off-grid until the next
-    /// authoritative reset. Suppress the local prediction there; the scroll intent still sends, so
-    /// an at-boundary tick simply does nothing visually, matching reality. `before`/`after` mirror
-    /// `presentationScrollBoundaryAvailability`: `before` is content above (needed to scroll up,
-    /// `lineDelta < 0`), `after` is content below (needed to scroll down, `lineDelta > 0`).
-    nonisolated static func discreteTickSeedsPrediction(lineDelta: Int, boundaryBefore: Int, boundaryAfter: Int) -> Bool {
-        if lineDelta < 0 { return boundaryBefore > 0 }
-        if lineDelta > 0 { return boundaryAfter > 0 }
-        return false
+    /// Caps the per-event fallback for surfaces that take one wheel press per line.
+    nonisolated static let maxDiscreteWheelLines = 64
+
+    /// Lines (or columns) one notched-wheel event moves, signed like the AppKit delta. A notch always
+    /// moves at least one line, so a slow fractional notch is never swallowed; larger accelerated
+    /// deltas round to the nearest whole line.
+    nonisolated static func discreteWheelLines(_ delta: CGFloat) -> Int {
+        guard delta != 0, delta.isFinite else { return 0 }
+        let lines = max(1, Int(min(abs(delta), 32767).rounded(.toNearestOrAwayFromZero)))
+        return delta > 0 ? lines : -lines
+    }
+
+    /// How many lines of a discrete wheel event may be predicted locally in an unwrapped pane.
+    /// `before`/`after` come from `presentationScrollBoundaryAvailability`, which reports 0 or 1
+    /// (whether any content lies above or below), so the prediction is at most one line: the
+    /// first line eases on the frame the event arrives, and any further accelerated lines arrive
+    /// with the committed frame. A line into a document edge is never predicted, because the BEAM
+    /// can never commit it and the residual would park content off-grid. The scroll intent always
+    /// sends in full.
+    nonisolated static func discreteTickPrediction(lineDelta: Int, boundaryBefore: Int, boundaryAfter: Int) -> Int {
+        if lineDelta < 0 { return -min(-lineDelta, max(boundaryBefore, 0)) }
+        if lineDelta > 0 { return min(lineDelta, max(boundaryAfter, 0)) }
+        return 0
     }
 
     /// AC3: eases a discrete-wheel line motion locally on the same frame it arrives instead of
-    /// teleporting at round-trip latency. The GUI scrolls exactly one line per wheel event
-    /// (`@gui_scroll_lines`), so a `lineDelta` of ±1 is seeded as a predicted unconfirmed line;
-    /// the draw loop reconciles it against the committed anchor and decays the residual to the
-    /// grid. The scroll intent already sent above is unchanged: the BEAM sees an identical report.
+    /// teleporting at round-trip latency. The predictable lines (wrapped panes measure them with
+    /// `wrappedScrollPrediction`; unwrapped panes predict at most one) are seeded as unconfirmed
+    /// lines; the draw loop reconciles them against the committed anchor and decays the residual to
+    /// the grid. The scroll intent already sent above is unchanged.
     private func seedDiscreteScrollAnimation(row: Int16, col: Int16, lineDelta: Int) {
         guard scrollAnimateEnabled, !isSelectionDragActive else { return }
         // Never fight a live trackpad gesture; discrete and precise input are mutually exclusive.
@@ -3672,10 +3729,10 @@ final class EditorNSView: MTKView {
             let boundary = Self.presentationScrollBoundaryAvailability(
                 for: windowContent, scrollPresentation: windowContent?.scrollPresentation
             )
-            guard Self.discreteTickSeedsPrediction(
+            reachable = Self.discreteTickPrediction(
                 lineDelta: lineDelta, boundaryBefore: boundary.before, boundaryAfter: boundary.after
-            ) else { return }
-            reachable = lineDelta
+            )
+            guard reachable != 0 else { return }
         }
 
         // A discrete tick supersedes an elastic rebound. Clear it before seeding the settle so a
@@ -3797,6 +3854,7 @@ final class EditorNSView: MTKView {
         }
         let chat = dispatcher.guiState.agentChatState
         let parentComposerOwnsText = chat.visible && chat.promptFocused && chat.promptPresentation != 0
+        let question = chat.visible && chat.question?.focused == true ? chat.question : nil
         let documentPresentation = surface.flatMap { surface -> UInt64? in
             guard focusOwner?.surface == 0, minibufferMode == nil, !parentComposerOwnsText, peek == nil,
                   focusOwner?.windowID == UInt32(surface.windowId),
@@ -3817,6 +3875,9 @@ final class EditorNSView: MTKView {
             peekWindowID: peek?.windowID,
             peekComposerToken: peek?.token,
             parentComposerPresentation: parentComposerOwnsText ? chat.promptPresentation : nil,
+            questionOffer: question?.offer,
+            questionStep: question?.step,
+            questionEditing: question?.editing == true,
             actMenuOfferID: actMenuOfferID,
             tasksKeyOrigin: tasksKeyOrigin
         )
@@ -3872,6 +3933,7 @@ final class EditorNSView: MTKView {
         guard let owner = focusPolicy.focusOwnerState.decodedOwner, owner.ownsAgentConversation,
               owner.windowID == UInt32(peek.metadata.parentWindowID), peek.metadata.parentWindowID != 0,
               gui.agentChatState.visible, !gui.agentChatState.promptFocused,
+              gui.agentChatState.question?.focused != true,
               !gui.whichKeyState.visible else { return false }
         if codepoint == 9 { return peek.selectNextVisibleStep() }
         guard let token = peek.visibleSelectedStep else { return false }
@@ -3899,21 +3961,25 @@ final class EditorNSView: MTKView {
         }
     }
 
+    /// Hit-tests the same native bounds the Review pane is placed in, including the remainder after the fitted grid.
     private func reviewPane(at point: NSPoint) -> TaskReviewPane? {
-        dispatcher.guiState.taskReviewPaneState.panes.first { pane in
-            guard let rect = pane.content.paneGeometry?.totalRect else { return false }
-            return CGRect(x: CGFloat(rect.col) * cellWidth, y: CGFloat(rect.row) * effectiveCellHeight,
-                          width: CGFloat(rect.width) * cellWidth, height: CGFloat(rect.height) * effectiveCellHeight)
-                .contains(point)
+        let gui = dispatcher.guiState
+        guard let placement = gui.agentChatState.conversationPaneGeometry else { return nil }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0
+        return gui.taskReviewPaneState.panes.first { pane in
+            pane.frame(in: placement, viewport: bounds.size, displayScale: scale)?.contains(point) ?? false
         }
     }
 
     private var focusedReviewDecisionWindowID: UInt16? {
-        guard dispatcher.guiState.statusBarState.mode == .normal,
+        let gui = dispatcher.guiState
+        guard gui.statusBarState.mode == .normal,
+              gui.statusBarState.pendingKeys.isEmpty, !gui.whichKeyState.visible,
               let owner = focusPolicy.focusOwnerState.decodedOwner,
               owner.responderKind == .editorView, owner.surface == 0,
               let windowID = UInt16(exactly: owner.windowID),
-              dispatcher.guiState.taskReviewPaneState.panes.contains(where: { $0.id == windowID }) else { return nil }
+              let pane = gui.taskReviewPaneState.panes.first(where: { $0.id == windowID }),
+              !pane.document.nodes.values.contains(where: { $0.kind == .emptyAction }) else { return nil }
         return windowID
     }
 
@@ -4010,6 +4076,7 @@ final class EditorNSView: MTKView {
     private func spaceLeaderShouldTreatSpaceLiterally() -> Bool {
         if Self.statusModeUsesLiteralSpace(statusMode: statusBarState?.mode) { return true }
         if dispatcher.guiState.subagentPeekState.metadata.pane?.editing == true { return true }
+        if dispatcher.guiState.agentChatState.question?.focused == true { return true }
         return optimisticTextInputMode
     }
 
@@ -4177,6 +4244,11 @@ final class EditorNSView: MTKView {
     }
 
     private func updateGutterHover(at point: NSPoint) {
+        let ribbonTip = editorPresentation?.geometry?.ribbonHeadLabel(at: point)
+        if ribbonTip != ribbonHoverToolTip {
+            ribbonHoverToolTip = ribbonTip
+            toolTip = ribbonTip
+        }
         let hit = resolvedGutterHit(at: point)
         let nextInGutter = hit != nil
         let nextWindowId = hit?.gutter.windowId
@@ -4201,6 +4273,10 @@ final class EditorNSView: MTKView {
     }
 
     private func clearGutterHover() {
+        if ribbonHoverToolTip != nil {
+            ribbonHoverToolTip = nil
+            toolTip = nil
+        }
         guard isMouseInGutter || gutterHoverWindowId != nil || gutterHoverRowIndex != nil else { return }
         isMouseInGutter = false
         gutterHoverWindowId = nil
@@ -4483,6 +4559,57 @@ final class EditorNSView: MTKView {
         if dividerDragState == .none { setDividerCursorState(.none) }
         clearGutterHover()
         setLinkCursorActive(false)
+    }
+
+    private func mingaCursorKey(for mark: PresentedEditorGeometry.MingaCursor) -> String {
+        "\(mark.windowID):\(mark.cursor.target)"
+    }
+
+    private func updateMingaCursorButtons(_ marks: [PresentedEditorGeometry.MingaCursor], snapshot: CommittedEditorSnapshot) {
+        let shown = Set(marks.map(mingaCursorKey(for:)))
+        for id in mingaCursorButtons.keys where !shown.contains(id) {
+            mingaCursorButtons.removeValue(forKey: id)?.removeFromSuperview()
+        }
+        // The chip draws Minga's design token role on the editor surface; before a theme arrives, use the system accent.
+        let ink = snapshot.themeColors.map { NSColor($0.roleColor(.minga)) } ?? .controlAccentColor
+        let label = snapshot.themeColors.map { NSColor($0.roleColor(.surface)) } ?? .textBackgroundColor
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.alignment = .center
+        for mark in marks {
+            let key = mingaCursorKey(for: mark)
+            let button: NSButton
+            if let existing = mingaCursorButtons[key] {
+                button = existing
+            } else {
+                button = NSButton(frame: mark.label)
+                button.isBordered = false
+                button.refusesFirstResponder = true
+                button.wantsLayer = true
+                button.layer?.cornerRadius = Radius.sm
+                button.lineBreakMode = .byTruncatingTail
+                button.target = self
+                button.action = #selector(openMingaCursor(_:))
+                addSubview(button)
+                mingaCursorButtons[key] = button
+            }
+            button.frame = mark.label
+            button.layer?.backgroundColor = ink.cgColor
+            let chipText = mark.cursor.label.isEmpty ? "Minga" : mark.cursor.label
+            button.attributedTitle = NSAttributedString(string: chipText, attributes: [
+                .font: NSFont.systemFont(ofSize: Typography.Step.small.rawValue),
+                .foregroundColor: label,
+                .paragraphStyle: paragraph
+            ])
+            button.identifier = NSUserInterfaceItemIdentifier(mark.cursor.target)
+            button.toolTip = mark.cursor.title
+            button.setAccessibilityLabel("Minga editing: \(mark.cursor.title)")
+        }
+    }
+
+    @objc private func openMingaCursor(_ sender: NSButton) {
+        guard let target = sender.identifier?.rawValue else { return }
+        encoder.send(.executeCommand(name: target))
     }
 
     private func hitRegion(at point: NSPoint, kind: GUIHitRegion.Kind) -> GUIHitRegion? {
@@ -4831,6 +4958,7 @@ extension EditorNSView {
             if let label = accessibilityFileLabelCache[pane.identity] { children.append(label) }
             children.append(pane)
         }
+        children.append(contentsOf: mingaCursorButtons.values.map { $0 as Any })
         return children
     }
 
@@ -4937,6 +5065,9 @@ extension EditorNSView {
             accessibilityPaneCache[projection.identity] = element
             return element
         }
+        for element in paneElements {
+            element.setInlineObjectChildren(inlineObjectAccessibilityElements(windowID: element.identity.windowID, parent: element))
+        }
         updateAccessibilityFocusedElement(paneElements)
         return paneElements
     }
@@ -5014,6 +5145,8 @@ extension EditorNSView {
     }
 
     private func invalidateAccessibilityConnection() {
+        for button in mingaCursorButtons.values { button.removeFromSuperview() }
+        mingaCursorButtons.removeAll()
         for element in accessibilityPaneCache.values {
             element.invalidate()
         }
@@ -5061,60 +5194,3 @@ extension EditorNSView {
     }
 }
 
-// MARK: - Drag and drop
-
-extension EditorNSView {
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard sender.draggingPasteboard.canReadObject(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) else {
-            return []
-        }
-        showDropHighlight()
-        return .copy
-    }
-
-    override func draggingExited(_ sender: NSDraggingInfo?) {
-        hideDropHighlight()
-    }
-
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        hideDropHighlight()
-
-        guard let urls = sender.draggingPasteboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL], !urls.isEmpty else {
-            return false
-        }
-
-        for url in urls {
-            encoder.send(.openFile(path: url.path))
-        }
-
-        focusPolicy.fileDropDidComplete()
-        return true
-    }
-
-    private func showDropHighlight() {
-        guard dropHighlightLayer == nil, let metalLayer = layer else { return }
-        let highlight = CAShapeLayer()
-        highlight.path = CGPath(
-            roundedRect: bounds.insetBy(dx: 2, dy: 2),
-            cornerWidth: 6,
-            cornerHeight: 6,
-            transform: nil
-        )
-        highlight.strokeColor = NSColor.controlAccentColor.cgColor
-        highlight.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor
-        highlight.lineWidth = 3
-        metalLayer.addSublayer(highlight)
-        dropHighlightLayer = highlight
-    }
-
-    private func hideDropHighlight() {
-        dropHighlightLayer?.removeFromSuperlayer()
-        dropHighlightLayer = nil
-    }
-}

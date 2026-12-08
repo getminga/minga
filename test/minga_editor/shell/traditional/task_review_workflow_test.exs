@@ -281,6 +281,56 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {[], nil, {1, 1, _}} = Buffer.task_review_entries(buffer, @task)
   end
 
+  test "a captured Reject key continues the pending New conversation leader without deciding the change",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "a")
+    {state, _, _, _} = open_review(state)
+    action = key_action(state, :task_review_reject)
+
+    started =
+      state
+      |> Router.route_key(?\s, 0)
+      |> Router.route_key(?a, 0)
+      |> GuiActionHandler.dispatch(action)
+
+    refute PromptUI.open?(started)
+    assert is_binary(Conversations.focused_id(started))
+    refute Conversations.focused_id(started) == Conversations.focused_id(state)
+    assert Buffer.content(buffer) == @first
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+  end
+
+  test "a captured Reject is ordinary input during a terminal CUA space leader",
+       %{state: state, buffer: buffer, options: options} do
+    state = %{
+      state
+      | interaction: Interaction.new(editing_model: :cua, options_server: options),
+        frontend: Frontend.new(backend: :tui, rendering: :disabled)
+    }
+
+    change(buffer, @first, "a")
+    {state, _, _, _} = open_review(state)
+    action = key_action(state, :task_review_reject)
+
+    pending = Router.route_key(state, ?\s, 0)
+    assert MingaEditor.Input.CUA.TUISpaceLeader.pending?(pending)
+    continued = GuiActionHandler.dispatch(pending, action)
+    refute MingaEditor.Input.CUA.TUISpaceLeader.pending?(continued)
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    started =
+      continued
+      |> Router.route_key(?\s, 0)
+      |> Router.route_key(?a, 0)
+      |> GuiActionHandler.dispatch(action)
+
+    refute PromptUI.open?(started)
+    assert is_binary(Conversations.focused_id(started))
+    refute Conversations.focused_id(started) == Conversations.focused_id(continued)
+    assert Buffer.content(buffer) == @first
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+  end
+
   test "painted selection and fresh actions decide only the offered unit, ignoring stale or blank fields",
        %{state: state, buffer: buffer} do
     change(buffer, @first, "a")
@@ -383,6 +433,39 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {reconnected, ^review, _, _} = open_review(connect(refreshed))
     {model, _} = TaskReviewWorkflow.focused(reconnected)
     assert {^first, _, {0, 0}, _, _} = TaskReview.selected(model)
+  end
+
+  test "an empty Review opens in the sidebar before its file and stays there as work arrives and is decided",
+       %{state: state, buffer: buffer} do
+    {state, review, window, source} = open_review(state)
+    assert Buffer.content(review) =~ "Nothing to review."
+
+    assert {:split, :vertical, {:leaf, ^window}, {:leaf, ^source}, _} =
+             state.workspace.windows.tree
+
+    tree = state.workspace.windows.tree
+
+    change(buffer, @first, "one")
+
+    arrived =
+      state
+      |> TaskReviewWorkflow.timeline_edited()
+      |> finish(:refresh)
+      |> settle()
+
+    refute Buffer.content(review) =~ "Nothing to review."
+    assert arrived.workspace.windows.tree == tree
+
+    decided =
+      arrived
+      |> TaskReviewWorkflow.navigate(:next)
+      |> settle()
+      |> decision(:task_review_keep)
+      |> finish(:decide)
+      |> settle()
+
+    assert {[], _, _} = Buffer.task_review_entries(buffer, @task)
+    assert decided.workspace.windows.tree == tree
   end
 
   test "closing invalidates an admitted reopen even when focus returns to the same file", %{
@@ -976,6 +1059,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     test "native Review #{origin} offers recovery for its captured source, never a replaced pane",
          %{state: state, buffer: buffer, dir: dir} do
       state = with_frontend(state, :native_gui)
+      # The test's private directory may itself be inside the Minga checkout.
+      File.write!(Path.join(dir, "mix.exs"), "")
       edit(buffer, @first, "a")
       uri = SyncServer.path_to_uri(Buffer.file_path(buffer))
 
@@ -994,10 +1079,18 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
       lsp =
         MingaEditor.State.LSP.update_server_status(state.lsp, %Events.LspStatusEvent{
-          name: :review_source_checker,
+          name: :expert,
           uri: SyncServer.path_to_uri(dir),
           status: :crashed,
           failure: {:server_exited, 1}
+        })
+
+      lsp =
+        MingaEditor.State.LSP.update_server_status(lsp, %Events.LspStatusEvent{
+          name: :expert,
+          uri: SyncServer.path_to_uri(Path.join(dir, "unrelated")),
+          status: :crashed,
+          failure: {:server_exited, 99}
         })
 
       opened = DiagnosticsDrawerWorkflow.open(%{state | lsp: lsp})
@@ -1030,7 +1123,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
       drawer = TraditionalState.diagnostics_drawer(current.shell_runtime.state)
       assert {offer, {}} = DiagnosticsDrawer.publication(drawer)
-      assert {_, [_, {:lsp_info, "Show what ran"}], _} = DiagnosticsDrawer.recovery(drawer)
+      assert {_, _, [_, {:lsp_info, "Show what ran"}], _} = DiagnosticsDrawer.recovery(drawer)
       assert DiagnosticsDrawerWorkflow.focused?(current)
       replaced = replace_source(current, source, buffer)
       assert DiagnosticsDrawerWorkflow.click(replaced, offer, {:remedy, :lsp_info}) == replaced
@@ -1045,6 +1138,14 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
             )
 
       assert MingaEditor.FocusOwner.derive(recovered).surface == :hover_popup
+
+      text =
+        Enum.map_join(recovered.shell_runtime.state.hover_popup.content_lines, "\n", fn
+          {segments, _type} -> Enum.map_join(segments, &elem(&1, 0))
+        end)
+
+      assert text =~ "{:server_exited, 1}"
+      refute text =~ "{:server_exited, 99}"
       assert recovered.workspace.buffers.active == review
       refute DiagnosticsDrawerWorkflow.focused?(recovered)
       closed = Router.route_key(recovered, ?q, 0)
@@ -1326,5 +1427,56 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
       :ok -> finalize_candidate(state, outcome)
       {:error, :not_pending} -> state
     end
+  end
+
+  test "review header tracks whether multiple agents have pending changes in the workspace", %{
+    state: state,
+    buffer: buffer
+  } do
+    tasks =
+      MingaEditor.Agent.Tasks.new()
+      |> MingaEditor.Agent.Tasks.follow(self(), 1, session_id: @task, title: "Fix auth lookup")
+
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+    change(buffer, @first, "one")
+    {single_state, _single_review, _, _} = open_review(state)
+
+    assert Enum.any?(TaskReviewWorkflow.frame_labels(single_state.workspace), fn {_win,
+                                                                                  {title, _, _}} ->
+             title == "*minga-review*  Review"
+           end)
+
+    single_ui = MingaEditor.RenderModel.UI.TaskReviewBuilder.build(single_state.workspace)
+    single_header = hd(single_ui.nodes)
+    assert Enum.map(single_header.fields, & &1.text) == ["*minga-review*", " · SPC a r"]
+
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(
+               buffer,
+               Buffer.version(buffer),
+               {2, 0},
+               5,
+               "THREE",
+               Minga.Buffer.EditSource.minga("other-task", "THREE")
+             )
+
+    multi_state =
+      single_state
+      |> TaskReviewWorkflow.source_changed(source_event(buffer))
+      |> settle()
+
+    assert Enum.any?(TaskReviewWorkflow.frame_labels(multi_state.workspace), fn {_win,
+                                                                                 {title, _, _}} ->
+             title == "*minga-review* · Fix auth lookup  Review"
+           end)
+
+    multi_ui = MingaEditor.RenderModel.UI.TaskReviewBuilder.build(multi_state.workspace)
+    multi_header = hd(multi_ui.nodes)
+
+    assert Enum.map(multi_header.fields, & &1.text) == [
+             "*minga-review*",
+             " · Fix auth lookup",
+             " · SPC a r"
+           ]
   end
 end

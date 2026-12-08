@@ -143,6 +143,9 @@ defmodule Minga.Command.ParserTest do
         {"safe-mode?", {:safe_mode_status, []}},
         {"safe-mode", {:safe_mode_status, []}},
         {"terminal", {:terminal, []}},
+        {"mcp-stop", {:mcp_stop, []}},
+        {"mcp-setup", {:mcp_setup, []}},
+        {"mcp-doctor", {:mcp_doctor, []}},
         {"reload-highlights", {:reload_highlights, []}},
         {"rh", {:reload_highlights, []}}
       ])

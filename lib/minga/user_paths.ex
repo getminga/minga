@@ -1,5 +1,5 @@
 defmodule Minga.UserPaths do
-  @moduledoc "Runtime roots for Minga's per-user config and data."
+  @moduledoc "Runtime roots for Minga's per-user config, data and cache."
 
   @doc "Returns the config directory, or `nil` when no user home is available."
   @spec config_dir() :: String.t() | nil
@@ -18,6 +18,20 @@ defmodule Minga.UserPaths do
   @spec data_dir() :: String.t()
   def data_dir do
     root = absolute_env("XDG_DATA_HOME") || Path.expand("~/.local/share")
+    Path.join(root, "minga")
+  end
+
+  @doc "Returns the cache directory, for files Minga can delete and make again at any time."
+  @spec cache_dir() :: String.t()
+  def cache_dir do
+    root = absolute_env("XDG_CACHE_HOME") || Path.expand("~/.cache")
+    Path.join(root, "minga")
+  end
+
+  @doc "Returns the state directory."
+  @spec state_dir() :: String.t()
+  def state_dir do
+    root = absolute_env("XDG_STATE_HOME") || Path.expand("~/.local/state")
     Path.join(root, "minga")
   end
 

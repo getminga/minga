@@ -41,6 +41,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:safe_mode) => boolean(),
           :file_name => String.t(),
           optional(:compact_file_name) => String.t() | nil,
+          optional(:result_list_hint) => MingaEditor.ResultListWorkflow.discovery() | nil,
           :filetype => atom(),
           optional(:queue_focused?) => boolean(),
           :dirty_marker => String.t(),
@@ -72,6 +73,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:plan_limit) => MingaEditor.StatusBar.PlanLimit.t() | nil,
           optional(:needs_you_count) => non_neg_integer(),
           optional(:unreviewed_count) => non_neg_integer(),
+          optional(:minga_queued_count) => non_neg_integer(),
           optional(:review) =>
             {Tokens.state_id() | nil, non_neg_integer(), :review | :source} | nil,
           optional(:minga_id) => String.t() | nil,
@@ -80,16 +82,20 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:minga_detail) => String.t() | nil,
           optional(:conversation_focus?) => boolean(),
           optional(:source_caret?) => boolean(),
+          optional(:prompt_focus?) => boolean(),
           optional(:minga_progress) => {non_neg_integer(), pos_integer()} | nil,
           optional(:minga_file) => String.t() | nil,
           optional(:minga_here?) => boolean(),
           optional(:change_position) => {pos_integer(), pos_integer()} | nil,
           optional(:change_target) => Segment.review_target() | nil,
+          optional(:change_key) => String.t(),
           optional(:failed_language_servers) => [String.t()],
           optional(:config_problem) => String.t() | nil,
+          optional(:remote_upgrade_required) => [String.t()],
           optional(:keymap_server) => Minga.Keymap.server(),
           optional(:key_hints?) => boolean(),
-          optional(:commands_key?) => boolean()
+          optional(:commands_key?) => boolean(),
+          optional(:mcp_mode) => :read_only | :sessions | nil
         }
 
   @type render_segment :: ModelineSegment.render_segment()
@@ -123,7 +129,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @drop_warnings 6
 
   # The designed key of each clickable segment; the click runs whatever that key runs.
-  @needs_you_keys ~k(a a)
+  @needs_you_keys ~k(a l)
   @file_keys ~k(,)
   @minga_keys ~k(a v)
   @diagnostics_keys ~k(c x)
@@ -434,6 +440,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   defp render_segment(:selection, _ctx, _table), do: []
+  defp render_segment(:mcp, ctx, _table), do: mcp_segment(ctx)
+  defp render_segment(:remote_hosts, ctx, _table), do: remote_hosts_segment(ctx)
 
   defp render_segment(name, ctx, table) do
     case ModelineSegments.lookup(table, name) do
@@ -509,8 +517,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   @spec needs_you_label(pos_integer()) :: String.t()
-  defp needs_you_label(1), do: "1 task needs you"
-  defp needs_you_label(count), do: "#{count} tasks need you"
+  defp needs_you_label(1), do: "1 agent needs you"
+  defp needs_you_label(count), do: "#{count} agents need you"
 
   @spec file_segment(context()) :: [Segment.t()]
   defp file_segment(ctx) do
@@ -533,9 +541,26 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         label: if(unsaved?, do: "#{name}, unsaved", else: name)
       }
 
-      [with_leader_key(segment, ctx, @file_keys)]
+      [with_leader_key(segment, ctx, @file_keys) | result_list_hint(ctx)]
     end
   end
+
+  @spec result_list_hint(context()) :: [Segment.t()]
+  defp result_list_hint(%{data: %{result_list_hint: {hint, compact}}} = ctx) do
+    [
+      %Segment{
+        id: :result_list_hint,
+        text: hint,
+        fg: ctx.info_fg,
+        bg: ctx.bar_bg,
+        drop: @never,
+        compact: compact,
+        label: hint
+      }
+    ]
+  end
+
+  defp result_list_hint(_ctx), do: []
 
   # The position among Minga's changes in this file, while the cursor is inside one.
   # A displayed observation authorizes the same motion as ]h, from that cursor.
@@ -543,6 +568,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   defp change_segment(ctx) do
     case Map.get(ctx.data, :change_position) do
       {index, total} ->
+        target = Map.get(ctx.data, :change_target)
+
         [
           %Segment{
             id: :change,
@@ -550,9 +577,9 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
             fg: Theme.role_color(ctx.theme, :minga),
             bg: ctx.bar_bg,
             drop: @never,
-            target: Map.get(ctx.data, :change_target),
-            key: "]h",
-            label: change_label(Map.get(ctx.data, :change_target), index, total)
+            target: target,
+            key: Map.get(ctx.data, :change_key, ""),
+            label: change_label(ctx, target, index, total)
           }
         ]
 
@@ -561,11 +588,21 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
-  @spec change_label(Segment.review_target() | nil, pos_integer(), pos_integer()) :: String.t()
-  defp change_label({:task_review_selection, :task_review_next, _}, index, total),
+  @spec change_label(context(), Segment.review_target() | nil, pos_integer(), pos_integer()) ::
+          String.t()
+  defp change_label(_ctx, {:task_review_selection, :task_review_next, _}, index, total),
     do: "Next change (Minga's change #{index} of #{total})"
 
-  defp change_label(_target, index, total), do: "Minga's change #{index} of #{total}"
+  defp change_label(ctx, {:next_minga_change, _, _, _, _, _}, index, total) do
+    label = "Minga's change #{index} of #{total} · Inspect modeline for actions"
+
+    case Minga.Keymap.leader_keys_for(ctx.keymap_server, :inspect_modeline) do
+      keys when is_list(keys) -> String.trim(label <> " " <> key_hint(ctx, keys))
+      nil -> label
+    end
+  end
+
+  defp change_label(_ctx, _target, index, total), do: "Minga's change #{index} of #{total}"
 
   @spec git_segment(context()) :: [Segment.t()]
   defp git_segment(ctx) do
@@ -640,7 +677,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     progress = Map.get(ctx.data, :minga_progress)
     step = progress_text(progress)
     {where, where_label} = minga_where(state, ctx.data)
-    words = Enum.reject(["Minga", where, step, custom], &is_nil/1)
+    queued = queued_words(state, Map.get(ctx.data, :minga_queued_count, 0))
+    words = Enum.reject(["Minga", where, step, custom, if(queued, do: "· " <> queued)], &is_nil/1)
 
     segment = %Segment{
       id: :minga,
@@ -691,9 +729,25 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
      "#{count} #{plural(count, "file", "files")} to review in this project"}
   end
 
+  defp minga_where(:stopped, %{review: {:stopped, count, _focus}}) when count > 0 do
+    {"stopped · #{count} to review", "#{count} #{plural(count, "change", "changes")} to review"}
+  end
+
+  defp minga_where(:stopped, %{review: {:stopped, 0, _focus}}), do: {"stopped", nil}
+
+  defp minga_where(:stopped, %{unreviewed_count: count}) when count > 0 do
+    files = "#{count} #{plural(count, "file", "files")} to review"
+    {"stopped · #{files} in project", "#{files} in this project"}
+  end
+
   # Needs-you is spoken once, by its own segment: Minga's shows only its mark, in the needs-you role, and "Minga".
   defp minga_where(:needs_you, _data), do: {nil, nil}
   defp minga_where(state, _data), do: {String.downcase(Tokens.state_word(state)), nil}
+
+  @spec queued_words(Tokens.state_id(), non_neg_integer()) :: String.t() | nil
+  defp queued_words(:stopped, count) when count > 0, do: "#{count} queued, kept"
+  defp queued_words(:working, count) when count > 0, do: "#{count} queued"
+  defp queued_words(_state, _count), do: nil
 
   @spec custom_status_text(String.t() | nil) :: String.t() | nil
   defp custom_status_text(text) when is_binary(text) do
@@ -717,9 +771,18 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         ) :: String.t()
   defp minga_label(state, where, progress, data) do
     title = Map.get(data, :minga_title)
-    task = if title, do: "Task: #{title}"
+    task = if title, do: "Agent: #{title}"
 
-    [minga_state_label(state), task, Map.get(data, :minga_detail), where, step_label(progress)]
+    queued = queued_words(state, Map.get(data, :minga_queued_count, 0))
+
+    [
+      minga_state_label(state),
+      task,
+      Map.get(data, :minga_detail),
+      where,
+      queued,
+      step_label(progress)
+    ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(", ")
   end
@@ -843,6 +906,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @spec filetype_segment(context()) :: [Segment.t()]
   defp filetype_segment(%{data: %{conversation_focus?: true}}), do: []
   defp filetype_segment(%{data: %{source_caret?: false}}), do: []
+  # A focused prompt has no filetype; the covered source's menu must not act for it.
+  defp filetype_segment(%{data: %{prompt_focus?: true}}), do: []
 
   defp filetype_segment(%{data: %{review: {_, _, :review}, file_name: name}})
        when name in ["", "*minga-review*"],
@@ -941,6 +1006,52 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   defp indent_segment(_ctx), do: []
+
+  @spec mcp_segment(context()) :: [Segment.t()]
+  defp mcp_segment(ctx) do
+    case Map.get(ctx.data, :mcp_mode) do
+      :read_only ->
+        [
+          optional_segment(
+            ctx,
+            :mcp,
+            "MCP",
+            nil,
+            "MCP server active (read-only) · :mcp-stop to stop"
+          )
+        ]
+
+      :sessions ->
+        [
+          optional_segment(
+            ctx,
+            :mcp,
+            "MCP",
+            nil,
+            "MCP server active (sessions) · :mcp-stop to stop"
+          )
+        ]
+
+      nil ->
+        []
+    end
+  end
+
+  @spec remote_hosts_segment(context()) :: [Segment.t()]
+  defp remote_hosts_segment(ctx) do
+    case Map.get(ctx.data, :remote_upgrade_required, []) do
+      [] ->
+        []
+
+      hosts ->
+        Enum.map(hosts, fn host ->
+          %{
+            problem_segment(ctx, "#{host}: upgrade required", :agent_start_session_picker)
+            | state: :failed
+          }
+        end)
+    end
+  end
 
   @spec count_segment(context(), atom(), atom(), String.t(), atom(), String.t()) :: [Segment.t()]
   defp count_segment(ctx, id, key, letter, target, noun) do

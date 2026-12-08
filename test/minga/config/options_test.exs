@@ -31,6 +31,7 @@ defmodule Minga.Config.OptionsTest do
       assert Options.get(s, :autopair_block) == true
       assert Options.get(s, :scroll_margin) == 5
       assert Options.get(s, :agent_tool_approval) == :destructive
+      assert Options.get(s, :update_check) == true
 
       assert Options.all(s) == defaults_from_specs()
     end
@@ -52,6 +53,7 @@ defmodule Minga.Config.OptionsTest do
         {:modeline_left_segments, [:mode, :filename]},
         {:modeline_right_segments, []},
         {:agent_auto_context, false},
+        {:update_check, false},
         {:font_family, "Fira Code"},
         {:font_size, 16},
         {:font_ligatures, false},
@@ -86,6 +88,7 @@ defmodule Minga.Config.OptionsTest do
         {:font_weight, 5, nil},
         {:font_ligatures, "yes", nil},
         {:agent_auto_context, :yes, nil},
+        {:update_check, "no", "boolean"},
         {:agent_mcp_servers, %{"name" => "local"}, "list of maps"},
         {:agent_destructive_tools, "shell", nil},
         {:agent_destructive_tools, [:shell, :write_file], nil}
@@ -264,7 +267,8 @@ defmodule Minga.Config.OptionsTest do
         "shell",
         "git_stage",
         "git_commit",
-        "rename"
+        "rename",
+        "set_worktree"
       ]
 
       assert Options.get(s, :agent_destructive_tools) == default_tools
@@ -405,6 +409,21 @@ defmodule Minga.Config.OptionsTest do
                "config.exs",
                "filetype :org"
              ]
+    end
+  end
+
+  describe "mcp_server option" do
+    test "defaults to :off and validates enum values", %{server: s} do
+      assert Options.default(:mcp_server) == :off
+      assert Options.get(s, :mcp_server) == :off
+      assert {:ok, :read_only} = Options.set(s, :mcp_server, :read_only)
+      assert {:ok, :sessions} = Options.set(s, :mcp_server, :sessions)
+      assert {:ok, :off} = Options.set(s, :mcp_server, :off)
+      assert {:error, _msg} = Options.set(s, :mcp_server, :invalid_mode)
+    end
+
+    test "default modeline_left_segments includes :mcp" do
+      assert :mcp in Options.default(:modeline_left_segments)
     end
   end
 end

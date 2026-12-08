@@ -9,6 +9,8 @@ public final class SubagentPeekState {
     public private(set) var metadata: Wire.SubagentPeek = .empty
     private(set) var stepsByEntryID: [Int: Wire.SubagentPeek.Step] = [:]
     public let transcript = AgentChatState()
+    // A weak attachment to the mounted result reader, never child/session state.
+    let resultScrollAttachment = AgentHelpScrollAttachment()
     public private(set) var selectedStep: String?
     @ObservationIgnored private var visibleSteps: Set<String> = []
 
@@ -24,6 +26,13 @@ public final class SubagentPeekState {
             metadata = next
         }
         if let source { transcript.publishTranscript(source) }
+    }
+
+    /// Previews page navigation in the mounted Result while the editor forwards the key to the BEAM.
+    public func previewResultNavigation(_ event: NSEvent, in window: NSWindow?) {
+        guard let pane = metadata.pane, pane.focused, !pane.editing, pane.hasResult,
+              event.keyCode == 116 || event.keyCode == 121 else { return }
+        resultScrollAttachment.previewNavigation(event, in: window)
     }
 
     func setVisible(_ token: String, _ visible: Bool) {
@@ -59,6 +68,7 @@ struct SubagentPeekView: View {
     let pane: Wire.SubagentPeek.Pane
     let transcript: AgentChatState
     let sendAction: ViewActionHandler<AgentChatView.Action>?
+    var resultScrollAttachment: AgentHelpScrollAttachment? = nil
     @Environment(\.themeColors) private var theme
     @State private var draftScrollerStyle = NSScroller.preferredScrollerStyle
 
@@ -77,12 +87,20 @@ struct SubagentPeekView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                Text("\(pane.parent) › \(pane.title)")
-                    .font(Typography.font(.emphasis, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    Text(pane.parent + " ›")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.agentMutedFg)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(pane.title)
+                        .font(Typography.font(.emphasis, weight: .semibold))
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help("\(pane.parent) › \(pane.title)")
                 Button { send(.close) } label: {
                     if inspecting {
                         Text("q Close").font(Typography.monospacedSmall).fixedSize()
@@ -147,7 +165,7 @@ struct SubagentPeekView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Brief")
-            .help("Toggle brief (za)")
+            .help(inspecting ? "Toggle brief (za)" : "Toggle brief")
             if pane.briefOpen { detail(pane.brief) }
 
             Button { send(.inspect) } label: {
@@ -162,7 +180,9 @@ struct SubagentPeekView: View {
             if pane.hasResult {
                 Divider()
                 Text("Result").font(Typography.font(.body, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                detail(pane.result)
+                detail(pane.result, scrollAttachment: resultScrollAttachment)
+                    .id(pane.token)
+                    .background(RoundedRectangle(cornerRadius: Radius.sm).fill(theme.roleColor(.done).opacity(0.12)))
             }
             composer
         }
@@ -174,13 +194,18 @@ struct SubagentPeekView: View {
         .accessibilityIdentifier("subagent-peek")
     }
 
-    private func detail(_ text: String) -> some View {
+    private func detail(_ text: String, scrollAttachment: AgentHelpScrollAttachment? = nil) -> some View {
         ScrollView(.vertical) {
             Text(text).textSelection(.enabled)
                 .font(Typography.font(.small))
                 .foregroundStyle(theme.agentSecondaryFg)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    if let scrollAttachment {
+                        AgentHelpScrollProbe(attachment: scrollAttachment)
+                    }
+                }
         }
         .defaultScrollAnchor(.top)
         .frame(minHeight: 44, maxHeight: 120)
@@ -211,7 +236,7 @@ struct SubagentPeekView: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Message this subagent")
-                .help("Message this subagent (i)")
+                .help(inspecting ? "Message this subagent (i)" : "Message this subagent")
             }
             if !pane.prompt.isEmpty || pane.editing {
                 ScrollViewReader { scroll in
@@ -252,6 +277,7 @@ struct SubagentPeekView: View {
         .padding(Spacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: Radius.sm).fill(theme.agentCodeBg))
+        .overlay(RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(pane.editing ? theme.roleColor(.focus) : theme.agentCodeBorder, lineWidth: 1))
     }
 
     private func draftLine(_ value: Substring, row: Int) -> some View {

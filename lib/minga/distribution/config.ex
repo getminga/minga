@@ -32,6 +32,95 @@ defmodule Minga.Distribution.Config do
     end
   end
 
+  @doc "Atomically inserts or updates a host entry in the default `servers.exs` with mode `0600` without clobbering existing hosts."
+  @spec upsert(server_entry()) :: :ok | {:error, term()}
+  def upsert(entry), do: upsert(default_path(), entry)
+
+  @doc "Atomically inserts or updates a host entry in `path` with mode `0600` without clobbering existing hosts."
+  @spec upsert(String.t(), server_entry()) :: :ok | {:error, term()}
+  def upsert(path, entry) when is_binary(path) do
+    with {:ok, normalized_entry} <- validate_single_entry(entry),
+         {:ok, existing} <- load_strict(path) do
+      updated = upsert_entry(existing, normalized_entry)
+      write_atomic_private(path, format_entries(updated))
+    end
+  end
+
+  @spec load_strict(String.t()) :: {:ok, [server_entry()]} | {:error, term()}
+  defp load_strict(path) do
+    if File.exists?(path) do
+      with {:ok, term} <- eval_config_file(path) do
+        validate_entries_strict(term)
+      end
+    else
+      {:ok, []}
+    end
+  end
+
+  @spec validate_entries_strict(term()) :: {:ok, [server_entry()]} | {:error, term()}
+  defp validate_entries_strict(entries) when is_list(entries) do
+    case Enum.reduce_while(entries, {:ok, []}, &validate_entry/2) do
+      {:ok, valid} -> {:ok, Enum.reverse(valid)}
+      {:error, message} -> {:error, {:malformed_config, message}}
+    end
+  end
+
+  defp validate_entries_strict(_other),
+    do: {:error, {:malformed_config, "expected a list of server maps"}}
+
+  @spec validate_single_entry(term()) :: {:ok, server_entry()} | {:error, term()}
+  defp validate_single_entry(%{name: name, node: node, cookie: cookie} = entry)
+       when is_binary(name) and name != "" and is_atom(node) and is_atom(cookie) do
+    case validate_entry(entry, {:ok, []}) do
+      {:cont, {:ok, [normalized]}} -> {:ok, normalized}
+      {:halt, {:error, message}} -> {:error, {:invalid_server_entry, message}}
+    end
+  end
+
+  defp validate_single_entry(entry) do
+    {:error, {:invalid_server_entry, inspect(redact_cookie(entry))}}
+  end
+
+  @spec upsert_entry([server_entry()], server_entry()) :: [server_entry()]
+  defp upsert_entry(entries, %{name: name} = entry) do
+    if Enum.any?(entries, &(&1.name == name)) do
+      Enum.map(entries, fn
+        %{name: ^name} -> entry
+        other -> other
+      end)
+    else
+      Enum.reverse([entry | Enum.reverse(entries)])
+    end
+  end
+
+  @spec format_entries([server_entry()]) :: String.t()
+  defp format_entries(entries) do
+    body =
+      Enum.map_join(entries, ",\n", fn %{name: name, node: node, cookie: cookie} ->
+        "  %{name: #{inspect(name)}, node: #{inspect(node)}, cookie: #{inspect(cookie)}}"
+      end)
+
+    "[\n#{body}\n]\n"
+  end
+
+  @spec write_atomic_private(String.t(), String.t()) :: :ok | {:error, term()}
+  defp write_atomic_private(path, content) do
+    dir = Path.dirname(path)
+    tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
+
+    with :ok <- File.mkdir_p(dir),
+         :ok <- File.write(tmp, ""),
+         :ok <- File.chmod(tmp, 0o600),
+         :ok <- File.write(tmp, content),
+         :ok <- File.rename(tmp, path) do
+      :ok
+    else
+      {:error, _reason} = error ->
+        File.rm(tmp)
+        error
+    end
+  end
+
   @spec eval_config_file(String.t()) :: {:ok, term()} | {:error, term()}
   defp eval_config_file(path) do
     {term, _binding} = Code.eval_file(path)

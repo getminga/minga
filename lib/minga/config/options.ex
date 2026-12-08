@@ -39,6 +39,7 @@ defmodule Minga.Config.Options do
   @type option_name ::
           :editing_model
           | :space_leader
+          | :chat_enter_sends
           | :tab_width
           | :line_numbers
           | :show_gutter_separator
@@ -71,10 +72,24 @@ defmodule Minga.Config.Options do
           | :agent_provider
           | :agent_model
           | :agent_thinking_level
+          | :agent_thinking_level_model_overrides
           | :agent_model_favorites
           | :agent_tool_approval
           | :agent_destructive_tools
           | :agent_tool_permissions
+          | :agent_sandbox_enabled
+          | :agent_sandbox_fail_if_unavailable
+          | :agent_allow_unsandboxed_commands
+          | :agent_sandbox_allow_all_unix_sockets
+          | :agent_sandbox_allow_local_binding
+          | :agent_sandbox_deny_read
+          | :agent_sandbox_allow_read
+          | :agent_sandbox_allow_write
+          | :agent_sandbox_deny_write
+          | :agent_sandbox_allow_mach_lookup
+          | :agent_sandbox_allow_unix_sockets
+          | :agent_sandbox_excluded_commands
+          | :agent_sandbox_credential_env_vars
           | :terminal_features
           | :agent_hooks
           | :agent_session_retention_days
@@ -95,8 +110,10 @@ defmodule Minga.Config.Options do
           | :agent_max_turns
           | :agent_max_cost
           | :agent_mcp_servers
-          | :agent_compaction_threshold
-          | :agent_compaction_keep_recent
+          | :agent_compaction
+          | :agent_compaction_reserve_tokens
+          | :agent_compaction_keep_recent_tokens
+          | :agent_compaction_model_overrides
           | :agent_approval_timeout
           | :agent_subagent_timeout
           | :agent_mention_max_file_size
@@ -141,6 +158,10 @@ defmodule Minga.Config.Options do
           | :resident_store_max_bytes
           | :agent_transcript_resident_max_bytes
           | :max_file_size
+          | :mcp_server
+          | :update_check
+          | :remote_auto_upgrade
+          | :remote_repo_roots
 
   @typedoc "Line number display style."
   @type line_number_style :: :hybrid | :absolute | :relative | :none
@@ -227,6 +248,8 @@ defmodule Minga.Config.Options do
      "Editing model used for text input and selection."},
     {:space_leader, {:enum, [:chord, :off]}, :chord,
      "How the Space key enters leader-key sequences in normal mode."},
+    {:chat_enter_sends, :boolean, true,
+     "Whether Enter sends from Insert mode in the Vim agent composer (Alt+Enter adds a new line). Set false for Enter to add a new line in Insert and send from Normal mode."},
     {:tab_width, :pos_integer, 2, "Number of spaces per tab stop."},
     {:line_numbers, {:enum, [:hybrid, :absolute, :relative, :none]}, :hybrid,
      "Line number style shown in the editor gutter."},
@@ -271,7 +294,9 @@ defmodule Minga.Config.Options do
        :parser,
        :background_agent,
        :plan_limit,
-       :merge_conflict
+       :merge_conflict,
+       :mcp,
+       :remote_hosts
      ], "Modeline segments shown on the left, in render order."},
     {:modeline_right_segments, :atom_list, [:filetype, :position],
      "Modeline segments shown on the right, in render order."},
@@ -293,6 +318,8 @@ defmodule Minga.Config.Options do
     {:agent_model, :string_or_nil, nil, "Default model used by new agent sessions."},
     {:agent_thinking_level, :string_or_nil, nil,
      "Default thinking level used by new agent sessions."},
+    {:agent_thinking_level_model_overrides, :map_or_nil, nil,
+     "Per-model thinking levels keyed by \"provider/model\"; switching to that model starts at its level."},
     {:agent_model_favorites, :string_list, [],
      "Stable model-route ids or legacy provider:model ids pinned to the top of the picker."},
     {:agent_tool_approval, {:enum, [:destructive, :all, :none]}, :destructive,
@@ -305,9 +332,36 @@ defmodule Minga.Config.Options do
        "shell",
        "git_stage",
        "git_commit",
-       "rename"
+       "rename",
+       "set_worktree"
      ], "Tool names treated as destructive for approval prompts."},
     {:agent_tool_permissions, :map_or_nil, nil, "Per-tool permission overrides for agent tools."},
+    {:agent_sandbox_enabled, :boolean, false,
+     "Run agent commands inside an OS sandbox (Claude Code's sandbox.enabled). Off runs them unconfined, as before."},
+    {:agent_sandbox_fail_if_unavailable, :boolean, false,
+     "With the sandbox on, refuse agent commands when it cannot start instead of warning once and running them unconfined through approval (Claude Code's sandbox.failIfUnavailable)."},
+    {:agent_allow_unsandboxed_commands, :boolean, true,
+     "With the sandbox on, let an agent command ask to run without the sandbox, through approval (Claude Code's sandbox.allowUnsandboxedCommands). False refuses those requests."},
+    {:agent_sandbox_deny_read, :string_list, [],
+     "Paths sandboxed commands cannot read (Claude Code's sandbox.filesystem.denyRead). Prefixes: / absolute, ~/ home, ./ project."},
+    {:agent_sandbox_allow_read, :string_list, [],
+     "Paths re-allowed for reading inside a denied region (sandbox.filesystem.allowRead)."},
+    {:agent_sandbox_allow_write, :string_list, [],
+     "Extra paths sandboxed commands can write, beyond the project and the per-user temp directory (sandbox.filesystem.allowWrite)."},
+    {:agent_sandbox_deny_write, :string_list, [],
+     "Paths sandboxed commands cannot write even inside a writable directory (sandbox.filesystem.denyWrite)."},
+    {:agent_sandbox_allow_mach_lookup, :string_list, [],
+     "macOS only: extra XPC/Mach service names sandboxed commands may look up (sandbox.network.allowMachLookup). Linux ignores it."},
+    {:agent_sandbox_allow_unix_sockets, :string_list, [],
+     "Unix socket paths sandboxed commands may connect to, such as the Docker socket (sandbox.network.allowUnixSockets). Commands cannot reach any other Unix socket. macOS only: Linux cannot filter sockets by path, so it ignores this list."},
+    {:agent_sandbox_allow_all_unix_sockets, :boolean, false,
+     "Let sandboxed commands use every Unix socket (sandbox.network.allowAllUnixSockets). On Linux this is the only way to open any."},
+    {:agent_sandbox_allow_local_binding, :boolean, false,
+     "macOS only: let sandboxed commands listen on localhost ports while network access is off (sandbox.network.allowLocalBinding). They still cannot connect to anything on localhost. Mix's compile lock (Elixir 1.18+) needs it. Linux ignores it: each command gets a private loopback where listening already works."},
+    {:agent_sandbox_excluded_commands, :string_list, [],
+     "Command patterns that run outside the sandbox through the normal approval flow, such as \"docker *\" (sandbox.excludedCommands)."},
+    {:agent_sandbox_credential_env_vars, :string_list, [],
+     "Environment variable names removed from sandboxed commands (sandbox.credentials.envVars with mode deny)."},
     {:terminal_features,
      {:atom_map, [:true_color, :styled_underlines, :underline_color], [:on, :off]}, %{},
      "Terminal features forced on or off, for a terminal Minga detects wrongly. Applies when Minga starts. See `:checkhealth terminal`."},
@@ -343,10 +397,14 @@ defmodule Minga.Config.Options do
     {:agent_max_turns, :pos_integer, 100, "Maximum number of turns allowed in an agent session."},
     {:agent_max_cost, :float_or_nil, nil, "Optional cost ceiling for an agent session."},
     {:agent_mcp_servers, :map_list, [], "MCP server definitions made available to the agent."},
-    {:agent_compaction_threshold, :float_or_nil, 0.8,
-     "Conversation-size threshold that triggers agent context compaction."},
-    {:agent_compaction_keep_recent, :pos_integer, 6,
-     "Number of recent conversation turns preserved during compaction."},
+    {:agent_compaction, :boolean, true,
+     "Compact the agent conversation automatically when its context estimate exceeds the model's window minus the reserve. /compact works either way."},
+    {:agent_compaction_reserve_tokens, :non_neg_integer, 16_384,
+     "Tokens kept free below the context window; automatic compaction runs when the estimate crosses into them."},
+    {:agent_compaction_keep_recent_tokens, :non_neg_integer, 20_000,
+     "About how many tokens of the most recent conversation compaction keeps verbatim."},
+    {:agent_compaction_model_overrides, :map_or_nil, nil,
+     "Per-model compaction settings keyed by \"provider/model\", each a map of reserve_tokens and keep_recent_tokens."},
     {:agent_approval_timeout, :pos_integer, 300_000,
      "Milliseconds before an agent approval prompt times out."},
     {:agent_subagent_timeout, :pos_integer, 300_000,
@@ -447,7 +505,15 @@ defmodule Minga.Config.Options do
     {:agent_transcript_resident_max_bytes, :pos_integer, 8_388_608,
      "Maximum encoded byte size of the resident agent-chat transcript (gui_agent_transcript 0x86). The semantic model builder selects a contiguous newest suffix above this cap, preserving every retained message whole and marking the stream truncated when older messages are omitted. A p95 code-heavy session is ~1-2 MB, well under the 8 MB default. Set higher only if very long sessions truncate."},
     {:max_file_size, :pos_integer, 10_485_760,
-     "Maximum file size in bytes Minga will open. Files larger than this show a text-only \"file too large\" surface instead of loading a buffer; the size is checked with a pre-read stat, so the gap buffer and tree-sitter parser never touch the content. Default 10 MB."}
+     "Maximum file size in bytes Minga will open. Files larger than this show a text-only \"file too large\" surface instead of loading a buffer; the size is checked with a pre-read stat, so the gap buffer and tree-sitter parser never touch the content. Default 10 MB."},
+    {:mcp_server, {:enum, [:off, :read_only, :sessions]}, :off,
+     "Opt-in BEAM MCP server mode (:off, :read_only, or :sessions). Always disabled in --minimal."},
+    {:update_check, :boolean, true,
+     "Whether installed Minga builds check periodically in the background for a newer release."},
+    {:remote_auto_upgrade, {:enum, [:prompt, :when_idle, :off]}, :prompt,
+     "How to handle version drift on connected remote hosts (:prompt, :when_idle, or :off)."},
+    {:remote_repo_roots, :string_list, [],
+     "Repository roots or workspace directories advertised by this host when acting as a remote Minga worker."}
   ]
   @valid_names Enum.map(@option_specs, &elem(&1, 0))
 

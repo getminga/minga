@@ -1,18 +1,18 @@
 
-   minga
-   ~/code/minga
+   minga ~/code/minga
    main · 11 changed
 
    Recent in this project
-   1   startup.ex  lib/minga_editor
+▌  1   startup.ex  lib/minga_editor
    2   render_content.go  go/tui/internal/ui
 
-   Minga tasks
+   Minga agents
    ◉ Add tests for the usage-limit classifier  Needs you
 
    Next
    SPC SPC Find a file
    SPC o p File tree
+
 
 
 

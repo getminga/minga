@@ -13,7 +13,6 @@ defmodule MingaEditor.Agent.UIState do
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Agent.QueueSurface
   alias MingaEditor.Agent.ConnectionPrompt
-  alias MingaEditor.Agent.UIState.Compaction
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.EditTimeline
   alias MingaEditor.Agent.StartFailure
@@ -36,7 +35,6 @@ defmodule MingaEditor.Agent.UIState do
           panel: Panel.t(),
           edit_timeline: EditTimeline.t(),
           activity: Activity.t(),
-          compaction: Compaction.t(),
           toast: toast() | nil,
           toast_queue: :queue.queue(toast()) | nil,
           draft_save: MingaEditor.Agent.DraftSave.t() | nil,
@@ -49,7 +47,6 @@ defmodule MingaEditor.Agent.UIState do
   defstruct panel: %Panel{},
             edit_timeline: EditTimeline.new(),
             activity: Activity.new(),
-            compaction: Compaction.new(),
             toast: nil,
             toast_queue: nil,
             draft_save: nil,
@@ -136,6 +133,13 @@ defmodule MingaEditor.Agent.UIState do
 
   def model_label(%__MODULE__{chat_lifecycle: {:conversation, _session}, panel: panel}),
     do: Panel.chat_model_label(panel)
+
+  @doc "Whether a live conversation is still resolving its model identity, so its label is a placeholder rather than a model."
+  @spec model_resolving?(t()) :: boolean()
+  def model_resolving?(%__MODULE__{chat_lifecycle: {:conversation, _session}, panel: panel}),
+    do: Panel.model_resolving?(panel)
+
+  def model_resolving?(%__MODULE__{}), do: false
 
   @doc "The failure the tab shows when its start failed, otherwise nil."
   @spec start_failure(t()) :: StartFailure.t() | nil
@@ -311,10 +315,76 @@ defmodule MingaEditor.Agent.UIState do
     %{state | panel: Panel.follow_prompt_cursor(%{panel | history_index: -1})}
   end
 
-  @doc "Resets prompt history selection and collapsed-paste metadata."
+  @doc "Resets prompt history selection, collapsed-paste metadata and the draft's images, as a send or clear does."
   @spec reset_prompt_metadata(t()) :: t()
   def reset_prompt_metadata(%__MODULE__{panel: panel} = state) do
-    %{state | panel: %{panel | history_index: -1, pasted_blocks: []}}
+    %{
+      state
+      | panel: %{
+          panel
+          | history_index: -1,
+            pasted_blocks: [],
+            draft_images: MingaAgent.DraftImages.reset(panel.draft_images)
+        }
+    }
+  end
+
+  @doc "Takes fresh object ids for images about to be attached. They are used up even if the attach fails."
+  @spec reserve_draft_images(t(), pos_integer()) ::
+          {[MingaAgent.DraftImages.object_id()], t()} | :exhausted
+  def reserve_draft_images(%__MODULE__{panel: panel} = state, count) do
+    case MingaAgent.DraftImages.reserve(panel.draft_images, count) do
+      {ids, images} -> {ids, %{state | panel: %{panel | draft_images: images}}}
+      :exhausted -> :exhausted
+    end
+  end
+
+  @doc "Adds images the session stored for this draft."
+  @spec put_draft_images(t(), [
+          {MingaAgent.DraftImages.object_id(), MingaAgent.DraftImages.Image.t()}
+        ]) ::
+          t()
+  def put_draft_images(%__MODULE__{panel: panel} = state, added) do
+    images =
+      Enum.reduce(added, panel.draft_images, fn {object_id, image}, images ->
+        MingaAgent.DraftImages.put(images, object_id, image)
+      end)
+
+    %{state | panel: %{panel | draft_images: images}}
+  end
+
+  @doc "Remembers an image attach waiting for the session to store its copies."
+  @spec track_image_attach(t(), reference(), MingaEditor.Agent.ImageAttach.pending()) :: t()
+  def track_image_attach(%__MODULE__{panel: panel} = state, ref, pending) when is_reference(ref),
+    do: %{state | panel: %{panel | image_attaches: Map.put(panel.image_attaches, ref, pending)}}
+
+  @doc "Holds an image attach that arrived while the draft was being written."
+  @spec hold_image_attach(t(), MingaEditor.Agent.ImageAttach.held()) :: t()
+  def hold_image_attach(%__MODULE__{panel: panel} = state, held),
+    do: %{state | panel: %{panel | held_image_attaches: [held | panel.held_image_attaches]}}
+
+  @doc "Takes every held image attach, oldest first."
+  @spec take_held_image_attaches(t()) :: {[MingaEditor.Agent.ImageAttach.held()], t()}
+  def take_held_image_attaches(%__MODULE__{panel: panel} = state),
+    do:
+      {Enum.reverse(panel.held_image_attaches),
+       %{state | panel: %{panel | held_image_attaches: []}}}
+
+  @doc "Takes the image attach a session answer belongs to, if any."
+  @spec take_image_attach(t(), reference()) ::
+          {MingaEditor.Agent.ImageAttach.pending() | nil, t()}
+  def take_image_attach(%__MODULE__{panel: panel} = state, ref) do
+    {pending, attaches} = Map.pop(panel.image_attaches, ref)
+    {pending, %{state | panel: %{panel | image_attaches: attaches}}}
+  end
+
+  @doc "Installs the images of a restored draft, keeping this composer's object ids counting forward."
+  @spec restore_draft_images(t(), MingaAgent.DraftImages.t()) :: t()
+  def restore_draft_images(%__MODULE__{panel: panel} = state, %MingaAgent.DraftImages{} = saved) do
+    %{
+      state
+      | panel: %{panel | draft_images: MingaAgent.DraftImages.merge(panel.draft_images, saved)}
+    }
   end
 
   @doc "Clears collapsed-paste metadata after complete prompt replacement."
@@ -388,18 +458,6 @@ defmodule MingaEditor.Agent.UIState do
   @spec replace_edit_timeline(t(), EditTimeline.t()) :: t()
   def replace_edit_timeline(%__MODULE__{} = state, %EditTimeline{} = timeline) do
     %{state | edit_timeline: timeline}
-  end
-
-  @doc "Installs the compaction lifecycle produced by a Compaction transition."
-  @spec replace_compaction(t(), Compaction.t()) :: t()
-  def replace_compaction(%__MODULE__{} = state, %Compaction{} = compaction) do
-    %{state | compaction: compaction}
-  end
-
-  @doc "Marks compaction as no longer running."
-  @spec finish_compaction(t()) :: t()
-  def finish_compaction(%__MODULE__{compaction: compaction} = state) do
-    %{state | compaction: Compaction.finish(compaction)}
   end
 
   @doc "Advances the spinner animation frame."
@@ -628,10 +686,31 @@ defmodule MingaEditor.Agent.UIState do
   def dismiss_help(%__MODULE__{panel: panel} = state),
     do: %{state | panel: %{panel | help_visible: false}}
 
-  @doc "Records the attached conversation's latest context estimate."
-  @spec record_context_estimate(t(), non_neg_integer()) :: t()
-  def record_context_estimate(%__MODULE__{panel: panel} = state, estimated_tokens),
-    do: %{state | panel: %{panel | context_estimate: estimated_tokens}}
+  @doc """
+  Records the attached conversation's latest context usage: the total, the part the provider
+  reported (nil when all of it is estimated), and the model's window (nil when unknown).
+  """
+  @spec record_context_estimate(
+          t(),
+          non_neg_integer(),
+          non_neg_integer() | nil,
+          pos_integer() | nil
+        ) :: t()
+  def record_context_estimate(
+        %__MODULE__{panel: panel} = state,
+        tokens,
+        reported \\ nil,
+        window \\ nil
+      ),
+      do: %{
+        state
+        | panel: %{
+            panel
+            | context_estimate: tokens,
+              context_reported: reported,
+              context_window: window
+          }
+      }
 
   @doc "Starts a transcript search, saving the current scroll position."
   @spec start_search(t(), non_neg_integer()) :: t()

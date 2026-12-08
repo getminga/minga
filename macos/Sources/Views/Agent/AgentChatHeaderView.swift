@@ -21,6 +21,12 @@ public struct AgentChatHeaderView: View {
         VStack(spacing: 0) {
             if !state.title.isEmpty {
                 HStack {
+                    if let status = state.status.spineState {
+                        Text(status.word)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.agentSecondaryFg)
+                            .fixedSize()
+                    }
                     Text(state.title)
                         .font(Typography.font(.emphasis))
                         .foregroundStyle(theme.agentTextFg)
@@ -73,6 +79,8 @@ public struct AgentChatHeaderView: View {
 
             thinkingLevelMenu(compact: false)
 
+            contextUsageLabel
+
             Spacer()
 
             Button {
@@ -123,6 +131,9 @@ public struct AgentChatHeaderView: View {
                 .layoutPriority(-1)
 
             thinkingLevelMenu(compact: true)
+
+            contextUsageLabel
+                .layoutPriority(-2)
 
             Spacer(minLength: 0)
 
@@ -246,6 +257,23 @@ public struct AgentChatHeaderView: View {
             case .help: "Agent help"
             case .close: "Close conversation"
             }
+        }
+    }
+
+    // MARK: - Context usage
+
+    /// How full the context is, as the BEAM labels it; the detail separates reported tokens from estimated ones.
+    @ViewBuilder
+    private var contextUsageLabel: some View {
+        if let usage = state.contextUsage {
+            Text(usage.label)
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.agentMutedFg)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(usage.detail)
+                .accessibilityLabel("Context usage")
+                .accessibilityValue(usage.detail)
         }
     }
 

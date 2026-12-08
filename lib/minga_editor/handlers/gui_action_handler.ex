@@ -38,6 +38,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.GitStatus.TUIState
   alias MingaEditor.UI.Prompt.GitDiscardConfirm
   alias MingaEditor.GuiSearchWorkflow
+  alias MingaEditor.FileTree.EmptyFolder
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.Commands
   alias MingaEditor.Commands.BufferManagement
@@ -61,6 +62,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.Buffers
+  alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.Windows
@@ -162,6 +164,17 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
   end
 
+  def execute_modeline_target(
+        state,
+        {:in_file_review, action, window, buffer, version, review, point}
+      ) do
+    MingaEditor.Shell.Traditional.InFileReview.activate_presented(
+      state,
+      action,
+      {window, buffer, version, review, point}
+    )
+  end
+
   def execute_modeline_target(state, {:task_review_selection, command, target}) do
     TaskReviewWorkflow.activate_modeline_selection(state, command, target)
   end
@@ -247,8 +260,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         &AgentCommands.queue_displayed_prompt(&1, kind, target)
       )
 
-  defp dispatch_action(state, {:agent_open_question, offer}),
-    do: MingaEditor.UI.Picker.AgentQuestionSource.open(state, offer)
+  defp dispatch_action(state, {:agent_question_action, offer, step, action, index}),
+    do: MingaEditor.Agent.QuestionResponse.action(state, offer, step, action, index)
 
   # A click runs the remedy only while the active tab still offers it; a click
   # on a notice that has since changed does nothing.
@@ -555,6 +568,12 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:drop_files, drop_id, target, paths}),
+    do: drop_files(state, drop_id, target, paths)
+
+  defp dispatch_action(state, {:inline_object_action, object_id, action}),
+    do: MingaEditor.Agent.InlineObjects.run(state, object_id, action)
+
   defp dispatch_action(state, {:agent_tool_toggle, message_id}) do
     session = MingaEditor.State.Conversations.session(state)
 
@@ -571,6 +590,23 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:execute_command, "toggle_agent_conversation:" <> id}),
     do: execute_modeline_target(state, {:toggle_agent_conversation, id})
+
+  defp dispatch_action(state, {:execute_command, "open_minga_cursor:" <> target}) do
+    with [window_text, owner, id] <- String.split(target, ":", parts: 3),
+         {window, ""} <- Integer.parse(window_text),
+         %Window{content: {:buffer, buffer}} <- Map.get(state.workspace.windows.map, window),
+         ^owner <- List.to_string(:erlang.pid_to_list(buffer)),
+         %{minga_cursors: cursors} <- Minga.Buffer.render_snapshot(buffer, 0, 0),
+         {:ok, _entry} <- MingaEditor.State.Conversations.fetch(state, id) do
+      if Enum.any?(cursors, &match?({^id, _}, &1)),
+        do: AgentCommands.open_session(state, id),
+        else: state
+    else
+      _stale -> state
+    end
+  catch
+    :exit, _gone -> state
+  end
 
   defp dispatch_action(state, {:execute_command, "next_minga_change_at:" <> target}) do
     with [window_text, owner, version_text, review_text, point_text] <-
@@ -621,6 +657,31 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:execute_command, "tree_close:" <> target}) do
+    with {generation, ""} <- Integer.parse(target),
+         "file_tree" <- SidebarWorkflow.active_id(state),
+         ^generation <- FileTreeState.presentation_generation(state.workspace.file_tree) do
+      Commands.FileTree.dismiss(state)
+    else
+      _stale -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "tree_empty_action:" <> target}) do
+    file_tree = state.workspace.file_tree
+
+    with [generation_text, action] <- String.split(target, ":", parts: 2),
+         {generation, ""} <- Integer.parse(generation_text),
+         "file_tree" <- SidebarWorkflow.active_id(state),
+         ^generation <- FileTreeState.presentation_generation(file_tree),
+         :empty <- FileTreeState.status(file_tree),
+         {:ok, command} <- EmptyFolder.fetch_command(action) do
+      Commands.execute(state, command)
+    else
+      _stale -> state
+    end
+  end
+
   defp dispatch_action(state, {:execute_command, "git_status_close:" <> target}) do
     with {panel_id, ""} when panel_id > 0 <- Integer.parse(target),
          %GitStatusPanel{id: ^panel_id} <- SidebarWorkflow.git_status_panel(state),
@@ -658,16 +719,15 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, {:execute_command, "git_status_clean_action:" <> target}) do
-    with [panel_text, action] <- String.split(target, ":", parts: 2),
+    with %{shell_runtime: %{state: %{modal: :none}}} <- state,
+         [panel_text, action] <- String.split(target, ":", parts: 2),
          {panel_id, ""} when panel_id > 0 <- Integer.parse(panel_text),
          "git_status" <- SidebarWorkflow.active_id(state),
-         %GitStatusPanel{entries: []} = panel <- git_panel_target(state, panel_id),
+         %GitStatusPanel{entries: []} <- git_panel_target(state, panel_id),
+         %{} = facts <- SidebarWorkflow.clean_tree_facts(state),
          command when is_atom(command) and not is_nil(command) <-
-           Enum.find(
-             CleanTree.commands(Map.take(panel, [:branch, :ahead, :behind])),
-             &(Atom.to_string(&1) == action)
-           ) do
-      normalize_command_result(Commands.execute(state, command))
+           Enum.find(CleanTree.commands(facts), &(Atom.to_string(&1) == action)) do
+      normalize_command_result(Commands.GitStatus.run_step(state, command))
     else
       _stale -> state
     end
@@ -1251,6 +1311,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     |> MingaEditor.KeyDispatch.refresh_command_completion()
   end
 
+  defp apply_semantic_target(state, %Target{}, :accept, {:agent_prompt_completion, index}),
+    do: AgentSubStates.accept_completion_at(state, index)
+
   defp apply_semantic_target(state, %Target{}, :navigate, {:timeline_entry, path, entry}),
     do: Commands.EditTimeline.navigate_to_entry(state, path, entry)
 
@@ -1317,6 +1380,71 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   # ── File tree helpers ──────────────────────────────────────────────
+
+  # The frontend says where files landed and the BEAM decides what the drop means: on the
+  # conversation it attaches images to the composer, anywhere else it opens the files.
+  @spec drop_files(
+          state(),
+          non_neg_integer(),
+          ProtocolGUI.drop_target(),
+          [String.t(), ...]
+        ) :: state()
+  defp drop_files(state, drop_id, :transcript, paths),
+    do: MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, :cursor)
+
+  defp drop_files(state, drop_id, {:text, %{window_id: 65_534} = position}, paths) do
+    at =
+      case MingaEditor.Agent.PromptInput.composer_position(state, position) do
+        {:ok, _buffer, at} -> at
+        :error -> :cursor
+      end
+
+    MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
+  end
+
+  # The answer says what actually opened, so VoiceOver never reports a file the notice says failed.
+  defp drop_files(state, drop_id, {:text, _position}, paths) do
+    {state, opened, failed} =
+      Enum.reduce(paths, {state, [], []}, fn path, {state, opened, failed} ->
+        case open_dropped_path(state, path) do
+          {:ok, state} -> {state, [path | opened], failed}
+          :error -> {state, opened, [path | failed]}
+        end
+      end)
+
+    {outcome, announcement} = dropped_paths_answer(Enum.reverse(opened), Enum.reverse(failed))
+
+    state =
+      if failed == [],
+        do: state,
+        else: MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+
+    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, outcome, announcement)
+    state
+  end
+
+  @spec open_dropped_path(state(), String.t()) :: {:ok, state()} | :error
+  defp open_dropped_path(state, path) do
+    if File.dir?(path) do
+      {:ok, open_dropped_directory(state, path)}
+    else
+      case BufferRegistry.open_file_by_path_result(state, path) do
+        {:ok, state} -> {:ok, state}
+        {:error, _reason} -> :error
+      end
+    end
+  end
+
+  @spec dropped_paths_answer([String.t()], [String.t()]) :: {:opened | :refused, String.t()}
+  defp dropped_paths_answer([], [path]), do: {:refused, "Could not open #{path}"}
+  defp dropped_paths_answer([], failed), do: {:refused, "Could not open #{length(failed)} files"}
+  defp dropped_paths_answer([path], []), do: {:opened, "Opened #{Path.basename(path)}"}
+  defp dropped_paths_answer(opened, []), do: {:opened, "Opened #{length(opened)} files"}
+
+  defp dropped_paths_answer(opened, failed),
+    do:
+      {:opened,
+       "Opened #{length(opened)} files · could not open #{Enum.map_join(failed, ", ", &Path.basename/1)}"}
 
   @spec open_dropped_directory(state(), String.t()) :: state()
   defp open_dropped_directory(state, dir_path) do

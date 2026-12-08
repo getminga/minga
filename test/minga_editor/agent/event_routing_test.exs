@@ -319,15 +319,15 @@ defmodule MingaEditor.Agent.EventRoutingTest do
              ) == nil
     end
 
-    test "context usage while busy defers auto-compaction" do
+    test "context usage records the estimate and leaves compaction to the Session" do
       session = fake_session_pid()
       agent = %AgentState{} |> AgentState.set_status(:thinking)
 
       state = event_state(agent) |> ScopedInputHelpers.mount_conversation(session, "A")
 
       state = Events.dispatch(state, session, {:context_usage, 95, 100, nil, :estimated})
-      assert state.workspace.agent_ui.compaction.execution == {:deferred, 95}
-      assert state.workspace.agent_ui.compaction.threshold == :fresh
+      assert state.workspace.agent_ui.toast == nil
+      refute Map.has_key?(state.workspace.agent_ui, :compaction)
     end
   end
 

@@ -145,6 +145,38 @@ func TestActMenuSelectionConsequencesRemainReadableAndClickable(t *testing.T) {
 	}
 }
 
+func TestActMenuMixedSelectionScopeAndLocalActionsAtBothSizes(t *testing.T) {
+	menu := reviewActMenuFixture()
+	menu.Title = "○ Selection · 3 lines · 2 whole Minga changes · 1 of your lines"
+	menu.Lead[0].Label, menu.Lead[0].Detail, menu.Lead[0].Hint = "Keep 2 changes", "Accept Minga text on 2 lines; leave removals", "SPC a y"
+	menu.Lead[1].Label, menu.Lead[1].Detail, menu.Lead[1].Hint = "Reject 2 changes", "Remove Minga text; restore 8 bytes; your edits stay", "SPC a d"
+	menu.Rows = []generated.ActMenuRow{
+		{ID: 15, Key: "o", Label: "Open conversation", Section: "This selection"},
+		{ID: 16, Key: "e", Label: "Rewrite selection", Hint: "SPC a e", Section: "This selection"},
+		{ID: 17, Key: "c", Label: "Comment", Hint: "gc", Section: "This selection"},
+		{ID: 18, Key: "f", Label: "Format selection", Hint: "=", Detail: "Reindent selected lines", Section: "This selection"},
+		{ID: 19, Key: "C", Label: "Copy selection", Hint: "y", Section: "This selection"},
+		{ID: 20, Key: "d", Label: "Attach file diagnostics to Agent draft", Hint: "SPC a x d", Section: "This file"},
+	}
+	for _, size := range [][2]uint16{{80, 24}, {120, 40}} {
+		model := applyTo(t, New(size[0], size[1], nil), frame(actMenuCommand(menu))...)
+		view := model.View()
+		plain := ansi.Strip(view.Content)
+		for _, text := range []string{"3 lines", "2 whole Minga changes", "1 of your", "Keep 2 changes", "Reject 2 changes", "Rewrite selection", "Comment", "Format selection", "Copy selection", "Attach file diagnostics to Agent draft"} {
+			if !strings.Contains(plain, text) {
+				t.Fatalf("%dx%d: missing %q:\n%s", size[0], size[1], text, plain)
+			}
+		}
+		_, shown := model.floatingActMenu()
+		for _, row := range menu.Rows {
+			x, y := actMenuCell(t, view, row.Label)
+			if got, want := shown.click(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft})), protocol.EncodeGUIActMenuAction(menu.OfferID, row.ID); !bytes.Equal(got, want) {
+				t.Fatalf("%dx%d: row %q sent %x, want %x", size[0], size[1], row.Label, got, want)
+			}
+		}
+	}
+}
+
 func TestActMenuClickUsesPublishedOfferUntilAnotherViewIsPainted(t *testing.T) {
 	out := make(chan []byte, 64)
 	model := New(80, 24, out)
@@ -363,7 +395,7 @@ func TestActMenuRightClickUsesDisplayedPickerFileTreeAndApprovalTargets(t *testi
 	t.Run("agent approval", func(t *testing.T) {
 		model, out := newAgentControlModel(t, true)
 		view := model.View()
-		x, y := actMenuCell(t, view, "[a] Approve session")
+		x, y := actMenuCell(t, view, "[a] Always for this session")
 		click := tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseRight})
 		target := approvalControlTarget("A")
 		want := []byte{0x07, 0x7a, 3}

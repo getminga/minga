@@ -24,6 +24,7 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.Shell.Workflow
@@ -88,6 +89,13 @@ defmodule MingaEditor.Handlers.FileEventHandler do
         {:minga_event, :buffer_changed, %Minga.Events.BufferChangedEvent{buffer: buffer} = event}
       ) do
     {state, effects} = handle_buffer_changed(state, event)
+
+    {state, effects} =
+      case NoticeWorkflow.source_edited(state, buffer, event.version) do
+        ^state -> {state, effects}
+        updated when effects == [] -> {updated, [{:render, 16}]}
+        updated -> {updated, effects}
+      end
 
     case CodeHoverWorkflow.source_edited(state, buffer, event.version) do
       {:dismissed, state} when effects == [] -> {state, [{:render, 16}]}

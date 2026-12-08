@@ -10,7 +10,6 @@ defmodule MingaEditor.UI.Picker.FileSource do
 
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
-  alias Minga.Git
   alias Minga.Language
   alias Minga.Log
   alias Minga.Language.Devicon
@@ -22,6 +21,7 @@ defmodule MingaEditor.UI.Picker.FileSource do
   alias MingaEditor.UI.Picker.FindFileSession
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.ProjectFileCandidate
+  alias MingaEditor.UI.Picker.ProjectFileSignals
   alias MingaEditor.UI.Picker.Source
   alias MingaEditor.UI.Picker.SwitcherNextSteps
 
@@ -64,6 +64,30 @@ defmodule MingaEditor.UI.Picker.FileSource do
       {:error, message} ->
         {:error, message}
     end
+  end
+
+  @doc """
+  Lists the project's files like `async_fetch/1`, including the ones its ignore rules name.
+
+  This is the switcher's "Search ignored files too": a one-off scan of the same activation through `Minga.Project.list_files_with_ignored/2`, which leaves the cached inventory as it is.
+  """
+  @spec async_fetch_with_ignored(Context.t()) :: {:ok, [Item.t()], map()} | {:error, String.t()}
+  def async_fetch_with_ignored(%Context{project_server: project} = ctx) do
+    with {:ok, workspace} <- active_workspace(project),
+         {:ok, root} <- admit_inventory(workspace, project_request(ctx)),
+         {:ok, paths} <- list_with_ignored(project, workspace.activation_id),
+         {:ok, {items, activation_id}} <-
+           ranked_candidates(%{workspace | files: paths}, root, project, selection_context(ctx)) do
+      {:ok, items, %{project_activation_id: activation_id}}
+    end
+  end
+
+  @spec list_with_ignored(GenServer.server(), WorkspaceSnapshot.activation_id()) ::
+          {:ok, [String.t()]} | {:error, String.t()}
+  defp list_with_ignored(project, activation_id) do
+    Minga.Project.list_files_with_ignored(project, activation_id)
+  catch
+    :exit, _ -> {:error, "Project service is unavailable"}
   end
 
   @typep fetch_identity ::
@@ -178,8 +202,8 @@ defmodule MingaEditor.UI.Picker.FileSource do
          project,
          selection
        ) do
-    frecency_map = build_frecency_map(project)
-    git_status_map = build_git_status_map(root.path)
+    frecency_map = ProjectFileSignals.frecency(project)
+    git_status_map = ProjectFileSignals.git_status(root.path)
     score_map = build_score_map(frecency_map, git_status_map)
 
     items =
@@ -457,28 +481,6 @@ defmodule MingaEditor.UI.Picker.FileSource do
     Minga.Project.record_file_for_root(state.interaction.project_server, root, path)
   catch
     :exit, _ -> :ok
-  end
-
-  # Rank against the same project that supplied the inventory.
-  @spec build_frecency_map(GenServer.server()) :: %{String.t() => non_neg_integer()}
-  defp build_frecency_map(project) do
-    Minga.Project.frecency_scores(project)
-  catch
-    :exit, _ -> %{}
-  end
-
-  # Build a map of relative_path → git status atom from Git.Repo.
-  @spec build_git_status_map(String.t()) :: %{String.t() => atom()}
-  defp build_git_status_map(root) do
-    with {:ok, git_root} <- Minga.Git.root_for(root),
-         repo_pid when is_pid(repo_pid) <- Git.lookup_repo(git_root) do
-      Git.Repo.status(repo_pid)
-      |> Enum.into(%{}, fn entry -> {entry.path, entry.status} end)
-    else
-      _ -> %{}
-    end
-  catch
-    :exit, _ -> %{}
   end
 
   # Each distinct Git status path adds five to its existing frecency score.

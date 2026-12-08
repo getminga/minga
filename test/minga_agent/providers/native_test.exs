@@ -520,75 +520,140 @@ defmodule MingaAgent.Providers.NativeTest do
                GenServer.call(registered, {:resolve_local_tool, name})
     end
 
-    test "provider compaction honors configured threshold", %{tmp_dir: dir} do
-      parent = self()
-
-      client = fn _model, messages, _opts ->
-        if Enum.any?(messages, &(text_content(&1) =~ "Summarize this conversation")) do
-          send(parent, :summary_called)
-          build_stream_response([ReqLLM.StreamChunk.text("summary")])
-        else
-          send(parent, :agent_called)
-          build_stream_response([ReqLLM.StreamChunk.text("answer")])
-        end
-      end
-
-      {:ok, pid} =
-        start_provider(
-          tmp_dir: dir,
-          llm_client: client,
-          config: agent_config(compaction_threshold: 0.0, compaction_keep_recent: 1)
-        )
-
-      Process.put(
-        {NativeProviderFixture, pid, :messages},
-        [
-          Context.user(String.duplicate("user ", 200)),
-          Context.assistant(String.duplicate("assistant ", 200))
-        ]
-      )
-
-      messages = Process.get({NativeProviderFixture, pid, :messages})
-      assert {:error, _reason} = Native.compact(pid, messages, [])
-      refute_received :summary_called
-      assert {:ok, _prefix} = admitted_prefix(pid)
-      assert {:ok, compacted, _summary} = Native.compact(pid, messages, [])
-      assert compacted != messages
-      assert_receive :summary_called, 1_000
-    end
-
-    test "native-policy route compaction keeps the system prompt and summarizes through the route client",
+    test "the compaction summarizer sends one request through the route client and reports its usage",
          %{tmp_dir: dir} do
       parent = self()
 
-      client = fn _model, messages, _opts ->
-        send(parent, {:client_called, messages})
-        build_stream_response([ReqLLM.StreamChunk.text("summary")])
+      client = fn _model, messages, opts ->
+        send(parent, {:client_called, messages, opts})
+
+        build_stream_response([ReqLLM.StreamChunk.text("## Goal\nShip it")], %{
+          input_tokens: 120,
+          output_tokens: 30
+        })
       end
 
-      {:ok, pid} =
-        start_provider(
-          tmp_dir: dir,
-          llm_client: client,
-          config: agent_config(compaction_threshold: 0.0, compaction_keep_recent: 1)
-        )
-
-      assert :native = :sys.get_state(pid).selection.policy.compaction
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
       assert {:ok, _prefix} = admitted_prefix(pid)
+      assert {:ok, summarize} = Native.compaction_summarizer(pid)
 
-      messages = [
-        Context.system("You are the project agent."),
-        Context.user(String.duplicate("user ", 200)),
-        Context.assistant(String.duplicate("assistant ", 200)),
-        Context.user("latest request")
+      request = [Context.system("Summarize."), Context.user("<conversation>...</conversation>")]
+
+      assert {:ok, "## Goal\nShip it", %{"input_tokens" => 120, "output_tokens" => 30}} =
+               summarize.(request, max_tokens: 512)
+
+      assert_received {:client_called, ^request, opts}
+      assert opts[:max_tokens] == 512
+    end
+
+    test "the server compactor sends the converted history with the compaction trigger and returns the provider's compaction",
+         %{tmp_dir: dir} do
+      parent = self()
+      item = %{"type" => "compaction", "encrypted_content" => "opaque"}
+
+      client = fn _model, messages, opts ->
+        send(parent, {:client_called, messages, opts})
+
+        build_stream_response(
+          [StreamChunk.content_part(ContentPart.provider_block(:openai_codex, item))],
+          %{input_tokens: 900, output_tokens: 40}
+        )
+      end
+
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
+      assert {:ok, _prefix} = admitted_prefix(pid)
+      assert {:ok, compact} = Native.server_compactor(pid)
+
+      stored = [
+        Context.system("instructions"),
+        Context.user("fix the parser"),
+        Context.assistant("fixed")
       ]
 
-      assert {:ok, [first | _] = compacted, _summary} = Native.compact(pid, messages, [])
-      assert first.role == :system
-      assert text_content(first) == "You are the project agent."
-      assert compacted != messages
-      assert_received {:client_called, summary_messages}
-      assert Enum.any?(summary_messages, &(text_content(&1) =~ "Summarize this conversation"))
+      assert {:ok, message, tokens, %{"input_tokens" => 900}} = compact.(stored)
+      assert tokens > 0
+
+      assert_received {:client_called, sent, opts}
+      assert [_system, _user, _assistant, trigger] = sent
+      assert trigger.metadata.responses_replay.items == [%{"type" => "compaction_trigger"}]
+      assert Keyword.has_key?(opts, :on_finch_request)
+
+      # The replacement replays the user's own message, then the compaction item.
+      assert [%{"role" => "user"}, ^item] = message.metadata.responses_replay.items
+      assert MingaAgent.Session.PortableHistory.native_compaction?(message)
+      assert MingaAgent.Session.PortableHistory.origin_of(message)["provider"] == "openai_codex"
+    end
+
+    test "a route without server compaction says so, and a response without one item is a failure",
+         %{tmp_dir: dir} do
+      {:ok, anthropic} =
+        start_provider(
+          tmp_dir: dir,
+          model_selection: ModelSelectionFixture.selection(request_provider: :anthropic)
+        )
+
+      assert {:error, :unsupported} = Native.server_compactor(anthropic)
+
+      client = fn _model, _messages, _opts ->
+        build_stream_response([StreamChunk.text("no compaction here")])
+      end
+
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
+      assert {:ok, _prefix} = admitted_prefix(pid)
+      assert {:ok, compact} = Native.server_compactor(pid)
+
+      assert {:error, {:server_compaction, {:compaction_items, 0}}} =
+               compact.([Context.user("hello")])
+    end
+
+    test "an early length stop and a provider overflow error each ask Session to compact and retry",
+         %{tmp_dir: dir} do
+      early_stop = fn _model, _messages, _opts ->
+        build_stream_response([ReqLLM.StreamChunk.text("Sure")], %{}, %{finish_reason: :length})
+      end
+
+      overflow = fn _model, _messages, _opts ->
+        {:error,
+         %{
+           status: 400,
+           response_body: %{
+             "error" => %{"message" => "prompt is too long: 212000 tokens > 200000 maximum"}
+           }
+         }}
+      end
+
+      for client <- [early_stop, overflow] do
+        {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
+        assert :ok = send_prompt(pid, "go on")
+        events = collect_run_events()
+        assert Enum.any?(events, &match?(%Event.Error{recovery: :compact}, &1))
+      end
+    end
+
+    test "a length stop after a long answer is not an overflow", %{tmp_dir: dir} do
+      client = fn _model, _messages, _opts ->
+        build_stream_response([ReqLLM.StreamChunk.text(String.duplicate("word ", 1_000))], %{}, %{
+          finish_reason: :length
+        })
+      end
+
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
+      assert :ok = send_prompt(pid, "write a lot")
+      events = collect_run_events()
+      refute Enum.any?(events, &match?(%Event.Error{recovery: :compact}, &1))
+    end
+
+    test "a summary cut off at its length limit is a failure, not a summary", %{tmp_dir: dir} do
+      client = fn _model, _messages, _opts ->
+        build_stream_response([ReqLLM.StreamChunk.text("## Goal\nShip")], %{}, %{
+          finish_reason: :length
+        })
+      end
+
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
+      assert {:ok, _prefix} = admitted_prefix(pid)
+      assert {:ok, summarize} = Native.compaction_summarizer(pid)
+      assert {:error, :summary_truncated} = summarize.([Context.user("x")], max_tokens: 16)
     end
 
     test "thinking level accepts known values, rejects unknown values, and cycles in order", %{
@@ -751,7 +816,7 @@ defmodule MingaAgent.Providers.NativeTest do
     end
   end
 
-  describe "reported context usage" do
+  describe "reported context usage on the response" do
     for {name, usage, expected} <- [
           {"adds cache reads and writes when input excludes them",
            %{
@@ -778,13 +843,12 @@ defmodule MingaAgent.Providers.NativeTest do
 
         assert :ok = send_prompt(pid, "Hi")
 
-        assert [%Event.ContextUsage{reported_tokens: tokens, estimated_tokens: tokens}] =
-                 Enum.filter(
-                   collect_run_events(),
-                   &match?(%Event.ContextUsage{estimation_method: :reported}, &1)
-                 )
+        assert [%Event.AgentEnd{outcome: %{messages: messages}}] =
+                 Enum.filter(collect_run_events(), &match?(%Event.AgentEnd{}, &1))
 
-        assert tokens == @expected
+        # pi's calculateContextTokens: the full prompt, cache included, plus the output.
+        assert %{metadata: %{"minga_usage" => %{"tokens" => tokens}}} = List.last(messages)
+        assert tokens == @expected + 5
       end
     end
   end
@@ -1222,7 +1286,6 @@ defmodule MingaAgent.Providers.NativeTest do
       assert [first_end | _] = tool_ends
       assert first_end.result =~ "file contents"
       assert first_end.is_error == false
-      assert first_end.invocation_key == nil
       assert %MingaAgent.Tool.Output{reference: reference} = first_end.output
       assert reference.bytes == byte_size("file contents")
 
@@ -2094,7 +2157,11 @@ defmodule MingaAgent.Providers.NativeTest do
 
       file_changed = Enum.find(events, &match?(%Event.ToolFileChanged{}, &1))
       assert file_changed != nil
-      assert file_changed.path == absolute_path
+
+      # The change names the file by its real path.
+      # On macOS the temp directory sits behind the /var -> /private/var link.
+      {:ok, canonical_dir} = Minga.Project.Root.canonical_path(dir)
+      assert file_changed.path == Path.join(canonical_dir, path)
       assert file_changed.before_content == "delete me"
       assert file_changed.after_content == :absent
       refute File.exists?(absolute_path)
@@ -3185,6 +3252,9 @@ defmodule MingaAgent.Providers.NativeTest do
           llm_client: client
         )
 
+      # The provider's own model produced the response, so its replay metadata is sent back as stored.
+      {:ok, %{model_selection: selection}} = Native.get_state(pid)
+
       assistant =
         Context.assistant("Original group",
           tool_calls:
@@ -3198,6 +3268,7 @@ defmodule MingaAgent.Providers.NativeTest do
             image_tool_result_delivery: "provider-owned"
           }
         )
+        |> MingaAgent.Session.PortableHistory.stamp(selection)
 
       results = [
         Context.tool_result_message("read_file", "completed", "completed result", %{

@@ -38,12 +38,12 @@ defmodule MingaAgent.ConfigTest do
       assert config.tool_approval == :destructive
 
       assert config.destructive_tools ==
-               ~w(write_file edit_file delete_file shell git_stage git_commit rename)
+               ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)
+
+      assert config.destructive_tools == %Config{}.destructive_tools
 
       assert config.agent_hooks == []
       assert config.prompt_cache == true
-      assert config.compaction_threshold == 0.80
-      assert config.compaction_keep_recent == 6
       assert config.approval_timeout_ms == 300_000
       assert config.subagent_timeout_ms == 300_000
       assert config.shell_debounce_ms == 200

@@ -39,6 +39,7 @@ func SelectedID(drawer generated.GuiTasksDrawerFields) string {
 // authority to decide. A Stop prompt replaces the row's approval witness.
 type Presentation struct {
 	KeyOffer     uint64
+	OutputOffer  uint64
 	KeyVisible   bool
 	requestOffer uint64
 	requestRow   string
@@ -51,6 +52,9 @@ func Present(drawer generated.GuiTasksDrawerFields, fullyVisible bool) Presentat
 	}
 	if drawer.Focused != 0 {
 		p.KeyOffer = drawer.KeyOffer
+	}
+	if drawer.View != ListView && drawer.View != DiffView {
+		p.OutputOffer = drawer.KeyOffer
 	}
 	if !fullyVisible {
 		return p

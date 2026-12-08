@@ -131,6 +131,44 @@ defmodule MingaAgent.Tools.OutputCapture do
     :exit, _reason -> {:error, :storage_unavailable}
   end
 
+  @doc """
+  Finishes a streamed capture with a view the producer already bounded, such as `MingaAgent.Tools.OutputSink`'s head and tail.
+
+  `omitted` is how many output bytes the view leaves out (0 when it shows everything); the stored bytes stay recoverable through the reference.
+  """
+  @spec finish_stream_view(
+          GenServer.server(),
+          Capture.t(),
+          String.t(),
+          non_neg_integer(),
+          :complete | {:incomplete, term()},
+          String.t()
+        ) :: {:ok, Output.t()} | {:error, Output.t() | term()}
+  def finish_stream_view(store, %Capture{} = capture, view, omitted, status, status_text)
+      when is_binary(view) and is_integer(omitted) and omitted >= 0 and is_binary(status_text) do
+    status_text = OutputLimit.truncate_utf8(status_text, @visible_bytes, "")
+
+    with {:ok, stored} <- ArtifactStore.finish(store, capture, stream_status(status)) do
+      presentation =
+        if omitted > 0,
+          do: {:truncated, omitted},
+          else: :complete
+
+      with {:ok, output} <-
+             Output.new(
+               view <> status_text,
+               stored.capture,
+               selection([], stored.capture, stored.reference.bytes, nil),
+               reference: stored.reference,
+               presentation: presentation
+             ) do
+        Output.result(output)
+      end
+    end
+  catch
+    :exit, _reason -> {:error, :storage_unavailable}
+  end
+
   @spec stream_status(:complete | {:incomplete, term()}) :: Output.capture_status()
   defp stream_status(:complete), do: :complete
   defp stream_status({:incomplete, reason}), do: incomplete(reason)

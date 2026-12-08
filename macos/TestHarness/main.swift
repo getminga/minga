@@ -57,6 +57,17 @@ func highlightSpanJSON(_ span: GUIHighlightSpan) -> [String: Any] {
     return result
 }
 
+func inlineObjectJSON(_ object: GUIInlineObject) -> [String: Any] {
+    [
+        "start_col": Int(object.startCol),
+        "end_col": Int(object.endCol),
+        "kind": Int(object.kind.rawValue),
+        "object_id": Int(object.objectId),
+        "label": object.label,
+        "accessibility_label": object.accessibilityLabel,
+    ]
+}
+
 func visualRowJSON(_ row: GUIVisualRow) -> [String: Any] {
     let spans: [[String: Any]] = row.spans.map { span in
         highlightSpanJSON(span)
@@ -69,6 +80,7 @@ func visualRowJSON(_ row: GUIVisualRow) -> [String: Any] {
     result["source_lines"] = row.sourceLineCount
     result["text"] = row.text
     result["spans"] = spans
+    result["inline_objects"] = row.inlineObjects.map(inlineObjectJSON)
     return result
 }
 
@@ -83,7 +95,10 @@ func windowRowsDeltaResult(type: String, delta: GUIWindowRowsDelta) -> [String: 
         case .reference(let rowId, let contentHash):
             return ["entry_type": "ref", "row_id": jsonUInt64(rowId), "content_hash": Int(contentHash)]
         case .full(let row):
-            return ["entry_type": "full", "row_id": jsonUInt64(row.rowId), "content_hash": Int(row.contentHash), "text": row.text]
+            return [
+                "entry_type": "full", "row_id": jsonUInt64(row.rowId), "content_hash": Int(row.contentHash), "text": row.text,
+                "inline_objects": row.inlineObjects.map(inlineObjectJSON),
+            ]
         }
     }
 
@@ -119,7 +134,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         let slotArray = slots.map { ["slot": Int($0.slotId), "r": Int($0.r), "g": Int($0.g), "b": Int($0.b)] }
         return ["type": "gui_theme", "slots": slotArray]
 
-    case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, let empty):
+    case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, let empty, let closeHint):
         let entryArray = entries.map { e -> [String: Any] in
             ["id": e.id, "path": e.path, "name": e.name, "relative_path": e.relPath, "depth": Int(e.depth),
              "is_dir": e.isDir, "is_expanded": e.isExpanded, "is_selected": e.isSelected, "is_focused": e.isFocused,
@@ -128,6 +143,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         }
         var result: [String: Any] = ["type": "gui_file_tree", "version": Int(version), "tree_flags": Int(treeFlags), "tree_state": Int(treeState), "generation": Int(generation), "selected_id": selectedId, "tree_width": Int(treeWidth), "root_path": rootPath, "error_reason": errorReason, "entries": entryArray]
         if let empty { result["empty"] = emptyListJSON(empty) }
+        if let closeHint { result["close_hint"] = ["id": closeHint.id, "key": closeHint.key, "label": closeHint.label] }
         return result
 
     case .guiGitStatus(let repoState, _, let ahead, let behind, let branchName, let entries, _, _, _, _, _, let panelID, _, let empty):
@@ -286,6 +302,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         return [
             "type": "gui_tasks_drawer", "visible": drawer.visible, "focused": drawer.focused,
             "view": Int(drawer.view.rawValue), "view_title": drawer.viewTitle, "view_lines": drawer.viewLines,
+            "view_line_numbers": drawer.viewLineNumbers.map { Int($0) },
             "view_offset": drawer.viewOffset, "prompt": drawer.prompt,
             "key_offer": drawer.keyOffer,
             "empty": drawer.empty.map { empty -> [String: Any] in
@@ -336,7 +353,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         if let empty = queue.empty { result["empty"] = emptyListJSON(empty) }
         return result
 
-    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title):
+    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title, let contextUsage):
         let phase: String
         let reason: String
         var startRemedy: AgentStartRemedy? = nil
@@ -358,6 +375,8 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "lifecycle_headline": lifecycle.notice?.headline ?? "",
             "lifecycle_note": lifecycle.notice?.note ?? "",
             "title": title,
+            "context_label": contextUsage?.label ?? "",
+            "context_detail": contextUsage?.detail ?? "",
             "model": model,
             "thinking_level": thinkingLevel,
             "prompt": prompt,
@@ -373,6 +392,19 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "prompt_presentation": promptPresentation,
             "question_offer": question?.offer ?? 0,
             "question_prompt": question?.prompt ?? "",
+            "question_focused": question?.focused ?? false,
+            "question_step": Int(question?.step ?? 0),
+            "question_steps": question?.steps.map { ["header": $0.header, "answered": $0.answered] as [String: Any] } ?? [],
+            "question_multi_select": question?.multiSelect ?? false,
+            "question_options": question?.options.map {
+                ["label": $0.label, "description": $0.description, "recommended": $0.recommended, "checked": $0.checked] as [String: Any]
+            } ?? [],
+            "question_highlight": Int(question?.highlight ?? 0),
+            "question_typed": question?.typed ?? "",
+            "question_editing": question?.editing ?? false,
+            "question_cursor": Int(question?.cursor ?? 0),
+            "question_submit_label": question?.submitLabel ?? "",
+            "question_queue_note": question?.queueNote ?? "",
             "stop_session_id": stopTarget?.sessionID ?? "",
             "stop_request_id": stopTarget?.requestID ?? "",
             "continue_session_id": continueTarget?.sessionID ?? "",
@@ -399,7 +431,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
 
     case .guiAgentTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages):
         let approvals = messages.compactMap { message -> [String: Any]? in
-            guard case .approvalToolCall(let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines) = message.content else {
+            guard case .approvalToolCall(let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer) = message.content else {
                 return nil
             }
             return [
@@ -410,7 +442,10 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
                 "session_id": sessionId,
                 "request_id": requestId,
                 "preview_kind": Int(previewKind),
-                "preview_lines": previewLines
+                "preview_lines": previewLines,
+                "access_lines": offer.accessLines,
+                "rule_text": offer.ruleText,
+                "actions": offer.actions.map { ["key": $0.key, "decision": harnessDecisionName($0.decision), "label": $0.label] }
             ]
         }
         let sourceLinks = messages.compactMap { message -> [String: Any]? in
@@ -538,6 +573,9 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             // An absent section and an empty one both mean no hidden rows, so a full snapshot always reports the list.
             "hidden_rows": hiddenRowsJSON(data.hiddenRows)
         ]
+        if let cursor = data.mingaCursor {
+            result["minga_cursor"] = ["row_id": String(cursor.rowID), "column": Int(cursor.column), "label_column": Int(cursor.labelColumn), "label": cursor.label, "title": cursor.title, "target": cursor.target]
+        }
         if let sel = data.selection {
             result["selection"] = ["type": Int(sel.type.rawValue),
                                    "start_row": Int(sel.startRow), "start_col": Int(sel.startCol),
@@ -663,6 +701,18 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
 }
 
 /// An empty list as JSON: what happened, why, and the next steps.
+/// The schema's name for an approval decision, so the round trip names what the BEAM sent.
+func harnessDecisionName(_ decision: AgentApprovalDecision) -> String {
+    switch decision {
+    case .approve: "approve"
+    case .approveSession: "approve_session"
+    case .approveTurn: "approve_turn"
+    case .reject: "reject"
+    case .approveRuleSession: "approve_rule_session"
+    case .approveRuleProject: "approve_rule_project"
+    }
+}
+
 func emptyListJSON(_ empty: Wire.EmptyList) -> [String: Any] {
     let actions: [[String: Any]] = empty.actions.map { ["id": $0.id, "key": $0.key, "label": $0.label] }
     return ["glyph": empty.glyph, "title": empty.title, "why": empty.why, "selected": Int(empty.selected), "actions": actions]

@@ -8,6 +8,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.Model
+  alias Minga.Test.Storyboard.QuestionProvider
   alias Minga.Test.Storyboard.Scenarios.Edit
   alias Minga.Test.Storyboard.Session
 
@@ -20,10 +21,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @selected_child "Fact-Check Auditor"
 
-  # The conversation the factory seeds: your message, Minga's answer, and three
-  # finished tool steps, before the turn that is working. A stopped conversation
-  # was stopped while a find ran: Stop leaves that step stopped, the way
-  # `MingaAgent.Session.stop_turn/2` does mid-tool.
+  # The queue scene starts with finished history. The working and stopped
+  # conversation scenes deliver tool events to the actual active request below.
   # A notice longer than any transcript width: its last words say what to do, so
   # every frontend shows it whole, wrapped, never clipped.
   @long_notice "Saved the retry notes to lib/native/usage_limit/notes.md; open that file to review the plan, window and reset time."
@@ -34,29 +33,42 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   # Minga's three pending changes sit on consecutive lines of the map `parse_rg_json_line/1` builds.
   @review_file Session.default_file()
-  @review_prompt "Reject all 3 changes in 1 file from task plan-limit? Your edits stay."
+  @review_prompt "Reject all 3 changes in 2 files from “Clarify the plan limit message”? Your edits stay."
   @review_task [id: "plan-limit", title: "Clarify the plan limit message"]
   @keep_prompt "Keep all 3 changes in 2 files? Kept changes stay marked until your next commit."
 
-  @spec conversation(:working | :stopped, (String.t() -> list()) | nil) :: keyword()
-  defp conversation(turn, edits \\ nil) do
+  @spec conversation(:working) :: keyword()
+  defp conversation(:working) do
     [
-      messages: conversation_messages(turn),
+      messages: finished_steps(),
       notices: [{@long_notice, :info}],
       prompt: "Also show the reset time in the modeline.",
-      turn: turn,
-      queue: ["Then run the session tests and fix what fails."],
-      review_edits: edits
+      turn: :working,
+      queue: ["Then run the session tests and fix what fails."]
     ]
   end
 
-  @spec conversation_messages(:working | :stopped) :: [MingaAgent.Message.t()]
-  defp conversation_messages(:working), do: finished_steps()
+  @spec turn_scene(:working | :stopped) :: keyword()
+  defp turn_scene(turn) do
+    alias MingaAgent.Event.{ToolEnd, ToolStart}
 
-  defp conversation_messages(:stopped),
-    do:
-      finished_steps() ++
-        [{:tool_call, tool_call("t4", "find", %{"pattern" => "lib/other.ex"}, :cancelled)}]
+    [
+      notices: [{@long_notice, :info}],
+      prompt: "Show the plan limit and when it resets instead of \"rate limited\".",
+      draft: "Also show the reset time in the modeline.",
+      open?: true,
+      turn: turn,
+      queue: ["Then run the session tests and fix what fails."],
+      review_edits: &review_edits/1,
+      turn_events: [
+        %ToolStart{tool_call_id: "t1", name: "read_file", args: %{"path" => "lib/native.ex"}},
+        %ToolEnd{tool_call_id: "t1", name: "read_file", outcome: :complete, result: "ok"},
+        %ToolStart{tool_call_id: "t2", name: "edit_file", args: %{"path" => "lib/retry.ex"}},
+        %ToolEnd{tool_call_id: "t2", name: "edit_file", outcome: :complete, result: "ok"},
+        %ToolStart{tool_call_id: "t4", name: "find", args: %{"pattern" => "lib/other.ex"}}
+      ]
+    ]
+  end
 
   @spec finished_steps() :: [MingaAgent.Message.t()]
   defp finished_steps do
@@ -71,8 +83,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
-  @spec tool_call(String.t(), String.t(), map(), MingaAgent.ToolCall.status()) ::
-          MingaAgent.ToolCall.t()
+  @spec tool_call(String.t(), String.t(), map(), :complete | :error) :: MingaAgent.ToolCall.t()
   defp tool_call(id, name, args, status) do
     %MingaAgent.ToolCall{
       id: id,
@@ -84,10 +95,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     }
   end
 
-  @spec tool_result(MingaAgent.ToolCall.status()) :: String.t()
+  @spec tool_result(:complete | :error) :: String.t()
   defp tool_result(:complete), do: "ok"
   defp tool_result(:error), do: "1 failure"
-  defp tool_result(:cancelled), do: "stopped"
 
   @spec conversation?(Model.t(), :working | :stopped) :: boolean()
   # Routing into an idle or not-yet-connected composer also reaches this scene.
@@ -100,9 +110,107 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp conversation?(%Model{}, _turn), do: false
 
-  @spec queue_scene([String.t()], [Check.t()]) :: keyword()
-  defp queue_scene(rows, checks) do
+  @spec mention_open?(Model.t()) :: boolean()
+  defp mention_open?(%Model{ui: %{agent_chat: %{prompt_completion: %{type: :mention}}}}), do: true
+  defp mention_open?(%Model{}), do: false
+
+  @spec whole_window_conversation?(Model.t()) :: boolean()
+  defp whole_window_conversation?(%Model{ui: %{split_separators: %{verticals: []}}} = model),
+    do: Model.open?(model, :agent_chat) and not Model.open?(model, :subagent_peek)
+
+  defp whole_window_conversation?(%Model{}), do: false
+
+  @spec question_focused?(Model.t()) :: boolean()
+  defp question_focused?(%Model{
+         focus: %{surface: :agent},
+         ui: %{agent_chat: %{visible?: true, pending_question: %{focused: true}}}
+       }),
+       do: true
+
+  defp question_focused?(%Model{}), do: false
+
+  @image_draft ["Compare ", {:image, "before.png"}, "with ", {:image, "after.png"}]
+  # Image 1 is removed after the others are pasted: its number is not reused.
+  @renumbered_draft [
+    {:image, "draft.png"},
+    "The bug ",
+    {:image, "bug.png"},
+    "and the fix ",
+    {:image, "fix.png"},
+    "<Esc>0xx"
+  ]
+
+  @spec image_conversation([Minga.Test.Storyboard.Session.draft_piece()]) :: keyword()
+  defp image_conversation(draft) do
+    [
+      messages: [
+        {:user, "The settings screen crashes when I open it."},
+        {:assistant, "Send me a screenshot of the crash and of how it should look."}
+      ],
+      open?: true,
+      turn: :idle,
+      images?: true,
+      draft: draft
+    ]
+  end
+
+  @spec image_labels(Model.t()) :: [pos_integer()]
+  defp image_labels(%Model{ui: %{agent_chat: %{prompt: prompt}}}) when is_binary(prompt) do
+    for [_, number] <- Regex.scan(~r/\[Image (\d+)\]/, prompt), do: String.to_integer(number)
+  end
+
+  defp image_labels(%Model{}), do: []
+
+  # The draft scenarios differ by mode and by what the draft holds: the two-image
+  # sentence, a gap in the numbers, or the one pasted path.
+  @spec image_composer?(
+          Model.t(),
+          :insert | :normal | :visual | :any,
+          :plain | :renumbered | :pasted
+        ) ::
+          boolean()
+  defp image_composer?(model, mode, draft) do
+    labels = image_labels(model)
+
+    # The notice after an attach ("Attached …") is part of these states; a refusal is not.
+    Model.open?(model, :agent_chat) and labels != [] and
+      not String.starts_with?(model.echo || "", "Not ") and
+      (mode == :any or model.mode == mode) and
+      case draft do
+        :renumbered -> hd(labels) != 1
+        :pasted -> labels == [1] and String.starts_with?(model.ui.agent_chat.prompt, "Why")
+        :plain -> hd(labels) == 1 and length(labels) > 1
+      end
+  end
+
+  @spec image_notice?(Model.t(), String.t()) :: boolean()
+  defp image_notice?(%Model{echo: echo} = model, prefix) when is_binary(echo),
+    do: Model.open?(model, :agent_chat) and String.starts_with?(echo, prefix)
+
+  defp image_notice?(%Model{}, _prefix), do: false
+
+  @spec image_sent?(Model.t()) :: boolean()
+  defp image_sent?(model) do
+    # Sent means both halves have landed: the message in the transcript and an empty composer.
+    Model.open?(model, :agent_chat) and model.ui.agent_chat.prompt == "" and
+      Enum.any?(user_messages(model), &match?({:user, _text, [_ | _]}, &1))
+  end
+
+  @spec user_messages(Model.t()) :: [tuple()]
+  defp user_messages(%Model{ui: %{agent_chat: %{resident_messages: messages}}}) do
+    for message <- messages,
+        body =
+          if(match?({id, _} when is_integer(id), message), do: elem(message, 1), else: message),
+        is_tuple(body) and elem(body, 0) == :user,
+        do: body
+  end
+
+  defp user_messages(%Model{}), do: []
+
+  @spec queue_scene([String.t()], [Check.t()], keyword()) :: keyword()
+  defp queue_scene(rows, checks, opts \\ []) do
     turn = if rows == [], do: :idle, else: :working
+    removed? = Keyword.get(opts, :removed, false)
 
     conversation =
       Keyword.merge(conversation(:working),
@@ -112,11 +220,20 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         draft: "Include a note about retries."
       )
 
+    open = {:gui_action, {:execute_command, "agent_queued_inputs"}}
+
+    {reach, click_reach} =
+      if removed? do
+        {"esc esc SPC a q q j d d", [open, {:queue_row, List.last(rows)}, {:queue_hint, :remove}]}
+      else
+        {"esc esc SPC a q q", [open]}
+      end
+
     [
       start: [conversation: conversation],
-      reach: "esc esc SPC a q q",
-      click_reach: [{:gui_action, {:execute_command, "agent_queued_inputs"}}],
-      recognize: &queue_ready?(&1, rows),
+      reach: reach,
+      click_reach: click_reach,
+      recognize: &queue_ready?(&1, rows, removed?),
       checks: [
         Check.new("the queue owns focus and names itself in the modeline", &queue_focus/1)
         | checks
@@ -124,14 +241,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
-  @spec queue_ready?(Model.t(), [String.t()]) :: boolean()
-  defp queue_ready?(%Model{ui: %{agent_queue: %{focused?: true, empty: empty}}}, []),
+  @spec queue_ready?(Model.t(), [String.t()], boolean()) :: boolean()
+  defp queue_ready?(%Model{ui: %{agent_queue: %{focused?: true, empty: empty}}}, [], _removed?),
     do: not is_nil(empty)
 
-  defp queue_ready?(%Model{ui: %{agent_queue: %{focused?: true, pending: pending}}}, [_ | _]),
-    do: pending != []
+  defp queue_ready?(
+         %Model{ui: %{agent_queue: %{focused?: true, pending: [_ | _], removed: removed}}},
+         [_ | _],
+         removed?
+       ),
+       do: match?([_ | _], removed) == removed?
 
-  defp queue_ready?(%Model{}, _rows), do: false
+  defp queue_ready?(%Model{}, _rows, _removed?), do: false
 
   @spec queue_focus(Model.t()) :: Model.t()
   defp queue_focus(%Model{} = model) do
@@ -151,16 +272,66 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     assert Enum.map(queue.pending, & &1.preview) == @queue_rows
     assert [%{id: first}, %{id: second}] = queue.pending
     assert first != second and queue.selected_id == first
-    assert {"dd", "remove", :remove} in queue.hints
-    assert {"↩", "edit", :edit} in queue.hints
+
+    # Nothing has been removed, so nothing can be put back and no paste is promised.
+    assert queue.removed == [] and queue.removed_note == ""
+
+    assert queue.hints == [
+             {"dd", "remove", :remove},
+             {"↩", "edit", :edit},
+             {"q", "close", :close}
+           ]
+
+    model
+  end
+
+  @spec removed_row(Model.t()) :: Model.t()
+  defp removed_row(%Model{ui: %{agent_queue: queue}} = model) do
+    [waiting, removed] = @queue_rows
+    assert queue.summary == "1 queued"
+    assert [%{id: selected, preview: ^waiting}] = queue.pending
+    assert queue.selected_id == selected
+    assert [%{preview: ^removed, attachment_count: 0}] = queue.removed
+    assert queue.removed_note == "Removed, not sent. Up to eight, until you close Minga."
+
+    assert queue.hints == [
+             {"dd", "remove", :remove},
+             {"p", "put back after", :paste_after},
+             {"P", "put back before", :paste_before},
+             {"↩", "edit", :edit},
+             {"q", "close", :close}
+           ]
+
     model
   end
 
   @spec conversation_checks(:working | :stopped, [{String.t(), String.t()}]) :: [Check.t()]
   defp conversation_checks(turn, hints) do
     [
-      Check.new("the composer has the keyboard, in Insert", fn model ->
-        model |> assert_focus(:agent) |> assert_mode(:insert)
+      Check.new("the composer has the keyboard and a retained draft", fn model ->
+        assert model.ui.agent_chat.prompt == "Also show the reset time in the modeline."
+        assert model.ui.agent_queue.summary =~ "1 queued"
+        assert Enum.any?(Model.modeline_segments(model), &String.contains?(&1.text, "1 queued"))
+        assert model.ui.agent_chat.input_focused
+
+        model
+        |> assert_focus(:agent)
+        |> assert_mode(if(turn == :stopped, do: :normal, else: :insert))
+      end),
+      Check.new("the action names this exact live or stopped request", fn model ->
+        chat = model.ui.agent_chat
+
+        if turn == :stopped do
+          assert {record, request} = chat.continue_target
+          assert is_binary(record) and is_binary(request)
+          refute chat.stop_target
+        else
+          assert {record, request} = chat.stop_target
+          assert is_binary(record) and is_binary(request)
+          refute chat.continue_target
+        end
+
+        model
       end),
       Check.new("the focused conversation does not show a missing-file placeholder", fn model ->
         refute Enum.any?(Model.modeline_segments(model), &(&1.text == "[no file]"))
@@ -195,13 +366,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   defp expected_steps(turn) do
     finished = [
       {:done, "Read lib/native.ex"},
-      {:done, "Edited lib/retry.ex"},
-      {:failed, "Could not run `mix test test/retry_test.exs`"}
+      {:done, "Edited lib/retry.ex"}
     ]
 
     if turn == :stopped,
       do: finished ++ [{:stopped, "Stopped while finding lib/other.ex"}],
-      else: finished
+      else: finished ++ [{:working, "Finding lib/other.ex"}]
   end
 
   # A deliberate stop reads as a stop: the step it interrupted is stopped, the
@@ -226,15 +396,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   end
 
   # Oldest first: a done task, a failed test run, a rate-limited task and a stopped task.
+  @waiting_goal "Refactor the picker sources so every source owns its own fetch"
   @settled_tasks [
     {"Update the agent docs for the Spine", :done},
     {"Run the session test suite", :failed},
-    {"Refactor the picker sources", :waiting},
+    {@waiting_goal, :waiting},
     {"Rename the queue buffer", :stopped}
   ]
 
   @new_task_start [tasks: @settled_tasks, new_task?: true]
-  @new_task_reach "1 v l l SPC a n f i x"
+  @new_task_reach "1 v l l SPC a t f i x"
 
   # The settled tasks, one fanned out into subagents, and one asking to create a file.
   @asking_tasks @settled_tasks ++
@@ -245,9 +416,161 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                     {"Add tests for the usage-limit classifier", :needs_you}
                   ]
 
+  @activity_goal "Clarify the retry classifier and keep the reset time visible in the modeline"
+  @activity_conversation [tasks_approval?: true, prompt: @activity_goal]
+
   @doc "Every `minga` entry."
   @spec entries() :: [Entry.t()]
   def entries do
+    image_entries() ++ other_entries()
+  end
+
+  # Image markers come first: their frames are also open conversations, and a frame
+  # classifies as the first scenario that recognizes it.
+  @spec image_entries() :: [Entry.t()]
+  defp image_entries do
+    [
+      Entry.built("minga.composer.image.draft",
+        start: [conversation: image_conversation(@image_draft)],
+        reach: "",
+        recognize: &image_composer?(&1, :insert, :plain),
+        checks: [
+          Check.new("each image shows as its number where it was pasted", fn model ->
+            assert model.ui.agent_chat.prompt ==
+                     "Compare [Image 1] with [Image 2] "
+
+            assert_mode(model, :insert)
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.cursor",
+        start: [conversation: image_conversation(@image_draft)],
+        reach: "esc 0 w",
+        recognize: &image_composer?(&1, :normal, :plain),
+        checks: [
+          Check.new("the cursor sits at the start of the marker's label", fn model ->
+            # The cursor fields count the source text, where the marker is one character.
+            assert model.ui.agent_chat.prompt_cursor_col == byte_size("Compare ")
+            assert_mode(model, :normal)
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.visual",
+        start: [conversation: image_conversation(@image_draft)],
+        reach: "esc 0 w v",
+        recognize: &image_composer?(&1, :visual, :plain),
+        checks: [
+          Check.new("the selection starts on the marker in Visual mode", fn model ->
+            assert model.ui.agent_chat.prompt_cursor_col == byte_size("Compare ")
+            assert_mode(model, :visual)
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.renumbered",
+        start: [conversation: image_conversation(@renumbered_draft)],
+        reach: "",
+        recognize: &image_composer?(&1, :any, :renumbered),
+        checks: [
+          Check.new("Image 2 keeps its number and the next image is Image 3", fn model ->
+            prompt = model.ui.agent_chat.prompt
+            assert prompt == "The bug [Image 2] and the fix [Image 3] ", inspect(prompt)
+
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.paste_path",
+        start: [
+          conversation: image_conversation(["Why does this crash? ", {:image, "crash.png"}])
+        ],
+        reach: "",
+        recognize: &image_composer?(&1, :insert, :pasted),
+        checks: [
+          Check.new("the pasted path became one marker with a trailing space", fn model ->
+            assert model.ui.agent_chat.prompt == "Why does this crash? [Image 1] "
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.rejected.too_large",
+        start: [
+          conversation:
+            image_conversation(["See ", {:image, "a.png"}, {:image, "shot.png", :too_large}])
+        ],
+        reach: "",
+        recognize: &image_notice?(&1, "Not attached: shot.png is"),
+        checks: [
+          Check.new(
+            "the notice names the file and both sizes, and nothing is inserted",
+            fn model ->
+              assert model.echo == "Not attached: shot.png is 7.2 MB, the limit is 5 MB"
+              assert model.ui.agent_chat.prompt == "See [Image 1] "
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("minga.composer.image.rejected.unsupported",
+        start: [
+          conversation:
+            image_conversation(["See ", {:image, "a.png"}, {:image, "notes.bmp", :unsupported}])
+        ],
+        reach: "",
+        recognize: &image_notice?(&1, "Not attached: notes.bmp"),
+        checks: [
+          Check.new("the notice names the formats Minga can send", fn model ->
+            assert model.echo == "Not attached: notes.bmp isn't a PNG, JPEG, GIF or WebP image"
+            assert model.ui.agent_chat.prompt == "See [Image 1] "
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.rejected.no_vision",
+        start: [
+          conversation:
+            Keyword.put(image_conversation(["See ", {:image, "a.png"}]), :images?, false)
+        ],
+        reach: "↩",
+        recognize: &image_notice?(&1, "Not sent: this model doesn't accept images"),
+        checks: [
+          Check.new("the send is refused with the fix, and the draft stays", fn model ->
+            assert model.echo ==
+                     "Not sent: this model doesn't accept images (1 attached) · SPC a m to change model"
+
+            assert model.ui.agent_chat.prompt == "See [Image 1] "
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.sent",
+        start: [
+          conversation: Keyword.put(image_conversation(@image_draft), :turn_after_reach, :working)
+        ],
+        reach: "↩",
+        recognize: &image_sent?/1,
+        checks: [
+          Check.new(
+            "the transcript shows the labels, never paths, and the composer is empty",
+            fn model ->
+              assert {:user, "Compare [Image 1] with [Image 2] ", [_, _]} =
+                       List.last(user_messages(model))
+
+              assert model.ui.agent_chat.prompt == ""
+              model
+            end
+          )
+        ]
+      ),
+      # A drag over the conversation is drawn by the macOS frontend alone, over the draft's frame.
+      Entry.frontend("minga.composer.image.drag.transcript", "minga.composer.image.draft"),
+      Entry.frontend("minga.composer.image.drag.composer", "minga.composer.image.draft"),
+      Entry.frontend("minga.composer.image.drag.refused", "minga.composer.image.draft"),
+      Entry.frontend("minga.composer.image.drag.mixed", "minga.composer.image.draft")
+    ]
+  end
+
+  @spec other_entries() :: [Entry.t()]
+  defp other_entries do
     [
       Entry.built("minga.whichkey",
         reach: "SPC a (pause)",
@@ -267,25 +590,25 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             "the editor keeps the keyboard while which-key is open",
             &assert_focus(&1, :editor)
           ),
-          Check.new("tasks is shown", &assert_keys_shown(&1, ["a"])),
-          Check.pending(
-            "conversation, review, inspect and watch fit on one panel",
-            4028,
-            &assert_keys_shown(&1, ["v", "r", "i", "w"])
-          ),
-          Check.new("Queue ›, Context › and Session › are groups", fn model ->
+          Check.new("agents is shown", &assert_keys_shown(&1, ["l"])),
+          Check.new("agent split, review and inspect fit on one panel", fn model ->
+            model
+            |> assert_keys_shown(["v", "r", "i", "W", "A"])
+            |> assert_leaf("i", "Inspect subagent")
+          end),
+          Check.new("Queue ›, Context › and Agent › are groups", fn model ->
             model
             |> assert_group("q", "Queue")
             |> assert_group("x", "Context")
-            |> assert_group("S", "Session")
+            |> assert_group("S", "Agent")
           end),
           Check.new(
-            "Tasks shows a live needs-you count",
-            &assert_count(&1, "a", "1 needs you", :needs_you)
+            "Agents shows a live needs-you count",
+            &assert_count(&1, "l", "1 needs you", :needs_you)
           ),
           Check.new(
             "entries read in the designed sections",
-            &assert_sections(&1, ["Tasks", "Conversation", "Changes", "More"])
+            &assert_sections(&1, ["Agents", "Agent", "Changes", "More"])
           ),
           Check.new(
             "the modeline says Minga needs you, in the needs-you role",
@@ -295,19 +618,22 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.child_selected",
         start: [conversation: @peek_conversation],
-        reach: "esc esc SPC a a j j",
+        reach: "esc esc SPC a l j j",
         click_reach: [
           {:gui_action, {:execute_command, "agent_tasks"}},
           {:tasks_row, @selected_child, "select"}
         ],
         recognize: &child_selected?/1,
         checks: [
-          Check.new("the second foreground child offers its own Inspect action", fn model ->
+          Check.new("the second child offers Inspect and its own agent view", fn model ->
             drawer = model.ui.tasks_drawer
             assert drawer.focused?
 
-            assert %{depth: 1, title: @selected_child, actions: [{"i", "Inspect"}]} =
-                     Minga.RenderModel.UI.TasksDrawer.selected(drawer)
+            assert %{
+                     depth: 1,
+                     title: @selected_child,
+                     actions: [{"i", "Inspect"}, {"↩", "Open agent"}]
+                   } = Minga.RenderModel.UI.TasksDrawer.selected(drawer)
 
             assert Enum.any?(drawer.rows, &(&1.title == "Editorial and Jargon Roaster"))
             model
@@ -315,8 +641,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.tasks.needs_you",
-        start: [tasks: @asking_tasks],
-        reach: "1 SPC a a",
+        start: [tasks: Enum.drop(@asking_tasks, -1), conversation: @activity_conversation],
+        reach: "SPC a l",
         recognize: &(tasks_selected?(&1, :needs_you) and not tasks_waiting_for_save?(&1)),
         checks: [
           Check.new(
@@ -327,6 +653,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             "the needs-you row shows its request and y a t n",
             &assert_tasks_selected(&1, :needs_you)
           ),
+          Check.new("the real local approval names the entire edit target", fn model ->
+            selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
+            assert selected.title == @activity_goal
+            assert selected.words =~ "wants to edit a file"
+
+            assert Enum.any?(
+                     selected.detail,
+                     &String.contains?(&1, "provider_retry_and_reset_times/retry_classifier.ex")
+                   )
+
+            model
+          end),
           Check.new("subagents sit beneath their task as a tree", &assert_tasks_tree/1),
           Check.new("the header counts each state", &assert_tasks_counts/1),
           Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
@@ -334,7 +672,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.filter_prompt",
         start: [tasks: @asking_tasks],
-        reach: "1 SPC a a /audit",
+        reach: "1 SPC a l /audit",
         click_reach: [
           {:gui_action, {:execute_command, "agent_tasks"}},
           {:gui_action, {:tasks_drawer_action, {:click, "", "/"}, {0, false}}}
@@ -342,7 +680,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: &filter_prompt?/1,
         checks: [
           Check.new("text belongs to the filter prompt", fn model ->
-            assert model.minibuffer_prompt =~ "Filter tasks"
+            assert model.minibuffer_prompt =~ "Filter agents"
             assert model.ui.tasks_drawer.visible?
             refute model.ui.tasks_drawer.focused?
             model
@@ -351,7 +689,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.filter_child",
         start: [tasks: @asking_tasks],
-        reach: "1 SPC a a /Fact-check ↩ j",
+        reach: "1 SPC a l /Fact-check ↩ j",
         recognize: &filtered_tasks?/1,
         checks: [
           Check.new("the matching child remains under its parent", fn model ->
@@ -367,13 +705,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.filter_empty",
         start: [tasks: @asking_tasks],
-        reach: "1 SPC a a /yatn ↩",
+        reach: "1 SPC a l /yatn ↩",
         recognize: &filter_empty?/1,
         checks: [
-          Check.new("no matching tasks explains how to clear the query", fn model ->
+          Check.new("no matching agents explains how to clear the query", fn model ->
             assert %{
                      rows: [],
-                     empty: %{title: "No matching tasks.", why: "Esc clears the filter."}
+                     empty: %{title: "No matching agents.", why: "Esc clears the filter."}
                    } =
                      model.ui.tasks_drawer
 
@@ -383,16 +721,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.waiting_for_save",
         start: [tasks: [{"Record refunds in the ledger", :waiting_for_save}]],
-        reach: "1 SPC a a",
+        reach: "1 SPC a l",
         recognize: &tasks_waiting_for_save?/1,
         checks: [
           Check.new("the drawer has the keyboard", &assert_tasks_drawer/1),
-          Check.new("the task needs you and says which file to save", fn model ->
+          Check.new("the agent needs you and says which file to save", fn model ->
             selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
 
             assert %{state: :needs_you, words: words, actions: actions} = selected
             assert words =~ "Waiting for you to save lib/ledger.ex"
-            assert actions == [{"↩", "Open conversation"}, {"x", "Stop"}]
+            assert actions == [{"↩", "Open agent"}, {"x", "Stop"}]
             model
           end),
           Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
@@ -417,37 +755,62 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.list",
         start: [tasks: @settled_tasks],
-        reach: "1 SPC a a",
+        reach: "1 SPC a l",
         recognize: &tasks_list?/1,
         checks: [
           Check.new(
             "the drawer has the keyboard and every row its state",
             &assert_tasks_drawer/1
           ),
-          Check.new("the header counts each state", &assert_tasks_counts/1)
+          Check.new("the header counts each state", &assert_tasks_counts/1),
+          Check.new(
+            "the selected waiting task retains its identity and complete retry time",
+            fn model ->
+              selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
+              assert selected.title == @waiting_goal
+              assert selected.words =~ ~r/retry in \d+ s/
+              model
+            end
+          )
         ]
       ),
       Entry.built("minga.tasks.working",
-        start: [tasks: [{"Add tests for the usage-limit classifier", :needs_you}]],
-        reach: "1 SPC a a y",
+        start: [tasks: @settled_tasks, conversation: @activity_conversation],
+        reach: "SPC a l y",
         recognize: &tasks_selected?(&1, :working),
         checks: [
           Check.new("the drawer keeps the keyboard", &assert_tasks_drawer/1),
-          Check.new("the answered task is working again", &assert_tasks_selected(&1, :working))
+          Check.new("the answered task is working again", &assert_tasks_selected(&1, :working)),
+          Check.new(
+            "the approved edit and real checklist belong to the selected task",
+            fn model ->
+              selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
+              assert selected.title == @activity_goal
+              assert selected.words =~ "Editing"
+              assert selected.words =~ "step 2 of 3"
+
+              assert Enum.any?(
+                       model.ui.tasks_drawer.rows,
+                       &(&1.title == @waiting_goal and &1.state == :waiting)
+                     )
+
+              model
+            end
+          )
         ]
       ),
       Entry.built("minga.tasks.empty",
         # An opened conversation that was never prompted is not a task, so the drawer is still empty.
         start: [tasks: [{"An opened conversation", :opened}]],
-        reach: "1 SPC a a",
+        reach: "1 SPC a l",
         recognize: &tasks_empty?/1,
         checks: [
           Check.new("the drawer has the keyboard", &assert_tasks_drawer/1),
           Check.new(
-            "it says no one's at the table yet and offers New task first",
+            "it says no one's at the table yet and offers New background agent first",
             &assert_empty_state(&1,
               title: "No one's at the table yet.",
-              actions: [{"c", "New task"}, {"SPC a S h", "Resume an earlier session"}]
+              actions: [{"c", "New background agent"}, {"SPC a S h", "Resume an earlier agent"}]
             )
           )
         ]
@@ -455,11 +818,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.task.new",
         start: @new_task_start,
         reach: @new_task_reach,
-        recognize: &new_task_prompt?/1,
+        recognize: &new_task_with_context?/1,
         checks: [
-          Check.new("the prompt says New task ›", &assert(&1.minibuffer_prompt =~ "New task ›")),
-          Check.new("captured selection and context action are shown", fn model ->
-            assert model.ui.minibuffer.context =~ "selection snapshot"
+          Check.new(
+            "the prompt says New background agent ›",
+            &assert(&1.minibuffer_prompt =~ "New background agent ›")
+          ),
+          Check.new("the captured selection is one chip with its exact text", fn model ->
+            assert model.ui.minibuffer.context == ~s(@project_search.ex selection "nor")
 
             assert Enum.map(model.ui.minibuffer.candidates, & &1.id) == [
                      "Start",
@@ -469,47 +835,151 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
             model
           end),
+          Check.new("the goal owns the keyboard and the modeline", &assert_new_task_focus/1),
           Check.new("the task stays selected without the drawer's keyboard hints", fn model ->
             assert %{visible?: true, focused?: false, hints: []} = drawer = model.ui.tasks_drawer
 
-            assert %{title: "Refactor the picker sources"} =
+            assert %{title: @waiting_goal} =
                      Minga.RenderModel.UI.TasksDrawer.selected(drawer)
 
             model
           end)
         ]
       ),
-      Entry.built("minga.approval.diff",
-        start: [tasks: [{"Add tests for the usage-limit classifier", :needs_you}]],
-        reach: "1 SPC a a =",
-        recognize: &tasks_view?(&1, :diff),
+      Entry.built("minga.task.new.empty",
+        start: @new_task_start,
+        reach: "1 SPC a l c f i x",
+        recognize: &new_task_without_context?/1,
         checks: [
-          Check.new("the diff names the request and shows its lines", fn model ->
-            drawer = model.ui.tasks_drawer
-            assert drawer.view_title =~ "Create test/minga_agent/usage_limit_test.exs"
-            assert drawer.view_lines != []
+          Check.new("the goal says no context is attached", fn model ->
+            assert model.ui.minibuffer.context == "No context attached"
+            assert model.ui.minibuffer.input == "fix"
+
+            assert Enum.map(model.ui.minibuffer.candidates, & &1.id) == [
+                     "Start",
+                     "Cancel",
+                     "Context"
+                   ]
+
             model
           end),
-          Check.new("the answers stay on the keys", &assert_keys_hinted(&1, ["y", "a", "t", "n"]))
+          Check.new("the goal owns the keyboard and the modeline", &assert_new_task_focus/1),
+          Check.new("the drawer keeps its task without its keyboard hints", fn model ->
+            assert %{visible?: true, focused?: false, hints: []} = model.ui.tasks_drawer
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.approval.diff",
+        start: [tasks: [{"Add tests for the usage-limit classifier", :needs_you}]],
+        reach: "1 SPC a l =",
+        recognize: &tasks_view?(&1, :diff),
+        checks: [
+          Check.new(
+            "it needs you, names the operation on the exact path with its exact size, and asks about that file",
+            fn model ->
+              drawer = model.ui.tasks_drawer
+              path = Minga.Test.FakeTaskSession.path()
+              count = Minga.Test.FakeTaskSession.content() |> String.split("\n") |> length()
+              count = count - 1
+              assert drawer.name == "*minga-approval*"
+              assert model.ui.status_bar.data.file.name == drawer.name
+              assert drawer.counts == [needs_you: 1]
+              assert drawer.view_title =~ "Needs you · Add tests for the usage-limit classifier"
+              assert drawer.view_title =~ "wants to create #{path} +#{count}"
+              assert drawer.view_title =~ "new file · #{count} lines"
+              assert drawer.prompt == "Create #{path}?"
+              model
+            end
+          ),
+          Check.new("every written line is shown, numbered, from the real preview", fn model ->
+            drawer = model.ui.tasks_drawer
+            assert length(drawer.view_lines) > 1
+            assert hd(drawer.view_lines) == "+defmodule MingaAgent.UsageLimitTest do"
+            assert drawer.view_numbers == Enum.to_list(1..length(drawer.view_lines))
+            model
+          end),
+          Check.new(
+            "the answers and the way back stay on the keys",
+            &assert_keys_hinted(&1, ["y", "a", "t", "n", "]h", "esc"])
+          )
         ]
       ),
       Entry.built("minga.task.output",
-        start: [tasks: @settled_tasks],
-        reach: "1 SPC a a j j o",
+        start: [tasks: [{"Run the session test suite", :failed_output}]],
+        reach: "1 SPC a l o",
         recognize: &tasks_view?(&1, :output),
         checks: [
-          Check.new("the output shows the run and its failure", fn model ->
-            assert "Test run crashed" in model.ui.tasks_drawer.view_lines
-            model
-          end),
-          Check.new("retry is on r", &assert_keys_hinted(&1, ["r"]))
+          Check.new(
+            "the output names the retained command, exact location and failure",
+            fn model ->
+              drawer = model.ui.tasks_drawer
+              assert drawer.name == "*minga-output*"
+              assert model.ui.status_bar.data.file.name == drawer.name
+              assert drawer.view_title =~ "◆ Failed"
+              assert drawer.view_title =~ "test/ledger/search/project_search_test.exs:3"
+
+              assert "$ shell: mix test test/ledger/search/project_search_test.exs" in drawer.view_lines
+
+              assert "Test run crashed" in drawer.view_lines
+              model
+            end
+          ),
+          Check.new(
+            "all applicable recovery actions are taught",
+            &assert_keys_hinted(&1, ["r", "f", "↩", "q"])
+          )
         ]
       ),
-      Entry.pending(
-        "minga.question",
-        5238,
-        "the inline question card in the conversation pane"
+      Entry.built("minga.question",
+        start: [conversation: QuestionProvider.conversation(:single)],
+        reach: "esc esc",
+        click_reach: [
+          {:gui_action, {:execute_command, "agent_tasks"}},
+          {:tasks_row, QuestionProvider.prompt(), "↩"}
+        ],
+        recognize: &question_focused?/1,
+        checks: [
+          Check.new("the question, not the composer or a picker, owns the keys", fn model ->
+            refute model.ui.agent_chat.input_focused
+            refute Model.open?(model, :picker)
+            model |> assert_focus(:agent) |> assert_mode(:normal)
+          end),
+          Check.new("the full question and every option description reach the card", fn model ->
+            card = model.ui.agent_chat.pending_question
+            [question] = QuestionProvider.questions(:single)
+            assert card.prompt == question["prompt"]
+
+            expected =
+              for index <- [1, 0, 2],
+                  option = Enum.at(question["options"], index),
+                  do: {option["label"], option["description"]}
+
+            assert Enum.map(card.options, &{&1.label, &1.description}) == expected
+
+            model
+          end),
+          Check.new(
+            "the recommended answer is first and highlighted, not yet answered",
+            fn model ->
+              card = model.ui.agent_chat.pending_question
+              assert card.step == 0
+              assert card.steps == [{"Reset time", false}]
+              assert card.highlight == 0
+
+              assert Enum.map(card.options, &{&1.recommended, &1.checked}) ==
+                       [{true, false}, {false, false}, {false, false}]
+
+              assert card.typed == "" and not card.editing
+              model
+            end
+          ),
+          Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
+        ]
       ),
+      Entry.pending("minga.hosts.list", 5328, "the remote hosts drawer"),
+      Entry.pending("minga.hosts.empty", 5328, "the remote hosts drawer with no hosts"),
+      Entry.pending("minga.hosts.remote_tasks", 5329, "tasks routed to a remote host"),
       Entry.pending(
         "minga.notification",
         4045,
@@ -592,20 +1062,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
               assert review_text_has?(
                        model,
-                       "Minga’s changes appear here when a task finishes or asks you to look."
+                       "Minga’s changes appear here when an agent finishes or asks you to look."
                      )
 
               assert %{nodes: nodes, selected_line: nil} = model.ui.task_review
               assert [show, new] = Enum.filter(nodes, &(&1.kind == :empty_action))
+              assert Enum.any?(show.fields, &(&1.text == "SPC a l"))
+              assert Enum.any?(new.fields, &(&1.text == "SPC a t"))
 
               assert Enum.any?(
                        show.fields,
-                       &(&1.text == " Show tasks" and &1.action == {:command, :agent_tasks})
+                       &(&1.text == " Show agents" and &1.action == {:command, :agent_tasks})
                      )
 
               assert Enum.any?(
                        new.fields,
-                       &(&1.text == " New task" and &1.action == {:command, :agent_new_task})
+                       &(&1.text == " New background agent" and
+                           &1.action == {:command, :agent_new_task})
                      )
 
               assert %{cursor: {line, 0}} = model.window
@@ -631,6 +1104,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             assert review_text_has?(model, "\n   + ")
             assert review_text_has?(model, "Unreviewed · 2 changes / 2 files")
             assert review_text_has?(model, "Kept · 1 change")
+            assert %{nodes: nodes} = model.ui.task_review
+            diff = Enum.filter(nodes, &(&1.kind == :diff))
+            assert Enum.any?(diff, fn node -> Enum.any?(node.fields, &(&1.role == :added)) end)
+            assert Enum.any?(diff, fn node -> Enum.any?(node.fields, &(&1.role == :removed)) end)
+
             model
           end)
         ]
@@ -649,12 +1127,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                      segment.id == :change and segment.text == "change 1/1"
                    end)
 
+            facts = Map.new(Model.modeline_segments(model), &{&1.id, &1})
+            assert %{key: "]h", label: label} = facts.change
+            assert label =~ "Inspect modeline for actions"
+            refute Map.has_key?(facts, :review_keep)
+            refute Map.has_key?(facts, :review_reject)
+
             model |> assert_focus(:editor) |> assert_mode(:normal)
           end)
         ]
       ),
       Entry.built("minga.reject_all.confirm",
-        start: [review_edits: review_edits(), save_review_edits?: true],
+        start: reject_all_start(),
         reach: "SPC a u",
         click_reach: [
           {:gui_action, {:execute_command, "which_key_open"}},
@@ -691,7 +1175,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: fn
           %Model{focus: %{surface: :agent}, conversation: %{blocks: blocks}} ->
             {:folder_recovery, "File listing stopped. This conversation has no working folder.",
-             "New conversation in folder…", "SPC a S f"} in blocks
+             "New agent in folder…", "SPC a S f"} in blocks
 
           %Model{} ->
             false
@@ -700,7 +1184,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("a collapsed tool lists the cause and next action together", fn model ->
             assert {:folder_recovery,
                     "File listing stopped. This conversation has no working folder.",
-                    "New conversation in folder…", "SPC a S f"} in model.conversation.blocks
+                    "New agent in folder…", "SPC a S f"} in model.conversation.blocks
 
             assert_mode(model, :normal)
           end)
@@ -741,27 +1225,83 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           )
         ]
       ),
+      # Before minga.conversation: the same conversation with the @ popup open.
+      Entry.built("minga.conversation.mention",
+        start: [conversation: turn_scene(:working), project_inventory: true],
+        reach: "esc A SPC @",
+        recognize: &(mention_open?(&1) and conversation?(&1, :working)),
+        checks: [
+          Check.new(
+            "a bare @ offers the open file and this conversation's files, at most eight, each saying why",
+            fn model ->
+              completion = model.ui.agent_chat.prompt_completion
+              assert completion.type == :mention
+              assert completion.candidates != []
+              assert Enum.count(completion.candidates) <= 8
+              assert hd(completion.candidates).tag == "open"
+              assert Enum.all?(completion.candidates, &(&1.tag in ["open", "edited", "M"]))
+              assert Enum.all?(completion.candidates, &(&1.name == Path.basename(&1.id)))
+              model
+            end
+          ),
+          Check.new("the popup leaves the composer as it was", fn model ->
+            assert model.ui.agent_chat.prompt_visible_rows == 1
+            assert model.ui.agent_chat.input_focused
+            assert_mode(model, :insert)
+          end)
+        ]
+      ),
+      Entry.built("minga.conversation.whole_window",
+        start: [agent_provider_module: Minga.Test.SessionSlowMockProvider],
+        reach: "SPC a n",
+        # Mode pill, then Agent › New conversation.
+        click_reach: [
+          {:gui_action, {:execute_command, "which_key_open"}},
+          {:gui_action, {:which_key_press, "SPC", ?a, 0}},
+          {:gui_action, {:which_key_press, "SPC a", ?n, 0}}
+        ],
+        recognize: &whole_window_conversation?/1,
+        checks: [
+          Check.new("the conversation fills the window, with no empty pane beside it", fn model ->
+            assert model.ui.agent_chat.visible?
+            assert model.ui.split_separators.verticals == []
+            refute Model.open?(model, :empty_state)
+            model
+          end),
+          Check.new("the composer has the keyboard", fn model ->
+            assert model.ui.agent_chat.input_focused
+
+            model
+            |> assert_focus(:agent)
+            |> assert_mode(:insert)
+          end),
+          Check.new("the modeline shows no missing-file placeholder", fn model ->
+            refute Enum.any?(Model.modeline_segments(model), &(&1.text == "[no file]"))
+            model
+          end)
+        ]
+      ),
       Entry.built("minga.conversation",
-        start: [conversation: conversation(:working, &review_edits/1)],
-        reach: "SPC a v",
+        start: [conversation: turn_scene(:working)],
+        reach: "esc i",
         recognize: &conversation?(&1, :working),
         checks:
           conversation_checks(:working, [
             {"⌃C", "stop"},
-            {"esc ↩", "send"},
-            {"⌥↩", "queue"},
+            {"↩", "queue"},
+            {"⌃X ⌃S", "steer"},
+            {"⌥↩", "new line"},
             {"esc", "normal"}
           ])
       ),
       Entry.built("minga.conversation.stopped",
-        start: [conversation: conversation(:stopped, &review_edits/1)],
-        reach: "SPC a v",
+        start: [conversation: turn_scene(:stopped)],
+        reach: "esc",
         recognize: &conversation?(&1, :stopped),
         checks:
           conversation_checks(:stopped, [
-            {"esc ↩", "continue"},
-            {"⌥↩", "queue"},
-            {"esc", "normal"}
+            {"↩", "continue"},
+            {"i", "insert"}
           ])
       ),
       Entry.built(
@@ -769,6 +1309,19 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         queue_scene(@queue_rows, [
           Check.new("two messages wait in order and the first is selected", &queued_rows/1)
         ])
+      ),
+      Entry.built(
+        "minga.queue.removed",
+        queue_scene(
+          @queue_rows,
+          [
+            Check.new(
+              "the removed message is struck out below and can go back beside the selection",
+              &removed_row/1
+            )
+          ],
+          removed: true
+        )
       ),
       Entry.built(
         "minga.queue.empty",
@@ -785,7 +1338,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.subagent.peek",
         start: [conversation: @peek_conversation],
         reach: "esc esc SPC a i",
-        click_reach: [{:subagent_started, "Started Editorial and Jargon Roaster"}],
+        click_reach: [{:subagent_started, "Started 4 subagents"}],
         recognize: &Model.open?(&1, :subagent_peek),
         checks: [
           Check.new("the report stays beside its parent with the brief folded", fn model ->
@@ -796,7 +1349,17 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             assert length(peek.pane.siblings) == 4
             assert peek.pane.title == "Editorial and Jargon Roaster"
             assert peek.pane.state == :done
-            assert peek.pane.result =~ "unsupported comparisons"
+
+            assert peek.pane.result ==
+                     "Lead with what the editor does for the reader. Replace unsupported comparisons with measured startup numbers."
+
+            assert Enum.map(peek.pane.siblings, fn {_, title, _} -> title end) == [
+                     "Editorial and Jargon Roaster",
+                     "Fact-Check Auditor",
+                     "Competitive Fairness Critic",
+                     "Technical Change Skeptic"
+                   ]
+
             refute peek.pane.brief_open?
             assert Model.open?(model, :agent_chat)
             assert Enum.any?(peek.steps, &match?({_, _, _, "1 of 4 reports in"}, &1))
@@ -812,10 +1375,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new(
             "hover names the writer, exact offered units and written extent, review state and age",
             fn model ->
-              assert %{actions?: true, open_label: "Open conversation", open_key: "↩"} =
+              assert %{
+                       actions?: true,
+                       actions_key: "g.",
+                       open_label: "Open agent",
+                       open_key: "↩"
+                     } =
                        model.ui.hover_popup
 
-              assert ["Minga · Clarify the plan limit message", status, facts] = hover_text(model)
+              assert ["Minga · Clarify the plan limit message", status, facts, hints] =
+                       hover_text(model)
+
+              assert hints == "SPC a y keep · SPC a d reject · ]h next · . repeat"
               assert facts == "Changes 1, 2 of 2 in file · 2 lines written"
               assert status =~ "Unreviewed · just now"
               model
@@ -849,19 +1420,29 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.act_menu.filtered",
         start: act_menu_start(1),
-        reach: "g g ] h g . /conversation",
+        reach: "g g ] h g . /op",
         recognize: &match?(%Model{ui: %{act_menu: %{query: <<_, _::binary>>}}}, &1),
         checks: [
-          Check.new("Filtering projects only the matching action and selects it", fn model ->
-            assert %{
-                     lead: [],
-                     rows: [%{id: action, label: "Open conversation"}],
-                     selected: action
-                   } =
-                     model.ui.act_menu
+          Check.new(
+            "Filtering retains multiple matching actions and the captured change",
+            fn model ->
+              assert %{
+                       title: "○ Minga’s change · 1 line · unreviewed",
+                       lead: [],
+                       rows: rows,
+                       selected: action,
+                       query: "op"
+                     } =
+                       model.ui.act_menu
 
-            assert_focus(model, :act_menu)
-          end)
+              assert [
+                       %{label: "Open agent", key: "o", hint: "", id: ^action},
+                       %{label: "Copy file:line link"}
+                     ] = rows
+
+              assert_focus(model, :act_menu)
+            end
+          )
         ]
       ),
       Entry.built("minga.act_menu.selection",
@@ -871,7 +1452,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         checks: [
           Check.new("Two separate edits are offered together without leaving Visual", fn model ->
             assert %{
-                     title: "○ Selection · 3 lines · 2 whole Minga changes",
+                     title: "○ Selection · 3 lines · 2 whole Minga changes · 1 of your lines",
                      lead: [
                        %{
                          id: keep,
@@ -886,7 +1467,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                      selected: keep
                    } = model.ui.act_menu
 
-            assert Enum.any?(model.ui.act_menu.rows, &(&1.label == "Rewrite selection"))
+            assert %{selection: %{mode: :lines, size: 3}, cursor: %{line: 261}} =
+                     model.ui.status_bar.data
+
+            for label <- ["Rewrite selection", "Comment", "Format selection", "Copy selection"] do
+              assert Enum.any?(
+                       model.ui.act_menu.rows,
+                       &(&1.label == label and &1.section == "This selection")
+                     )
+            end
+
             model |> assert_focus(:act_menu) |> assert_mode(:visual)
           end)
         ]
@@ -903,7 +1493,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @spec act_menu_start(1 | 2) :: keyword()
   defp act_menu_start(1),
-    do: [review_edits: [act_menu_replacement()], review_task: @review_task]
+    do: [
+      review_edits: [act_menu_replacement()],
+      review_task: @review_task,
+      save_review_edits?: true
+    ]
 
   defp act_menu_start(2) do
     [_first, middle, last] = review_edits()
@@ -947,9 +1541,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
+  @spec reject_all_start() :: keyword()
+  defp reject_all_start do
+    [first, second, human] = review_edits()
+
+    [
+      review_edits: [first, second, put_elem(human, 3, EditSource.user())],
+      review_created:
+        {"lib/ledger/workspace/usage_limit.ex", "# Plan limit\n",
+         EditSource.minga(@review_task[:id], "create")},
+      save_review_edits?: true,
+      review_task: [completed?: true] ++ @review_task
+    ]
+  end
+
   @spec attribution_hover?(Model.t()) :: boolean()
   defp attribution_hover?(model) do
-    match?(["Minga · " <> _, "Unreviewed · " <> _, "Change" <> _], hover_text(model))
+    match?(["Minga · " <> _, "Unreviewed · " <> _, "Change" <> _ | _], hover_text(model))
   end
 
   @spec hover_text(Model.t()) :: [String.t()]
@@ -1071,7 +1679,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
        })
        when is_binary(prompt) do
     prompt == @review_prompt or
-      Regex.match?(~r/\ASave \d+ files?, then reject \d+ changes? in \d+ files?\?\z/, prompt)
+      Regex.match?(
+        ~r/\ASave \d+ files?, then reject \d+ changes? in \d+ files? from .+\? Your edits stay\.\z/,
+        prompt
+      )
   end
 
   defp reject_task_prompt?(%Model{}), do: false
@@ -1135,12 +1746,33 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   def tasks_view?(%Model{}, _view), do: false
 
-  @doc "True when the New task › prompt is open."
+  @doc "True when the New background agent › prompt is open."
   @spec new_task_prompt?(Model.t()) :: boolean()
   def new_task_prompt?(%Model{minibuffer_prompt: prompt}) when is_binary(prompt),
-    do: String.contains?(prompt, "New task")
+    do: String.contains?(prompt, "New background agent")
 
   def new_task_prompt?(%Model{}), do: false
+
+  @spec new_task_with_context?(Model.t()) :: boolean()
+  defp new_task_with_context?(model),
+    do: new_task_prompt?(model) and not new_task_without_context?(model)
+
+  @spec new_task_without_context?(Model.t()) :: boolean()
+  defp new_task_without_context?(
+         %Model{ui: %{minibuffer: %{context: "No context attached"}}} = model
+       ),
+       do: new_task_prompt?(model)
+
+  defp new_task_without_context?(%Model{}), do: false
+
+  # The prompt has the keyboard; the modeline names it rather than the covered source.
+  @spec assert_new_task_focus(Model.t()) :: Model.t()
+  defp assert_new_task_focus(model) do
+    assert_focus(model, :prompt)
+    assert %{mode: :insert, file: %{name: "New background agent"}} = model.ui.status_bar.data
+    refute Enum.any?(Model.modeline_segments(model), &(&1.id == :filetype))
+    model
+  end
 
   @spec new_task_context?(Model.t()) :: boolean()
   defp new_task_context?(%Model{
@@ -1154,7 +1786,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @spec filter_prompt?(Model.t()) :: boolean()
   defp filter_prompt?(%Model{minibuffer_prompt: prompt}) when is_binary(prompt),
-    do: String.starts_with?(prompt, "Filter tasks")
+    do: String.starts_with?(prompt, "Filter agents")
 
   defp filter_prompt?(_model), do: false
 

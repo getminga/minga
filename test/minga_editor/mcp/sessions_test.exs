@@ -1,0 +1,1133 @@
+defmodule MingaEditor.MCP.SessionsTest do
+  use ExUnit.Case, async: false
+
+  alias Minga.Config.Options
+  alias Minga.Test.ScriptedProvider
+  alias MingaAgent.Event
+  alias MingaAgent.InferenceRouteRegistry
+  alias MingaAgent.ProviderPacks.StandIn
+  alias MingaAgent.Session
+  alias MingaAgent.SessionManager
+  alias MingaAgent.Tool.Output
+  alias MingaAgent.TurnUsage
+  alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaAgent.Test.NativeProviderFixture
+  alias MingaEditor.Agent.MCPSessions
+  alias MingaEditor.Agent.Tasks
+  alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Commands.AgentSession
+  alias MingaEditor.GenerationSupervisor
+  alias MingaEditor.MCP.Server
+  alias MingaEditor.MCP.Tools
+  alias MingaEditor.State.Conversations
+
+  @max_frame 131_072
+  @wait_timeout 5_000
+
+  setup_all do
+    assert [_ | _] = LLMDB.models()
+    :ok
+  end
+
+  setup do
+    base =
+      Path.join(
+        System.tmp_dir!(),
+        "minga-mcp-sessions-#{System.unique_integer([:positive])}"
+      )
+
+    workspace = Path.join(base, "workspace")
+    runtime_dir = Path.join(base, "runtime")
+    File.mkdir_p!(workspace)
+    File.write!(Path.join(workspace, "mix.exs"), "")
+
+    File.write!(
+      Path.join(workspace, "hello.ex"),
+      "defmodule Hello do\n  def world, do: :ok\nend\n"
+    )
+
+    File.write!(Path.join(workspace, "notes.md"), "TODO: fill in the title\n")
+
+    on_exit(fn -> File.rm_rf!(base) end)
+
+    events_registry = :"mcp_sess_events_#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      Supervisor.child_spec(
+        {Registry, keys: :duplicate, name: events_registry},
+        id: :mcp_sess_events_reg
+      )
+    )
+
+    options =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Options, name: :"mcp_sess_opts_#{System.unique_integer([:positive])}"},
+          id: :mcp_sess_options
+        )
+      )
+
+    children_sup =
+      start_supervised!(
+        Supervisor.child_spec(
+          {DynamicSupervisor, strategy: :one_for_one},
+          id: :mcp_sess_children_sup
+        )
+      )
+
+    session_manager =
+      start_supervised!(
+        Supervisor.child_spec(
+          {SessionManager, name: nil, session_supervisor: children_sup},
+          id: :mcp_sess_manager
+        )
+      )
+
+    %{
+      base: base,
+      workspace: workspace,
+      runtime_dir: runtime_dir,
+      events_registry: events_registry,
+      options: options,
+      session_manager: session_manager
+    }
+  end
+
+  defp start_mcp_generation!(ctx, opts) do
+    mode = Keyword.get(opts, :mode, :sessions)
+    backend = Keyword.get(opts, :backend, :headless)
+    provider_module = Keyword.get(opts, :agent_provider_module)
+    provider_opts = Keyword.get(opts, :agent_provider_opts, [])
+
+    editor_opts =
+      [
+        name: {:global, {__MODULE__, make_ref(), :editor}},
+        backend: backend,
+        redirect_console: false,
+        rendering: :disabled,
+        port_manager: nil,
+        events_registry: ctx.events_registry,
+        options_server: ctx.options,
+        suppress_tool_prompts: true,
+        project_root: ctx.workspace,
+        agent_session_manager: ctx.session_manager
+      ]
+      |> maybe_put(:agent_provider_module, provider_module)
+      |> maybe_put(:agent_provider_opts, if(provider_opts != [], do: provider_opts))
+
+    sup_opts = [
+      name: nil,
+      task_supervisor_name: {:global, {__MODULE__, make_ref(), :tasks}},
+      scheduler_name: {:global, {__MODULE__, make_ref(), :scheduler}},
+      options_server: ctx.options,
+      mcp_server: [mode: mode, runtime_dir: ctx.runtime_dir],
+      editor: {MingaEditor, editor_opts}
+    ]
+
+    generation =
+      start_supervised!(
+        Supervisor.child_spec({GenerationSupervisor, sup_opts},
+          id: {:mcp_sess_gen, make_ref()},
+          restart: :temporary
+        )
+      )
+
+    {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+    mcp_sup = child_pid!(generation, MingaEditor.MCP.Supervisor)
+    mcp_server = child_pid!(mcp_sup, MingaEditor.MCP.Server)
+    info = Server.info(mcp_server)
+    _ = :sys.get_state(editor)
+
+    %{generation: generation, editor: editor, mcp_server: mcp_server, info: info}
+  end
+
+  defp maybe_put(kw, _key, nil), do: kw
+  defp maybe_put(kw, key, val), do: Keyword.put(kw, key, val)
+
+  defp child_pid!(sup, id) do
+    case List.keyfind(Supervisor.which_children(sup), id, 0) do
+      {^id, pid, _type, _mods} when is_pid(pid) -> pid
+      other -> flunk("Expected child #{inspect(id)} under #{inspect(sup)}, got #{inspect(other)}")
+    end
+  end
+
+  defp connect_and_hello(info) do
+    {:ok, sock} =
+      :gen_tcp.connect(
+        {:local, String.to_charlist(info.socket_path)},
+        0,
+        [:binary, {:packet, 4}, {:packet_size, @max_frame}, {:active, false}],
+        5_000
+      )
+
+    send_frame(sock, %{
+      "version" => 1,
+      "type" => "hello",
+      "core_instance_id" => info.identity.core_instance_id,
+      "token" => info.identity.token
+    })
+
+    {sock, recv_frame(sock)}
+  end
+
+  defp send_frame(sock, map), do: :ok = :gen_tcp.send(sock, JSON.encode!(map))
+
+  defp recv_frame(sock, timeout \\ @wait_timeout) do
+    {:ok, bin} = :gen_tcp.recv(sock, 0, timeout)
+    JSON.decode!(bin)
+  end
+
+  defp call_tool(sock, id, tool, args) do
+    send_frame(sock, %{
+      "version" => 1,
+      "id" => id,
+      "type" => "tool_call",
+      "tool" => tool,
+      "arguments" => args
+    })
+
+    recv_frame(sock)
+  end
+
+  defp uuid(n) do
+    "11111111-2222-4333-8444-" <> String.pad_leading(Integer.to_string(n), 12, "0")
+  end
+
+  describe "mode gating and schema validation" do
+    test "exposes 7 session tools in :sessions mode and rejects them with capability_disabled in :read_only mode",
+         ctx do
+      %{info: ro_info} = start_mcp_generation!(ctx, mode: :read_only)
+      {ro_sock, %{"ok" => true, "tools" => ro_tools}} = connect_and_hello(ro_info)
+      ro_names = Enum.map(ro_tools, & &1["name"])
+
+      assert Enum.sort(ro_names) ==
+               ~w(get_context get_messages list_diagnostics open_location read_buffer)
+
+      refute "start_session" in ro_names
+
+      send_frame(ro_sock, %{"version" => 1, "id" => "lt-ro", "type" => "list_tools"})
+      assert %{"ok" => true, "tools" => ^ro_tools} = recv_frame(ro_sock)
+
+      for {tool, args} <- [
+            {"start_session", %{}},
+            {"send_prompt",
+             %{"session_id" => "s1", "prompt" => "hi", "submission_id" => uuid(1)}},
+            {"read_turn", %{"turn_handle" => "t1"}},
+            {"cancel_turn", %{"session_id" => "s1"}},
+            {"clear_session", %{"session_id" => "s1"}},
+            {"close_session", %{"session_id" => "s1"}},
+            {"list_sessions", %{}}
+          ] do
+        assert %{"ok" => false, "code" => "capability_disabled"} =
+                 call_tool(ro_sock, "ro-#{tool}", tool, args)
+      end
+
+      :gen_tcp.close(ro_sock)
+
+      %{info: sess_info} = start_mcp_generation!(ctx, mode: :sessions)
+      {sess_sock, %{"ok" => true, "tools" => sess_tools}} = connect_and_hello(sess_info)
+      sess_names = Enum.map(sess_tools, & &1["name"])
+
+      expected_session_tools =
+        ~w(cancel_turn clear_session close_session list_sessions read_turn send_prompt start_session)
+
+      assert Enum.sort(sess_names) ==
+               Enum.sort(
+                 ~w(get_context get_messages list_diagnostics open_location read_buffer) ++
+                   expected_session_tools
+               )
+
+      for name <- expected_session_tools do
+        assert name in sess_names
+        schema = Enum.find(sess_tools, &(&1["name"] == name))["inputSchema"]
+        assert schema["additionalProperties"] == false
+      end
+
+      :gen_tcp.close(sess_sock)
+    end
+
+    test "enforces additionalProperties: false, UUID submission_id, wait_ms bounds, and owner enum",
+         ctx do
+      %{info: info} = start_mcp_generation!(ctx, mode: :sessions)
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => false, "code" => "invalid_arguments"} =
+               call_tool(sock, "v1", "start_session", %{"extra" => true})
+
+      assert %{"ok" => false, "code" => "invalid_arguments"} =
+               call_tool(sock, "v2", "send_prompt", %{
+                 "session_id" => "s1",
+                 "prompt" => "hi",
+                 "submission_id" => "not-a-uuid"
+               })
+
+      assert %{"ok" => false, "code" => "invalid_arguments"} =
+               call_tool(sock, "v3", "send_prompt", %{
+                 "session_id" => "s1",
+                 "prompt" => "hi",
+                 "submission_id" => uuid(1),
+                 "wait_ms" => 30_001
+               })
+
+      assert %{"ok" => false, "code" => "invalid_arguments"} =
+               call_tool(sock, "v4", "read_turn", %{"turn_handle" => "t1", "wait_ms" => -1})
+
+      assert %{"ok" => false, "code" => "invalid_arguments"} =
+               call_tool(sock, "v5", "list_sessions", %{"owner" => "other"})
+
+      :gen_tcp.close(sock)
+    end
+  end
+
+  describe "warm multi-turn session lifecycle with StandIn + Native provider" do
+    test "start_session -> A -> B -> C preserving history/cache -> clear_session -> close_session without focus hijack",
+         ctx do
+      suffix = System.unique_integer([:positive])
+      registry = :"mcp_standin_routes_#{suffix}"
+      start_supervised!({InferenceRouteRegistry, name: registry})
+
+      script_path = Path.join(ctx.base, "stand_in.json")
+
+      File.write!(
+        script_path,
+        JSON.encode!([
+          %{"reply" => "Turn A complete.", "done" => "Done A."},
+          %{
+            "reply" => "Editing notes.",
+            "edits" => [
+              %{
+                "edit" => "notes.md",
+                "old" => "TODO: fill in the title",
+                "new" => "# Stand-in title"
+              }
+            ],
+            "done" => "Turn B edited notes."
+          },
+          %{"reply" => "Turn C saw prior turns.", "done" => "Done C."},
+          %{"reply" => "Fresh after clear.", "done" => "Cleared turn."}
+        ])
+      )
+
+      env = %{
+        "MINGA_DRIVER_SOCKET" => Path.join(ctx.base, "driver.sock"),
+        "MINGA_DRIVE_AGENT_SCRIPT" => script_path
+      }
+
+      start_supervised!({StandIn, env: env, enabled?: true, registry: registry})
+      Options.set(ctx.options, :agent_model, StandIn.model_reference())
+      Options.set(ctx.options, :agent_tool_approval, :none)
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            mcp_enabled?: false,
+            model_resolver_opts: [inference_routes: registry, models: [], providers: []],
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}]
+          ]
+        )
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      # Open hello.ex so editor has a focused buffer before start_session
+      assert %{"ok" => true} =
+               call_tool(sock, "open-file", "open_location", %{"path" => "hello.ex", "line" => 1})
+
+      before_state = :sys.get_state(editor)
+      before_window_count = map_size(before_state.workspace.windows.map)
+      before_active_window = before_state.workspace.windows.active
+
+      # 1. start_session in background with label
+      assert %{"ok" => true, "result" => started} =
+               call_tool(sock, "s-start", "start_session", %{
+                 "model" => StandIn.model_reference(),
+                 "thinking" => "off",
+                 "label" => "StandIn warm session"
+               })
+
+      session_id = started["session_id"]
+      assert is_binary(session_id)
+      assert started["owner"] == "mcp"
+      assert started["label"] == "StandIn warm session"
+
+      # Focus and splits are untouched, and drawer shows the session
+      after_start = :sys.get_state(editor)
+      assert after_start.last_conversation == nil
+      assert after_start.workspace.windows.active == before_active_window
+      assert map_size(after_start.workspace.windows.map) == before_window_count
+      assert after_start.workspace.editing.mode == :normal
+      assert after_start.workspace.keymap_scope == :editor
+
+      assert {:ok, %{session: session_pid}} = Conversations.fetch(after_start, session_id)
+      assert is_pid(session_pid)
+      assert {:ok, _entry} = Tasks.fetch(after_start.agent_connection.tasks, session_pid)
+
+      assert Enum.any?(Tasks.tree(after_start.agent_connection.tasks), fn node ->
+               match?(
+                 %Tasks.Entry{task_id: ^session_id, title: "StandIn warm session"},
+                 node.item
+               )
+             end)
+
+      # 2. Turn A -> Turn B -> Turn C on the SAME live Session pid
+      assert %{"ok" => true, "result" => r_a} =
+               call_tool(sock, "p-a", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "First turn A",
+                 "submission_id" => uuid(1),
+                 "wait_ms" => 5_000
+               })
+
+      assert r_a["session_id"] == session_id
+      assert r_a["state"] == "done"
+      assert r_a["result"] =~ "Turn A complete."
+      assert r_a["usage"]["model"] == StandIn.model_reference()
+      assert is_integer(r_a["usage"]["latency_ms"]) and r_a["usage"]["latency_ms"] >= 0
+
+      assert %{"ok" => true, "result" => r_b} =
+               call_tool(sock, "p-b", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Second turn B",
+                 "submission_id" => uuid(2),
+                 "wait_ms" => 5_000
+               })
+
+      assert r_b["state"] == "done"
+      assert r_b["result"] =~ "Turn B edited notes."
+      assert Enum.any?(r_b["touched_files"], &String.ends_with?(&1, "/notes.md"))
+      assert Enum.any?(r_b["observed_tools"], &(&1["name"] == "edit_file"))
+
+      assert %{"ok" => true, "result" => r_c} =
+               call_tool(sock, "p-c", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Third turn C",
+                 "submission_id" => uuid(3),
+                 "wait_ms" => 5_000
+               })
+
+      assert r_c["state"] == "done"
+      assert r_c["result"] =~ "Turn C saw prior turns."
+
+      # Verify same live Session pid retained all 3 turns in history
+      assert {:ok, %{session: ^session_pid}} =
+               Conversations.fetch(:sys.get_state(editor), session_id)
+
+      user_msgs = for {:user, text} <- Session.messages(session_pid), do: text
+      assert user_msgs == ["First turn A", "Second turn B", "Third turn C"]
+
+      # 3. clear_session keeps the same session_id and warm Session pid, clears history
+      assert %{"ok" => true, "result" => %{"session_id" => ^session_id, "cleared" => true}} =
+               call_tool(sock, "s-clear", "clear_session", %{"session_id" => session_id})
+
+      assert Process.alive?(session_pid)
+      assert Session.session_id(session_pid) == session_id
+      refute Enum.any?(Session.messages(session_pid), &match?({:user, _}, &1))
+
+      # Next turn after clear runs on the same warm session (StandIn prompt index 0)
+      assert %{"ok" => true, "result" => r_after_clear} =
+               call_tool(sock, "p-d", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Post-clear turn",
+                 "submission_id" => uuid(4),
+                 "wait_ms" => 5_000
+               })
+
+      assert r_after_clear["state"] == "done"
+      assert r_after_clear["result"] =~ "Turn A complete."
+
+      # 4. close_session stops the Session pid
+      ref = Process.monitor(session_pid)
+
+      assert %{"ok" => true, "result" => %{"session_id" => ^session_id, "closed" => true}} =
+               call_tool(sock, "s-close", "close_session", %{"session_id" => session_id})
+
+      assert_receive {:DOWN, ^ref, :process, ^session_pid, _reason}, 2_000
+
+      assert %{"ok" => true, "result" => %{"sessions" => []}} =
+               call_tool(sock, "s-list", "list_sessions", %{})
+
+      :gen_tcp.close(sock)
+    end
+  end
+
+  describe "needs_you wakeup, approval flow, and cache telemetry" do
+    test "wakes immediately on needs_you approval in StandIn and finishes after drawer approval",
+         ctx do
+      suffix = System.unique_integer([:positive])
+      registry = :"mcp_ny_routes_#{suffix}"
+      start_supervised!({InferenceRouteRegistry, name: registry})
+
+      script_path = Path.join(ctx.base, "stand_in_ny.json")
+
+      File.write!(
+        script_path,
+        JSON.encode!([
+          %{
+            "reply" => "Proposing edit.",
+            "edits" => [
+              %{
+                "edit" => "notes.md",
+                "old" => "TODO: fill in the title",
+                "new" => "# Approved title"
+              }
+            ],
+            "done" => "Approved and saved."
+          }
+        ])
+      )
+
+      env = %{
+        "MINGA_DRIVER_SOCKET" => Path.join(ctx.base, "ny-driver.sock"),
+        "MINGA_DRIVE_AGENT_SCRIPT" => script_path
+      }
+
+      start_supervised!({StandIn, env: env, enabled?: true, registry: registry})
+      Options.set(ctx.options, :agent_model, StandIn.model_reference())
+      Options.set(ctx.options, :agent_tool_approval, :destructive)
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            mcp_enabled?: false,
+            model_resolver_opts: [inference_routes: registry, models: [], providers: []],
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}]
+          ]
+        )
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock, "ny-start", "start_session", %{
+                 "model" => StandIn.model_reference(),
+                 "label" => "Approval session"
+               })
+
+      assert %{"ok" => true, "result" => ny_receipt} =
+               call_tool(sock, "ny-prompt", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Edit notes.md",
+                 "submission_id" => uuid(10),
+                 "wait_ms" => 5_000
+               })
+
+      assert ny_receipt["state"] == "needs_you",
+             "Expected needs_you, got: #{inspect(ny_receipt)}"
+
+      assert ny_receipt["needs_you"]["kind"] == "approval"
+      assert is_binary(ny_receipt["needs_you"]["summary"])
+      turn_handle = ny_receipt["turn_handle"]
+
+      # Answer the pending approval via TaskWorkflow.answer_presented (drawer path)
+      state = :sys.get_state(editor)
+      {:ok, %{session: session_pid}} = Conversations.fetch(state, session_id)
+      pending = Tasks.approval(state.agent_connection.tasks, session_pid)
+      assert pending != nil
+
+      :sys.replace_state(editor, fn s ->
+        TaskWorkflow.answer_presented(s, session_pid, pending.approval.target, :approve)
+      end)
+
+      assert %{"ok" => true, "result" => done_receipt} =
+               call_tool(sock, "ny-read", "read_turn", %{
+                 "turn_handle" => turn_handle,
+                 "wait_ms" => 5_000
+               })
+
+      assert done_receipt["state"] == "done"
+      assert done_receipt["needs_you"] == nil
+      assert done_receipt["result"] =~ "Approved and saved."
+      assert File.read!(Path.join(ctx.workspace, "notes.md")) =~ "# Approved title"
+
+      :gen_tcp.close(sock)
+    end
+
+    test "reports token/cache telemetry and shell check observations via ScriptedProvider", ctx do
+      usage = TurnUsage.new(1200, 300, 900, 200, 0.01)
+      {:ok, range} = Output.Range.new(:full, :bytes, 0, 18, 18)
+      {:ok, shell_out} = Output.new("1 test, 0 failures", :complete, range)
+      shell_out = Output.with_job_verdict(shell_out, {:completed, 0})
+
+      script = [
+        {:event, %Event.AgentStart{}},
+        {:event,
+         %Event.ToolStart{tool_call_id: "tc-1", name: "shell", args: %{"command" => "mix test"}}},
+        {:event,
+         %Event.ToolEnd{
+           tool_call_id: "tc-1",
+           name: "shell",
+           outcome: :complete,
+           result: "1 test, 0 failures",
+           output: shell_out
+         }},
+        {:event, %Event.TextDelta{delta: "Checks passed."}},
+        {:event, %Event.AgentEnd{usage: usage}}
+      ]
+
+      %{info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: ScriptedProvider,
+          agent_provider_opts: ScriptedProvider.scripts([script])
+        )
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock, "u-start", "start_session", %{"model" => "scripted-cache-model"})
+
+      assert %{"ok" => true, "result" => receipt} =
+               call_tool(sock, "u-prompt", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Run checks",
+                 "submission_id" => uuid(20),
+                 "wait_ms" => 5_000
+               })
+
+      assert receipt["state"] == "done"
+      assert receipt["result"] == "Checks passed."
+      assert receipt["observed_checks"] == [%{"outcome" => "completed", "exit_code" => 0}]
+
+      assert [%{"name" => "shell", "outcome" => "complete"}] =
+               Enum.map(receipt["observed_tools"], &Map.take(&1, ["name", "outcome"]))
+
+      assert receipt["usage"]["model"] == "scripted-cache-model"
+      assert receipt["usage"]["input_tokens"] == 1200
+      assert receipt["usage"]["output_tokens"] == 300
+      assert receipt["usage"]["cache_read_tokens"] == 900
+      assert receipt["usage"]["cache_creation_tokens"] == 200
+      assert is_integer(receipt["usage"]["latency_ms"]) and receipt["usage"]["latency_ms"] >= 0
+
+      :gen_tcp.close(sock)
+    end
+  end
+
+  describe "idempotency, concurrency, cancel_turn, list_sessions, and non-blocking waiters" do
+    test "enforces submission_id idempotency, session_busy, cancel_turn, non-blocking editor mailbox, and waiter cap",
+         ctx do
+      script1 = [
+        {:event, %Event.AgentStart{}},
+        {:event, %Event.TextDelta{delta: "Working..."}},
+        :wait_for_continue,
+        {:event, %Event.AgentEnd{}}
+      ]
+
+      script2 = [
+        {:event, %Event.AgentStart{}},
+        {:event, %Event.TextDelta{delta: "Second turn"}},
+        {:event, %Event.AgentEnd{}}
+      ]
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: ScriptedProvider,
+          agent_provider_opts: ScriptedProvider.scripts([script1, script2])
+        )
+
+      {sock1, %{"ok" => true}} = connect_and_hello(info)
+      {sock2, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock1, "c-start", "start_session", %{"label" => "Concurrent test"})
+
+      # Start turn 1 asynchronously with wait_ms: 0
+      assert %{"ok" => true, "result" => t1} =
+               call_tool(sock1, "c-p1", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Long task",
+                 "submission_id" => uuid(30),
+                 "wait_ms" => 0
+               })
+
+      assert_receive {:scripted_provider_prompt, provider, "Long task"}, @wait_timeout
+      turn_handle = t1["turn_handle"]
+
+      # Idempotent retry (case-insensitive UUID) returns same turn_handle
+      assert %{"ok" => true, "result" => t1_retry} =
+               call_tool(sock1, "c-p1-retry", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Long task",
+                 "submission_id" => String.upcase(uuid(30)),
+                 "wait_ms" => 0
+               })
+
+      assert t1_retry["turn_handle"] == turn_handle
+
+      # Conflicting submission_id returns submission_conflict
+      assert %{"ok" => false, "code" => "submission_conflict"} =
+               call_tool(sock1, "c-p1-conflict", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Different prompt",
+                 "submission_id" => uuid(30)
+               })
+
+      # Concurrent prompt and clear_session fail with session_busy
+      assert %{"ok" => false, "code" => "session_busy"} =
+               call_tool(sock1, "c-busy-prompt", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Concurrent",
+                 "submission_id" => uuid(31)
+               })
+
+      assert %{"ok" => false, "code" => "session_busy"} =
+               call_tool(sock1, "c-busy-clear", "clear_session", %{"session_id" => session_id})
+
+      # Non-blocking wait: sock1 blocks in read_turn while sock2 and Editor stay responsive
+      send_frame(sock1, %{
+        "version" => 1,
+        "id" => "wait-1",
+        "type" => "tool_call",
+        "tool" => "read_turn",
+        "arguments" => %{"turn_handle" => turn_handle, "wait_ms" => 5_000}
+      })
+
+      # Give sock1 task a moment to register waiter, then test MingaEditor responsiveness
+      assert %{"ok" => true} = call_tool(sock2, "nonblock-ctx", "get_context", %{})
+      send_frame(sock2, %{"version" => 1, "id" => "nonblock-ping", "type" => "ping"})
+      assert %{"type" => "pong", "id" => "nonblock-ping", "ok" => true} = recv_frame(sock2)
+
+      # Bounded wait_ms timeout returns current working receipt without error
+      assert %{"ok" => true, "result" => timeout_receipt} =
+               call_tool(sock2, "wait-timeout", "read_turn", %{
+                 "turn_handle" => turn_handle,
+                 "wait_ms" => 20
+               })
+
+      assert timeout_receipt["state"] == "working"
+      assert timeout_receipt["turn_handle"] == turn_handle
+
+      # Bounded waiter cap (64): register 63 more waiters (1 already waiting on sock1), 65th fails
+      ctx_map = %{identity: info.identity, editor: editor}
+
+      waiter_tasks =
+        for _ <- 1..(MCPSessions.max_waiters() - 1) do
+          Task.async(fn ->
+            Tools.execute(
+              "read_turn",
+              %{"turn_handle" => turn_handle, "wait_ms" => 5_000},
+              ctx_map
+            )
+          end)
+        end
+
+      # Wait until editor has all 64 waiters registered
+      wait_until_waiters(editor, MCPSessions.max_waiters())
+
+      assert {:error, :waiter_capacity} =
+               Tools.execute(
+                 "read_turn",
+                 %{"turn_handle" => turn_handle, "wait_ms" => 5_000},
+                 ctx_map
+               )
+
+      # Now cancel_turn from sock2 wakes sock1 and all 63 waiter tasks immediately with cancelled
+      assert %{"ok" => true, "result" => %{"cancelled" => true, "state" => "cancelled"}} =
+               call_tool(sock2, "cancel-1", "cancel_turn", %{"session_id" => session_id})
+
+      assert %{"ok" => true, "id" => "wait-1", "result" => cancelled_receipt} = recv_frame(sock1)
+      assert cancelled_receipt["state"] == "cancelled"
+
+      for task <- waiter_tasks do
+        assert {:ok, %{"state" => "cancelled"}} = Task.await(task, 2_000)
+      end
+
+      # Continue unused provider cast if needed and confirm next prompt works on the warm session
+      assert is_pid(provider)
+
+      assert %{"ok" => true, "result" => t2} =
+               call_tool(sock1, "c-p2", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "After cancel",
+                 "submission_id" => uuid(32),
+                 "wait_ms" => 5_000
+               })
+
+      assert t2["state"] == "done"
+      assert t2["result"] == "Second turn"
+
+      :gen_tcp.close(sock1)
+      :gen_tcp.close(sock2)
+    end
+
+    test "rejects non-MCP UI sessions with not_mcp_session and lists owner: mcp vs all", ctx do
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: ScriptedProvider,
+          agent_provider_opts:
+            ScriptedProvider.scripts([
+              [{:event, %Event.AgentStart{}}, {:event, %Event.AgentEnd{}}]
+            ])
+        )
+
+      # Start a normal UI-owned background conversation directly on Editor
+      :sys.replace_state(editor, fn state ->
+        {next, _id} = AgentSession.start_background_conversation(state, [])
+        next
+      end)
+
+      ui_session_id =
+        :sys.get_state(editor).conversations
+        |> Map.keys()
+        |> List.first()
+
+      assert is_binary(ui_session_id)
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => mcp_id}} =
+               call_tool(sock, "o-start", "start_session", %{"label" => "MCP owned"})
+
+      # Reject non-MCP session on all mutating session tools
+      assert %{"ok" => false, "code" => "not_mcp_session"} =
+               call_tool(sock, "o-send", "send_prompt", %{
+                 "session_id" => ui_session_id,
+                 "prompt" => "Hi",
+                 "submission_id" => uuid(40)
+               })
+
+      assert %{"ok" => false, "code" => "not_mcp_session"} =
+               call_tool(sock, "o-cancel", "cancel_turn", %{"session_id" => ui_session_id})
+
+      assert %{"ok" => false, "code" => "not_mcp_session"} =
+               call_tool(sock, "o-clear", "clear_session", %{"session_id" => ui_session_id})
+
+      assert %{"ok" => false, "code" => "not_mcp_session"} =
+               call_tool(sock, "o-close", "close_session", %{"session_id" => ui_session_id})
+
+      # list_sessions defaults to owner: "mcp"
+      assert %{"ok" => true, "result" => %{"sessions" => mcp_only}} =
+               call_tool(sock, "o-list-mcp", "list_sessions", %{})
+
+      assert Enum.map(mcp_only, & &1["session_id"]) == [mcp_id]
+
+      # list_sessions with owner: "all" includes both MCP and UI sessions
+      assert %{"ok" => true, "result" => %{"sessions" => all_sessions}} =
+               call_tool(sock, "o-list-all", "list_sessions", %{"owner" => "all"})
+
+      assert Enum.find(all_sessions, &(&1["session_id"] == mcp_id))["owner"] == "mcp"
+      assert Enum.find(all_sessions, &(&1["session_id"] == ui_session_id))["owner"] == "ui"
+
+      :gen_tcp.close(sock)
+    end
+
+    test "enforces bounded MCP session capacity", ctx do
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: ScriptedProvider,
+          agent_provider_opts:
+            ScriptedProvider.scripts([
+              [{:event, %Event.AgentStart{}}, {:event, %Event.AgentEnd{}}]
+            ])
+        )
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      # Seed max_sessions - 1 synthetic entries in MCPSessions, start 1 real, then next fails
+      :sys.replace_state(editor, fn state ->
+        mcp =
+          Enum.reduce(
+            1..(MCPSessions.max_sessions() - 1),
+            state.agent_connection.mcp_sessions,
+            fn i, acc ->
+              waiter = %{
+                ref: make_ref(),
+                session_id: "synth-#{i}",
+                pid: self(),
+                monitor: make_ref()
+              }
+
+              acc
+              |> MCPSessions.register_starting("synth-#{i}", [now_ms: i], waiter)
+              |> MCPSessions.pop_start_waiter(waiter.ref)
+              |> elem(1)
+            end
+          )
+
+        MingaEditor.State.put_mcp_sessions(state, mcp)
+      end)
+
+      assert %{"ok" => true, "result" => %{"session_id" => last_id}} =
+               call_tool(sock, "cap-ok", "start_session", %{})
+
+      assert %{"ok" => false, "code" => "session_capacity"} =
+               call_tool(sock, "cap-fail", "start_session", %{})
+
+      assert %{"ok" => true} =
+               call_tool(sock, "cap-close", "close_session", %{"session_id" => last_id})
+
+      assert %{"ok" => true} = call_tool(sock, "cap-reopen", "start_session", %{})
+
+      :gen_tcp.close(sock)
+    end
+
+    test "cleans up turn waiter and monitor index when a waiting socket closes mid-turn", ctx do
+      script = [
+        {:event, %Event.AgentStart{}},
+        {:event, %Event.TextDelta{delta: "Working..."}},
+        :wait_for_continue,
+        {:event, %Event.AgentEnd{}}
+      ]
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: ScriptedProvider,
+          agent_provider_opts: ScriptedProvider.scripts([script])
+        )
+
+      {sock1, %{"ok" => true}} = connect_and_hello(info)
+      {sock2, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock1, "w-start", "start_session", %{})
+
+      assert %{"ok" => true, "result" => %{"turn_handle" => turn_handle}} =
+               call_tool(sock1, "w-prompt", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Long wait",
+                 "submission_id" => uuid(50),
+                 "wait_ms" => 0
+               })
+
+      assert_receive {:scripted_provider_prompt, _provider, "Long wait"}, @wait_timeout
+
+      # Block sock2 inside read_turn(wait_ms: 5_000), confirm waiter registered, then close sock2.
+      send_frame(sock2, %{
+        "version" => 1,
+        "id" => "w-read",
+        "type" => "tool_call",
+        "tool" => "read_turn",
+        "arguments" => %{"turn_handle" => turn_handle, "wait_ms" => 5_000}
+      })
+
+      wait_until_waiters(editor, 1)
+      assert map_size(:sys.get_state(editor).agent_connection.mcp_sessions.by_monitor) == 1
+
+      :gen_tcp.close(sock2)
+      wait_until_exact_waiters(editor, 0)
+      assert :sys.get_state(editor).agent_connection.mcp_sessions.by_monitor == %{}
+
+      assert %{"ok" => true, "result" => %{"cancelled" => true, "state" => "cancelled"}} =
+               call_tool(sock1, "w-cancel", "cancel_turn", %{"session_id" => session_id})
+
+      :gen_tcp.close(sock1)
+    end
+  end
+
+  describe "async prefix admission and cancelling while starting" do
+    test "completes async prefix admission without crashing MingaEditor on {:sent, target}",
+         ctx do
+      uncounted_rule = "A rule nobody has counted yet"
+      File.write!(Path.join(ctx.workspace, "AGENTS.md"), "Initial rule.\n")
+      owner = self()
+
+      counter = fn texts, candidates, _tools, _reserve ->
+        held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
+        if held?, do: send(owner, {:counting, self()})
+
+        counts =
+          for candidate <- candidates do
+            candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+          end
+
+        receive do
+          :count -> {:ok, %{counts: counts, context: 4_096}}
+          {:fail, reason} -> {:error, reason}
+        after
+          if(held?, do: :infinity, else: 0) -> {:ok, %{counts: counts, context: 4_096}}
+        end
+      end
+
+      llm_client = fn _model, _messages, _opts ->
+        NativeProviderFixture.build_stream_response([
+          ReqLLM.StreamChunk.text("Admitted response.")
+        ])
+      end
+
+      Options.set(ctx.options, :agent_model, "apple:system")
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            mcp_enabled?: false,
+            apple_counter: counter,
+            llm_client: llm_client,
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            model_resolver_opts:
+              ModelSelectionFixture.resolver_opts()
+              |> Keyword.delete(:credential_snapshot)
+              |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+          ]
+        )
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock, "adm-start", "start_session", %{"model" => "apple:system"})
+
+      # Dirty AGENTS.md so the next prompt hits {:pending, token} async admission.
+      File.write!(
+        Path.join(ctx.workspace, "AGENTS.md"),
+        "#{uncounted_rule}, #{System.unique_integer([:positive])}.\n"
+      )
+
+      send_frame(sock, %{
+        "version" => 1,
+        "id" => "adm-prompt",
+        "type" => "tool_call",
+        "tool" => "send_prompt",
+        "arguments" => %{
+          "session_id" => session_id,
+          "prompt" => "Hello async admission",
+          "submission_id" => uuid(60),
+          "wait_ms" => 5_000
+        }
+      })
+
+      assert_receive {:counting, counter_pid}, @wait_timeout
+      send(counter_pid, :count)
+
+      assert %{"ok" => true, "id" => "adm-prompt", "result" => receipt} = recv_frame(sock)
+      assert receipt["state"] == "done"
+      assert receipt["result"] == "Admitted response."
+      assert Process.alive?(editor)
+
+      :gen_tcp.close(sock)
+    end
+
+    test "cancelling a turn while :starting in async admission settles turn as :cancelled", ctx do
+      uncounted_rule = "A rule held for cancel"
+      File.write!(Path.join(ctx.workspace, "AGENTS.md"), "Initial rule.\n")
+      owner = self()
+
+      counter = fn texts, candidates, _tools, _reserve ->
+        held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
+        if held?, do: send(owner, {:counting, self()})
+
+        counts =
+          for candidate <- candidates do
+            candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+          end
+
+        receive do
+          :count -> {:ok, %{counts: counts, context: 4_096}}
+        after
+          if(held?, do: :infinity, else: 0) -> {:ok, %{counts: counts, context: 4_096}}
+        end
+      end
+
+      silent_llm = fn _model, _messages, _opts ->
+        NativeProviderFixture.build_stream_response([ReqLLM.StreamChunk.text("Unused")])
+      end
+
+      Options.set(ctx.options, :agent_model, "apple:system")
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            mcp_enabled?: false,
+            apple_counter: counter,
+            llm_client: silent_llm,
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            model_resolver_opts:
+              ModelSelectionFixture.resolver_opts()
+              |> Keyword.delete(:credential_snapshot)
+              |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+          ]
+        )
+
+      {sock1, %{"ok" => true}} = connect_and_hello(info)
+      {sock2, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock1, "cs-start", "start_session", %{"model" => "apple:system"})
+
+      File.write!(
+        Path.join(ctx.workspace, "AGENTS.md"),
+        "#{uncounted_rule}, #{System.unique_integer([:positive])}.\n"
+      )
+
+      assert %{"ok" => true, "result" => starting_receipt} =
+               call_tool(sock1, "cs-prompt", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Cancel while admitting",
+                 "submission_id" => uuid(61),
+                 "wait_ms" => 0
+               })
+
+      assert_receive {:counting, _counter_pid}, @wait_timeout
+      assert starting_receipt["state"] == "starting"
+      turn_handle = starting_receipt["turn_handle"]
+
+      send_frame(sock1, %{
+        "version" => 1,
+        "id" => "cs-read",
+        "type" => "tool_call",
+        "tool" => "read_turn",
+        "arguments" => %{"turn_handle" => turn_handle, "wait_ms" => 5_000}
+      })
+
+      wait_until_waiters(editor, 1)
+
+      assert %{"ok" => true, "result" => %{"cancelled" => true, "state" => "cancelled"}} =
+               call_tool(sock2, "cs-cancel", "cancel_turn", %{"session_id" => session_id})
+
+      assert %{"ok" => true, "id" => "cs-read", "result" => cancelled_receipt} = recv_frame(sock1)
+      assert cancelled_receipt["state"] == "cancelled"
+
+      assert %{"ok" => true, "result" => reread} =
+               call_tool(sock1, "cs-reread", "read_turn", %{
+                 "turn_handle" => turn_handle,
+                 "wait_ms" => 0
+               })
+
+      assert reread["state"] == "cancelled"
+
+      :gen_tcp.close(sock1)
+      :gen_tcp.close(sock2)
+    end
+  end
+
+  defp wait_until_waiters(editor, count, attempts \\ 200)
+  defp wait_until_waiters(_editor, count, 0), do: flunk("Timed out waiting for #{count} waiters")
+
+  defp wait_until_waiters(editor, count, attempts) do
+    state = :sys.get_state(editor)
+
+    if MCPSessions.waiter_count(state.agent_connection.mcp_sessions) >= count do
+      :ok
+    else
+      receive do
+      after
+        5 -> wait_until_waiters(editor, count, attempts - 1)
+      end
+    end
+  end
+
+  defp wait_until_exact_waiters(editor, count, attempts \\ 200)
+
+  defp wait_until_exact_waiters(_editor, count, 0),
+    do: flunk("Timed out waiting for exact #{count} waiters")
+
+  defp wait_until_exact_waiters(editor, count, attempts) do
+    state = :sys.get_state(editor)
+
+    if MCPSessions.waiter_count(state.agent_connection.mcp_sessions) == count do
+      :ok
+    else
+      receive do
+      after
+        5 -> wait_until_exact_waiters(editor, count, attempts - 1)
+      end
+    end
+  end
+end

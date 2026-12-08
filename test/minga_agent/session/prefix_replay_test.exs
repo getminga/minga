@@ -806,8 +806,9 @@ defmodule MingaAgent.Session.PrefixReplayTest do
              &(&1.role == :tool and &1.tool_call_id == "prefix-call")
            )
 
-    assert Enum.all?(switched.continuation.messages, &(&1.reasoning_details == nil))
-    assert Enum.any?(saved.continuation.messages, &(&1.reasoning_details not in [nil, []]))
+    # The stored history is not rewritten; each request converts it for its own model.
+    assert tl(switched.continuation.messages) == tl(saved.continuation.messages)
+    assert Enum.any?(switched.continuation.messages, &(&1.reasoning_details not in [nil, []]))
 
     assert :ok = stop_supervised!({:session, context.suffix})
     session = start_session(context, model: "openai:other-model", tool_call?: false)
@@ -816,11 +817,12 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     await_idle(session)
     assert_receive {:transport_request, 1, messages, _options}, @timeout
 
-    assert Enum.take(messages, length(switched.continuation.messages)) ==
-             Enum.map(
-               switched.continuation.messages,
-               &MingaAgent.Providers.Native.ReqLLMAdapter.request_message/1
-             )
+    assert Enum.any?(messages, &(&1.role == :tool and &1.tool_call_id == "prefix-call"))
+    assert Enum.all?(messages, &(&1.reasoning_details == nil))
+
+    refute Enum.any?(messages, fn message ->
+             Enum.any?(message.content, &(&1.type == :thinking))
+           end)
 
     assert List.last(messages) == ReqLLM.Context.user("continue on the selected model")
     assert File.read!(target(context)) == "written\n"
@@ -918,13 +920,16 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert %{"revision" => 1, "durable" => true, "task_count" => 2} =
              tool_json(written, "checklist-first")
 
-    # Six recent groups keep these ordinary turns, not the checklist tool exchange.
     Enum.each(1..3, fn turn ->
       assert :ok = Session.send_prompt(session, "Ordinary turn #{turn}")
       await_idle(session)
     end)
 
-    assert {:ok, "Context compacted" <> _details} = Session.compact(session)
+    # A tiny keep budget summarizes everything older, the checklist tool exchange included.
+    assert {:ok, 1} =
+             Options.set(context.options_name, :agent_compaction_keep_recent_tokens, 1)
+
+    assert {:ok, _summary} = Session.compact(session)
 
     record = Session.session_id(session)
 

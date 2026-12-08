@@ -17,6 +17,7 @@ defmodule MingaEditor.Startup do
   alias Minga.Log
   alias Minga.Config
   alias MingaEditor.Commands
+  alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.FileTree.Feature, as: FileTreeFeature
   alias MingaEditor.Shell.Runtime, as: ShellRuntime
   alias MingaEditor.Sidebar.BuiltinSurfaces
@@ -50,6 +51,7 @@ defmodule MingaEditor.Startup do
 
     :ok = MingaEditor.LaunchWarmup.start()
     state = MingaEditor.Agent.CatalogStartup.preload(state)
+    state = MingaEditor.Effects.UpdateCheck.schedule(state)
 
     %{
       state
@@ -203,7 +205,8 @@ defmodule MingaEditor.Startup do
           backend: backend,
           rendering: rendering,
           port_manager: port_manager,
-          terminal_viewport: MingaEditor.Viewport.new(height, width)
+          terminal_viewport: MingaEditor.Viewport.new(height, width),
+          capabilities: Capabilities.for_backend(backend)
         ),
       render: RenderState.new(),
       parser: ParserState.new(parser_manager),
@@ -223,6 +226,7 @@ defmodule MingaEditor.Startup do
         Interaction.new(
           editing_model: editing_model,
           keymap_server: keymap_server,
+          command_registry: Keyword.get(opts, :command_registry, Minga.Command.Registry),
           options_server: options_server,
           project_server: Keyword.get(opts, :project_server, Minga.Project),
           clipboard_server: Keyword.get(opts, :clipboard_server, Minga.Clipboard),
@@ -350,7 +354,8 @@ defmodule MingaEditor.Startup do
   defp startup_launchpad(nil, opts) do
     # `:home` overrides the home's reads, so tests and the storyboard factory start from a known home.
     MingaEditor.State.Launchpad.new(
-      Keyword.take(opts, [:project_root]) ++ Keyword.get(opts, :home, [])
+      Keyword.take(opts, [:project_root, :project_server, :events_registry]) ++
+        Keyword.get(opts, :home, [])
     )
   end
 

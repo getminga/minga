@@ -42,6 +42,29 @@ defmodule Minga.Storyboard.MingaStateTest do
     assert {minga.text, minga.state} == {"Minga", :needs_you}
   end
 
+  test "@ in the composer opens the likely files and the conversation keeps its layout" do
+    entry = Registry.fetch!("minga.conversation.mention")
+    session = Registry.drive(entry)
+    model = Session.model(session)
+    assert Registry.classify(model) == entry.id
+
+    for check <- entry.checks do
+      assert Check.run(check, model) == :ok, check.name
+    end
+
+    closed = session |> Session.press("esc") |> Session.model()
+    assert closed.ui.agent_chat.prompt_completion == nil
+
+    # Escape closes only the popup: the draft, mode and every other conversation fact stay.
+    # The prompt presentation is a fresh identity for the next frame, not layout.
+    unchanged =
+      &Map.drop(Map.from_struct(&1.ui.agent_chat), [:prompt_completion, :prompt_presentation])
+
+    assert unchanged.(closed) == unchanged.(model)
+
+    Session.stop(session)
+  end
+
   test "Reject all names the task and choices through both reach paths" do
     entry = Registry.fetch!("minga.reject_all.confirm")
     keyboard = Registry.drive(entry)
@@ -71,12 +94,61 @@ defmodule Minga.Storyboard.MingaStateTest do
     Session.stop(click)
   end
 
+  test "Reject all removes the two task edits and its created file but preserves the exact human bytes" do
+    entry = Registry.fetch!("minga.reject_all.confirm")
+
+    local_only =
+      Session.fixture_project()
+      |> Path.join(Session.default_file())
+      |> File.read!()
+      |> String.replace(
+        ~S'text: String.trim_trailing(text, "\n")',
+        ~S'text: String.trim_trailing(text, "\n") |> String.trim_trailing("\r")',
+        global: false
+      )
+
+    for action <- [:keyboard, :pointer] do
+      session = Registry.drive(entry)
+      created = Path.join(session.root, "lib/ledger/workspace/usage_limit.ex")
+
+      try do
+        assert File.read!(created) == "# Plan limit\n"
+        assert File.read!(session.file) != local_only
+        model = Session.model(session)
+
+        session =
+          case action do
+            :keyboard ->
+              Session.press(session, "y")
+
+            :pointer ->
+              Session.click(
+                session,
+                {:gui_action,
+                 %MingaEditor.Target{
+                   surface: :command_completion,
+                   intent: :accept,
+                   generation: model.ui.minibuffer.generation,
+                   item_id: "Yes"
+                 }}
+              )
+          end
+
+        refute :minibuffer in Session.model(session).surfaces
+        assert File.read!(session.file) == local_only
+        refute File.exists?(created)
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
   test "counted Keep all and Save then reject reach their distinct confirmation scenarios" do
     for {from, key, expected, prompt} <- [
           {"minga.review.buffer", "Y", "minga.review.keep_all.confirm",
            "Keep all 2 changes in 2 files? Kept changes stay marked until your next commit."},
           {"minga.whichkey", "u", "minga.reject_all.confirm",
-           "Save 1 file, then reject 3 changes in 2 files?"}
+           "Save 1 file, then reject 3 changes in 2 files from “Clarify the plan limit message”? Your edits stay."}
         ] do
       session = Registry.drive(from)
 
@@ -146,8 +218,13 @@ defmodule Minga.Storyboard.MingaStateTest do
     end
   end
 
-  test "empty Review's two keyboard exits run the offered recovery commands" do
-    for {keys, surface} <- [{"↩", :tasks_drawer}, {"j ↩", :minibuffer}] do
+  test "empty Review's recovery rows and global leaders run the offered commands" do
+    for {keys, surface} <- [
+          {"↩", :tasks_drawer},
+          {"j ↩", :minibuffer},
+          {"SPC a l", :tasks_drawer},
+          {"SPC a t", :minibuffer}
+        ] do
       session = Registry.drive("minga.review.empty")
 
       try do
@@ -156,7 +233,7 @@ defmodule Minga.Storyboard.MingaStateTest do
 
         case surface do
           :tasks_drawer -> assert model.ui.tasks_drawer.focused?
-          :minibuffer -> assert model.minibuffer_prompt =~ "New task ›"
+          :minibuffer -> assert model.minibuffer_prompt =~ "New background agent ›"
         end
       after
         Session.stop(session)

@@ -39,7 +39,7 @@ sudo apt install minga   # or: sudo dnf install minga, sudo pacman -Syu minga
 
 On Linux, `minga` opens a GTK4 window when the optional renderer is installed and a display is available. Ubuntu builds publish a matching `minga-gtk` companion package. Use `minga --tui` to open the terminal editor even on a graphical desktop.
 
-Press `Space` in Normal mode to open mnemonic menus (`SPC f f` find file, `SPC b b` switch buffer, `SPC s p` project search, `SPC a v` agent view, `SPC a a` tasks). The [key reference](docs/AGENTIC-KEYMAP.md) lists what the keys do, by where you are. Get Started continues from there: connect a model and review your first staged edit.
+Press `Space` in Normal mode to open mnemonic menus (`SPC f f` find file, `SPC b b` switch buffer, `SPC s p` project search, `SPC a v` agent split, `SPC a l` agents). The [key reference](docs/AGENTIC-KEYMAP.md) lists what the keys do, by where you are. Get Started continues from there: connect a model and review your first staged edit.
 
 ## Explore the site
 

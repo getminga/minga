@@ -38,7 +38,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
 
   @impl true
   @spec title() :: String.t()
-  def title, do: "Sessions"
+  def title, do: "Agents"
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
@@ -74,7 +74,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     if SessionOrganization.origin(state) == displayed do
       SessionOrganization.start(state, displayed, {:archive, next})
     else
-      NoticeWorkflow.publish(state, "Session changed. Reopen Sessions.")
+      NoticeWorkflow.publish(state, "Agent changed. Reopen Agents.")
     end
   end
 
@@ -87,7 +87,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
         |> DraftWorkflow.recover_recall_conflict(session, id)
 
       _changed ->
-        NoticeWorkflow.publish(state, "Session changed. Reopen Sessions.")
+        NoticeWorkflow.publish(state, "Agent changed. Reopen Agents.")
     end
   end
 
@@ -108,12 +108,12 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
            Conversations.fetch(state, id) do
       SessionFollowUp.run(state, id, session, {:import, source})
     else
-      _changed -> NoticeWorkflow.publish(state, "Conversation changed. Reopen Sessions.")
+      _changed -> NoticeWorkflow.publish(state, "Agent changed. Reopen Agents.")
     end
   end
 
   def on_select(%Item{id: {_id, {:legacy_import, nil}}}, state),
-    do: NoticeWorkflow.publish(state, "Open a local conversation, then reopen Sessions.")
+    do: NoticeWorkflow.publish(state, "Open a local agent, then reopen Agents.")
 
   @doc "Reports a rejected explicit legacy copy."
   @spec imported(State.t(), {:error, term()}) :: State.t()
@@ -249,7 +249,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     }
 
     label =
-      if destination == :archived, do: "Browse archived sessions", else: "Back to recent sessions"
+      if destination == :archived, do: "Browse archived agents", else: "Back to recent agents"
 
     %Item{id: {:archive_navigation, context}, label: label}
   end
@@ -282,7 +282,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     with nil <- session_store_dir(ctx),
          %{archived?: archived?} <-
            find_saved_conversation(recent, id) || find_saved_conversation(archived, id) do
-      label = if archived?, do: "Unarchive Agent session", else: "Archive Agent session"
+      label = if archived?, do: "Unarchive agent", else: "Archive agent"
       action = %Item{id: {:archive_session, displayed, not archived?}, label: label}
       insert_control(items, action)
     else
@@ -363,7 +363,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     %Item{
       id: {id, {:draft_only, origin}},
       label: "Unsent Agent draft",
-      description: "No conversation yet · #{format_disk_timestamp(timestamp)}"
+      description: "No agent yet · #{format_disk_timestamp(timestamp)}"
     }
   end
 
@@ -454,8 +454,8 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   defp format_turn_count(count), do: "#{count} turns"
 
   @spec truncate_prompt(String.t() | nil) :: String.t()
-  defp truncate_prompt(nil), do: "(new session)"
-  defp truncate_prompt(""), do: "(new session)"
+  defp truncate_prompt(nil), do: "(new agent)"
+  defp truncate_prompt(""), do: "(new agent)"
 
   defp truncate_prompt(text) do
     first_line = text |> String.split("\n") |> hd()

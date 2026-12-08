@@ -27,7 +27,7 @@ defmodule MingaEditor.UI.Prompt.FolderRecovery do
 
   @impl true
   @spec label() :: String.t()
-  def label, do: "Folder for new conversation: "
+  def label, do: "Folder for new agent: "
 
   @impl true
   @spec on_tab(String.t()) :: String.t()

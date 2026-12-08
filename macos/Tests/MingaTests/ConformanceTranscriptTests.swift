@@ -173,6 +173,9 @@ struct ConformanceTranscriptTests {
                 }
                 Self.assertFrame(expect, gui: gui, windowId: 1, offsetDiscarded: frameReset,
                                  index: i, name: entry.name)
+                if entry.category == "question" {
+                    try Self.assertQuestion(expect, state: gui.agentChatState, index: i, name: entry.name)
+                }
                 if let effects = expect["out_of_band"] as? [String: Any] {
                     if let wantedTitle = effects["title"] as? String {
                         #expect(title == wantedTitle, "\(entry.name) step \(i): title side channel")
@@ -303,6 +306,9 @@ struct ConformanceTranscriptTests {
                     Self.assertTranscriptAnchor(swift, state: gui.agentChatState, index: i, name: entry.name)
                 }
 
+            case "question_action":
+                try Self.assertQuestionAction(step, state: gui.agentChatState, index: i, name: entry.name)
+
             case "native_event":
                 let harness = try #require(focus, "\(entry.name) step \(i): native_event outside native-only focus transcript")
                 let event = try #require(step["event"] as? String)
@@ -314,6 +320,64 @@ struct ConformanceTranscriptTests {
                 Issue.record("\(entry.name) step \(i): unknown kind \(kind)")
             }
         }
+    }
+
+    @MainActor
+    static func assertQuestion(_ expect: [String: Any], state: AgentChatState, index: Int, name: String) throws {
+        #expect(state.visible, "\(name) step \(index): conversation disappeared")
+        if expect["question_card"] is NSNull {
+            #expect(state.question == nil, "\(name) step \(index): dismissed question remains")
+            return
+        }
+        let wanted = try #require(expect["question_card"] as? [String: Any])
+        let steps = try #require(wanted["steps"] as? [[String: Any]]).map { step in
+            AgentQuestionOffer.Step(
+                header: try #require(step["header"] as? String),
+                answered: try #require(step["answered"] as? Bool)
+            )
+        }
+        let options = try #require(wanted["options"] as? [[String: Any]]).map { option in
+            AgentQuestionOffer.Option(
+                label: try #require(option["label"] as? String),
+                description: try #require(option["description"] as? String),
+                recommended: try #require(option["recommended"] as? Bool),
+                checked: try #require(option["checked"] as? Bool)
+            )
+        }
+        let card = AgentQuestionOffer(
+            offer: try #require(wanted["offer"] as? UInt64),
+            focused: try #require(wanted["focused"] as? Bool),
+            step: try #require(wanted["step"] as? UInt8),
+            steps: steps,
+            prompt: try #require(wanted["prompt"] as? String),
+            multiSelect: try #require(wanted["multi_select"] as? Bool),
+            options: options,
+            highlight: try #require(wanted["highlight"] as? UInt8),
+            typed: try #require(wanted["typed"] as? String),
+            editing: try #require(wanted["editing"] as? Bool),
+            cursor: try #require(wanted["cursor"] as? UInt16),
+            submitLabel: try #require(wanted["submit_label"] as? String),
+            queueNote: try #require(wanted["queue_note"] as? String)
+        )
+        #expect(state.question == card, "\(name) step \(index): committed question card")
+    }
+
+    @MainActor
+    static func assertQuestionAction(_ step: [String: Any], state: AgentChatState, index: Int, name: String) throws {
+        let card = try #require(state.question)
+        let actionCode = try #require(step["action"] as? UInt8)
+        let action = try #require(AgentQuestionOffer.Action(rawValue: actionCode))
+        let option = try #require(step["index"] as? UInt8)
+        let request = AgentQuestionRequest(offer: card.offer, step: card.step, action: action, index: option)
+        let expected = try payload(step, index: index, name: name)
+        let pipe = Pipe()
+        let encoder = try ProtocolEncoder(output: pipe.fileHandleForWriting)
+        #expect(encoder.send(FrontendActionComposition.outbound(AgentChatView.Action.question(request))) == .accepted)
+        #expect(encoder.waitForPendingWritesForTesting())
+        try pipe.fileHandleForWriting.close()
+        let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+        #expect(bytes.count == expected.count + 4)
+        #expect(Data(bytes.dropFirst(4)) == expected, "\(name) step \(index): question action bytes")
     }
 
     @MainActor
@@ -486,6 +550,18 @@ struct ConformanceTranscriptTests {
         if let wantPresent = expect["store_present"] as? Bool {
             #expect((window != nil) == wantPresent,
                     "\(name) step \(index): store_present = \(window != nil), want \(wantPresent)")
+        }
+
+        if let want = expect["minga_cursor"] as? [String: Any] {
+            let got = window?.mingaCursor
+            #expect(String(got?.rowID ?? 0) == want["row_id"] as? String)
+            #expect(Int(got?.column ?? 0) == want["column"] as? Int)
+            #expect(Int(got?.labelColumn ?? 0) == want["label_column"] as? Int)
+            if let wantLabel = want["label"] as? String {
+                #expect((got?.label ?? "") == wantLabel)
+            }
+            #expect((got?.title ?? "") == want["title"] as? String)
+            #expect((got?.target ?? "") == want["target"] as? String)
         }
 
         if let wantRows = expect["rows"] as? [[String: Any]] {

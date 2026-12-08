@@ -41,6 +41,7 @@ defmodule Mix.Tasks.App.Assemble do
               minga                  # Launch Services-aware primary CLI
               minga-tui              # Explicit standalone/TUI wrapper
               minga-ipc              # Authenticated AF_UNIX CLI helper
+              minga-mcp              # Lightweight Go MCP stdio bridge
             release/                 # Self-contained BEAM release
               bin/minga_macos        # Release entry script
               lib/                   # BEAM modules and native support/TUI binaries
@@ -85,7 +86,7 @@ defmodule Mix.Tasks.App.Assemble do
 
     timed("Final assembly", fn ->
       embed_release(app_bundle_path, release_path)
-      install_cli_launchers(app_bundle_path)
+      install_cli_launchers(app_bundle_path, release_path)
 
       codesign_bundle(app_bundle_path)
       verify_bundle_linkage!(app_bundle_path)
@@ -283,8 +284,8 @@ defmodule Mix.Tasks.App.Assemble do
     :ok
   end
 
-  @spec install_cli_launchers(String.t()) :: :ok
-  defp install_cli_launchers(app_bundle_path) do
+  @spec install_cli_launchers(String.t(), String.t()) :: :ok
+  defp install_cli_launchers(app_bundle_path, release_path) do
     source_dir = Path.join([File.cwd!(), "macos", "Resources", "bin"])
     target_dir = Path.join([app_bundle_path, "Contents", "Resources", "bin"])
     File.mkdir_p!(target_dir)
@@ -296,7 +297,17 @@ defmodule Mix.Tasks.App.Assemble do
       File.chmod!(target, 0o755)
     end)
 
-    Mix.shell().info("Installed GUI and standalone CLI launchers")
+    case Path.wildcard(Path.join([release_path, "lib", "minga-*", "priv", "minga-mcp"])) do
+      [mcp_source | _] ->
+        mcp_target = Path.join(target_dir, "minga-mcp")
+        File.cp!(mcp_source, mcp_target)
+        File.chmod!(mcp_target, 0o755)
+
+      [] ->
+        Mix.raise("Missing minga-mcp binary in release #{release_path}")
+    end
+
+    Mix.shell().info("Installed GUI, standalone, and MCP CLI launchers")
     :ok
   end
 

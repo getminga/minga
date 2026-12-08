@@ -18,6 +18,10 @@ struct AtlasKey: Hashable, CustomStringConvertible {
         case annotationIcon
         case lineAnnotation
         case fileLabel
+        /// An inline object capsule's icon slot: its photo icon or remove button, one slot per style.
+        case inlineObjectIcon
+        /// An inline object capsule's label, such as "Image 1", one slot per object and ink.
+        case inlineObjectLabel
     }
 
     let namespace: Namespace

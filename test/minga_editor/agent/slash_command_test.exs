@@ -84,8 +84,9 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     def init(nil), do: {:ok, nil}
 
     @impl GenServer
-    def handle_call(request, _from, state) when request in [:compact, :continue],
-      do: {:reply, {:error, {:conversation_read_only, @line}}, state}
+    def handle_call(request, _from, state)
+        when request in [:continue, {:compact, nil, :start}],
+        do: {:reply, {:error, {:conversation_read_only, @line}}, state}
   end
 
   defp start_session(dir, opts \\ []) do
@@ -207,6 +208,57 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       refute "abort" in names
       refute "remember" in names
       refute "forget" in names
+    end
+  end
+
+  describe "/context" do
+    @usage %{
+      tokens: 62_400,
+      reported_tokens: 58_000,
+      estimated_tokens: 4_400,
+      reported?: true,
+      messages: 12,
+      estimated_messages: 2,
+      context_window: 200_000,
+      reserve_tokens: 16_384,
+      auto_compaction?: true,
+      compacts_above: 183_616
+    }
+
+    test "is a listed command" do
+      assert "context" in Enum.map(SlashCommand.commands(), & &1.name)
+    end
+
+    test "breaks the total into reported and estimated tokens and names the compaction threshold" do
+      assert SlashCommand.context_report(@usage) ==
+               Enum.join(
+                 [
+                   "Context: 62,400 of 200,000 tokens (31%).",
+                   "58,000 reported by the provider for the last response, plus 4,400 estimated for 2 newer messages.",
+                   "Compacts automatically above 183,616 tokens (16,384 reserved for the response)."
+                 ],
+                 "\n"
+               )
+    end
+
+    test "says when every token is estimated" do
+      report =
+        SlashCommand.context_report(%{
+          @usage
+          | reported?: false,
+            reported_tokens: 0,
+            estimated_tokens: 62_400
+        })
+
+      assert report =~ "All 62,400 are estimated (characters / 4) across 12 messages"
+    end
+
+    test "keeps an unknown model limit unknown" do
+      report =
+        SlashCommand.context_report(%{@usage | context_window: nil, compacts_above: nil})
+
+      assert report =~ "This model's context limit is unknown"
+      refute report =~ "Compacts automatically"
     end
   end
 
@@ -369,10 +421,75 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     end
 
     test "/switch refused while a turn runs reports words, never the raw term" do
-      session = refusing_session({:switch_branch, 1}, :request_active)
+      session =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:branch_leaving, {:branch, 1}}} ->
+              GenServer.reply(from, {:ok, 0})
+          end
+
+          receive do
+            {:"$gen_call", from, {:switch_branch, 1, []}} ->
+              GenServer.reply(from, {:error, :request_active})
+          end
+        end)
 
       assert {:error, "Could not switch: request active"} =
                SlashCommand.execute(mock_state(session: session), "/switch 1")
+    end
+
+    test "/switch offers to summarize the branch it leaves, and the choice moves with it" do
+      parent = self()
+
+      session =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:branch_leaving, {:branch, 2}}} ->
+              GenServer.reply(from, {:ok, 3})
+          end
+
+          receive do
+            {:"$gen_call", from, request} ->
+              send(parent, {:moved, request})
+              GenServer.reply(from, {:ok, :started})
+          end
+        end)
+
+      assert {:ok, state} = SlashCommand.execute(mock_state(session: session), "/switch 2")
+      assert {:picker, %{picker_ui: picker_ui}} = state.shell_runtime.state.modal
+      assert picker_ui.source == MingaEditor.UI.Picker.BranchSummarySource
+
+      context = MingaEditor.UI.Picker.Context.from_editor_state(state)
+
+      assert [summarize, skip] = MingaEditor.UI.Picker.BranchSummarySource.candidates(context)
+      assert summarize.label == "Summarize and switch to branch 2"
+      assert skip.label == "Switch to branch 2 without a summary"
+
+      MingaEditor.UI.Picker.BranchSummarySource.on_select(summarize, state)
+      assert_received {:moved, {:switch_branch, 2, [summarize: true]}}
+    end
+
+    test "/branch with text after the turn summarizes with that focus without asking" do
+      parent = self()
+
+      session =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:branch_leaving, _target}} -> GenServer.reply(from, {:ok, 4})
+          end
+
+          receive do
+            {:"$gen_call", from, request} ->
+              send(parent, {:moved, request})
+              GenServer.reply(from, {:ok, :started})
+          end
+        end)
+
+      assert {:ok, _state} =
+               SlashCommand.execute(mock_state(session: session), "/branch 3 the parser work")
+
+      assert_received {:moved,
+                       {:branch_at, 3, [summarize: true, instructions: "the parser work"]}}
     end
 
     test "/stop aborts agent (no-op without session)" do
@@ -537,9 +654,41 @@ defmodule MingaEditor.Agent.SlashCommandTest do
 
       {:ok, state} = SlashCommand.execute(mock_state(session: session), "/trust list")
 
-      assert state.shell_runtime.state.notice.message =~ "Trusted tools:"
+      assert state.shell_runtime.state.notice.message =~ "Trusted:"
       messages = Session.messages(session)
-      assert Enum.any?(messages, &match?({:system, "Trusted tools:" <> _, :info}, &1))
+      assert Enum.any?(messages, &match?({:system, "Trusted:" <> _, :info}, &1))
+    end
+
+    test "/trust lists command rules by what they trust and revokes one by its number", %{
+      tmp_dir: dir
+    } do
+      session = start_session(dir)
+
+      rule =
+        MingaAgent.ShellRules.Rule.new(
+          ["gh", "pr", "view"],
+          %MingaAgent.Tools.SandboxPolicy.Access{network: true}
+        )
+
+      :ok = Session.set_tool_trust(session, MingaAgent.ShellRules.Rule.to_key(rule), :session)
+      :ok = Session.set_tool_trust(session, "write_file", :turn)
+
+      {:ok, _state} = SlashCommand.execute(mock_state(session: session), "/trust list")
+
+      assert [listing] =
+               for(
+                 {:system, "Trusted:" <> _ = text, :info} <- Session.messages(session),
+                 do: text
+               )
+
+      assert listing =~ "1. commands like `gh pr view` with network (session)"
+      assert listing =~ "2. write_file (turn)"
+
+      {:ok, _state} = SlashCommand.execute(mock_state(session: session), "/trust revoke 1")
+      assert Session.list_tool_trust(session) == %{"write_file" => :turn}
+
+      assert {:error, "No trust entry 5. /trust list shows the numbers."} =
+               SlashCommand.execute(mock_state(session: session), "/trust revoke 5")
     end
 
     test "/trust revoke removes one trusted tool", %{tmp_dir: dir} do
@@ -560,7 +709,7 @@ defmodule MingaEditor.Agent.SlashCommandTest do
 
       {:ok, state} = SlashCommand.execute(mock_state(session: session), "/trust clear")
 
-      assert state.shell_runtime.state.notice.message == "All tool trust cleared"
+      assert state.shell_runtime.state.notice.message =~ "All session trust cleared."
       assert Session.list_tool_trust(session) == %{}
     end
 
@@ -570,7 +719,7 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     end
 
     test "/trust usage errors clearly", %{tmp_dir: dir} do
-      assert {:error, "Usage: /trust list|revoke <tool-name>|clear"} =
+      assert {:error, "Usage: /trust list|revoke <number or tool-name>|clear"} =
                SlashCommand.execute(mock_state(session: start_session(dir)), "/trust revoke")
     end
 

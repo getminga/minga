@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
@@ -44,20 +45,26 @@ func (m Model) diagnosticsDrawerLayer() *lipgloss.Layer {
 		actionTop, first, last := diagnosticsRemedyWindow(height, len(empty.Actions), int(empty.Selected))
 		inset := gap(emptyStateInset)
 		labelWidth := max(width-emptyStateInset.cols()-drawerBodyInset.cols(), 0)
-		line := func(value string) string {
-			return padTo(text.Render(inset+clipWithEllipsis(sanitizeTerminalText(value), labelWidth)), width, text)
+		line := func(value string, style lipgloss.Style) string {
+			return padTo(style.Render(inset+clipWithEllipsis(sanitizeTerminalText(value), labelWidth)), width, style)
 		}
 		if actionTop == 4 {
 			body = append(body, padTo("", width, text))
 		}
-		body = append(body, line(empty.Title), line(empty.Why))
+		body = append(body, line(empty.Title, text.Bold(true)), line(empty.Why, text))
 		if actionTop == 4 {
 			body = append(body, padTo("", width, text))
 		}
 		colors := m.tasksDrawerEmptyColors()
 		colors.accent, colors.muted = p.Text(), p.Text()
 		colors.selection, colors.selectionText = m.editorBackground(), p.Text()
-		body = append(body, emptyListActions(empty, width, colors)[first:last]...)
+		for index, row := range emptyListActions(empty, width, colors)[first:last] {
+			if first+index == int(empty.Selected) {
+				edge := text.Background(colors.selection).Render("▌")
+				row = edge + ansi.Cut(row, 1, width)
+			}
+			body = append(body, row)
+		}
 	} else {
 		metaGap := gap(listRowTitleToMeta)
 		// The entire painted row is clickable; no historical row IDs enter the zone table.

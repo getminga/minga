@@ -515,6 +515,18 @@ defmodule Minga.Buffer do
   @spec set_local_mark(t(), String.t()) :: :ok
   defdelegate set_local_mark(server, name), to: BufferProcess
 
+  @doc "Sets a buffer-local named mark at a position. Like every local mark, it follows later edits."
+  @spec set_local_mark_at(t(), String.t(), position()) :: :ok
+  defdelegate set_local_mark_at(server, name, position), to: BufferProcess
+
+  @doc "Returns where a local mark is now, or :unset."
+  @spec local_mark(t(), String.t()) :: {:ok, position()} | :unset
+  defdelegate local_mark(server, name), to: BufferProcess
+
+  @doc "Forgets a local mark."
+  @spec delete_local_mark(t(), String.t()) :: :ok
+  defdelegate delete_local_mark(server, name), to: BufferProcess
+
   @doc "Jumps to a local mark, returning the previous and actual cursor positions, or :unset."
   @spec jump_to_local_mark(t(), String.t(), :line | :exact) ::
           {:ok, position(), position()} | :unset
@@ -1016,6 +1028,18 @@ defmodule Minga.Buffer do
   @spec drop_minga_waits(t(), Minga.Buffer.Author.id()) :: [Minga.Buffer.Author.step()]
   defdelegate drop_minga_waits(server, task_id), to: BufferProcess
 
+  @doc "Retires the edit cursor of a finished or stopped task in every registered file buffer."
+  @spec clear_minga_cursors(Minga.Buffer.Author.id()) :: :ok
+  def clear_minga_cursors(task_id) when is_binary(task_id) do
+    generation = System.unique_integer([:positive, :monotonic])
+
+    for pid <- Registry.select(Minga.Buffer.Registry, [{{:_, :"$1", :_}, [], [:"$1"]}]) do
+      send(pid, {:minga_cursor_finished, task_id, generation})
+    end
+
+    :ok
+  end
+
   @doc "Append text to the end of the buffer."
   @spec append(t(), String.t()) :: :ok
   defdelegate append(server, text), to: BufferProcess
@@ -1085,6 +1109,7 @@ defmodule Minga.Buffer do
           {:ok, BufferProcess.review_target(), Minga.Buffer.UndoHistory.review_scope(),
            pos_integer(), BufferProcess.review_extent()}
           | :empty
+          | {:empty, BufferProcess.selection_extent()}
           | {:error, BufferProcess.review_selection_error()}
   defdelegate prepare_review_with_extent(server, selection), to: BufferProcess
 
@@ -1202,6 +1227,10 @@ defmodule Minga.Buffer do
         ]
   defdelegate minga_changes(server, task_id), to: BufferProcess
 
+  @doc "Returns distinct task IDs with pending unreviewed changes in this buffer."
+  @spec pending_task_ids(t()) :: [Minga.Buffer.Author.id()]
+  defdelegate pending_task_ids(server), to: BufferProcess
+
   @doc "Reads the task's positioned pending units and the exact offer to decide them together."
   @spec task_review_entries(t(), Minga.Buffer.Author.id()) :: BufferProcess.task_review_offer()
   defdelegate task_review_entries(server, task_id), to: BufferProcess
@@ -1247,6 +1276,34 @@ defmodule Minga.Buffer do
       end)
 
     {saved, Enum.reverse(warnings)}
+  end
+
+  @doc "Returns the file paths of all open buffers with unsaved modifications."
+  @spec dirty_file_paths() :: [String.t()]
+  def dirty_file_paths do
+    case Process.whereis(Minga.Buffer.Registry) do
+      nil ->
+        []
+
+      _pid ->
+        Minga.Buffer.Registry
+        |> Registry.select([{{:_, :"$1", :_}, [], [:"$1"]}])
+        |> Enum.flat_map(&dirty_path_for_pid/1)
+    end
+  end
+
+  @spec dirty_path_for_pid(pid()) :: [String.t()]
+  defp dirty_path_for_pid(pid) do
+    if BufferProcess.dirty?(pid) do
+      case BufferProcess.file_path(pid) do
+        path when is_binary(path) and path != "" -> [path]
+        _ -> []
+      end
+    else
+      []
+    end
+  catch
+    :exit, _ -> []
   end
 
   @spec save_if_dirty(pid(), non_neg_integer(), [String.t()]) ::

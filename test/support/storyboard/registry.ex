@@ -115,13 +115,17 @@ defmodule Minga.Test.Storyboard.Registry do
   # scenario before anyone looks at it.
   @spec await_recognized(Session.t(), Entry.t()) :: Session.t()
   defp await_recognized(%Session{ctx: ctx} = session, %Entry{} = entry) do
-    turn = entry.start |> Keyword.get(:conversation, []) |> Keyword.get(:turn)
+    conversation = Keyword.get(entry.start, :conversation, [])
+    # A reach that sends a message starts a turn of its own.
+    turn = Keyword.get(conversation, :turn_after_reach) || Keyword.get(conversation, :turn)
 
     Minga.Test.EditorCase.wait_until(
       ctx,
       fn state ->
         model = Session.model(session, state)
-        entry.recognize.(model) and seeded_turn_ready?(model, turn)
+
+        entry.recognize.(model) and seeded_turn_ready?(model, turn) and
+          not conversation_starting?(model)
       end,
       max_attempts: 250,
       interval_ms: 20,
@@ -130,6 +134,11 @@ defmodule Minga.Test.Storyboard.Registry do
 
     session
   end
+
+  # A conversation still starting animates its headline, so the frame is not the scenario's resting picture yet.
+  @spec conversation_starting?(Model.t()) :: boolean()
+  defp conversation_starting?(%Model{ui: %{agent_chat: %{lifecycle: :starting}}}), do: true
+  defp conversation_starting?(%Model{}), do: false
 
   @spec seeded_turn_ready?(Model.t(), :working | :stopped | :idle | :completed | nil) :: boolean()
   defp seeded_turn_ready?(%Model{}, nil), do: true

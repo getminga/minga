@@ -45,6 +45,7 @@ defmodule Minga.Command.Registry do
     MingaEditor.Commands.InlineAsk,
     MingaEditor.Commands.InlineEdit,
     MingaEditor.Commands.RemoteFiles,
+    MingaEditor.Commands.RemoteMessages,
     MingaEditor.Commands.FileTree,
     MingaEditor.Commands.GitStatus,
     MingaEditor.Commands.Testing,
@@ -57,7 +58,8 @@ defmodule Minga.Command.Registry do
     MingaEditor.Commands.Tutor,
     MingaEditor.Commands.Tasks,
     MingaEditor.Commands.UI,
-    MingaEditor.Commands.Tool
+    MingaEditor.Commands.Tool,
+    MingaEditor.Commands.MCP
   ]
 
   # ── Client API ──────────────────────────────────────────────────────────────

@@ -10,19 +10,60 @@ defmodule MingaAgent.Tools.AskUser do
     Spec.new!(
       name: "ask_user",
       description:
-        "Ask the user a clarification question. Optionally provide short choices. The user can select a choice, type an answer, or cancel without answering.",
+        "Ask the user one or more clarification questions. Use questions with short headers, " <>
+          "full prompts, and two to eight options with optional descriptions (the ninth numbered row " <>
+          "is reserved for a typed answer). For single-choice questions mark at most one option " <>
+          "recommended; for multi-select questions mark any recommended options. " <>
+          "Use either questions or the legacy prompt and optional choices, never both. " <>
+          "The user can also type an answer, leave a step unanswered, or decline.",
       parameter_schema: %{
         "type" => "object",
         "properties" => %{
-          "prompt" => %{"type" => "string", "minLength" => 1, "maxLength" => 4_096},
+          "prompt" => %{
+            "type" => "string",
+            "description" => "Legacy single question; omit when using questions.",
+            "minLength" => 1,
+            "maxLength" => 4_096
+          },
           "choices" => %{
             "type" => "array",
+            "description" => "Optional legacy choice labels; omit when using questions.",
             "maxItems" => 8,
             "uniqueItems" => true,
             "items" => %{"type" => "string", "minLength" => 1, "maxLength" => 256}
+          },
+          "questions" => %{
+            "type" => "array",
+            "description" => "Structured questions; omit prompt and choices when using these.",
+            "minItems" => 1,
+            "maxItems" => 4,
+            "items" => %{
+              "type" => "object",
+              "properties" => %{
+                "header" => %{"type" => "string", "minLength" => 1, "maxLength" => 64},
+                "prompt" => %{"type" => "string", "minLength" => 1, "maxLength" => 4_096},
+                "multi_select" => %{"type" => "boolean"},
+                "options" => %{
+                  "type" => "array",
+                  "minItems" => 2,
+                  "maxItems" => 8,
+                  "items" => %{
+                    "type" => "object",
+                    "properties" => %{
+                      "label" => %{"type" => "string", "minLength" => 1, "maxLength" => 256},
+                      "description" => %{"type" => "string", "maxLength" => 4_096},
+                      "recommended" => %{"type" => "boolean"}
+                    },
+                    "required" => ["label"],
+                    "additionalProperties" => false
+                  }
+                }
+              },
+              "required" => ["header", "prompt", "options"],
+              "additionalProperties" => false
+            }
           }
         },
-        "required" => ["prompt"],
         "additionalProperties" => false
       },
       source: :builtin,
@@ -37,9 +78,20 @@ defmodule MingaAgent.Tools.AskUser do
   @spec request(Context.t()) :: {:ok, String.t()} | {:error, term()}
   defp request(%Context{session_invocation: {session, invocation}}) do
     case GenServer.call(session, {:question_invocation, invocation}, :infinity) do
-      {:ok, {:answered, answer}} -> {:ok, JSON.encode!(%{status: "answered", answer: answer})}
-      {:ok, :cancelled} -> {:ok, JSON.encode!(%{status: "cancelled"})}
-      {:error, reason} -> {:error, reason}
+      {:ok, {:answered, answers}} when is_list(answers) ->
+        {:ok, JSON.encode!(%{status: "answered", answers: answers})}
+
+      {:ok, {:answered, answer}} ->
+        {:ok, JSON.encode!(%{status: "answered", answer: answer})}
+
+      {:ok, :declined} ->
+        {:ok, JSON.encode!(%{status: "declined"})}
+
+      {:ok, :cancelled} ->
+        {:ok, JSON.encode!(%{status: "cancelled"})}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

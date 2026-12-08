@@ -12,6 +12,7 @@ A pull request that changes one of these protocols updates its model in the same
 | --- | --- | --- |
 | Frame transactions, acknowledgements, rejections, keyframe recovery and frontend output back-pressure | `specs/frame-protocol/` | `docs/PROTOCOL.md`, "Frame Transactions" |
 | Live agent edits: the buffer call, parked requests, stop, keep and reject, and the checkpoint record | `specs/live-edits/` | `docs/adr/0012-live-edits.md`, decisions 4 to 8 and 12 |
+| Agent turn admission, interruption, tool checkpoint reconciliation, compaction, branching and persistence | `specs/agent-turn/` | `MingaAgent.Session.Continuation`, boundary validation and recovery (#5236) |
 
 "Changes the protocol" means it changes what a message carries, when a party sends or accepts one, what state a crash or restart resets, or a check that decides whether a status is current. A refactor that keeps all of that the same leaves the model alone. If the code and the model disagree, one of them is wrong, so find out which before you merge.
 
@@ -68,3 +69,16 @@ Then check the trace against the code. Either the code really can do this, which
 - `NoRecoveryLoop` and `Progress`: recovery always ends, and once faults and intents stop, the frontend shows the latest intent and the BEAM knows it.
 
 `SlowReaderKeepsConnection` (a stall alone never ends the connection) is the back-pressure rule from #4666 and #4695. Today's design fails it by design, so only `variants/back-pressure-4695.cfg` checks it, with `SlowReaderIsBackPressure = TRUE`. When #4695 merges, set that constant in the main config, add the property there, and turn today's behavior into a bug config.
+
+## The agent turn model
+
+`specs/agent-turn/AgentTurn.tla` models the distinction between a user entry's display transcript ID and the provider request's message count, including Continue reusing an earlier user entry. It checks the in-memory, save-candidate and saved boundary order (`ContinuationValid`, `SaveCandidatesValid`, `SavedContinuationValid`), that an interruption of a reused turn does not change the prior exact branch boundary (`PreservedReusedBoundary`), that a stopped or waiting turn has an enabled recovery step (`CanUnblock`), and that every turn eventually runs or finishes (`Progress`). Progress assumes the user eventually sends or continues a stopped turn, answers a pending question, or reloads after a failed effect reconciliation, along with eventual provider, tool and storage responses. A failed reconciliation deliberately blocks new requests until reload; continuing alone cannot recover that case.
+
+The main config allows three request admissions and two maintenance operations, with a transient write failure and one voluntary reload. `checks/branch-compaction.cfg` also explores sequences of three maintenance operations across two admissions, including compaction, branch creation and restoration in the same run. User Continue is enabled only after Stop; a successful overflow retry consumes one maintenance operation and another admission after a provider error, not after an ordinary completion or failed save.
+
+The two configs under `bugs/` reintroduce the #5236 regressions and must fail:
+
+- Reused turn ID: `Send → ProviderResponse → Save → Continue → Stop` was an over-approximation. `Session.continue_target/1` requires `:stopped`, and automatic Continue through `dispatch_overflow_retry/1` requires a reported overflow followed by successful compaction. The historical bug has a reachable witness instead: `Send → ToolGroup → Stop → Reconcile → Continue → ToolGroup → EffectStart → QuestionPending → Stop`. The first reconciliation creates a boundary later than the user entry; the new request refers to that same user entry, and its interruption used to append the earlier ID. The bug config constrains the second Stop to a waiting question; the must-pass configs do not.
+- Empty replacement: `Send → ProviderResponse → Save → Compact` with zero replacement messages violates `SaveCandidatesValid` under the historical rule. This is reachable at the `Continuation.replace_messages/2` API (see the empty native window regression in `session/prefix_test.exs`), not through successful `Compaction.install/4`, which always inserts a summary message. The model deliberately checks this boundary contract as well as the session protocol.
+
+An effect admission or tool storage failure records `entry.failure` in `Session`. Stop then skips reconciliation, retains the checkpoint and rejects Send with `:effect_reconciliation_required` until reload. Unlike a failed reconciliation save, this path does not append a message telling the user to reload. The model checks recovery after both failures; it does not claim that the user is told how to recover.

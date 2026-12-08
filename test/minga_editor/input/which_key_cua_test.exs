@@ -29,20 +29,20 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
     %{ctx: ctx, options: options}
   end
 
-  test "a SPC a chord opens SPC › a Minga with its sections; Backspace goes up to SPC, then closes",
+  test "a SPC a chord opens SPC › a Agent with its sections; Backspace goes up to SPC, then closes",
        %{ctx: ctx} do
     send_gui_action(ctx, {:space_leader_gesture, :begin})
     send_gui_action(ctx, {:space_leader_gesture, {:chord, ?a, 0}})
 
     whichkey = whichkey(ctx)
     assert whichkey.prefix_keys == ["SPC", "a"]
-    assert whichkey.labels == ["Leader", "Minga"]
+    assert whichkey.labels == ["Leader", "Agent"]
 
     model = WhichKeyBuilder.build(%{whichkey | show: true})
     assert model.path == "SPC a"
 
     assert model.entries |> Enum.map(& &1.section) |> Enum.dedup() ==
-             ["Tasks", "Conversation", "Changes", "More"]
+             ["Agents", "Agent", "Changes", "More"]
 
     send_keys_sync(ctx, "<BS>")
     assert whichkey(ctx).prefix_keys == ["SPC"]
@@ -121,8 +121,11 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
              MingaEditor.StatusBar.Data.notice_actions(editor_state(ctx))
 
     send_gui_action(ctx, {:execute_command, action})
-    assert editor_mode(ctx) == :search_prompt
-    assert minibuffer(ctx) == "Search: texz"
+    assert FocusOwner.derive(editor_state(ctx)).surface == :picker
+
+    assert {:picker, %{picker_ui: %{picker: %{query: "texz"}}}} =
+             editor_state(ctx).shell_runtime.state.modal
+
     send_keys_sync(ctx, "<Esc>")
     assert buffer_cursor(ctx) == {0, 3}
     assert buffer_content(ctx) == "text"

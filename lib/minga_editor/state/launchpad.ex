@@ -18,15 +18,23 @@ defmodule MingaEditor.State.Launchpad do
   @type place :: :project | :folder | :outside
 
   @typedoc "Git state for the project header, from the cached repository status."
-  @type git :: %{branch: String.t(), changed: non_neg_integer()}
+  @type git :: %{
+          optional(:last_commit_at) => integer(),
+          branch: String.t(),
+          changed: non_neg_integer()
+        }
 
   @type t :: %__MODULE__{
           place: place(),
           root: String.t() | nil,
           canonical_root: String.t() | nil,
+          launch_directory: String.t(),
           git: git() | nil,
           recents: [String.t()],
+          recent_visits: %{String.t() => non_neg_integer() | nil},
           projects: [String.t()],
+          canonical_projects: %{String.t() => String.t()},
+          project_visits: %{String.t() => non_neg_integer() | nil},
           focused_id: String.t() | nil,
           pending_g?: boolean(),
           waiting: MapSet.t(String.t())
@@ -35,9 +43,13 @@ defmodule MingaEditor.State.Launchpad do
   defstruct place: :outside,
             root: nil,
             canonical_root: nil,
+            launch_directory: "",
             git: nil,
             recents: [],
+            recent_visits: %{},
             projects: [],
+            canonical_projects: %{},
+            project_visits: %{},
             focused_id: nil,
             pending_g?: false,
             waiting: MapSet.new()
@@ -45,22 +57,47 @@ defmodule MingaEditor.State.Launchpad do
   @doc """
   Builds the home by snapshotting project, git and recent data.
 
-  Options: `:project_root` (nil outside a project). Tests can override every read: `:place`, `:recents` (paths relative to the root), `:projects` (roots) and `:git`.
+  Options: `:project_root` (nil outside a project), `:project_server` and `:events_registry`. Tests can override every read: `:place`, `:recents` (paths relative to the root), `:recent_visits` (paths and visit times), `:projects` (roots) and `:git`.
   """
   @spec new(keyword()) :: t()
   def new(opts \\ []) do
     root = Keyword.get(opts, :project_root)
     place = Keyword.get_lazy(opts, :place, fn -> place_of(root) end)
-    recents = Keyword.get_lazy(opts, :recents, fn -> recents_of(place) end)
-    projects = Keyword.get_lazy(opts, :projects, fn -> projects_of(place) end)
+    server = Keyword.get(opts, :project_server, Minga.Project)
+
+    visits =
+      Keyword.get_lazy(opts, :recent_visits, fn ->
+        if Keyword.has_key?(opts, :recents), do: [], else: recent_visits_of(place, server)
+      end)
+
+    recents = Keyword.get_lazy(opts, :recents, fn -> Enum.map(visits, &elem(&1, 0)) end)
+
+    project_visits =
+      Keyword.get_lazy(opts, :project_visits, fn ->
+        if Keyword.has_key?(opts, :projects), do: [], else: projects_of(place, server)
+      end)
+
+    projects = Keyword.get_lazy(opts, :projects, fn -> Enum.map(project_visits, &elem(&1, 0)) end)
+    projects = Enum.take(projects, @max_rows)
 
     home = %__MODULE__{
       place: place,
       root: root,
       canonical_root: if(root, do: canonical(root)),
-      git: Keyword.get_lazy(opts, :git, fn -> git_of(place, root) end),
+      launch_directory: Keyword.get_lazy(opts, :launch_directory, &launch_directory/0),
+      git:
+        Keyword.get_lazy(opts, :git, fn ->
+          git_of(
+            place,
+            root,
+            Keyword.get(opts, :events_registry, Minga.Events.default_registry())
+          )
+        end),
       recents: Enum.take(recents, @max_rows),
-      projects: Enum.take(projects, @max_rows)
+      recent_visits: visits |> Enum.take(@max_rows) |> Map.new(),
+      project_visits: project_visits |> Enum.take(@max_rows) |> Map.new(),
+      projects: projects,
+      canonical_projects: Map.new(projects, &{&1, canonical(&1)})
     }
 
     %{home | focused_id: List.first(item_ids(home, []))}
@@ -81,7 +118,7 @@ defmodule MingaEditor.State.Launchpad do
   def actions(%__MODULE__{place: :project}) do
     [
       {:project_find_file, "Find a file"},
-      {:agent_new_task, "New task"},
+      {:agent_new_task, "New background agent"},
       {:toggle_file_tree, "File tree"},
       {:project_switch, "Switch project"}
     ]
@@ -92,7 +129,7 @@ defmodule MingaEditor.State.Launchpad do
       {:toggle_file_tree, "File tree"},
       {:project_find_file, "Find a file"},
       {:project_add, "Remember as a project"},
-      {:agent_new_task, "New task"}
+      {:agent_new_task, "New background agent"}
     ]
   end
 
@@ -214,13 +251,13 @@ defmodule MingaEditor.State.Launchpad do
   def accept_git(%__MODULE__{root: root} = home, %Minga.Events.GitStatusEvent{} = event)
       when is_binary(root) and is_binary(event.branch) do
     if root == event.git_root or String.starts_with?(root, event.git_root <> "/"),
-      do: %{home | git: %{branch: event.branch, changed: length(event.entries)}},
+      do: %{home | git: git_facts(event)},
       else: home
   end
 
   def accept_git(%__MODULE__{} = home, _event), do: home
 
-  @type task :: {String.t(), MingaEditor.Agent.Tasks.Entry.t()}
+  @type task :: {String.t(), MingaEditor.Agent.Tasks.Entry.t(), String.t() | nil}
 
   @doc "Lists the project's tracked tasks whose exact conversation can open from Home."
   @spec tasks(MingaEditor.Agent.Tasks.t(), MingaEditor.State.Conversations.t(), t()) :: [task()]
@@ -229,7 +266,7 @@ defmodule MingaEditor.State.Launchpad do
           MingaEditor.Agent.Tasks.tree(tasks),
         %Conversation{session: ^pid} = conversation <- [Map.get(conversations, id)],
         in_project?(conversation, home),
-        do: {id, entry}
+        do: {id, entry, conversation.project_root}
   end
 
   @spec in_project?(Conversation.t(), t()) :: boolean()
@@ -249,7 +286,7 @@ defmodule MingaEditor.State.Launchpad do
           String.t()
         ]
   def task_ids(tasks, conversations, home),
-    do: tasks |> tasks(conversations, home) |> Enum.map(fn {id, _entry} -> task_id(id) end)
+    do: tasks |> tasks(conversations, home) |> Enum.map(fn {id, _entry, _root} -> task_id(id) end)
 
   @doc "Moves focus by one step or to an edge, over the rows and the current tasks."
   @spec move_focus(t(), :next | :prev | :first | :last, [String.t()]) :: t()
@@ -309,34 +346,75 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec git_of(place(), String.t() | nil) :: git() | nil
-  defp git_of(:outside, _root), do: nil
-
-  defp git_of(_place, root) do
+  @spec git_of(place(), String.t() | nil, Minga.Events.registry()) :: git() | nil
+  defp git_of(:project, root, registry) do
     case Minga.Git.Repo.cached_status_for_path(root) do
-      {:ok, %{branch: branch, entries: entries}} when is_binary(branch) ->
-        %{branch: branch, changed: length(entries)}
+      {:ok, %{branch: branch} = facts} when is_binary(branch) ->
+        git_facts(facts)
 
-      _other ->
+      :not_tracked ->
+        request_git_status(root, registry)
+
+        nil
+
+      _pending ->
         nil
     end
   end
 
-  @spec recents_of(place()) :: [String.t()]
-  defp recents_of(:outside), do: []
+  defp git_of(_place, _root, _registry), do: nil
 
-  defp recents_of(_place) do
-    Minga.Project.recent_files()
+  @spec request_git_status(String.t(), Minga.Events.registry()) :: :ok
+  defp request_git_status(root, registry) do
+    # A cold Home may have recent files but no open buffer or file tree yet.
+    # Let the existing repository service publish its status without waiting for Git on the editor.
+    if Process.whereis(Minga.Eval.TaskSupervisor) do
+      Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+        ensure_git_repo(root, registry)
+      end)
+    end
+
+    :ok
+  end
+
+  @spec ensure_git_repo(String.t(), Minga.Events.registry()) ::
+          :ok | {:ok, pid()} | {:error, term()}
+  defp ensure_git_repo(root, registry) do
+    case Minga.Git.root_for(root) do
+      {:ok, git_root} -> Minga.Git.Repo.ensure_started(git_root, root, registry)
+      :not_git -> :ok
+    end
+  end
+
+  @spec git_facts(map()) :: git()
+  defp git_facts(%{branch: branch, entries: entries, last_commit_at: at}) do
+    facts = %{branch: branch, changed: length(entries)}
+    if is_integer(at), do: Map.put(facts, :last_commit_at, at), else: facts
+  end
+
+  @spec launch_directory() :: String.t()
+  defp launch_directory do
+    case Minga.CLI.launch() do
+      {:terminal, directory} -> directory
+      :app -> System.user_home!()
+    end
+  end
+
+  @spec recent_visits_of(place(), GenServer.server()) :: [{String.t(), non_neg_integer() | nil}]
+  defp recent_visits_of(:outside, _server), do: []
+
+  defp recent_visits_of(_place, server) do
+    Minga.Project.recent_visits(server)
   catch
     :exit, _ -> []
   end
 
-  @spec projects_of(place()) :: [String.t()]
-  defp projects_of(:outside) do
-    Minga.Project.known_projects()
+  @spec projects_of(place(), GenServer.server()) :: [{String.t(), non_neg_integer() | nil}]
+  defp projects_of(:outside, server) do
+    Minga.Project.recent_projects(server)
   catch
     :exit, _ -> []
   end
 
-  defp projects_of(_place), do: []
+  defp projects_of(_place, _server), do: []
 end

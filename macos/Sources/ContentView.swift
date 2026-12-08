@@ -740,12 +740,6 @@ public struct ContentView<EditorSurface: View>: View {
                     .accessibilityHidden(true)
             }
         }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(theme.roleColor(.border))
-                .frame(height: Spacing.pixel)
-                .allowsHitTesting(false)
-        }
         .background {
             if let frameProbe {
                 MenuFrameProbe(state: gui.menuBarState, probe: frameProbe)
@@ -912,26 +906,9 @@ public struct ContentView<EditorSurface: View>: View {
                         }
                     }
 
-                ForEach(input.taskReviewPaneState.panes) { pane in
-                    if let rect = pane.content.paneGeometry?.totalRect {
-                        let owner = gui.focusOwnerState.decodedOwner
-                        TaskReviewPaneView(
-                            pane: pane, state: input.taskReviewPaneState,
-                            focused: owner?.surface == 0 && owner?.windowID == UInt32(pane.id),
-                            theme: input.currentTheme,
-                            sendAction: translatedAction { (action: TaskReviewPaneView.Action) in
-                                switch action {
-                                case .intent(let windowID, let generation, let offer, let intent):
-                                    .taskReviewAction(windowID: windowID, generation: generation, offer: offer, intent: intent)
-                                case .scroll(let windowID, let rows):
-                                    .scrollBatch(windowID: windowID, deltaLines: rows, direction: rows > 0 ? 0 : 1)
-                                }
-                            }
-                        )
-                        .frame(width: CGFloat(rect.width) * geo.cellWidth, height: CGFloat(rect.height) * geo.cellHeight)
-                        .clipped()
-                        .offset(x: CGFloat(rect.col) * geo.cellWidth, y: CGFloat(rect.row) * geo.cellHeight)
-                    }
+                if !input.taskReviewPaneState.panes.isEmpty,
+                   let placement = input.agentChatState.conversationPaneGeometry {
+                    taskReviewPanes(input, placement: placement)
                 }
 
                 if input.agentChatState.visible, let rect = input.agentChatState.conversationRect,
@@ -981,6 +958,35 @@ public struct ContentView<EditorSurface: View>: View {
             }
         }
     }
+
+    /// Review panes fill their committed splits with the same projection as the conversation pane:
+    /// the accepted row pitch, and the native remainder for a pane on the last grid row or column.
+    private func taskReviewPanes(_ input: EditorHostInput, placement: ConversationPaneGeometry) -> some View {
+        GeometryReader { viewport in
+            ForEach(input.taskReviewPaneState.panes) { pane in
+                if let frame = pane.frame(in: placement, viewport: viewport.size, displayScale: displayScale) {
+                    let owner = gui.focusOwnerState.decodedOwner
+                    TaskReviewPaneView(
+                        pane: pane, state: input.taskReviewPaneState,
+                        focused: owner?.surface == 0 && owner?.windowID == UInt32(pane.id),
+                        theme: input.currentTheme,
+                        sendAction: translatedAction { (action: TaskReviewPaneView.Action) in
+                            switch action {
+                            case .intent(let windowID, let generation, let offer, let intent):
+                                .taskReviewAction(windowID: windowID, generation: generation, offer: offer, intent: intent)
+                            case .scroll(let windowID, let rows):
+                                .scrollBatch(windowID: windowID, deltaLines: rows, direction: rows > 0 ? 0 : 1)
+                            }
+                        }
+                    )
+                    .frame(width: frame.width, height: frame.height)
+                    .clipped()
+                    .offset(x: frame.minX, y: frame.minY)
+                }
+            }
+        }
+    }
+
     private func agentConversationSurface(_ input: EditorHostInput, rect: GUICellRect, geometry: ConversationPaneGeometry) -> some View {
         let peek = input.subagentPeekState
         let pane = peek.metadata.pane
@@ -993,6 +999,7 @@ public struct ContentView<EditorSurface: View>: View {
                     state: input.agentChatState,
                     queueState: input.agentQueueState,
                     peekState: peek,
+                    dropState: input.conversationDropState,
                     isInsertMode: input.agentChatState.isPromptInsertMode,
                     sendAction: translatedAction(FrontendActionComposition.outbound)
                 )
@@ -1006,7 +1013,7 @@ public struct ContentView<EditorSurface: View>: View {
                         for: GUICellRect(row: child.row, col: child.col, width: child.width, height: child.height),
                         viewport: viewport.size, displayScale: displayScale
                     )
-                    SubagentPeekView(pane: pane, transcript: peek.transcript, sendAction: translatedAction(FrontendActionComposition.outbound))
+                    SubagentPeekView(pane: pane, transcript: peek.transcript, sendAction: translatedAction(FrontendActionComposition.outbound), resultScrollAttachment: peek.resultScrollAttachment)
                         .frame(width: peekFrame.width, height: peekFrame.height)
                         .clipped()
                         .offset(x: peekFrame.minX, y: peekFrame.minY)

@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/diamondburned/gotk4/pkg/cairo"
@@ -69,13 +71,17 @@ type tasksView struct {
 }
 
 type tasksPalette struct {
-	states         [7]uint32
-	added, deleted uint32
+	states                          [7]uint32
+	needsYou, added, deleted, muted uint32
 }
 
 func (f *frontend) tasksColors() tasksPalette {
 	fg := f.fixtureColor(themePopupFG, 0xe5e5e5)
-	p := tasksPalette{added: f.fixtureColor(themeGitAdded, fg), deleted: f.fixtureColor(themeGitDeleted, fg)}
+	p := tasksPalette{
+		added: f.fixtureColor(themeGitAdded, fg), deleted: f.fixtureColor(themeGitDeleted, fg),
+		muted:    f.fixtureColor(byte(generated.ColorRoleTextMuted), fg),
+		needsYou: f.fixtureColor(byte(generated.StateNeedsYou.Token().Role), fg),
+	}
 	for wire := byte(1); wire <= 6; wire++ {
 		state, _ := generated.SpineStateFromWire(wire)
 		p.states[wire] = f.fixtureColor(byte(state.Token().Role), fg)
@@ -104,7 +110,8 @@ func (f *frontend) showTasks() {
 		f.overlays.Put(ui.panel, 0, float64(max(0, f.height-f.nativeFooterHeight())))
 	}
 	palette := f.tasksColors()
-	compact := f.width < 850
+	// Shared, bounded metadata columns leave room for a wrapped goal at 800px. Stack only when the title column would become too narrow.
+	compact := f.width < 640
 	if !reflect.DeepEqual(drawer, ui.model) || palette != ui.palette || compact != ui.compact {
 		ui.update(f, drawer, palette, compact)
 	}
@@ -250,8 +257,14 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 		}
 		l := label("")
 		l.SetEllipsize(pango.EllipsizeNone)
-		l.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span> %d", palette.states[count.State], markup(state.Token().Glyph), count.Count))
-		l.SetTooltipText(fmt.Sprintf("%d %s", count.Count, state.Token().Word))
+		name := fmt.Sprintf("%d %s", count.Count, state.Token().Word)
+		visible := fmt.Sprintf("%d", count.Count)
+		if state == generated.StateWaiting || state == generated.StateStopped {
+			visible = name
+		}
+		l.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span> %s", palette.states[count.State], markup(state.Token().Glyph), markup(visible)))
+		l.SetTooltipText(name)
+		nativeAccessibleName(l, name)
 		ui.header.Append(l)
 	}
 	clearTasksBox(ui.hints)
@@ -284,8 +297,13 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 	case drawer.HasEmpty != 0:
 		ui.showEmpty(f, drawer.Empty, old.HasEmpty != 0 && old.Empty.Selected != drawer.Empty.Selected)
 	default:
+		columns := tasksRowColumns{
+			words:   gtk.NewSizeGroup(gtk.SizeGroupHorizontal),
+			age:     gtk.NewSizeGroup(gtk.SizeGroupHorizontal),
+			actions: gtk.NewSizeGroup(gtk.SizeGroupHorizontal),
+		}
 		for _, row := range drawer.Rows {
-			entry := ui.makeRow(f, row)
+			entry := ui.makeRow(f, row, columns)
 			ui.body.Append(entry)
 			if reveal && row.Flags&tasks.Selected != 0 {
 				ui.reveal = &entry.Widget
@@ -305,6 +323,8 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 	if drawer.Prompt != "" {
 		prompt := tasksWrappedLabel(drawer.Prompt)
 		prompt.AddCSSClass("heading")
+		// The question takes the needs-you colour role, as on the board and the other frontends.
+		prompt.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", palette.needsYou, markup(drawer.Prompt)))
 		prompt.SetMarginStart(chromeInset)
 		prompt.SetMarginEnd(chromeInset)
 		ui.promptViewport.SetChild(prompt)
@@ -316,6 +336,34 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 // a row click names the selected row from this frame, while a diff decision
 // must use the key route and the visibility of this exact painted offer.
 func tasksHintAction(drawer generated.GuiTasksDrawerFields, key string) func(tasks.Presentation) []byte {
+	if drawer.View != tasks.ListView && drawer.View != tasks.DiffView {
+		for _, hint := range drawer.Hints {
+			if hint.Key == "j/k" && (key == "j" || key == "k") {
+				offer := drawer.KeyOffer
+				return func(p tasks.Presentation) []byte {
+					if offer == 0 || p.OutputOffer != offer {
+						return nil
+					}
+					return p.Key(rune(key[0]), 0, false)
+				}
+			}
+			if hint.Key == "q" && key == "q" {
+				return func(tasks.Presentation) []byte {
+					return protocol.EncodeGUITasksDrawerAction("", key, drawer.KeyOffer, false)
+				}
+			}
+			if hint.Key == key && (key == "r" || key == "f" || key == "↩") {
+				offer := drawer.KeyOffer
+				return func(p tasks.Presentation) []byte {
+					if offer == 0 || p.OutputOffer != offer {
+						return nil
+					}
+					return protocol.EncodeGUITasksDrawerAction("", key, offer, false)
+				}
+			}
+		}
+		return nil
+	}
 	for _, hint := range drawer.Hints {
 		if hint.Key != key || !tasks.FilterHint(hint) {
 			continue
@@ -333,7 +381,8 @@ func tasksHintAction(drawer generated.GuiTasksDrawerFields, key string) func(tas
 			return protocol.EncodeGUITasksDrawerAction("", "q", 0, false)
 		}
 	}
-	if drawer.Prompt != "" {
+	// A Stop question takes only its own answers; a diff's question is the one its answers answer.
+	if drawer.Prompt != "" && drawer.View != tasks.DiffView {
 		return nil
 	}
 	switch key {
@@ -354,7 +403,7 @@ func tasksHintAction(drawer generated.GuiTasksDrawerFields, key string) func(tas
 		}
 		if key == "↩" && drawer.HasEmpty != 0 && int(drawer.Empty.Selected) < len(drawer.Empty.Actions) {
 			id := drawer.Empty.Actions[drawer.Empty.Selected].ID
-			return func(tasks.Presentation) []byte { return protocol.EncodeGUIExecuteCommand(id) }
+			return func(tasks.Presentation) []byte { return protocol.EncodeGUITasksDrawerAction("", "empty:"+id, 0, false) }
 		}
 		for _, row := range drawer.Rows {
 			if row.Flags&tasks.Selected != 0 {
@@ -418,7 +467,12 @@ func (ui *tasksView) colorLabel(text string, color uint32) *gtk.Label {
 	return l
 }
 
-func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box {
+// Native size groups align metadata and controls across all rows without letting a long activity consume the goal column.
+type tasksRowColumns struct {
+	words, age, actions *gtk.SizeGroup
+}
+
+func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow, columns tasksRowColumns) *gtk.Box {
 	target := tasks.RowTarget{ID: row.ID, Offer: row.ApprovalOffer}
 	selected := row.Flags&tasks.Selected != 0
 	expanded := tasks.Expanded(row)
@@ -458,17 +512,37 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 		content.Append(ui.colorLabel(state.Token().Glyph, ui.palette.states[row.State]))
 	}
 	title := label(row.Title)
+	if selected {
+		title = tasksWrappedLabel(row.Title)
+	}
 	title.SetHExpand(true)
 	title.AddCSSClass("heading")
+	title.SetTooltipText(row.Title)
 	content.Append(title)
 	if !ui.compact {
 		words := label(row.Words)
-		words.SetWidthChars(20)
-		words.SetHExpand(true)
+		if selected || (validState && state == generated.StateWaiting) {
+			words = tasksWrappedLabel(row.Words)
+		}
+		words.SetWidthChars(28)
+		words.SetMaxWidthChars(28)
+		words.SetHExpand(false)
+		columns.words.AddWidget(words)
 		content.Append(words)
-		content.Append(label(row.Age))
+		age := label(row.Age)
+		age.SetEllipsize(pango.EllipsizeNone)
+		age.SetXAlign(1)
+		columns.age.AddWidget(age)
+		content.Append(age)
 	}
 	pick.SetChild(content)
+	title.SetMnemonicWidget(pick)
+	name := controlText(row.Title, row.Words, row.Age)
+	if validState {
+		name = controlText(row.Title, state.Token().Word, row.Words, row.Age)
+	}
+	pick.ConnectMap(func() { nativeAccessibleName(pick, name) })
+	tasksAccessibleSelection(pick, selected)
 	line.Append(pick)
 	action := func(hint generated.TasksDrawerHint) *gtk.Button {
 		button := tasksActionButton("", hint.Label, func() {
@@ -477,12 +551,18 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 		if l, ok := button.Child().(*gtk.Label); ok {
 			l.SetMarkup("<span font_family=\"monospace\" weight=\"semibold\">" + markup(hint.Key) + "</span> " + markup(hint.Label))
 		}
+		button.ConnectMap(func() { nativeAccessibleName(button, hint.Key+" "+hint.Label) })
 		return button
 	}
-	if !expanded && !ui.compact {
-		for _, hint := range row.Actions {
-			line.Append(action(hint))
+	if !ui.compact {
+		group := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+		if !expanded {
+			for _, hint := range row.Actions {
+				group.Append(action(hint))
+			}
 		}
+		columns.actions.AddWidget(group)
+		line.Append(group)
 	}
 	entry.Append(line)
 	if ui.compact {
@@ -529,6 +609,16 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 	return frame
 }
 
+func tasksAccessibleSelection(button *gtk.Button, selected bool) {
+	var flag int32
+	if selected {
+		flag = 1
+	}
+	value := coreglib.NewValue(flag)
+	button.Accessible.UpdateState([]gtk.AccessibleState{gtk.AccessibleStateSelected}, []coreglib.Value{*value})
+	runtime.KeepAlive(value)
+}
+
 func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList, reveal bool) {
 	for i, text := range []string{strings.TrimSpace(empty.Glyph + " " + empty.Title), empty.Why} {
 		l := tasksWrappedLabel(text)
@@ -551,7 +641,7 @@ func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList, reveal bo
 		// Keys share the natural width of the widest key, not padding in a
 		// proportional label. Keep the complete row as the click target.
 		button := tasksActionButton("", action.Label, func() {
-			f.send(protocol.EncodeGUIExecuteCommand(action.ID))
+			f.send(protocol.EncodeGUITasksDrawerAction("", "empty:"+action.ID, 0, false))
 		})
 		content := gtk.NewBox(gtk.OrientationHorizontal, chromeInset)
 		key := label("")
@@ -559,8 +649,12 @@ func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList, reveal bo
 		key.SetMarkup("<span font_family=\"monospace\">" + markup(action.Key) + "</span>")
 		keys.AddWidget(key)
 		content.Append(key)
-		content.Append(tasksWrappedLabel(action.Label))
+		actionLabel := tasksWrappedLabel(action.Label)
+		actionLabel.SetMnemonicWidget(button)
+		content.Append(actionLabel)
 		button.SetChild(content)
+		button.ConnectMap(func() { nativeAccessibleName(button, action.Label) })
+		tasksAccessibleSelection(button, i == int(empty.Selected))
 		if i == int(empty.Selected) {
 			button.AddCSSClass("selected")
 			if reveal {
@@ -573,22 +667,59 @@ func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList, reveal bo
 }
 
 func (ui *tasksView) showDocument(drawer generated.GuiTasksDrawerFields) {
-	title := tasksWrappedLabel(drawer.ViewTitle)
-	title.AddCSSClass("heading")
-	title.SetMarginStart(chromeInset)
-	title.SetMarginEnd(chromeInset)
-	ui.body.Append(title)
-	if drawer.View == tasks.DiffView && drawer.ViewTitle != "" {
-		ui.witness = tasksWitness{label: title, clip: &ui.viewport.Widget}
+	if drawer.View != tasks.DiffView {
+		summary, location, _ := strings.Cut(drawer.ViewTitle, "\n")
+		title := tasksWrappedLabel(summary)
+		title.AddCSSClass("heading")
+		if len(drawer.Counts) == 1 {
+			title.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", ui.palette.states[drawer.Counts[0].State], markup(summary)))
+		}
+		title.SetMarginStart(chromeInset)
+		title.SetMarginEnd(chromeInset)
+		ui.body.Append(title)
+		target := tasksWrappedLabel(location)
+		target.SetMarginStart(chromeInset)
+		target.SetMarginEnd(chromeInset)
+		ui.body.Append(target)
+	} else {
+		// The approval header: its first line (the state and task) in the state's colour, then the operation on the
+		// exact path and the change's scope.
+		for index, part := range strings.Split(drawer.ViewTitle, "\n") {
+			title := tasksWrappedLabel(part)
+			if index == 0 {
+				title.AddCSSClass("heading")
+				if len(drawer.Counts) == 1 {
+					title.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", ui.palette.states[drawer.Counts[0].State], markup(part)))
+				}
+			}
+			title.SetSelectable(index > 0)
+			title.SetMarginStart(chromeInset)
+			title.SetMarginEnd(chromeInset)
+			ui.body.Append(title)
+			if drawer.ViewTitle != "" && drawer.Prompt == "" {
+				ui.witness = tasksWitness{label: title, clip: &ui.viewport.Widget}
+			}
+		}
+	}
+	// A diff's file line numbers sit in a muted column wide enough for the largest.
+	numberWidth := 0
+	for _, line := range drawer.ViewLines {
+		if line.Number != 0 {
+			numberWidth = max(numberWidth, len(strconv.FormatUint(uint64(line.Number), 10)))
+		}
 	}
 	for _, line := range drawer.ViewLines[min(int(drawer.ViewOffset), len(drawer.ViewLines)):] {
 		text := line.Text
 		if text == "" {
 			text = " "
 		}
-		l := label(text)
-		l.SetMarginStart(chromeInset)
-		l.SetMarginEnd(chromeInset)
+		l := tasksWrappedLabel(text)
+		if drawer.View == tasks.DiffView {
+			// A changed line is code, so it breaks at any character and never hides its tail behind an ellipsis.
+			l.SetWrapMode(pango.WrapChar)
+		} else {
+			l.SetSelectable(true)
+		}
 		color := ""
 		if drawer.View == tasks.DiffView {
 			switch {
@@ -601,7 +732,30 @@ func (ui *tasksView) showDocument(drawer generated.GuiTasksDrawerFields) {
 			}
 		}
 		l.SetMarkup("<span font_family=\"monospace\"" + color + ">" + markup(text) + "</span>")
-		ui.body.Append(l)
+		if line.Number != 0 {
+			nativeAccessibleName(l, fmt.Sprintf("line %d %s", line.Number, text))
+		}
+		if numberWidth == 0 {
+			l.SetMarginStart(chromeInset)
+			l.SetMarginEnd(chromeInset)
+			ui.body.Append(l)
+			continue
+		}
+		// The number sits in its own column, so a wrapped line continues under a blank gutter.
+		number := ""
+		if line.Number != 0 {
+			number = strconv.FormatUint(uint64(line.Number), 10)
+		}
+		gutter := label("")
+		gutter.SetEllipsize(pango.EllipsizeNone)
+		gutter.SetVAlign(gtk.AlignStart)
+		gutter.SetMarkup(fmt.Sprintf("<span font_family=\"monospace\" foreground=\"#%06x\">%s </span>", ui.palette.muted, markup(fmt.Sprintf("%*s", numberWidth, number))))
+		row := gtk.NewBox(gtk.OrientationHorizontal, 0)
+		row.SetMarginStart(chromeInset)
+		row.SetMarginEnd(chromeInset)
+		row.Append(gutter)
+		row.Append(l)
+		ui.body.Append(row)
 	}
 }
 

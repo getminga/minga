@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/diamondburned/gotk4/pkg/cairo"
+	"github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/diamondburned/gotk4/pkg/pango"
@@ -20,9 +21,21 @@ import (
 
 const themeGutterFoldFG = 0x62
 
+type mingaChipButton struct {
+	button *gtk.Button
+	label  *gtk.Label
+	target string
+}
+
 type pane struct {
 	frontend           *frontend
 	view               *gtk.DrawingArea
+	chip               *gtk.Button
+	chipLabel          *gtk.Label
+	chipTarget         string
+	chipPlacement      mingaChipPlacement
+	chipPlacements     []mingaChipPlacement
+	extraChips         []mingaChipButton
 	window             protocol.WindowContent
 	rows               frame.Rows
 	semantics          *frame.ResidentSemantics
@@ -34,6 +47,7 @@ type pane struct {
 	dragButton         byte
 	pointerX, pointerY float64
 	twistHover         bool
+	twistTooltip       string
 	twistHoverPending  bool
 	top, anchor        int
 	predicting         bool
@@ -49,6 +63,11 @@ type presentedPane struct {
 	cellWidth                                     int
 	authorshipRevision                            uint64
 	rows                                          []paintedRow
+}
+
+type mingaChipPlacement struct {
+	target, label, title string
+	x, y, width, height  int
 }
 
 type paintedRow struct {
@@ -78,6 +97,8 @@ func (f *frontend) newPane(id uint16) *pane {
 	p.view.SetFocusable(true)
 	p.view.SetOverflow(gtk.OverflowHidden)
 	p.view.SetDrawFunc(p.draw)
+	p.chip, p.chipLabel = p.newChipButton(func() string { return p.chipTarget })
+	motion := gtk.NewEventControllerMotion()
 	click := gtk.NewGestureClick()
 	click.SetButton(0)
 	click.ConnectPressed(func(count int, x, y float64) {
@@ -92,11 +113,15 @@ func (f *frontend) newPane(id uint16) *pane {
 	})
 	click.ConnectCancel(func(*gdk.EventSequence) { p.endDrag() })
 	p.view.AddController(click)
-	motion := gtk.NewEventControllerMotion()
 	motion.ConnectMotion(func(x, y float64) {
 		p.pointerX, p.pointerY = x, y
 		mods := wireModifiers(motion.CurrentEventState())
-		p.setTwistHover(p.twistHoverAt(x, y))
+		hover := p.twistHoverAt(x, y)
+		tooltip := ""
+		if hover {
+			tooltip = p.twistHoverTooltipAt(x, y)
+		}
+		p.setTwistHoverState(hover, tooltip)
 		if p.drag.token != 0 {
 			sx, sy := int8(0), int8(0)
 			if y < float64(p.shown.textY) {
@@ -248,6 +273,8 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 	}
 	hasAccessibilityCursor := w.AccessibilityCursorSet && w.AccessibilityCursorUTF16 != math.MaxUint32
 	var text strings.Builder
+	var chips []mingaChipPlacement
+	activeCursors := w.ActiveMingaCursors()
 	caret, selectedStart, selectedEnd, textChars := 0, -1, -1, 0
 	for i, row := range rows {
 		index := indices[i]
@@ -281,16 +308,14 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 				fillTextRange(cr, layout, columns, span.BG, int(span.StartCol), int(span.EndCol), x, y, cw, rh)
 			}
 		}
-		if start, end, ok := p.selectionAt(index, p.top+i); ok {
+		if start, end, ok := p.selectionAt(index, p.top+i, int(g.ViewportCols)+int(w.ScrollLeft)); ok {
 			fillTextRange(cr, layout, columns, f.fixtureColor(themeSelectionBG, bg), start, end, x, y, cw, rh)
 		}
-		for _, selection := range w.AccessibilityRanges {
-			if p.anchor+int(selection.Row) == p.top+i {
-				if selectedStart < 0 {
-					selectedStart = textChars + characterOffset(row.Text, selection.StartUtf16)
-				}
-				selectedEnd = textChars + characterOffset(row.Text, selection.EndUtf16)
+		if start, end, ok := p.accessibleSelectionAt(row.Text, columns, index, p.top+i); ok {
+			if selectedStart < 0 {
+				selectedStart = textChars + start
 			}
+			selectedEnd = textChars + end
 		}
 		if hasAccessibilityCursor && p.anchor+int(w.AccessibilityCursorRow) == p.top+i {
 			caret = textChars + characterOffset(row.Text, w.AccessibilityCursorUTF16)
@@ -315,6 +340,12 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 		setSource(cr, fg)
 		cr.MoveTo(x, y)
 		showLayout(cr, layout)
+		if w.ID == protocol.AgentPromptWindowID && i == 0 && row.Text == "" {
+			chat := f.scene.chrome[generated.OPGuiAgentChat].AgentChat
+			if chat.Prompt == "" && f.input.preedit == "" {
+				p.showLabel(cr, conversationPromptPlaceholder(chat), f.fixtureColor(byte(generated.ColorRoleTextMuted), fg), x, y, textWidth)
+			}
+		}
 		if showCursor && cursor == index {
 			switch w.CursorShape {
 			case 1:
@@ -331,11 +362,46 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 				}
 			}
 		}
+		right := float64(textX + textWidth)
+		labelEnd := p.drawTrailingAnnotations(cr, row, index, p.top+i, layout, x, y, cw, rh, right, fg)
+		nextChipX := labelEnd + cw
+		for _, cursor := range activeCursors {
+			if cursor.Target == "" || cursor.RowID != row.ID {
+				continue
+			}
+			caretX, _ := textCaret(layout, columns, int(cursor.Column), 1, cw)
+			caretX += x
+			labelX := max(x+float64(cursor.LabelColumn)*cw, nextChipX)
+			if caretX >= float64(textX) && caretX < right {
+				ink := f.fixtureColor(byte(generated.ColorRoleMinga), fg)
+				fill(cr, ink, caretX, y+1, min(2, right-caretX), rh-2)
+				label := cursor.Label
+				if label == "" {
+					label = "Minga"
+				}
+				minChipWidth := 7 * f.cellWidth
+				desiredWidth := minChipWidth
+				if label != "Minga" {
+					chipLayout := p.view.CreatePangoLayout(label)
+					chipLayout.SetFontDescription(f.font)
+					chipLayout.SetSingleParagraphMode(true)
+					measuredW, _ := chipLayout.PixelSize()
+					desiredWidth = max(minChipWidth, measuredW+14)
+				}
+				avail := int(right - labelX)
+				if avail >= minChipWidth {
+					chipWidth := min(desiredWidth, avail)
+					chips = append(chips, mingaChipPlacement{cursor.Target, label, cursor.Title, left + int(labelX), top + int(y), chipWidth, f.rowHeight})
+					nextChipX = labelX + float64(chipWidth) + cw
+				}
+			}
+		}
 		cr.Restore()
 		textChars += utf8.RuneCountInString(row.Text)
 		shown.rows = append(shown.rows, paintedRow{row: row, index: index, layout: layout, columns: columns, fold: fold, twist: twist})
 	}
 	p.shown = shown
+	p.presentMingaChips(chips)
 	p.twistHoverPending = false
 	if p.token != 0 && len(rows) != 0 && p.activeToken != p.token {
 		// Activate before any input can name the newly displayed token.
@@ -351,7 +417,146 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 	f.collectPresentations()
 }
 
-func (p *pane) selectionAt(index, rank int) (start, end int, ok bool) {
+// Draw trailing text in presentation order and return the end of the occupied space.
+func (p *pane) drawTrailingAnnotations(cr *cairo.Context, row protocol.WindowRow, index, rank int, layout *pango.Layout, x, y, cw, rh, right float64, fg uint32) float64 {
+	end := x
+	measured := false
+	measureLineEnd := func() {
+		if !measured {
+			lineWidth, _ := layout.PixelSize()
+			end += float64(lineWidth)
+			measured = true
+		}
+	}
+	gutter := p.gutter
+	if gutter.Active && gutter.CursorDiagnostic != "" && row.BufferLine == uint32(p.rows.ShownLine(int(gutter.CursorLine))) &&
+		(row.Kind == protocol.WindowRowNormal || row.Kind == protocol.WindowRowFoldStart || row.Kind == protocol.WindowRowWrapContinuation) {
+		next, ok := p.rows.Get(p.rows.Hidden().IndexOf(rank + 1))
+		if !ok || next.Kind != protocol.WindowRowWrapContinuation || next.BufferLine != row.BufferLine {
+			measureLineEnd()
+			end = p.drawTrailingText(cr, gutter.CursorDiagnostic, end+2*cw, y, rh, right, fg, 0)
+		}
+	}
+	draw := func(kind byte, ink, bg uint32, text string) {
+		if kind == 2 || text == "" {
+			return
+		}
+		measureLineEnd()
+		if ink == 0 {
+			ink = fg
+		}
+		end = p.drawTrailingText(cr, text, end+cw, y, rh, right, ink, bg)
+	}
+	if p.semantics != nil {
+		for _, annotation := range p.semantics.RowAnnotations(uint32(index)) {
+			draw(annotation.Kind, annotation.FG, annotation.BG, annotation.Text)
+		}
+	} else {
+		for _, annotation := range p.window.Annotations {
+			if int(annotation.Row) == rank-p.anchor {
+				draw(annotation.Kind, annotation.FG, annotation.BG, annotation.Text)
+			}
+		}
+	}
+	for _, cursor := range p.window.ActiveMingaCursors() {
+		if cursor.Target != "" && cursor.RowID == row.ID {
+			measureLineEnd()
+			break
+		}
+	}
+	return end
+}
+
+func (p *pane) drawTrailingText(cr *cairo.Context, text string, x, y, rh, right float64, fg, bg uint32) float64 {
+	if x >= right {
+		return x
+	}
+	layout := p.view.CreatePangoLayout(text)
+	layout.SetFontDescription(p.frontend.font)
+	layout.SetSingleParagraphMode(true)
+	width, _ := layout.PixelSize()
+	if bg != 0 {
+		fill(cr, bg, x, y, float64(width), rh)
+	}
+	setSource(cr, fg)
+	cr.MoveTo(x, y)
+	showLayout(cr, layout)
+	return x + float64(width)
+}
+
+func (p *pane) newChipButton(target func() string) (*gtk.Button, *gtk.Label) {
+	button := gtk.NewButton()
+	label := gtk.NewLabel("Minga")
+	label.SetEllipsize(pango.EllipsizeEnd)
+	button.SetChild(label)
+	button.AddCSSClass("minga-cursor-chip")
+	button.SetFocusOnClick(false)
+	button.SetVisible(false)
+	button.ConnectClicked(func() {
+		if t := target(); t != "" {
+			p.frontend.send(protocol.EncodeGUIExecuteCommand(t))
+		}
+	})
+	return button, label
+}
+
+// Publish native buttons for active chips after GTK finishes painting the pane.
+// Each click retains the target belonging to the displayed button.
+func (p *pane) presentMingaChips(placements []mingaChipPlacement) {
+	if slices.Equal(p.chipPlacements, placements) {
+		return
+	}
+	p.chipPlacements = slices.Clone(placements)
+	var first mingaChipPlacement
+	if len(placements) > 0 {
+		first = placements[0]
+	}
+	p.chipPlacement = first
+	snapshot := slices.Clone(placements)
+	glib.IdleAdd(func() {
+		f := p.frontend
+		if !slices.Equal(p.chipPlacements, snapshot) || f.panes[p.window.ID] != p {
+			return
+		}
+		applyChip := func(btn *gtk.Button, lbl *gtk.Label, target *string, placement mingaChipPlacement) {
+			*target = placement.target
+			btn.SetVisible(placement.target != "")
+			if placement.target != "" {
+				text := placement.label
+				if text == "" {
+					text = "Minga"
+				}
+				lbl.SetText(text)
+				btn.SetSizeRequest(placement.width, placement.height)
+				f.fixed.Move(btn, float64(placement.x), float64(placement.y))
+				nativeAccessibleName(btn, "Minga editing: "+placement.title)
+				btn.SetTooltipText(placement.title)
+			}
+		}
+		applyChip(p.chip, p.chipLabel, &p.chipTarget, first)
+		extraCount := max(len(snapshot)-1, 0)
+		for len(p.extraChips) < extraCount {
+			idx := len(p.extraChips)
+			btn, lbl := p.newChipButton(func() string {
+				if idx < len(p.extraChips) {
+					return p.extraChips[idx].target
+				}
+				return ""
+			})
+			f.fixed.Put(btn, 0, 0)
+			p.extraChips = append(p.extraChips, mingaChipButton{button: btn, label: lbl})
+		}
+		for i := range p.extraChips {
+			var placement mingaChipPlacement
+			if i+1 < len(snapshot) {
+				placement = snapshot[i+1]
+			}
+			applyChip(p.extraChips[i].button, p.extraChips[i].label, &p.extraChips[i].target, placement)
+		}
+	})
+}
+
+func (p *pane) selectionAt(index, rank, rowEnd int) (start, end int, ok bool) {
 	selection := p.window.Selection
 	s, e, sc, ec, kind := p.anchor+int(selection.StartRow), p.anchor+int(selection.EndRow), int(selection.StartCol), int(selection.EndCol), selection.Type
 	if r := p.semantics; r != nil {
@@ -364,7 +569,7 @@ func (p *pane) selectionAt(index, rank int) (start, end int, ok bool) {
 	if kind == 0 || rank < s || rank > e {
 		return 0, 0, false
 	}
-	end = int(p.window.Geometry.ViewportCols) + int(p.window.ScrollLeft)
+	end = rowEnd
 	switch kind {
 	case 1:
 		if rank == s {
@@ -377,6 +582,28 @@ func (p *pane) selectionAt(index, rank int) (start, end int, ok bool) {
 		start, end = sc, ec
 	}
 	return start, max(start, end), true
+}
+
+// The accessible text exposes complete composed rows, even when the viewport clips their right edge.
+// Resident endpoints are absolute store rows and display columns; windowed accessibility ranges are row-local UTF-16.
+func (p *pane) accessibleSelectionAt(text string, columns columnOffsets, index, rank int) (start, end int, ok bool) {
+	if p.semantics != nil {
+		first, last, selected := p.selectionAt(index, rank, len(columns)-1)
+		if !selected {
+			return 0, 0, false
+		}
+		return utf8.RuneCountInString(text[:columns.byteAt(first)]), utf8.RuneCountInString(text[:columns.byteAt(last)]), true
+	}
+	for _, selection := range p.window.AccessibilityRanges {
+		if p.anchor+int(selection.Row) == rank {
+			if !ok {
+				start = characterOffset(text, selection.StartUtf16)
+			}
+			end = characterOffset(text, selection.EndUtf16)
+			ok = true
+		}
+	}
+	return start, end, ok
 }
 
 func (p *pane) drawGutter(cr *cairo.Context, row protocol.WindowRow, twist gutterTwist, textX int, y float64, cursorline bool, bg, fg uint32) (foldCell, paintedTwist) {
@@ -491,14 +718,34 @@ func (p *pane) twistHoverAt(x, y float64) bool {
 	return !p.twistHoverPending && p.drag.token == 0 && p.shown.twistAt(x, y).head.Unit != 0
 }
 
+func (p *pane) twistHoverTooltipAt(x, y float64) string {
+	twist := p.shown.twistAt(x, y)
+	if twist.head.Unit == 0 {
+		return ""
+	}
+	if label := p.gutter.Authorship.UnitLabel(twist.head.Unit); label != "" {
+		return label + " · Keep, Reject, Show Diff, Open · g. at the change"
+	}
+	return "Actions for this change · g. at the change"
+}
+
 func (p *pane) setTwistHover(hover bool) {
-	if hover == p.twistHover {
+	tooltip := ""
+	if hover {
+		tooltip = "Actions for this change · g. at the change"
+	}
+	p.setTwistHoverState(hover, tooltip)
+}
+
+func (p *pane) setTwistHoverState(hover bool, tooltip string) {
+	if hover == p.twistHover && tooltip == p.twistTooltip {
 		return
 	}
 	p.twistHover = hover
+	p.twistTooltip = tooltip
 	if hover {
 		p.view.SetCursorFromName("pointer")
-		p.view.SetTooltipText("Actions for this change · g. at the change")
+		p.view.SetTooltipText(tooltip)
 	} else {
 		p.view.SetCursorFromName("default")
 		p.view.SetTooltipText("")
@@ -605,6 +852,11 @@ func (p *pane) press(count, button, mods byte, x, y float64) {
 	}
 	if packet := shown.foldPacket(button, x, y); packet != nil {
 		f.send(packet)
+		return
+	}
+	const middleButton = 1 // GTK button 2, normalized to the wire's zero-based buttons.
+	if button == middleButton {
+		f.primaryPaste(shown.window.ID, shown.window.AccessibilityGeneration)
 		return
 	}
 	x = max(x, float64(shown.gutter))

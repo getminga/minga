@@ -73,6 +73,7 @@ defmodule MingaEditor.Frontend.Protocol do
   @op_application_quit_response Opcodes.application_quit_response()
   @op_gui_request Opcodes.gui_request()
   @op_gui_file_location_action Opcodes.gui_file_location_action()
+  @op_gui_drop_result Opcodes.gui_drop_result()
   @op_set_font Opcodes.set_font()
   @op_set_font_fallback Opcodes.set_font_fallback()
   @op_register_font Opcodes.register_font()
@@ -480,6 +481,32 @@ defmodule MingaEditor.Frontend.Protocol do
     size = byte_size(path)
     <<@op_gui_file_location_action, size + 3::16, action::8, size::16, path::binary>>
   end
+
+  @typedoc "What a drop came to: images attached, nothing attached or opened, or files opened in an editor pane."
+  @type drop_outcome :: :attached | :refused | :opened
+
+  @doc """
+  Encodes the BEAM's answer to one `drop_files` action for the native window.
+
+  Format: opcode(1) + payload_length(4) + drop_id(4) + outcome(1) + announcement_length(2) + announcement, where outcome is 0 attached, 1 refused and 2 opened. The announcement is the sentence a screen reader speaks.
+  """
+  @spec encode_drop_result(non_neg_integer(), drop_outcome(), String.t()) :: binary()
+  def encode_drop_result(drop_id, outcome, announcement)
+      when drop_id in 0..0xFFFFFFFF and outcome in [:attached, :refused, :opened] and
+             is_binary(announcement) do
+    announcement = truncate_utf8_bytes(announcement, 0xFFFF)
+
+    payload =
+      <<drop_id::32, drop_outcome_byte(outcome)::8, byte_size(announcement)::16,
+        announcement::binary>>
+
+    <<@op_gui_drop_result, byte_size(payload)::32, payload::binary>>
+  end
+
+  @spec drop_outcome_byte(drop_outcome()) :: 0..2
+  defp drop_outcome_byte(:attached), do: 0
+  defp drop_outcome_byte(:refused), do: 1
+  defp drop_outcome_byte(:opened), do: 2
 
   @doc """
   Encodes a set_font command to configure the GUI frontend's font.

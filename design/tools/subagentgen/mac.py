@@ -9,25 +9,24 @@ def g(s,size):
     return s.replace('width="13" height="13"',f'width="{size}" height="{size}"')
 def step(glyph,text,right=""):
     return f'<div style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:#a5a39e">{glyph}<span>{text}</span><span style="flex:1"></span><span>{right}</span></div>'
-def started(glyph,name,cur=False):
+# A task call draws one Started row for all the subagents it started, with how many have reported.
+def started_call(glyph,label,report,cur=False):
     bg="background:rgba(108,184,245,0.10);border-radius:5px;margin:0 -8px;padding:0 8px;" if cur else ""
-    return f'<div style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:#a5a39e;height:22px;{bg}"><span style="width:52px">Started</span>{glyph}<span style="color:#dcdce2">{name}</span></div>'
+    return f'<div style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:#a5a39e;height:22px;{bg}"><span style="width:52px">Started</span>{glyph}<span style="color:#dcdce2">{label}</span><span style="flex:1"></span><span>{report}</span></div>'
 left=f'''<div style="flex:1;min-width:0;display:flex;flex-direction:column;background:#1e1f24">
   <div class="mono" style="height:28px;flex:none;display:flex;align-items:center;gap:8px;padding:0 22px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px;color:#a5a39e">{g(W,12)}<span style="color:#ecebe8;font-family:-apple-system,sans-serif">Review the marketing site for unfair claims</span><span style="flex:1"></span><span>8 min · GPT-6.2 Sol</span></div>
   <div style="flex:1;padding:18px 28px 0;display:flex;flex-direction:column;gap:16px;font-size:14px;line-height:17px;max-width:720px">
     <div><div style="color:#6cb8f5;font-size:11.5px;font-weight:600;margin-bottom:2px">You</div><div>Read the five site pages as a skeptical senior engineer coming from Hacker News. Any unfair claims about other editors? Any jargon that does not land?</div></div>
     <div><div style="color:#b98cf0;font-size:11.5px;font-weight:600;margin-bottom:2px">Minga</div><div style="color:#dcdce2">I will split this four ways: facts, fairness, jargon, and how skeptics react to change. Then I will put the hardest hits in one list.</div></div>
     <div style="display:flex;flex-direction:column;gap:2px">
-      {started(W,"Fact-Check Auditor")}
-      {started(W,"Competitive Fairness Critic")}
-      {started(D,"Editorial and Jargon Roaster",True)}
-      {started(W,"Driving Technical Change Skeptics")}
+      {started_call(W,"4 subagents","1 of 4 reports in",True)}
     </div>
     <div><div style="color:#b98cf0;font-size:11.5px;font-weight:600;margin-bottom:2px">Minga</div><div style="color:#dcdce2">1 of 4 reports in, from the Editorial and Jargon Roaster. Waiting on the other three before I put the findings together.</div></div>
     {step(W,'<span style="color:#b98cf0">3 subagents working</span>')}
   </div>
   <div style="margin:0 22px 12px;border:1px dashed rgba(255,255,255,0.16);border-radius:8px;padding:10px 12px 10px">
-    <div style="font-size:11px;color:#8f8d88;margin-bottom:6px">Board note: <span class="mono" style="color:#b98cf0">SPC a a</span> shows the same task as a tree in the tasks drawer</div>
+    <div style="font-size:11px;color:#8f8d88;margin-bottom:6px">Board note: the Started row opens the first subagent its <span class="mono" style="color:#b98cf0">task</span> call started; in the peek, <span class="mono" style="color:#6cb8f5">]]</span> and <span class="mono" style="color:#6cb8f5">[[</span> step through that call's 4 subagents, here to the third</div>
+    <div style="font-size:11px;color:#8f8d88;margin-bottom:6px">Board note: <span class="mono" style="color:#b98cf0">SPC a l</span> shows the same agent as a tree in the agents drawer</div>
     <div class="mono" style="font-size:12px;line-height:17px;color:#c9c7c2">
       <div style="display:flex;align-items:center;gap:8px">{W}<span style="color:#ecebe8;font-weight:600;font-family:-apple-system,sans-serif">Review the marketing site for unfair claims</span><span style="flex:1"></span><span style="color:#a5a39e">1 of 4 reports in</span><span style="color:#7a7c85;width:30px;text-align:right">8m</span></div>
       <div style="display:flex;align-items:center;gap:8px"><span style="color:#62656f">├─</span>{W}<span style="width:270px">Fact-Check Auditor</span><span style="color:#a5a39e">reading compare.html</span><span style="flex:1"></span><span style="color:#7a7c85;width:30px;text-align:right">3m</span></div>
@@ -81,7 +80,7 @@ head=open(BOARDS+'/V41Talk.dc.html').read()
 pre=head[:head.index('</div><div style="flex:1;display:flex;min-height:0">')]
 pre=pre.replace("<title>V4.1: talking to Minga</title>","<title>V4.1: peeking at a subagent</title>")
 pre+='  <div style="position:absolute;left:0;right:0;text-align:center;pointer-events:none"><span style="font-weight:600">Review the marketing site for unfair claims</span>  <span style="color:#8f8d88">with Editorial and Jargon Roaster · main</span></div>\n'
-mode=f'''<div style="height:28px;flex:none;display:flex;align-items:center;gap:16px;padding:0 12px;background:#24252b;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:#a5a39e">
+mode=f'''<div style="height:28px;flex:none;display:flex;align-items:center;gap:16px;padding:0 12px;background:#24252b;font-size:12px;color:#a5a39e">
   <span style="padding:1px 8px;border-radius:5px;background:rgba(108,184,245,0.22);color:#6cb8f5;font-weight:700;font-size:11px" class="mono">NORMAL</span>
   <span style="color:#ecebe8">*minga: Editorial and Jargon Roaster*</span>
   <span>main +11</span>

@@ -547,7 +547,7 @@ struct ContentViewTests {
         func wheel(row: CGFloat) {
             let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * row), to: nil)
             let event = MountedPreciseScrollEvent(
-                locationInWindow: point, windowNumber: 0, deltaX: -1.25 * editor.cellWidth, deltaY: 0, phase: precise ? .began : []
+                locationInWindow: point, windowNumber: 0, deltaX: precise ? -1.25 * editor.cellWidth : -1, deltaY: 0, phase: precise ? .began : []
             )
             event.preciseDeltas = precise
             editor.scrollWheel(with: event)
@@ -613,7 +613,7 @@ struct ContentViewTests {
         #expect(editor.interactionSnapshot.selectionDragActive)
         for (index, phase) in [NSEvent.Phase.began, .changed].enumerated() {
             let event = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0,
-                deltaX: -width, deltaY: 0, phase: precise ? phase : [])
+                deltaX: precise ? -width : -1, deltaY: 0, phase: precise ? phase : [])
             event.preciseDeltas = precise
             editor.scrollWheel(with: event)
             #expect(spy.actions.last == .horizontalPan(windowID: 1, deltaColumns: 1, inputSeq: UInt32(index + 1)))
@@ -670,13 +670,13 @@ struct ContentViewTests {
         let event = MountedPreciseScrollEvent(
             locationInWindow: editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil),
             windowNumber: 0,
-            deltaY: -editor.cellHeight,
+            deltaY: precise ? -editor.cellHeight : -1,
             phase: precise ? .began : []
         )
         event.preciseDeltas = precise
         editor.scrollWheel(with: event)
         let before = editor.interactionSnapshot
-        #expect(spy.mouseEventCalls.last?.row == 6 || precise)
+        #expect(precise || spy.actions.last == .scrollBatch(windowID: 1, deltaLines: 1, direction: 0))
         try #require(before.scrollWindowId == 1)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
@@ -761,7 +761,7 @@ struct ContentViewTests {
         let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight), to: nil)
         func wheel(_ rows: CGFloat, phase: NSEvent.Phase = []) {
             let event = MountedPreciseScrollEvent(
-                locationInWindow: point, windowNumber: 0, deltaY: -rows * editor.cellHeight, phase: phase
+                locationInWindow: point, windowNumber: 0, deltaY: -rows * (precise ? editor.cellHeight : 1), phase: phase
             )
             event.preciseDeltas = precise
             editor.scrollWheel(with: event)
@@ -774,12 +774,10 @@ struct ContentViewTests {
         wheel(-1, phase: precise ? .changed : [])
         let reversing = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: start)
         #expect(reversing.unconfirmedLines == (returnsToCommittedRank ? 0 : 1))
+        #expect(spy.actions.last == .scrollBatch(windowID: 1, deltaLines: -1, direction: 1))
         if precise {
             #expect(reversing.presentation?.offset.y == (returnsToCommittedRank ? 0 : reversing.cellHeight))
-            #expect(spy.actions.last == .scrollBatch(windowID: 1, deltaLines: -1, direction: 1))
             wheel(0, phase: .ended)
-        } else {
-            #expect(spy.mouseEventCalls.last?.button == MOUSE_SCROLL_UP)
         }
 
         func echo(_ frameSeq: UInt32, continuation: UInt16, scrollSeq: UInt32 = 0) throws -> CommittedEditorSnapshot {
@@ -1167,18 +1165,14 @@ struct ContentViewTests {
         dispatcher.promoteVisibleEditorSnapshot(start)
         let event = MountedPreciseScrollEvent(
             locationInWindow: editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight), to: nil),
-            windowNumber: 0, deltaY: -editor.cellHeight, phase: precise ? .began : []
+            windowNumber: 0, deltaY: precise ? -editor.cellHeight : -1, phase: precise ? .began : []
         )
         event.preciseDeltas = precise
         editor.scrollWheel(with: event)
         let pending = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: start)
         #expect(pending.unconfirmedLines == 0)
         #expect((pending.presentation?.offset.y ?? 0) == 0)
-        if precise {
-            #expect(spy.actions.last == .scrollBatch(windowID: 1, deltaLines: 1, direction: 0))
-        } else {
-            #expect(spy.mouseEventCalls.last?.button == MOUSE_SCROLL_DOWN)
-        }
+        #expect(spy.actions.last == .scrollBatch(windowID: 1, deltaLines: 1, direction: 0))
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 2, continuation: 1, resident: false)))
@@ -1267,13 +1261,14 @@ struct ContentViewTests {
         dispatcher.promoteVisibleEditorPresentation(snapshot: initial, localTransform: nil)
         let event = MountedPreciseScrollEvent(
             locationInWindow: editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil),
-            windowNumber: 0, deltaY: -editor.cellHeight, phase: []
+            windowNumber: 0, deltaY: -1, phase: []
         )
         event.preciseDeltas = false
+        let startupActionCount = spy.actions.count
 
         editor.scrollWheel(with: event)
 
-        #expect(spy.mouseEventCalls.count == 1)
+        #expect(spy.actions.dropFirst(startupActionCount) == [.scrollBatch(windowID: 1, deltaLines: 1, direction: 0)])
         #expect(editor.interactionSnapshot.scrollWindowId == nil)
         #expect(editor.interactionSnapshot.scrollOffset == .zero)
     }

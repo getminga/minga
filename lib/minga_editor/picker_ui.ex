@@ -54,6 +54,7 @@ defmodule MingaEditor.PickerUI do
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.LocationSource
   alias MingaEditor.UI.Picker.MatchEffect
+  alias MingaEditor.UI.Picker.NoticeSource
   alias MingaEditor.UI.Picker.ProjectSearchSource
   alias MingaEditor.UI.Picker.ProjectFileCandidate
   alias MingaEditor.UI.Picker.RecentFileSource
@@ -361,6 +362,19 @@ defmodule MingaEditor.PickerUI do
     |> PickerState.complete_fetch(Picker.put_candidates(ps.picker, items, candidates))
   end
 
+  # The switcher's scope, or why its scan failed, belongs to the fetch that read it.
+  defp commit_fetch(%PickerState{source: SwitcherSource} = ps, items, candidates, meta) do
+    context =
+      ps.context
+      |> Kernel.||(%{})
+      |> Map.drop([:file_scope, :file_scope_error])
+      |> Map.merge(Map.take(meta, [:file_scope, :file_scope_error]))
+
+    ps
+    |> PickerState.put_context(context)
+    |> PickerState.complete_fetch(Picker.put_candidates(ps.picker, items, candidates))
+  end
+
   defp commit_fetch(ps, items, candidates, _meta) do
     PickerState.complete_fetch(ps, Picker.put_candidates(ps.picker, items, candidates))
   end
@@ -461,7 +475,8 @@ defmodule MingaEditor.PickerUI do
         picker: picker,
         source: source_module,
         callback_source: callback_source,
-        restore: Source.capture_origin(state),
+        # Notice inspection never previews a file. Restoring its opening cursor would make a stale offer current again.
+        restore: if(source_module == NoticeSource, do: nil, else: Source.capture_origin(state)),
         restore_theme: state.appearance.theme,
         context: context,
         layout: layout
@@ -626,6 +641,33 @@ defmodule MingaEditor.PickerUI do
 
   defp replace_current_query(
          state,
+         %PickerState{source: ProjectSearchSource, context: context} = picker_state,
+         query,
+         edit_seq
+       ) do
+    query = String.replace_prefix(query, PickerState.mode_prefix(picker_state), "")
+    context = context |> Map.put(:project_query, query) |> Map.delete(:project_search)
+    picker_state = PickerState.put_context(picker_state, context)
+
+    state =
+      if picker_state.picker.match_count > 0,
+        do: Source.restore_origin(state, picker_state.restore, notify_shell?: false),
+        else: state
+
+    state = %{
+      state
+      | workspace:
+          MingaEditor.Session.State.set_search(
+            state.workspace,
+            MingaEditor.State.Search.set_project_query(state.workspace.search, query)
+          )
+    }
+
+    requery_server_filtered(state, picker_state, query, edit_seq)
+  end
+
+  defp replace_current_query(
+         state,
          %PickerState{source: WorkspaceSymbolSource} = picker_state,
          query,
          edit_seq
@@ -667,9 +709,9 @@ defmodule MingaEditor.PickerUI do
     end
   end
 
-  # The language server filters workspace symbols, so every query edit starts a new fetch for that query.
-  # The local match query stays empty so the picker never hides a row the server returned.
-  # Starting the fetch stops the superseded one, and the query tags the fetch so a late result is stale.
+  # Project search and workspace symbols filter their own results.
+  # Every edit stops the superseded fetch and starts another tagged with the query.
+  # The local match query stays empty so it never hides a row the producer returned.
   @spec requery_server_filtered(state(), PickerState.t(), String.t(), non_neg_integer()) ::
           state()
   defp requery_server_filtered(
@@ -870,6 +912,20 @@ defmodule MingaEditor.PickerUI do
   @spec install_switched_query_edit(state(), String.t(), non_neg_integer()) :: state()
   defp install_switched_query_edit(state, "", edit_seq),
     do: acknowledge_query_edit(state, edit_seq)
+
+  defp install_switched_query_edit(
+         %{
+           shell_runtime: %{
+             state: %{
+               modal: {:picker, %{picker_ui: %PickerState{source: ProjectSearchSource} = ps}}
+             }
+           }
+         } = state,
+         query,
+         edit_seq
+       ) do
+    replace_current_query(state, ps, PickerState.mode_prefix(ps) <> query, edit_seq)
+  end
 
   defp install_switched_query_edit(
          %{
@@ -1154,12 +1210,28 @@ defmodule MingaEditor.PickerUI do
   defp delete_backward(
          state,
          %PickerState{
+           source: ProjectSearchSource,
+           source_switch: {:switched, _, _},
+           picker: %Picker{query: query}
+         } = ps
+       ) do
+    if String.length(query) <= 1 do
+      switch_back_to_original(state)
+    else
+      next_query = PickerState.mode_prefix(ps) <> String.slice(query, 0, String.length(query) - 1)
+      replace_current_query(state, ps, next_query, ps.acknowledged_query_edit_seq + 1)
+    end
+  end
+
+  defp delete_backward(
+         state,
+         %PickerState{
            picker: %Picker{} = picker,
            source: source,
            acknowledged_query_edit_seq: edit_seq
          } = picker_state
        )
-       when source in [DirectorySource, WorkspaceSymbolSource] do
+       when source in [DirectorySource, WorkspaceSymbolSource, ProjectSearchSource] do
     next_query = String.slice(picker.query, 0, max(String.length(picker.query) - 1, 0))
     replace_current_query(state, picker_state, next_query, edit_seq + 1)
   end
@@ -1565,7 +1637,7 @@ defmodule MingaEditor.PickerUI do
          } = picker_state,
          char
        )
-       when source in [DirectorySource, FileSource, WorkspaceSymbolSource] do
+       when source in [DirectorySource, FileSource, WorkspaceSymbolSource, ProjectSearchSource] do
     query = PickerState.mode_prefix(picker_state) <> picker.query <> char
     replace_current_query(state, picker_state, query, edit_seq + 1)
   end
@@ -2147,7 +2219,16 @@ defmodule MingaEditor.PickerUI do
     max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
     picker = Picker.new([], title: Source.title(source, callback_source), max_visible: max_vis)
     switched = PickerState.retarget(current, picker, target, transition)
-    {loading, revision} = PickerState.begin_fetch(switched)
+
+    {switched, identity} =
+      if source == ProjectSearchSource do
+        context = Map.merge(switched.context || %{}, ProjectSearchSource.query_context(state, ""))
+        {PickerState.put_context(switched, Map.delete(context, :project_search)), ""}
+      else
+        {switched, nil}
+      end
+
+    {loading, revision} = PickerState.begin_fetch(switched, identity)
     loading_state = update_picker(state, fn _current -> loading end)
 
     request =
@@ -2415,6 +2496,9 @@ defmodule MingaEditor.PickerUI do
     Picker.filter_with_match_query(picker, query.text, FilesystemQuery.filter_text(query))
   end
 
+  defp filter_initial_query(picker, ProjectSearchSource, %{project_query: query}),
+    do: Picker.filter_with_match_query(picker, query, "")
+
   defp filter_initial_query(picker, source, context) do
     Picker.filter(picker, initial_query(source, context))
   end
@@ -2436,6 +2520,9 @@ defmodule MingaEditor.PickerUI do
 
   defp fetch_identity(WorkspaceSymbolSource, %Context{} = context),
     do: WorkspaceSymbolSource.fetch_identity(context)
+
+  defp fetch_identity(ProjectSearchSource, %Context{} = context),
+    do: ProjectSearchSource.fetch_identity(context)
 
   defp fetch_identity(_source, %Context{}), do: nil
 end

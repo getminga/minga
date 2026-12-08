@@ -14,12 +14,24 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   alias Minga.Core.WidthOracle
   alias Minga.Core.WidthOracle.Monospace
   alias Minga.Core.WrapMap
+  alias MingaAgent.DraftImages
   alias MingaEditor.Agent.PromptViewport
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.RenderModel.Window.SourceOffsetMap
 
   @type position :: PromptViewport.position()
+
+  @typedoc "An inline object drawn in place of a marker, in display columns of the composed logical line."
+  @type inline_object :: %{
+          source_col: non_neg_integer(),
+          start_col: non_neg_integer(),
+          end_col: non_neg_integer(),
+          object_id: DraftImages.object_id(),
+          label: String.t(),
+          accessibility_label: String.t()
+        }
+
   @type visual_row :: %{
           text: String.t(),
           logical_line: non_neg_integer(),
@@ -27,7 +39,8 @@ defmodule MingaEditor.Agent.View.PromptProjection do
           offset_map: SourceOffsetMap.t(),
           start_col: non_neg_integer(),
           end_col: non_neg_integer(),
-          pill?: boolean()
+          pill?: boolean(),
+          objects: [inline_object()]
         }
   @enforce_keys [
     :buffer,
@@ -65,8 +78,14 @@ defmodule MingaEditor.Agent.View.PromptProjection do
       snapshot.lines
       |> Enum.with_index()
       |> Enum.flat_map(fn {source, line} ->
-        {text, offset_map, pill?} = compose_line(source, line, panel)
-        [wrapped] = WrapMap.compute([text], columns, breakindent: false, oracle: oracle)
+        {text, offset_map, pill?, objects, unbreakable} = compose_line(source, line, panel)
+
+        [wrapped] =
+          WrapMap.compute([text], columns,
+            breakindent: false,
+            oracle: oracle,
+            unbreakable: unbreakable
+          )
 
         wrapped =
           if line == snapshot.line_count - 1,
@@ -101,7 +120,8 @@ defmodule MingaEditor.Agent.View.PromptProjection do
             offset_map: SourceOffsetMap.slice(offset_map, source_start, source_end, start, stop),
             start_col: column,
             end_col: end_col,
-            pill?: pill?
+            pill?: pill?,
+            objects: objects
           }
         end)
       end)
@@ -202,12 +222,19 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   defp anchor_predecessor(_rows, _anchor, row_index), do: row_index
 
   @spec compose_line(String.t(), non_neg_integer(), Panel.t()) ::
-          {String.t(), SourceOffsetMap.t(), boolean()}
+          {String.t(), SourceOffsetMap.t(), boolean(), [inline_object()],
+           [WrapMap.unbreakable_range()]}
   defp compose_line(source, line, panel) do
     case UIState.paste_block_index(source) do
       nil ->
-        text = expand_tabs(source)
-        {text, SourceOffsetMap.new(source, text, Decorations.new(), line, tab_width: 2), false}
+        if DraftImages.markers?(source) do
+          compose_markers(source, line, panel.draft_images)
+        else
+          text = expand_tabs(source)
+
+          {text, SourceOffsetMap.new(source, text, Decorations.new(), line, tab_width: 2), false,
+           [], []}
+        end
 
       index ->
         count = UIState.paste_block_line_count(panel.pasted_blocks, index)
@@ -221,8 +248,115 @@ defmodule MingaEditor.Agent.View.PromptProjection do
             replacement: text
           )
 
-        {text, SourceOffsetMap.new(source, text, decorations, line), true}
+        {text, SourceOffsetMap.new(source, text, decorations, line), true, [], []}
     end
+  end
+
+  # A marker character is concealed behind its label, so cursor placement and click
+  # mapping resolve to its edges. A marker the draft doesn't know is drawn as a
+  # replacement character, untinted, and dropped on send. Marks typed after a marker
+  # join its grapheme and are concealed with it.
+  @marker_grapheme ~r/[\x{100000}-\x{10FFFD}]\p{M}*/u
+
+  @spec compose_markers(String.t(), non_neg_integer(), DraftImages.t()) ::
+          {String.t(), SourceOffsetMap.t(), false, [inline_object()],
+           [WrapMap.unbreakable_range()]}
+  defp compose_markers(source, line, images) do
+    initial = %{
+      pieces: [],
+      decorations: Decorations.new(),
+      source_col: 0,
+      col: 0,
+      bytes: 0,
+      objects: [],
+      unbreakable: []
+    }
+
+    composed =
+      @marker_grapheme
+      |> Regex.split(source, include_captures: true, trim: true)
+      |> Enum.reduce(initial, &compose_piece(&1, &2, line, images))
+
+    text = composed.pieces |> Enum.reverse() |> IO.iodata_to_binary()
+    offset_map = SourceOffsetMap.new(source, text, composed.decorations, line, tab_width: 2)
+    {text, offset_map, false, Enum.reverse(composed.objects), Enum.reverse(composed.unbreakable)}
+  end
+
+  @spec compose_piece(String.t(), map(), non_neg_integer(), DraftImages.t()) :: map()
+  defp compose_piece(<<codepoint::utf8, _marks::binary>> = piece, acc, line, images) do
+    case DraftImages.object_id(codepoint) do
+      {:ok, object_id} -> compose_marker(piece, object_id, acc, line, images)
+      :error -> compose_text(piece, acc)
+    end
+  end
+
+  @spec compose_marker(
+          String.t(),
+          DraftImages.object_id(),
+          map(),
+          non_neg_integer(),
+          DraftImages.t()
+        ) ::
+          map()
+  defp compose_marker(piece, object_id, acc, line, images) do
+    {label, object, spoken} =
+      case DraftImages.fetch(images, object_id) do
+        {:ok, image} ->
+          {DraftImages.display_label(image), object_id, DraftImages.spoken_label(image)}
+
+        :error ->
+          {"\u{FFFD}", nil, nil}
+      end
+
+    source_width = Unicode.display_width(piece)
+    width = Unicode.display_width(label)
+
+    {_id, decorations} =
+      Decorations.add_conceal(
+        acc.decorations,
+        {line, acc.source_col},
+        {line, acc.source_col + source_width},
+        replacement: label
+      )
+
+    objects =
+      if object,
+        do: [
+          %{
+            source_col: acc.source_col,
+            start_col: acc.col,
+            end_col: acc.col + width,
+            object_id: object,
+            label: label,
+            accessibility_label: spoken
+          }
+          | acc.objects
+        ],
+        else: acc.objects
+
+    %{
+      acc
+      | pieces: [label | acc.pieces],
+        decorations: decorations,
+        source_col: acc.source_col + source_width,
+        col: acc.col + width,
+        bytes: acc.bytes + byte_size(label),
+        objects: objects,
+        unbreakable: [{acc.bytes, acc.bytes + byte_size(label)} | acc.unbreakable]
+    }
+  end
+
+  @spec compose_text(String.t(), map()) :: map()
+  defp compose_text(piece, acc) do
+    {expanded, col} = expand_tabs(piece, acc.col)
+
+    %{
+      acc
+      | pieces: [expanded | acc.pieces],
+        source_col: acc.source_col + Unicode.display_width(piece),
+        col: col,
+        bytes: acc.bytes + byte_size(expanded)
+    }
   end
 
   @spec insertion_row(
@@ -242,9 +376,12 @@ defmodule MingaEditor.Agent.View.PromptProjection do
   end
 
   @spec expand_tabs(String.t()) :: String.t()
-  defp expand_tabs(text) do
-    {pieces, _col} =
-      Enum.map_reduce(String.graphemes(text), 0, fn
+  defp expand_tabs(text), do: text |> expand_tabs(0) |> elem(0)
+
+  @spec expand_tabs(String.t(), non_neg_integer()) :: {String.t(), non_neg_integer()}
+  defp expand_tabs(text, start_col) do
+    {pieces, col} =
+      Enum.map_reduce(String.graphemes(text), start_col, fn
         "\t", col ->
           width = 2 - rem(col, 2)
           {String.duplicate(" ", width), col + width}
@@ -253,7 +390,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
           {grapheme, col + Unicode.grapheme_width(grapheme)}
       end)
 
-    Enum.join(pieces)
+    {Enum.join(pieces), col}
   end
 
   @spec utf16_length(String.t()) :: non_neg_integer()

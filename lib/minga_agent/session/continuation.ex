@@ -280,8 +280,11 @@ defmodule MingaAgent.Session.Continuation do
       ),
       do: {:ok, :unchanged, continuation}
 
+  # An empty compaction retains its known prefix. A different model or prefix must still report a transition
+  # rather than be treated as the first prefix of a new conversation.
   def change_prefix(
-        %__MODULE__{messages: [], boundaries: []} = continuation,
+        %__MODULE__{messages: [], boundaries: [], prefixes: %{selected: :unknown}} =
+          continuation,
         %Prefix{} = candidate
       ) do
     prefixes = select_prefix(continuation, candidate)
@@ -347,58 +350,60 @@ defmodule MingaAgent.Session.Continuation do
 
   defp transition_reason(_epoch_id, _candidate), do: :native_identity_changed
 
-  @doc "Hands completed active history to a new model without provider-private replay state."
-  @spec change_model_prefix(t(), Prefix.t(), PortableHistory.file_policy()) ::
-          {:ok, :applied, t()} | {:error, term()}
-  def change_model_prefix(continuation, candidate, file_policy \\ :reject)
+  @doc """
+  Hands completed history to a new model's prefix.
 
-  def change_model_prefix(%__MODULE__{active_request: %Request{}}, %Prefix{}, _file_policy),
+  Only the instructions change. The messages stay exactly as stored, because each request converts them for the model that receives it (`MingaAgent.Session.PortableHistory.for_model/2`).
+  """
+  @spec change_model_prefix(t(), Prefix.t()) ::
+          {:ok, :applied, t()} | {:error, :unportable_attachment | term()}
+  def change_model_prefix(%__MODULE__{active_request: %Request{}}, %Prefix{}),
     do: {:error, :request_active}
 
-  def change_model_prefix(%__MODULE__{tool_checkpoint: %{}}, %Prefix{}, _file_policy),
+  def change_model_prefix(%__MODULE__{tool_checkpoint: %{}}, %Prefix{}),
     do: {:error, :effect_reconciliation_required}
 
-  def change_model_prefix(%__MODULE__{} = continuation, %Prefix{} = candidate, file_policy) do
-    file_policy = authenticated_file_policy(continuation, candidate, file_policy)
-
-    with {:ok, messages, counts} <- PortableHistory.convert(continuation.messages, file_policy) do
-      {messages, offset} = replace_model_instructions(messages, candidate.instructions)
-
-      boundaries =
-        Enum.map(continuation.boundaries, fn boundary ->
-          %{
-            boundary
-            | message_count: Map.fetch!(counts, boundary.message_count) + offset,
-              epoch_id: candidate.epoch_id
-          }
-        end)
-
-      updated = %{
-        continuation
-        | messages: messages,
-          boundaries: boundaries,
-          revision: continuation.revision + 1,
-          prefixes: PrefixStore.select(continuation.prefixes, candidate)
-      }
-
-      {:ok, :applied, prune_prefixes(updated)}
-    end
+  def change_model_prefix(%__MODULE__{} = continuation, %Prefix{} = candidate) do
+    if PortableHistory.provider_file_reference?(continuation.messages) and
+         not same_authentication?(continuation, candidate),
+       do: {:error, :unportable_attachment},
+       else: {:ok, :applied, hand_over_prefix(continuation, candidate)}
   end
 
-  @spec authenticated_file_policy(t(), Prefix.t(), PortableHistory.file_policy()) ::
-          PortableHistory.file_policy()
-  defp authenticated_file_policy(
-         continuation,
-         %Prefix{identity: %{authentication: authentication}},
-         :retain
-       ) do
-    case PrefixStore.resolve(continuation.prefixes, continuation.prefixes.selected) do
-      %Prefix{identity: %{authentication: ^authentication}} -> :retain
-      _different_namespace -> :reject
-    end
+  # A provider-owned file is readable only under the account that uploaded it.
+  @spec same_authentication?(t(), Prefix.t()) :: boolean()
+  defp same_authentication?(continuation, %Prefix{identity: %{authentication: authentication}}) do
+    match?(
+      %Prefix{identity: %{authentication: ^authentication}},
+      PrefixStore.resolve(continuation.prefixes, continuation.prefixes.selected)
+    )
   end
 
-  defp authenticated_file_policy(_continuation, _candidate, _policy), do: :reject
+  defp same_authentication?(_continuation, _candidate), do: false
+
+  @spec hand_over_prefix(t(), Prefix.t()) :: t()
+  defp hand_over_prefix(continuation, candidate) do
+    {messages, offset} = replace_model_instructions(continuation.messages, candidate.instructions)
+
+    boundaries =
+      Enum.map(continuation.boundaries, fn boundary ->
+        %{
+          boundary
+          | message_count: boundary.message_count + offset,
+            epoch_id: candidate.epoch_id
+        }
+      end)
+
+    updated = %{
+      continuation
+      | messages: messages,
+        boundaries: boundaries,
+        revision: continuation.revision + 1,
+        prefixes: PrefixStore.select(continuation.prefixes, candidate)
+    }
+
+    prune_prefixes(updated)
+  end
 
   @spec replace_model_instructions([Message.t()], String.t()) :: {[Message.t()], 0 | 1}
   defp replace_model_instructions([%Message{role: :system} | rest], instructions),
@@ -407,8 +412,12 @@ defmodule MingaAgent.Session.Continuation do
   defp replace_model_instructions(messages, instructions),
     do: {[Context.system(instructions) | messages], 1}
 
-  @doc "Begins one request by appending the exact user content to the last completed boundary."
-  @spec begin_request(t(), String.t(), pos_integer(), String.t() | [ContentPart.t()]) ::
+  @doc """
+  Begins one request by appending the exact user content to the last completed boundary.
+
+  With `nil` content the request adds nothing and continues from the completed tool results that end the history.
+  """
+  @spec begin_request(t(), String.t(), pos_integer(), String.t() | [ContentPart.t()] | nil) ::
           {:ok, Request.t(), t()}
           | {:error,
              :request_active
@@ -420,6 +429,18 @@ defmodule MingaAgent.Session.Continuation do
 
   def begin_request(%__MODULE__{active_request: %Request{}}, _request_id, _turn_id, _content),
     do: {:error, :request_active}
+
+  # A request with no new input carries on from completed tool results, as the next request of a
+  # task does when it resumes on a newly selected model.
+  def begin_request(%__MODULE__{messages: messages} = continuation, request_id, turn_id, nil) do
+    if ends_with_tool_results?(messages) do
+      prefix = PrefixStore.resolve(continuation.prefixes, continuation.prefixes.selected)
+      request = Request.new(request_id, turn_id, continuation.revision, messages, prefix)
+      {:ok, request, %{continuation | active_request: request}}
+    else
+      {:error, :invalid_message}
+    end
+  end
 
   def begin_request(%__MODULE__{} = continuation, request_id, turn_id, content) do
     user_message = Context.user(content)
@@ -470,7 +491,11 @@ defmodule MingaAgent.Session.Continuation do
 
   def accepts?(%__MODULE__{}, _request_id), do: false
 
-  @doc "Applies an exact matching outcome once and records its display boundary."
+  @doc """
+  Applies an exact matching outcome once and records its display boundary.
+
+  A yielded outcome (`MingaAgent.Session.Outcome.yielded/2`) is accepted only when it is exactly the frozen dispatch source of the active request's completed tool checkpoint, so the boundary ends after the tool results and no completed tool runs again.
+  """
   @spec complete(t(), Outcome.t(), pos_integer()) ::
           {:ok, t()}
           | {:error,
@@ -494,7 +519,12 @@ defmodule MingaAgent.Session.Continuation do
 
       with :ok <- validate_messages(outcome.messages),
            :ok <- validate_initial_request_prefix(outcome.messages, request.messages),
-           :ok <- validate_outcome_checkpoint(continuation.tool_checkpoint, outcome.messages) do
+           :ok <-
+             validate_outcome_checkpoint(
+               continuation.tool_checkpoint,
+               outcome.messages,
+               outcome.yielded?
+             ) do
         boundary = %{
           transcript_id: transcript_id,
           message_count: Enum.count(outcome.messages),
@@ -538,13 +568,24 @@ defmodule MingaAgent.Session.Continuation do
       epoch_id: continuation.active_request.epoch_id
     }
 
+    # Continue has no new user entry, so its request may refer to an entry before an already completed response.
+    # Preserve that response's exact branch boundary instead of appending a retroactive one.
+    boundaries =
+      case List.last(continuation.boundaries) do
+        %{transcript_id: previous} when turn_id <= previous ->
+          continuation.boundaries
+
+        _ ->
+          Enum.concat(continuation.boundaries, [boundary])
+      end
+
     %{
       continuation
       | messages: messages,
         revision: revision,
         active_request: nil,
         dispatch: nil,
-        boundaries: Enum.concat(continuation.boundaries, [boundary])
+        boundaries: boundaries
     }
   end
 
@@ -664,8 +705,8 @@ defmodule MingaAgent.Session.Continuation do
       revision = continuation.revision + 1
 
       boundaries =
-        case Enum.reverse(continuation.boundaries) do
-          [%{transcript_id: transcript_id} | _rest] ->
+        case {messages, List.last(continuation.boundaries)} do
+          {[_ | _], %{transcript_id: transcript_id}} ->
             [
               %{
                 transcript_id: transcript_id,
@@ -675,7 +716,7 @@ defmodule MingaAgent.Session.Continuation do
               }
             ]
 
-          [] ->
+          _ ->
             []
         end
 
@@ -701,6 +742,10 @@ defmodule MingaAgent.Session.Continuation do
 
   def seed_messages(%__MODULE__{tool_checkpoint: %{}}, _messages, _transcript_id),
     do: {:error, :effect_reconciliation_required}
+
+  def seed_messages(%__MODULE__{} = continuation, [], transcript_id)
+      when is_integer(transcript_id) and transcript_id > 0,
+      do: {:ok, continuation}
 
   def seed_messages(%__MODULE__{} = continuation, messages, transcript_id)
       when is_list(messages) and is_integer(transcript_id) and transcript_id > 0 do
@@ -888,9 +933,7 @@ defmodule MingaAgent.Session.Continuation do
 
   defp validate_active_request(%Request{} = request, revision, messages, checkpoint) do
     request_prefix? =
-      request.conversation_revision == revision and
-        length(request.messages) > length(messages) and
-        Enum.take(request.messages, length(messages)) == messages
+      request.conversation_revision == revision and extends_history?(request.messages, messages)
 
     checkpoint_matches? =
       is_nil(checkpoint) or
@@ -909,6 +952,17 @@ defmodule MingaAgent.Session.Continuation do
 
   defp validate_active_request(_request, _revision, _messages, _checkpoint),
     do: {:error, :invalid_active_request}
+
+  # A request adds input to the history, except one that resumes from completed tool results.
+  @spec extends_history?([Message.t()], [Message.t()]) :: boolean()
+  defp extends_history?(request_messages, messages) do
+    Enum.take(request_messages, length(messages)) == messages and
+      (length(request_messages) > length(messages) or ends_with_tool_results?(messages))
+  end
+
+  @spec ends_with_tool_results?([Message.t()]) :: boolean()
+  defp ends_with_tool_results?(messages),
+    do: match?([%Message{role: :tool}], Enum.take(messages, -1))
 
   @doc "Builds an explicitly lossy portable history from an old display-only record."
   @spec import_legacy([DisplayMessage.t()]) :: t()
@@ -1710,16 +1764,24 @@ defmodule MingaAgent.Session.Continuation do
       else: {:error, :invalid_checkpoint_progression}
   end
 
-  @spec validate_outcome_checkpoint(tool_checkpoint() | nil, [Message.t()]) ::
+  # A yielded outcome stops exactly at a completed checkpoint's frozen dispatch source; any other
+  # outcome must extend that source with the model's response.
+  @spec validate_outcome_checkpoint(tool_checkpoint() | nil, [Message.t()], boolean()) ::
           :ok | {:error, :unresolved_tool_checkpoint | :invalid_checkpoint_progression}
-  defp validate_outcome_checkpoint(nil, _messages), do: :ok
+  defp validate_outcome_checkpoint(nil, _messages, false), do: :ok
 
-  defp validate_outcome_checkpoint(checkpoint, messages) do
+  defp validate_outcome_checkpoint(nil, _messages, true),
+    do: {:error, :invalid_checkpoint_progression}
+
+  defp validate_outcome_checkpoint(checkpoint, messages, yielded?) do
     with {:ok, results} <- checkpoint_result_messages(checkpoint.calls) do
-      validate_message_prefix(
-        messages,
-        checkpoint.messages ++ results ++ frozen_inputs(checkpoint)
-      )
+      source = checkpoint.messages ++ results ++ frozen_inputs(checkpoint)
+
+      cond do
+        not yielded? -> validate_message_prefix(messages, source)
+        Map.has_key?(checkpoint, :steering) and messages == source -> :ok
+        true -> {:error, :invalid_checkpoint_progression}
+      end
     end
   end
 

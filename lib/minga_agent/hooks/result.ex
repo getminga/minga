@@ -3,7 +3,9 @@ defmodule MingaAgent.Hooks.Result do
   Structured result returned by agent hook runners.
 
   `:allow` means execution may continue. `:veto` means the hook blocked the
-  tool call and the tool callback must not run.
+  tool call and the tool callback must not run. An allowing `PreCompact` or
+  `PreBranchSwitch` module hook may also carry `summary`, the text to use
+  instead of a model summary.
   """
 
   alias MingaAgent.Hooks.Hook
@@ -17,14 +19,20 @@ defmodule MingaAgent.Hooks.Result do
           hook: Hook.t() | nil,
           stderr: String.t(),
           exit_status: non_neg_integer() | nil,
-          reason: reason() | nil
+          reason: reason() | nil,
+          summary: String.t() | nil
         }
 
-  defstruct status: :allow, hook: nil, stderr: "", exit_status: nil, reason: nil
+  defstruct status: :allow, hook: nil, stderr: "", exit_status: nil, reason: nil, summary: nil
 
   @doc "Builds an allow result."
   @spec allow(Hook.t() | nil) :: t()
   def allow(hook \\ nil), do: %__MODULE__{status: :allow, hook: hook}
+
+  @doc "Builds an allow result that supplies a compaction summary."
+  @spec summary(Hook.t(), String.t()) :: t()
+  def summary(%Hook{} = hook, summary) when is_binary(summary),
+    do: %__MODULE__{status: :allow, hook: hook, summary: summary}
 
   @doc "Builds a veto result."
   @spec veto(Hook.t(), String.t(), reason()) :: t()

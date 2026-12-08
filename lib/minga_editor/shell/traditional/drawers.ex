@@ -24,6 +24,7 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
           empty_selected: non_neg_integer(),
           view: view(),
           offset: non_neg_integer(),
+          reference: non_neg_integer(),
           pending: pending_stop() | nil,
           prefix: Minga.Keymap.Bindings.node_t() | nil,
           armed_at: integer() | nil
@@ -37,6 +38,7 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
             empty_selected: 0,
             view: :list,
             offset: 0,
+            reference: 0,
             pending: nil,
             prefix: nil,
             armed_at: nil
@@ -128,6 +130,7 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
       | armed_at: nil,
         view: :list,
         offset: 0,
+        reference: 0,
         pending: nil,
         empty_selected: 0,
         task_filter: ""
@@ -162,12 +165,14 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
 
   @doc "Shows `view` in the tasks drawer, scrolled to the top, with no stop pending."
   @spec show(t(), view()) :: t()
-  def show(%__MODULE__{} = drawers, view), do: %{drawers | view: view, offset: 0, pending: nil}
+  def show(%__MODULE__{} = drawers, view),
+    do: %{drawers | view: view, offset: 0, reference: 0, pending: nil}
 
-  @doc "Scrolls the diff or output view to `offset`."
-  @spec scroll(t(), non_neg_integer()) :: t()
-  def scroll(%__MODULE__{} = drawers, offset) when is_integer(offset) and offset >= 0,
-    do: %{drawers | offset: offset}
+  @doc "Scrolls the diff or output view to `offset` and selects a reference on that row."
+  @spec scroll(t(), non_neg_integer(), non_neg_integer()) :: t()
+  def scroll(%__MODULE__{} = drawers, offset, reference \\ 0)
+      when is_integer(offset) and offset >= 0 and is_integer(reference) and reference >= 0,
+      do: %{drawers | offset: offset, reference: reference}
 
   @doc "Remembers the start of a two-key drawer binding (`]h`), or clears it with nil."
   @spec await_key(t(), Minga.Keymap.Bindings.node_t() | nil) :: t()

@@ -9,6 +9,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   alias MingaEditor.Agent.{
     DraftSave,
+    ImageAttach,
     PromptBuffer,
     PromptInput,
     QueueSurface,
@@ -474,6 +475,127 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
       do: NoticeWorkflow.publish(state, "Wait for the first task to finish sending."),
       else: update_origin(state, owner, &capture_text(state, &1, owner, target, snapshot))
+  end
+
+  @doc """
+  Sends images read for the composer to its session, which stores copies with the saved draft.
+
+  The markers are inserted when the session answers (`MingaEditor.Agent.ImageAttach.settle/4`), so an image that fails to store uses up no number.
+  """
+  @spec attach_images(
+          State.t(),
+          Conversation.id(),
+          [MingaAgent.ImageInput.image(), ...],
+          ImageAttach.attempt()
+        ) ::
+          State.t()
+  def attach_images(state, owner, images, attempt) do
+    # A conversation closed while its files were read still answers the drop and records each file.
+    if Conversations.fetch(state, owner) == :error or
+         MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
+       do: report(state, {:images_not_attached, files(images), :not_ready, attempt.drop}),
+       else: update_origin(state, owner, &capture_images(state, &1, owner, images, attempt))
+  end
+
+  @spec files([MingaAgent.ImageInput.image()]) :: [%{path: String.t()}]
+  defp files(images), do: Enum.map(images, &%{path: &1.path})
+
+  @spec capture_images(
+          State.t(),
+          UIState.t(),
+          Conversation.id(),
+          [MingaAgent.ImageInput.image(), ...],
+          ImageAttach.attempt()
+        ) :: {term(), UIState.t()}
+  defp capture_images(
+         state,
+         %UIState{
+           draft_save: %DraftSave{buffer: buffer},
+           panel: %{prompt_buffer: buffer}
+         } = ui,
+         owner,
+         images,
+         %{buffer: buffer} = attempt
+       ) do
+    case UIState.reserve_draft_images(ui, length(images)) do
+      {object_ids, reserved} ->
+        request_images(state, reserved, owner, images, attempt, object_ids)
+
+      :exhausted ->
+        {{:images_not_attached, files(images), :exhausted, attempt.drop}, ui}
+    end
+  end
+
+  defp capture_images(_state, ui, _owner, images, attempt),
+    do: {{:images_not_attached, files(images), :not_ready, attempt.drop}, ui}
+
+  @spec request_images(
+          State.t(),
+          UIState.t(),
+          Conversation.id(),
+          [MingaAgent.ImageInput.image(), ...],
+          ImageAttach.attempt(),
+          [MingaAgent.DraftImages.object_id()]
+        ) :: {term(), UIState.t()}
+  defp request_images(
+         state,
+         %UIState{draft_save: %DraftSave{target: target, buffer: buffer} = save} = ui,
+         owner,
+         images,
+         attempt,
+         object_ids
+       ) do
+    ref = make_ref()
+    marker = Buffer.inspection_marker(buffer)
+    numbers = MingaAgent.DraftImages.upcoming_numbers(ui.panel.draft_images, length(images))
+
+    entries =
+      [object_ids, numbers, images]
+      |> Enum.zip()
+      |> Enum.map(fn {object_id, number, image} ->
+        {%{
+           object_id: object_id,
+           number: number,
+           name: image.path,
+           media_type: image.media_type,
+           bytes: image.bytes
+         },
+         %{
+           object_id: object_id,
+           number: number,
+           path: image.path,
+           media_type: image.media_type,
+           byte_size: image.byte_size
+         }}
+      end)
+
+    {captures, files} = Enum.unzip(entries)
+
+    with {:ok, revision, pending} <- DraftSave.begin_attachment(save, ref, marker),
+         {:ok, draft} <- PromptBuffer.draft_snapshot(ui, save.attachments),
+         draft =
+           draft || %DraftSnapshot{text: "", cursor: {0, 0}, paste_blocks: [], attachments: []},
+         :ok <- request(state, target, {owner, ref}, {:attach_images, revision, draft, captures}) do
+      {:unchanged,
+       ui
+       |> UIState.project_draft_save(pending)
+       |> UIState.track_image_attach(ref, ImageAttach.pending(attempt, files))}
+    else
+      # Another write of this draft is in flight, such as the save after typing: the
+      # images wait for it rather than being refused, since a drop often follows typing.
+      :pending ->
+        if DraftSave.busy?(save),
+          do: {:unchanged, UIState.hold_image_attach(ui, ImageAttach.held(attempt, images))},
+          else: {{:images_not_attached, files, :not_ready, attempt.drop}, ui}
+
+      {:error, :private_input} ->
+        {{:images_not_attached, files, :private, attempt.drop}, ui}
+
+      _not_ready ->
+        {{:images_not_attached, files, :not_ready, attempt.drop}, ui}
+    end
+  catch
+    :exit, _reason -> {{:images_not_attached, files(images), :not_ready, attempt.drop}, ui}
   end
 
   @doc "Removes only the identified captured revision from the still-bound composer."
@@ -1584,7 +1706,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       %UIState{draft_save: %DraftSave{target: {_, ^id}, retirement: {^ref, _}} = save} = ui ->
         retired = UIState.project_draft_save(ui, DraftSave.queue_receipt_retired(save, ref))
         # Presses held behind the retiring receipt run now, in order.
-        release_held_press({:unchanged, retired}, state, owner, {session, id})
+        {:unchanged, retired}
+        |> release_held_press(state, owner, {session, id})
+        |> release_held_images()
 
       ui ->
         {:unchanged, ui}
@@ -1598,17 +1722,36 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         panel: %{prompt_buffer: buffer}
       } = ui ->
         {outcome, updated} = apply_result(ui, save, owner, ref, result)
+        {outcome, updated} = ImageAttach.settle(updated, ref, outcome, result)
         {outcome, updated} = finish_queue_recall(updated, ref, outcome, result)
 
         acknowledged =
           acknowledge_accepted_queue(updated, state, {session, id}, owner, outcome, result)
 
-        release_held_press({outcome, acknowledged}, state, owner, {session, id})
+        {outcome, acknowledged}
+        |> release_held_press(state, owner, {session, id})
+        |> release_held_images()
 
       ui ->
         {:unchanged, ui}
     end)
   end
+
+  # Held image attaches run again once no write of the draft is out, in order. One
+  # that finds the draft busy again is held again; one that finds it unable to take
+  # attachments (blocked, say) is refused and recorded like any other refusal.
+  @spec release_held_images({term(), UIState.t()}) :: {term(), UIState.t()}
+  defp release_held_images({outcome, %UIState{draft_save: %DraftSave{} = save} = ui} = result) do
+    if DraftSave.busy?(save) do
+      result
+    else
+      {held, ui} = UIState.take_held_image_attaches(ui)
+      for {attempt, results} <- held, do: send(self(), {:composer_images_read, attempt, results})
+      {outcome, ui}
+    end
+  end
+
+  defp release_held_images(result), do: result
 
   @spec finish_queue_recall(UIState.t(), reference(), term(), result()) :: {term(), UIState.t()}
   defp finish_queue_recall(ui, ref, outcome, result) do
@@ -2038,6 +2181,19 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     {:attachments_reloaded, arm(UIState.project_draft_save(ui, reviewed), owner)}
   end
 
+  defp apply_result(
+         ui,
+         %DraftSave{request: {:attaching, ref, _, _, _}} = save,
+         owner,
+         ref,
+         {:ok, revision, {:images, _added}}
+       ) do
+    case DraftSave.images_attached(save, ref, revision) do
+      {:ok, saved} -> {:images_attached, arm(UIState.project_draft_save(ui, saved), owner)}
+      :stale -> {:unchanged, ui}
+    end
+  end
+
   defp apply_result(ui, save, owner, ref, {:ok, revision, {_kind, _, _, _, _} = attachment}) do
     case DraftSave.attached(save, ref, revision, attachment) do
       {:ok, saved} -> {:attached, arm(UIState.project_draft_save(ui, saved), owner)}
@@ -2354,6 +2510,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     state
   end
 
+  defp report_inactive(state, {:images_attached, _files, _drop} = outcome, _label),
+    do: report(state, outcome)
+
+  defp report_inactive(state, {:images_not_attached, _files, _reason, _drop} = outcome, _label),
+    do: report(state, outcome)
+
   defp report_inactive(state, :attached, label) do
     state
     |> NoticeWorkflow.publish("Snapshot attached to #{label}.")
@@ -2459,6 +2621,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       |> NoticeWorkflow.publish("Snapshot removed from the draft.")
       |> MingaEditor.schedule_render(16)
 
+  defp report(state, {:images_attached, _files, _drop} = outcome),
+    do: state |> ImageAttach.report(outcome) |> MingaEditor.schedule_render(16)
+
+  defp report(state, {:images_not_attached, _files, _reason, _drop} = outcome),
+    do: ImageAttach.report(state, outcome)
+
   defp report(state, :attached),
     do:
       state
@@ -2512,7 +2680,16 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   defp report(state, {:queued, kind}) do
     message =
-      if kind == :steering, do: "Steering saved in the queue.", else: "Queued for the next turn."
+      cond do
+        kind == :steering and MingaEditor.Agent.QuestionResponse.waiting?(state) ->
+          "Queued until you answer Minga's question"
+
+        kind == :steering ->
+          "Steering saved in the queue."
+
+        true ->
+          "Queued for the next turn."
+      end
 
     state |> NoticeWorkflow.publish(message) |> MingaEditor.schedule_render(16)
   end

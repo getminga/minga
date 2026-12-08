@@ -7,7 +7,7 @@ defmodule Minga.MixProject do
   @rolling_version_pattern ~r/\A#{Regex.escape(@version)}-dev\.[1-9][0-9]*\z/
   # Compile the shared declarations, not the SDK-only stubs alongside them.
   @elixirc_paths ["generated/elixir", "lib", "sdk/lib/declarations"]
-  @native_release_artifacts ~w(minga-renderer-go minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run)
+  @native_release_artifacts ~w(minga-renderer-go minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run)
   @release_priv_entries @native_release_artifacts ++
                           ~w(queries tree_sitter tutor.txt minga-apple-inference)
   @tui_release_files ~w(mix/release_erts.ex mix/tasks/release.tui.ex)
@@ -89,6 +89,7 @@ defmodule Minga.MixProject do
         {"docs/AGENTIC-KEYMAP.md", title: "Key reference"},
         # Run Agents Unattended
         "docs/HOOKS.md",
+        "docs/AGENT-COMMAND-SANDBOX.md",
         "docs/MCP.md",
         "docs/REMOTE_AGENTS.md",
         # Extend Minga
@@ -112,6 +113,7 @@ defmodule Minga.MixProject do
         {"docs/design/terminal.md", filename: "design-terminal"},
         {"docs/design/runs.md", filename: "design-runs"},
         {"docs/design/tui.md", filename: "design-tui"},
+        {"docs/design/linux.md", filename: "design-linux"},
         {"docs/design/storyboard.md", filename: "design-storyboard"},
         {"docs/design/visual_rubric.md", filename: "design-visual-rubric"},
         # Decisions
@@ -142,6 +144,7 @@ defmodule Minga.MixProject do
         ],
         "Run Agents Unattended": [
           "docs/HOOKS.md",
+          "docs/AGENT-COMMAND-SANDBOX.md",
           "docs/MCP.md",
           "docs/REMOTE_AGENTS.md"
         ],
@@ -168,6 +171,7 @@ defmodule Minga.MixProject do
           "docs/design/terminal.md",
           "docs/design/runs.md",
           "docs/design/tui.md",
+          "docs/design/linux.md",
           "docs/design/storyboard.md",
           "docs/design/visual_rubric.md"
         ],
@@ -568,6 +572,7 @@ defmodule Minga.MixProject do
     language = ~w(mix/language_alias_generator.ex)
     zig = ~w(mix/compilers/minga_zig.ex)
     go = ~w(mix/compilers/minga_go_tui.ex)
+    go_mcp = ~w(mix/compilers/minga_go_mcp.ex)
     native = ~w(mix/tasks/native_build/result.ex)
     apple = ~w(mix/tasks/native_build_apple.ex)
     dialyzer = ~w(mix/tasks/dialyzer.incremental.runner.ex mix/tasks/dialyzer.incremental.ex)
@@ -593,6 +598,7 @@ defmodule Minga.MixProject do
       "compile.minga_zig": build_task(Mix.Tasks.Compile.MingaZig, zig),
       "zig.lint": build_task(Mix.Tasks.Zig.Lint, zig ++ ~w(mix/tasks/zig.lint.ex)),
       "compile.minga_go_tui": build_task(Mix.Tasks.Compile.MingaGoTui, go),
+      "compile.minga_go_mcp": build_task(Mix.Tasks.Compile.MingaGoMcp, go_mcp),
       "native.build.apple": build_task(Mix.Tasks.Native.Build.Apple, apple),
       "native.build.support":
         build_task(
@@ -604,10 +610,15 @@ defmodule Minga.MixProject do
           Mix.Tasks.Native.Build.GoTui,
           native ++ go ++ ~w(mix/tasks/native_build_go_tui.ex)
         ),
+      "native.build.go_mcp":
+        build_task(
+          Mix.Tasks.Native.Build.GoMcp,
+          native ++ go_mcp ++ ~w(mix/tasks/native_build_go_mcp.ex)
+        ),
       "native.build.tui":
         build_task(
           Mix.Tasks.Native.Build.Tui,
-          native ++ zig ++ go ++ apple ++ ~w(mix/tasks/native_build_tui.ex)
+          native ++ zig ++ go ++ go_mcp ++ apple ++ ~w(mix/tasks/native_build_tui.ex)
         ),
       "release.tui": build_task(Mix.Tasks.Release.Tui, @tui_release_files),
       "dialyzer.incremental": [

@@ -135,52 +135,55 @@ Help pages open below the current pane. Press `q`, `Esc`, or `SPC b d` in Help t
 
 Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a sidebar name, then press Enter or click its row. Hidden sidebars from enabled extensions appear in the list. Select the active sidebar again to close it.
 
-**Minga (`SPC a`)**
+**Agent (`SPC a`)**
 
 | Keys | Action |
 |------|--------|
-| `SPC a a` | Open the [tasks drawer](#in-the-tasks-drawer), or close it when it has the keyboard |
-| `SPC a v` | Open the conversation beside your file, or close the focused conversation. From a source jump, reopen the same conversation and its unsent draft |
-| `SPC a i` | Inspect the latest batch of subagents beside its parent conversation |
-| `SPC a n` | New task: start beside what you are doing, with any Visual selection captured as context |
-| `SPC a S n` | New, empty agent session in the conversation |
-| `SPC a S f` | Choose a folder-blocked tool step and open a new conversation with the original request as an unsent draft |
-| `SPC a s` | Stop the agent's current turn; queued messages stay queued. It works from any buffer: with a file in front it stops the conversation shown last (the one the modeline speaks for), or the only one working. With several working and none shown last it stops nothing and says so. On macOS, `⌘.` does the same from a file too |
+| `SPC a l` | Open the [agents drawer](#in-the-agents-drawer), or close it when it has the keyboard |
+| `SPC a v` | Open the [agent split](#in-the-agent-split) beside your file, or close the focused agent view. With no file in front, such as on the project home, the agent view fills the window, and closing it returns to the home. From a source jump, reopen the same agent and its unsent draft |
+| `SPC a i` | Inspect the subagents of the agent's latest `task` call beside it |
+| `SPC a n` | New agent: a new, empty agent with the composer focused. It always fills the window; a file behind it shows again when you close it. With no file in front, `SPC a v` does the same |
+| `SPC a t` | New background agent: start beside what you are doing, with any Visual selection captured as context |
+| `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened. With none on screen, either brings back the last one |
+| `SPC a S f` | Choose a folder-blocked tool step and open a new agent with the original request as an unsent draft |
+| `SPC a s` | Stop the agent's current turn; queued messages stay queued. It works from any buffer: with a file in front it stops the agent shown last (the one the modeline speaks for), or the only one working. With several working and none shown last it stops nothing and says so. On macOS, `⌘.` does the same from a file too |
 | `SPC a ?` | Ask about the current line or the selection, inline |
 | `SPC a e` | Rewrite the selection, inline |
-| `SPC a r` | Open the connected task's [review buffer](#in-the-task-review) beside the file |
-| `SPC a u` | Confirm rejection of the latest Minga task in this buffer, in every file it edited, open or not. Your edits stay, and each file on disk is restored. With unsaved files it asks "Save N files and reject the task? (y/n)" first |
+| `SPC a r` | Open the connected agent's [review buffer](#in-the-agent-review) beside the file |
+| `SPC a u` | Confirm rejection of the latest Minga agent's changes in this buffer, in every file it edited, open or not. Your edits stay, and each file on disk is restored. With unsaved files it asks "Save N files and reject the changes? (y/n)" first |
 | `SPC a d` | Reject the pending Minga change at the cursor or all changes touched by the Visual selection, and restore the file on disk. With unsaved edits it asks "Save <file> and reject the change? (y/n)" first |
 | `SPC a y` | Keep the pending Minga change at the cursor or all changes touched by the Visual selection |
 | `.` | Repeat the last successful file Keep or Reject at a new cursor position. A count such as `2SPC a y` applies to distinct changes in file order, and a count on `.` overrides the original count |
 | `SPC a W` | Why is this line like this? |
 | `SPC a A` | Code autobiography |
-| `SPC a q q` | Focus `*minga-queue*` inside the conversation |
+| `SPC a q q` | Focus `*minga-queue*` inside the agent view |
 | `SPC a q f` | Queue the composer's text as a follow-up |
 | `SPC a x b` | Attach this buffer to your next message |
 | `SPC a x f` | Attach a project file |
 | `SPC a x d` | Attach this file's diagnostics |
 | `SPC a x l` | List the attachments on your draft |
-| `SPC a S h` | Resume an earlier session |
+| `SPC a S h` | Resume an earlier agent |
 | `SPC a S H` | Read retained messages |
-| `SPC a S R` | Rename the session |
+| `SPC a S R` | Rename the agent |
 | `SPC a S m` | Pick the model |
 | `SPC a S t` | Pick the thinking level |
 | `SPC a S l` | Pick where the agent runs, on this machine or a remote one |
-| `SPC a S k` | Inspect the conversation checklist |
-| `SPC a S s` | Stop the session |
+| `SPC a S k` | Inspect the checklist |
+| `SPC a S s` | Stop the agent |
 
 In a file, the crossing in the gutter marks the start of a pending Minga change. Use `]h` or `[h` to move between changes, `ih` for the changed text itself, or `ah` for the surrounding lines. `:'<,'>Minga keep` keeps the changes touched by selected lines; `:%Minga reject` rejects pending changes across the file. A Keep leaves a dim mark until a later commit on the same branch includes that saved change. If a commit includes only part of an insertion, the rest stays marked.
 
+Hover over the pending source to see its available file keys. Inspect the modeline (`SPC h m` with the default Vim leader) for Keep, Reject, Next and Show Diff without moving the caret. Show Diff opens the Act menu on that change; choose Show diff there.
+
 **In a subagent peek**
 
-Click a **Started** row in the parent conversation to inspect that child. From the parent transcript, `Tab` cycles through visible Started rows and `↩` opens the selected one. In the peek, click a sibling glyph, the Brief header, Message this subagent or Close to use the same actions as the keys below. Return sends only while editing the child draft.
+Each `task` call in the parent conversation draws one **Started** row ("Started 4 subagents"); click it to inspect the first subagent that call started. From the parent transcript, `Tab` cycles through visible Started rows and `↩` opens the selected one. In the peek, click a sibling glyph, the Brief header, Message this subagent or Close to use the same actions as the keys below. Return sends only while editing the child draft.
 
 | Keys | Action |
 |------|--------|
-| `]]` / `[[` | Inspect the next or previous sibling without opening another pane |
+| `]]` / `[[` | Inspect the next or previous subagent the same `task` call started, without opening another pane |
 | `za` | Fold or unfold the parent's brief |
-| `i` | Write to this subagent |
+| `i` | Write to this subagent. Your message reaches it the way the parent's `task_message` does: within its current request while it works, or as a follow-up once it is done |
 | `↩` | Send from the child composer |
 | `⌥↩` | Add a line to the child draft |
 | `Esc` | Leave the child composer without discarding its draft |
@@ -303,41 +306,41 @@ With `set :editing_model, :cua`, letters type text in a file at all times, as in
 | `⌘S` | `⌃S` | Save |
 | | `⌃P` | Run a command by name |
 
-## In the task review
+## In the agent review
 
-Open Task review (`*minga-review*`) with `SPC a r` to go through the connected task's changes across files. The read-only split groups pending, kept, and rejected changes by file. Keep records the decision without changing the text. Reject restores only the offered change and refuses when it would overwrite someone else's work.
+Open Agent review (`*minga-review*`) with `SPC a r` to go through the connected agent's changes across files. The read-only split groups pending, kept, and rejected changes by file. Keep records the decision without changing the text. Reject restores only the offered change and refuses when it would overwrite someone else's work.
 
-The cumulative file comparison in the agent view is read-only. Use the task review to decide changes already applied to files. An unapplied proposal or an actual fork conflict keeps its own controls.
+The cumulative file comparison in the agent view is read-only. Use the agent review to decide changes already applied to files. An unapplied proposal or an actual fork conflict keeps its own controls.
 
 | Keys | Action |
 |------|--------|
 | `y` / `n` | Keep or reject the selected change |
 | `=` | Show or hide its inline diff |
 | `]h` / `[h` | Move to the next or previous change |
-| `↩` | Jump to the selected change without deciding it, return to the conversation once all changes are decided, or run the selected recovery action when the review is empty |
+| `↩` | Jump to the selected change without deciding it, return to the agent once all changes are decided, or run the selected recovery action when the review is empty |
 | `Y` | Keep all pending changes after confirmation |
 | `q` | Close the review and return to the file |
 | `Esc` | Dismiss the inline diff if it is open, otherwise close the review |
 
 With mouse reporting enabled, click a change to select it or click a shortcut's key or label to run its action. Keep all still asks for confirmation. The file split keeps its normal Vim bindings.
 
-When there is nothing to review, **Show tasks** is selected first. Use `j` or `↓` and `k` or `↑` to move between it and **New task**, then press `↩` to run the selected action. The direct shortcuts `SPC a a` and `SPC a n` still work.
+When there is nothing to review, **Show agents** is selected first. Use `j` or `↓` and `k` or `↑` to move between it and **New background agent**, then press `↩` to run the selected action. The direct shortcuts `SPC a l` and `SPC a t` still work.
 
 In a terminal, press `?` or click **More** when the bottom border shows a compact set of hints. The temporary list shows every offered action with its complete key and label. When the list needs more than one page, press `>` or click **Next** (or `>`) to cycle through the pages. Press `Esc` or `?` to return to the same selected change, or use `q` to close the review.
 
-If you opened the review from a conversation, `↩` on a pending local change takes you to the ordinary editor. It focuses the file's existing split if one is open. Press `SPC a v` to return to the conversation and its draft. If you opened the review from a file, `↩` jumps to the change beside the review instead.
+If you opened the review from an agent view, `↩` on a pending local change takes you to the ordinary editor. It focuses the file's existing split if one is open. Press `SPC a v` to return to the agent and its draft. If you opened the review from a file, `↩` jumps to the change beside the review instead.
 
-A jump from a conversation opens any folds covering the change. Window folds open only in the destination pane. Buffer decoration folds open in every pane showing that buffer.
+A jump from an agent view opens any folds covering the change. Window folds open only in the destination pane. Buffer decoration folds open in every pane showing that buffer.
 
 Use `:Minga review` to put the unreviewed changes in the shared quickfix list and show them in the `*quickfix*` drawer instead of the review pane. After you close the drawer, `]q` and `[q` still visit those changes. For example, `:cdo normal x` deletes the character at each listed location. To delete the first character of each listed line instead, use `:cdo .normal x`. Quickfix stops rather than running the command at a stale location.
 
-## In the conversation split
+## In the agent split
 
-Press `SPC a v` to open the conversation beside your source. The split shows the task's name, transcript and composer. While you read the transcript, single letters are commands. Press `?` to see the keys that apply there.
+Press `SPC a v` to open the agent beside your source. The split shows the agent's name, transcript and composer. While you read the transcript, single letters are commands. Press `?` to see the keys that apply there.
 
-Click the underlined filename in a completed edit, or use `gf` from Normal mode in the transcript to choose an exact edit step. To open another local file, use [Find file in project](PROJECTS.md#open-a-project-file-from-a-conversation) (`SPC p f`). From the file, `SPC a v` returns to this conversation and its draft.
+Click the underlined filename in a completed edit, or use `gf` from Normal mode in the transcript to choose an exact edit step. To open another local file, use [Find file in project](PROJECTS.md#open-a-project-file-from-an-agent) (`SPC p f`). From the file, `SPC a v` returns to this agent and its draft.
 
-### Reading the conversation
+### Reading the agent transcript
 
 These apply while the composer is not focused.
 
@@ -346,7 +349,7 @@ These apply while the composer is not focused.
 | `j` / `k` | Scroll down / up one line |
 | `⌃D` / `⌃U` | Scroll down / up ten lines |
 | `gg` / `G` | Go to the top / bottom |
-| `/` | Search the conversation |
+| `/` | Search the agent transcript |
 | `n` / `N` | Next / previous match |
 | `zA` | Expand or collapse every tool call and thinking block |
 | `]c` / `[c` | Next / previous code block |
@@ -360,8 +363,8 @@ These apply while the composer is not focused.
 | `gd` | Go to definition |
 | `gb` | Go back to the source line, after `SPC a W` brought you here |
 | `i`, `a`, `A` or `↩` | Focus the composer |
-| `s` | Switch session |
-| `Tab` | Open the task's review |
+| `s` | Switch agent |
+| `Tab` | Open the agent's review |
 | `⌘.` | Stop the agent's turn on macOS; the queue is kept (`SPC a s` everywhere) |
 | `r` | Retry or set up a provider, when the agent failed to start |
 | `?` | Show or hide Help |
@@ -370,13 +373,13 @@ These apply while the composer is not focused.
 
 Leader keys work here too, and `:` opens the command line, so `:w`, `:qa` and `:agent-models` work from the conversation. While a leader sequence, the command line or a search is waiting for input, every key goes to it: `SPC h k` followed by `q` describes `q` and does not close the view, and `:x` never rejects a change.
 
-When the composer shows **Continue**, press `↩` in the composer's Normal mode, press `⌘↩` on macOS, or click **Continue**. Minga resumes the interrupted request without sending the draft or taking the next queued message. In Vim Insert mode, plain Return still adds a new line.
+When the composer shows **Continue**, press `↩` in the composer, press `⌘↩` on macOS, or click **Continue**. Minga resumes the interrupted request without sending the draft or taking the next queued message. With `:chat_enter_sends` off, plain Return in Insert mode adds a new line instead.
 
 Any other key does nothing. The conversation is not a file, so a stray key never edits, or moves focus to, the file behind it. The same holds with desktop shortcuts: an undo or paste key pressed here is ignored. On macOS, `⌘S`, `⌘Z`, `⌘X`, `⌘C` and `⌘V` are menu commands and act as they do everywhere else.
 
 ### In the queue
 
-When Minga is working, `⌥↩` in the Vim composer adds a next-turn message. Leave the composer and press `SPC a q q`, or click **Queue** in the conversation header, to manage the waiting messages.
+When Minga is working, `↩` in the Vim composer adds a next-turn message, as in Claude Code (`⌥↩` with `:chat_enter_sends` off). Leave the composer and press `SPC a q q`, or click **Queue** in the conversation header, to manage the waiting messages.
 
 | Keys | Action |
 |---|---|
@@ -387,7 +390,7 @@ When Minga is working, `⌥↩` in the Vim composer adds a next-turn message. Le
 | `q` | Leave the queue and restore its previous focus |
 | `esc` | Cancel a partial key sequence without closing the queue |
 
-Each row is one whole message. Removed messages stay out of the queue until you put them back. Minga keeps up to eight removed messages in memory and tells you when an older removal is gone for good. Removed messages do not survive closing Minga.
+Each row is one whole message. The selected one is marked at the start of its row and shows up to four lines of the message's preview, with its attachment count. The queue's header shows `p` and `P` only when there is a removed message that can go back beside the selection; with nothing waiting, `p` or a click on put back returns it to its empty queue. Removed messages stay out of the queue until you put them back. Minga keeps up to eight removed messages in memory and tells you when an older removal is gone for good. Removed messages do not survive closing Minga.
 
 ### In the changed-file view
 
@@ -453,6 +456,18 @@ Use the card's buttons directly, or leave the composer to use the keys. In Inser
 
 Trust applies to the named tool, not to every tool the agent might use. Turn trust ends before your next message. A key held with a modifier, such as `⌃A`, is never an approval decision.
 
+With the [agent command sandbox](AGENT-COMMAND-SANDBOX.md) on, a shell command that stays inside the sandbox runs without a card. A command that needs more, such as network access or a write outside the project, asks with a card that names what it needs and why. When Minga can tell what kind of command it is, the card offers a trust rule instead of the session and turn keys:
+
+| Keys | Action |
+|------|--------|
+| `y` or `↩` | Approve this command once |
+| `l` | **Trust like this**: run commands of this kind with this access, without asking, for the rest of the session. The button shows the exact rule, such as "Trust `gh pr` with network for this session" |
+| `a` | **Always for this project**: save the same rule for this project. Offered only when the project's configuration is trusted |
+| `n` | Deny this command |
+| `esc` | Defer: the request stays pending and answerable |
+
+A rule names a program and its subcommand (`gh pr`, `cargo build`), never its arguments, and the access it was granted. It never covers a command that asks for more access. A command Minga cannot break into programs, such as one that uses `$`, redirects or backticks, keeps the standard card, whose `a` and `t` trust only that exact command. `/trust list` shows session trust and the rules saved for the project, and `/trust revoke <number>` removes one.
+
 Each card belongs to one request in one conversation. A stale or duplicate activation cannot approve a different request; Minga explains the refusal instead. When a request completes or expires, its card retires and can no longer grant trust. Entering plan mode, losing the provider, resetting the conversation or restoring another one also retires the card.
 
 While a tool waits for a decision, the conversation shows **Awaiting approval**, and Stop remains available. Denied, Cancelled and Expired are separate outcomes, not tool errors. Stopping a tool that has already started may leave its outcome unknown: Minga keeps the output it captured and does not claim that Stop undid anything. The Stop button applies only to the turn shown in the workspace.
@@ -463,9 +478,21 @@ See [Agent tool approval](CONFIGURATION.md#agent-tool-approval) to choose which 
 
 ### Answering a question
 
-When the agent pauses to ask which output to keep, choose **Answer question**. Choose a listed answer, choose **Type an answer…** to enter your own, or select **Cancel question** to resume the turn without an answer. `esc` closes the picker without answering. Your composer draft stays separate.
+When Minga pauses for a clarification, a card opens between the conversation and the composer. Read the entire question and each option's description, then click an option or choose it by number. When the composer has focus, `esc esc` returns to the card without changing your draft.
 
-If the question does not fit in one preview, choose **Next question page** or **Previous question page**. Paging changes only the preview, not the pending answer or the draft. Choose **Inspect choice** when a label is too long for the list, read its pages, then choose **Use choice**. **Back to question** returns without answering.
+| Keys | Action |
+|---|---|
+| `1` to `9` | Choose an option; for several questions, record the answer and move on |
+| `j` / `k`, `↓` / `↑` | Move between options and the typed answer |
+| `space` | Tick or untick the highlighted option in a multi-select question |
+| `↩` | Choose the highlighted option, confirm the ticks, keep a typed answer, or Submit |
+| `i` | Type your own answer |
+| `Tab` / `⇧Tab` | Move between questions and Submit |
+| `⌘↩` | Submit all answers on macOS |
+| `n` | Decline the question and continue the turn |
+| `esc` | Return to options when typing, or to the composer to answer later |
+
+The question stays pending until you answer or decline it. Several questions share one Submit control, and an unanswered step is reported as not answered. Anything you send from the composer while a question waits is queued until the question is resolved.
 
 An answer gives the agent information, not permission. If the agent later needs approval for a tool, it asks separately. See [Remote Agents](REMOTE_AGENTS.md#answer-a-remote-agent-question) for what happens across a disconnect or restart.
 
@@ -473,38 +500,41 @@ An answer gives the agent information, not permission. If the agent later needs 
 
 Approval lets Minga write the project file. If that buffer has your unsaved work, Tasks names the file it is waiting for. This is not a second approval. Save with `:w` or let auto-save run, and Minga writes the edit if it still fits the saved text. Denying the tool or stopping it while it waits leaves the file unchanged.
 
-Git and tests read the agent's finished writes right away. Use [task review](#in-the-task-review) to inspect them, or Keep (`SPC a y`) and Reject (`SPC a d`) at the change in the file. Keep changes no bytes. Reject restores the file without undoing your edits. An unreviewed write stays on disk and can be reviewed after quitting, even if you used `:q!`, `:qa!` or `:cq`.
+Git and tests read the agent's finished writes right away. Use [agent review](#in-the-agent-review) to inspect them, or Keep (`SPC a y`) and Reject (`SPC a d`) at the change in the file. Keep changes no bytes. Reject restores the file without undoing your edits. An unreviewed write stays on disk and can be reviewed after quitting, even if you used `:q!`, `:qa!` or `:cq`.
 
 If you used a build that kept old edits staged, `*Messages*` names the directory where they remain. Minga does not apply or delete them. [Buffer-Aware Agents](BUFFER-AWARE-AGENTS.md) explains how the live write works.
 
-## In the tasks drawer
+## In the agents drawer
 
-You are here after `SPC a a`, or after clicking the modeline's needs-you segment. The drawer at the bottom of the window lists every task Minga is working on, needs-you first, with subagents beneath the task that started them. A drawer that opens while a task needs you starts on that task, so its keys answer it at once. Nothing in the drawer takes typed text, so single letters act on the selected task, and leader keys still work.
+You are here after `SPC a l`, or after clicking the modeline's needs-you segment. The drawer at the bottom of the window lists every agent Minga is running, needs-you first, with subagents beneath the agent that started them, followed by the shell jobs and services that agent runs. A drawer that opens while an agent needs you starts on that agent, so its keys answer it at once. Nothing in the drawer takes typed text, so single letters act on the selected agent, and leader keys still work.
 
 | Keys | Action |
 |------|--------|
-| `j` / `k` or the arrows | Move between tasks |
+| `j` / `k` or the arrows | Move between agents |
 | `/` or click Filter | Filter by goal, file or state; Enter applies the query |
-| `y` | Approve the selected task's request once |
-| `a` | Trust that tool for the rest of the session |
+| `y` | Approve the selected agent's request once |
+| `a` | Trust that tool for the rest of the session, or save a shell command's rule for the project when the card offers one |
 | `t` | Trust that tool for the rest of the turn |
+| `l` | Trust the shell command's rule for the session, when the card offers one |
 | `n` | Deny the request |
 | `=` | Show what the request would change; `]h` and `[h` step between changes |
-| `c` | New task: type its goal, use `@` to add, inspect or remove captured context, then Enter to start or Escape to cancel |
-| `r` | Retry a waiting, failed or stopped task |
-| `o` | Show the task's recent tool output; `↩` there opens the first `file:line` it names |
-| `i` | Inspect the task: open its conversation |
-| `x` | Stop the task's turn, after asking; `y` stops it, `n` keeps it running |
-| `↩` | Open the task's conversation, or its pending reviews when it is done |
+| `c` | New background agent: type its goal, use `@` to add, inspect or remove captured context, then Enter to start or Escape to cancel |
+| `r` | Retry a waiting, failed or stopped agent |
+| `o` | Show the agent's recent tool results in `*minga-output*` |
+| `i` | Inspect the agent: open its view. On a subagent, open the subagent peek beside its parent's view |
+| `x` | Stop the agent's turn, after asking; `y` stops it, `n` keeps it running. On a shell job or service row, stop that job at once and leave the agent working |
+| `↩` | Open the agent, or its pending reviews when it is done. On a subagent, open the subagent's own full view |
 | `esc` | Step back from a diff or output, clear the filter, then close the drawer |
 | `q` | Step back from a diff or output, then close the drawer |
 | `⌃G` | Give the keyboard back to the window and keep the drawer on screen |
 
-Click a row to select it and give the drawer the keyboard, or click an action on a row to run it on that task. A click on the drawer's empty space gives it the keyboard without moving the selection. An answer in the drawer and an answer in the conversation are the same answer: whichever comes second says "Already answered in Minga".
+Click a row to select it and give the drawer the keyboard, or click an action on a row to run it on that agent. A click on the drawer's empty space gives it the keyboard without moving the selection. An answer in the drawer and an answer in the agent view are the same answer: whichever comes second says "Already answered in Minga".
 
-The filter keeps matching subagents beneath their parent task. Press `esc` or click Clear filter to restore the full tree, or open Filter again to edit the query. While the prompt is open, letters type into it, not into the drawer's actions.
+The filter keeps matching subagents beneath their parent agent. Press `esc` or click Clear filter to restore the full tree, or open Filter again to edit the query. While the prompt is open, letters type into it, not into the drawer's actions.
 
-One drawer shows at a time. Opening Tasks while Messages is open covers Messages. Press `q` in Tasks to return to Messages.
+Read the retained results of a failed agent with `o`, then scroll with `j` and `k`. When the record names a local source location, press `↩` or click Open file:line to visit it. Use `]]` and `[[` to move between local failure references. Press `f` to put the exact retained result and failure in that agent's unsent draft, `r` to retry, or `q` to return to the agent list. Minga retains at most the last five tool results (up to 16 KiB each), rather than the complete command stream; the record tells you when some earlier output was omitted.
+
+One drawer shows at a time. Opening Agents while Messages is open covers Messages. Press `q` in Agents to return to Messages.
 
 ## In Messages or Warnings
 
@@ -610,13 +640,16 @@ This list comes with the optional GitExtended extension ([Optional extensions](C
 | `↩` | Open the file. On a clean tree, run the highlighted next step |
 | `cc` | Start a commit |
 | `cg` | Write a commit message with the agent |
-| `f` | Fetch |
+| `L` | Show local log, when the command is registered |
+| `B` | Blame line, when the command is registered |
+| `e` | Edit config |
+| `f` | Fetch, including checking for updates on a synchronized tree |
 | `l` | Pull |
 | `P` | Push |
 | `r` | Pull, then retry a push that failed |
 | `q` or `esc` | Close the list |
 
-A clean tree lists its next steps instead of files: Push when commits wait to go up, Pull and Fetch. `j` and `k` move between them, `↩` runs the highlighted one, and a click runs any of them. With desktop shortcuts, `P`, `l` and `f` work too.
+A clean, synchronized tree offers local history and blame when their commands are available. If neither is available, it names the limitation and offers Edit config. When commits are ahead of or behind the upstream, the first selected action is the remote operation that would synchronize them. `j` and `k` move between the offered actions, `↩` runs the highlighted one, and a click runs any of them. The explicit remote keys remain available, even when the tree is clean and synchronized. Desktop shortcuts use the same action keys.
 
 ## In a prompt or the composer
 
@@ -643,9 +676,9 @@ In Insert mode:
 
 | Keys | Action |
 |------|--------|
-| `↩`, `⇧↩` or `⌃J` | Start a new line |
-| `⌘↩` | Send the message. While the agent is working, it steers the running turn |
-| `⌥↩` | While the agent is working, queue the message for after its turn. Otherwise send it |
+| `↩` or `⌘↩` | Send the message. While the agent is working, queue it for after the current step instead, as Claude Code does |
+| `⌃↩` or `⌃X ⌃S` | Send now. While the agent is working, it steers the running turn. `⌃X ⌃S` works from any terminal |
+| `⌥↩`, `⇧↩` or `⌃J` | Start a new line |
 | `⌘.` | Stop the agent's turn on macOS. The queue and your draft are kept |
 | Up / Down | Move within the draft. At its first or last line, recall earlier messages |
 | `⌃U`, `⌃W`, `⌃A`, `⌃E`, `⌃H`, `⌃K` | Edit the line, as in every prompt: `⌃U` deletes to the start of the line, `⌃W` the word before the cursor |
@@ -663,6 +696,10 @@ In Normal mode:
 | `esc` | Leave the composer for the conversation, where `q` closes the view |
 | `SPC a q f` | Queue the message for after the agent's turn |
 
+To attach an image, paste its file path (or drop the file on a terminal window, which pastes the path). In the macOS app, drag image files or the screenshot thumbnail onto the conversation: they land where you drop them in the composer, or at its cursor if you drop them on the transcript. It becomes a numbered marker such as `[Image 1]`, and the model sees the image at that point in the message. In Normal mode a marker is one character: `h` and `l` step over it, `x`, `d`, `c` and Visual remove it whole, `u` brings it back with its image, and `y` then `p` moves it. PNG, JPEG, GIF and WebP files up to 5 MB attach; anything else is refused with a notice, and `*Messages*` records every attempt. Click a marker to open the image in your default image app, click its × (macOS) to remove it, right-click for the Act menu, or drag it to move it.
+
+If you would rather `↩` start a new line while you type, add `set :chat_enter_sends, false` to your [configuration](CONFIGURATION.md). Then `↩` in Insert mode starts a new line, `⌥↩` queues, and you send with `↩` in Normal mode or `⌘↩`, which steer while the agent is working.
+
 Shift with an arrow key keeps its Vim meaning here and does not start a selection. To select, press `esc`, then `v`, and use Vim motions. With desktop shortcuts, `↩` sends, `⇧↩`, `⌥↩` and `⌃J` start a new line, Up and Down recall earlier messages, and `⌘.` stops Minga while it works (macOS). To edit one waiting message, open [the queue](#in-the-queue) and press `↩` on its row.
 
 ## In the terminal
@@ -672,7 +709,7 @@ You are here when you run Minga in a terminal instead of the macOS app. Every ta
 - **Use `⌃` where the macOS app uses `⌘`.** The desktop shortcut tables above list both columns. In the default Vim keys nothing needs `⌘`.
 - **`⌘S` and `⌘Z` work where the terminal reports `⌘`.** With the Kitty keyboard protocol (Ghostty, kitty, WezTerm), `⌘S` saves in any mode and `⌘Z` undoes in Normal mode, unless the terminal keeps the key for itself. Everywhere else use `⌃S` and `u`.
 - **Modified Enter and Backspace need a modern terminal.** `⌃↩`, `⌃⌫` and their Shift forms reach Minga only from a terminal that reports them (the Kitty keyboard protocol, as in Ghostty, kitty and WezTerm). Elsewhere they arrive as plain Enter and Backspace, which never accept or reject a change.
-- **`⇧↩` depends on the terminal too.** `↩` in Insert mode and `⌃J` start a new line in the composer from any terminal. `⌘↩` and `⌘.` reach Minga only from a terminal that reports `⌘` (the Kitty keyboard protocol) and does not keep the key for itself. Everywhere else, send with `esc` and then `↩`, and stop with `SPC a s`.
+- **`⇧↩` and `⌃↩` depend on the terminal too.** `↩` sends (or queues while the agent works) and `⌥↩` and `⌃J` start a new line in the composer from any terminal. `⌃↩` steers only from a terminal that reports it (the Kitty keyboard protocol); elsewhere it arrives as `↩` and queues, so nothing is interrupted by mistake. To steer from any terminal, press `⌃X` and then `⌃S`, as in Claude Code. `⌘↩` and `⌘.` reach Minga only from a terminal that reports `⌘` and does not keep the key for itself; stop with `SPC a s` everywhere.
 - **`esc` then `↩` sends, also when you type it fast.** Without the Kitty keyboard protocol a terminal sends Esc and Alt as the same byte, so Minga reads an `esc` that arrives on its own as Esc and what follows as a separate key. Inside tmux older than 3.5, set `escape-time` to 10 so tmux does not join the two keys into `⌥↩` itself.
 - **Long Help scrolls with the keyboard.** In the agent view's Help, Up, Down, Page Up, Page Down, Home and End scroll, and so does the mouse wheel.
 - **Leader keys with desktop shortcuts.** A terminal cannot tell that Space is held, so press Space and then the leader key quickly. Minga removes the space it typed.

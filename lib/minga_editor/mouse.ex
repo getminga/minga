@@ -46,6 +46,7 @@ defmodule MingaEditor.Mouse do
   alias MingaEditor.Mouse.TextEvent
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State.FileTree, as: FileTreeState
@@ -61,8 +62,9 @@ defmodule MingaEditor.Mouse do
   alias Minga.Mode.VisualState
 
   # TUI scrolls 3 lines per wheel tick (standard terminal behavior).
-  # GUI scrolls 1 line/col per event because the frontend accumulates pixel
-  # deltas and emits one event per cell boundary crossed.
+  # GUI scrolls 1 line/col per wheel press because the native frontend already
+  # converts its platform delta (trackpad pixels or accelerated wheel lines) into
+  # line counts, sending a scroll batch or one press per line.
   @gui_scroll_lines 1
   @gui_scroll_cols 1
   @scroll_cols 6
@@ -801,7 +803,10 @@ defmodule MingaEditor.Mouse do
     with {:ok, _position} <- validate_target(target),
          {:ok, focused} <- focus_target(state, target),
          {:ok, moved_position} <- move_target(target, position) do
-      {:ok, follow_target_cursor(focused, target), moved_position}
+      # A source click leaves the old source just as a key does. A delayed
+      # click on its now-retired echo action must not run on the new caret.
+      {:ok, focused |> NoticeWorkflow.acknowledge() |> follow_target_cursor(target),
+       moved_position}
     end
   end
 
@@ -1823,7 +1828,7 @@ defmodule MingaEditor.Mouse do
   defp maybe_start_separator_drag(state, row, col) do
     screen = Layout.get(state).editor_area
 
-    case WindowTree.separator_at(state.workspace.windows.tree, screen, row, col) do
+    case WindowTree.separator_at(Windows.visible_tree(state.workspace.windows), screen, row, col) do
       {:ok, target} ->
         update_mouse(state, &MouseState.start_resize(&1, target))
 
@@ -1850,7 +1855,12 @@ defmodule MingaEditor.Mouse do
     screen = Layout.get(state).editor_area
 
     with {:ok, new_tree} <-
-           WindowTree.reset_split_at_coordinate(state.workspace.windows.tree, screen, row, col) do
+           WindowTree.reset_split_at_coordinate(
+             Windows.visible_tree(state.workspace.windows),
+             screen,
+             row,
+             col
+           ) do
       windows = Windows.set_tree(state.workspace.windows, new_tree)
 
       state =
@@ -2006,7 +2016,7 @@ defmodule MingaEditor.Mouse do
   defp maybe_focus_window_at(state, row, col) do
     screen = Layout.get(state).editor_area
 
-    case WindowTree.window_at(state.workspace.windows.tree, screen, row, col) do
+    case WindowTree.window_at(Windows.visible_tree(state.workspace.windows), screen, row, col) do
       {:ok, id, _rect} -> MingaEditor.WindowFocus.focus(state, id)
       :error -> state
     end
@@ -2288,9 +2298,9 @@ defmodule MingaEditor.Mouse do
     }
   end
 
-  # GUI frontends accumulate pixel deltas and emit one scroll event per
-  # line height crossed, so each event = 1 line. TUI frontends send one
-  # event per wheel tick, so each event = 3 lines for usable speed.
+  # GUI frontends convert platform deltas to line counts and send one wheel
+  # press per line, so each press = 1 line. TUI frontends send one event per
+  # wheel tick, so each event = 3 lines for usable speed.
   @spec scroll_lines(state()) :: pos_integer()
   defp scroll_lines(%{frontend: %{capabilities: %Capabilities{frontend_type: :native_gui}}}),
     do: @gui_scroll_lines

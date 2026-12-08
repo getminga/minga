@@ -9,6 +9,8 @@ import (
 	"sort"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/getminga/minga/go/internal/generated"
 )
 
 func decodeGutter(payload []byte) (Gutter, string, int) {
@@ -97,6 +99,11 @@ func decodeGutter(payload []byte) (Gutter, string, int) {
 		case 0x0C:
 			if !decodeGutterReviewMarks(section, &gutter) {
 				gutter.DecodeError = "malformed gutter review marks"
+			}
+		case 0x0D:
+			update := gutter.AuthorshipUpdate
+			if update == nil || update.Kind == GutterAuthorshipRetain || update.LabelsSet || !decodeGutterAuthorshipLabels(section, update) {
+				gutter.DecodeError = "malformed gutter authorship labels"
 			}
 		}
 	}
@@ -250,6 +257,26 @@ func decodeGutterAuthorshipRegions(section []byte, regions *[]AuthoredGutterRegi
 	return true
 }
 
+func decodeGutterAuthorshipLabels(section []byte, update *GutterAuthorshipUpdate) bool {
+	labels, used, err := generated.DecodeGuiGutterAuthorshipLabels(section, 0, len(section))
+	if err != nil || used != len(section) {
+		return false
+	}
+	seen := make(map[uint64]struct{}, len(labels))
+	for _, entry := range labels {
+		if entry.Unit == 0 || entry.Label == "" {
+			return false
+		}
+		if _, exists := seen[entry.Unit]; exists {
+			return false
+		}
+		seen[entry.Unit] = struct{}{}
+	}
+	update.Labels = labels
+	update.LabelsSet = true
+	return true
+}
+
 func decodeGutterWindow(section []byte, gutter *Gutter) {
 	if len(section) < 11 {
 		return
@@ -381,6 +408,18 @@ func (g Gutter) ResolveAuthorship(previous Gutter) (*GutterAuthorship, bool) {
 	if update == nil {
 		return nil, true
 	}
+	var unitLabels map[uint64]string
+	if update.LabelsSet {
+		if len(update.Labels) > 0 {
+			unitLabels = make(map[uint64]string, len(update.Labels))
+			for _, entry := range update.Labels {
+				unitLabels[entry.Unit] = entry.Label
+			}
+		}
+	} else if update.Kind != GutterAuthorshipSnapshot && previous.Authorship != nil {
+		unitLabels = previous.Authorship.UnitLabels
+	}
+
 	var base []indexedGutterRegion
 	switch update.Kind {
 	case GutterAuthorshipSnapshot:
@@ -398,7 +437,7 @@ func (g Gutter) ResolveAuthorship(previous Gutter) (*GutterAuthorship, bool) {
 			if update.Kind == GutterAuthorshipRetain {
 				return previous.Authorship, true
 			}
-			return &GutterAuthorship{Revision: update.Revision, regions: base}, true
+			return &GutterAuthorship{Revision: update.Revision, regions: base, UnitLabels: unitLabels}, true
 		}
 	default:
 		return nil, false
@@ -455,7 +494,15 @@ func (g Gutter) ResolveAuthorship(previous Gutter) (*GutterAuthorship, bool) {
 			return nil, false
 		}
 	}
-	return &GutterAuthorship{Revision: update.Revision, regions: regions}, true
+	return &GutterAuthorship{Revision: update.Revision, regions: regions, UnitLabels: unitLabels}, true
+}
+
+// UnitLabel returns the owning agent's short goal label for unit when multiple agents have edits in the buffer.
+func (a *GutterAuthorship) UnitLabel(unit uint64) string {
+	if a == nil || unit == 0 {
+		return ""
+	}
+	return a.UnitLabels[unit]
 }
 
 func compareAuthoredRegions(a, b AuthoredGutterRegion) int {

@@ -13,6 +13,8 @@ defmodule Minga.Git.Backend do
   """
 
   @callback root_for(path :: String.t()) :: {:ok, String.t()} | :not_git
+  @callback worktrees(git_root :: String.t()) :: [String.t()]
+  @optional_callbacks worktrees: 1
 
   @callback show_head(git_root :: String.t(), relative_path :: String.t()) ::
               {:ok, String.t()} | :error
@@ -46,10 +48,12 @@ defmodule Minga.Git.Backend do
               {:ok, String.t()} | {:error, String.t()}
 
   @callback head_commit(git_root :: String.t()) :: {:ok, {String.t(), String.t()}} | :error
+  @callback head_commit_with_time(String.t()) ::
+              {:ok, {String.t(), String.t(), integer() | nil}} | :error
 
   @callback review_baseline(path :: String.t()) ::
               {:ok, Minga.Git.ReviewIdentity.t()} | :error
-  @optional_callbacks review_baseline: 1
+  @optional_callbacks review_baseline: 1, head_commit_with_time: 1
 
   @callback stage_patch(git_root :: String.t(), patch :: String.t()) ::
               :ok | {:error, String.t()}
@@ -109,4 +113,15 @@ defmodule Minga.Git.Backend do
 
   @callback fetch_remotes(git_root :: String.t(), opts :: keyword()) ::
               :ok | {:error, String.t()}
+
+  @callback add_worktree(git_root :: String.t(), worktree_path :: String.t(), opts :: keyword()) ::
+              {:ok, String.t()} | {:error, String.t()}
+
+  @callback remove_worktree(
+              git_root :: String.t(),
+              worktree_path :: String.t(),
+              opts :: keyword()
+            ) :: :ok | {:error, String.t()}
+
+  @optional_callbacks add_worktree: 3, remove_worktree: 3
 end

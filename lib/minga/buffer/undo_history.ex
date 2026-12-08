@@ -1704,6 +1704,27 @@ defmodule Minga.Buffer.UndoHistory do
     end
   end
 
+  @doc "Whether this task still has any pending changes in the buffer."
+  @spec pending_task?(t(), Author.id()) :: boolean()
+  def pending_task?(%__MODULE__{groups_by_task: groups}, id) when is_binary(id),
+    do: Map.has_key?(groups, {:minga, id})
+
+  @doc "Returns distinct task IDs with pending unreviewed changes in this buffer."
+  @spec pending_task_ids(t()) :: [Author.id()]
+  def pending_task_ids(%__MODULE__{groups_by_task: groups}) do
+    for {:minga, id} <- Map.keys(groups), is_binary(id), do: id
+  end
+
+  @doc "Returns a map from pending review unit IDs to their owning task IDs."
+  @spec review_unit_tasks(t()) :: %{Provenance.group_id() => Author.id()}
+  def review_unit_tasks(%__MODULE__{pending_groups: pending}) do
+    for {unit, key} <- pending,
+        {:minga, id} <- [task_of(key)],
+        is_binary(id),
+        into: %{},
+        do: {unit, id}
+  end
+
   @spec task_of_group(t(), Provenance.group_id()) :: task() | nil
   defp task_of_group(history, group) do
     case Provenance.group_key(history.provenance, group) do
@@ -2252,6 +2273,43 @@ defmodule Minga.Buffer.UndoHistory do
       |> Enum.map(&{review_group_task(history, hd(&1)), &1})
 
     review_target(history, units)
+  end
+
+  @doc "Prepares only whole review units contained in a selection, using the same history authority as ordinary Review."
+  @spec prepare_whole_review_range(t(), non_neg_integer(), non_neg_integer(), boolean()) ::
+          {:ok, review_target()} | :empty
+  def prepare_whole_review_range(history, first, stop, include_eof?) do
+    case prepare_review_range(history, first, stop, include_eof?) do
+      {:ok, {_revision, units}} ->
+        units =
+          Enum.filter(units, fn {_task, groups} ->
+            sites = Provenance.keep_sites(history.provenance, groups)
+            review_sites_contained?(sites, first, stop, include_eof?)
+          end)
+
+        review_target(history, units)
+
+      :empty ->
+        :empty
+    end
+  end
+
+  @spec review_sites_contained?(
+          [Provenance.byte_range()],
+          non_neg_integer(),
+          non_neg_integer(),
+          boolean()
+        ) :: boolean()
+  defp review_sites_contained?([], _first, _stop, _include_eof?), do: false
+
+  defp review_sites_contained?(sites, first, stop, include_eof?) do
+    Enum.all?(sites, fn
+      {point, point} ->
+        point >= first and (point < stop or (include_eof? and point == stop))
+
+      {start, finish} ->
+        start >= first and finish <= stop
+    end)
   end
 
   @doc "Checks whether two pending unit representatives belong to the same task."

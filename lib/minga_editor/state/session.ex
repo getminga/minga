@@ -24,6 +24,8 @@ defmodule MingaEditor.State.Session do
              application_quit_response_outcome()}
           | {:proceeding, application_quit_request_id()}
   @type last_test_command :: {String.t(), String.t()} | nil
+  @type mcp_mode :: :read_only | :sessions
+  @type mcp_server :: %{pid: pid(), monitor: reference(), mode: mcp_mode()}
 
   @type t :: %__MODULE__{
           timer: reference() | nil,
@@ -33,7 +35,8 @@ defmodule MingaEditor.State.Session do
           project_session?: boolean(),
           pending_quit: pending_quit(),
           application_quit: application_quit(),
-          last_test_command: last_test_command()
+          last_test_command: last_test_command(),
+          mcp_server: mcp_server() | nil
         }
 
   defstruct timer: nil,
@@ -43,7 +46,8 @@ defmodule MingaEditor.State.Session do
             project_session?: true,
             pending_quit: nil,
             application_quit: :idle,
-            last_test_command: nil
+            last_test_command: nil,
+            mcp_server: nil
 
   @doc "Creates a new session state from startup options."
   @spec new(keyword()) :: t()
@@ -71,7 +75,8 @@ defmodule MingaEditor.State.Session do
       | session_started?: true,
         pending_quit: current.pending_quit,
         application_quit: current.application_quit,
-        last_test_command: current.last_test_command
+        last_test_command: current.last_test_command,
+        mcp_server: current.mcp_server
     }
   end
 
@@ -333,6 +338,26 @@ defmodule MingaEditor.State.Session do
   @spec enabled?(t()) :: boolean()
   def enabled?(%__MODULE__{session_dir: nil}), do: false
   def enabled?(%__MODULE__{}), do: true
+
+  @doc "Records the active BEAM MCP server handle and monitor for this editor generation."
+  @spec accept_mcp_server(t(), pid(), reference(), mcp_mode()) :: t()
+  def accept_mcp_server(%__MODULE__{} = session, pid, monitor, mode)
+      when is_pid(pid) and is_reference(monitor) and mode in [:read_only, :sessions] do
+    %{session | mcp_server: %{pid: pid, monitor: monitor, mode: mode}}
+  end
+
+  @doc "Clears the active BEAM MCP server handle when stopped or exited."
+  @spec clear_mcp_server(t()) :: t()
+  def clear_mcp_server(%__MODULE__{} = session), do: %{session | mcp_server: nil}
+
+  @doc "Returns the active MCP server handle, or nil."
+  @spec mcp_server(t()) :: mcp_server() | nil
+  def mcp_server(%__MODULE__{mcp_server: mcp}), do: mcp
+
+  @doc "Returns the active MCP server mode, or nil when inactive."
+  @spec mcp_mode(t()) :: mcp_mode() | nil
+  def mcp_mode(%__MODULE__{mcp_server: %{mode: mode}}), do: mode
+  def mcp_mode(%__MODULE__{}), do: nil
 
   @doc "Returns true if swap file recovery is enabled (swap_dir is set)."
   @spec swap_enabled?(t()) :: boolean()

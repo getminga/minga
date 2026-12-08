@@ -1,8 +1,8 @@
 defmodule MingaEditor.Commands.Tasks do
   @moduledoc """
-  Commands for the Tasks drawer and the task Review pane.
+  Commands for the Agents drawer and the agent Review pane.
 
-  `SPC a a` and a click on the modeline's needs-you segment run `:agent_tasks`; `SPC a n` runs `:agent_new_task`, the drawer's `c`. The drawer's own keys live in the `:tasks` keymap scope and run through `MingaEditor.Input.TasksDrawer`.
+  `SPC a l` and a click on the modeline's needs-you segment run `:agent_tasks`; `SPC a t` runs `:agent_new_task`, the drawer's `c`. The drawer's own keys live in the `:tasks` keymap scope and run through `MingaEditor.Input.TasksDrawer`.
   """
 
   use MingaEditor.Commands.Provider
@@ -10,17 +10,17 @@ defmodule MingaEditor.Commands.Tasks do
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
 
-  command(:agent_tasks, "Tasks",
+  command(:agent_tasks, "Agents",
     requires_buffer: false,
     execute: &TasksDrawerWorkflow.toggle/1
   )
 
-  command(:agent_new_task, "New task",
+  command(:agent_new_task, "New background agent",
     requires_buffer: false,
     execute: &TasksDrawerWorkflow.new_task/1
   )
 
-  command(:task_review, "Review task changes",
+  command(:task_review, "Review agent changes",
     execute: &TaskReviewWorkflow.open/1,
     requires_buffer: false
   )
@@ -45,7 +45,7 @@ defmodule MingaEditor.Commands.Tasks do
 
   command(:task_review_jump, "Go to change", execute: &TaskReviewWorkflow.jump/1)
 
-  command(:task_review_conversation, "Focus conversation",
+  command(:task_review_conversation, "Focus agent",
     execute: &TaskReviewWorkflow.focus_conversation/1
   )
 

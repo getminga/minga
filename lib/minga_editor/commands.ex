@@ -48,8 +48,10 @@ defmodule MingaEditor.Commands do
   alias MingaEditor.Commands.Marks
   alias MingaEditor.Commands.Movement
   alias MingaEditor.Commands.Operators
+  alias MingaEditor.Commands.RemoteMessages
   alias MingaEditor.Commands.Tool
   alias MingaEditor.Commands.Visual
+  alias MingaEditor.Effects.RemoteUpgrade
   alias MingaEditor.FileTree.Delete, as: FileTreeDelete
   alias MingaEditor.Editing
   alias MingaEditor.LspActions
@@ -582,6 +584,14 @@ defmodule MingaEditor.Commands do
     MingaEditor.Commands.AgentSession.detach_current_remote_session(state)
   end
 
+  def execute(state, {:remote_messages, server_name}) when is_binary(server_name) do
+    RemoteMessages.open(state, server_name)
+  end
+
+  def execute(state, {:remote_upgrade, server_name}) when is_binary(server_name) do
+    RemoteUpgrade.schedule(state, server_name)
+  end
+
   def execute(
         state,
         {:connect_remote_session,
@@ -688,6 +698,10 @@ defmodule MingaEditor.Commands do
     LspActions.rename(state, new_name)
   end
 
+  def execute(state, {:execute_ex_command, {:remote_messages, [server_name]}}) do
+    RemoteMessages.open(state, server_name)
+  end
+
   def execute(state, {:execute_ex_command, {name, []} = parsed})
       when is_atom(name) and name in @buffer_management_ex_commands do
     BufferManagement.execute(state, {:execute_ex_command, parsed})
@@ -714,7 +728,7 @@ defmodule MingaEditor.Commands do
   # we return state unchanged. Otherwise, call the registered execute function.
 
   def execute(state, cmd) when is_atom(cmd) do
-    case Command.lookup(cmd) do
+    case Command.Registry.lookup(state.interaction.command_registry, cmd) do
       {:ok, %Command{} = command} ->
         execute_checked(state, cmd, command)
 

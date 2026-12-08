@@ -11,6 +11,7 @@ def st(lab,size=14):
     "Working":f'<circle cx="8" cy="8" r="5.5" fill="none" stroke="{P}" stroke-opacity="0.28" stroke-width="1.5"/><path d="M8 2.5 A5.5 5.5 0 0 1 13.5 8" fill="none" stroke="{P}" stroke-width="1.5" stroke-linecap="round"/><circle cx="13.5" cy="8" r="2.1" fill="{P}"/>',
     "Needs you":f'<circle cx="8" cy="8" r="6" fill="{A}" fill-opacity="0.25"/><circle cx="8" cy="8" r="3.4" fill="{A}"/>',
     "Waiting":f'<circle cx="8" cy="8" r="3" fill="none" stroke="{G}" stroke-width="1.6"/>',
+    "Stopped":f'<circle cx="8" cy="8" r="3" fill="none" stroke="{G}" stroke-width="1.6"/>',
     "Failed":f'<rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.2" fill="{R}" transform="rotate(45 8 8)"/>',
     "Done":f'<circle cx="8" cy="8" r="3.4" fill="{D}"/>'}[lab]
     return f'<svg width="{size}" height="{size}" viewBox="0 0 16 16" aria-label="{lab}" style="flex:none">{body}</svg>'
@@ -67,7 +68,7 @@ def code_lines(n=None, cursor_msg=True):
 
 def titlebar(title="chrome_state.ex", path="lib/minga_editor/session"):
     caption = f'\n  <div style="position:absolute;left:0;right:0;text-align:center;pointer-events:none;font-size:12.5px"><span style="font-weight:600">{title}</span>  <span style="color:#8f8d88">{path}</span></div>' if title or path else ""
-    return f'''<div style="height:30px;flex:none;display:flex;align-items:center;gap:12px;padding:0 14px;background:#222329;border-bottom:1px solid rgba(255,255,255,0.06);position:relative">
+    return f'''<div style="height:30px;flex:none;display:flex;align-items:center;gap:12px;padding:0 14px;background:#222329;position:relative">
   <div style="display:flex;gap:8px"><span style="width:12px;height:12px;border-radius:6px;background:#ff5f57"></span><span style="width:12px;height:12px;border-radius:6px;background:#febc2e"></span><span style="width:12px;height:12px;border-radius:6px;background:#28c840"></span></div>
   <span style="font-family:'Instrument Serif',serif;font-style:italic;font-size:15px;color:#8f8d88">minga</span>{caption}
 </div>'''
@@ -80,11 +81,11 @@ def modeline(mode="NORMAL", modecol="#6cb8f5", modebg="rgba(26,149,242,0.22)", p
     {seg(f'<span style="color:#ecebe8;font-weight:600">{file}</span><span style="color:#6cb8f5">●</span>')}{sep()}
     {seg(f'{branch}<span>main</span><span style="color:#8f8d88">+11 −3</span>')}{sep()}
     {seg(f'{st("Working",13)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">editing chrome_state.ex</span><span style="color:#8f8d88">2/3</span>')}{sep()}
-    {seg(f'{st("Needs you",13)}<span style="color:{A}">Needs you</span><span style="color:#8f8d88;font-family:ui-monospace,monospace;font-size:11px">SPC a a</span>')}{sep()}
+    {seg(f'{st("Needs you",13)}<span style="color:{A}">Needs you</span><span style="color:#8f8d88;font-family:ui-monospace,monospace;font-size:11px">SPC a l</span>')}{sep()}
     {seg(f'<span style="color:{R}">1 error</span><span style="color:#8f8d88">·</span><span style="color:#c9c7c2">1 warning</span>')}'''
     if pending:
         left = f'''<span style="display:flex;align-items:center;padding:0 12px;height:100%;background:{modebg};color:{modecol};font-weight:700;font-size:11px;letter-spacing:0.04em">{mode}</span>{seg(f'<span style="font-family:ui-monospace,monospace;color:#ecebe8">{pending}</span><span style="color:#8f8d88">waiting for a key</span>')}'''
-    return f'''<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e">
+    return f'''<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e">
   {left}
   <span style="flex:1"></span>
   {seg('<span>Elixir</span>')}{sep()}{seg('<span style="font-family:ui-monospace,monospace;font-size:11.5px">240:31</span>')}{seg('<span style="color:#8f8d88">72%</span>','padding-right:14px')}
@@ -134,5 +135,5 @@ class Component extends DCLogic {
 </body>
 </html>
 '''
-NAV='''<div style="position:absolute;right:16px;top:40px;display:flex;gap:12px;font-size:11.5px;color:#6cb8f5;opacity:0.8"><a href="V4Edit.dc.html" style="color:#6cb8f5">Editing</a><a href="V4WhichKey.dc.html" style="color:#6cb8f5">SPC a</a><a href="V4Tasks.dc.html" style="color:#6cb8f5">Tasks</a></div>'''
+NAV='''<div style="position:absolute;right:16px;top:40px;display:flex;gap:12px;font-size:11.5px;color:#6cb8f5;opacity:0.8"><a href="V4Edit.dc.html" style="color:#6cb8f5">Editing</a><a href="V4WhichKey.dc.html" style="color:#6cb8f5">SPC a</a><a href="V4Tasks.dc.html" style="color:#6cb8f5">Agents</a></div>'''
 

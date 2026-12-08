@@ -81,20 +81,50 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
             "groups read like leaves: Title Case, no +",
             &assert_groups_read_like_leaves/1
           ),
-          Check.new("the Minga group reads Minga ›", &assert_group(&1, "a", "Minga")),
+          Check.new("the Agent group reads Agent ›", &assert_group(&1, "a", "Agent")),
+          Check.new("the optional Git group is absent with the stock keymap", fn model ->
+            refute(Enum.any?(model.which_key.entries, &(&1.key == "g")))
+            model
+          end),
           Check.new(
             "entries read in the designed sections",
             &assert_sections(&1, ["Groups", "Often", "More"])
           )
         ]
       ),
-      Entry.built("edit.visual",
+      Entry.built("edit.visual.single",
         reach: "1 v",
-        recognize:
-          &(&1.mode in [:visual, :visual_line, :visual_block] and not Model.transient_open?(&1)),
+        recognize: &visual_selection?(&1, :chars, 1),
         checks: [
-          Check.new("the mode pill says VISUAL", &assert_mode(&1, :visual)),
-          Check.new("the editor owns the keyboard", &assert_focus(&1, :editor)),
+          Check.new(
+            "one source character is selected",
+            &assert_visual(&1, "VISUAL", :chars, 1, {293, 21})
+          )
+        ]
+      ),
+      Entry.built("edit.visual.line",
+        reach: "1 0 V j j $",
+        recognize: &visual_selection?(&1, :lines),
+        checks: [
+          Check.new(
+            "three whole source lines are selected",
+            &assert_visual(&1, "V-LINE", :lines, 3, {295, 21})
+          )
+        ]
+      ),
+      Entry.built("edit.visual",
+        # Open and settle the real parser before closing two nearby clauses. Open folds off the caret intentionally have no chevron.
+        start: [open: true],
+        reach: "300G z c 304G z c 294G 0 21l z z v l l l l",
+        # A selection in the agent composer is the composer's scenario, not a file's.
+        recognize:
+          &(&1.mode in [:visual, :visual_line, :visual_block] and not Model.transient_open?(&1) and
+              not match?(%{surface: :agent}, &1.focus)),
+        checks: [
+          Check.new(
+            "five source characters are selected",
+            &assert_visual(&1, "VISUAL", :chars, 5, {293, 25})
+          ),
           Check.new(
             "modeline segments in design order, position as line:col",
             &(&1
@@ -103,8 +133,64 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
           )
         ]
       ),
+      Entry.built("edit.working.parallel",
+        start: [
+          rendering: :enabled,
+          minga: {:thinking, :in_file},
+          tasks: [{"Add tests for the usage-limit classifier", :needs_you}],
+          review_task: [id: "limits", title: "Update the usage limit"],
+          extra_review_tasks: [[id: "retry", title: "Add retry handling"]],
+          review_edits: [
+            Session.fixture_edit(
+              @search,
+              376,
+              ~S'"#{label} exited with code #{status}"',
+              ~S'"#{label} failed with exit code #{status}"',
+              EditSource.minga("limits", "exit-status")
+            ),
+            Session.fixture_edit(
+              @search,
+              380,
+              ~S'"#{label} timed out"' <> "}",
+              ~S'"#{label} timed out after #{div(@search_timeout_ms, 1000)} s"' <> "}",
+              EditSource.minga("retry", "guard")
+            )
+          ],
+          modeline_context: [
+            companion:
+              {"lib/ledger/search/companion.ex", "defmodule Ledger.Search.Companion do\nend\n"},
+            todos: [
+              %TodoItem{id: "1", description: "Inspect retry handling", status: :done},
+              %TodoItem{
+                id: "2",
+                description: "Update search error messages",
+                status: :in_progress
+              },
+              %TodoItem{id: "3", description: "Run the tests", status: :pending}
+            ]
+          ]
+        ],
+        reach: "esc 3 7 7 G 0 2 7 l z z",
+        recognize: &parallel_working?/1,
+        checks: [
+          Check.new(
+            "the editor keeps the keyboard while parallel agents work",
+            &assert_focus(&1, :editor)
+          ),
+          Check.new("each cursor chip shows its owning agent short goal label", fn model ->
+            labels =
+              model.window.minga_cursors
+              |> Enum.map(& &1.label)
+              |> Enum.sort()
+
+            assert labels == ["Add retry handling", "Update the usage limit"]
+            model
+          end)
+        ]
+      ),
       Entry.built("edit.working",
         start: [
+          rendering: :enabled,
           minga: {:thinking, :in_file},
           tasks: [{"Add tests for the usage-limit classifier", :needs_you}],
           review_task: [id: "limits", title: "Update the usage limit"],
@@ -112,17 +198,17 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
           review_edits: [
             Session.fixture_edit(
               @search,
-              380,
-              ~S'"#{label} timed out"',
-              ~S'"#{label} timed out after #{div(@search_timeout_ms, 1000)} s"',
-              EditSource.minga("limits", "guard")
-            ),
-            Session.fixture_edit(
-              @search,
               376,
               ~S'"#{label} exited with code #{status}"',
               ~S'"#{label} failed with exit code #{status}"',
               EditSource.minga("limits", "exit-status")
+            ),
+            Session.fixture_edit(
+              @search,
+              380,
+              ~S'"#{label} timed out"' <> "}",
+              ~S'"#{label} timed out after #{div(@search_timeout_ms, 1000)} s"' <> "}",
+              EditSource.minga("limits", "guard")
             ),
             Session.fixture_edit(@search, 37, "30_000", "20_000", :user)
           ],
@@ -165,12 +251,19 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
                        label: label
                      } = facts.minga
 
-              assert label =~ "Task: Update the usage limit"
+              assert label =~ "Agent: Update the usage limit"
               assert label =~ "step 2 of 3"
 
               model
             end
-          )
+          ),
+          Check.new("the real edit cursor names the working task", fn model ->
+            assert %{minga_cursor: %{title: "Update the usage limit", target: target}} =
+                     model.window
+
+            assert String.ends_with?(target, ":limits")
+            model
+          end)
         ]
       ),
       Entry.frontend("chrome.tooltip", "edit.working"),
@@ -330,6 +423,37 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
     model
   end
 
+  @spec visual_selection?(Model.t(), :chars | :lines, pos_integer() | nil) :: boolean()
+  defp visual_selection?(model, kind, count \\ nil)
+
+  defp visual_selection?(
+         %Model{
+           mode: :visual,
+           ui: %{status_bar: %{data: %{selection: %{mode: kind, size: size}}}}
+         } = model,
+         kind,
+         count
+       ) do
+    (is_nil(count) or count == size) and not Model.transient_open?(model)
+  end
+
+  defp visual_selection?(_model, _kind, _count), do: false
+
+  @spec assert_visual(
+          Model.t(),
+          String.t(),
+          :chars | :lines,
+          pos_integer(),
+          {non_neg_integer(), non_neg_integer()}
+        ) :: Model.t()
+  defp assert_visual(model, badge, kind, count, {line, col}) do
+    assert %{selection: %{mode: ^kind, size: ^count}, cursor: %{line: ^line, col: ^col}} =
+             model.ui.status_bar.data
+
+    assert %{text: ^badge} = Enum.find(Model.modeline_segments(model), &(&1.id == :mode))
+    model |> assert_mode(:visual) |> assert_focus(:editor)
+  end
+
   @doc "True for plain editing: the resting home view without Minga working in the file or a pending change."
   @spec plain?(Model.t()) :: boolean()
   def plain?(%Model{} = model) do
@@ -340,6 +464,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
         _other -> false
       end)
   end
+
+  @spec parallel_working?(Model.t()) :: boolean()
+  defp parallel_working?(%Model{window: %{minga_cursors: [_first, _second | _]}} = model),
+    do: working?(model)
+
+  defp parallel_working?(%Model{}), do: false
 
   @spec working?(Model.t()) :: boolean()
   defp working?(%Model{} = model) do

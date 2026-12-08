@@ -9,6 +9,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias Minga.Core.Plural
   alias Minga.Events.{BufferChangedEvent, BufferEvent}
   alias Minga.Session.ReviewIndex
+  alias Minga.RenderModel.AgentLabel
   alias Minga.RenderModel.Window, as: RenderWindow
   alias Minga.RenderModel.UI.StatusBar.Segment
   alias MingaAgent.Session.ConnectionTarget
@@ -26,6 +27,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.FoldMap
   alias MingaEditor.FocusOwner
   alias MingaEditor.Handlers.BufferRegistry
+  alias MingaEditor.Input
   alias MingaEditor.Layout
   alias MingaEditor.Mouse.Target.Text, as: TextTarget
   alias MingaEditor.PromptUI
@@ -49,7 +51,6 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @buffer_name "*minga-review*"
   @terminal_review_width 52
   @native_review_width 60
-  @empty_review_rows 10
 
   @type frame_labels :: {title :: String.t(), footer :: String.t(), keys :: String.t()}
 
@@ -223,8 +224,16 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     task = UIState.task_id(state.workspace.agent_ui)
 
     case source do
-      {:minga, ^task, _} -> refresh_for_source(state, :all)
-      _other -> refresh_for_source(state, buffer)
+      {:minga, ^task, _} ->
+        refresh_for_source(state, :all)
+
+      {:minga, _other_task, _} ->
+        if presentation(state) != nil,
+          do: refresh_for_source(state, :all),
+          else: refresh_for_source(state, buffer)
+
+      _other ->
+        refresh_for_source(state, buffer)
     end
   end
 
@@ -330,6 +339,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   @spec pending_source?(TaskReview.t(), refresh_source()) :: boolean()
   defp pending_source?(_review, :all), do: true
+
+  defp pending_source?(%TaskReview{multiple_agents?: true}, %BufferEvent{}), do: true
 
   defp pending_source?(review, %BufferEvent{buffer: buffer, path: path}) do
     pending_source?(review, buffer) or List.keymember?(review.decisions, path, 0)
@@ -563,7 +574,13 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     case mounted_review(workspace) do
       {review, {_, review_window, _, _, _}, _, _, _} ->
         {footer, keys} = ReviewPresentation.footer(review)
-        labels = %{review_window => {@buffer_name <> "  Review", footer, keys}}
+
+        frame_title =
+          if review.multiple_agents?,
+            do: @buffer_name <> " · " <> AgentLabel.short(review.title) <> "  Review",
+            else: @buffer_name <> "  Review"
+
+        labels = %{review_window => {frame_title, footer, keys}}
 
         with false <- empty_review?(review),
              {_, _, {id, buffer}} <- mounted_source(workspace),
@@ -813,7 +830,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @doc "Applies a decision key only to the offer actually shown in the focused Review."
+  @doc "Routes a captured decision key to a pending sequence, or applies it to the exact displayed Review offer."
   @spec decide_presented(State.t(), Window.id(), pos_integer(), pos_integer(), atom()) ::
           State.t()
   def decide_presented(state, window, generation, offer, command)
@@ -830,15 +847,41 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         {:ok, review_window} = Windows.fetch(state.workspace.windows, window)
 
         if Minga.Editing.mode(state) == :normal and
-             match?(%{surface: :editor}, FocusOwner.derive(state)) and
-             action_available?(review, view, review_window.fold_map, {:command, command}),
-           do: activate_decision(state, command),
+             match?(%{surface: :editor}, FocusOwner.derive(state)),
+           do: decide_editor_key(state, review, view, review_window, command),
            else: state
 
       _ ->
         state
     end
   end
+
+  @spec decide_editor_key(State.t(), TaskReview.t(), map(), Window.t(), atom()) :: State.t()
+  defp decide_editor_key(state, review, view, review_window, command) do
+    cond do
+      sequence_pending?(state) ->
+        # The frontend can capture a key before the frame acknowledging the preceding key arrives.
+        Input.Router.route_key(state, decision_key(command), 0)
+
+      action_available?(review, view, review_window.fold_map, {:command, command}) ->
+        activate_decision(state, command)
+
+      true ->
+        state
+    end
+  end
+
+  @spec sequence_pending?(State.t()) :: boolean()
+  defp sequence_pending?(state) do
+    Input.key_sequence_pending?(state) or Input.CUA.TUISpaceLeader.pending?(state) or
+      state.shell_runtime.state.whichkey.node != nil
+  end
+
+  @spec decision_key(atom()) :: non_neg_integer()
+  defp decision_key(:task_review_keep), do: ?y
+  defp decision_key(:task_review_reject), do: ?n
+  defp decision_key(:task_review_keep_all), do: ?Y
+  defp decision_key(:task_review_diff), do: ?=
 
   @doc "Rejects a decision command not accompanied by an exact semantic offer."
   @spec unwitnessed_decision(State.t()) :: State.t()
@@ -1720,26 +1763,29 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     files = Enum.reduce(Map.keys(path_buffers) ++ buffers, MapSet.new(), &MapSet.put(&2, &1))
 
     observed =
-      Enum.reduce(files, {[], unavailable}, fn buffer, acc ->
+      Enum.reduce(files, {[], unavailable, MapSet.new()}, fn buffer, acc ->
         observe_file(acc, buffer, path_buffers[buffer], review)
       end)
 
-    {offers, unavailable} = listed_offers(effect, files, observed)
-    TaskReview.refresh(review, offers, unavailable)
+    {offers, unavailable, pending_tasks} = listed_offers(effect, files, observed)
+
+    review
+    |> TaskReview.refresh(offers, unavailable)
+    |> TaskReview.with_multiple_agents(MapSet.size(pending_tasks) >= 2)
   end
 
   # Files the project's review index lists that neither the task's timeline nor an open buffer brought in, such as
   # files Minga changed before a restart that nobody has opened since. Opening one restores its marks from the
   # session store. A file with nothing of this task's in it is closed again, since the index covers every task.
   # The session's start runs the index when the session store is on (`MingaEditor.Session.Recovery`).
-  @typep inventory :: {[TaskReview.file_offer()], [Path.t()]}
+  @typep inventory :: {[TaskReview.file_offer()], [Path.t()], MapSet.t(String.t())}
 
   @spec listed_offers(t(), MapSet.t(Buffer.t()), inventory()) :: inventory()
   defp listed_offers(%__MODULE__{project_root: root} = effect, seen, observed)
        when is_binary(root) do
     seen_paths = MapSet.new(seen, &safe_file_path/1)
 
-    Enum.reduce(ReviewIndex.files(root), observed, fn path, acc ->
+    Enum.reduce(ReviewIndex.project_files(root), observed, fn path, acc ->
       if MapSet.member?(seen_paths, path), do: acc, else: listed_offer(acc, path, effect)
     end)
   end
@@ -1747,24 +1793,25 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp listed_offers(_effect, _seen, observed), do: observed
 
   @spec listed_offer(inventory(), Path.t(), t()) :: inventory()
-  defp listed_offer(observed, path, effect) do
+  defp listed_offer({offers, unavailable, pending_tasks} = observed, path, effect) do
     started? = Buffer.pid_for_file(path) == :not_found
 
     case find_file_buffer(path, effect.file_options) do
       {:ok, buffer} ->
+        pending_tasks = record_buffer_pending_tasks(pending_tasks, buffer)
+
         case observe_buffer(buffer, nil, effect.review) do
           {:ok, {_, _, {[], nil, {0, 0, _}}}} ->
             close_listed(buffer, started?)
-            observed
+            {offers, unavailable, pending_tasks}
 
           {:ok, offer} ->
             send(effect.editor, {:task_review_source_opened, effect.tab, buffer})
-            {offers, unavailable} = observed
-            {[offer | offers], unavailable}
+            {[offer | offers], unavailable, pending_tasks}
 
           _unavailable ->
             close_listed(buffer, started?)
-            observed
+            {offers, unavailable, pending_tasks}
         end
 
       {:error, _reason} ->
@@ -2007,12 +2054,23 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     do: {:task_review, review.task, tab(state), connection_target(state)}
 
   @spec observe_file(inventory(), Buffer.t(), Path.t() | nil, TaskReview.t()) :: inventory()
-  defp observe_file({offers, unavailable} = observed, buffer, path, review) do
+  defp observe_file({offers, unavailable, pending_tasks}, buffer, path, review) do
+    pending_tasks = record_buffer_pending_tasks(pending_tasks, buffer)
+
     case observe_buffer(buffer, path, review) do
-      {:ok, offer} -> {[offer | offers], unavailable}
-      {:unavailable, path} -> {offers, [path | unavailable]}
-      :skip -> observed
+      {:ok, offer} -> {[offer | offers], unavailable, pending_tasks}
+      {:unavailable, path} -> {offers, [path | unavailable], pending_tasks}
+      :skip -> {offers, unavailable, pending_tasks}
     end
+  end
+
+  @spec record_buffer_pending_tasks(MapSet.t(String.t()), Buffer.t()) :: MapSet.t(String.t())
+  defp record_buffer_pending_tasks(pending_tasks, buffer) do
+    buffer
+    |> Buffer.pending_task_ids()
+    |> Enum.reduce(pending_tasks, &MapSet.put(&2, &1))
+  catch
+    :exit, _reason -> pending_tasks
   end
 
   @spec observe_buffer(Buffer.t(), Path.t() | nil, TaskReview.t()) ::
@@ -2191,7 +2249,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     {id, windows} = Windows.allocate_id(state.workspace.windows)
     viewport = state.frontend.terminal_viewport
 
-    with {:ok, tree} <- review_split(state, windows.tree, anchor, id, empty_review?(review)),
+    with {:ok, tree} <- review_split(state, windows.tree, anchor, id),
          {:ok, buffer} <- start_buffer(state) do
       windows =
         windows
@@ -2209,12 +2267,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @spec review_split(State.t(), WindowTree.t(), Window.id(), Window.id(), boolean()) ::
+  # Review always opens in the sidebar before its file, whether or not it has anything to review.
+  @spec review_split(State.t(), WindowTree.t(), Window.id(), Window.id()) ::
           {:ok, WindowTree.t()} | :error
-  defp review_split(_state, tree, _anchor, id, true),
-    do: {:ok, WindowTree.bottom(tree, id, @empty_review_rows)}
-
-  defp review_split(state, tree, anchor, id, false),
+  defp review_split(state, tree, anchor, id),
     do:
       WindowTree.split(tree, anchor, :vertical, id, :before, {:capped_half, review_width(state)})
 
@@ -2229,27 +2285,23 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp empty_review?(%TaskReview{pending: [], unavailable: [], decisions: []}), do: true
   defp empty_review?(%TaskReview{}), do: false
 
-  @spec fit_review_split(State.t(), Window.id(), Window.id(), TaskReview.t()) :: State.t()
-  defp fit_review_split(state, parent, id, review) do
-    empty? = empty_review?(review)
-
+  @spec fit_review_split(State.t(), Window.id(), Window.id()) :: State.t()
+  defp fit_review_split(state, parent, id) do
     case presentation(state) do
-      {%TaskReview{} = prior, {_, ^id, old_parent, _, _}} ->
-        if empty? != empty_review?(prior) or (not empty? and old_parent != parent),
-          do: move_review_split(state, parent, id, empty?),
-          else: state
+      {%TaskReview{}, {_, ^id, old_parent, _, _}} when old_parent != parent ->
+        move_review_split(state, parent, id)
 
       _other ->
         state
     end
   end
 
-  @spec move_review_split(State.t(), Window.id(), Window.id(), boolean()) :: State.t()
-  defp move_review_split(state, parent, id, empty?) do
+  @spec move_review_split(State.t(), Window.id(), Window.id()) :: State.t()
+  defp move_review_split(state, parent, id) do
     windows = state.workspace.windows
 
     with {:ok, siblings} <- WindowTree.close(windows.tree, id),
-         {:ok, tree} <- review_split(state, siblings, parent, id, empty?) do
+         {:ok, tree} <- review_split(state, siblings, parent, id) do
       workspace = SessionState.set_windows(state.workspace, Windows.set_tree(windows, tree))
       Layout.invalidate(%{state | workspace: workspace})
     else
@@ -2284,7 +2336,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           {ReviewPresentation.node_id(), non_neg_integer()} | nil
         ) :: State.t()
   defp display(state, {buffer, window, parent, _, _} = pane, review, focus \\ true, anchor \\ nil) do
-    state = fit_review_split(state, parent, window, review)
+    state = fit_review_split(state, parent, window)
     {:ok, review_window} = Windows.fetch(state.workspace.windows, window)
 
     {prior, prior_view, prior_source, prior_version} =

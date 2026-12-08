@@ -62,9 +62,9 @@ defmodule Minga.Keymap.DefaultsTest do
     {~k(h a), :apropos},
     {~k(f o), :remote_find_file},
     # SPC a: everyday keys
-    {~k(a a), :agent_tasks},
-    {~k(a n), :agent_new_task},
-    {~k(a S n), :agent_new_session},
+    {~k(a l), :agent_tasks},
+    {~k(a n), :agent_new_session},
+    {~k(a t), :agent_new_task},
     {~k(a s), :agent_abort},
     {~k(a u), :undo_agent_session},
     {~k(a v), :toggle_agent_split},
@@ -94,8 +94,8 @@ defmodule Minga.Keymap.DefaultsTest do
 
   # Keys docs/design/keys.md retires: they do nothing and are gone from which-key.
   @retired [
-    ~k(a t),
     ~k(a P),
+    ~k(a a),
     ~k(a c),
     ~k(a Q),
     ~k(a o),
@@ -127,10 +127,10 @@ defmodule Minga.Keymap.DefaultsTest do
   ]
 
   @groups [
-    {~k(a), "Minga"},
+    {~k(a), "Agent"},
     {~k(a q), "Queue"},
     {~k(a x), "Context"},
-    {~k(a S), "Session"},
+    {~k(a S), "Agent"},
     {~k(f), "Files"},
     {~k(b), "Buffers"},
     {~k(w), "Windows"},
@@ -158,7 +158,7 @@ defmodule Minga.Keymap.DefaultsTest do
       end
     end
 
-    test "SPC a keeps about a dozen everyday keys and three groups" do
+    test "SPC a keeps its everyday keys to sixteen and three groups" do
       {:prefix, a_node} = Bindings.lookup(Defaults.leader_trie(), {?a, 0})
       children = Bindings.children(a_node)
 
@@ -166,9 +166,9 @@ defmodule Minga.Keymap.DefaultsTest do
       commands = for {_key, _label, :command} <- children, do: :command
 
       assert Enum.sort(groups) ==
-               Enum.sort([{{?q, 0}, "Queue"}, {{?x, 0}, "Context"}, {{?S, 0}, "Session"}])
+               Enum.sort([{{?q, 0}, "Queue"}, {{?x, 0}, "Context"}, {{?S, 0}, "Agent"}])
 
-      assert length(commands) in 10..14
+      assert length(commands) in 10..16
     end
 
     test "groups carry Title Case labels and never a leading +" do

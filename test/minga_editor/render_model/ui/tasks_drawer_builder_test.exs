@@ -4,9 +4,13 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
   use ExUnit.Case, async: true
 
   alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
+  alias MingaAgent.ShellRules.Rule
+  alias MingaAgent.ToolApproval.Offer
+  alias MingaAgent.ToolApproval
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
+  alias MingaAgent.Tools.SandboxPolicy.Access
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.RenderModel.UI.TasksDrawerBuilder
   alias MingaEditor.Shell.Traditional.Drawers
@@ -28,7 +32,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
 
       lines = for n <- 1..5_003, do: "+ line #{n}"
       bounded = TasksDrawerBuilder.bound(lines)
-      assert Enum.at(bounded, 5_000) == "… 3 more lines, in the conversation"
+      assert Enum.at(bounded, 5_000) == "… 3 more lines, in the agent view"
       assert Enum.at(bounded, 5_001) == nil
     end
 
@@ -66,8 +70,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert [
              %{
                title: title,
-               detail: ["Open the task to inspect its request."],
-               actions: [{"↩", "Open conversation"}],
+               detail: ["Open the agent to inspect its request."],
+               actions: [{"↩", "Open agent"}],
                approval_offer: 0
              }
            ] =
@@ -93,6 +97,132 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert diff.view == :list
     assert diff.key_offer == 0
     assert is_binary(TasksDrawerEncoder.encode_command(diff))
+  end
+
+  test "a task's shell jobs show beneath it with their state and a stop control, and are not counted as tasks" do
+    now = DateTime.utc_now()
+
+    job =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-2",
+        1,
+        %{command: "make build\nmake test", cwd: "/tmp", background?: true, timeout_secs: 30},
+        now
+      )
+
+    service =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-3",
+        1,
+        %{
+          command: "mix phx.server",
+          cwd: "/tmp",
+          background?: false,
+          timeout_secs: 30,
+          name: "web",
+          ready: %{pattern: "Running", port: nil}
+        },
+        now
+      )
+      |> MingaAgent.Session.JobLedger.Record.readiness(:ready)
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(self(), 0, title: "Build the API")
+      |> Tasks.observe(self(), {:status_changed, :tool_executing}, 1)
+      |> Tasks.observe(self(), {:jobs_changed, [job, service]}, 2)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+
+    model =
+      TasksDrawerBuilder.build(tasks, drawers, DateTime.to_unix(now, :millisecond), true, nil)
+
+    assert [
+             %{title: "Build the API", depth: 0},
+             %{
+               id: job_row,
+               title: "make build",
+               depth: 1,
+               words: "Job · job-2",
+               actions: [{"x", "Stop"}]
+             },
+             %{title: "web", depth: 1, words: "Service · ready · job-3", actions: [{"x", "Stop"}]}
+           ] = model.rows
+
+    assert {pid, %{id: "job-2"}} = TasksDrawerBuilder.job_for(tasks, job_row)
+    assert pid == self()
+    assert TasksDrawerBuilder.job_for(tasks, "t1") == nil
+    assert Tasks.counts(tasks) |> Map.values() |> Enum.sum() == 1
+    assert is_binary(TasksDrawerEncoder.encode_command(model))
+  end
+
+  test "a pending clarification offers Answer rather than approval or save-wait actions" do
+    {:ok, question} = MingaAgent.Question.new("Which language should I use?", ["Elixir", "Rust"])
+
+    target = %MingaAgent.Question.Target{
+      session_id: "session",
+      request_id: "request",
+      checkpoint_id: "checkpoint",
+      tool_call_id: "call"
+    }
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(self(), 0, title: "Build the API")
+      |> Tasks.observe(self(), {:question_requested, target, question}, 1)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    [row_id] = TasksDrawerBuilder.row_ids(tasks)
+    list = TasksDrawerBuilder.build(tasks, Drawers.select(drawers, row_id), 1, true, nil)
+
+    assert [
+             %{
+               state: :needs_you,
+               actions: [{"↩", "Answer"}, {"x", "Stop"}],
+               detail: ["Which language should I use?"],
+               approval_offer: 0
+             }
+           ] = list.rows
+  end
+
+  test "a shell request shows what it needs and the card's own actions" do
+    pid = spawn(fn -> :ok end)
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+
+    offer =
+      Offer.shell(
+        access: %Access{network: true},
+        reason: "read the PR",
+        rules: {:ok, [Rule.new(["gh", "pr"], %Access{network: true})]},
+        project_root: "/work/project"
+      )
+
+    approval =
+      Public.new(
+        Target.new("session-1", "request-1", "call-1"),
+        "shell",
+        %{"command" => "gh pr view 3"},
+        Preview.new(:command, "Run `gh pr view 3`?", ["$ gh pr view 3"]),
+        offer
+      )
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(pid, 0, title: "Read the PR")
+      |> Tasks.observe(pid, {:approval_pending, approval}, 1)
+
+    [row] = TasksDrawerBuilder.row_ids(tasks)
+    drawer = TasksDrawerBuilder.build(tasks, Drawers.select(drawers, row), 1, true, nil)
+
+    assert [%{detail: [_request, "Network access", "Why: read the PR"], actions: actions}] =
+             drawer.rows
+
+    assert [
+             {"y", "Approve once"},
+             {"l", "Trust `gh pr` with network for this session"},
+             {"a", "Always for this project"},
+             {"n", "Deny"} | _request_actions
+           ] = actions
   end
 
   test "list and Diff retain the distinguishing suffix of a long, representable approval" do
@@ -130,8 +260,51 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
           nil
         )
 
-      assert String.ends_with?(diff.view_title, path)
+      assert diff.view_title =~ "wants to write " <> path <> "\n"
+      assert diff.prompt == "Write #{path}?"
     end
+  end
+
+  test "a write too large to show whole keeps its own note of how many changed lines it leaves out" do
+    pid = spawn(fn -> :ok end)
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    path = "big.txt"
+    content = Enum.map_join(1..5_003, &"line #{&1}\n")
+
+    approval =
+      Public.new(
+        Target.new("session-1", "big", "call-1"),
+        "write_file",
+        %{"path" => path, "content" => content},
+        ToolApproval.build_write_preview(path, :absent, content)
+      )
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(pid, 0, title: "Write a big file")
+      |> Tasks.observe(pid, {:approval_pending, approval}, 1)
+
+    [row] = TasksDrawerBuilder.row_ids(tasks)
+    list = TasksDrawerBuilder.build(tasks, Drawers.select(drawers, row), 1, true, nil)
+
+    diff =
+      TasksDrawerBuilder.build(
+        tasks,
+        Drawers.show(Drawers.select(drawers, row), {:diff, row, list.key_offer}),
+        1,
+        true,
+        nil
+      )
+
+    assert Enum.count(diff.view_lines) == 5_000
+
+    assert Enum.take(diff.view_lines, -2) == [
+             "+line 4999",
+             "… 4 more changed lines are not shown"
+           ]
+
+    assert Enum.take(diff.view_numbers, -2) == [4_999, 0]
+    assert diff.view_title =~ "wants to create big.txt +5003\nnew file · 5003 lines"
   end
 
   test "a task that waits for you to save a file needs you, says which file, and offers only Open and Stop" do
@@ -149,9 +322,43 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
 
     assert [%{state: :needs_you, words: words, detail: [], actions: actions}] = drawer.rows
     assert words == "Needs you · Waiting for you to save lib/ledger.ex"
-    assert actions == [{"↩", "Open conversation"}, {"x", "Stop"}]
+    assert actions == [{"↩", "Open agent"}, {"x", "Stop"}]
     assert [{:needs_you, 1}] = drawer.counts
     assert is_binary(TasksDrawerEncoder.encode_command(drawer))
+  end
+
+  test "a long provider retry explanation cannot displace the actual countdown or state counts" do
+    waiting = self()
+    stopped = spawn(fn -> :ok end)
+    title = "Refactor the picker sources so every source owns its own fetch"
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(waiting, 0, title: title)
+      |> Tasks.observe(waiting, {:status_changed, :thinking}, 1)
+      |> Tasks.observe(
+        waiting,
+        {:retry_scheduled, 123_000, String.duplicate("provider overloaded ", 80)},
+        1
+      )
+      |> Tasks.follow(stopped, 0, title: "Rename the queue buffer")
+      |> Tasks.observe(stopped, {:status_changed, :thinking}, 1)
+      |> Tasks.observe(stopped, {:status_changed, :stopped}, 2)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+
+    id =
+      Enum.find(TasksDrawerBuilder.row_ids(tasks), fn id ->
+        TasksDrawerBuilder.entry_for(tasks, id).pid == waiting
+      end)
+
+    drawer = TasksDrawerBuilder.build(tasks, Drawers.select(drawers, id), 2_001, true, nil)
+
+    assert %{id: ^id, title: ^title, state: :waiting, words: words, actions: [{"r", "Retry now"}]} =
+             Minga.RenderModel.UI.TasksDrawer.selected(drawer)
+
+    assert words =~ "Waiting · retry in 121 s"
+    assert Map.new(drawer.counts) == %{waiting: 1, stopped: 1}
   end
 
   test "a provider failure far larger than a view line still builds and encodes" do
@@ -172,5 +379,198 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
 
     assert Enum.all?(output.view_lines, &(byte_size(&1) <= 16_384 + 3))
     assert is_binary(TasksDrawerEncoder.encode_command(output))
+  end
+
+  test "a background child sits beneath its parent with its state, activity, model and age" do
+    parent = spawn(fn -> :ok end)
+    child = spawn(fn -> :ok end)
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(parent, 0, title: "Fan out")
+      |> Tasks.follow(child, 0,
+        title: "Scout the parser",
+        parent: parent,
+        model: "openai:gpt-6.1-sol"
+      )
+      |> Tasks.observe(child, {:status_changed, :thinking}, 1_000)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    drawer = TasksDrawerBuilder.build(tasks, drawers, 61_000, true, nil)
+
+    assert [%{depth: 0, title: "Fan out"}, %{depth: 1} = row] = drawer.rows
+    assert %{title: "Scout the parser", state: :working, last?: true} = row
+    assert row.words =~ "openai:gpt-6.1-sol"
+    assert row.age != ""
+    assert is_binary(TasksDrawerEncoder.encode_command(drawer))
+  end
+
+  test "retained results preserve long text across reading rows and report omitted output" do
+    pid = self()
+    long = String.duplicate("α  β ", 4000) <> "exact tail"
+    tasks = Tasks.follow(Tasks.new(), pid, 0, title: "Run checks")
+
+    tasks =
+      Enum.reduce(0..5, tasks, fn index, acc ->
+        result = if index == 5, do: long, else: "result #{index}"
+
+        Tasks.observe(
+          acc,
+          pid,
+          {:tool_ended,
+           %MingaAgent.Event.ToolEnd{
+             tool_call_id: Integer.to_string(index),
+             name: "tool#{index}",
+             outcome: :complete,
+             result: result
+           }},
+          index
+        )
+      end)
+
+    {:ok, entry} = Tasks.fetch(tasks, pid)
+    assert entry.output_omitted?
+    assert [_, _, _, _, {"tool5", retained}] = MingaEditor.Agent.Tasks.Entry.outputs(entry)
+    lines = TasksDrawerBuilder.output_lines(entry)
+    refute "result 0" in lines
+    assert Enum.any?(lines, &String.contains?(&1, "omitted"))
+
+    displayed =
+      lines
+      |> Enum.drop_while(&(&1 != "$ tool5"))
+      |> tl()
+      |> Enum.take_while(&(&1 != ""))
+      |> Enum.join()
+
+    assert displayed == retained
+    assert String.ends_with?(displayed, "exact tail")
+    assert MingaEditor.Agent.TaskOutput.text(entry) =~ retained
+  end
+
+  test "native output keeps logical lines and terminal output wraps at its reported width without splitting graphemes" do
+    alias MingaEditor.Agent.TaskOutput
+    alias MingaEditor.Agent.Tasks.Entry
+
+    grapheme = "e\u0301"
+    result = String.duplicate(grapheme, 81)
+    entry = Entry.new(self(), 1, 0)
+    entry = Entry.observe(entry, {:error, result}, 1)
+
+    assert [{"Failure:", []}, {^result, []}] = TaskOutput.rows(entry)
+
+    for width <- [76, 116] do
+      [{"Failure:", []} | rows] = TaskOutput.rows(entry, nil, width)
+      lines = Enum.map(rows, &elem(&1, 0))
+      assert Enum.join(lines) == result
+      assert Enum.all?(lines, &(String.length(&1) <= width))
+      assert Enum.flat_map(lines, &String.graphemes/1) == String.graphemes(result)
+    end
+  end
+
+  test "five newline-heavy retained results still encode with each final text intact" do
+    pid = self()
+    tasks = Tasks.follow(Tasks.new(), pid, 0, title: "Run checks")
+
+    tasks =
+      Enum.reduce(1..5, tasks, fn index, acc ->
+        result = String.duplicate("\n", 16_000) <> "tail #{index}"
+
+        Tasks.observe(
+          acc,
+          pid,
+          {:tool_ended,
+           %MingaAgent.Event.ToolEnd{
+             tool_call_id: Integer.to_string(index),
+             name: "shell",
+             outcome: :complete,
+             result: result
+           }},
+          index
+        )
+      end)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    [row] = TasksDrawerBuilder.row_ids(tasks)
+    output = TasksDrawerBuilder.build(tasks, Drawers.show(drawers, {:output, row}), 6, true, nil)
+    for index <- 1..5, do: assert("tail #{index}" in output.view_lines)
+    assert is_binary(TasksDrawerEncoder.encode_command(output))
+  end
+
+  test "remote host attribution matches Batch10 rules for remote tasks, mixed subagent trees, and local-only trees" do
+    parent = spawn(fn -> :ok end)
+    remote_child = spawn(fn -> :ok end)
+    local_child = spawn(fn -> :ok end)
+    standalone_remote = spawn(fn -> :ok end)
+    standalone_local = spawn(fn -> :ok end)
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(parent, 0, title: "Refactor router", session_id: "parent-1")
+      |> Tasks.observe(parent, {:status_changed, :thinking}, 1)
+      |> Tasks.follow(remote_child, 2,
+        parent: parent,
+        session_id: "remote-1",
+        title: "Run Linux tests",
+        model: "claude-sonnet-4-6",
+        host: "basement",
+        spawn: %{
+          child_id: "agent-1",
+          call: {"r", "1", "t"},
+          session_id: "remote-1",
+          brief: "Run",
+          result: nil
+        }
+      )
+      |> Tasks.observe(remote_child, {:status_changed, :thinking}, 3)
+      |> Tasks.follow(local_child, 4,
+        parent: parent,
+        session_id: "local-1",
+        title: "Edit local config",
+        model: "claude-sonnet-4-6",
+        spawn: %{
+          child_id: "agent-2",
+          call: {"r", "1", "t"},
+          session_id: "local-1",
+          brief: "Edit",
+          result: nil
+        }
+      )
+      |> Tasks.observe(local_child, {:status_changed, :thinking}, 5)
+      |> Tasks.follow(standalone_remote, 6,
+        session_id: "remote-top",
+        title: "Remote top task",
+        host: "basement"
+      )
+      |> Tasks.observe(standalone_remote, {:status_changed, :thinking}, 7)
+      |> Tasks.follow(standalone_local, 8,
+        session_id: "local-top",
+        title: "Local top task"
+      )
+      |> Tasks.observe(standalone_local, {:status_changed, :thinking}, 9)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    model = TasksDrawerBuilder.build(tasks, drawers, 10, true, nil)
+
+    by_title = Map.new(model.rows, &{&1.title, &1.words})
+
+    # Local parent in a mixed tree stays free of host tag.
+    refute String.contains?(by_title["Refactor router"], "local")
+    refute String.contains?(by_title["Refactor router"], "basement")
+
+    # Remote subagent appends "· basement"; local sibling in mixed tree appends "· local".
+    assert String.ends_with?(by_title["Run Linux tests"], "claude-sonnet-4-6 · basement")
+    assert String.ends_with?(by_title["Edit local config"], "claude-sonnet-4-6 · local")
+
+    # Top-level remote task appends "· on basement"; local-only top task has zero host tag.
+    assert String.ends_with?(by_title["Remote top task"], "on basement")
+    refute String.contains?(by_title["Local top task"], "local")
+    refute String.contains?(by_title["Local top task"], "on ")
+
+    # Filtering by host name returns matching remote rows.
+    filtered_drawers = Drawers.filter_tasks(drawers, "basement", nil)
+    filtered = TasksDrawerBuilder.build(tasks, filtered_drawers, 10, true, nil)
+    filtered_titles = Enum.map(filtered.rows, & &1.title)
+    assert "Run Linux tests" in filtered_titles
+    assert "Remote top task" in filtered_titles
   end
 end

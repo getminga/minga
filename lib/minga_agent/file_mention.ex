@@ -16,12 +16,13 @@ defmodule MingaAgent.FileMention do
   ## Resolution
 
   Each `@path` is:
-  1. Resolved relative to the project root
+  1. Resolved relative to the project root, with the same containment checks for files and folders
   2. Read from disk
-  3. Prepended to the prompt as a fenced code block with the file path
+  3. Prepended to the prompt as a fenced block
 
-  If any mentioned file does not exist, resolution fails with an error
-  message listing the missing files.
+  A file mention is replaced by the file's contents. A folder mention, with or without a trailing `/`, stays in the text and attaches the folder's top-level listing (files and subfolders, honouring ignore rules, at most 100 entries and then a "+N more" line), not file contents; the agent reads the files it needs with its own tools.
+
+  If any mentioned path does not exist or lies outside the project, resolution fails with an error message listing them.
   """
 
   @typedoc "A single extracted mention: the file path and its grapheme-column range in the text."
@@ -33,34 +34,13 @@ defmodule MingaAgent.FileMention do
           optional(:stop) => non_neg_integer()
         }
 
-  @typedoc "Completion state with shared navigation fields. Composer-specific fields are preserved by navigation."
-  @type completion :: %{
-          required(:prefix) => String.t(),
-          required(:all_files) => [String.t()],
-          required(:candidates) => [String.t()],
-          required(:selected) => non_neg_integer(),
-          required(:anchor_line) => non_neg_integer(),
-          required(:anchor_col) => non_neg_integer(),
-          optional(atom()) => term()
-        }
-
   alias Minga.Project.Root
   alias MingaAgent.ModelSelection
+  alias MingaAgent.Tools.DirectoryListing
   alias ReqLLM.Message.ContentPart
 
-  @max_candidates 50
   @max_file_size 256 * 1024
-  @max_image_size 5 * 1024 * 1024
-
-  @image_extensions ~w(.png .jpg .jpeg .gif .webp)
-
-  @image_media_types %{
-    ".png" => "image/png",
-    ".jpg" => "image/jpeg",
-    ".jpeg" => "image/jpeg",
-    ".gif" => "image/gif",
-    ".webp" => "image/webp"
-  }
+  @max_folder_entries 100
 
   # ── Extraction ──────────────────────────────────────────────────────────────
 
@@ -201,10 +181,7 @@ defmodule MingaAgent.FileMention do
 
   @doc "Returns true if the path has an image file extension."
   @spec image_path?(String.t()) :: boolean()
-  def image_path?(path) do
-    ext = path |> Path.extname() |> String.downcase()
-    ext in @image_extensions
-  end
+  def image_path?(path), do: MingaAgent.ImageInput.image_path?(path)
 
   @spec resolve_all([mention()], String.t(), Root.t()) ::
           {:ok, String.t()} | {:ok, [ContentPart.t()]} | {:error, String.t()}
@@ -220,7 +197,9 @@ defmodule MingaAgent.FileMention do
       has_images =
         Enum.any?(results, fn {_path, result} -> match?({:ok, {:image, _, _, _}}, result) end)
 
-      body = remove_mentions(text, mentions)
+      # A folder mention stays in the text; only file mentions become their contents.
+      folders = for {path, {:ok, {:folder, _listing}}} <- results, into: MapSet.new(), do: path
+      body = remove_mentions(text, Enum.reject(mentions, &MapSet.member?(folders, &1.path)))
 
       if has_images do
         build_multimodal_parts(results, body)
@@ -230,24 +209,49 @@ defmodule MingaAgent.FileMention do
     end
   end
 
-  @spec resolve_mention(mention(), Root.t()) ::
-          {String.t(),
+  @typep resolved ::
            {:ok, String.t()}
+           | {:ok, {:folder, String.t()}}
            | {:ok, {:image, binary(), String.t(), non_neg_integer()}}
-           | {:error, String.t()}}
+           | {:error, String.t()}
+
+  @spec resolve_mention(mention(), Root.t()) :: {String.t(), resolved()}
   defp resolve_mention(%{path: path}, root) do
-    case Root.resolve_file(root, path) do
+    case Root.resolve_file(root, resolvable(path)) do
       {:ok, abs_path} -> {path, read_mention(path, abs_path)}
       {:error, reason} -> {path, {:error, resolution_error(reason)}}
     end
   end
 
-  @spec read_mention(String.t(), String.t()) ::
-          {:ok, String.t()}
-          | {:ok, {:image, binary(), String.t(), non_neg_integer()}}
-          | {:error, String.t()}
+  # `@design/boards/` names the same folder as `@design/boards`.
+  @spec resolvable(String.t()) :: String.t()
+  defp resolvable(path) do
+    case String.trim_trailing(path, "/") do
+      "" -> path
+      trimmed -> trimmed
+    end
+  end
+
+  @spec read_mention(String.t(), String.t()) :: resolved()
   defp read_mention(path, abs_path) do
-    if image_path?(path), do: read_image_safe(abs_path), else: read_file_safe(abs_path)
+    cond do
+      File.dir?(abs_path) -> list_folder(abs_path)
+      image_path?(path) -> read_image_safe(abs_path)
+      true -> read_file_safe(abs_path)
+    end
+  end
+
+  @spec list_folder(String.t()) :: {:ok, {:folder, String.t()}} | {:error, String.t()}
+  defp list_folder(abs_path) do
+    case File.ls(abs_path) do
+      {:ok, entries} ->
+        {lines, more} = DirectoryListing.top_level(abs_path, entries, @max_folder_entries)
+        lines = if more > 0, do: Enum.concat(lines, ["+#{more} more"]), else: lines
+        {:ok, {:folder, Enum.join(lines, "\n")}}
+
+      {:error, reason} ->
+        {:error, "#{reason}"}
+    end
   end
 
   @spec resolution_error(Root.file_error()) :: String.t()
@@ -276,13 +280,9 @@ defmodule MingaAgent.FileMention do
 
   defp resolution_error(reason), do: "cannot resolve path (#{reason})"
 
-  @spec build_text_prompt([{String.t(), {:ok, String.t()}}], String.t()) :: {:ok, String.t()}
+  @spec build_text_prompt([{String.t(), resolved()}], String.t()) :: {:ok, String.t()}
   defp build_text_prompt(results, body) do
-    context_blocks =
-      Enum.map_join(results, "\n\n", fn {path, {:ok, content}} ->
-        ext = Path.extname(path) |> String.trim_leading(".")
-        "Contents of #{path}:\n```#{ext}\n#{content}\n```"
-      end)
+    context_blocks = Enum.map_join(results, "\n\n", &context_block/1)
 
     prompt = context_blocks <> "\n\n" <> String.trim(body)
     {:ok, prompt}
@@ -300,10 +300,7 @@ defmodule MingaAgent.FileMention do
     text_parts =
       results
       |> Enum.reject(fn {_path, result} -> match?({:ok, {:image, _, _, _}}, result) end)
-      |> Enum.map(fn {path, {:ok, content}} ->
-        ext = Path.extname(path) |> String.trim_leading(".")
-        "Contents of #{path}:\n```#{ext}\n#{content}\n```"
-      end)
+      |> Enum.map(&context_block/1)
 
     # Build image parts
     image_parts =
@@ -329,30 +326,37 @@ defmodule MingaAgent.FileMention do
     {:ok, parts}
   end
 
+  @spec context_block({String.t(), {:ok, String.t() | {:folder, String.t()}}}) :: String.t()
+  defp context_block({path, {:ok, {:folder, listing}}}) do
+    folder = String.trim_trailing(path, "/") <> "/"
+
+    "Top level of folder #{folder} (read the files you need with your tools):\n```\n#{listing}\n```"
+  end
+
+  defp context_block({path, {:ok, content}}) do
+    ext = Path.extname(path) |> String.trim_leading(".")
+    "Contents of #{path}:\n```#{ext}\n#{content}\n```"
+  end
+
   @spec read_image_safe(String.t()) ::
           {:ok, {:image, binary(), String.t(), non_neg_integer()}} | {:error, String.t()}
   defp read_image_safe(path) do
-    ext = path |> Path.extname() |> String.downcase()
-    media_type = Map.get(@image_media_types, ext, "image/png")
+    case MingaAgent.ImageInput.read(path) do
+      {:ok, image} ->
+        {:ok, {:image, image.bytes, image.media_type, image.byte_size}}
 
-    case File.stat(path) do
-      {:ok, %{type: :regular, size: size}} when size > @max_image_size ->
-        {:error, "image too large (#{div(size, 1024)}KB, max #{div(@max_image_size, 1024)}KB)"}
+      {:error, {:too_large, size}} ->
+        max = MingaAgent.ImageInput.max_bytes()
+        {:error, "image too large (#{div(size, 1024)}KB, max #{div(max, 1024)}KB)"}
 
-      {:ok, %{type: :regular, size: size}} ->
-        case File.read(path) do
-          {:ok, data} -> {:ok, {:image, data, media_type, size}}
-          {:error, reason} -> {:error, "#{reason}"}
-        end
+      {:error, :unsupported} ->
+        {:error, "not a PNG, JPEG, GIF or WebP image"}
 
-      {:ok, %{type: type}} ->
-        {:error, "not a regular file (#{type})"}
-
-      {:error, :enoent} ->
+      {:error, :not_found} ->
         {:error, "file not found"}
 
-      {:error, reason} ->
-        {:error, "#{reason}"}
+      {:error, {:unreadable, reason}} ->
+        {:error, reason}
     end
   end
 
@@ -409,128 +413,4 @@ defmodule MingaAgent.FileMention do
       before <> after_trimmed
     end)
   end
-
-  # ── Completion ──────────────────────────────────────────────────────────────
-
-  @doc """
-  Creates a new completion state from the current file list.
-
-  `anchor_line` and `anchor_col` mark where the `@` was typed so the
-  completion popup knows where to render and where to insert the result.
-  """
-  @spec new_completion([String.t()], non_neg_integer(), non_neg_integer()) :: completion()
-  def new_completion(all_files, anchor_line, anchor_col) do
-    candidates = Enum.take(all_files, @max_candidates)
-
-    %{
-      prefix: "",
-      all_files: all_files,
-      candidates: candidates,
-      selected: 0,
-      anchor_line: anchor_line,
-      anchor_col: anchor_col
-    }
-  end
-
-  @doc "Updates the prefix and re-filters candidates."
-  @spec update_prefix(completion(), String.t()) :: completion()
-  def update_prefix(completion, new_prefix) do
-    filtered = filter_files(completion.all_files, new_prefix)
-    candidates = Enum.take(filtered, @max_candidates)
-    selected = min(completion.selected, max(Enum.count(candidates) - 1, 0))
-
-    %{completion | prefix: new_prefix, candidates: candidates, selected: selected}
-  end
-
-  @doc "Moves selection down (wraps around)."
-  @spec select_next(completion()) :: completion()
-  def select_next(%{candidates: []} = c), do: c
-
-  def select_next(%{candidates: candidates, selected: sel} = c) do
-    %{c | selected: rem(sel + 1, Enum.count(candidates))}
-  end
-
-  @doc "Moves selection up (wraps around)."
-  @spec select_prev(completion()) :: completion()
-  def select_prev(%{candidates: []} = c), do: c
-
-  def select_prev(%{candidates: candidates, selected: sel} = c) do
-    total = Enum.count(candidates)
-    %{c | selected: rem(sel - 1 + total, total)}
-  end
-
-  @doc "Returns the currently selected candidate path, or nil if none."
-  @spec selected_path(completion()) :: String.t() | nil
-  def selected_path(%{candidates: [], selected: _}), do: nil
-  def selected_path(%{candidates: candidates, selected: sel}), do: Enum.at(candidates, sel)
-
-  @spec filter_files([String.t()], String.t()) :: [String.t()]
-  defp filter_files(files, "") do
-    files
-  end
-
-  defp filter_files(files, prefix) do
-    lower = String.downcase(prefix)
-
-    files
-    |> Enum.flat_map(&candidate_rank(&1, lower))
-    |> Enum.sort_by(fn {rank, path} -> {rank, path} end)
-    |> Enum.map(fn {_rank, path} -> path end)
-  end
-
-  @spec candidate_rank(String.t(), String.t()) :: [{non_neg_integer(), String.t()}]
-  defp candidate_rank(path, lower_prefix) do
-    lower_path = String.downcase(path)
-    basename = Path.basename(lower_path)
-
-    case path_rank(lower_path, basename, lower_prefix) do
-      nil -> []
-      rank -> [{rank, path}]
-    end
-  end
-
-  @spec path_rank(String.t(), String.t(), String.t()) :: non_neg_integer() | nil
-  defp path_rank(lower_path, _basename, lower_prefix)
-       when lower_path == lower_prefix,
-       do: 0
-
-  defp path_rank(_lower_path, basename, lower_prefix)
-       when basename == lower_prefix,
-       do: 1
-
-  defp path_rank(lower_path, _basename, lower_prefix) do
-    path_rank_by_match(lower_path, lower_prefix)
-  end
-
-  @spec path_rank_by_match(String.t(), String.t()) :: non_neg_integer() | nil
-  defp path_rank_by_match(lower_path, lower_prefix) do
-    basename = Path.basename(lower_path)
-
-    case {String.starts_with?(lower_path, lower_prefix),
-          String.starts_with?(basename, lower_prefix), String.contains?(lower_path, lower_prefix),
-          subsequence?(lower_prefix, lower_path)} do
-      {true, _, _, _} -> 2
-      {_, true, _, _} -> 3
-      {_, _, true, _} -> 4
-      {_, _, _, true} -> 5
-      _ -> nil
-    end
-  end
-
-  @spec subsequence?(String.t(), String.t()) :: boolean()
-  defp subsequence?("", _text), do: true
-  defp subsequence?(_needle, ""), do: false
-
-  defp subsequence?(needle, text) do
-    needle
-    |> String.graphemes()
-    |> do_subsequence?(String.graphemes(text))
-  end
-
-  @spec do_subsequence?([String.t()], [String.t()]) :: boolean()
-  defp do_subsequence?([], _text), do: true
-  defp do_subsequence?(_needle, []), do: false
-
-  defp do_subsequence?([char | needle], [char | text]), do: do_subsequence?(needle, text)
-  defp do_subsequence?(needle, [_char | text]), do: do_subsequence?(needle, text)
 end

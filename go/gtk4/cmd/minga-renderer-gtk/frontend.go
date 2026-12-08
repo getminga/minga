@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"slices"
 	"strings"
 
@@ -81,9 +82,7 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 		overlays: gtk.NewFixed(),
 	}
 	f.window.SetTitle("Minga")
-	header := gtk.NewHeaderBar()
-	header.SetShowTitleButtons(true)
-	f.window.SetTitlebar(header)
+	f.installWindowFrame(os.Getenv("XDG_CURRENT_DESKTOP"))
 	f.window.SetDefaultSize(1120, 720)
 	f.root = gtk.NewOverlay()
 	shell := gtk.NewBox(gtk.OrientationVertical, 0)
@@ -383,6 +382,10 @@ func (f *frontend) publishScene(candidate *frame.Candidate) {
 		if !mounted || review {
 			p.endDrag()
 			f.fixed.Remove(p.view)
+			f.fixed.Remove(p.chip)
+			for _, extra := range p.extraChips {
+				f.fixed.Remove(extra.button)
+			}
 			delete(f.panes, id)
 		}
 	}
@@ -396,6 +399,7 @@ func (f *frontend) publishScene(candidate *frame.Candidate) {
 			p = f.newPane(id)
 			f.panes[id] = p
 			f.fixed.Put(p.view, 0, 0)
+			f.fixed.Put(p.chip, 0, 0)
 		}
 		p.publish(window, f.scene.Rows[id], f.scene.Semantics[id], f.scene.Gutters[id], f.scene.presentations[id], candidate.Updates[id].ScrollReset || candidate.Keyframe)
 		if label := window.FileIdentity; label.Flags&protocol.FileIdentityFocused != 0 && label.Basename != "" {
@@ -483,6 +487,10 @@ func (f *frontend) applyFocus() {
 		root, target = review.view, review.view
 	} else if conversation := f.conversationFocus(); conversation != nil {
 		ui := f.chromeView.conversation
+		if ui.question != nil && conversation == ui.question.clip {
+			f.focusInput(conversation, conversation)
+			return
+		}
 		f.focusInput(conversation, conversation, ui.headerClip, ui.scroll, ui.footerClip)
 		return
 	} else if pane := f.panes[uint16(owner.WindowID)]; pane != nil {

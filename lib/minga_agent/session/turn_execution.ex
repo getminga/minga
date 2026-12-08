@@ -12,14 +12,22 @@ defmodule MingaAgent.Session.TurnExecution do
   alias MingaAgent.Question.Pending, as: PendingQuestion
   alias MingaAgent.Question.Target, as: QuestionTarget
   alias MingaAgent.Tool.Output.Reference
+  alias MingaAgent.ShellRules
+  alias MingaAgent.ShellRules.Rule
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
+  alias MingaAgent.Tools.SandboxPolicy
+  alias MingaAgent.Tools.SandboxPolicy.Access
 
   @typedoc "Execution mode, independent of whether a provider turn is active."
   @type mode :: :exec | :plan
 
   @typedoc "Tool trust lifetime."
   @type trust_scope :: :session | :turn
+
+  @typedoc "Why a queued message cannot move back into the composer."
+  @type recall_refusal :: :queue_content_not_recallable | :queued_images_not_recallable
 
   @typedoc "Prompt content admitted to steering and follow-up queues."
   @type content :: String.t() | [ReqLLM.Message.ContentPart.t()]
@@ -95,13 +103,21 @@ defmodule MingaAgent.Session.TurnExecution do
   @type display_status :: status() | :approval_waiting
 
   @typedoc "Supported approval response."
-  @type approval_decision :: :approve | :approve_session | :approve_turn | :reject
+  @type approval_decision :: Offer.decision()
+
+  @typedoc """
+  How a shell approval is judged against trust rules.
+
+  `nil` means rules do not apply (the sandbox is off, approval is `:all`, or a per-tool permission decides), and only tool-name and exact-command trust count, as before rules existed. Otherwise `access` is the normalized access the command runs with and `project_rules` the rules saved for the project.
+  """
+  @type rule_context :: %{access: Access.t(), project_rules: [Rule.t()]} | nil
 
   @typedoc "Canonical turn execution state."
   @type t :: %__MODULE__{
           mode: mode(),
           phase: phase(),
           trust_levels: %{String.t() => trust_scope()},
+          trust_generations: %{String.t() => SandboxPolicy.generation()},
           pending_auto_approvals: %{String.t() => trust_scope()},
           next_prompt_id: pos_integer(),
           steering_queue: [queued_input()],
@@ -111,9 +127,12 @@ defmodule MingaAgent.Session.TurnExecution do
           boundaries: %{String.t() => EditBoundary.t()}
         }
 
+  @shell_access_key_prefix "shell+access:"
+
   defstruct mode: :exec,
             phase: :idle,
             trust_levels: %{},
+            trust_generations: %{},
             pending_auto_approvals: %{},
             next_prompt_id: 1,
             steering_queue: [],
@@ -346,22 +365,42 @@ defmodule MingaAgent.Session.TurnExecution do
 
   def interrupt_question(%__MODULE__{}), do: :no_question
 
-  @doc "Resolves the matching pending approval and restores the active runtime phase."
-  @spec resolve_approval(t(), String.t(), approval_decision()) ::
-          {:ok, ToolApproval.t(), t()} | {:error, :approval_not_found | :no_pending_approval}
+  @doc """
+  Resolves the matching pending approval and restores the active runtime phase.
+
+  `generation` is the current sandbox policy generation. A card shown under another generation is not resolved (`:policy_changed`) unless the answer is `:reject`: what it showed, and what it would grant, no longer describe the settings commands run under.
+  """
+  @spec resolve_approval(t(), String.t(), approval_decision(), SandboxPolicy.generation() | nil) ::
+          {:ok, ToolApproval.t(), t()}
+          | {:error,
+             :approval_not_found | :no_pending_approval | :decision_not_offered | :policy_changed}
+  def resolve_approval(execution, approval_id, decision, generation \\ nil)
+
   def resolve_approval(
         %__MODULE__{
           phase: {:active, activity, %ToolApproval{} = approval, error}
         } = execution,
         approval_id,
-        decision
+        decision,
+        generation
       )
-      when is_binary(approval_id) and
-             decision in [:approve, :approve_session, :approve_turn, :reject] do
-    resolve_matching_approval(execution, activity, approval, error, approval_id, decision)
+      when is_binary(approval_id) and is_atom(decision) do
+    cond do
+      approval.tool_call_id != approval_id ->
+        {:error, :approval_not_found}
+
+      decision != :reject and approval.policy_generation not in [nil, generation] ->
+        {:error, :policy_changed}
+
+      Offer.offered?(approval.offer, decision) ->
+        resolve_matching_approval(execution, activity, approval, error, approval_id, decision)
+
+      true ->
+        {:error, :decision_not_offered}
+    end
   end
 
-  def resolve_approval(%__MODULE__{}, _approval_id, _decision),
+  def resolve_approval(%__MODULE__{}, _approval_id, _decision, _generation),
     do: {:error, :no_pending_approval}
 
   @doc "Records a trusted approval, or rejects it outside an admitted turn."
@@ -533,6 +572,7 @@ defmodule MingaAgent.Session.TurnExecution do
           | :prompt_queue_full
           | :invalid_queue_text
           | :queue_content_not_recallable
+          | :queued_images_not_recallable
 
   @doc "Changes a single pending entry at the displayed revision without moving other inputs."
   @spec change_queued_input(t(), pos_integer(), pos_integer(), queued_edit()) ::
@@ -883,7 +923,7 @@ defmodule MingaAgent.Session.TurnExecution do
   end
 
   @spec recall_inputs([queued_input()], [iodata()], [[DraftSnapshot.attachment()]]) ::
-          {:ok, iodata(), [DraftSnapshot.attachment()]} | {:error, :queue_content_not_recallable}
+          {:ok, iodata(), [DraftSnapshot.attachment()]} | {:error, recall_refusal()}
   defp recall_inputs([], text, attachments),
     do:
       {:ok, text |> Enum.reverse() |> Enum.intersperse("\n\n"),
@@ -897,14 +937,24 @@ defmodule MingaAgent.Session.TurnExecution do
   end
 
   @spec recall_editable_text(queued_source(), content(), [DraftSnapshot.attachment()]) ::
-          {:ok, iodata()} | {:error, :queue_content_not_recallable}
-  defp recall_editable_text(source, _content, _attachments) when is_binary(source),
-    do: {:ok, source}
+          {:ok, iodata()} | {:error, recall_refusal()}
+  # A queued message with images keeps them only in its content; its source has their
+  # labels. Moving it into the composer would leave the labels without the images, so it
+  # stays queued, where it still sends with them.
+  defp recall_editable_text(source, content, _attachments) when is_binary(source) do
+    if carries_image?(content), do: {:error, :queued_images_not_recallable}, else: {:ok, source}
+  end
 
   defp recall_editable_text(true, text, []), do: {:ok, text}
 
   defp recall_editable_text(nil, content, attachments),
     do: recall_editable_text(content, attachments)
+
+  @spec carries_image?(content()) :: boolean()
+  defp carries_image?(parts) when is_list(parts),
+    do: Enum.any?(parts, &match?(%ReqLLM.Message.ContentPart{type: :image}, &1))
+
+  defp carries_image?(_text), do: false
 
   @spec recall_editable_text(content(), [DraftSnapshot.attachment()]) ::
           {:ok, iodata()} | {:error, :queue_content_not_recallable}
@@ -925,8 +975,8 @@ defmodule MingaAgent.Session.TurnExecution do
 
   defp recall_editable_text(_content, _attachments), do: {:error, :queue_content_not_recallable}
 
-  @spec recalled_text({:ok, [binary()]} | {:error, :queue_content_not_recallable}) ::
-          {:ok, iodata()} | {:error, :queue_content_not_recallable}
+  @spec recalled_text({:ok, [binary()]} | {:error, recall_refusal()}) ::
+          {:ok, iodata()} | {:error, recall_refusal()}
   defp recalled_text({:ok, reversed}), do: {:ok, Enum.reverse(reversed)}
   defp recalled_text({:error, _reason} = error), do: error
 
@@ -1177,6 +1227,35 @@ defmodule MingaAgent.Session.TurnExecution do
   def finish_completion(%__MODULE__{}),
     do: {:error, :invalid_phase}
 
+  @doc """
+  Ends a turn's completion without starting its queued prompts, so a compaction can run before the conversation goes on.
+
+  The turn goes idle and keeps both queues and its turn trust: a turn that resumes after the compaction keeps what it was trusted with, and `release_queue/1` starts the queued prompts once the compaction settles.
+  """
+  @spec hold_completion(t()) :: {:ok, t()} | {:error, :invalid_phase}
+  def hold_completion(%__MODULE__{phase: {:active, :completion, nil, _error}} = execution),
+    do: {:ok, %{execution | phase: :idle, pending_auto_approvals: %{}}}
+
+  def hold_completion(%__MODULE__{}), do: {:error, :invalid_phase}
+
+  @doc "Starts the prompts an idle turn holds in its queues, as `finish_completion/1` would have, and clears its turn trust."
+  @spec release_queue(t()) ::
+          {:idle, t()} | {:send_next, [content(), ...], t()} | {:error, :invalid_phase}
+  def release_queue(%__MODULE__{phase: :idle} = execution) do
+    {steering, follow_up} = queues(execution)
+
+    execution
+    |> Map.merge(%{
+      trust_levels: drop_turn_trust(execution.trust_levels),
+      pending_auto_approvals: %{},
+      steering_queue: [],
+      follow_up_queue: []
+    })
+    |> finish_completion_result(steering ++ follow_up)
+  end
+
+  def release_queue(%__MODULE__{}), do: {:error, :invalid_phase}
+
   @doc "Returns a failed queued-send transition to idle without restoring consumed entries."
   @spec queued_send_failed(t()) :: {:ok, t()} | {:error, :invalid_phase}
   def queued_send_failed(%__MODULE__{phase: {:active, :starting, nil, _error}} = execution),
@@ -1197,25 +1276,121 @@ defmodule MingaAgent.Session.TurnExecution do
   @spec put_trust(t(), String.t(), trust_scope()) :: t()
   def put_trust(%__MODULE__{} = execution, name, scope)
       when is_binary(name) and scope in [:session, :turn] do
-    %{execution | trust_levels: Map.put(execution.trust_levels, name, scope)}
+    %{
+      execution
+      | trust_levels: Map.put(execution.trust_levels, name, scope),
+        trust_generations: Map.delete(execution.trust_generations, name)
+    }
   end
 
   @doc "Removes one or all tool trust decisions."
   @spec revoke_trust(t(), String.t() | :all) :: t()
-  def revoke_trust(%__MODULE__{} = execution, :all), do: %{execution | trust_levels: %{}}
+  def revoke_trust(%__MODULE__{} = execution, :all),
+    do: %{execution | trust_levels: %{}, trust_generations: %{}}
 
-  def revoke_trust(%__MODULE__{} = execution, name) when is_binary(name),
-    do: %{execution | trust_levels: Map.delete(execution.trust_levels, name)}
+  def revoke_trust(%__MODULE__{} = execution, name) when is_binary(name) do
+    %{
+      execution
+      | trust_levels: Map.delete(execution.trust_levels, name),
+        trust_generations: Map.delete(execution.trust_generations, name)
+    }
+  end
+
+  @doc """
+  Drops every trust grant made under another sandbox policy generation: shell trust rules and exact-command shell trust. The next matching command asks again. Grants that record no generation are kept.
+  """
+  @spec expire_trust(t(), SandboxPolicy.generation()) :: t()
+  def expire_trust(%__MODULE__{} = execution, generation) when is_binary(generation) do
+    stale =
+      for {key, granted} <- execution.trust_generations, granted != generation, do: key
+
+    %{
+      execution
+      | trust_levels: Map.drop(execution.trust_levels, stale),
+        trust_generations: Map.drop(execution.trust_generations, stale)
+    }
+  end
+
+  @doc """
+  Adds or replaces one trust decision bound to the sandbox policy generation it was made under, so `expire_trust/2` drops it when the sandbox settings change. A nil generation binds nothing, like `put_trust/3`.
+  """
+  @spec put_bound_trust(t(), String.t(), trust_scope(), SandboxPolicy.generation() | nil) :: t()
+  def put_bound_trust(execution, key, scope, nil), do: put_trust(execution, key, scope)
+
+  def put_bound_trust(%__MODULE__{} = execution, key, scope, generation)
+      when is_binary(key) and is_binary(generation) do
+    execution = put_trust(execution, key, scope)
+    %{execution | trust_generations: Map.put(execution.trust_generations, key, generation)}
+  end
 
   @doc "Returns all current tool trust decisions."
   @spec trust_levels(t()) :: %{String.t() => trust_scope()}
   def trust_levels(%__MODULE__{trust_levels: trust_levels}), do: trust_levels
 
-  @doc "Returns the matching trust scope for one provider approval event."
-  @spec trusted_scope(t(), Event.ToolApproval.t()) :: trust_scope() | nil
-  def trusted_scope(%__MODULE__{trust_levels: trust_levels}, %Event.ToolApproval{} = event) do
-    Map.get(trust_levels, trust_key(event.name, event.args)) || Map.get(trust_levels, event.name)
+  @doc """
+  Returns the matching trust scope for one provider approval event.
+
+  Trust for the tool's name always counts. With a `rule_context` a shell command is matched against the session's rules and the project's rules through `MingaAgent.ShellRules`: every stage must be covered with at least the access it runs with. Exact-command trust then counts only for a command the parser cannot classify. Without one, the exact-command key counts as it always did.
+  """
+  @spec trusted_scope(t(), Event.ToolApproval.t(), rule_context()) :: trust_scope() | nil
+  def trusted_scope(execution, event, rule_context \\ nil)
+
+  def trusted_scope(
+        %__MODULE__{trust_levels: trust_levels} = execution,
+        %Event.ToolApproval{name: "shell", args: %{"command" => command}} = event,
+        %{access: %Access{} = access, project_rules: project_rules}
+      )
+      when is_binary(command) do
+    rules = session_rules(execution) ++ project_rules
+
+    cond do
+      scope = shell_tool_scope(trust_levels, event.args) -> scope
+      ShellRules.covered?(command, access, rules) -> :session
+      ShellRules.analyze(command) == :unclassifiable -> exact_scope(trust_levels, event)
+      true -> nil
+    end
   end
+
+  def trusted_scope(%__MODULE__{trust_levels: trust_levels}, %Event.ToolApproval{} = event, _ctx),
+    do: exact_scope(trust_levels, event)
+
+  # Trust for the whole `shell` tool covers only calls that ask for nothing beyond the sandbox's defaults: a call
+  # asking for network, extra write paths or to run unconfined needs a grant that names that access.
+  @spec shell_tool_scope(%{String.t() => trust_scope()}, map()) :: trust_scope() | nil
+  defp shell_tool_scope(trust_levels, args) do
+    if default_shell_access?(args), do: Map.get(trust_levels, "shell")
+  end
+
+  @spec default_shell_access?(map()) :: boolean()
+  defp default_shell_access?(args) do
+    case Access.from_args(args) do
+      {:ok, {access, _reason}} -> Access.default?(access)
+      {:error, _message} -> false
+    end
+  end
+
+  @doc "The shell trust rules granted for this session, from `trust_levels`."
+  @spec session_rules(t()) :: [Rule.t()]
+  def session_rules(%__MODULE__{trust_levels: trust_levels}) do
+    Enum.flat_map(trust_levels, fn {key, _scope} ->
+      case Rule.from_key(key) do
+        {:ok, rule} -> [rule]
+        :error -> []
+      end
+    end)
+  end
+
+  @spec exact_scope(%{String.t() => trust_scope()}, Event.ToolApproval.t()) ::
+          trust_scope() | nil
+  defp exact_scope(trust_levels, %Event.ToolApproval{name: "shell"} = event),
+    do:
+      Map.get(trust_levels, trust_key("shell", event.args)) ||
+        shell_tool_scope(trust_levels, event.args)
+
+  defp exact_scope(trust_levels, event),
+    do:
+      Map.get(trust_levels, trust_key(event.name, event.args)) ||
+        Map.get(trust_levels, event.name)
 
   @doc "Validates and stores an edit boundary by absolute path."
   @spec set_boundary(t(), String.t(), non_neg_integer(), non_neg_integer()) ::
@@ -1302,11 +1477,30 @@ defmodule MingaAgent.Session.TurnExecution do
   end
 
   @spec maybe_put_decision_trust(t(), ToolApproval.t(), approval_decision()) :: t()
+  # A shell card's grants are bound to the sandbox policy generation it was shown under.
   defp maybe_put_decision_trust(execution, approval, :approve_session),
-    do: put_trust(execution, approval_trust_key(approval), :session)
+    do:
+      put_bound_trust(
+        execution,
+        approval_trust_key(approval),
+        :session,
+        approval.policy_generation
+      )
 
   defp maybe_put_decision_trust(execution, approval, :approve_turn),
-    do: put_trust(execution, approval_trust_key(approval), :turn)
+    do:
+      put_bound_trust(execution, approval_trust_key(approval), :turn, approval.policy_generation)
+
+  # A rule is granted exactly as the card showed it. "Always for this project" also trusts it for this session:
+  # the Session saves it to the project's rules file.
+  defp maybe_put_decision_trust(execution, %ToolApproval{offer: offer} = approval, decision)
+       when decision in [:approve_rule_session, :approve_rule_project] do
+    Enum.reduce(
+      offer.rules,
+      execution,
+      &put_bound_trust(&2, Rule.to_key(&1), :session, approval.policy_generation)
+    )
+  end
 
   defp maybe_put_decision_trust(execution, _approval, _decision), do: execution
 
@@ -1443,14 +1637,43 @@ defmodule MingaAgent.Session.TurnExecution do
   defp trust_key(name, _args), do: name
 
   @spec shell_trust_key(map()) :: String.t()
+  # Exact-command trust is bound to the access the call asked for: it covers the same command asking for the same
+  # access, never more. A call with the sandbox's defaults keeps the plain `shell:<command>` key; one that asks for
+  # more gets a `shell+access:` key naming the command and the access, so the two can never collide.
   defp shell_trust_key(args) do
     string_args = Map.new(args, fn {key, value} -> {to_string(key), value} end)
 
-    case Map.get(string_args, "command") do
-      command when is_binary(command) -> "shell:#{command}"
-      _other -> hashed_trust_key("shell", args)
+    with command when is_binary(command) <- Map.get(string_args, "command"),
+         {:ok, {access, _reason}} <- Access.from_args(string_args) do
+      if Access.default?(access),
+        do: "shell:" <> command,
+        else: @shell_access_key_prefix <> JSON.encode!([command | access_key_terms(access)])
+    else
+      _malformed -> hashed_trust_key("shell", args)
     end
   end
+
+  @spec access_key_terms(Access.t()) :: [boolean() | [String.t()]]
+  defp access_key_terms(%Access{} = access),
+    do: [access.network, access.write_paths |> Enum.uniq() |> Enum.sort(), access.unconfined]
+
+  @doc """
+  The command and access an exact-command shell key names, for listing it, or `:error` for any other key.
+  """
+  @spec shell_access_key(String.t()) :: {:ok, String.t(), Access.t()} | :error
+  def shell_access_key(@shell_access_key_prefix <> json) do
+    case JSON.decode(json) do
+      {:ok, [command, network, paths, unconfined]}
+      when is_binary(command) and is_boolean(network) and is_list(paths) and
+             is_boolean(unconfined) ->
+        {:ok, command, %Access{network: network, write_paths: paths, unconfined: unconfined}}
+
+      _invalid ->
+        :error
+    end
+  end
+
+  def shell_access_key(_key), do: :error
 
   @spec hashed_trust_key(String.t(), map()) :: String.t()
   defp hashed_trust_key(name, args) do
