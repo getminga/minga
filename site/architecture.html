@@ -191,6 +191,41 @@
           </ul>
         </section>
 
+        <section class="essay-section" id="beam-mcp">
+          <h2>A BEAM MCP server and a fast Go stdio bridge</h2>
+          <p>External CLI harnesses spawn one MCP stdio process per session. Booting a full BEAM VM for each client would add seconds of startup lag and waste memory, so Minga splits the job in two: a lightweight Go stdio bridge (<code>minga-mcp</code>) handles client startup in milliseconds, while the long-lived BEAM editor owns the socket, permissions, and state.</p>
+
+          <figure class="away-figure">
+            <div class="away-row" role="img" aria-label="An external harness such as Claude Code, Codex, or Cursor speaks MCP over stdio to minga-mcp, which connects over an authenticated, inode-pinned AF_UNIX socket to MingaEditor.MCP.Supervisor inside Minga.">
+              <div class="away-box">
+                <span class="away-where">External harness · minga-mcp</span>
+                <span class="away-what">Claude Code, Codex, pi, omp, or Cursor over stdio</span>
+              </div>
+              <div class="away-link">AF_UNIX · 0o600 socket · inode-pinned</div>
+              <div class="away-box away-remote">
+                <span class="away-where">Minga · MingaEditor.MCP.Supervisor</span>
+                <span class="away-what">Layer 1 buffer/diagnostics/log reads and warm sessions</span>
+              </div>
+            </div>
+            <figcaption><code>minga-mcp</code> discovers live Minga instances in the per-user runtime directory and forwards length-prefixed frames over a local Unix socket.</figcaption>
+          </figure>
+
+          <ul>
+            <li><strong>Per-generation endpoint ownership.</strong> <code>MingaEditor.MCP.Supervisor</code> runs under <code>GenerationSupervisor</code>, so each VM generation owns its own endpoint and bearer token. Running <code>:mcp-stop</code> revokes the token, stops active connection tasks, and unlinks the socket immediately.</li>
+            <li><strong>Layer 1 off-mailbox reads.</strong> <code>read_buffer</code>, <code>list_diagnostics</code>, and <code>get_messages</code> bypass <code>MingaEditor</code>'s mailbox completely, so an external harness reading an unsaved buffer or checking diagnostics never blocks your typing. Only <code>get_context</code> and <code>open_location</code> serialize through the <code>MingaEditor</code> generation owner.</li>
+            <li><strong>Multi-instance discovery with inode pinning.</strong> When multiple Minga windows are open, <code>minga-mcp</code> inspects the <code>0o700</code> per-user runtime directory, matches the active workspace, and pins the socket's ownership and inode before authenticating with the generation's bearer token.</li>
+            <li><strong>Isolated <code>:sessions</code> execution.</strong> When <code>:mcp_server</code> is set to <code>:sessions</code>, external session tools drive dedicated <code>MingaAgent.Session</code> processes marked as MCP-owned, so they cannot touch or hijack your interactive UI sessions while still surfacing live progress in the Agents drawer (<kbd>SPC a l</kbd>).</li>
+          </ul>
+
+          <h3>Where this promise stops</h3>
+          <ul>
+            <li><strong>Local user only, zero TCP ports.</strong> Connections are restricted to the same local user through <code>0o700</code> runtime directory permissions, <code>0o600</code> socket and descriptor files, and bearer token authentication.</li>
+            <li><strong>Sensitive files and non-file buffers stay denied.</strong> <code>read_buffer</code> is pinned to the workspace root and denies <code>.env*</code>, <code>*.pem</code>, <code>*.key</code>, <code>*.ppk</code>, SSH key files, and non-file buffers such as <code>*Agent*</code> or terminal buffers.</li>
+            <li><strong>Session mode exposes agent execution.</strong> <code>:read_only</code> cannot start agent turns or run tools; enable <code>:sessions</code> only when you want external harnesses to drive warm multi-turn sessions in Minga.</li>
+          </ul>
+          <p>Read <a href="/docs/mcp.html">the MCP reference</a> for the tool reference, wire protocol, and discovery rules.</p>
+        </section>
+
         <section class="essay-section" id="buffer-aware-agents">
           <h2>When Minga edits a file you are working in</h2>
           <p>Suppose Minga is updating the retry rule in <code>retry.ex</code> while you change its timeout. You should not have to choose between the retry rule and the timeout you just typed.</p>

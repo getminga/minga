@@ -1,0 +1,440 @@
+defmodule MingaEditor.MCP.GoBridgeTest do
+  use ExUnit.Case, async: false
+
+  alias Minga.Config.Options
+  alias Minga.Runtime.Supervisor, as: RuntimeSupervisor
+  alias Minga.Test.ScriptedProvider
+  alias MingaAgent.InferenceRouteRegistry
+  alias MingaAgent.ProviderPacks.StandIn
+  alias MingaAgent.SessionManager
+  alias MingaEditor.GenerationSupervisor
+  alias MingaEditor.MCP.Server
+
+  @moduletag timeout: 60_000
+
+  setup_all do
+    assert [_ | _] = LLMDB.models()
+    mcp_bin = ensure_mcp_binary!()
+    {:ok, mcp_bin: mcp_bin}
+  end
+
+  setup do
+    base =
+      Path.join(
+        System.tmp_dir!(),
+        "minga-mcp-bridge-e2e-#{System.unique_integer([:positive])}"
+      )
+
+    runtime_dir = Path.join(base, "runtime")
+    workspace_a = Path.join(base, "workspace_a")
+    workspace_b = Path.join(base, "workspace_b")
+    File.mkdir_p!(workspace_a)
+    File.mkdir_p!(workspace_b)
+    File.write!(Path.join(workspace_a, "mix.exs"), "")
+    File.write!(Path.join(workspace_b, "mix.exs"), "")
+    File.write!(Path.join(workspace_a, "hello.ex"), "defmodule Hello, do: def(hi, do: :ok)\n")
+
+    on_exit(fn -> File.rm_rf!(base) end)
+
+    %{
+      base: base,
+      runtime_dir: runtime_dir,
+      workspace_a: workspace_a,
+      workspace_b: workspace_b
+    }
+  end
+
+  test "minga-mcp attaches to headless_mcp BEAM server and runs initialize -> tools/list -> get_context -> start_session -> send_prompt",
+       ctx do
+    suffix = System.unique_integer([:positive])
+    registry = :"bridge_e2e_routes_#{suffix}"
+    start_supervised!({InferenceRouteRegistry, name: registry})
+
+    script_path = Path.join(ctx.base, "stand_in.json")
+
+    File.write!(
+      script_path,
+      JSON.encode!([%{"reply" => "Turn A complete.", "done" => "Done A."}])
+    )
+
+    env = %{
+      "MINGA_DRIVER_SOCKET" => Path.join(ctx.base, "driver.sock"),
+      "MINGA_DRIVE_AGENT_SCRIPT" => script_path
+    }
+
+    start_supervised!({StandIn, env: env, enabled?: true, registry: registry})
+
+    opts = start_options!(ctx, :sessions)
+    Options.set(opts, :agent_model, StandIn.model_reference())
+    Options.set(opts, :agent_tool_approval, :none)
+
+    %{info: info} =
+      start_generation_mcp!(ctx, :a,
+        workspace: ctx.workspace_a,
+        options: opts,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          mcp_enabled?: false,
+          model_resolver_opts: [inference_routes: registry, models: [], providers: []],
+          credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}]
+        ]
+      )
+
+    port =
+      open_bridge_port(ctx.mcp_bin, [
+        "--runtime-dir",
+        ctx.runtime_dir,
+        "--project",
+        ctx.workspace_a,
+        "--strict"
+      ])
+
+    try do
+      init_resp =
+        rpc_call(port, 1, "initialize", %{"protocolVersion" => "2025-11-25"})
+
+      assert init_resp["result"]["protocolVersion"] == "2025-11-25"
+      assert init_resp["result"]["serverInfo"]["name"] == "minga-mcp"
+
+      send_notification(port, "notifications/initialized", %{})
+
+      tools_resp = rpc_call(port, 2, "tools/list", %{})
+      tool_names = Enum.map(tools_resp["result"]["tools"], & &1["name"])
+      assert "list_instances" in tool_names
+      assert "select_instance" in tool_names
+      assert "get_context" in tool_names
+      assert "start_session" in tool_names
+      assert "send_prompt" in tool_names
+
+      ctx_resp = rpc_call(port, 3, "tools/call", %{"name" => "get_context", "arguments" => %{}})
+      refute ctx_resp["result"]["isError"] == true
+      ctx_body = ctx_resp["result"]["structuredContent"]
+      assert canonical(ctx_body["workspace_root"]) == canonical(ctx.workspace_a)
+
+      read_resp =
+        rpc_call(port, 31, "tools/call", %{
+          "name" => "read_buffer",
+          "arguments" => %{"path" => "hello.ex"}
+        })
+
+      refute read_resp["result"]["isError"] == true
+      assert read_resp["result"]["structuredContent"]["content"] =~ "defmodule Hello"
+
+      start_resp =
+        rpc_call(port, 4, "tools/call", %{
+          "name" => "start_session",
+          "arguments" => %{
+            "model" => StandIn.model_reference(),
+            "thinking" => "off",
+            "label" => "Go Bridge E2E"
+          }
+        })
+
+      refute start_resp["result"]["isError"] == true
+      session_id = start_resp["result"]["structuredContent"]["session_id"]
+      assert is_binary(session_id)
+
+      prompt_resp =
+        rpc_call(port, 5, "tools/call", %{
+          "name" => "send_prompt",
+          "arguments" => %{
+            "session_id" => session_id,
+            "prompt" => "Say hi",
+            "submission_id" => "11111111-2222-4333-8444-000000000001",
+            "wait_ms" => 5_000
+          }
+        })
+
+      refute prompt_resp["result"]["isError"] == true
+      turn = prompt_resp["result"]["structuredContent"]
+      assert turn["state"] == "done"
+      assert turn["result"] =~ "Turn A complete."
+
+      close_resp =
+        rpc_call(port, 6, "tools/call", %{
+          "name" => "close_session",
+          "arguments" => %{"session_id" => session_id}
+        })
+
+      refute close_resp["result"]["isError"] == true
+      assert info.identity.core_instance_id != ""
+    after
+      close_port_safely(port)
+    end
+  end
+
+  test "unattached multi-instance discovery rejects tools until select_instance attaches via bin/lib/minga mcp",
+       ctx do
+    opts_a = start_options!(ctx, :ro_a)
+    opts_b = start_options!(ctx, :ro_b)
+
+    %{info: info_a} =
+      start_headless_mcp!(ctx, :multi_a, workspace: ctx.workspace_a, options: opts_a)
+
+    %{info: info_b} =
+      start_headless_mcp!(ctx, :multi_b, workspace: ctx.workspace_b, options: opts_b)
+
+    launcher = Path.join(File.cwd!(), "bin/lib/minga")
+
+    port =
+      open_bridge_port(
+        launcher,
+        ["mcp"],
+        cd: ctx.base,
+        env: [
+          {~c"MINGA_MCP_RUNTIME_DIR", String.to_charlist(ctx.runtime_dir)},
+          {~c"MINGA_MCP_BIN", String.to_charlist(ctx.mcp_bin)},
+          {~c"MINGA_SKIP_NATIVE_LAUNCH_BUILD", ~c"1"}
+        ]
+      )
+
+    try do
+      _init = rpc_call(port, 1, "initialize", %{"protocolVersion" => "2025-11-25"})
+
+      # Unattached mode because two instances exist and PWD (ctx.base) matches neither.
+      rejected = rpc_call(port, 2, "tools/call", %{"name" => "get_context", "arguments" => %{}})
+      assert rejected["result"]["isError"] == true
+      [%{"text" => err_json}] = rejected["result"]["content"]
+      err_payload = JSON.decode!(err_json)
+      assert err_payload["code"] == "instance_not_selected"
+      assert length(err_payload["candidates"]) == 2
+      refute err_json =~ info_a.identity.token
+      refute err_json =~ info_b.identity.token
+
+      listed = rpc_call(port, 3, "tools/call", %{"name" => "list_instances", "arguments" => %{}})
+      instances = listed["result"]["structuredContent"]["instances"]
+      assert length(instances) == 2
+
+      selected =
+        rpc_call(port, 4, "tools/call", %{
+          "name" => "select_instance",
+          "arguments" => %{"project" => ctx.workspace_b}
+        })
+
+      refute selected["result"]["isError"] == true
+
+      assert selected["result"]["structuredContent"]["core_instance_id"] ==
+               info_b.identity.core_instance_id
+
+      ctx_resp = rpc_call(port, 5, "tools/call", %{"name" => "get_context", "arguments" => %{}})
+      refute ctx_resp["result"]["isError"] == true
+
+      assert canonical(ctx_resp["result"]["structuredContent"]["workspace_root"]) ==
+               canonical(ctx.workspace_b)
+    after
+      close_port_safely(port)
+    end
+  end
+
+  defp ensure_mcp_binary! do
+    priv_bin = Path.join(File.cwd!(), "priv/minga-mcp")
+
+    if File.regular?(priv_bin) do
+      priv_bin
+    else
+      case System.find_executable("go") do
+        nil ->
+          flunk(
+            "priv/minga-mcp missing and `go` executable not found; run `mix native.build.go_mcp`"
+          )
+
+        _go ->
+          tmp_bin =
+            Path.join(
+              System.tmp_dir!(),
+              "minga-mcp-test-bin-#{System.unique_integer([:positive])}"
+            )
+
+          {out, 0} =
+            System.cmd("go", ["build", "-o", tmp_bin, "./mcp/cmd/minga-mcp"],
+              cd: Path.join(File.cwd!(), "go"),
+              stderr_to_stdout: true
+            )
+
+          _ = out
+          tmp_bin
+      end
+    end
+  end
+
+  defp start_options!(ctx, tag) do
+    opts =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Options, name: :"bridge_opts_#{tag}_#{System.unique_integer([:positive])}"},
+          id: {:bridge_opts, tag}
+        )
+      )
+
+    {:ok, _} =
+      Options.set(opts, :mcp_server, if(tag == :sessions, do: :sessions, else: :read_only))
+
+    _ = ctx
+    opts
+  end
+
+  defp start_generation_mcp!(ctx, tag, opts) do
+    suffix = System.unique_integer([:positive])
+    workspace = Keyword.fetch!(opts, :workspace)
+    options_server = Keyword.fetch!(opts, :options)
+
+    events_registry = :"bridge_gen_events_#{tag}_#{suffix}"
+
+    start_supervised!(
+      Supervisor.child_spec(
+        {Registry, keys: :duplicate, name: events_registry},
+        id: {:bridge_gen_events, tag}
+      )
+    )
+
+    children_sup =
+      start_supervised!(
+        Supervisor.child_spec(
+          {DynamicSupervisor, strategy: :one_for_one},
+          id: {:bridge_gen_children_sup, tag}
+        )
+      )
+
+    session_manager =
+      start_supervised!(
+        Supervisor.child_spec(
+          {SessionManager, name: nil, session_supervisor: children_sup},
+          id: {:bridge_gen_session_mgr, tag}
+        )
+      )
+
+    editor_opts = [
+      name: {:global, {__MODULE__, tag, suffix, :editor}},
+      backend: :headless,
+      redirect_console: false,
+      rendering: :disabled,
+      port_manager: nil,
+      events_registry: events_registry,
+      options_server: options_server,
+      suppress_tool_prompts: true,
+      project_root: workspace,
+      agent_session_manager: session_manager,
+      agent_provider_module: Keyword.get(opts, :agent_provider_module, ScriptedProvider),
+      agent_provider_opts: Keyword.get(opts, :agent_provider_opts, [])
+    ]
+
+    sup_opts = [
+      name: nil,
+      task_supervisor_name: {:global, {__MODULE__, tag, suffix, :tasks}},
+      scheduler_name: {:global, {__MODULE__, tag, suffix, :scheduler}},
+      options_server: options_server,
+      mcp_server: [mode: :sessions, runtime_dir: ctx.runtime_dir],
+      editor: {MingaEditor, editor_opts}
+    ]
+
+    generation =
+      start_supervised!(
+        Supervisor.child_spec({GenerationSupervisor, sup_opts},
+          id: {:bridge_gen, tag},
+          restart: :temporary
+        )
+      )
+
+    {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+    mcp_sup = child_pid!(generation, MingaEditor.MCP.Supervisor)
+    mcp_server = child_pid!(mcp_sup, Server)
+    info = Server.info(mcp_server)
+    _ = :sys.get_state(editor)
+
+    %{generation: generation, editor: editor, mcp_server: mcp_server, info: info}
+  end
+
+  defp start_headless_mcp!(ctx, tag, opts) do
+    workspace = Keyword.fetch!(opts, :workspace)
+    options_server = Keyword.fetch!(opts, :options)
+
+    rt_sup =
+      start_supervised!(
+        Supervisor.child_spec(
+          {RuntimeSupervisor,
+           name: nil,
+           editor_supervisor_name: nil,
+           generation_name: nil,
+           mode: :headless_mcp,
+           options_server: options_server,
+           project_root: workspace,
+           mcp_server: [mode: :from_config, runtime_dir: ctx.runtime_dir]},
+          id: {:bridge_rt, tag}
+        )
+      )
+
+    editor_sup = child_pid!(rt_sup, MingaEditor.Supervisor)
+    generation = child_pid!(editor_sup, GenerationSupervisor)
+    {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+    mcp_sup = child_pid!(generation, MingaEditor.MCP.Supervisor)
+    mcp_server = child_pid!(mcp_sup, Server)
+    info = Server.info(mcp_server)
+    _ = :sys.get_state(editor)
+
+    %{rt_sup: rt_sup, editor: editor, mcp_server: mcp_server, info: info}
+  end
+
+  defp child_pid!(sup, id) do
+    case List.keyfind(Supervisor.which_children(sup), id, 0) do
+      {^id, pid, _type, _mods} when is_pid(pid) -> pid
+      other -> flunk("Expected child #{inspect(id)} under #{inspect(sup)}, got #{inspect(other)}")
+    end
+  end
+
+  defp open_bridge_port(executable, args, opts \\ []) do
+    port_opts =
+      [
+        {:args, args},
+        :binary,
+        :use_stdio,
+        :exit_status,
+        {:line, 262_144}
+      ] ++
+        if(opts[:cd], do: [{:cd, opts[:cd]}], else: []) ++
+        if(opts[:env], do: [{:env, opts[:env]}], else: [])
+
+    Port.open({:spawn_executable, executable}, port_opts)
+  end
+
+  defp send_notification(port, method, params) do
+    msg = JSON.encode!(%{"jsonrpc" => "2.0", "method" => method, "params" => params}) <> "\n"
+    Port.command(port, msg)
+  end
+
+  defp rpc_call(port, id, method, params) do
+    msg =
+      JSON.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}) <>
+        "\n"
+
+    Port.command(port, msg)
+    recv_line(port)
+  end
+
+  defp recv_line(port) do
+    receive do
+      {^port, {:data, {:eol, line}}} ->
+        JSON.decode!(line)
+
+      {^port, {:exit_status, status}} ->
+        flunk("minga-mcp exited unexpectedly with status #{status}")
+    after
+      10_000 ->
+        flunk("timed out waiting for minga-mcp JSON-RPC response")
+    end
+  end
+
+  defp close_port_safely(port) do
+    if Port.info(port) != nil do
+      Port.close(port)
+    end
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp canonical(path) do
+    case Minga.Project.Root.canonical_path(path, allow_missing: false) do
+      {:ok, p} -> p
+      _ -> Path.expand(path)
+    end
+  end
+end

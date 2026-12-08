@@ -13,8 +13,12 @@ set -e
 PROJECT_DIR="$(cd "$(dirname "$0")/../.." && pwd -P)"
 . "$PROJECT_DIR/bin/lib/source-cli.sh"
 . "$PROJECT_DIR/bin/lib/frontend.sh"
+purpose=$(launch_purpose "$@")
+if [ "$purpose" = mcp ]; then
+  exec "$PROJECT_DIR/bin/lib/minga" "$@"
+fi
 enter_source_tree
-if [ "$(launch_purpose "$@")" = cli ]; then
+if [ "$purpose" = cli ]; then
   exec mix minga -- "$@"
 fi
 DERIVED_DATA="$PROJECT_DIR/macos/DerivedData"

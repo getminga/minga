@@ -365,6 +365,62 @@ set <span class="tok-atom">:editing_model</span>, <span class="tok-atom">:cua</s
           <p class="section-foot-link">Every key in today's build: <a href="/docs/agentic-keymap.html">Key reference</a></p>
         </section>
 
+        <section class="essay-section" id="connect-harness">
+          <h2>Optional: connect Claude Code, Codex, or Cursor</h2>
+          <p>If you already use Claude Code, Codex, pi, omp, or Cursor, you can keep your harness and pair it with Minga's local BEAM MCP server. Your harness gains read-only access to unsaved buffers, cursor and selection context, warm language server diagnostics, and <code>*Messages*</code> logs, or warm multi-turn sessions when you enable <code>:sessions</code>.</p>
+
+          <ol class="step-list">
+            <li class="step-item">
+              <span class="step-badge">01</span>
+              <div>
+                <h3>Opt in to the MCP server</h3>
+                <p>The MCP server is off by default. Add one line to <code>~/.config/minga/config.exs</code> (use <code>:read_only</code> for buffer, diagnostic, log, and navigation tools, or <code>:sessions</code> to add warm multi-turn sessions) and reload with <kbd>SPC h r</kbd>:</p>
+                <div class="code-card is-frappe">
+                  <div class="code-header">
+                    <span>~/.config/minga/config.exs</span>
+                    <button type="button" class="copy-btn" data-copy-target="gs-mcp-config">Copy</button>
+                  </div>
+                  <pre><code id="gs-mcp-config"><span class="tok-kw">use</span> <span class="tok-mod">Minga.Config</span>
+
+set <span class="tok-atom">:mcp_server</span>, <span class="tok-atom">:read_only</span></code></pre>
+                </div>
+                <p>To enable it for a single run without changing your config file, start Minga with <code>minga --mcp-server=read_only</code> (or <code>sessions</code>). When active, the modeline shows an <code>MCP</code> indicator.</p>
+              </div>
+            </li>
+            <li class="step-item">
+              <span class="step-badge">02</span>
+              <div>
+                <h3>Register Minga with your harness</h3>
+                <p>Preview the detected harnesses and exact config changes first, then apply to the harness you use:</p>
+                <div class="code-card is-frappe">
+                  <div class="code-header">
+                    <span>Terminal</span>
+                    <button type="button" class="copy-btn" data-copy-target="gs-mcp-setup">Copy</button>
+                  </div>
+                  <pre><code id="gs-mcp-setup">minga mcp setup
+minga mcp setup claude --apply</code></pre>
+                </div>
+                <p>Replace <code>claude</code> with <code>codex</code>, <code>pi</code>, <code>omp</code>, <code>cursor</code>, or <code>json</code>. On macOS, you can also choose <strong>Minga → Connect External Tools (MCP)…</strong> from the menu bar, or run <code>:mcp-setup</code> inside Minga.</p>
+              </div>
+            </li>
+            <li class="step-item">
+              <span class="step-badge">03</span>
+              <div>
+                <h3>Verify or revoke at any time</h3>
+                <p>Check that your binary, config, local runtime socket, and registered harnesses agree:</p>
+                <div class="code-card is-frappe">
+                  <div class="code-header">
+                    <span>Terminal</span>
+                    <button type="button" class="copy-btn" data-copy-target="gs-mcp-doctor">Copy</button>
+                  </div>
+                  <pre><code id="gs-mcp-doctor">minga mcp doctor</code></pre>
+                </div>
+                <p>To cut off access immediately without restarting Minga, run <code>:mcp-stop</code> inside the editor. Minga revokes the bearer token, stops active connection tasks, and removes the local Unix socket.</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
         <section class="essay-section planned-block" id="remote-worker" data-status="planned" data-since="v0.1.0">
           <h2>Optional: add a remote Linux worker</h2>
           <p>You do not need a remote machine to use Minga. Once local editing works, you can pair a faster Linux host on Tailscale or your local network with your MacBook so heavy Elixir, Go, Zig, and subagent worktree tasks run there when online and fall back to your laptop when offline. <a href="/docs/remote_agents.html">Remote Agents</a> covers the full daemon setup, private-network trust rules, and the manual systemd and launchd installation that works in today's build.</p>

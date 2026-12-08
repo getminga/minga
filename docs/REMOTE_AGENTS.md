@@ -2,7 +2,42 @@
 
 Remote agents let a headless Minga process keep working after every editor window disconnects. The model is closer to tmux than SSH foreground jobs: the server owns provider credentials, configuration, durable session state, and running agent work. Clients attach, catch up, drive or observe the session, and detach without stopping the work.
 
-## Run the headless daemon
+## Bootstrap and manage remote hosts with `minga remote`
+
+Use `minga remote` to install, configure, inspect, upgrade, restart, and stop a headless Minga daemon over SSH without manually downloading tarballs, writing service units, or copying cookies.
+
+```sh
+minga remote setup user@devbox         # Install, configure service, and register host
+minga remote status [host]             # Check connection, versions, API compatibility, active tasks, uptime
+minga remote upgrade devbox [--now]    # Stage new release, drain active turns, and restart
+minga remote restart devbox            # Restart the remote user service over SSH
+minga remote stop devbox               # Stop the remote user service over SSH
+minga remote logs devbox [-n 100] [-f] # Tail remote daemon logs over SSH
+```
+
+### How `minga remote setup` works
+
+1. Probes the remote host over SSH for OS (`Linux` or `Darwin`), architecture (`x86_64` or `aarch64`), libc (`glibc` on Linux, `system` on macOS), and private network IP (preferring Tailscale IPv4, then private LAN IPv4). Targets without a prebuilt artifact (such as Alpine/musl) fail immediately naming the detected OS, architecture, and libc.
+2. Downloads the matching release tarball, verifies its SHA256 digest, and unpacks it atomically into `~/.local/share/minga/server/<version>` before flipping the `current` symlink. If the remote host has no outbound internet access, Minga downloads and verifies the tarball locally and streams it over SSH stdin.
+3. Generates a mode-`0600` 32-byte cookie at `~/.local/state/minga/cookie` if absent.
+4. Writes `~/.config/systemd/user/minga-headless.service` (on Linux, with `TimeoutStopSec=30` and `loginctl enable-linger`) or `~/Library/LaunchAgents/com.minga.headless.plist` (on macOS), starts the service, and emits a JSON handshake (`node`, `cookie`, `version`, `remote_api_version`).
+5. Atomically upserts the host entry into local `~/.config/minga/servers.exs` with mode `0600` without clobbering existing hosts.
+
+### Private-interface binding
+
+The generated service pins both EPMD (`ERL_EPMD_ADDRESS`) and Erlang distribution (`-kernel inet_dist_use_interface` and `MINGA_DIST_INTERFACE`) to the remote host's private network IP (such as its Tailscale address) and starts the node as `minga_server@<private-ip>`. Wildcard binds (`0.0.0.0` or `::`) are rejected so distribution ports are never exposed on a public interface.
+
+### Drain-and-restart upgrade flow
+
+Following ADR-0003, remote upgrades replace the BEAM VM generation via side-by-side versioned releases rather than hot code loading:
+
+1. `minga remote upgrade <host>` stages the new release into `~/.local/share/minga/server/<version>`, verifies its SHA256 digest, flips the `current` symlink, and prunes older releases (retaining `current` and one previous version for rollback).
+2. The client calls `MingaAgent.RemoteAPI.drain/1` on the running daemon. The daemon refuses new sessions and new prompts (`{:error, :draining}`), waits for active turns to finish and persist their durable boundary (or pauses active multi-round turns at the next tool-round checkpoint when `--now` is passed), flushes the event log, and calls `System.stop(0)`.
+3. Once the old VM exits, `minga remote upgrade` restarts the systemd or launchd service so the new generation boots from `current`.
+
+When a local editor connects to a remote node whose `MingaAgent.RemoteAPI.remote_api_version/0` does not match, `Minga.Distribution.ConnectionManager` disconnects and marks the server `:upgrade_required` instead of failing with runtime RPC errors. Long-lived headless daemons also run periodic retention cleanup for expired sessions, artifacts, and old server release directories.
+
+## Run the headless daemon manually
 
 Start the daemon with `minga --headless`. In headless mode Minga starts the runtime, distribution, services, and agent supervisor without opening a frontend port.
 

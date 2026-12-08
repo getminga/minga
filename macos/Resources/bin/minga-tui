@@ -17,6 +17,86 @@ resolve_script_dir() {
 
 script_dir=$(resolve_script_dir)
 
+resolve_mcp() {
+  if [ -n "${MINGA_MCP_BIN:-}" ]; then
+    [ -x "$MINGA_MCP_BIN" ] || return 1
+    printf '%s\n' "$MINGA_MCP_BIN"
+    return
+  fi
+
+  if [ "${script_dir##*/}" = launchers ] && [ -f "$script_dir/../releases/start_erl.data" ]; then
+    IFS=' ' read -r _erts _version < "$script_dir/../releases/start_erl.data" || :
+    if [ -n "${_version:-}" ] && [ -x "$script_dir/../lib/minga-$_version/priv/minga-mcp" ]; then
+      printf '%s\n' "$script_dir/../lib/minga-$_version/priv/minga-mcp"
+      return
+    fi
+  fi
+
+  for candidate in \
+    "$script_dir/minga-mcp" \
+    "${MINGA_APP_PATH:+$MINGA_APP_PATH/Contents/Resources/bin/minga-mcp}" \
+    "/Applications/Minga.app/Contents/Resources/bin/minga-mcp" \
+    "$HOME/Applications/Minga.app/Contents/Resources/bin/minga-mcp"
+  do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+
+  for candidate in "$script_dir"/../release/lib/minga-*/priv/minga-mcp; do
+    if [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+
+  candidate=$(command -v minga-mcp 2>/dev/null || true)
+  if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+    printf '%s\n' "$candidate"
+    return
+  fi
+
+  return 1
+}
+
+exec_mcp() {
+  mcp_bin=$(resolve_mcp) || {
+    echo "error: Minga MCP bridge binary (minga-mcp) not found." >&2
+    exit 1
+  }
+  found_mcp=0
+  count=$#
+  i=0
+  while [ "$i" -lt "$count" ]; do
+    arg=$1
+    shift
+    if [ "$found_mcp" -eq 0 ] && [ "$arg" = mcp ]; then
+      found_mcp=1
+    else
+      set -- "$@" "$arg"
+    fi
+    i=$((i + 1))
+  done
+  exec "$mcp_bin" "$@"
+}
+
+unset MINGA_LAUNCH_BACKEND
+if [ "${script_dir##*/}" = launchers ]; then
+  . "$script_dir/frontend.sh"
+  selection=auto
+  case "${1:-}" in
+    +gui) selection=gui; shift ;;
+    --tui|--standalone) selection=tui; shift ;;
+  esac
+  purpose=$(launch_purpose "$@")
+  if [ "$purpose" = mcp ]; then
+    exec_mcp "$@"
+  fi
+elif [ "${1:-}" = mcp ]; then
+  exec_mcp "$@"
+fi
+
 resolve_release_bin() {
   if [ "${script_dir##*/}" = launchers ]; then
     [ -f "$script_dir/../releases/start_erl.data" ] || return 1
@@ -58,15 +138,7 @@ release_bin=$(resolve_release_bin) || {
   exit 1
 }
 
-unset MINGA_LAUNCH_BACKEND
 if [ "${script_dir##*/}" = launchers ]; then
-  . "$script_dir/frontend.sh"
-  selection=auto
-  case "${1:-}" in
-    +gui) selection=gui; shift ;;
-    --tui|--standalone) selection=tui; shift ;;
-  esac
-  purpose=$(launch_purpose "$@")
   platform=$(uname -s)
   if [ "$purpose" = editor ] && [ "$platform" = Darwin ] && [ "$selection" != tui ]; then
     for mac_launcher in "${MINGA_APP_PATH:+$MINGA_APP_PATH/Contents/Resources/bin/minga}" \
@@ -131,7 +203,7 @@ for arg in "$@"; do
 done
 
 case "$first_command" in
-  sessions|detach|kill-session|login)
+  sessions|detach|kill-session|login|remote)
     start_editor=0
     ;;
 esac

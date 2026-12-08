@@ -2160,7 +2160,8 @@ defmodule MingaAgent.Providers.NativeTest do
 
       # The change names the file by its real path.
       # On macOS the temp directory sits behind the /var -> /private/var link.
-      assert file_changed.path == Path.join(File.cd!(dir, &File.cwd!/0), path)
+      {:ok, canonical_dir} = Minga.Project.Root.canonical_path(dir)
+      assert file_changed.path == Path.join(canonical_dir, path)
       assert file_changed.before_content == "delete me"
       assert file_changed.after_content == :absent
       refute File.exists?(absolute_path)

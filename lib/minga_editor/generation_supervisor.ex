@@ -20,7 +20,6 @@ defmodule MingaEditor.GenerationSupervisor do
           | {:mcp_server, Minga.CLI.mcp_server_mode() | :from_config | keyword() | nil}
           | {:options_server, GenServer.server()}
           | {:minimal, boolean()}
-          | {:task_mcp, Minga.CLI.task_mcp_launch() | nil}
           | {:observer, pid()}
 
   @spec start_link([start_opt()]) :: Supervisor.on_start()
@@ -65,12 +64,6 @@ defmodule MingaEditor.GenerationSupervisor do
 
     mcp_children = mcp_server_children(opts)
 
-    task_children =
-      case Keyword.get(opts, :task_mcp) do
-        nil -> []
-        launch -> [{MingaEditor.TaskMCP, {self(), launch}}]
-      end
-
     children =
       [
         Supervisor.child_spec({Task.Supervisor, name: task_name}, id: :effect_task_supervisor),
@@ -78,7 +71,7 @@ defmodule MingaEditor.GenerationSupervisor do
           id: :effect_scheduler
         ),
         editor_child_spec(editor_module, owner_opts)
-      ] ++ mcp_children ++ task_children
+      ] ++ mcp_children
 
     Supervisor.init(children, strategy: :one_for_all)
   end

@@ -1,22 +1,31 @@
 # Sourced by the worktree launcher and standalone release launcher.
-# Attach needs a terminal renderer; other CLI commands start no frontend.
+# Attach needs a terminal renderer; mcp runs minga-mcp directly; other CLI commands start no frontend.
 launch_purpose() {
   first_command=
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --help|-h|--version|-v|--headless) printf '%s\n' cli; return ;;
-      --config|--debug-log|-D|--name|--sname|--cookie-file|--host|--port)
+      --config|--debug-log|-D|--name|--sname|--cookie-file|--host|--port|--mcp-server)
         [ "$#" -ge 2 ] || break
         shift 2
         continue ;;
+      --mcp-server=*) ;;
       --) break ;;
       -*) ;;
-      *) first_command=${first_command:-$1} ;;
+      *)
+        if [ -z "$first_command" ]; then
+          first_command=$1
+          if [ "$first_command" = mcp ]; then
+            printf '%s\n' mcp
+            return
+          fi
+        fi ;;
     esac
     shift
   done
   case "$first_command" in
-    sessions|detach|kill-session|login) printf '%s\n' cli ;;
+    mcp) printf '%s\n' mcp ;;
+    sessions|detach|kill-session|login|remote) printf '%s\n' cli ;;
     attach) printf '%s\n' attach ;;
     *) printf '%s\n' editor ;;
   esac

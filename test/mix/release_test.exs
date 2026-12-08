@@ -5,7 +5,7 @@ defmodule Minga.ReleaseTest do
   use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
-  @native_artifacts ~w(minga-renderer-go minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run)
+  @native_artifacts ~w(minga-renderer-go minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run)
   @resources ~w(queries/elixir/highlights.scm tree_sitter/parser.h tutor.txt)
 
   setup %{tmp_dir: external_dir} do

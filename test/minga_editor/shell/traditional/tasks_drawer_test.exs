@@ -12,8 +12,17 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   alias Minga.Test.ScriptedProvider
   alias MingaAgent.{Event, Session, SessionManager, WorkingFolder}
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
-  alias MingaEditor.Agent.{ConversationWorkflow, PromptBuffer, TaskReceipts, UIState}
+
+  alias MingaEditor.Agent.{
+    ConversationWorkflow,
+    PromptBuffer,
+    TaskReceipts,
+    TaskWorkflow,
+    UIState
+  }
+
   alias MingaEditor.Commands.AgentSession
+  alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
   alias MingaEditor.State.Conversations
 
   defp drawer(ctx) do
@@ -205,21 +214,17 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   @tag :tmp_dir
   test "a queued submit past its deadline creates no row or provider request", %{tmp_dir: dir} do
     %{ctx: ctx, launch: launch} = task_editor(dir)
-    :ok = :sys.suspend(ctx.editor)
+    deadline = System.monotonic_time(:millisecond) - 1
 
-    request =
-      try do
-        deadline = System.monotonic_time(:millisecond) - 1
+    assert {{:error, :submission_expired}, _} =
+             TaskWorkflow.submit(
+               editor_state(ctx),
+               launch,
+               "Expired note.txt",
+               submission_id(1),
+               deadline
+             )
 
-        :gen_server.send_request(
-          ctx.editor,
-          {:task_mcp_submit, launch, "Expired note.txt", submission_id(1), deadline}
-        )
-      after
-        :ok = :sys.resume(ctx.editor)
-      end
-
-    assert {:reply, {:error, :submission_expired}} = :gen_server.receive_response(request, 5_000)
     send_keys_sync(ctx, "<Space>al")
     assert drawer(ctx).rows == []
 
@@ -286,7 +291,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
         end)
 
       wait_until(ctx, &(map_size(&1.agent_connection.session_starts) == 0))
-      assert {:ok, %{state: :failed}} = GenServer.call(ctx.editor, {:task_mcp_read, handle})
+      assert {:ok, %{state: :failed}} = TaskWorkflow.read(editor_state(ctx), handle)
       assert editor_state(ctx).conversations == original
     end
 
@@ -319,7 +324,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       end)
 
     wait_until(ctx, &(map_size(&1.agent_connection.session_starts) == 0))
-    assert {:ok, %{state: :failed}} = GenServer.call(ctx.editor, {:task_mcp_read, handle})
+    assert {:ok, %{state: :failed}} = TaskWorkflow.read(editor_state(ctx), handle)
     assert {:error, :live_capacity} = submit(ctx, launch, "Another note.txt task", 2)
     assert {:ok, %{ui: ui}} = Conversations.fetch(editor_state(ctx), id)
     assert PromptBuffer.prompt_text(ui) == "My unsent note.txt draft"
@@ -354,7 +359,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
         assert {:ok, %{handle: handle}} = submit(ctx, launch, "Late note.txt", 1)
         start = pending_start(ctx)
         send(ctx.editor, {:agent_session_start_timeout, start.token})
-        assert {:ok, %{state: :failed}} = GenServer.call(ctx.editor, {:task_mcp_read, handle})
+        assert {:ok, %{state: :failed}} = TaskWorkflow.read(editor_state(ctx), handle)
         assert {:error, :live_capacity} = submit(ctx, launch, "Fresh note.txt", 2)
         start.workspace
       end)
@@ -419,11 +424,25 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   end
 
   defp submit(ctx, launch, goal, id) do
-    GenServer.call(
-      ctx.editor,
-      {:task_mcp_submit, launch, goal, submission_id(id),
-       System.monotonic_time(:millisecond) + 5_000}
-    )
+    deadline = System.monotonic_time(:millisecond) + 5_000
+    sub_id = submission_id(id)
+    parent = self()
+    ref = make_ref()
+
+    :sys.replace_state(ctx.editor, fn prev ->
+      {reply, next} = TaskWorkflow.submit(prev, launch, goal, sub_id, deadline)
+      send(parent, {ref, reply})
+
+      if next === prev do
+        prev
+      else
+        TasksDrawerWorkflow.keep_presented_selection(next, prev)
+      end
+    end)
+
+    receive do
+      {^ref, reply} -> reply
+    end
   end
 
   defp submission_id(n),

@@ -13,7 +13,7 @@ defmodule MingaEditor.Supervisor do
       │   ├── MingaEditor.EffectTaskSupervisor
       │   ├── MingaEditor.EffectScheduler
       │   ├── MingaEditor                 Editor orchestration GenServer
-      │   └── MingaEditor.TaskMCP              optional source-launch task socket
+      │   └── MingaEditor.MCP.Supervisor  optional BEAM MCP endpoint (read_only | sessions)
       └── MingaEditor.NativeIPC.Supervisor bundled macOS control socket (GUI only)
 
   A parser program that dies or stalls is restarted inside its worker. If a
@@ -44,7 +44,6 @@ defmodule MingaEditor.Supervisor do
           | {:minimal, boolean()}
           | {:mode, :interactive | :headless_mcp}
           | {:backend, MingaEditor.Frontend.Manager.backend()}
-          | {:task_mcp, Minga.CLI.task_mcp_launch() | nil}
           | {:mcp_server, Minga.CLI.mcp_server_mode() | :from_config | keyword() | nil}
 
   @spec start_link([start_opt()]) :: Supervisor.on_start()
@@ -112,7 +111,6 @@ defmodule MingaEditor.Supervisor do
       |> Enum.concat(
         generation_children(
           backend,
-          Keyword.get(opts, :task_mcp),
           Keyword.get(opts, :mcp_server)
         )
       )
@@ -162,15 +160,13 @@ defmodule MingaEditor.Supervisor do
 
   @spec generation_children(
           MingaEditor.Frontend.Manager.backend(),
-          Minga.CLI.task_mcp_launch() | nil,
           Minga.CLI.mcp_server_mode() | nil
         ) ::
           [{module(), keyword()}]
-  defp generation_children(backend, task_mcp, mcp_server) do
+  defp generation_children(backend, mcp_server) do
     [
       {MingaEditor.GenerationSupervisor,
        [
-         task_mcp: task_mcp,
          mcp_server: mcp_server,
          editor:
            {MingaEditor,

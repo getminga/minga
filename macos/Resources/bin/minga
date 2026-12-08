@@ -81,6 +81,50 @@ resolve_ipc() {
   return 1
 }
 
+resolve_mcp() {
+  local bundle_app candidate
+
+  if [ -n "${MINGA_MCP_BIN:-}" ]; then
+    [ -x "$MINGA_MCP_BIN" ] || return 1
+    printf '%s\n' "$MINGA_MCP_BIN"
+    return
+  fi
+
+  bundle_app=$(bundle_app_from_script 2>/dev/null) || true
+  for candidate in \
+    "$SCRIPT_DIR/minga-mcp" \
+    "${MINGA_APP_PATH:+$MINGA_APP_PATH/Contents/Resources/bin/minga-mcp}" \
+    "${bundle_app:+$bundle_app/Contents/Resources/bin/minga-mcp}" \
+    "/Applications/Minga.app/Contents/Resources/bin/minga-mcp" \
+    "$HOME/Applications/Minga.app/Contents/Resources/bin/minga-mcp"
+  do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+
+  for candidate in \
+    ${MINGA_APP_PATH:+"$MINGA_APP_PATH"/Contents/Resources/release/lib/minga-*/priv/minga-mcp} \
+    ${bundle_app:+"$bundle_app"/Contents/Resources/release/lib/minga-*/priv/minga-mcp} \
+    "/Applications/Minga.app"/Contents/Resources/release/lib/minga-*/priv/minga-mcp \
+    "$HOME/Applications/Minga.app"/Contents/Resources/release/lib/minga-*/priv/minga-mcp
+  do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+
+  candidate=$(command -v minga-mcp 2>/dev/null || true)
+  if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+    printf '%s\n' "$candidate"
+    return
+  fi
+
+  return 1
+}
+
 resolve_standalone() {
   local bundle_app candidate
 
@@ -121,6 +165,9 @@ minga - BEAM-powered modal text editor
 
 Usage: minga [options] [file|directory]
        minga --tui [options] [file|directory]
+       minga mcp [options]
+       minga mcp setup [harnesses...] [options]
+       minga mcp doctor [options]
 
 Options:
   -h, --help             Show this help message
@@ -211,8 +258,10 @@ for arg in "$@"; do
     --headless)
       terminal_only=true
       ;;
-    --config|--debug-log|-D|--name|--sname|--cookie-file|--host|--port)
+    --config|--debug-log|-D|--name|--sname|--cookie-file|--host|--port|--mcp-server)
       expects_value=true
+      ;;
+    --mcp-server=*)
       ;;
     +gui|--editor|--no-context|--minimal|--safe|-Q|--wait|-h|--help|-v|--version)
       ;;
@@ -221,13 +270,33 @@ for arg in "$@"; do
     *)
       if [ -z "$first_command" ]; then
         first_command="$arg"
+        if [ "$first_command" = "mcp" ]; then
+          break
+        fi
       fi
       ;;
   esac
 done
 
+if [ "$first_command" = "mcp" ]; then
+  mcp_bin=$(resolve_mcp) || {
+    echo "error: Minga MCP bridge binary (minga-mcp) not found." >&2
+    exit 1
+  }
+  mcp_args=()
+  found_mcp=false
+  for arg in "$@"; do
+    if ! $found_mcp && [ "$arg" = "mcp" ]; then
+      found_mcp=true
+      continue
+    fi
+    mcp_args+=("$arg")
+  done
+  exec "$mcp_bin" "${mcp_args[@]}"
+fi
+
 case "$first_command" in
-  attach|sessions|detach|kill-session|login)
+  attach|sessions|detach|kill-session|login|remote)
     terminal_only=true
     ;;
 esac
