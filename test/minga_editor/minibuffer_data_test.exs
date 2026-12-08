@@ -133,7 +133,7 @@ defmodule MingaEditor.MinibufferDataTest do
       input = Input.from_editor_state(state)
       result = MinibufferData.from_state(input)
 
-      assert result.prompt == "New task › "
+      assert result.prompt == "New background agent › "
       assert result.input == "Explain"
 
       assert result.context ==
