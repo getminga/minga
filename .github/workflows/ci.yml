@@ -721,6 +721,9 @@ jobs:
           go-version-file: go/go.mod
           cache-dependency-path: go/gtk4/go.sum
       - uses: erlef/setup-beam@v1
+        # setup-beam picks the prebuilt OTP from ImageOS, which hosted runners set but do not pass into job containers. The image is ubuntu:24.04.
+        env:
+          ImageOS: ubuntu24
         with:
           version-file: .tool-versions
           version-type: strict
