@@ -974,6 +974,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
         ]
       ),
+      Entry.pending("minga.hosts.list", 5328, "the remote hosts drawer"),
+      Entry.pending("minga.hosts.empty", 5328, "the remote hosts drawer with no hosts"),
+      Entry.pending("minga.hosts.remote_tasks", 5329, "tasks routed to a remote host"),
       Entry.pending(
         "minga.notification",
         4045,
