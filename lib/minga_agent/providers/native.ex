@@ -4010,14 +4010,17 @@ defmodule MingaAgent.Providers.Native do
   # The model reads the same sentence the person and the tools give, so it asks for a folder instead of trying tools.
   @spec environment_line(String.t(), WorkingFolder.t()) :: String.t()
   defp environment_line(project_root, working_folder) do
-    case WorkingFolder.refusal(working_folder) do
-      nil ->
-        WorkingFolder.root_line(project_root)
+    base =
+      case WorkingFolder.refusal(working_folder) do
+        nil ->
+          WorkingFolder.root_line(project_root)
 
-      line ->
-        "- No working folder. #{line} " <>
-          "File, search, Git, language server and shell tools answer with that sentence until then, so do not call them."
-    end
+        line ->
+          "- No working folder. #{line} " <>
+            "File, search, Git, language server and shell tools answer with that sentence until then, so do not call them."
+      end
+
+    Enum.join([base | MingaAgent.Subagent.Router.environment_lines()], "\n")
   end
 
   # If the value looks like a file path, read it. Otherwise return as-is.

@@ -24,6 +24,7 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
           entry_id: pos_integer() | nil,
           title: String.t(),
           brief: String.t(),
+          host: String.t() | nil,
           state: state(),
           started_at: integer(),
           changed_at: integer(),
@@ -31,7 +32,7 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
         }
 
   @enforce_keys [:id, :pid, :title, :state, :started_at, :changed_at]
-  defstruct @enforce_keys ++ [:call, :entry_id, :result, brief: ""]
+  defstruct @enforce_keys ++ [:call, :entry_id, :result, host: nil, brief: ""]
 
   @doc "Views a child entry, finding the parent transcript row its `task` call drew."
   @spec from_entry(Entry.t(), Entry.t()) :: t()
@@ -43,6 +44,7 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
       entry_id: Map.get(calls, spawn.call),
       title: Entry.title(child),
       brief: spawn.brief,
+      host: child.host,
       state: state(Entry.state(child)),
       started_at: child.started_at,
       changed_at: child.changed_at,

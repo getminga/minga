@@ -20,6 +20,7 @@ defmodule MingaEditor do
   alias MingaEditor.Agent.SubagentPeekComposer
   alias MingaEditor.Agent.SubagentPeekSession
   alias MingaEditor.Agent.SessionStart
+  alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.Events
   alias MingaEditor.Agent.UIState
@@ -1969,6 +1970,18 @@ defmodule MingaEditor do
     |> route_agent_event(session_pid, event)
   end
 
+  def handle_info({:agent_event, session_pid, event}, state) when is_pid(session_pid) do
+    if remote_subagent_followed?(state, session_pid) do
+      Log.debug(:agent, "[remote-subagent-event] #{inspect(event)}")
+
+      state
+      |> SubagentPeekSession.observe(session_pid, event)
+      |> route_agent_event(session_pid, event)
+    else
+      {:noreply, state}
+    end
+  end
+
   def handle_info({:remote_agent_event, endpoint, session, event}, state) do
     case MingaEditor.Remote.SessionClient.driver(state, session) do
       %{pid: ^endpoint} -> route_agent_event(state, session, event)
@@ -2556,6 +2569,14 @@ defmodule MingaEditor do
   defp route_agent_event(state, session_pid, event) do
     owner = agent_event_owner(state, session_pid)
     route_agent_event(observe_task(state, session_pid, event, owner), session_pid, event, owner)
+  end
+
+  @spec remote_subagent_followed?(EditorState.t(), pid()) :: boolean()
+  defp remote_subagent_followed?(state, session_pid) do
+    case Tasks.fetch(state.agent_connection.tasks, session_pid) do
+      {:ok, %Tasks.Entry{parent: parent}} when is_pid(parent) -> true
+      _other -> false
+    end
   end
 
   # Every session the editor follows is a task, whichever tab shows it; inline sessions are not.

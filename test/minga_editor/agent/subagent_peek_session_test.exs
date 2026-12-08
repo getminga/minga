@@ -55,6 +55,42 @@ defmodule MingaEditor.Agent.SubagentPeekSessionTest do
     assert PeekSession.session_stopped(state, self()) == state
   end
 
+  test "node_disconnected marks remote peek unavailable without clearing its transcript" do
+    child = spawn_link(fn -> receive do: (:stop -> :ok) end)
+    cursor = Cursor.new(make_ref(), 0, 1)
+    entry = Entry.new(TranscriptEntry.new(1, {:user, "remote brief"}), 0, 1)
+
+    snapshot =
+      Snapshot.new(cursor, [entry], MapSet.new(), TurnUsage.new(), DateTime.utc_now(), 2, 1)
+
+    responder =
+      start_supervised!(
+        {Task,
+         fn ->
+           receive do
+             {:"$gen_call", from, {:editor_transcript, :snapshot}} ->
+               GenServer.reply(from, {:replace, :changed, snapshot, nil})
+           end
+         end}
+      )
+
+    state = responder |> live() |> PeekSession.refresh(responder)
+    assert_receive {_, {:replace, :changed, ^snapshot, nil}} = response
+    assert {:handled, state} = PeekSession.response(state, response)
+
+    # Simulate a local-node disconnect check with node_disconnected(state, Node.self())
+    disconnected = PeekSession.node_disconnected(state, node())
+
+    assert {:unavailable, :subagent_disconnected} =
+             disconnected.agent_connection.peek_session.link
+
+    assert disconnected.agent_connection.peek_session.transcript ==
+             state.agent_connection.peek_session.transcript
+
+    unchanged = live(child)
+    assert PeekSession.node_disconnected(unchanged, :other@host) == unchanged
+  end
+
   defp live(pid) do
     peek = %PeekSession{
       identity: {"parent", "child-1"},

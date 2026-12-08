@@ -8,7 +8,12 @@ defmodule MingaAgent.RemoteAPI do
   """
 
   alias Minga.Buffer
+  alias Minga.Config.Options
+  alias Minga.Distribution.WorkerCapabilities
+  alias Minga.Git
   alias Minga.Log.MessagesBuffer
+  alias Minga.Project
+  alias Minga.UserPaths
   alias MingaAgent.EventLog
   alias MingaAgent.OAuth.Flow, as: OAuthFlow
   alias MingaAgent.RemoteAPI.AttachResult
@@ -19,6 +24,7 @@ defmodule MingaAgent.RemoteAPI do
   alias MingaAgent.SessionListing
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
+  alias MingaAgent.Subagent.{Handle, SessionOptions}
   alias MingaAgent.ArtifactStore.Fetched
   alias MingaAgent.Tool.Output.{Range, Reference}
 
@@ -44,6 +50,17 @@ defmodule MingaAgent.RemoteAPI do
 
   @typedoc "Attach result returned by the broker."
   @type attach_result :: AttachResult.t()
+
+  @typedoc "Remote subagent launch metadata returned by `start_remote_subagent/1`."
+  @type remote_subagent_info :: %{
+          session_id: String.t(),
+          pid: pid(),
+          token: String.t(),
+          model: String.t() | nil,
+          worktree_path: String.t() | nil,
+          branch: String.t() | nil,
+          repo_root: String.t() | nil
+        }
 
   @type exact_session :: {String.t(), pid()}
   @type detach_authority :: pid() | {pid(), binary()} | {:editor_reservation, pid(), reference()}
@@ -76,6 +93,26 @@ defmodule MingaAgent.RemoteAPI do
       uptime_ms: uptime_ms,
       uptime_seconds: div(uptime_ms, 1_000)
     }
+  end
+
+  @doc "Returns runtime capability metadata for this node as a distributed worker."
+  @spec worker_capabilities(keyword()) :: WorkerCapabilities.t()
+  def worker_capabilities(opts \\ []) when is_list(opts) do
+    manager_status = Keyword.get_lazy(opts, :manager_status, &safe_manager_status/0)
+
+    repo_roots =
+      Keyword.get_lazy(opts, :repo_roots, fn ->
+        collect_worker_repo_roots()
+      end)
+
+    WorkerCapabilities.collect(
+      repo_roots: repo_roots,
+      draining?: Keyword.get(opts, :draining?, manager_status.draining?),
+      os: Keyword.get(opts, :os, WorkerCapabilities.current_os()),
+      arch: Keyword.get(opts, :arch, WorkerCapabilities.current_arch()),
+      schedulers_online: Keyword.get(opts, :schedulers_online, System.schedulers_online()),
+      toolchains: Keyword.get_lazy(opts, :toolchains, &WorkerCapabilities.detect_toolchains/0)
+    )
   end
 
   @doc """
@@ -144,6 +181,18 @@ defmodule MingaAgent.RemoteAPI do
     with {:ok, session_id, pid} <- SessionManager.start_session(opts),
          {:ok, token} <- SessionManager.session_token(session_id) do
       {:ok, session_info(session_id, pid, token)}
+    end
+  end
+
+  @doc "Starts an isolated remote subagent session, optionally inside a fresh Git worktree."
+  @spec start_remote_subagent(keyword()) :: {:ok, remote_subagent_info()} | {:error, term()}
+  def start_remote_subagent(opts) when is_list(opts) do
+    manager = Keyword.get(opts, :session_manager, SessionManager)
+
+    with :ok <- check_not_draining(opts),
+         {:ok, worktree_info} <- prepare_remote_worktree(opts),
+         {:ok, session_opts} <- build_remote_subagent_session_opts(opts, worktree_info.workdir) do
+      start_remote_subagent_session(manager, opts, worktree_info, session_opts)
     end
   end
 
@@ -458,6 +507,52 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
+  @doc "Reads incremental editor transcript changes since `cursor` for an authorized exact session."
+  @spec editor_transcript(String.t(), String.t(), pid(), :snapshot | Transcript.Cursor.t()) ::
+          {:ok, term()} | {:error, term()}
+  def editor_transcript(session_id, token, expected_pid, cursor)
+      when is_binary(session_id) and is_binary(token) and is_pid(expected_pid) do
+    with_authorized_exact_session(session_id, token, expected_pid, fn pid ->
+      {:ok, Session.editor_transcript(pid, cursor)}
+    end)
+  end
+
+  @doc "Reads the full message list for an authorized exact session."
+  @spec session_messages(String.t(), String.t(), pid()) :: {:ok, [term()]} | {:error, term()}
+  def session_messages(session_id, token, expected_pid)
+      when is_binary(session_id) and is_binary(token) and is_pid(expected_pid) do
+    with_authorized_exact_session(session_id, token, expected_pid, fn pid ->
+      {:ok, Session.messages(pid)}
+    end)
+  end
+
+  @doc "Stops a specific turn target on an authorized exact session."
+  @spec stop_turn(String.t(), String.t(), pid(), {String.t(), String.t()}) ::
+          :ok | {:error, term()}
+  def stop_turn(session_id, token, expected_pid, {id, request} = target)
+      when is_binary(session_id) and is_binary(token) and is_pid(expected_pid) and
+             is_binary(id) and is_binary(request) do
+    with_authorized_exact_session(session_id, token, expected_pid, fn pid ->
+      Session.stop_turn(pid, target)
+    end)
+  end
+
+  @doc "Aborts the current turn on an authorized live session."
+  @spec abort_session(String.t(), String.t()) :: :ok | {:error, term()}
+  def abort_session(session_id, token) when is_binary(session_id) and is_binary(token) do
+    with :ok <- authorize(session_id, token),
+         {:ok, pid} <- SessionManager.get_session(session_id) do
+      Session.abort(pid)
+    end
+  end
+
+  @doc "Removes a remote subagent worktree when the caller explicitly cleans it up."
+  @spec remove_remote_worktree(String.t(), String.t()) :: :ok | {:error, term()}
+  def remove_remote_worktree(repo_root, worktree_path)
+      when is_binary(repo_root) and is_binary(worktree_path) do
+    Git.remove_worktree(repo_root, worktree_path, force: true)
+  end
+
   @doc "Reads original retained tool output for the exact token-authorized live session."
   @spec read_retained_output(
           ConnectionTarget.t(),
@@ -610,6 +705,280 @@ defmodule MingaAgent.RemoteAPI do
   defp session_info(session_id, pid, token) do
     SessionInfo.new(session_id, pid, token, Session.metadata(pid))
   end
+
+  @spec with_authorized_exact_session(String.t(), String.t(), pid(), (pid() -> term())) ::
+          term()
+  defp with_authorized_exact_session(session_id, token, expected_pid, fun) do
+    with :ok <- authorize(session_id, token),
+         {:ok, ^expected_pid} <- SessionManager.get_session(session_id) do
+      fun.(expected_pid)
+    else
+      {:ok, _replacement_pid} -> {:error, :stale_target}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec check_not_draining(keyword()) :: :ok | {:error, :draining}
+  defp check_not_draining(opts) do
+    if Keyword.has_key?(opts, :session_manager) do
+      :ok
+    else
+      if safe_manager_status().draining?, do: {:error, :draining}, else: :ok
+    end
+  end
+
+  @spec prepare_remote_worktree(keyword()) ::
+          {:ok,
+           %{
+             workdir: String.t() | nil,
+             worktree_path: String.t() | nil,
+             branch: String.t() | nil,
+             repo_root: String.t() | nil,
+             created?: boolean()
+           }}
+          | {:error, term()}
+  defp prepare_remote_worktree(opts) do
+    repo_root = Keyword.get(opts, :repo_root)
+    worktree? = Keyword.get(opts, :worktree?, true)
+
+    cond do
+      not worktree? ->
+        {:ok,
+         %{
+           workdir: repo_root || Keyword.get(opts, :workdir),
+           worktree_path: nil,
+           branch: nil,
+           repo_root: repo_root,
+           created?: false
+         }}
+
+      is_binary(repo_root) ->
+        create_isolated_worktree(repo_root, opts)
+
+      true ->
+        {:error, :missing_repo_root}
+    end
+  end
+
+  @spec create_isolated_worktree(String.t(), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  defp create_isolated_worktree(repo_root, opts) do
+    child_id = Keyword.get(opts, :child_id) || "subagent"
+    suffix = :crypto.strong_rand_bytes(4) |> Base.encode16(case: :lower)
+    safe_id = sanitize_branch_segment(child_id)
+    branch = Keyword.get(opts, :branch) || "minga/subagent/#{safe_id}-#{suffix}"
+    base_dir = Keyword.get(opts, :worktree_base_dir, default_worktree_base_dir())
+    worktree_path = Path.join(base_dir, "#{safe_id}-#{suffix}")
+    worktree_fun = Keyword.get(opts, :worktree_fun, &Git.add_worktree/3)
+
+    case worktree_fun.(repo_root, worktree_path, branch: branch) do
+      {:ok, created_path} ->
+        {:ok,
+         %{
+           workdir: created_path,
+           worktree_path: created_path,
+           branch: branch,
+           repo_root: repo_root,
+           created?: true
+         }}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec build_remote_subagent_session_opts(keyword(), String.t() | nil) ::
+          {:ok, keyword()} | {:error, term()}
+  defp build_remote_subagent_session_opts(opts, workdir) do
+    case Keyword.fetch(opts, :session_opts) do
+      {:ok, session_opts} ->
+        {:ok, session_opts}
+
+      :error ->
+        task = Keyword.fetch!(opts, :task)
+        tool_allowlist = Keyword.get(opts, :tool_allowlist)
+
+        provider_opts =
+          Keyword.get(opts, :provider_opts, [])
+          |> maybe_put_kw(:tool_allowlist, tool_allowlist)
+
+        case SessionOptions.build(
+               parent_context: Keyword.get(opts, :parent_context),
+               project_root: workdir,
+               provider_opts: provider_opts
+             ) do
+          {:ok, built} ->
+            {:ok, Keyword.put(built, :conversation_title, task)}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+    end
+  end
+
+  @spec start_remote_subagent_session(GenServer.server(), keyword(), map(), keyword()) ::
+          {:ok, remote_subagent_info()} | {:error, term()}
+  defp start_remote_subagent_session(manager, opts, worktree_info, session_opts) do
+    task = Keyword.fetch!(opts, :task)
+
+    start_opts = [
+      session_opts: session_opts,
+      model: Keyword.get(session_opts, :model_name),
+      deliver_prompt: Keyword.get(opts, :deliver_prompt, false),
+      call: Keyword.get(opts, :call),
+      child_id: Keyword.get(opts, :child_id)
+    ]
+
+    case SessionManager.start_background_subagent(manager, nil, task, start_opts) do
+      {:ok, %Handle{session_id: session_id, pid: pid, model: model}} ->
+        token = fetch_session_token(manager, session_id)
+        apply_trusted_tools(pid, Keyword.get(opts, :trusted_tools, []))
+
+        {:ok,
+         %{
+           session_id: session_id,
+           pid: pid,
+           token: token,
+           model: model,
+           worktree_path: worktree_info.worktree_path,
+           branch: worktree_info.branch,
+           repo_root: worktree_info.repo_root
+         }}
+
+      {:error, _reason} = error ->
+        cleanup_failed_worktree(worktree_info, opts)
+        error
+    end
+  end
+
+  @spec cleanup_failed_worktree(map(), keyword()) :: :ok
+  defp cleanup_failed_worktree(%{created?: true, repo_root: repo_root, worktree_path: wt}, opts)
+       when is_binary(repo_root) and is_binary(wt) do
+    remove_fun =
+      Keyword.get(opts, :remove_worktree_fun, fn root, path ->
+        Git.remove_worktree(root, path, force: true)
+      end)
+
+    _ = remove_fun.(repo_root, wt)
+    :ok
+  end
+
+  defp cleanup_failed_worktree(_worktree_info, _opts), do: :ok
+
+  @spec fetch_session_token(GenServer.server(), String.t()) :: String.t()
+  defp fetch_session_token(SessionManager, session_id) do
+    case SessionManager.session_token(session_id) do
+      {:ok, token} -> token
+      _ -> ""
+    end
+  end
+
+  defp fetch_session_token(manager, session_id) do
+    case SessionManager.session_token(manager, session_id) do
+      {:ok, token} -> token
+      _ -> ""
+    end
+  end
+
+  @spec apply_trusted_tools(pid(), [String.t()]) :: :ok
+  defp apply_trusted_tools(_pid, []), do: :ok
+
+  defp apply_trusted_tools(pid, tool_names) when is_list(tool_names) do
+    Enum.each(tool_names, fn name ->
+      if is_binary(name), do: Session.set_tool_trust(pid, name, :session)
+    end)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @spec collect_worker_repo_roots() :: [String.t()]
+  defp collect_worker_repo_roots do
+    configured = safe_option_remote_repo_roots()
+    app_env = Application.get_env(:minga, :remote_repo_roots, [])
+    known = safe_known_projects()
+    live = safe_live_session_workdirs()
+
+    (configured ++ app_env ++ known ++ live)
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+  end
+
+  @spec safe_option_remote_repo_roots() :: [String.t()]
+  defp safe_option_remote_repo_roots do
+    case Process.whereis(Options) do
+      nil ->
+        []
+
+      _pid ->
+        case Options.get(:remote_repo_roots) do
+          roots when is_list(roots) -> roots
+          _ -> []
+        end
+    end
+  catch
+    :exit, _reason -> []
+  end
+
+  @spec safe_known_projects() :: [String.t()]
+  defp safe_known_projects do
+    case Process.whereis(Project) do
+      nil ->
+        []
+
+      _pid ->
+        Project.known_projects()
+        |> Enum.map(fn
+          {path, _label} when is_binary(path) -> path
+          path when is_binary(path) -> path
+          %{root: path} when is_binary(path) -> path
+          _ -> nil
+        end)
+        |> Enum.reject(&is_nil/1)
+    end
+  catch
+    :exit, _reason -> []
+  end
+
+  @spec safe_live_session_workdirs() :: [String.t()]
+  defp safe_live_session_workdirs do
+    case Process.whereis(SessionManager) do
+      nil ->
+        []
+
+      _pid ->
+        SessionManager.list_sessions()
+        |> Enum.flat_map(fn
+          %SessionListing{details: {:available, %{workdir: workdir}}} when is_binary(workdir) ->
+            [workdir]
+
+          _ ->
+            []
+        end)
+    end
+  catch
+    :exit, _reason -> []
+  end
+
+  @spec default_worktree_base_dir() :: String.t()
+  defp default_worktree_base_dir do
+    Path.join(UserPaths.data_dir(), "remote_worktrees")
+  end
+
+  @spec sanitize_branch_segment(String.t()) :: String.t()
+  defp sanitize_branch_segment(value) do
+    value
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9._-]+/, "-")
+    |> String.trim("-")
+    |> case do
+      "" -> "task"
+      clean -> clean
+    end
+  end
+
+  @spec maybe_put_kw(keyword(), atom(), term()) :: keyword()
+  defp maybe_put_kw(opts, _key, nil), do: opts
+  defp maybe_put_kw(opts, key, value), do: Keyword.put(opts, key, value)
 
   @spec safe_manager_status() :: %{
           active_tasks: non_neg_integer(),

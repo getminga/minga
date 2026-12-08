@@ -113,4 +113,15 @@ defmodule Minga.Git.Backend do
 
   @callback fetch_remotes(git_root :: String.t(), opts :: keyword()) ::
               :ok | {:error, String.t()}
+
+  @callback add_worktree(git_root :: String.t(), worktree_path :: String.t(), opts :: keyword()) ::
+              {:ok, String.t()} | {:error, String.t()}
+
+  @callback remove_worktree(
+              git_root :: String.t(),
+              worktree_path :: String.t(),
+              opts :: keyword()
+            ) :: :ok | {:error, String.t()}
+
+  @optional_callbacks add_worktree: 3, remove_worktree: 3
 end

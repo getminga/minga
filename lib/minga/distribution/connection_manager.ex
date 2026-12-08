@@ -11,17 +11,36 @@ defmodule Minga.Distribution.ConnectionManager do
   alias Minga.Distribution.Events.NodeConnectedEvent
   alias Minga.Distribution.Events.NodeDisconnectedEvent
   alias Minga.Distribution.Events.NodeUpgradeRequiredEvent
+  alias Minga.Distribution.WorkerCapabilities
 
   @type public_connection_status :: :connected | :disconnected | :upgrade_required
   @type connected_node :: {String.t(), node(), public_connection_status()}
   @type version_check_result :: :ok | {:upgrade_required, term()} | {:error, term()}
+  @type capabilities_result :: {:ok, WorkerCapabilities.t() | nil} | {:error, term()}
   @type connect_result ::
-          boolean() | :ignored | {:upgrade_required, term()} | {:error, term()}
+          boolean()
+          | {:connected, WorkerCapabilities.t() | nil}
+          | :ignored
+          | {:upgrade_required, term()}
+          | {:error, term()}
   @type connect_fun :: (node() -> boolean() | :ignored)
   @type disconnect_fun :: (node() -> boolean() | :ignored)
   @type version_check_fun :: (node() -> version_check_result())
+  @type capabilities_fun :: (node() -> capabilities_result())
   @type monitor_fun :: (node(), boolean() -> term())
   @type set_cookie_fun :: (node(), atom() -> term())
+  @type available_worker :: %{
+          server_name: String.t(),
+          node: node(),
+          capabilities: WorkerCapabilities.t() | nil,
+          matched_repo_path: String.t() | nil
+        }
+  @type worker_summary :: %{
+          server_name: String.t(),
+          node: node(),
+          status: public_connection_status(),
+          capabilities: WorkerCapabilities.t() | nil
+        }
   @type server_state :: %{
           node: node(),
           cookie: atom(),
@@ -30,7 +49,8 @@ defmodule Minga.Distribution.ConnectionManager do
           retry_count: non_neg_integer(),
           retry_timer: reference() | nil,
           monitored?: boolean(),
-          connected_at: DateTime.t() | nil
+          connected_at: DateTime.t() | nil,
+          capabilities: WorkerCapabilities.t() | nil
         }
   @type state :: %{
           servers: %{String.t() => server_state()},
@@ -39,6 +59,7 @@ defmodule Minga.Distribution.ConnectionManager do
           connect_fun: connect_fun(),
           disconnect_fun: disconnect_fun(),
           version_check_fun: version_check_fun(),
+          capabilities_fun: capabilities_fun(),
           monitor_fun: monitor_fun(),
           set_cookie_fun: set_cookie_fun()
         }
@@ -76,6 +97,91 @@ defmodule Minga.Distribution.ConnectionManager do
   @spec connected?(String.t()) :: boolean()
   def connected?(server_name) when is_binary(server_name) do
     call_or_default({:connected?, server_name}, false)
+  end
+
+  @doc "Returns cached worker capabilities for `server_name`, or an error if unknown/offline."
+  @spec worker_capabilities(String.t()) ::
+          {:ok, WorkerCapabilities.t() | nil}
+          | {:error, :not_found | :disconnected | :upgrade_required}
+  def worker_capabilities(server_name) when is_binary(server_name) do
+    call_or_default({:worker_capabilities, server_name}, {:error, :not_found})
+  end
+
+  @doc "Returns cached worker capabilities for `server_name` from an explicit manager."
+  @spec worker_capabilities(GenServer.server(), String.t()) ::
+          {:ok, WorkerCapabilities.t() | nil}
+          | {:error, :not_found | :disconnected | :upgrade_required}
+  def worker_capabilities(manager, server_name) when is_binary(server_name) do
+    GenServer.call(manager, {:worker_capabilities, server_name})
+  end
+
+  @doc """
+  Returns connected, non-draining workers matching `opts`.
+
+  Supported options:
+  - `:platform` - `:any` (default), `:linux`, `:macos`, or an OS atom
+  - `:toolchains` - list of required toolchain atoms
+  - `:repo` - local repository root path or `WorkerCapabilities.repo_info()`
+  - `:server_name` - optional configured server name filter
+  - `:include_unknown?` - include connected servers without cached capabilities (default `false`)
+  """
+  @spec available_workers(keyword()) :: [available_worker()]
+  def available_workers(opts \\ []) when is_list(opts) do
+    call_or_default({:available_workers, opts}, [])
+  end
+
+  @doc "Returns connected, non-draining workers matching `opts` from an explicit manager."
+  @spec available_workers(GenServer.server(), keyword()) :: [available_worker()]
+  def available_workers(manager, opts) when is_list(opts) do
+    GenServer.call(manager, {:available_workers, opts})
+  end
+
+  @doc "Returns configured servers with their connection status and cached capabilities."
+  @spec all_worker_capabilities() :: [worker_summary()]
+  def all_worker_capabilities do
+    call_or_default(:all_worker_capabilities, [])
+  end
+
+  @doc "Returns configured servers with their connection status and cached capabilities from an explicit manager."
+  @spec all_worker_capabilities(GenServer.server()) :: [worker_summary()]
+  def all_worker_capabilities(manager) do
+    GenServer.call(manager, :all_worker_capabilities)
+  end
+
+  @doc "Marks a server or node as draining so it is immediately excluded from `available_workers/1`."
+  @spec mark_draining(String.t() | node()) :: :ok
+  def mark_draining(target) when is_binary(target) or is_atom(target) do
+    cast_if_running(__MODULE__, {:mark_draining, target})
+  end
+
+  @doc "Marks a server or node as draining on an explicit manager."
+  @spec mark_draining(GenServer.server(), String.t() | node()) :: :ok
+  def mark_draining(manager, target) when is_binary(target) or is_atom(target) do
+    GenServer.cast(manager, {:mark_draining, target})
+  end
+
+  @doc "Fetches worker capabilities from a connected BEAM node, returning `nil` if the endpoint is absent."
+  @spec fetch_worker_capabilities(node()) :: capabilities_result()
+  def fetch_worker_capabilities(node) when is_atom(node) do
+    case :erpc.call(node, MingaAgent.RemoteAPI, :worker_capabilities, [], 5_000) do
+      %{os: _os} = caps -> {:ok, caps}
+      other -> {:error, {:invalid_worker_capabilities, other}}
+    end
+  rescue
+    UndefinedFunctionError ->
+      {:ok, nil}
+
+    error in ErlangError ->
+      case error.original do
+        {:exception, :undef, _stack} -> {:ok, nil}
+        {:erpc, reason} -> {:error, {:erpc, reason}}
+        other -> {:error, other}
+      end
+
+    error ->
+      {:error, error}
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
   end
 
   @doc "Returns the retry timer reference for a server, or nil if no retry is scheduled."
@@ -133,6 +239,9 @@ defmodule Minga.Distribution.ConnectionManager do
     default_version_check =
       if custom_connect?, do: fn _node -> :ok end, else: &check_remote_api_version/1
 
+    default_capabilities =
+      if custom_connect?, do: fn _node -> {:ok, nil} end, else: &fetch_worker_capabilities/1
+
     default_disconnect =
       if custom_connect?, do: fn _node -> true end, else: &Node.disconnect/1
 
@@ -143,6 +252,7 @@ defmodule Minga.Distribution.ConnectionManager do
         Keyword.get(opts, :connect_fun, &Node.connect/1),
         Keyword.get(opts, :disconnect_fun, default_disconnect),
         Keyword.get(opts, :version_check_fun, default_version_check),
+        Keyword.get(opts, :capabilities_fun, default_capabilities),
         Keyword.get(opts, :monitor_fun, &Node.monitor/2),
         Keyword.get(opts, :set_cookie_fun, &Node.set_cookie/2)
       )
@@ -186,6 +296,35 @@ defmodule Minga.Distribution.ConnectionManager do
     {:reply, connected_server?(state, server_name), state}
   end
 
+  def handle_call({:worker_capabilities, server_name}, _from, state) do
+    {:reply, worker_capabilities_result(state, server_name), state}
+  end
+
+  def handle_call({:available_workers, opts}, _from, state) do
+    {:reply, find_available_workers(state, opts), state}
+  end
+
+  def handle_call(:all_worker_capabilities, _from, state) do
+    summaries =
+      state.servers
+      |> Enum.map(fn {server_name, server} ->
+        %{
+          server_name: server_name,
+          node: server.node,
+          status: public_status(server),
+          capabilities: server.capabilities
+        }
+      end)
+      |> Enum.sort_by(& &1.server_name)
+
+    {:reply, summaries, state}
+  end
+
+  @impl GenServer
+  def handle_cast({:mark_draining, target}, state) do
+    {:noreply, mark_server_draining(state, target)}
+  end
+
   @impl GenServer
   def handle_info(:connect_all, state) do
     {:noreply, connect_all(state)}
@@ -219,6 +358,14 @@ defmodule Minga.Distribution.ConnectionManager do
     :exit, _ -> default
   end
 
+  @spec cast_if_running(GenServer.server(), term()) :: :ok
+  defp cast_if_running(server, message) when is_atom(server) do
+    case Process.whereis(server) do
+      nil -> :ok
+      _pid -> GenServer.cast(server, message)
+    end
+  end
+
   @spec load_servers(keyword()) :: [Config.server_entry()]
   defp load_servers(opts) do
     case Keyword.fetch(opts, :config_path) do
@@ -233,6 +380,7 @@ defmodule Minga.Distribution.ConnectionManager do
           connect_fun(),
           disconnect_fun(),
           version_check_fun(),
+          capabilities_fun(),
           monitor_fun(),
           set_cookie_fun()
         ) :: state()
@@ -242,6 +390,7 @@ defmodule Minga.Distribution.ConnectionManager do
          connect_fun,
          disconnect_fun,
          version_check_fun,
+         capabilities_fun,
          monitor_fun,
          set_cookie_fun
        ) do
@@ -256,7 +405,8 @@ defmodule Minga.Distribution.ConnectionManager do
            retry_count: 0,
            retry_timer: nil,
            monitored?: false,
-           connected_at: nil
+           connected_at: nil,
+           capabilities: nil
          }}
       end)
 
@@ -269,6 +419,7 @@ defmodule Minga.Distribution.ConnectionManager do
       connect_fun: connect_fun,
       disconnect_fun: disconnect_fun,
       version_check_fun: version_check_fun,
+      capabilities_fun: capabilities_fun,
       monitor_fun: monitor_fun,
       set_cookie_fun: set_cookie_fun
     }
@@ -329,6 +480,7 @@ defmodule Minga.Distribution.ConnectionManager do
     connect_fun = state.connect_fun
     disconnect_fun = state.disconnect_fun
     version_check_fun = state.version_check_fun
+    capabilities_fun = state.capabilities_fun
     set_cookie_fun = state.set_cookie_fun
     node = server.node
     cookie = server.cookie
@@ -337,7 +489,15 @@ defmodule Minga.Distribution.ConnectionManager do
       send(
         manager,
         {:connect_result, server_name, node,
-         run_connect(set_cookie_fun, connect_fun, disconnect_fun, version_check_fun, node, cookie)}
+         run_connect(
+           set_cookie_fun,
+           connect_fun,
+           disconnect_fun,
+           version_check_fun,
+           capabilities_fun,
+           node,
+           cookie
+         )}
       )
     end)
 
@@ -349,15 +509,24 @@ defmodule Minga.Distribution.ConnectionManager do
           connect_fun(),
           disconnect_fun(),
           version_check_fun(),
+          capabilities_fun(),
           node(),
           atom()
         ) :: connect_result()
-  defp run_connect(set_cookie_fun, connect_fun, disconnect_fun, version_check_fun, node, cookie) do
+  defp run_connect(
+         set_cookie_fun,
+         connect_fun,
+         disconnect_fun,
+         version_check_fun,
+         capabilities_fun,
+         node,
+         cookie
+       ) do
     set_cookie_fun.(node, cookie)
 
     case connect_fun.(node) do
       true ->
-        verify_remote_api(node, disconnect_fun, version_check_fun)
+        verify_remote_api(node, disconnect_fun, version_check_fun, capabilities_fun)
 
       other ->
         other
@@ -369,11 +538,18 @@ defmodule Minga.Distribution.ConnectionManager do
     :throw, value -> {:error, {:throw, value}}
   end
 
-  @spec verify_remote_api(node(), disconnect_fun(), version_check_fun()) :: connect_result()
-  defp verify_remote_api(node, disconnect_fun, version_check_fun) do
+  @spec verify_remote_api(node(), disconnect_fun(), version_check_fun(), capabilities_fun()) ::
+          connect_result()
+  defp verify_remote_api(node, disconnect_fun, version_check_fun, capabilities_fun) do
     case version_check_fun.(node) do
       :ok ->
-        true
+        caps =
+          case capabilities_fun.(node) do
+            {:ok, capabilities} -> capabilities
+            {:error, _reason} -> nil
+          end
+
+        {:connected, caps}
 
       {:upgrade_required, reason} ->
         disconnect_fun.(node)
@@ -402,17 +578,22 @@ defmodule Minga.Distribution.ConnectionManager do
   end
 
   @spec finish_connect_attempt(state(), String.t(), server_state(), connect_result()) :: state()
+  defp finish_connect_attempt(state, server_name, server, {:connected, caps}),
+    do: mark_connected(state, server_name, server, caps)
+
   defp finish_connect_attempt(state, server_name, server, true),
-    do: mark_connected(state, server_name, server)
+    do: mark_connected(state, server_name, server, nil)
 
   defp finish_connect_attempt(state, server_name, server, {:upgrade_required, reason}),
     do: mark_upgrade_required(state, server_name, server, reason)
 
   defp finish_connect_attempt(state, server_name, server, _result),
-    do: schedule_retry(state, server_name, %{server | upgrade_required?: false})
+    do:
+      schedule_retry(state, server_name, %{server | upgrade_required?: false, capabilities: nil})
 
-  @spec mark_connected(state(), String.t(), server_state()) :: state()
-  defp mark_connected(state, server_name, server) do
+  @spec mark_connected(state(), String.t(), server_state(), WorkerCapabilities.t() | nil) ::
+          state()
+  defp mark_connected(state, server_name, server, capabilities) do
     monitor_node(state, server.node, server.monitored?)
     connected_at = DateTime.utc_now()
 
@@ -423,7 +604,8 @@ defmodule Minga.Distribution.ConnectionManager do
         retry_count: 0,
         retry_timer: nil,
         monitored?: true,
-        connected_at: connected_at
+        connected_at: connected_at,
+        capabilities: capabilities
     }
 
     Minga.Log.info(:distribution, "Connected to #{server_name} (#{server.node})")
@@ -433,7 +615,8 @@ defmodule Minga.Distribution.ConnectionManager do
       %NodeConnectedEvent{
         server_name: server_name,
         node: server.node,
-        connected_at: connected_at
+        connected_at: connected_at,
+        capabilities: capabilities
       },
       state.events_registry
     )
@@ -478,7 +661,8 @@ defmodule Minga.Distribution.ConnectionManager do
         retry_count: 5,
         retry_timer: timer,
         monitored?: false,
-        connected_at: nil
+        connected_at: nil,
+        capabilities: nil
     }
 
     put_server(state, server_name, server)
@@ -562,10 +746,101 @@ defmodule Minga.Distribution.ConnectionManager do
         retry_count: 0,
         retry_timer: nil,
         monitored?: false,
-        connected_at: nil
+        connected_at: nil,
+        capabilities: nil
     }
 
     schedule_retry(state, server_name, server)
+  end
+
+  @spec worker_capabilities_result(state(), String.t()) ::
+          {:ok, WorkerCapabilities.t() | nil}
+          | {:error, :not_found | :disconnected | :upgrade_required}
+  defp worker_capabilities_result(%{servers: servers}, server_name) do
+    case Map.fetch(servers, server_name) do
+      {:ok, %{status: :connected, capabilities: caps}} -> {:ok, caps}
+      {:ok, %{upgrade_required?: true}} -> {:error, :upgrade_required}
+      {:ok, _server} -> {:error, :disconnected}
+      :error -> {:error, :not_found}
+    end
+  end
+
+  @spec find_available_workers(state(), keyword()) :: [available_worker()]
+  defp find_available_workers(%{servers: servers}, opts) do
+    target_server = Keyword.get(opts, :server_name)
+    include_unknown? = Keyword.get(opts, :include_unknown?, false)
+
+    req = %{
+      platform: Keyword.get(opts, :platform, :any),
+      toolchains: Keyword.get(opts, :toolchains, []),
+      repo: Keyword.get(opts, :repo)
+    }
+
+    servers
+    |> Enum.sort_by(fn {name, _server} -> name end)
+    |> Enum.flat_map(fn {name, server} ->
+      match_server_worker(name, server, target_server, include_unknown?, req)
+    end)
+  end
+
+  @spec match_server_worker(
+          String.t(),
+          server_state(),
+          String.t() | nil,
+          boolean(),
+          WorkerCapabilities.requirement()
+        ) :: [available_worker()]
+  defp match_server_worker(_name, %{status: status}, _target, _include_unknown?, _req)
+       when status != :connected,
+       do: []
+
+  defp match_server_worker(name, _server, target, _include_unknown?, _req)
+       when is_binary(target) and name != target,
+       do: []
+
+  defp match_server_worker(name, %{node: node, capabilities: nil}, _target, true, _req) do
+    [%{server_name: name, node: node, capabilities: nil, matched_repo_path: nil}]
+  end
+
+  defp match_server_worker(
+         name,
+         %{node: node, capabilities: caps},
+         _target,
+         _include_unknown?,
+         req
+       ) do
+    case WorkerCapabilities.match_requirements(caps, req) do
+      {:ok, matched_repo_path} ->
+        [
+          %{
+            server_name: name,
+            node: node,
+            capabilities: caps,
+            matched_repo_path: matched_repo_path
+          }
+        ]
+
+      :mismatch ->
+        []
+    end
+  end
+
+  @spec mark_server_draining(state(), String.t() | node()) :: state()
+  defp mark_server_draining(state, server_name) when is_binary(server_name) do
+    case Map.fetch(state.servers, server_name) do
+      {:ok, %{capabilities: %{} = caps} = server} ->
+        put_server(state, server_name, %{server | capabilities: %{caps | draining?: true}})
+
+      _ ->
+        state
+    end
+  end
+
+  defp mark_server_draining(state, node) when is_atom(node) do
+    case Map.fetch(state.node_to_server, node) do
+      {:ok, server_name} -> mark_server_draining(state, server_name)
+      :error -> state
+    end
   end
 
   @spec put_server(state(), String.t(), server_state()) :: state()

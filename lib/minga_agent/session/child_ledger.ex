@@ -20,7 +20,10 @@ defmodule MingaAgent.Session.ChildLedger do
           required(:agent) => AgentType.t(),
           required(:task) => String.t(),
           required(:context) => String.t(),
-          optional(:call) => MingaAgent.Tool.Invocation.key() | nil
+          optional(:call) => MingaAgent.Tool.Invocation.key() | nil,
+          optional(:host) => :auto | :local | {:remote, String.t()},
+          optional(:platform) => :any | :linux | :macos,
+          optional(:worktree) => boolean() | nil
         }
 
   @typedoc "Why admission was refused."
@@ -65,7 +68,10 @@ defmodule MingaAgent.Session.ChildLedger do
               spec.task,
               spec.context,
               Map.get(spec, :call),
-              now
+              now,
+              host: Map.get(spec, :host, :auto),
+              platform: Map.get(spec, :platform, :any),
+              worktree: Map.get(spec, :worktree)
             )
 
           {record,
@@ -101,10 +107,10 @@ defmodule MingaAgent.Session.ChildLedger do
     do: update(ledger, id, &Record.bind_runner(&1, runner))
 
   @doc "Records the session a child's runner started. Reports from any other runner are ignored."
-  @spec attach(t(), Record.id(), pid(), String.t(), String.t() | nil) :: t()
-  def attach(%__MODULE__{} = ledger, id, runner, session_id, model) do
+  @spec attach(t(), Record.id(), pid(), String.t(), String.t() | nil, map()) :: t()
+  def attach(%__MODULE__{} = ledger, id, runner, session_id, model, meta \\ %{}) do
     update(ledger, id, fn
-      %Record{runner: ^runner} = record -> Record.attach(record, runner, session_id, model)
+      %Record{runner: ^runner} = record -> Record.attach(record, runner, session_id, model, meta)
       record -> record
     end)
   end

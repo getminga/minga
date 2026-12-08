@@ -9,11 +9,16 @@ defmodule MingaAgent.Subagent.Runner do
 
   use GenServer, restart: :temporary
 
+  alias Minga.Distribution.ConnectionManager
+  alias Minga.Events
+  alias MingaAgent.RemoteAPI
   alias MingaAgent.Session
   alias MingaAgent.SessionManager
   alias MingaAgent.Subagent.AgentType
   alias MingaAgent.Subagent.Handle
+  alias MingaAgent.Subagent.Router
   alias MingaAgent.Subagent.SessionOptions
+  alias MingaAgent.SubagentContext
 
   @max_reminders 3
   @prompt_retry_ms 50
@@ -27,9 +32,23 @@ defmodule MingaAgent.Subagent.Runner do
           agent: AgentType.t(),
           task: String.t(),
           call: MingaAgent.Tool.Invocation.key() | nil,
+          host: Router.host_target(),
+          platform: Router.platform_target(),
+          worktree: boolean() | nil,
           prompt: String.t(),
-          session_manager: GenServer.server()
+          session_manager: GenServer.server(),
+          router_opts: keyword(),
+          remote_call_fun: (node(), module(), atom(), list(), timeout() -> term())
         ]
+
+  @typep remote_route :: %{
+           server_name: String.t(),
+           node: node(),
+           token: String.t(),
+           worktree_path: String.t() | nil,
+           branch: String.t() | nil,
+           repo_root: String.t() | nil
+         }
 
   @typep phase ::
            :starting
@@ -43,10 +62,17 @@ defmodule MingaAgent.Subagent.Runner do
            agent: AgentType.t(),
            task: String.t(),
            call: MingaAgent.Tool.Invocation.key() | nil,
+           host: Router.host_target(),
+           platform: Router.platform_target(),
+           worktree: boolean() | nil,
            first_prompt: String.t(),
            manager: GenServer.server(),
+           router_opts: keyword(),
+           remote_call_fun: (node(), module(), atom(), list(), timeout() -> term()),
+           route: remote_route() | nil,
            child: pid() | nil,
            session_id: String.t() | nil,
+           model: String.t() | nil,
            phase: phase(),
            stop_target: {String.t(), String.t()} | nil,
            last_error: String.t() | nil
@@ -89,10 +115,17 @@ defmodule MingaAgent.Subagent.Runner do
       agent: Keyword.fetch!(opts, :agent),
       task: Keyword.fetch!(opts, :task),
       call: Keyword.get(opts, :call),
+      host: Keyword.get(opts, :host, :auto),
+      platform: Keyword.get(opts, :platform, :any),
+      worktree: Keyword.get(opts, :worktree),
       first_prompt: Keyword.fetch!(opts, :prompt),
       manager: Keyword.get(opts, :session_manager, SessionManager),
+      router_opts: Keyword.get(opts, :router_opts, []),
+      remote_call_fun: Keyword.get(opts, :remote_call_fun, &:erpc.call/5),
+      route: nil,
       child: nil,
       session_id: nil,
+      model: nil,
       phase: :starting,
       stop_target: nil,
       last_error: nil
@@ -105,7 +138,7 @@ defmodule MingaAgent.Subagent.Runner do
   def handle_continue(:start, state) do
     case start_child(state) do
       {:ok, state} ->
-        report(state, {:started, state.session_id, child_model(state)})
+        report(state, started_report(state))
         {:noreply, send_prompt(state, state.first_prompt, 0)}
 
       {:error, message} ->
@@ -124,7 +157,7 @@ defmodule MingaAgent.Subagent.Runner do
   # A child that went idle before the runner saw it starts a new turn with the message instead.
   # That turn is now the request: the stale idle event is ignored and the new turn's end settles it.
   def handle_cast({:steer, prompt}, %{phase: {:awaiting, reminders, _seen?}} = state) do
-    case safe_call(fn -> Session.send_prompt(state.child, prompt) end) do
+    case send_child_prompt(state, prompt) do
       {:queued, :steering} ->
         {:noreply, state}
 
@@ -160,12 +193,12 @@ defmodule MingaAgent.Subagent.Runner do
         :stop,
         %{phase: {:awaiting, _reminders, _seen?}, stop_target: {_, _} = target} = state
       ) do
-    _ = safe_call(fn -> Session.stop_turn(state.child, target) end)
+    _ = stop_child_turn(state, target)
     {:noreply, state}
   end
 
   def handle_cast(:stop, %{phase: {:awaiting, _reminders, _seen?}} = state) do
-    _ = safe_call(fn -> Session.abort(state.child) end)
+    _ = abort_child_session(state)
     {:noreply, settle(state, :cancelled, final_answer(state, ""))}
   end
 
@@ -195,10 +228,10 @@ defmodule MingaAgent.Subagent.Runner do
     {:stop, :normal, state}
   end
 
-  def handle_info({:DOWN, _ref, :process, child, _reason}, %{child: child} = state) do
+  def handle_info({:DOWN, _ref, :process, child, reason}, %{child: child} = state) do
     state =
       if busy?(state),
-        do: settle(state, :failed, "The child agent's session ended unexpectedly."),
+        do: settle(state, :failed, child_down_message(state, reason)),
         else: state
 
     {:stop, :normal, %{state | child: nil}}
@@ -210,6 +243,163 @@ defmodule MingaAgent.Subagent.Runner do
 
   @spec start_child(state()) :: {:ok, state()} | {:error, String.t()}
   defp start_child(state) do
+    parent_ctx = safe_parent_context(state.parent)
+
+    router_args =
+      Keyword.merge(
+        [
+          host: state.host,
+          platform: state.platform,
+          worktree: state.worktree,
+          project_root: parent_ctx.project_root
+        ],
+        state.router_opts
+      )
+
+    case Router.resolve(router_args) do
+      {:ok, :local} ->
+        start_local_child(state)
+
+      {:ok, {:remote, worker}} ->
+        start_remote_or_fallback(state, worker, parent_ctx)
+
+      {:error, message} ->
+        {:error, message}
+    end
+  end
+
+  @spec start_remote_or_fallback(state(), Router.remote_target(), SubagentContext.t()) ::
+          {:ok, state()} | {:error, String.t()}
+  defp start_remote_or_fallback(state, worker, parent_ctx) do
+    case start_remote_child(state, worker, parent_ctx) do
+      {:ok, started_state} ->
+        {:ok, started_state}
+
+      {:error, :draining, _message} ->
+        ConnectionManager.mark_draining(worker.node)
+
+        if state.host == :auto do
+          Minga.Log.info(
+            :agent,
+            "[Subagent] Remote worker #{worker.server_name} is draining; falling back to local execution"
+          )
+
+          start_local_child(state)
+        else
+          {:error, "Remote host #{inspect(worker.server_name)} is draining and refused the task."}
+        end
+
+      {:error, _reason, message} ->
+        if state.host == :auto do
+          Minga.Log.warning(
+            :agent,
+            "[Subagent] Remote start on #{worker.server_name} failed (#{message}); falling back to local execution"
+          )
+
+          start_local_child(state)
+        else
+          {:error, message}
+        end
+    end
+  end
+
+  @spec start_remote_child(state(), Router.remote_target(), SubagentContext.t()) ::
+          {:ok, state()} | {:error, atom(), String.t()}
+  defp start_remote_child(state, worker, parent_ctx) do
+    remote_opts = [
+      repo_root: worker.matched_repo_path || parent_ctx.project_root,
+      worktree?: worker.worktree?,
+      task: state.task,
+      child_id: state.id,
+      call: state.call,
+      tool_allowlist: AgentType.tool_allowlist(state.agent),
+      parent_context: parent_ctx,
+      trusted_tools: trusted_tool_names(state.parent)
+    ]
+
+    case remote_call(state, worker.node, RemoteAPI, :start_remote_subagent, [remote_opts], 15_000) do
+      {:ok, %{session_id: session_id, pid: pid, token: token} = info} ->
+        attach_and_announce_remote(state, worker, info, session_id, pid, token)
+
+      {:error, :draining} ->
+        {:error, :draining, "Remote host #{inspect(worker.server_name)} is draining."}
+
+      {:error, reason} ->
+        {:error, :start_failed,
+         "Could not start remote child on #{worker.server_name}: #{inspect(reason, limit: 5)}"}
+    end
+  end
+
+  @spec attach_and_announce_remote(
+          state(),
+          Router.remote_target(),
+          map(),
+          String.t(),
+          pid(),
+          String.t()
+        ) :: {:ok, state()} | {:error, atom(), String.t()}
+  defp attach_and_announce_remote(state, worker, info, session_id, pid, token) do
+    case remote_call(
+           state,
+           worker.node,
+           RemoteAPI,
+           :attach,
+           [session_id, token, self(), [role: :driver]],
+           15_000
+         ) do
+      {:ok, _attach_result} ->
+        Process.monitor(pid)
+
+        route = %{
+          server_name: worker.server_name,
+          node: worker.node,
+          token: token,
+          worktree_path: Map.get(info, :worktree_path),
+          branch: Map.get(info, :branch),
+          repo_root: Map.get(info, :repo_root)
+        }
+
+        handle =
+          Handle.new(
+            session_id: session_id,
+            pid: pid,
+            parent_session_id: safe_parent_session_id(state.parent),
+            parent_pid: state.parent,
+            task: state.task,
+            model: Map.get(info, :model),
+            call: state.call,
+            child_id: state.id,
+            started_at: DateTime.utc_now(),
+            host: worker.server_name,
+            node: worker.node,
+            worktree_path: route.worktree_path,
+            branch: route.branch,
+            token: token
+          )
+
+        if Keyword.get(state.router_opts, :broadcast_started?, true) do
+          Events.broadcast(:background_subagent_started, handle)
+        end
+
+        {:ok,
+         %{
+           state
+           | child: pid,
+             session_id: session_id,
+             model: Map.get(info, :model),
+             route: route
+         }}
+
+      {:error, reason} ->
+        _ = remote_call(state, worker.node, RemoteAPI, :stop_session, [session_id, token], 5_000)
+
+        {:error, :attach_failed,
+         "Could not attach to remote child on #{worker.server_name}: #{inspect(reason, limit: 5)}"}
+    end
+  end
+
+  @spec start_local_child(state()) :: {:ok, state()} | {:error, String.t()}
+  defp start_local_child(state) do
     with {:ok, session_opts} <- child_session_opts(state),
          {:ok, %Handle{} = handle} <-
            SessionManager.start_background_subagent(state.manager, state.parent, state.task,
@@ -220,7 +410,7 @@ defmodule MingaAgent.Subagent.Runner do
              child_id: state.id
            ) do
       Process.monitor(handle.pid)
-      follow_child(%{state | child: handle.pid, session_id: handle.session_id})
+      follow_child(%{state | child: handle.pid, session_id: handle.session_id, route: nil})
     else
       {:error, message} when is_binary(message) -> {:error, message}
       {:error, reason} -> {:error, "Could not start the child agent: #{inspect(reason)}"}
@@ -276,6 +466,8 @@ defmodule MingaAgent.Subagent.Runner do
   defp trust_in_child(_child, _turn_scoped), do: :ok
 
   @spec child_model(state()) :: String.t() | nil
+  defp child_model(%{route: %{} = _route, model: model}), do: model
+
   defp child_model(state) do
     case safe_call(fn -> Session.subagent_context(state.child) end) do
       %{model: model} when is_binary(model) -> model
@@ -283,8 +475,30 @@ defmodule MingaAgent.Subagent.Runner do
     end
   end
 
+  @spec started_report(state()) :: tuple()
+  defp started_report(%{route: %{server_name: host} = route} = state) do
+    {:started, state.session_id, child_model(state),
+     %{
+       remote_host: host,
+       worktree_path: route.worktree_path,
+       branch: route.branch
+     }}
+  end
+
+  defp started_report(state) do
+    {:started, state.session_id, child_model(state)}
+  end
+
   @spec stop_child_session(state()) :: :ok
   defp stop_child_session(%{session_id: nil}), do: :ok
+  defp stop_child_session(%{child: nil, route: %{}}), do: :ok
+
+  defp stop_child_session(%{route: %{node: remote_node, token: token}} = state) do
+    _ =
+      remote_call(state, remote_node, RemoteAPI, :stop_session, [state.session_id, token], 5_000)
+
+    :ok
+  end
 
   defp stop_child_session(state) do
     _ = safe_call(fn -> SessionManager.stop_session(state.manager, state.session_id) end)
@@ -295,7 +509,7 @@ defmodule MingaAgent.Subagent.Runner do
 
   @spec send_prompt(state(), String.t(), non_neg_integer(), non_neg_integer()) :: state()
   defp send_prompt(state, prompt, reminders, attempt \\ 0) do
-    case safe_call(fn -> Session.send_prompt(state.child, prompt) end) do
+    case send_child_prompt(state, prompt) do
       :ok ->
         %{state | phase: {:awaiting, reminders, false}, last_error: nil}
 
@@ -379,7 +593,7 @@ defmodule MingaAgent.Subagent.Runner do
   # The final answer is the child's last assistant message after the latest prompt.
   @spec final_answer(state(), String.t()) :: String.t()
   defp final_answer(state, fallback) do
-    case safe_call(fn -> Session.messages(state.child) end) do
+    case fetch_child_messages(state) do
       messages when is_list(messages) ->
         messages
         |> Enum.reverse()
@@ -389,6 +603,138 @@ defmodule MingaAgent.Subagent.Runner do
       _unavailable ->
         fallback
     end
+  end
+
+  @spec fetch_child_messages(state()) :: [term()] | {:error, term()} | {:exit, term()}
+  defp fetch_child_messages(%{route: %{node: remote_node, token: token}} = state) do
+    case remote_call(
+           state,
+           remote_node,
+           RemoteAPI,
+           :session_messages,
+           [state.session_id, token, state.child],
+           10_000
+         ) do
+      {:ok, messages} when is_list(messages) -> messages
+      other -> other
+    end
+  end
+
+  defp fetch_child_messages(state) do
+    safe_call(fn -> Session.messages(state.child) end)
+  end
+
+  @spec send_child_prompt(state(), String.t()) :: term()
+  defp send_child_prompt(%{route: %{node: remote_node, token: token}} = state, prompt) do
+    remote_call(
+      state,
+      remote_node,
+      RemoteAPI,
+      :send_prompt,
+      [state.session_id, token, self(), prompt],
+      15_000
+    )
+  end
+
+  defp send_child_prompt(state, prompt) do
+    safe_call(fn -> Session.send_prompt(state.child, prompt) end)
+  end
+
+  @spec stop_child_turn(state(), {String.t(), String.t()}) :: term()
+  defp stop_child_turn(%{route: %{node: remote_node, token: token}} = state, target) do
+    remote_call(
+      state,
+      remote_node,
+      RemoteAPI,
+      :stop_turn,
+      [state.session_id, token, state.child, target],
+      10_000
+    )
+  end
+
+  defp stop_child_turn(state, target) do
+    safe_call(fn -> Session.stop_turn(state.child, target) end)
+  end
+
+  @spec abort_child_session(state()) :: term()
+  defp abort_child_session(%{route: %{node: remote_node, token: token}} = state) do
+    remote_call(
+      state,
+      remote_node,
+      RemoteAPI,
+      :abort_session,
+      [state.session_id, token],
+      10_000
+    )
+  end
+
+  defp abort_child_session(state) do
+    safe_call(fn -> Session.abort(state.child) end)
+  end
+
+  @spec child_down_message(state(), term()) :: String.t()
+  defp child_down_message(
+         %{route: %{server_name: server_name, node: remote_node} = route} = state,
+         :noconnection
+       ) do
+    worktree_note =
+      case {route.worktree_path, route.branch} do
+        {wt, branch} when is_binary(wt) and is_binary(branch) ->
+          " Worktree #{wt} (branch #{branch}) and session #{state.session_id} remain preserved on #{server_name}."
+
+        _ ->
+          " Session #{state.session_id} remains preserved on #{server_name}."
+      end
+
+    "Lost connection to remote host #{server_name} (#{remote_node}) while the child agent was running.#{worktree_note}"
+  end
+
+  defp child_down_message(%{route: %{server_name: server_name}}, _reason) do
+    "The remote child agent's session on #{server_name} ended unexpectedly."
+  end
+
+  defp child_down_message(_state, _reason) do
+    "The child agent's session ended unexpectedly."
+  end
+
+  @spec safe_parent_context(pid()) :: SubagentContext.t()
+  defp safe_parent_context(parent) do
+    case safe_call(fn -> Session.subagent_context(parent) end) do
+      %SubagentContext{} = ctx -> ctx
+      _ -> SubagentContext.default()
+    end
+  end
+
+  @spec safe_parent_session_id(pid()) :: String.t() | nil
+  defp safe_parent_session_id(parent) do
+    case safe_call(fn -> Session.session_id(parent) end) do
+      id when is_binary(id) -> id
+      _ -> nil
+    end
+  end
+
+  @spec trusted_tool_names(pid()) :: [String.t()]
+  defp trusted_tool_names(parent) do
+    case safe_call(fn -> Session.list_tool_trust(parent) end) do
+      %{} = trust ->
+        for {name, :session} <- trust, is_binary(name), do: name
+
+      _unavailable ->
+        []
+    end
+  end
+
+  @spec remote_call(state(), node(), module(), atom(), list(), timeout()) :: term()
+  defp remote_call(state, node, mod, fun, args, timeout) do
+    state.remote_call_fun.(node, mod, fun, args, timeout)
+  rescue
+    error in ErlangError ->
+      {:error, error.original}
+
+    error ->
+      {:error, error}
+  catch
+    :exit, reason -> {:exit, reason}
   end
 
   @spec assistant_text(term()) :: String.t() | nil

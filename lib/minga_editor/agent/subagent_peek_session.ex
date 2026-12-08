@@ -5,8 +5,10 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
   The child is a task of its own, so the editor already follows its session; the peek reads that session's transcript and rereads it when the child's events say it changed.
   """
 
+  alias MingaAgent.RemoteAPI
   alias MingaAgent.Session
   alias MingaEditor.Agent.Tasks
+  alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.Tasks.Subagent
   alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.State
@@ -16,13 +18,14 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
           identity: Subagent.identity(),
           link: link(),
           read: {:gen_server.request_id(), boolean()} | nil,
+          remote_read: {reference(), reference(), boolean()} | nil,
           transcript: TranscriptProjection.t(),
           prefix: Minga.Keymap.Bindings.node_t() | nil,
           brief_open?: boolean()
         }
 
   @enforce_keys [:identity, :link, :transcript]
-  defstruct [:identity, :link, :transcript, :read, :prefix, brief_open?: false]
+  defstruct [:identity, :link, :transcript, :read, :remote_read, :prefix, brief_open?: false]
 
   @doc "Selects the child and starts reading its transcript, without a Session call on the Editor mailbox."
   @spec select(State.t(), Subagent.identity()) :: State.t()
@@ -79,6 +82,14 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
 
   @doc "Releases the visible reader, not the retained child Session."
   @spec close(State.t()) :: State.t()
+  def close(
+        %State{agent_connection: %{peek_session: %__MODULE__{remote_read: {_ref, mon, _}}}} =
+          state
+      ) do
+    Process.demonitor(mon, [:flush])
+    State.install_subagent_peek_session(state, nil)
+  end
+
   def close(%State{agent_connection: %{peek_session: %__MODULE__{read: {request, _}}}} = state) do
     _ = :gen_server.receive_response(request, 0)
     State.install_subagent_peek_session(state, nil)
@@ -104,8 +115,37 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
 
   def session_stopped(%State{} = state, _pid), do: state
 
+  @doc "Retires a live remote child in the peek when its node disconnects, keeping its loaded transcript."
+  @spec node_disconnected(State.t(), node()) :: State.t()
+  def node_disconnected(
+        %State{agent_connection: %{peek_session: %__MODULE__{link: {:live, pid}} = peek}} = state,
+        node
+      )
+      when is_atom(node) and node(pid) == node do
+    maybe_demonitor_remote_read(peek.remote_read)
+
+    State.install_subagent_peek_session(state, %{
+      peek
+      | read: nil,
+        remote_read: nil,
+        link: {:unavailable, :subagent_disconnected}
+    })
+  end
+
+  def node_disconnected(%State{} = state, _node), do: state
+
   @doc "Coalesces the visible child's stream updates behind one cursor read."
   @spec refresh(State.t(), pid()) :: State.t()
+  def refresh(
+        %State{
+          agent_connection: %{
+            peek_session: %__MODULE__{link: {:live, pid}, remote_read: {ref, mon, _}} = peek
+          }
+        } = state,
+        pid
+      ),
+      do: State.install_subagent_peek_session(state, %{peek | remote_read: {ref, mon, true}})
+
   def refresh(
         %State{
           agent_connection: %{
@@ -115,6 +155,30 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
         pid
       ),
       do: State.install_subagent_peek_session(state, %{peek | read: {request, true}})
+
+  def refresh(
+        %State{
+          agent_connection: %{
+            peek_session: %__MODULE__{link: {:live, pid}, remote_read: nil} = peek
+          }
+        } = state,
+        pid
+      )
+      when node(pid) != node() do
+    cursor = peek.transcript.source_cursor || :snapshot
+
+    case start_remote_read(state, pid, cursor) do
+      {:ok, {ref, mon}} ->
+        State.install_subagent_peek_session(state, %{peek | remote_read: {ref, mon, false}})
+
+      {:error, _reason} ->
+        State.install_subagent_peek_session(state, %{
+          peek
+          | remote_read: nil,
+            link: {:unavailable, :subagent_stopped}
+        })
+    end
+  end
 
   def refresh(
         %State{
@@ -133,6 +197,51 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
 
   @doc "Installs the correlated reply from the selected Session, without updating the parent's display."
   @spec response(State.t(), term()) :: {:handled, State.t()} | :unrelated
+  def response(
+        %State{
+          agent_connection: %{
+            peek_session: %__MODULE__{link: {:live, pid}, remote_read: {ref, mon, dirty?}} = peek
+          }
+        } = state,
+        message
+      ) do
+    case message do
+      {:remote_peek_transcript, ^ref, {:ok, reply}} ->
+        Process.demonitor(mon, [:flush])
+        transcript = apply_read(peek.transcript, reply, state.appearance.theme.syntax)
+
+        state =
+          State.install_subagent_peek_session(state, %{
+            peek
+            | transcript: transcript,
+              remote_read: nil
+          })
+
+        {:handled, if(dirty?, do: refresh(state, pid), else: state)}
+
+      {:remote_peek_transcript, ^ref, {:error, _reason}} ->
+        Process.demonitor(mon, [:flush])
+
+        {:handled,
+         State.install_subagent_peek_session(state, %{
+           peek
+           | remote_read: nil,
+             link: {:unavailable, :subagent_stopped}
+         })}
+
+      {:DOWN, ^mon, :process, _task_pid, _reason} ->
+        {:handled,
+         State.install_subagent_peek_session(state, %{
+           peek
+           | remote_read: nil,
+             link: {:unavailable, :subagent_stopped}
+         })}
+
+      _other ->
+        :unrelated
+    end
+  end
+
   def response(
         %State{
           agent_connection: %{
@@ -173,6 +282,67 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
 
   defp refresh_live(state), do: state
 
+  @spec start_remote_read(State.t(), pid(), term()) ::
+          {:ok, {reference(), reference()}} | {:error, term()}
+  defp start_remote_read(state, pid, cursor) do
+    case Tasks.fetch(state.agent_connection.tasks, pid) do
+      {:ok, %Entry{task_id: session_id, remote_token: token}}
+      when is_binary(session_id) and is_binary(token) ->
+        remote_node = node(pid)
+        caller = self()
+        ref = make_ref()
+
+        fun = fn ->
+          result =
+            try do
+              :erpc.call(
+                remote_node,
+                RemoteAPI,
+                :editor_transcript,
+                [session_id, token, pid, cursor],
+                10_000
+              )
+            rescue
+              error in ErlangError -> {:error, error.original}
+              error -> {:error, error}
+            catch
+              :exit, reason -> {:error, {:exit, reason}}
+            end
+
+          send(caller, {:remote_peek_transcript, ref, result})
+        end
+
+        case start_remote_read_task(fun) do
+          {:ok, task_pid} ->
+            mon = Process.monitor(task_pid)
+            {:ok, {ref, mon}}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+
+      _missing ->
+        {:error, :missing_remote_credentials}
+    end
+  end
+
+  @spec start_remote_read_task((-> term())) :: {:ok, pid()} | {:error, term()}
+  defp start_remote_read_task(fun) do
+    if Process.whereis(Minga.Eval.TaskSupervisor) do
+      Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fun)
+    else
+      Task.start(fun)
+    end
+  end
+
+  @spec maybe_demonitor_remote_read({reference(), reference(), boolean()} | nil) :: :ok
+  defp maybe_demonitor_remote_read({_ref, mon, _}) when is_reference(mon) do
+    Process.demonitor(mon, [:flush])
+    :ok
+  end
+
+  defp maybe_demonitor_remote_read(_read), do: :ok
+
   @spec retire(State.t(), t()) :: State.t()
   defp retire(state, peek) do
     state
@@ -180,6 +350,7 @@ defmodule MingaEditor.Agent.SubagentPeekSession do
     |> State.install_subagent_peek_session(%{
       peek
       | read: nil,
+        remote_read: nil,
         link: {:unavailable, :subagent_stopped}
     })
   end

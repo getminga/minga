@@ -285,6 +285,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       Entry.title(entry),
       Entry.request(entry),
       entry.activity.active_action,
+      entry.host,
       state_text(Entry.state(entry))
     ]
 
@@ -322,22 +323,54 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @spec rows([Tasks.node_t()], String.t() | nil, integer()) :: [Row.t()]
   defp rows(nodes, selected, now) do
     last_children = last_children(nodes)
+    mixed_parents = mixed_host_parents(nodes)
 
     Enum.map(nodes, fn node ->
       id = row_id(node)
-      row(node, id, id == selected, MapSet.member?(last_children, id), now)
+      mixed? = MapSet.member?(mixed_parents, Map.get(node, :parent))
+      row(node, id, id == selected, MapSet.member?(last_children, id), mixed?, now)
     end)
   end
 
-  # A subagent row names its model after what it is doing, so siblings on different models are told apart.
-  @spec entry_words(Entry.t(), 0 | 1, integer()) :: String.t()
-  defp entry_words(%Entry{model: model} = entry, 1, now) when is_binary(model),
-    do: Enum.join(Enum.reject([Entry.words(entry, now), model], &(&1 == "")), " · ")
+  @spec mixed_host_parents([Tasks.node_t()]) :: MapSet.t(pid())
+  defp mixed_host_parents(nodes) do
+    nodes
+    |> Enum.filter(&match?(%{depth: 1, item: %Entry{}, parent: p} when is_pid(p), &1))
+    |> Enum.group_by(& &1.parent, & &1.item)
+    |> Enum.reduce(MapSet.new(), fn {parent, children}, acc ->
+      has_remote? = Enum.any?(children, &is_binary(&1.host))
+      has_local? = Enum.any?(children, &is_nil(&1.host))
+      if has_remote? and has_local?, do: MapSet.put(acc, parent), else: acc
+    end)
+  end
 
-  defp entry_words(entry, _depth, now), do: Entry.words(entry, now)
+  # A subagent row names its model and host after what it is doing; top-level remote tasks add "on <host>".
+  @spec entry_words(Entry.t(), 0 | 1, boolean(), integer()) :: String.t()
+  defp entry_words(%Entry{} = entry, 0, _mixed?, now) do
+    host_word = if is_binary(entry.host), do: "on #{entry.host}", else: nil
+    join_words([Entry.words(entry, now), host_word])
+  end
 
-  @spec row(Tasks.node_t(), String.t(), boolean(), boolean(), integer()) :: Row.t()
-  defp row(%{item: %Entry{} = entry, depth: depth}, id, selected?, last?, now) do
+  defp entry_words(%Entry{model: model, host: host} = entry, 1, mixed_hosts?, now) do
+    host_word =
+      cond do
+        is_binary(host) -> host
+        mixed_hosts? -> "local"
+        true -> nil
+      end
+
+    join_words([Entry.words(entry, now), model, host_word])
+  end
+
+  @spec join_words([String.t() | nil]) :: String.t()
+  defp join_words(parts) do
+    parts
+    |> Enum.reject(&(&1 == "" or is_nil(&1)))
+    |> Enum.join(" · ")
+  end
+
+  @spec row(Tasks.node_t(), String.t(), boolean(), boolean(), boolean(), integer()) :: Row.t()
+  defp row(%{item: %Entry{} = entry, depth: depth}, id, selected?, last?, mixed_hosts?, now) do
     state = Entry.state(entry)
 
     %Row{
@@ -346,7 +379,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       last?: last?,
       state: state,
       title: fit(Entry.title(entry)),
-      words: fit(entry_words(entry, depth, now)),
+      words: fit(entry_words(entry, depth, mixed_hosts?, now)),
       age: age(now - entry.changed_at),
       detail: detail(state, entry, selected?),
       actions: actions(state, entry, selected?),
@@ -356,7 +389,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     }
   end
 
-  defp row(%{item: %Starting{} = start}, id, selected?, _last?, now) do
+  defp row(%{item: %Starting{} = start}, id, selected?, _last?, _mixed_hosts?, now) do
     %Row{
       id: id,
       state: Starting.state(start),
@@ -368,7 +401,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     }
   end
 
-  defp row(%{item: %JobRecord{} = job, depth: depth}, id, selected?, last?, now) do
+  defp row(%{item: %JobRecord{} = job, depth: depth}, id, selected?, last?, _mixed_hosts?, now) do
     %Row{
       id: id,
       depth: depth,

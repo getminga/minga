@@ -8,6 +8,7 @@ defmodule MingaAgent.Tools.Introspection do
   """
 
   alias MingaAgent.Introspection
+  alias MingaAgent.Subagent.Router
 
   @doc """
   Returns a human-readable summary of the runtime's capabilities.
@@ -44,11 +45,17 @@ defmodule MingaAgent.Tools.Introspection do
 
     features = Enum.map_join(caps.features, ", ", &to_string/1)
 
+    extra =
+      case Router.environment_lines() do
+        [] -> ""
+        lines -> "\n" <> Enum.join(lines, "\n")
+      end
+
     """
     Minga Runtime v#{caps.version}
     Tools: #{caps.tool_count} (#{categories})
     Sessions: #{caps.session_count}
-    Features: #{features}
+    Features: #{features}#{extra}
     """
     |> String.trim()
   end

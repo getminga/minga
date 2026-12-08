@@ -119,6 +119,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
           Composer.presentation(connection.peek_composer, identity)
 
         {source, brief_open?} = child_source(connection.peek_session, identity)
+        mixed_hosts? = Enum.any?(subagents, &is_binary(&1.host))
 
         {%{
            window_id: id,
@@ -126,7 +127,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
            parent: Entry.title(entry),
            title: selected.title,
            state: selected.state,
-           elapsed: elapsed(selected, now),
+           elapsed: format_elapsed(selected, mixed_hosts?, now),
            siblings:
              Enum.map(siblings, fn sibling ->
                token = Subagent.action_token({entry.task_id, sibling.id})
@@ -174,6 +175,13 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
       {received, started} -> "#{received} of #{started} reports in"
     end
   end
+
+  @spec format_elapsed(Subagent.t(), boolean(), integer()) :: String.t()
+  defp format_elapsed(%Subagent{host: host} = child, _mixed_hosts?, now) when is_binary(host),
+    do: "#{elapsed(child, now)} · #{host}"
+
+  defp format_elapsed(child, true, now), do: "#{elapsed(child, now)} · local"
+  defp format_elapsed(child, false, now), do: elapsed(child, now)
 
   @spec elapsed(Subagent.t(), integer()) :: String.t()
   defp elapsed(child, now) do

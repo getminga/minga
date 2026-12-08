@@ -5,6 +5,8 @@ defmodule MingaAgent.Subagent.Handle do
   The handle is owned by `MingaAgent.SessionManager` and projected by editor shells for status and navigation. The public, stable identifier is `session_id`; `pid` is kept for in-process routing only. A child started by the `task` tool also names that tool call (`call`), so its siblings are the children the same call started, and the id its parent knows it by (`child_id`), which `task_message` takes.
   """
 
+  @derive {Inspect, except: [:token]}
+
   @enforce_keys [:session_id, :pid, :task, :started_at]
   defstruct [
     :session_id,
@@ -15,7 +17,12 @@ defmodule MingaAgent.Subagent.Handle do
     :model,
     :call,
     :child_id,
-    :started_at
+    :started_at,
+    :host,
+    :node,
+    :worktree_path,
+    :branch,
+    :token
   ]
 
   @type t :: %__MODULE__{
@@ -27,7 +34,12 @@ defmodule MingaAgent.Subagent.Handle do
           model: String.t() | nil,
           call: MingaAgent.Tool.Invocation.key() | nil,
           child_id: String.t() | nil,
-          started_at: DateTime.t()
+          started_at: DateTime.t(),
+          host: String.t() | nil,
+          node: node() | nil,
+          worktree_path: String.t() | nil,
+          branch: String.t() | nil,
+          token: String.t() | nil
         }
 
   @doc "Creates a background sub-agent handle."
@@ -42,7 +54,12 @@ defmodule MingaAgent.Subagent.Handle do
       model: Keyword.get(opts, :model),
       call: Keyword.get(opts, :call),
       child_id: Keyword.get(opts, :child_id),
-      started_at: Keyword.get(opts, :started_at, DateTime.utc_now())
+      started_at: Keyword.get(opts, :started_at, DateTime.utc_now()),
+      host: Keyword.get(opts, :host),
+      node: Keyword.get(opts, :node),
+      worktree_path: Keyword.get(opts, :worktree_path),
+      branch: Keyword.get(opts, :branch),
+      token: Keyword.get(opts, :token)
     }
   end
 

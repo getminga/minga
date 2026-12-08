@@ -327,6 +327,32 @@ defmodule MingaEditor.Agent.Ingest do
   # ── Session bookkeeping ──────────────────────────────────────────────────────
 
   @spec do_subscribe(pid(), keyword()) :: :ok | {:error, term()}
+  defp do_subscribe(session_pid, opts) when node(session_pid) != node() do
+    session_id = Keyword.get(opts, :session_id)
+    token = Keyword.get(opts, :token)
+
+    if is_binary(session_id) and is_binary(token) do
+      # minga:allow-blocking — runs in the Ingest process on the Editor's behalf, not in the Editor
+      case :erpc.call(
+             node(session_pid),
+             MingaAgent.RemoteAPI,
+             :attach,
+             [session_id, token, self(), [role: :viewer]],
+             @session_subscribe_timeout_ms
+           ) do
+        {:ok, _attach_result} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, :missing_remote_credentials}
+    end
+  rescue
+    error in ErlangError -> {:error, error.original}
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+
   defp do_subscribe(session_pid, opts) do
     # minga:allow-blocking — runs in the Ingest process on the Editor's behalf, not in the Editor
     Session.subscribe(session_pid, self(), opts, @session_subscribe_timeout_ms)

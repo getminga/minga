@@ -27,6 +27,12 @@ defmodule MingaAgent.Session.ChildLedger.Record do
           task: String.t(),
           context: String.t(),
           call: MingaAgent.Tool.Invocation.key() | nil,
+          host: :auto | :local | {:remote, String.t()},
+          platform: :any | :linux | :macos,
+          worktree: boolean() | nil,
+          remote_host: String.t() | nil,
+          worktree_path: String.t() | nil,
+          branch: String.t() | nil,
           status: status(),
           prompt: String.t() | nil,
           runner: pid() | nil,
@@ -51,6 +57,12 @@ defmodule MingaAgent.Session.ChildLedger.Record do
     :model,
     :output,
     :finished_at,
+    host: :auto,
+    platform: :any,
+    worktree: nil,
+    remote_host: nil,
+    worktree_path: nil,
+    branch: nil,
     prompt: nil,
     status: :queued,
     notice: :none
@@ -63,11 +75,22 @@ defmodule MingaAgent.Session.ChildLedger.Record do
           String.t(),
           String.t(),
           MingaAgent.Tool.Invocation.key() | nil,
-          DateTime.t()
+          DateTime.t(),
+          keyword()
         ) :: t()
-  def admit(id, agent, task, context, call, %DateTime{} = now)
-      when is_binary(id) and is_binary(task) and is_binary(context) do
-    %__MODULE__{id: id, agent: agent, task: task, context: context, call: call, started_at: now}
+  def admit(id, agent, task, context, call, %DateTime{} = now, opts \\ [])
+      when is_binary(id) and is_binary(task) and is_binary(context) and is_list(opts) do
+    %__MODULE__{
+      id: id,
+      agent: agent,
+      task: task,
+      context: context,
+      call: call,
+      started_at: now,
+      host: Keyword.get(opts, :host, :auto),
+      platform: Keyword.get(opts, :platform, :any),
+      worktree: Keyword.get(opts, :worktree)
+    }
   end
 
   @doc "Marks a queued child running. The prompt it was queued with is handed to the caller and cleared."
@@ -76,10 +99,19 @@ defmodule MingaAgent.Session.ChildLedger.Record do
     do: {prompt, %{record | status: :running, prompt: nil}}
 
   @doc "Records the runner that drives the child and the session it started."
-  @spec attach(t(), pid(), String.t(), String.t() | nil) :: t()
-  def attach(%__MODULE__{} = record, runner, session_id, model)
-      when is_pid(runner) and is_binary(session_id),
-      do: %{record | runner: runner, session_id: session_id, model: model}
+  @spec attach(t(), pid(), String.t(), String.t() | nil, map()) :: t()
+  def attach(%__MODULE__{} = record, runner, session_id, model, meta \\ %{})
+      when is_pid(runner) and is_binary(session_id) and is_map(meta) do
+    %{
+      record
+      | runner: runner,
+        session_id: session_id,
+        model: model,
+        remote_host: Map.get(meta, :remote_host, record.remote_host),
+        worktree_path: Map.get(meta, :worktree_path, record.worktree_path),
+        branch: Map.get(meta, :branch, record.branch)
+    }
+  end
 
   @doc "Binds the runner process before its session exists."
   @spec bind_runner(t(), pid()) :: t()

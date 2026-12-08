@@ -52,6 +52,56 @@ defmodule Minga.Git.System do
   end
 
   @impl true
+  @spec add_worktree(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def add_worktree(git_root, worktree_path, opts \\ []) do
+    File.mkdir_p!(Path.dirname(worktree_path))
+    base = Keyword.get(opts, :base, "HEAD")
+
+    args =
+      case Keyword.get(opts, :branch) do
+        branch when is_binary(branch) and branch != "" ->
+          ["worktree", "add", "-b", branch, worktree_path, base]
+
+        _ ->
+          ["worktree", "add", "--detach", worktree_path, base]
+      end
+
+    case git_cmd(args, cd: git_root, stderr_to_stdout: true, timeout_ms: 30_000) do
+      {_output, 0} ->
+        {:ok, worktree_path}
+
+      {output, _status} ->
+        {:error, "git worktree add failed: #{String.trim(output)}"}
+    end
+  rescue
+    e in [ErlangError, ArgumentError, File.Error] ->
+      {:error, "git worktree add error: #{Exception.message(e)}"}
+  end
+
+  @impl true
+  @spec remove_worktree(String.t(), String.t(), keyword()) :: :ok | {:error, String.t()}
+  def remove_worktree(git_root, worktree_path, opts \\ []) do
+    force? = Keyword.get(opts, :force, true)
+
+    args =
+      if force?,
+        do: ["worktree", "remove", "--force", worktree_path],
+        else: ["worktree", "remove", worktree_path]
+
+    case git_cmd(args, cd: git_root, stderr_to_stdout: true, timeout_ms: 15_000) do
+      {_output, 0} ->
+        :ok
+
+      {output, _status} ->
+        {:error, "git worktree remove failed: #{String.trim(output)}"}
+    end
+  rescue
+    e in [ErlangError, ArgumentError] ->
+      {:error, "git worktree remove error: #{Exception.message(e)}"}
+  end
+
+  @impl true
   @spec show_head(String.t(), String.t()) :: {:ok, String.t()} | :error
   def show_head(git_root, relative_path) when is_binary(git_root) and is_binary(relative_path) do
     case git_cmd(["show", "HEAD:#{relative_path}", "--"],

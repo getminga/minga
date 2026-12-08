@@ -668,6 +668,12 @@ defmodule MingaAgent.Session do
   def request_editor_transcript(session, cursor) when is_pid(session) and node(session) == node(),
     do: :gen_server.send_request(session, {:editor_transcript, cursor})
 
+  @doc "Synchronously reads the transcript changes since `cursor`."
+  @spec editor_transcript(pid(), :snapshot | Transcript.Cursor.t()) :: term()
+  def editor_transcript(session, cursor) when is_pid(session) do
+    GenServer.call(session, {:editor_transcript, cursor})
+  end
+
   @doc "Requests the final local arrival snapshot in the subscriber's Session event order."
   @spec request_editor_arrival(pid(), :snapshot | Transcript.Cursor.t(), pid(), reference()) ::
           :gen_server.request_id()
@@ -1064,7 +1070,10 @@ defmodule MingaAgent.Session do
           %{
             required(:agent) => MingaAgent.Subagent.AgentType.t(),
             required(:task) => String.t(),
-            optional(:call) => MingaAgent.Tool.Invocation.key() | nil
+            optional(:call) => MingaAgent.Tool.Invocation.key() | nil,
+            optional(:host) => :auto | :local | {:remote, String.t()},
+            optional(:platform) => :any | :linux | :macos,
+            optional(:worktree) => boolean() | nil
           },
           ...
         ]) ::

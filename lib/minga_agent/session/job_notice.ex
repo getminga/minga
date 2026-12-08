@@ -77,13 +77,13 @@ defmodule MingaAgent.Session.JobNotice do
   @spec display_line(entry()) :: String.t()
   defp display_line(%ChildRecord{} = record),
     do:
-      "Agent #{record.id} (#{record.agent}: #{ChildRecord.title(record)}) #{child_outcome(record)}"
+      "Agent #{record.id} (#{record.agent}#{remote_tag(record)}: #{ChildRecord.title(record)}) #{child_outcome(record)}"
 
   defp display_line(%Record{} = record), do: line(record)
 
   @spec line(entry()) :: String.t()
   defp line(%ChildRecord{} = record) do
-    "Agent #{record.id} (#{record.agent}: #{ChildRecord.title(record)}) #{child_outcome(record)} Its final answer:\n#{child_answer(record)}"
+    "Agent #{record.id} (#{record.agent}#{remote_tag(record)}: #{ChildRecord.title(record)}) #{child_outcome(record)}#{worktree_note(record)} Its final answer:\n#{child_answer(record)}"
   end
 
   defp line(%Record{name: name} = record) when is_binary(name) do
@@ -141,4 +141,18 @@ defmodule MingaAgent.Session.JobNotice do
   @spec command(String.t()) :: String.t()
   defp command(command) when byte_size(command) <= @command_bytes, do: command
   defp command(command), do: OutputLimit.utf8_prefix(command, @command_bytes) <> "..."
+
+  @spec remote_tag(ChildRecord.t()) :: String.t()
+  defp remote_tag(%ChildRecord{remote_host: host}) when is_binary(host), do: " on #{host}"
+  defp remote_tag(%ChildRecord{}), do: ""
+
+  @spec worktree_note(ChildRecord.t()) :: String.t()
+  defp worktree_note(%ChildRecord{remote_host: host, branch: branch, worktree_path: worktree})
+       when is_binary(host) and is_binary(branch) do
+    if is_binary(worktree),
+      do: " (remote worktree #{worktree}, branch #{branch}).",
+      else: " (remote branch #{branch})."
+  end
+
+  defp worktree_note(%ChildRecord{}), do: ""
 end

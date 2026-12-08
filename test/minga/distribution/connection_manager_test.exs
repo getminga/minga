@@ -202,6 +202,81 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     assert :ok = ConnectionManager.check_remote_api_version(Node.self())
   end
 
+  test "caches worker capabilities on connect, withdraws on nodedown/draining, and filters available_workers" do
+    registry = start_events_registry()
+    Minga.Events.subscribe(:node_connected, registry)
+    Minga.Events.subscribe(:node_disconnected, registry)
+
+    linux_node = :worker@basement
+    mac_node = :worker@studio
+
+    linux_caps = %{
+      node: linux_node,
+      os: :linux,
+      arch: "x86_64",
+      schedulers_online: 16,
+      toolchains: [:elixir, :go, :zig, :git],
+      repo_roots: ["/srv/code"],
+      repos: [
+        %{path: "/srv/code/minga", basename: "minga", remote_url: "github.com/jsmestad/minga"}
+      ],
+      draining?: false
+    }
+
+    servers = [
+      %{name: "basement", node: linux_node, cookie: :secret},
+      %{name: "studio", node: mac_node, cookie: :secret}
+    ]
+
+    {:ok, pid} =
+      start_supervised({ConnectionManager,
+       name: nil,
+       servers: servers,
+       events_registry: registry,
+       connect_on_init: false,
+       connect_fun: fn _node -> true end,
+       capabilities_fun: fn
+         ^linux_node -> {:ok, linux_caps}
+         # Older node lacking worker_capabilities/0 gracefully resolves to nil.
+         ^mac_node -> {:ok, nil}
+       end,
+       monitor_fun: fn _node, _flag -> true end,
+       set_cookie_fun: fn _node, _cookie -> true end})
+
+    send(pid, :connect_all)
+
+    assert_receive {:minga_event, :node_connected,
+                    %NodeConnectedEvent{server_name: "basement", capabilities: ^linux_caps}},
+                   1_000
+
+    assert_receive {:minga_event, :node_connected,
+                    %NodeConnectedEvent{server_name: "studio", capabilities: nil}},
+                   1_000
+
+    assert {:ok, ^linux_caps} = ConnectionManager.worker_capabilities(pid, "basement")
+    assert {:ok, nil} = ConnectionManager.worker_capabilities(pid, "studio")
+
+    local_repo = %{
+      path: "/Users/justin/code/self/minga",
+      basename: "minga",
+      remote_url: "github.com/jsmestad/minga"
+    }
+
+    assert [%{server_name: "basement", matched_repo_path: "/srv/code/minga"}] =
+             ConnectionManager.available_workers(pid, platform: :linux, repo: local_repo)
+
+    assert [] = ConnectionManager.available_workers(pid, platform: :macos, repo: local_repo)
+
+    # Draining immediately removes the worker from available_workers.
+    ConnectionManager.mark_draining(pid, linux_node)
+    assert [] = ConnectionManager.available_workers(pid, platform: :linux, repo: local_repo)
+
+    # Node down withdraws cached capabilities and disconnects cleanly.
+    send(pid, {:nodedown, linux_node})
+    assert_receive {:minga_event, :node_disconnected, %{server_name: "basement"}}, 1_000
+    assert {:error, :disconnected} = ConnectionManager.worker_capabilities(pid, "basement")
+  end
+
   @spec start_connection_manager([Config.server_entry()], Minga.Events.registry()) :: {:ok, pid()}
   defp start_connection_manager(servers, registry) do
     start_supervised(

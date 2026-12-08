@@ -12,6 +12,7 @@ defmodule MingaAgent.Tools.ChildAgents do
   alias MingaAgent.Session.ChildLedger.Record
   alias MingaAgent.Session.JobNotice
   alias MingaAgent.Subagent.AgentType
+  alias MingaAgent.Subagent.Router
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Output
@@ -38,6 +39,8 @@ defmodule MingaAgent.Tools.ChildAgents do
       Hand work to child agents that run in the background while you keep working. One call starts one child per item in `tasks`, all sharing `context`, and returns each child's id at once. Each child's final answer is delivered to you automatically as a host notice when it finishes, fails or is stopped; do not poll for it. Use task_wait only when you cannot continue without results, task_inspect to look at a child without consuming its delivery, task_message to send a child a follow-up, and task_stop to stop one.
 
       Children work in your working directory with your approvals, and cannot start children of their own. At most #{ChildLedger.max_running()} run at once; extra children wait for a slot. Agent types: `task` (general purpose, the default), `scout` (reads and searches only, for fast exploration), `reviewer` (reads, searches and git reads; no edits; returns a JSON verdict with overall_correctness, explanation, confidence and findings).
+
+      When remote Linux workers are connected, `host: "auto"` (the default) automatically offloads Linux-capable Git worktree tasks to a matching online Linux worker, while macOS-only tasks or edits against uncommitted local editor files stay local. Set `host` to `"local"` or a named worker, `platform` to `"linux"` or `"macos"`, and `worktree` as needed.
 
       Give each child complete, self-contained instructions: it does not see your conversation, only `context` and its own task.
       """,
@@ -66,6 +69,21 @@ defmodule MingaAgent.Tools.ChildAgents do
                   "type" => "string",
                   "enum" => AgentType.names(),
                   "description" => "Agent type for this child. Defaults to task."
+                },
+                "host" => %{
+                  "type" => "string",
+                  "description" =>
+                    "Where to run this child: \"auto\" (default), \"local\", or a connected remote server name."
+                },
+                "platform" => %{
+                  "type" => "string",
+                  "enum" => ["any", "linux", "macos"],
+                  "description" => "Required OS platform constraint. Defaults to \"any\"."
+                },
+                "worktree" => %{
+                  "type" => "boolean",
+                  "description" =>
+                    "Whether this task should run in an isolated Git worktree. Omit for automatic detection."
                 }
               },
               "required" => ["task"]
@@ -235,7 +253,7 @@ defmodule MingaAgent.Tools.ChildAgents do
     do: {:error, "task needs `context` and a non-empty `tasks` list."}
 
   @spec parse_tasks([term()]) ::
-          {:ok, [%{agent: AgentType.t(), task: String.t()}]} | {:error, String.t()}
+          {:ok, [map()]} | {:error, String.t()}
   defp parse_tasks(items) do
     items
     |> Enum.with_index(1)
@@ -251,18 +269,26 @@ defmodule MingaAgent.Tools.ChildAgents do
     end
   end
 
-  @spec parse_task(term()) ::
-          {:ok, %{agent: AgentType.t(), task: String.t()}} | {:error, String.t()}
+  @spec parse_task(term()) :: {:ok, map()} | {:error, String.t()}
   defp parse_task(%{"task" => text} = item) when is_binary(text) do
     if String.trim(text) == "" do
       {:error, "the task is empty."}
     else
       with {:ok, agent} <- AgentType.parse(Map.get(item, "agent")),
-           do: {:ok, %{agent: agent, task: text}}
+           {:ok, host} <- Router.parse_host(Map.get(item, "host")),
+           {:ok, platform} <- Router.parse_platform(Map.get(item, "platform")),
+           {:ok, worktree} <- parse_worktree(Map.get(item, "worktree")) do
+        {:ok, %{agent: agent, task: text, host: host, platform: platform, worktree: worktree}}
+      end
     end
   end
 
   defp parse_task(_item), do: {:error, "needs a `task` string."}
+
+  @spec parse_worktree(term()) :: {:ok, boolean() | nil} | {:error, String.t()}
+  defp parse_worktree(nil), do: {:ok, nil}
+  defp parse_worktree(value) when is_boolean(value), do: {:ok, value}
+  defp parse_worktree(other), do: {:error, "worktree must be a boolean; got #{inspect(other)}."}
 
   @spec spawned_text([Record.t()]) :: String.t()
   defp spawned_text(records) do
@@ -396,8 +422,11 @@ defmodule MingaAgent.Tools.ChildAgents do
   # ── Formatting ─────────────────────────────────────────────────────────────
 
   @spec summary_line(Record.t()) :: String.t()
-  defp summary_line(record),
-    do: "#{record.id} (#{record.agent}, #{Record.status_name(record)}): #{Record.title(record)}"
+  defp summary_line(record) do
+    host_suffix = if is_binary(record.remote_host), do: ", on #{record.remote_host}", else: ""
+
+    "#{record.id} (#{record.agent}, #{Record.status_name(record)}#{host_suffix}): #{Record.title(record)}"
+  end
 
   @spec detail(Record.t()) :: String.t()
   defp detail(record) do
@@ -405,6 +434,9 @@ defmodule MingaAgent.Tools.ChildAgents do
       "Child: #{record.id}",
       "Agent: #{record.agent}",
       "Status: #{Record.status_name(record)}",
+      if(is_binary(record.remote_host), do: "Host: #{record.remote_host}", else: "Host: local"),
+      if(is_binary(record.branch), do: "Branch: #{record.branch}"),
+      if(is_binary(record.worktree_path), do: "Worktree: #{record.worktree_path}"),
       "Model: #{record.model || "unknown"}",
       "Started: #{DateTime.to_iso8601(record.started_at)}",
       if(record.finished_at, do: "Ended: #{DateTime.to_iso8601(record.finished_at)}"),

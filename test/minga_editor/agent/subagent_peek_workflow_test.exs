@@ -523,6 +523,49 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     refute_received {:"$gen_call", _, {:message_child, "batch:first", _}}
   end
 
+  test "SubagentPeekBuilder shows host attribution in elapsed only for remote and mixed-host subagents" do
+    parent = spawn_link(fn -> receive do: (:stop -> :ok) end)
+    state = with_conversation(["batch:remote", "batch:local"], parent)
+    state = Peek.open_latest(state, 2)
+
+    # Mark batch:remote as hosted on "basement"
+    remote_entry_pid =
+      state.agent_connection.tasks.entries
+      |> Enum.find_value(fn {pid, entry} ->
+        if entry.spawn && entry.spawn.child_id == "batch:remote", do: pid
+      end)
+
+    state =
+      %{
+        state
+        | agent_connection: %{
+            state.agent_connection
+            | tasks:
+                MingaEditor.Agent.Tasks.follow(
+                  state.agent_connection.tasks,
+                  remote_entry_pid,
+                  0,
+                  host: "basement"
+                )
+          }
+      }
+
+    ctx = state |> Input.from_editor_state() |> Layout.put() |> Context.from_input()
+    model = SubagentPeekBuilder.build(ctx)
+
+    # Local sibling (batch:local opened latest) shows "· local" because tree is mixed
+    assert model.pane.elapsed =~ "· local"
+
+    state_remote = Peek.open(state, 2, {"parent", "batch:remote"})
+
+    ctx_remote =
+      state_remote |> Input.from_editor_state() |> Layout.put() |> Context.from_input()
+
+    model_remote = SubagentPeekBuilder.build(ctx_remote)
+
+    assert model_remote.pane.elapsed =~ "· basement"
+  end
+
   defp with_conversation(keys, parent \\ self(), opts \\ []) do
     state = base_state([{:content, "another window"} | opts])
 
