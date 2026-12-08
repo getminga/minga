@@ -6,6 +6,7 @@ defmodule MingaEditor.RenderPipeline.WindowIntent do
   @fields [
     :accessibility_generation,
     :content,
+    :fills_editor,
     :viewport,
     :cursor,
     :fold_map,
@@ -23,6 +24,7 @@ defmodule MingaEditor.RenderPipeline.WindowIntent do
   @type t :: %__MODULE__{
           accessibility_generation: pos_integer(),
           content: MingaEditor.Window.Content.t(),
+          fills_editor: boolean(),
           viewport: MingaEditor.Viewport.t(),
           content_fit: {pos_integer(), pos_integer()} | nil,
           cursor: Minga.Buffer.position(),
@@ -44,6 +46,7 @@ defmodule MingaEditor.RenderPipeline.WindowIntent do
     %__MODULE__{
       accessibility_generation: window.accessibility_generation,
       content: window.content,
+      fills_editor: window.fills_editor,
       viewport: window.viewport,
       content_fit: window.content_fit,
       cursor: window.cursor,

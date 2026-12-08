@@ -36,6 +36,7 @@ defmodule MingaEditor.Window do
           jump_list: JumpList.t(),
           pinned: boolean(),
           launched_from: id() | nil,
+          fills_editor: boolean(),
           fold_map: FoldMap.t(),
           extension_fold_ranges: [FoldRange.t()],
           suspended_folds: [FoldRange.t()],
@@ -61,6 +62,7 @@ defmodule MingaEditor.Window do
     last_jump_pos: nil,
     jump_list: %JumpList{},
     pinned: false,
+    fills_editor: false,
     fold_map: %FoldMap{folds: []},
     extension_fold_ranges: [],
     suspended_folds: [],
@@ -111,6 +113,14 @@ defmodule MingaEditor.Window do
   def set_launched_from(%__MODULE__{} = window, launching_id)
       when is_integer(launching_id) and launching_id > 0,
       do: %{window | launched_from: launching_id}
+
+  @doc "Makes the pane cover the whole editor area while it has focus. The other panes stay in the tree, hidden, until focus leaves."
+  @spec fill_editor(t()) :: t()
+  def fill_editor(%__MODULE__{} = window), do: %{window | fills_editor: true}
+
+  @doc "Returns a pane that filled the editor to its place among the others."
+  @spec tile(t()) :: t()
+  def tile(%__MODULE__{} = window), do: %{window | fills_editor: false}
 
   @doc "Creates a peek as a separate semantic window."
   @spec new_subagent_peek(id(), Content.peek_ref(), Viewport.t()) :: t()

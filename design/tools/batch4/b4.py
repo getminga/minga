@@ -98,7 +98,7 @@ TPHELP=[("⌃J ⌃K",G.TXT),(" move  ",G.DIM),("↩",G.TXT),(" run  ",G.DIM),("e
 def narrow_ml(needs=True):
     pill=mode_pill("NORMAL")
     ny=f'<span style="display:flex;align-items:center;gap:6px;padding:0 10px;color:#f2b544">{B.st("Needs you",12)}1</span>' if needs else ""
-    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e;white-space:nowrap">
+    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e;white-space:nowrap">
 {pill}{ny}{seg('<span style="color:#ecebe8;font-weight:600">chrome_state.ex</span>')}{seg('<span style="color:#b98cf0">change 1/2</span>')}{seg(B.st("Working",12)+'<span style="color:#b98cf0">2/3</span>')}{seg('<span style="color:#e5707a;font-weight:700">E 1</span>')}<span style="flex:1"></span></div>'''
 rows='''<div style="padding:4px 0;font-size:12.5px">
 <div style="height:24px;display:flex;align-items:center;gap:10px;padding:0 14px;background:rgba(242,181,68,0.10)">%s<span style="color:#ecebe8;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Add tests for the usage-limit…</span><span style="flex:1"></span><span style="color:#f2b544;white-space:nowrap">Needs you</span></div>
@@ -128,7 +128,7 @@ write("Batch4_windows_narrow.dc.html",board("Batch 4: a narrow window",("1280 pt
  "Breakpoints follow measured width, not device. If even compact essentials exceed the row, keep whole chips and use the existing focused hover, without changing the original selection. At 20 columns, the control reads More. The same inline actions and keyboard and pointer routes work on macOS."))
 
 # ===== 2. search empties
-noticebar=f'<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#dcdce2;white-space:nowrap">{mode_pill()}{seg("project_search.ex")}<span style="margin-left:16px">No matches for “limit_lable” in this buffer · <span style="color:#b98cf0;font-family:ui-monospace,monospace">SPC s p</span> search the project</span><span style="flex:1"></span></div>'
+noticebar=f'<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#dcdce2;white-space:nowrap">{mode_pill()}{seg("project_search.ex")}<span style="margin-left:16px">No matches for “limit_lable” in this buffer · <span style="color:#b98cf0;font-family:ui-monospace,monospace">SPC s p</span> search the project</span><span style="flex:1"></span></div>'
 left=macwin(editor_area(code(9))+noticebar,title="project_search.ex",w=684,h=300)
 SROWS=[("Search ignored files too","-- -u"),("Search hidden files too","--hidden"),("Search all files","-- -uu")]
 pbody=pres("No results in 1,204 files for “limit_lable”.","Ignored and hidden files were skipped.<br>Keep typing to change the query.<br>Root: ~/code/minga",SROWS)

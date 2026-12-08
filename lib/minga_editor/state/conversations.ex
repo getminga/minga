@@ -13,11 +13,23 @@ defmodule MingaEditor.State.Conversations do
   @doc "Registers a conversation; an existing entry keeps its presentation and draft."
   @spec open(EditorState.t(), Conversation.t()) :: EditorState.t()
   def open(%EditorState{conversations: conversations} = state, %Conversation{id: id} = entry) do
+    entry = Conversation.set_opened_order(entry, map_size(conversations))
     %{state | conversations: Map.put_new(conversations, id, entry)}
   end
 
   @spec fetch(EditorState.t(), Conversation.id()) :: {:ok, Conversation.t()} | :error
   def fetch(%EditorState{conversations: conversations}, id), do: Map.fetch(conversations, id)
+
+  @doc "The conversation `step` places from `id` in the order they were opened, wrapping at either end."
+  @spec neighbor(EditorState.t(), Conversation.id(), 1 | -1) :: Conversation.id()
+  def neighbor(%EditorState{conversations: conversations}, id, step) do
+    ids = conversations |> Map.values() |> Enum.sort_by(& &1.opened_order) |> Enum.map(& &1.id)
+
+    case Enum.find_index(ids, &(&1 == id)) do
+      nil -> id
+      index -> Enum.at(ids, Integer.mod(index + step, length(ids)))
+    end
+  end
 
   @doc "Resolves an attached pid to its presentation identity at the event boundary."
   @spec id_for_session(EditorState.t(), pid() | nil) :: Conversation.id() | nil

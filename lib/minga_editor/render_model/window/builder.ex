@@ -4396,10 +4396,9 @@ defmodule MingaEditor.RenderModel.Window.Builder do
     windows = state.windows
 
     verticals =
-      if windows.tree == nil do
-        []
-      else
-        collect_vertical_dividers(windows.tree, layout.editor_area)
+      case MingaEditor.State.Windows.visible_tree(windows) do
+        nil -> []
+        tree -> collect_vertical_dividers(tree, layout.editor_area)
       end
 
     horizontals =

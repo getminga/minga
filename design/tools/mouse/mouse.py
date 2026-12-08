@@ -13,7 +13,7 @@ SURF="#23242a"; HOV="rgba(108,184,245,0.16)"
 def pill_hover():
     return '<span style="display:flex;align-items:center;padding:0 10px;margin:0 4px 0 6px;height:18px;border-radius:9px;background:rgba(26,149,242,0.42);color:#ecebe8;font-weight:700;font-size:10.5px;letter-spacing:0.04em;box-shadow:0 0 0 1px #6cb8f5">NORMAL</span>'
 def ml(parts,pill=None,right='<span style="font-family:ui-monospace,monospace;font-size:11.5px">240:31</span>'):
-    return f'<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e;position:relative">{pill or mode_pill()}{"".join(parts)}<span style="flex:1"></span>{seg(right,"padding-right:14px")}</div>'
+    return f'<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e;position:relative">{pill or mode_pill()}{"".join(parts)}<span style="flex:1"></span>{seg(right,"padding-right:14px")}</div>'
 def tip(text,left,bottom=34):
     return f'<div style="position:absolute;left:{left}px;bottom:{bottom}px;background:#3a3c45;color:#ecebe8;font-size:11.5px;padding:4px 8px;border-radius:5px;box-shadow:0 4px 12px rgba(0,0,0,0.4);white-space:nowrap;z-index:5">{text}</div>'
 def chip(key,label,primary=False):

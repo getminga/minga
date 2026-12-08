@@ -148,6 +148,8 @@ defmodule Minga.Keymap.Defaults do
     {~k(a i), :agent_inspect_subagent, "Inspect subagent"},
     {~k(a n), :agent_new_session, "New conversation"},
     {~k(a t), :agent_new_task, "New task"},
+    {~k(a ]), :agent_next_conversation, "Next"},
+    {~k(a [), :agent_prev_conversation, "Previous"},
     {~k(a s), :agent_abort, "Stop"},
     {~k(a u), :undo_agent_session, "Reject all…"},
     {~k(a d), :reject_minga_change, "Reject Minga change"},

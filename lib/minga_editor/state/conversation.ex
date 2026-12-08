@@ -9,6 +9,7 @@ defmodule MingaEditor.State.Conversation do
   @type id :: String.t()
   @type t :: %__MODULE__{
           id: id(),
+          opened_order: non_neg_integer(),
           session: pid() | nil,
           status: MingaEditor.State.Agent.display_status(),
           remote_session: RemoteSession.t() | nil,
@@ -27,6 +28,7 @@ defmodule MingaEditor.State.Conversation do
     :remote_session,
     :remote_driver,
     :project_root,
+    opened_order: 0,
     status: :idle,
     launch_folder: {{:unavailable, :not_recorded}, nil},
     pending_catchup_events: []
@@ -35,6 +37,11 @@ defmodule MingaEditor.State.Conversation do
   @spec new(id(), UIState.t(), String.t() | nil) :: t()
   def new(id, %UIState{} = ui, project_root \\ nil) when is_binary(id),
     do: %__MODULE__{id: id, ui: ui, project_root: project_root}
+
+  @doc "Records where this conversation falls in the order the editor opened them."
+  @spec set_opened_order(t(), non_neg_integer()) :: t()
+  def set_opened_order(%__MODULE__{} = conversation, order),
+    do: %{conversation | opened_order: order}
 
   @doc "Retains the launch selection, including its captured canonical source root, for a local start or retry."
   @spec pin_launch_folder(t(), WorkingFolder.launch_selection()) :: t()

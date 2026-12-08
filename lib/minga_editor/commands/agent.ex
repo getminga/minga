@@ -9,6 +9,7 @@ defmodule MingaEditor.Commands.Agent do
 
   @behaviour Minga.Command.Provider
 
+  alias MingaEditor.State.Windows
   alias MingaEditor.Agent.{ConversationRestore, ConversationWorkflow}
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaAgent.Config, as: AgentConfig
@@ -68,6 +69,14 @@ defmodule MingaEditor.Commands.Agent do
   def toggle_agent_split(state) do
     state = ShellWorkflow.ensure_available(state)
 
+    case Windows.active_struct(state.workspace.windows) do
+      %{content: {:empty, :semantic}} -> new_full_agent_session(state)
+      _file_or_conversation -> toggle_remembered_conversation(state)
+    end
+  end
+
+  @spec toggle_remembered_conversation(state()) :: state()
+  defp toggle_remembered_conversation(state) do
     case MingaEditor.Agent.WorkspaceStatus.modeline_id(state) do
       id when is_binary(id) -> toggle_presented_conversation(state, id)
       nil -> state |> AgentSession.start_conversation([]) |> scope_focus_input()
@@ -1469,6 +1478,41 @@ defmodule MingaEditor.Commands.Agent do
     if is_binary(Conversations.focused_id(started)), do: scope_focus_input(started), else: started
   end
 
+  @doc "Starts a new empty conversation that fills the editor area, hiding any splits until focus leaves it."
+  @spec new_full_agent_session(state()) :: state()
+  def new_full_agent_session(state) do
+    started = new_agent_session(state)
+
+    case Conversations.focused_id(started) do
+      nil -> started
+      id -> ConversationWorkflow.fill_editor(started, id)
+    end
+  end
+
+  @doc "Shows the next conversation in the order they were opened."
+  @spec next_conversation(state()) :: state()
+  def next_conversation(state), do: cycle_conversation(state, 1)
+
+  @doc "Shows the previous conversation in the order they were opened."
+  @spec previous_conversation(state()) :: state()
+  def previous_conversation(state), do: cycle_conversation(state, -1)
+
+  # With no conversation on screen, either direction brings back the one last used.
+  @spec cycle_conversation(state(), 1 | -1) :: state()
+  defp cycle_conversation(%{last_conversation: nil} = state, _step),
+    do: NoticeWorkflow.publish(state, "No conversations yet")
+
+  defp cycle_conversation(%{last_conversation: last} = state, step) do
+    target =
+      case Windows.find_conversation(state.workspace.windows, last) do
+        nil -> last
+        _shown -> Conversations.neighbor(state, last, step)
+      end
+
+    opened = open_session(state, target)
+    if Conversations.focused_id(opened) == target, do: scope_focus_input(opened), else: opened
+  end
+
   @doc "Stops the current agent session process."
   @spec stop_current_session(state()) :: state()
   def stop_current_session(state), do: AgentSession.stop_current_session(state)
@@ -2309,7 +2353,9 @@ defmodule MingaEditor.Commands.Agent do
     {:toggle_agent_split, "Toggle agent split", :toggle_agent_split},
     {:agent_abort, "Abort current AI agent turn", :abort_agent},
     {:agent_stop_session, "Stop AI agent session", :stop_current_session},
-    {:agent_new_session, "New conversation", :new_agent_session},
+    {:agent_new_session, "New conversation", :new_full_agent_session},
+    {:agent_next_conversation, "Next conversation", :next_conversation},
+    {:agent_prev_conversation, "Previous conversation", :previous_conversation},
     {:agent_folder_recovery, "New conversation in folder…", :choose_folder_recovery},
     {:agent_start_session_picker, "Pick agent session location", :start_session_picker},
     {:agent_cycle_thinking, "Cycle AI thinking level", :cycle_thinking_level},

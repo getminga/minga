@@ -42,12 +42,6 @@ public struct StatusBarView: View {
         .frame(height: barHeight)
         .anatomyPart("modeline")
         .background(theme.roleColor(.surfaceBar))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(theme.roleColor(.border))
-                .frame(height: Spacing.pixel)
-                .allowsHitTesting(false)
-        }
         .focusable(false)
         .focusEffectDisabled()
     }
