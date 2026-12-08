@@ -70,6 +70,24 @@ nonisolated public struct EditorTextTarget: Equatable, Sendable {
     }
 }
 
+/// Where files were dropped. The BEAM decides what the drop means there.
+nonisolated public enum DropFilesTarget: Equatable, Sendable {
+    /// A text position in a displayed pane, named as a click names one; the composer is window 65534.
+    case text(EditorTextTarget)
+    /// The agent transcript: the BEAM attaches at the composer's cursor.
+    case agentTranscript
+}
+
+/// What the user did to an inline object the frontend drew, such as a composer image capsule.
+nonisolated public enum InlineObjectIntent: Equatable, Sendable {
+    case open
+    case remove
+    /// Show the act menu for the object.
+    case actMenu
+    /// Move the object to the landing text position.
+    case move(EditorTextTarget)
+}
+
 nonisolated public enum TextPresentationState: UInt8, Equatable, Sendable {
     case discarded = 0
     case active = 1
@@ -169,6 +187,10 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case agentStartRemedy(AgentStartRemedy.Kind)
     case executeCommand(name: String)
     case openFile(path: String)
+    /// Files dropped at `target`; the BEAM answers `dropID` with gui_drop_result.
+    case dropFiles(dropID: UInt32, target: DropFilesTarget, paths: [String])
+    /// An action on the inline object the BEAM named `objectID` in the row it sent.
+    case inlineObjectAction(objectID: UInt32, intent: InlineObjectIntent)
     case gitStageFile(GitStatusEntryTarget)
     case gitUnstageFile(GitStatusEntryTarget)
     case gitDiscardFile(GitStatusEntryTarget)

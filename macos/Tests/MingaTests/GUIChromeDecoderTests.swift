@@ -2429,6 +2429,30 @@ struct GUIActMenuDecoderTests {
         }
     }
 
+    @Test("a drop result carries its drop id, outcome and announcement in a u32-length envelope")
+    func dropResult() throws {
+        var payload = Data()
+        appendU32(&payload, 0xA1B2_C3D4)
+        payload.append(1)
+        appendString16(&payload, "Can't attach notes.txt")
+        var packet = Data([OP_GUI_DROP_RESULT])
+        appendU32(&packet, UInt32(payload.count))
+        packet.append(payload)
+        let (command, consumed) = try decodeCommand(data: packet, offset: 0)
+        guard case .guiDropResult(let result) = command else {
+            Issue.record("Expected a drop result")
+            return
+        }
+        #expect(result.dropID == 0xA1B2_C3D4)
+        #expect(result.outcome == .refused)
+        #expect(result.announcement == "Can't attach notes.txt")
+        #expect(consumed == packet.count)
+        packet[9] = 3
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: packet, offset: 0)
+        }
+    }
+
     private func appendRow(_ row: Wire.ActMenu.Row, to data: inout Data) {
         appendU16(&data, row.id)
         appendString8(&data, row.key)

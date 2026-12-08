@@ -1064,6 +1064,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         case .agentChatVisibilityChanged(let visible):
             editorNSView?.setAgentChatVisible(visible)
+        case .dropResult(let result):
+            editorNSView?.dropDidFinish(result)
         }
     }
 

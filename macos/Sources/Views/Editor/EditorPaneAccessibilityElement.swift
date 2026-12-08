@@ -20,6 +20,10 @@ final class EditorPaneAccessibilityElement: NSAccessibilityElement {
 
     private let ownerReference: OwnerReference
     private let snapshot: Mutex<Snapshot>
+    /// The inline object capsules this pane draws (the composer's images), each its own button (#5297).
+    private let inlineObjectChildrenLock = Mutex(())
+    // Guarded by `inlineObjectChildrenLock`: NSAccessibilityElement is not Sendable, and VoiceOver reads children off the main thread.
+    nonisolated(unsafe) private var inlineObjectChildren: [NSAccessibilityElement] = []
     let identity: EditorAccessibilityIdentity
 
     @MainActor
@@ -57,6 +61,17 @@ final class EditorPaneAccessibilityElement: NSAccessibilityElement {
     @MainActor
     func invalidate() {
         snapshot.withLock { $0.projection = nil }
+    }
+
+    @MainActor
+    func setInlineObjectChildren(_ children: [NSAccessibilityElement]) {
+        inlineObjectChildrenLock.withLock { _ in inlineObjectChildren = children }
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        var children: [Any] = []
+        inlineObjectChildrenLock.withLock { _ in children = inlineObjectChildren }
+        return children.isEmpty ? super.accessibilityChildren() : children
     }
 
     /// Availability belongs to the live projection, not keyboard focus or GPU readiness.

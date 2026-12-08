@@ -1005,6 +1005,7 @@ public struct ContentView<EditorSurface: View>: View {
                     state: input.agentChatState,
                     queueState: input.agentQueueState,
                     peekState: peek,
+                    dropState: input.conversationDropState,
                     isInsertMode: input.agentChatState.isPromptInsertMode,
                     sendAction: translatedAction(FrontendActionComposition.outbound)
                 )

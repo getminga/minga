@@ -317,10 +317,48 @@ struct PresentedEditorGeometry: Sendable {
         var countText: String? { countColumns.map { CoreTextMetalRenderer.columnText(rowText, $0) } }
     }
 
+    /// An inline object's capsule as this frame drew it, in view points (#5297). Clicks, hover, drags and accessibility read it.
+    struct InlineObject: Sendable, Equatable {
+        enum Part: Equatable, Sendable {
+            /// The 2-cell icon slot, which shows × while the pointer is on the capsule.
+            case remove
+            case body
+        }
+
+        let windowID: UInt16
+        let objectID: UInt32
+        /// The capsule's pill, clipped to the pane.
+        let rect: CGRect
+        /// The icon slot, the remove button's target.
+        let iconRect: CGRect
+        /// The text positions at the capsule's two edges, where a drop or a moved object lands.
+        let start: EditorTextTarget
+        let end: EditorTextTarget
+        let label: String
+        let accessibilityLabel: String
+
+        func part(at point: CGPoint) -> Part? {
+            guard rect.contains(point) else { return nil }
+            return iconRect.contains(point) ? .remove : .body
+        }
+
+        /// The capsule edge nearer `x`.
+        func nearerEdge(to x: CGFloat) -> EditorTextTarget {
+            x < rect.midX ? start : end
+        }
+    }
+
     let cellSize: CGSize
     let caret: CGRect?
     let ribbonMarks: [RibbonMark]
     var foldSummaries: [FoldSummary] = []
+    /// Every inline object capsule this frame drew, in view points, after the composer's placement.
+    var inlineObjects: [InlineObject] = []
+
+    /// The inline object capsule under `point`, or nil.
+    func inlineObjectHit(at point: CGPoint) -> InlineObject? {
+        inlineObjects.last { $0.rect.contains(point) }
+    }
     /// Every closed fold capsule this frame drew at rest, in view points. A capsule in motion is left out, because hover ends with the slide.
     var foldCapsules: [CGRect] = []
     var mingaCursors: [MingaCursor] = []
