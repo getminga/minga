@@ -149,7 +149,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.target = "macos_aarch64"
         self.fixture(self.target)
         universal = fat_header(("macos_x86_64", "macos_aarch64"))
-        for name in ("minga-renderer-go", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
+        for name in ("minga-renderer-go", "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
             self.put(self.priv / name, universal, True)
         self.run_checker()
 
@@ -172,7 +172,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.target = "macos_aarch64"
         self.fixture(self.target)
         paths = [self.release / "erts-17.1.2/bin/beam.smp",
-                 self.priv / "minga-renderer-go", self.priv / "minga-parser",
+                 self.priv / "minga-renderer-go", self.priv / "minga-mcp", self.priv / "minga-parser",
                  self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader",
                  self.priv / "minga-lsp-guard", self.priv / "minga-run",
                  self.release / "lib/crypto-5.8/priv/lib/crypto.so"]
@@ -249,7 +249,7 @@ class ReleaseContentsTest(unittest.TestCase):
                         self.run_checker(success=False)
 
     def test_missing_required_resources_and_executables_fail(self):
-        paths = [self.priv / "minga-parser", self.priv / "minga-renderer-go", self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader", self.priv / "minga-lsp-guard", self.priv / "minga-run", self.priv / "tutor.txt", self.priv / "tree_sitter/api.h", self.priv / "queries/elixir/highlights.scm", self.release / "releases/0.1.0/start.boot", self.release / "bin/minga"]
+        paths = [self.priv / "minga-parser", self.priv / "minga-renderer-go", self.priv / "minga-mcp", self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader", self.priv / "minga-lsp-guard", self.priv / "minga-run", self.priv / "tutor.txt", self.priv / "tree_sitter/api.h", self.priv / "queries/elixir/highlights.scm", self.release / "releases/0.1.0/start.boot", self.release / "bin/minga"]
         for path in paths:
             with self.subTest(path=path):
                 contents = path.read_bytes()
@@ -260,7 +260,7 @@ class ReleaseContentsTest(unittest.TestCase):
                 path.chmod(mode)
 
     def test_wrong_native_component_is_not_proved_by_filename(self):
-        for path in (self.release / "erts-17.1.2/bin/beam.smp", self.priv / "minga-renderer-go", self.priv / "minga-parser", self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader", self.priv / "minga-lsp-guard", self.priv / "minga-run"):
+        for path in (self.release / "erts-17.1.2/bin/beam.smp", self.priv / "minga-renderer-go", self.priv / "minga-mcp", self.priv / "minga-parser", self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader", self.priv / "minga-lsp-guard", self.priv / "minga-run"):
             with self.subTest(path=path):
                 self.put(path, header("linux_aarch64"), True)
                 self.run_checker(success=False)
