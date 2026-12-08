@@ -207,8 +207,7 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
     end
 
     test "discards held events when the subscription fails after its relay started" do
-      %{forwarder: forwarder, remote_registry: remote_registry} =
-        ctx = setup_forwarder(result: {:error, :timeout})
+      %{forwarder: forwarder, remote_registry: remote_registry} = ctx = setup_forwarder()
 
       {task, relay, _sub} = connect_and_hold_result(ctx, "dev-gpu", :dev_gpu@lan)
 
@@ -219,7 +218,7 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
       )
 
       flush_relay_and_forwarder(relay, forwarder)
-      release_result(task, forwarder)
+      release_result(task, forwarder, {:error, :timeout})
 
       Events.broadcast(
         :log_message,
@@ -229,6 +228,53 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
 
       flush_relay_and_forwarder(relay, forwarder)
       refute_received {:minga_event, :log_message, %LogMessageEvent{origin_node: :dev_gpu@lan}}
+    end
+
+    for abandoned_result <- [{:error, :noconnection}, :subscription] do
+      test "a late #{inspect(abandoned_result)} from an abandoned attempt leaves the current attempt subscribed" do
+        %{forwarder: forwarder, remote_registry: remote_registry} = ctx = setup_forwarder()
+        {old_task, old_relay, old_sub} = connect_and_hold_result(ctx, "dev-gpu", :dev_gpu@lan)
+
+        Events.broadcast(
+          :node_disconnected,
+          %NodeDisconnectedEvent{
+            server_name: "dev-gpu",
+            node: :dev_gpu@lan,
+            reason: :noconnection,
+            disconnected_at: DateTime.utc_now()
+          },
+          ctx.local_registry
+        )
+
+        {new_task, new_relay, _new_sub} = connect_and_hold_result(ctx, "dev-gpu", :dev_gpu@lan)
+
+        # Both relays are live on the same remote registry, so each forwards a copy under its own ref.
+        Events.broadcast(
+          :log_message,
+          %LogMessageEvent{text: "[warning] early", level: :warning, subsystem: :agent},
+          remote_registry
+        )
+
+        flush_relay_and_forwarder([old_relay, new_relay], forwarder)
+        release_result(old_task, forwarder, unquote(Macro.escape(abandoned_result)))
+
+        if unquote(abandoned_result) == :subscription do
+          old_ref = old_sub.ref
+          assert_receive {:unsubscribed, :dev_gpu@lan, %{ref: ^old_ref}}
+        end
+
+        release_result(new_task, forwarder)
+        assert forwarded_texts() == ["[dev-gpu] [warning] early"]
+
+        Events.broadcast(
+          :log_message,
+          %LogMessageEvent{text: "[warning] live", level: :warning, subsystem: :agent},
+          remote_registry
+        )
+
+        flush_relay_and_forwarder([old_relay, new_relay], forwarder)
+        assert forwarded_texts() == ["[dev-gpu] [warning] live"]
+      end
     end
 
     test "holds at most 1,000 early events and replays them in order" do
@@ -288,9 +334,9 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
   end
 
   # Broadcasts are plain sends, so once the relay and then the forwarder drain, forwarded events are in our mailbox.
-  # The subscribe fake starts a real relay, then waits for :release before returning opts[:result] or the subscription.
+  # The subscribe fake starts a real relay, then waits for the test to release a result (see release_result/3).
   # The unsubscribe fake leaves the relay running, so a refute after disconnect proves the forwarder stopped forwarding.
-  defp setup_forwarder(opts \\ []) do
+  defp setup_forwarder do
     local_registry = start_events_registry()
     remote_registry = start_events_registry()
     test_pid = self()
@@ -307,7 +353,8 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
       send(test_pid, {:subscribed, remote_node, sub_opts[:filter], self(), sub})
 
       receive do
-        :release -> Keyword.get(opts, :result, {:ok, sub})
+        {:release, :subscription} -> {:ok, sub}
+        {:release, result} -> result
       end
     end
 
@@ -348,9 +395,9 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
   end
 
   # The Task sends {:subscribe_result, ...} before it exits, so after :DOWN the forwarder's barrier covers the result.
-  defp release_result(task, forwarder) do
+  defp release_result(task, forwarder, result \\ :subscription) do
     monitor = Process.monitor(task)
-    send(task, :release)
+    send(task, {:release, result})
     assert_receive {:DOWN, ^monitor, :process, ^task, _reason}
     _ = :sys.get_state(forwarder)
     :ok
@@ -366,8 +413,8 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
     end
   end
 
-  defp flush_relay_and_forwarder(relay, forwarder) do
-    _ = :sys.get_state(relay)
+  defp flush_relay_and_forwarder(relays, forwarder) do
+    relays |> List.wrap() |> Enum.each(&:sys.get_state/1)
     _ = :sys.get_state(forwarder)
     :ok
   end

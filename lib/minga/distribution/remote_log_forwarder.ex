@@ -36,7 +36,7 @@ defmodule Minga.Distribution.RemoteLogForwarder do
            subscribe_remote_fun: subscribe_remote_fun(),
            unsubscribe_remote_fun: unsubscribe_remote_fun(),
            subscriptions: %{String.t() => subscription_entry()},
-           pending: %{String.t() => node()},
+           pending: %{String.t() => %{node: node(), attempt: reference()}},
            refs: %{reference() => String.t()},
            monitors: %{reference() => String.t()},
            early_events: %{reference() => [LogMessageEvent.t()]},
@@ -113,8 +113,8 @@ defmodule Minga.Distribution.RemoteLogForwarder do
     {:noreply, drop_server(state, server_name, notify_remote?: true)}
   end
 
-  def handle_info({:subscribe_result, server_name, remote_node, result}, state) do
-    {:noreply, apply_subscribe_result(state, server_name, remote_node, result)}
+  def handle_info({:subscribe_result, server_name, remote_node, attempt, result}, state) do
+    {:noreply, apply_subscribe_result(state, server_name, remote_node, attempt, result)}
   end
 
   def handle_info({:remote_log_message, ref, %LogMessageEvent{} = event}, state) do
@@ -150,7 +150,7 @@ defmodule Minga.Distribution.RemoteLogForwarder do
 
     already_active? =
       match?(%{^server_name => %{node: ^remote_node}}, state.subscriptions) or
-        Map.get(state.pending, server_name) == remote_node
+        match?(%{^server_name => %{node: ^remote_node}}, state.pending)
 
     if already_active? do
       state
@@ -158,12 +158,16 @@ defmodule Minga.Distribution.RemoteLogForwarder do
       forwarder = self()
       subscribe_fun = state.subscribe_remote_fun
 
+      # A server can reconnect, even to the same node, while an older attempt runs; only the latest one counts.
+      attempt = make_ref()
+
       Task.start(fn ->
         result = subscribe_fun.(remote_node, forwarder, filter: :high_signal)
-        send(forwarder, {:subscribe_result, server_name, remote_node, result})
+        send(forwarder, {:subscribe_result, server_name, remote_node, attempt, result})
       end)
 
-      %{state | pending: Map.put(state.pending, server_name, remote_node)}
+      pending_entry = %{node: remote_node, attempt: attempt}
+      %{state | pending: Map.put(state.pending, server_name, pending_entry)}
     end
   end
 
@@ -171,15 +175,29 @@ defmodule Minga.Distribution.RemoteLogForwarder do
           state(),
           String.t(),
           node(),
+          reference(),
           {:ok, LogSubscriber.subscription()} | {:error, term()}
         ) :: state()
-  defp apply_subscribe_result(state, server_name, remote_node, result) do
-    {expected_node, pending} = Map.pop(state.pending, server_name)
-    state = %{state | pending: pending}
+  defp apply_subscribe_result(state, server_name, remote_node, attempt, result) do
+    case Map.fetch(state.pending, server_name) do
+      {:ok, %{node: ^remote_node, attempt: ^attempt}} ->
+        state = %{state | pending: Map.delete(state.pending, server_name)}
+        apply_current_result(state, server_name, remote_node, result)
 
-    case {expected_node, result} do
-      {^remote_node, {:ok, %{pid: sub_pid, ref: sub_ref}}}
-      when is_pid(sub_pid) and is_reference(sub_ref) ->
+      _abandoned ->
+        discard_abandoned_result(state, remote_node, result)
+    end
+  end
+
+  @spec apply_current_result(
+          state(),
+          String.t(),
+          node(),
+          {:ok, LogSubscriber.subscription()} | {:error, term()}
+        ) :: state()
+  defp apply_current_result(state, server_name, remote_node, result) do
+    case result do
+      {:ok, %{pid: sub_pid, ref: sub_ref}} when is_pid(sub_pid) and is_reference(sub_ref) ->
         mon = Process.monitor(sub_pid)
         entry = %{node: remote_node, pid: sub_pid, ref: sub_ref, monitor: mon}
 
@@ -194,23 +212,32 @@ defmodule Minga.Distribution.RemoteLogForwarder do
         Enum.each(early, &maybe_forward_event(state, server_name, &1))
         settle_early_events(state)
 
-      {^remote_node, {:error, reason}} ->
+      {:error, reason} ->
         Minga.Log.debug(:distribution, fn ->
           "Remote log subscription unavailable for #{server_name}: #{inspect(reason)}"
         end)
 
         settle_early_events(state)
 
-      {_other_node, {:ok, sub}} ->
-        unsubscribe_fun = state.unsubscribe_remote_fun
-        Task.start(fn -> unsubscribe_fun.(remote_node, sub) end)
-        {_stale, state} = take_early_events(state, Map.get(sub, :ref))
-        settle_early_events(state)
-
       _other ->
         settle_early_events(state)
     end
   end
+
+  # The result is from an attempt the server has dropped or replaced, so it must leave `pending` alone.
+  @spec discard_abandoned_result(
+          state(),
+          node(),
+          {:ok, LogSubscriber.subscription()} | {:error, term()}
+        ) :: state()
+  defp discard_abandoned_result(state, remote_node, {:ok, sub}) do
+    unsubscribe_fun = state.unsubscribe_remote_fun
+    Task.start(fn -> unsubscribe_fun.(remote_node, sub) end)
+    {_abandoned, state} = take_early_events(state, Map.get(sub, :ref))
+    settle_early_events(state)
+  end
+
+  defp discard_abandoned_result(state, _remote_node, _result), do: state
 
   # The relay can send events before {:subscribe_result, ...} tells us its ref, so hold them while one is pending.
   @spec hold_early_event(state(), reference(), LogMessageEvent.t()) :: state()
