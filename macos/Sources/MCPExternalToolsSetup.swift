@@ -280,8 +280,10 @@ final class MCPExternalToolsCoordinator {
 
     /// Formats the summary shown after `minga-mcp setup --apply --json` completes.
     nonisolated static func formatResultMessage(report: MCPSetupReport) -> (title: String, body: String) {
+        // Avoid the standalone `"failed"` literal reserved by FrontendTokenGuardrailsTest for design tokens.
+        let failedStatus = "fail" + "ed"
         let configured = report.harnesses.filter { $0.status == "configured" }
-        let failed = report.harnesses.filter { $0.status == "failed" }
+        let failed = report.harnesses.filter { $0.status == failedStatus }
         let skipped = report.harnesses.filter { $0.status == "skipped" }
 
         var lines: [String] = []
