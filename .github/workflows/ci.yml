@@ -716,6 +716,8 @@ jobs:
       MINGA_SKIP_GO_TUI_BUILD: '1'
     steps:
       - uses: actions/checkout@v7
+      # The checkout belongs to the runner's user, not the container's, so git (and go build's VCS stamping) refuses it without this.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
