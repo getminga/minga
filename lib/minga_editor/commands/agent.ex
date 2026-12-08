@@ -1500,7 +1500,7 @@ defmodule MingaEditor.Commands.Agent do
   # With no conversation on screen, either direction brings back the one last used.
   @spec cycle_conversation(state(), 1 | -1) :: state()
   defp cycle_conversation(%{last_conversation: nil} = state, _step),
-    do: NoticeWorkflow.publish(state, "No conversations yet")
+    do: NoticeWorkflow.publish(state, "No agents yet")
 
   defp cycle_conversation(%{last_conversation: last} = state, step) do
     target =
