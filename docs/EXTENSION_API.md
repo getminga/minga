@@ -1040,9 +1040,9 @@ To advertise individual models under your provider's section in `/model`, call `
 
 When models are reported, `/model` emits one selectable item per model under your provider's `display_name` group. Selecting a model starts the provider with `model: model.id` in `start_link/1` options, or calls the optional `set_model/2` callback with `model.id` when the provider is already running. Passing `[]` clears the dynamic model list and reverts `/model` to the single provider row.
 
-When `MingaAgent.Session` starts your provider via `start_link/1`, `opts` includes `session_id: session_id` (Minga's stable session identifier) alongside `:subscriber`, optional `:workdir`, and optional `:model`. Minga persists `provider_id` with the session record so `/resume` can restore your provider with `session_id` and `model`.
+When `MingaAgent.Session` starts your provider via `start_link/1`, `opts` includes `session_id: session_id` (Minga's stable session identifier) alongside `:subscriber`, optional `:workdir`, and optional `:model`. Minga persists `provider_id` with the session record so `/resume` can restore your provider with `session_id` and `model`. Minga restarts your provider when the conversation changes, for example on `/new`, so read `session_id` at every start.
 
-If your provider supports branching at an earlier turn via `/branch`, implement the optional `c:MingaAgent.Provider.fork_session/1` callback (`fork_session(pid) :: {:ok, String.t()} | {:error, term()}`). When the user branches a conversation on an external provider, Minga calls `fork_session/1` before committing the branch.
+Users can branch an external provider's conversation only from its latest answer, because `fork_session/1` does not say where to cut. To keep your remote state separate for the new branch, implement the optional `c:MingaAgent.Provider.fork_session/1` callback (`fork_session(pid) :: {:ok, String.t()} | {:error, term()}`). Minga calls it before committing the branch.
 
 ---
 
