@@ -84,6 +84,9 @@ type Model struct {
 	bg                  uint32
 	cursorlineChrome    protocol.CursorlineChrome
 	pendingClipboard    string
+	// presented is the view the last build produced, and build paces how often that happens (frame_build.go).
+	presented presentedFrame
+	build     frameBuild
 	// protocolError holds the reason from a protocol_error (0x18) command. The
 	// BEAM emits it when this frontend's handshake protocol_version does not
 	// match the BEAM's, so the frontend never reaches ready. While set, the UI
@@ -402,6 +405,11 @@ func agentAnimationTick() tea.Cmd {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	msg = normalizeTerminalInput(msg)
+	scrolledPastPainted := m.build.wheelAhead
+	if m.build.stale && !deferrableFrameBuild(msg) {
+		// Every other message reads state the build settles, so it sees the frame it acts on.
+		m.present()
+	}
 	m.pendingClipboard = ""
 	previousProfile := m.colorProfile
 	m.observeTerminal(msg)
@@ -624,6 +632,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if (hit.claimed || (press && (click.Button == tea.MouseLeft || click.Button == tea.MouseRight))) && hit.publicationChanged() {
 			break // The press could belong to either side of the terminal write.
 		}
+		if !hit.claimed && press && (click.Button == tea.MouseLeft || click.Button == tea.MouseRight) && scrolledPastPainted {
+			break // The wheel moved the model past the painted rows; the press could mean either.
+		}
 		if hit.claimed && !hit.maskedGit && !hit.sidebarModal {
 			if hit.modelinePress != nil && !strings.HasPrefix(hit.modelinePress.segment.Command, reviewModelineCommand) &&
 				hit.modelinePress.revision != m.modelineHitRevision {
@@ -809,18 +820,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.reportAgentPromptFit()
 	m.reconcilePickerRemedy()
 	m.reportPickerFit()
-	m.viewport.SetWidth(max(m.width, 1))
-	m.viewport.SetHeight(m.layout.body.Height)
-	body := m.composeBody()
-	if _, fitted := m.viewportFittedBody(); fitted {
-		// View paints the fitted rows and never the viewport, so skip measuring every line of the body again.
-		body = ""
+	if m.pendingClipboard != "" {
+		// Bubble Tea writes the clipboard once, whether or not this message builds a frame.
+		cmd = tea.Batch(cmd, tea.SetClipboard(m.pendingClipboard))
 	}
-	m.viewport.SetContent(body)
-	// The transcript render resolves any queued local scroll and records a pin
-	// edge (#2654). Report it to the BEAM so its authoritative follow-bottom state
-	// tracks the frontend; rendering already happened without waiting for it.
-	m.reportTranscriptPinTransition()
+	cmd = tea.Batch(cmd, m.settleFrame(msg))
 	return m, cmd
 }
 
@@ -889,6 +893,7 @@ func (m *Model) queueAgentWheelScroll(msg tea.MouseMsg, delta int) {
 		return
 	}
 	m.transcript.scrollBy(delta)
+	m.build.wheelAhead = true
 }
 
 // agentTranscriptScrollRows maps a nav key to a signed scroll amount in rendered
@@ -974,7 +979,18 @@ func (m *Model) composeBody() string {
 	return content
 }
 
+// View returns the frame the last build produced when builds are paced (WithFrameInterval), so a burst of input
+// costs one build per painted frame rather than one per message. Unpaced, every message has just been built and View
+// renders that same state, which also serves tests that set the model's fields directly.
 func (m Model) View() tea.View {
+	if m.build.interval > 0 && m.presented.built {
+		return m.presented.view
+	}
+	return m.render()
+}
+
+// render builds the whole terminal view from the model.
+func (m Model) render() tea.View {
 	var content string
 	coversFrame := false
 	if m.protocolError != "" {
@@ -1023,7 +1039,7 @@ func (m Model) View() tea.View {
 		(m.twistHover.valid && paintedLayersContain(layers, m.twistHover.point.X, m.twistHover.point.Y)) {
 		m.modelineHover = modelineHover{}
 		m.twistHover = twistHover{}
-		return m.View()
+		return m.render()
 	}
 	out := m.cursorStyleSequence() + frame + m.latencyHUDSequence()
 	if m.zones != nil && len(m.zones.approvalMarkers) != 0 {
@@ -1031,9 +1047,6 @@ func (m Model) View() tea.View {
 			m.transcriptRenderer.retainApprovalMarkers(m.zones)
 		}
 		m.zones.retireUnreferencedApprovals()
-	}
-	if m.pendingClipboard != "" {
-		out += ansi.SetClipboard(ansi.SystemClipboard, m.pendingClipboard)
 	}
 	if m.protocolError == "" && m.gitStatusHits != nil {
 		// Bubble Tea compares Content, but not OnMouse, when deciding whether
