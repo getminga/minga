@@ -280,10 +280,26 @@ def test_targets(value):
 
 
 def current_host_plan(value):
-    """Exclude cached bare-xctest plans from the dedicated hosted unit build."""
-    targets = list(test_targets(value))
-    return (len(targets) == 1 and str(targets[0].get("TestHostPath", "")).endswith(
-        "/MingaTestHost.app"))
+    """Select the current two-target MingaUnitTests plan (MingaTests bare + MingaHostedTests hosted)."""
+    if not isinstance(value, dict):
+        return False
+    targets = {key: child for key, child in value.items() if key != "__xctestrun_metadata__"}
+    if set(targets) != {"MingaTests", "MingaHostedTests"}:
+        return False
+    bare = targets["MingaTests"]
+    hosted = targets["MingaHostedTests"]
+    if not isinstance(bare, dict) or not isinstance(hosted, dict):
+        return False
+    if bare.get("BlueprintName") != "MingaTests" or hosted.get("BlueprintName") != "MingaHostedTests":
+        return False
+    if str(bare.get("TestHostPath", "")).endswith("/MingaTestHost.app") or bare.get("IsAppHostedTestBundle"):
+        return False
+    if not str(bare.get("TestBundlePath", "")).endswith("/MingaTests.xctest"):
+        return False
+    return (
+        str(hosted.get("TestHostPath", "")).endswith("/MingaTestHost.app")
+        and str(hosted.get("TestBundlePath", "")).endswith("/MingaHostedTests.xctest")
+    )
 
 
 def absolute_testroot(value, root):

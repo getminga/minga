@@ -15,7 +15,7 @@ from pathlib import Path
 
 def write_fixture(directory, run_id, width, observer_pid, observer, host, host_pid, write_ready=True):
     bounds = {"x": 10, "y": 10, "width": width, "height": 430}
-    identity = {"pid": host_pid, "executable": str(host.resolve()), "bundle_identifier": "com.minga.test-host", "window_id": 99}
+    identity = {"pid": host_pid, "executable": str(host.resolve()), "bundle_identifier": "com.minga.approval-host", "window_id": 99}
     ready = {"schema": "minga-approval-host-v1", "run_id": run_id, "width": width, **identity}
 
     def chunk(kind, data):
@@ -56,7 +56,7 @@ def run_host():
     value = {
         "schema": "minga-approval-host-v1", "run_id": os.environ["MINGA_APPROVAL_GEOMETRY_RUN_ID"],
         "width": int(os.environ["MINGA_TEST_APPROVAL_WIDTH"]), "pid": os.getpid(),
-        "executable": str(executable), "bundle_identifier": "com.minga.test-host", "window_id": 99,
+        "executable": str(executable), "bundle_identifier": "com.minga.approval-host", "window_id": 99,
     }
     temporary = ready.with_suffix(".tmp")
     temporary.write_text(json.dumps(value) + "\n")
@@ -97,7 +97,7 @@ def run_observer():
 
 
 if __name__ == "__main__":
-    if Path(sys.argv[0]).name == "MingaTestHost":
+    if Path(sys.argv[0]).name == "MingaApprovalHost":
         run_host()
     else:
         sys.exit(run_observer())

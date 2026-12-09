@@ -26,15 +26,6 @@ func horizontalSeparatorGeometryWire() throws {
     #expect(bytes == packet.count)
 }
 
-@MainActor
-final class LocalActionRecorder<Action: Sendable> {
-    private(set) var actions: [Action] = []
-
-    var handler: ViewActionHandler<Action> {
-        { [self] action in actions.append(action) }
-    }
-}
-
 private func appendConfigStateU16(_ data: inout Data, _ value: UInt16) {
     data.append(UInt8((value >> 8) & 0xFF))
     data.append(UInt8(value & 0xFF))

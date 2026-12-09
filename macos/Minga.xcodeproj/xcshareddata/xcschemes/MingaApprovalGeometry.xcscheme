@@ -5,7 +5,6 @@
    <BuildAction
       parallelizeBuildables = "NO"
       buildImplicitDependencies = "YES"
-      buildArchitectures = "Automatic"
       runPostActionsOnFailure = "NO">
       <BuildActionEntries>
          <BuildActionEntry
@@ -30,9 +29,9 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "51D3512DB286B1F3BC948FC1"
-               BuildableName = "MingaTestHost.app"
-               BlueprintName = "MingaTestHost"
+               BlueprintIdentifier = "7138E00F1738EF5E7007536E"
+               BuildableName = "MingaApprovalHost.app"
+               BlueprintName = "MingaApprovalHost"
                ReferencedContainer = "container:Minga.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
