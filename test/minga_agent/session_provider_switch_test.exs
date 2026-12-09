@@ -502,7 +502,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
 
     # 4. Run a turn so transcript & continuation record an external boundary, then branch with fork_session
     assert :ok = Session.send_prompt(session, "Hello external")
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 2_000
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
 
     first_answer =
       Enum.find_index(Session.messages(session), &match?({:assistant, _text}, &1))
@@ -617,7 +617,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
 
     assert :ok = Session.load_session(session, native_id)
 
-    assert_receive {:DOWN, ^ref, :process, ^external, _reason}, 2_000
+    assert_receive {:DOWN, ^ref, :process, ^external, _reason}
     assert Call.state(session).provider.id == "native"
     assert Session.metadata(session).provider_id == nil
   end
@@ -689,7 +689,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
   defp run_turn(session) do
     :ok = Session.subscribe(session)
     assert :ok = Session.send_prompt(session, "Hello")
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 2_000
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
   end
 
   defp start_external_session(ctx, dir, child_id, extra \\ []) do
