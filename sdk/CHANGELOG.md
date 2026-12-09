@@ -6,18 +6,20 @@ All notable changes to `minga_sdk` are documented here. The SDK is versioned sep
 
 | minga_sdk | Minga |
 |-----------|-------|
+| 0.2.0 | First rolling Minga build after [#5353](https://github.com/getminga/minga/pull/5353), which adds extension agent providers |
 | 0.1.2 | First rolling Minga build after [#3819](https://github.com/getminga/minga/pull/3819), which adds the source-owned picker, prompt, and Git workflow APIs |
 | 0.1.1 | Minga builds with the extension notice API and optional extension support (#3764) |
 | 0.1.0 | `main` from getminga/minga#3756 (model routes with setup rows and plan usage) onward; the first rolling build after that merge and later |
 
-## Unreleased
+## 0.2.0
 
+This release removes API that 0.1.x declared (the `:ghost_cursor_removed` topic and the picker's `shortcut_action/3` callback). Check the entries below before upgrading.
+
+- Extensions can add their own agent providers. Implement the `MingaAgent.Provider` behaviour, register it from `init/1` with `Minga.Extension.Providers.register/2`, and report readiness with `report_status/3`. The SDK adds the `MingaAgent.Event`, `MingaAgent.TurnUsage`, `MingaAgent.WorkingFolder`, `MingaAgent.Provider.Reporter`, and `MingaAgent.Provider.Status` types and stubs that providers use.
+- `MingaEditor.Extension.GitStatus.register/1` accepts the editor's sidebar table. `register/0` still works.
 - The `:ghost_cursor_removed` topic is retired. Minga now owns its live edit cursor; use `:buffer_changed` and `:agent_session_stopped` to observe edits and task lifecycle.
 - `MingaEditor.Extension.Picker.Source` drops the `shortcut_action/3` callback and its `shortcut` type. Minga no longer binds ⌃D in pickers and no longer calls `shortcut_action/3`; a source that handled delete there must return it from `actions/2`, which the picker's act menu (⌃.) lists. A source that still declares `@impl true` on `shortcut_action/3` fails to compile with `--warnings-as-errors`, so remove the callback.
 - `Minga.Language.register/3` is available as a compile-time stub, so grammar-owning extensions compile against `minga_sdk` with `--warnings-as-errors`. `Minga.Language.TreeSitter` exposes the `register_opt` type.
-- `MingaAgent.InferenceRoute.error_kind` adds `:usage_limit_reached` for a request the plan's usage limit refused. Minga does not retry it and offers a model switch. A `:rate_limited` failure while the route reports a `:rejected` plan window reads the same way.
-- `MingaAgent.InferenceRoute.Status.plan_usage` is `:unreported` until the route's first usage report, then the reported windows or nil. `/model` shows a ready subscription route's plan usage as being checked until that first report, so a route should report an empty list when its usage check finds no data or fails.
-- `MingaEditor.Extension.Picker.Item.two_line` is accepted for compatibility and no longer changes the row layout. Frontends choose it.
 
 ## 0.1.2
 
@@ -25,6 +27,9 @@ All notable changes to `minga_sdk` are documented here. The SDK is versioned sep
 - Use `Minga.Git` for explicit repository operations and versioned tracked-buffer snapshots. Index reads distinguish a missing entry from an empty file or a read failure. Stage one selected change without staging unrelated changes.
 - Use `MingaEditor.Extension.GitStatus` and `GitDiff` to present Git workflows in the host. Use `RepositoryJob` for work that must run outside the editor process.
 - Resolve conflicts and save or replace buffer text at a specific version.
+- `MingaAgent.InferenceRoute.error_kind` adds `:usage_limit_reached` for a request the plan's usage limit refused. Minga does not retry it and offers a model switch. A `:rate_limited` failure while the route reports a `:rejected` plan window reads the same way.
+- `MingaAgent.InferenceRoute.Status.plan_usage` is `:unreported` until the route's first usage report, then the reported windows or nil. `/model` shows a ready subscription route's plan usage as being checked until that first report, so a route should report an empty list when its usage check finds no data or fails.
+- `MingaEditor.Extension.Picker.Item.two_line` is accepted for compatibility and no longer changes the row layout. Frontends choose it.
 
 ## 0.1.1
 
