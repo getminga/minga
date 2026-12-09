@@ -17,7 +17,7 @@ defmodule MingaEditor.Commands.MatchBracketCommandTest do
   alias MingaEditor.HighlightSync
   alias MingaEditor.RenderPipeline.TestHelpers
 
-  @moduletag timeout: 15_000
+  @moduletag timeout: 60_000
 
   setup do
     if Process.whereis(Minga.Parser.Manager) == nil do

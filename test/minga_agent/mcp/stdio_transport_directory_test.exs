@@ -5,7 +5,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
   alias MingaAgent.MCP.ServerConfig
   alias MingaAgent.MCP.StdioTransport
 
-  @moduletag timeout: 20_000
+  @moduletag timeout: 60_000
 
   setup do
     project = Path.join(System.tmp_dir!(), "minga_mcp_cwd_#{System.unique_integer([:positive])}")

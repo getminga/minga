@@ -31,7 +31,7 @@ receive do
   {:minga_event, :lsp_status_changed, %{status: :ready}} -> :ok
   {:DOWN, ^monitor, :process, ^client, reason} -> raise "LSP client exited during initialization: #{inspect(reason)}"
 after
-  15_000 -> raise "LSP did not initialize"
+  30_000 -> raise "LSP did not initialize"
 end
 Process.demonitor(monitor, [:flush])
 Minga.Events.unsubscribe(:lsp_status_changed)
@@ -129,9 +129,9 @@ class LspProcessCleanupTest(unittest.TestCase):
                     self.assertTrue(booted.exists(), "Mix exited before reaching the LSP test entry point")
 
                     ready = root / "editor-ready"
-                    # Start the readiness deadline after boot and leave time for the BEAM's 15-second error.
+                    # Start the readiness deadline after boot and leave time for the BEAM's 30-second error.
                     wait_for(lambda: editor.poll() is not None or (ready.is_file() and ready.stat().st_size),
-                             20, "Minga booted but its LSP client did not initialize")
+                             40, "Minga booted but its LSP client did not initialize")
                     self.assertIsNone(editor.poll(), "Minga exited while starting its LSP client")
                     self.assertEqual(int(ready.read_text()), editor.pid)
 

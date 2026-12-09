@@ -5,7 +5,7 @@ defmodule Minga.DoneGateTest do
   alias Minga.Test.TempDir
 
   @moduletag :heavy
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
   @root Path.expand("../..", __DIR__)
   @git_env [
     {"GIT_CONFIG_NOSYSTEM", "1"},

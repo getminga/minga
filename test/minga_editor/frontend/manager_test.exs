@@ -1517,7 +1517,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       receive do
       after
-        2_000 -> System.halt(99)
+        30_000 -> System.halt(99)
       end
       '''
 

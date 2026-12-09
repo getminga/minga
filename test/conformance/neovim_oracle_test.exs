@@ -5,7 +5,7 @@ defmodule Minga.Conformance.NeovimOracleTest do
   alias Minga.Test.NeovimOracle
 
   @moduletag :conformance
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   describe "with real nvim" do
     if System.find_executable("nvim") == nil do

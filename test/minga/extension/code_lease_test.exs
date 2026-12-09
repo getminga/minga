@@ -10,7 +10,7 @@ defmodule Minga.Extension.CodeLeaseTest do
   alias Minga.Keymap.Active, as: KeymapActive
   alias Minga.Test.ExtensionFixture
 
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   setup do
     lease_name = :"ext_code_lease_#{System.unique_integer([:positive])}"

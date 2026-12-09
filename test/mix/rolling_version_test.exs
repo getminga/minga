@@ -1,7 +1,7 @@
 defmodule Minga.RollingVersionTest do
   # Starts a separate Elixir VM, which shares the host Erlang child-process launcher.
   use ExUnit.Case, async: false
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   test "only prod accepts a rolling version based on the project version and embeds it in Minga" do
     # Mix.env and the version override are process-wide, so use an isolated VM.

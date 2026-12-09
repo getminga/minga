@@ -92,7 +92,7 @@ defmodule MingaAgent.SessionProviderRegistryTest do
 
     provider_ref = Process.monitor(provider)
     assert :ok = ProviderRegistry.unregister_source(source)
-    assert_receive {:DOWN, ^provider_ref, :process, ^provider, _reason}, 1_000
+    assert_receive {:DOWN, ^provider_ref, :process, ^provider, _reason}
 
     assert Session.get_provider(session) == nil
     assert ProviderLifecycle.retry_timer(:sys.get_state(session).provider) == nil

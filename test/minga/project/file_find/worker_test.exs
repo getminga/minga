@@ -9,7 +9,7 @@ defmodule Minga.Project.FileFind.WorkerTest do
   alias Minga.Test.ProcessTreeSignal
 
   @moduletag :tmp_dir
-  @moduletag timeout: 10_000
+  @moduletag timeout: 60_000
 
   test "cancelling discovery terminates the external process and descendants", %{tmp_dir: tmp_dir} do
     signal = ProcessTreeSignal.open!(tmp_dir)

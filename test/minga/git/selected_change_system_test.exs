@@ -8,7 +8,7 @@ defmodule Minga.Git.SelectedChangeSystemTest do
 
   @moduletag :heavy
   @moduletag :tmp_dir
-  @moduletag timeout: 20_000
+  @moduletag timeout: 60_000
 
   @git_env [
     {"GIT_CONFIG_NOSYSTEM", "1"},

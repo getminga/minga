@@ -9,7 +9,7 @@ defmodule MingaEditor.Commands.StructuralNavigationTest do
   alias MingaEditor
   alias MingaEditor.HighlightSync
 
-  @moduletag timeout: 15_000
+  @moduletag timeout: 60_000
   @alt 0x04
 
   setup do

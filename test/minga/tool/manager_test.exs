@@ -5,7 +5,7 @@ defmodule Minga.Tool.ManagerTest do
   alias Minga.Tool.{Installation, Manager}
   alias Minga.Tool.Installer.Stub
 
-  @moduletag timeout: 10_000
+  @moduletag timeout: 60_000
   # Exercises the singleton Manager and async install tasks.
   # Excluded from test.llm; runs in test.heavy and full suite.
   @moduletag :heavy

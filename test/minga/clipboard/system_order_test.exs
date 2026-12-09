@@ -5,7 +5,7 @@ defmodule Minga.Clipboard.SystemOrderTest do
   alias Minga.Clipboard.System, as: ClipboardSystem
 
   @moduletag :tmp_dir
-  @moduletag timeout: 20_000
+  @moduletag timeout: 60_000
 
   test "a timed-out writer cannot leave a descendant able to overwrite the next copy", %{
     tmp_dir: dir

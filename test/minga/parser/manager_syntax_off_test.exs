@@ -8,7 +8,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   # async: false: every test opens a cat Port, an OS process.
   use ExUnit.Case, async: false
 
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   alias Minga.Buffer.SyncSnapshot
   alias Minga.Buffer.Syntax

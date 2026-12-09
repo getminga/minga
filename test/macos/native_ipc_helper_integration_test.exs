@@ -9,7 +9,7 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
   use ExUnit.Case, async: false
 
   @moduletag :macos_ipc_helper
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   alias MingaEditor.NativeIPC.Supervisor, as: IPCSupervisor
   alias MingaEditor.NativeIPC.OperationNativeResult

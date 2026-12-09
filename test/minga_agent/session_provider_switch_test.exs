@@ -185,16 +185,15 @@ defmodule MingaAgent.SessionProviderSwitchTest do
 
     assert :ok = Session.send_prompt(session, "Run echo")
 
-    assert_receive {:agent_event, ^session, {:approval_pending, approval}}, 2_000
+    assert_receive {:agent_event, ^session, {:approval_pending, approval}}
     assert approval.name == "shell"
 
     assert :ok = Session.respond_to_approval(session, approval.target, :approve)
 
     assert_receive {:agent_event, ^session,
-                    {:tool_ended, %Event.ToolEnd{result: "decision=approve"}}},
-                   2_000
+                    {:tool_ended, %Event.ToolEnd{result: "decision=approve"}}}
 
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 2_000
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
   end
 
   test "switches from an external provider back to a native model cleanly", %{
@@ -207,7 +206,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     ref = Process.monitor(provider_pid)
 
     assert :ok = Session.set_model(session, "openai:gpt-4o")
-    assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}, 2_000
+    assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}
     assert :sys.get_state(session).provider.id == "native"
   end
 
@@ -235,7 +234,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     ref = Process.monitor(provider_pid)
 
     assert :ok = ProviderRegistry.unregister_source(registry, :config)
-    assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}, 2_000
+    assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}
   end
 
   test "rejects switching to reserved native id via set_provider", %{session: session} do
@@ -318,11 +317,11 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     ref = Process.monitor(provider_pid)
 
     assert :ok = Session.send_prompt(session, "Run echo")
-    assert_receive {:agent_event, ^session, {:approval_pending, _approval}}, 2_000
+    assert_receive {:agent_event, ^session, {:approval_pending, _approval}}
 
     # Simulate QuiescenceTransition unregistering the provider before CodeLease drains:
     assert :ok = ProviderRegistry.unregister_source(registry, source)
-    assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}, 2_000
+    assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}
 
     # Session is unwedged and ready to switch immediately.
     :ok = MingaAgent.ProviderPacks.Native.register(registry)
@@ -338,8 +337,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     assert :ok = Session.send_prompt(session, "AUTH_ERROR")
 
     assert_receive {:agent_event, ^session,
-                    {:error, "Antigravity CLI is not signed in. Run: agy"}},
-                   2_000
+                    {:error, "Antigravity CLI is not signed in. Run: agy"}}
   end
 
   defp active_provider_pid(session) do

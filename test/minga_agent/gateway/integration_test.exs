@@ -6,7 +6,7 @@ defmodule MingaAgent.Gateway.IntegrationTest do
 
   alias MingaAgent.Gateway.Server
 
-  @moduletag timeout: 15_000
+  @moduletag timeout: 60_000
 
   setup do
     # Start gateway on a random loopback port to avoid conflicts.

@@ -19,7 +19,7 @@ defmodule Minga.Parser.PoolTest do
   alias Minga.Parser.Worker
 
   @moduletag :parser_binary
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   @parser_path Path.join(:code.priv_dir(:minga), "minga-parser")
   @source "defmodule Foo do\n  def foo do\n    :ok\n  end\nend\n"

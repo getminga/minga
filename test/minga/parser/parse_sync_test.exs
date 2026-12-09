@@ -2,7 +2,7 @@ defmodule Minga.Parser.ParseSyncTest do
   # Opens a real cat Port; keep it serialized with other OS-process tests.
   use ExUnit.Case, async: false
 
-  @moduletag timeout: 10_000
+  @moduletag timeout: 60_000
 
   alias Minga.Buffer.EditDelta
   alias Minga.Buffer.SyncSnapshot

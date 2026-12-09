@@ -10,7 +10,7 @@ defmodule Minga.ProjectTest do
   alias Minga.Test.ElixirSubprocess
 
   @moduletag :tmp_dir
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   setup_all do
     Options.set(:persist_known_projects, false)

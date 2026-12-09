@@ -47,6 +47,20 @@ defmodule Minga.Credo.NoShortAssertReceiveTimeoutCheckTest do
     end)
   end
 
+  test "reports a timeout on a continuation line at the call's line" do
+    """
+    defmodule ExampleTest do
+      test "waits" do
+        assert_receive {:agent_event, ^session,
+                        {:status_changed, :idle}},
+                       2_000
+      end
+    end
+    """
+    |> check()
+    |> assert_issue(fn issue -> assert issue.line_no == 3 end)
+  end
+
   test "allows the default, the configured default, long waits, refute_receive and unresolved values" do
     """
     defmodule ExampleTest do

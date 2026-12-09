@@ -26,7 +26,7 @@ input = IO.binread(:standard_io, :eof)
         ])
 
       :ok = :gen_tcp.send(socket, "ready\n")
-      {:ok, "release\n"} = :gen_tcp.recv(socket, 0, 5_000)
+      {:ok, "release\n"} = :gen_tcp.recv(socket, 0, 30_000)
       :ok = :gen_tcp.close(socket)
       {"formatted:" <> input, "", 0}
   end

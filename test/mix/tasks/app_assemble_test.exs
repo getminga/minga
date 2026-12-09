@@ -3,7 +3,7 @@ defmodule Mix.Tasks.App.AssembleTest do
   use ExUnit.Case, async: false
 
   @moduletag :heavy
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 

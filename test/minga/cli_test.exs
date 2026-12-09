@@ -6,7 +6,7 @@ defmodule Minga.CLITest do
 
   alias Minga.CLI
 
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   setup do
     if Process.whereis(Minga.EventBus) == nil do

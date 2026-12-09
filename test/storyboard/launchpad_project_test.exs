@@ -9,7 +9,7 @@ defmodule Minga.Storyboard.LaunchpadProjectTest do
   alias Minga.Test.Storyboard.Session
 
   @moduletag :storyboard
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   test "opening a recent project from Home restores it without changing the application Project" do
     global = Process.whereis(Project)

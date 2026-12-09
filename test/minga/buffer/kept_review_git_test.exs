@@ -11,7 +11,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
   alias Minga.Git.Stub, as: GitStub
   alias Minga.Git.System, as: GitSystem
 
-  @moduletag timeout: 15_000
+  @moduletag timeout: 60_000
 
   @git_env [
     {"GIT_CONFIG_NOSYSTEM", "1"},

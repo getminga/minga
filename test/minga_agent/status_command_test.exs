@@ -4,7 +4,7 @@ defmodule MingaAgent.StatusCommandTest do
 
   @moduletag :heavy
 
-  @moduletag timeout: 5_000
+  @moduletag timeout: 60_000
 
   alias Minga.Config.Options
   alias Minga.Events

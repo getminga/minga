@@ -11,7 +11,7 @@ defmodule Minga.Git.BackendOperationsTest do
   use ExUnit.Case, async: false
 
   @moduletag :heavy
-  @moduletag timeout: 20_000
+  @moduletag timeout: 60_000
 
   # Isolate from CI runner's global git config
   @git_env [

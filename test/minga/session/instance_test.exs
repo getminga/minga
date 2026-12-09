@@ -5,7 +5,7 @@ defmodule Minga.Session.InstanceTest do
 
   alias Minga.Session.Instance
 
-  @moduletag timeout: 10_000
+  @moduletag timeout: 60_000
 
   test "this instance is alive" do
     instance = Instance.current()

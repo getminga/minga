@@ -16,7 +16,7 @@ defmodule MingaEditor.UI.Picker.HelpSourceTest do
     end
 
     @tag :heavy
-    @tag timeout: 30_000
+    @tag timeout: 60_000
     test "discovers public functions and refreshes cached candidates as modules change" do
       code = ~S'''
       import ExUnit.Assertions

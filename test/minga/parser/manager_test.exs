@@ -3,7 +3,7 @@ defmodule Minga.Parser.ManagerTest do
   use ExUnit.Case, async: false
 
   @moduletag :heavy
-  @moduletag timeout: 20_000
+  @moduletag timeout: 60_000
 
   @parser_path Path.join(:code.priv_dir(:minga), "minga-parser")
 

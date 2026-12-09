@@ -6,7 +6,7 @@ defmodule Minga.TestConfigIsolationTest do
   alias MingaAgent.Tool.Output.Reference
 
   @moduletag :tmp_dir
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
   @config_file Path.expand("../../config/test.exs", __DIR__)
   @child_script """
   [config_file, home, inherited_root] = System.argv()

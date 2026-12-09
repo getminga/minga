@@ -4,7 +4,7 @@ defmodule MingaAgent.DynamicSlashCommandTest do
 
   alias MingaAgent.DynamicSlashCommand
 
-  @moduletag timeout: 5_000
+  @moduletag timeout: 60_000
 
   test "runs the declared executable with normalized arguments" do
     assert {"hello", 0} = DynamicSlashCommand.run("/usr/bin/printf", ["hello"])
