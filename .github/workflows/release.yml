@@ -204,6 +204,15 @@ jobs:
           printf 'CANDIDATE_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
           printf '%s\n' "$CANDIDATE_CONTEXT" > "$root/context.json"
       - uses: erlef/setup-beam@v1
+        if: matrix.os != 'macos'
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+      - uses: erlef/setup-beam@v1
+        if: matrix.os == 'macos'
+        env:
+          # setup-beam does not recognize macOS 27 yet. On Darwin the OTP archive is selected by architecture, not ImageOS.
+          ImageOS: macos26
         with:
           otp-version: ${{ env.OTP_VERSION }}
           elixir-version: ${{ env.ELIXIR_VERSION }}
