@@ -4,6 +4,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
   alias Minga.Extension.CodeLease
   alias Minga.Extension.ContributionCleanup
   alias Minga.Test.Call
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias MingaAgent.ProviderRegistry
   alias MingaAgent.Session
@@ -356,22 +357,22 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
     @impl MingaAgent.Provider
-    def send_prompt(pid, request), do: GenServer.call(pid, {:send_prompt, request})
+    def send_prompt(pid, request), do: Call.call(pid, {:send_prompt, request})
 
     @impl MingaAgent.Provider
-    def abort(pid, request_id), do: GenServer.call(pid, {:abort, request_id})
+    def abort(pid, request_id), do: Call.call(pid, {:abort, request_id})
 
     @impl MingaAgent.Provider
-    def new_session(pid), do: GenServer.call(pid, :new_session)
+    def new_session(pid), do: Call.call(pid, :new_session)
 
     @impl MingaAgent.Provider
-    def get_state(pid), do: GenServer.call(pid, :get_state)
+    def get_state(pid), do: Call.call(pid, :get_state)
 
     @impl MingaAgent.Provider
-    def set_model(pid, model), do: GenServer.call(pid, {:set_model, model})
+    def set_model(pid, model), do: Call.call(pid, {:set_model, model})
 
     @impl MingaAgent.Provider
-    def fork_session(pid), do: GenServer.call(pid, :fork_session)
+    def fork_session(pid), do: Call.call(pid, :fork_session)
 
     @impl GenServer
     def init(opts) do
@@ -472,9 +473,9 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     assert :ok = Session.set_provider(session, "model_ext", model: "claude-sonnet-4")
 
     pid1 = active_provider_pid(session)
-    assert %{session_id: ^session_id, model: "claude-sonnet-4"} = :sys.get_state(pid1)
+    assert %{session_id: ^session_id, model: "claude-sonnet-4"} = Call.state(pid1)
 
-    snapshot1 = :sys.get_state(session).connection.published
+    snapshot1 = Call.state(session).connection.published
     assert snapshot1.provider_id == "model_ext"
     assert snapshot1.provider_model_name == "claude-sonnet-4"
     ui1 = UIState.new() |> UIState.project_connection(snapshot1)
@@ -490,15 +491,15 @@ defmodule MingaAgent.SessionProviderSwitchTest do
              )
 
     assert active_provider_pid(session) == pid1
-    assert %{set_model_calls: ["claude-opus-4"]} = :sys.get_state(pid1)
+    assert %{set_model_calls: ["claude-opus-4"]} = Call.state(pid1)
 
-    snapshot2 = :sys.get_state(session).connection.published
+    snapshot2 = Call.state(session).connection.published
     assert snapshot2.provider_model_name == "claude-opus-4"
 
     # 3. Direct set_model also updates provider_model_name and connection snapshot
     assert :ok = Session.set_model(session, "claude-haiku-4")
-    assert %{set_model_calls: ["claude-haiku-4", "claude-opus-4"]} = :sys.get_state(pid1)
-    assert :sys.get_state(session).connection.published.provider_model_name == "claude-haiku-4"
+    assert %{set_model_calls: ["claude-haiku-4", "claude-opus-4"]} = Call.state(pid1)
+    assert Call.state(session).connection.published.provider_model_name == "claude-haiku-4"
 
     # 4. Run a turn so transcript & continuation record an external boundary, then branch with fork_session
     assert :ok = Session.send_prompt(session, "Hello external")
@@ -510,15 +511,15 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     assert is_integer(first_answer)
 
     # When fork_session fails, branch_at returns the error
-    :ok = GenServer.call(pid1, {:configure_test, :fork_result, {:error, :fork_failed}})
+    :ok = Call.call(pid1, {:configure_test, :fork_result, {:error, :fork_failed}})
     assert {:error, :fork_failed} = Session.branch_at(session, first_answer)
-    assert %{fork_calls: 1} = :sys.get_state(pid1)
+    assert %{fork_calls: 1} = Call.state(pid1)
 
     # When fork_session succeeds, branch_at commits
-    :ok = GenServer.call(pid1, {:configure_test, :fork_result, {:ok, "fork-2"}})
+    :ok = Call.call(pid1, {:configure_test, :fork_result, {:ok, "fork-2"}})
     assert {:ok, msg} = Session.branch_at(session, first_answer)
     assert msg =~ "Branched at turn #{first_answer}"
-    assert %{fork_calls: 2} = :sys.get_state(pid1)
+    assert %{fork_calls: 2} = Call.state(pid1)
 
     # Persist by stopping the session cleanly
     :ok = stop_supervised(:ext_session_1)
@@ -542,9 +543,9 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     assert :ok = Session.load_session(restored_session, session_id)
     pid2 = active_provider_pid(restored_session)
     assert is_pid(pid2)
-    assert %{session_id: ^session_id, model: "claude-haiku-4"} = :sys.get_state(pid2)
+    assert %{session_id: ^session_id, model: "claude-haiku-4"} = Call.state(pid2)
 
-    restored_snap = :sys.get_state(restored_session).connection.published
+    restored_snap = Call.state(restored_session).connection.published
     assert restored_snap.provider_id == "model_ext"
     assert restored_snap.provider_model_name == "claude-haiku-4"
 
@@ -572,7 +573,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
       )
 
     assert :ok = Session.load_session(unavail_session, session_id)
-    unavail_snap = :sys.get_state(unavail_session).connection.published
+    unavail_snap = Call.state(unavail_session).connection.published
     assert ConnectionSnapshot.status(unavail_snap) == :unsupported
     assert ConnectionSnapshot.resolution_message(unavail_snap) == "Sign in with model_ext CLI."
     assert [_first, _second | _rest] = Session.messages(unavail_session)
@@ -592,7 +593,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     second = active_provider_pid(session)
     assert second != first
     new_id = Session.session_id(session)
-    assert %{session_id: ^new_id} = :sys.get_state(second)
+    assert %{session_id: ^new_id} = Call.state(second)
   end
 
   @tag :tmp_dir
@@ -618,7 +619,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     assert :ok = Session.load_session(session, native_id)
 
     assert_receive {:DOWN, ^ref, :process, ^external, _reason}, 2_000
-    assert :sys.get_state(session).provider.id == "native"
+    assert Call.state(session).provider.id == "native"
     assert Session.metadata(session).provider_id == nil
   end
 
@@ -643,7 +644,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     unavailable = start_external_session(ctx, dir, :unavailable_session)
     assert :ok = Session.load_session(unavailable, id)
     send(unavailable, :save_session)
-    _ = :sys.get_state(unavailable)
+    _ = Call.state(unavailable)
     :ok = stop_supervised(:unavailable_session)
 
     assert {:ok, %{provider_id: "model_ext", model_name: "claude-sonnet-4"}} =
@@ -664,7 +665,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
              Session.branch_at(session, first_answer)
 
     assert Session.messages(session) == messages
-    assert %{fork_calls: 0} = :sys.get_state(active_provider_pid(session))
+    assert %{fork_calls: 0} = Call.state(active_provider_pid(session))
   end
 
   defp external_context do
