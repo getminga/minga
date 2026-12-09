@@ -3,6 +3,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
 
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.ConfigReloadEffect
@@ -39,7 +40,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
     test_pid = self()
 
     state =
-      :sys.replace_state(
+      Call.replace_state(
         ctx.editor,
         &BufferManagement.reload_config(&1, ReloadProbe, [test_pid])
       )
@@ -48,7 +49,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
     assert state.shell_runtime.state.notice.message == "Reloading config…"
 
     duplicate_state =
-      :sys.replace_state(
+      Call.replace_state(
         ctx.editor,
         &BufferManagement.reload_config(&1, ReloadProbe, [test_pid])
       )
@@ -69,7 +70,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
     ctx = start_editor("scratch")
     test_pid = self()
 
-    :sys.replace_state(
+    Call.replace_state(
       ctx.editor,
       &BufferManagement.reload_config(&1, ReloadProbe, [test_pid])
     )
@@ -77,7 +78,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
     assert_receive {:config_reload_started, worker}
 
     intervening =
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         workspace =
           SessionState.put_feature_state(
             state.workspace,
@@ -110,7 +111,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
     test_pid = self()
 
     old_state =
-      :sys.replace_state(
+      Call.replace_state(
         old.editor,
         &BufferManagement.reload_config(&1, ReloadProbe, [test_pid])
       )
@@ -122,11 +123,11 @@ defmodule MingaEditor.ConfigReloadEffectTest do
     :ok = Supervisor.stop(old.generation)
     assert_receive {:DOWN, ^old_worker_monitor, :process, ^old_worker, _reason}
 
-    replacement_before = :sys.get_state(replacement.editor)
+    replacement_before = Call.state(replacement.editor)
     request = ConfigReloadEffect.request(ReloadProbe, [self()])
     delayed_old_outcome = Outcome.completed(request, {:ok, :unchanged, nil})
     send(replacement.editor, {:effect_result, old_scheduler, delayed_old_outcome})
-    replacement_after = :sys.get_state(replacement.editor)
+    replacement_after = Call.state(replacement.editor)
 
     assert replacement_after == replacement_before
     assert replacement_after.shell_runtime.state.notice.message == nil

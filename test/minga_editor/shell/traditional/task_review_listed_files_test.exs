@@ -8,6 +8,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewListedFilesTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
   alias Minga.Session.ReviewIndex
+  alias Minga.Test.Call
   alias MingaEditor.Agent.TaskReview
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
 
@@ -82,7 +83,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewListedFilesTest do
              )
 
     # The index reads its records after it starts; this waits for that read.
-    _ = :sys.get_state(index)
+    _ = Call.state(index)
 
     on_exit(fn ->
       DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, index)

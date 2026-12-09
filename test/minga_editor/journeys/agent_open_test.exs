@@ -14,6 +14,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   alias Minga.Buffer
   alias Minga.Config.Options
   alias Minga.Distribution.Events.NodeDisconnectedEvent
+  alias Minga.Test.Call
   alias Minga.Test.HeadlessPort
   alias Minga.Test.StubServer
   alias MingaAgent.Session
@@ -302,7 +303,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
 
     {:ok, root} = Root.directory(dir)
     assert {:ok, _} = Project.activate(project, root)
-    %{rebuild_pid: worker} = :sys.get_state(project)
+    %{rebuild_pid: worker} = Call.state(project)
     :ok = SlowFileFind.complete(worker, {:ok, ["other.txt", "journey.txt"]})
     assert_receive {:minga_event, :project_rebuilt, %{root: ^dir}}
     ctx = open_editor(dir, project_server: project)
@@ -644,7 +645,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
       {:connect_remote_session,
        %{server_name: "Journey host", session_id: record, pid: session, token: token}}
 
-    assert :ok = GenServer.call(ctx.editor, {:api_execute_command, connect})
+    assert :ok = Call.call(ctx.editor, {:api_execute_command, connect})
     assert %{visible?: true, lifecycle: :conversation} = await_conversation(ctx, [])
     %{pid: endpoint} = SessionClient.driver(editor_state(ctx), session)
     send_keys_sync(ctx, "iRemote draft<Esc>")
@@ -690,7 +691,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     ctx = open_editor(dir)
     send_gui_action(ctx, {:execute_command, "inline_ask"})
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       ask =
         Traditional.State.inline_asks(state.shell_runtime.state)
         |> Map.fetch!(ctx.buffer)

@@ -12,6 +12,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
   alias Minga.Test.ScopedInputHelpers
   alias Minga.Test.SessionCase
   alias MingaAgent.DraftSnapshot
@@ -482,7 +483,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
     original_workspace = Project.snapshot()
     previous_cwd = File.cwd!()
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     File.cd!(tmp_dir)
 
     on_exit(fn ->
@@ -2456,7 +2457,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
     original_workspace = Project.snapshot()
     known_projects = Project.known_projects()
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     on_exit(fn -> restore_project(original_workspace) end)
 
     target = Path.join(tmp_dir, "canonical.txt")
@@ -2497,20 +2498,20 @@ defmodule MingaEditor.FilesystemFindFileTest do
                       %Minga.Events.ProjectRebuiltEvent{root: ^path}}
     end
 
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     Project.snapshot()
   end
 
   @spec restore_project(WorkspaceSnapshot.t() | nil) :: :ok
   defp restore_project(nil) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     :ok
   end
 
   defp restore_project(%WorkspaceSnapshot{root: root}) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     _ = Project.activate(root)
     :ok
   end

@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionManagerTest do
 
   import ExUnit.CaptureLog
 
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.Providers.RecordingProvider
   alias MingaAgent.Session
@@ -115,7 +116,7 @@ defmodule MingaAgent.SessionManagerTest do
       assert {:ok, ^token} =
                SessionStore.establish_remote_token(session_id, "replacement-token", dir)
 
-      refute Map.has_key?(:sys.get_state(pid), :remote_token)
+      refute Map.has_key?(Call.state(pid), :remote_token)
     end
 
     @tag :tmp_dir
@@ -137,7 +138,7 @@ defmodule MingaAgent.SessionManagerTest do
       assert {:ok, "caller-token"} =
                SessionStore.establish_remote_token(session_id, "replacement-token", dir)
 
-      refute Map.has_key?(:sys.get_state(pid), :remote_token)
+      refute Map.has_key?(Call.state(pid), :remote_token)
     end
 
     @tag :tmp_dir
@@ -315,7 +316,7 @@ defmodule MingaAgent.SessionManagerTest do
         if Process.info(slow_pid, :status) == {:status, :suspended}, do: :sys.resume(slow_pid)
       end)
 
-      :sys.replace_state(manager, &%{&1 | metadata_listing_timeout: 500})
+      Call.replace_state(manager, &%{&1 | metadata_listing_timeout: 500})
       listings = SessionManager.list_sessions(manager)
 
       assert %SessionListing{
@@ -472,7 +473,7 @@ defmodule MingaAgent.SessionManagerTest do
 
       send(worker_pid, :stop)
       assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :normal}
-      :sys.get_state(manager)
+      Call.state(manager)
 
       assert {:error, :not_found} = SessionManager.get_session(manager, session_id)
     end
@@ -497,7 +498,7 @@ defmodule MingaAgent.SessionManagerTest do
                )
 
       MingaAgent.Session.get_provider(session_pid)
-      :sys.get_state(manager)
+      Call.state(manager)
 
       provider_pid =
         spawn(fn ->
@@ -513,7 +514,7 @@ defmodule MingaAgent.SessionManagerTest do
           end
         end)
 
-      :sys.replace_state(manager, fn state ->
+      Call.replace_state(manager, fn state ->
         Map.update!(state, :sessions, fn sessions ->
           Map.update!(sessions, session_id, fn entry ->
             %{
@@ -535,13 +536,13 @@ defmodule MingaAgent.SessionManagerTest do
 
       crash_session(manager, session_pid)
 
-      :sys.get_state(manager)
+      Call.state(manager)
 
       assert {:error, :restart_pending} =
                SessionManager.start_session(manager, session_id: session_id)
 
       send(provider_pid, :stop)
-      :sys.get_state(manager)
+      Call.state(manager)
 
       assert {:error, :restart_pending} =
                SessionManager.start_session(manager, session_id: session_id)
@@ -583,7 +584,7 @@ defmodule MingaAgent.SessionManagerTest do
       provider_pid = Session.get_provider(session_pid)
       assert is_pid(provider_pid)
 
-      :sys.replace_state(manager, fn state ->
+      Call.replace_state(manager, fn state ->
         Map.update!(state, :sessions, fn sessions ->
           Map.update!(sessions, session_id, fn entry ->
             if is_reference(entry.provider_monitor_ref) do
@@ -604,7 +605,7 @@ defmodule MingaAgent.SessionManagerTest do
 
       worker_ref = Process.monitor(worker_pid)
       crash_session(manager, session_pid)
-      :sys.get_state(manager)
+      Call.state(manager)
 
       assert :ok =
                SessionManager.register_effect_workers(
@@ -614,7 +615,7 @@ defmodule MingaAgent.SessionManagerTest do
                  [worker_pid]
                )
 
-      assert is_nil(:sys.get_state(manager).sessions[session_id].restart_state.timer_token)
+      assert is_nil(Call.state(manager).sessions[session_id].restart_state.timer_token)
 
       assert {:error, :restart_pending} =
                SessionManager.start_session(manager, session_id: session_id)
@@ -643,7 +644,7 @@ defmodule MingaAgent.SessionManagerTest do
 
       # Finish initial provider attachment before installing the controlled draining provider.
       Session.get_provider(session_pid)
-      :sys.get_state(manager)
+      Call.state(manager)
 
       provider_pid =
         spawn(fn ->
@@ -652,7 +653,7 @@ defmodule MingaAgent.SessionManagerTest do
           end
         end)
 
-      :sys.replace_state(manager, fn state ->
+      Call.replace_state(manager, fn state ->
         Map.update!(state, :sessions, fn sessions ->
           Map.update!(sessions, session_id, fn entry ->
             %{
@@ -665,7 +666,7 @@ defmodule MingaAgent.SessionManagerTest do
       end)
 
       crash_session(manager, session_pid)
-      :sys.get_state(manager)
+      Call.state(manager)
 
       assert :ok = SessionManager.stop_session(manager, session_id)
 
@@ -675,7 +676,7 @@ defmodule MingaAgent.SessionManagerTest do
       provider_ref = Process.monitor(provider_pid)
       send(provider_pid, :stop)
       assert_receive {:DOWN, ^provider_ref, :process, ^provider_pid, :normal}
-      :sys.get_state(manager)
+      Call.state(manager)
 
       assert {:error, :not_found} = SessionManager.get_session(manager, session_id)
 
@@ -701,7 +702,7 @@ defmodule MingaAgent.SessionManagerTest do
       :ok = observe_restart_timer(manager, session_id, owner)
 
       # Install the crash trigger from the manager so its monitor precedes the metadata call.
-      :sys.replace_state(manager, fn state ->
+      Call.replace_state(manager, fn state ->
         :ok = :sys.install(old_pid, {&crash_on_metadata/3, nil})
         state
       end)
@@ -734,7 +735,7 @@ defmodule MingaAgent.SessionManagerTest do
                        }}
 
       send(manager, {:DOWN, make_ref(), :process, new_pid, :killed})
-      :sys.get_state(manager)
+      Call.state(manager)
       assert {:ok, ^new_pid} = SessionManager.get_session(manager, session_id)
     end
 
@@ -789,7 +790,7 @@ defmodule MingaAgent.SessionManagerTest do
       assert child_handle.parent_pid == pid
       assert [^child_handle] = SessionManager.list_background_subagents(manager, pid)
 
-      :sys.get_state(manager)
+      Call.state(manager)
       assert MingaAgent.Session.status(child_handle.pid) in [:idle, :thinking]
 
       new_pid = crash_and_wait_for_restart(manager, session_id, pid)
@@ -895,7 +896,7 @@ defmodule MingaAgent.SessionManagerTest do
 
     assert :ok = MingaAgent.Session.subscribe(pid)
     assert :ok = MingaAgent.Session.unsubscribe(pid)
-    timer_ref = :sys.get_state(pid).subscriber_lifecycle |> SubscriberLifecycle.reclaim_timer()
+    timer_ref = Call.state(pid).subscriber_lifecycle |> SubscriberLifecycle.reclaim_timer()
     send(pid, {:timeout, timer_ref, :idle_gc})
 
     assert_receive {
@@ -994,7 +995,7 @@ defmodule MingaAgent.SessionManagerTest do
     send(worker_pid, :stop)
     assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :normal}
     assert_receive {:DOWN, ^provider_ref, :process, ^provider_pid, _reason}
-    :sys.get_state(manager)
+    Call.state(manager)
 
     assert {:error, :not_found} = SessionManager.get_session(manager, session_id)
   end
@@ -1108,7 +1109,7 @@ defmodule MingaAgent.SessionManagerTest do
              _ -> false
            end)
 
-    assert :sys.get_state(new_pid).continuation.messages == continuation_messages
+    assert Call.state(new_pid).continuation.messages == continuation_messages
   end
 
   test "managed restart follows the durable ID loaded into its Session", %{manager: manager} do
@@ -1157,7 +1158,7 @@ defmodule MingaAgent.SessionManagerTest do
     assert :ok = Session.load_session(old_pid, loaded_id)
     assert {:ok, "canonical-target-token"} = SessionManager.session_token(manager, loaded_id)
     assert {:error, :not_found} = SessionManager.session_token(manager, scratch_id)
-    :sys.get_state(manager)
+    Call.state(manager)
     assert {:ok, ^old_pid} = SessionManager.get_session(manager, loaded_id)
     assert {:error, :not_found} = SessionManager.get_session(manager, scratch_id)
 
@@ -1173,7 +1174,7 @@ defmodule MingaAgent.SessionManagerTest do
       }
     }
 
-    assert :sys.get_state(new_pid).continuation.messages == messages
+    assert Call.state(new_pid).continuation.messages == messages
   end
 
   test "starting a new session commits the manager identity and canonical token", %{
@@ -1204,7 +1205,7 @@ defmodule MingaAgent.SessionManagerTest do
     assert new_id != old_id
     assert {:error, :session_id_changed} = Session.send_prompt_for_id(pid, old_id, "stale prompt")
     assert :ok = Session.add_system_message_for_id(pid, old_id, "stale failure", :error)
-    :sys.get_state(pid)
+    Call.state(pid)
     refute Enum.any?(Session.messages(pid), &match?({:system, "stale failure", :error}, &1))
     assert {:ok, ^pid} = SessionManager.get_session(manager, new_id)
     assert {:error, :not_found} = SessionManager.get_session(manager, old_id)
@@ -1228,11 +1229,11 @@ defmodule MingaAgent.SessionManagerTest do
              )
 
     assert :ok = Session.subscribe(pid)
-    entry = :sys.get_state(manager).sessions[session_id]
+    entry = Call.state(manager).sessions[session_id]
     task_ref = make_ref()
     delivery_ref = make_ref()
 
-    :sys.replace_state(manager, fn state ->
+    Call.replace_state(manager, fn state ->
       Map.update!(state, :sessions, fn sessions ->
         Map.update!(sessions, session_id, fn entry ->
           delivery = %{
@@ -1276,12 +1277,12 @@ defmodule MingaAgent.SessionManagerTest do
                persist?: false
              )
 
-    manager_state = :sys.get_state(manager)
+    manager_state = Call.state(manager)
     entry = manager_state.sessions[old_id]
     task_ref = make_ref()
     delivery_ref = make_ref()
 
-    :sys.replace_state(manager, fn state ->
+    Call.replace_state(manager, fn state ->
       Map.update!(state, :sessions, fn sessions ->
         Map.update!(sessions, old_id, fn entry ->
           delivery = %{
@@ -1308,8 +1309,8 @@ defmodule MingaAgent.SessionManagerTest do
         {:error, :provider_failed}}}
     )
 
-    :sys.get_state(manager)
-    :sys.get_state(pid)
+    Call.state(manager)
+    Call.state(pid)
 
     refute Enum.any?(Session.messages(pid), fn
              {:system, text, :error} -> text =~ "Background sub-agent failed to start"
@@ -1374,8 +1375,8 @@ defmodule MingaAgent.SessionManagerTest do
     assert {:error, :session_id_in_use} = Session.load_session(source_pid, target_id)
     assert {:ok, ^source_pid} = SessionManager.get_session(manager, source_id)
     assert {:ok, ^target_pid} = SessionManager.get_session(manager, target_id)
-    assert :sys.get_state(source_pid).session_id == source_id
-    assert :sys.get_state(target_pid).session_id == target_id
+    assert Call.state(source_pid).session_id == source_id
+    assert Call.state(target_pid).session_id == target_id
   end
 
   test "managed restarts surface degraded restore when prior context is missing", %{
@@ -1414,7 +1415,7 @@ defmodule MingaAgent.SessionManagerTest do
           }
         }
 
-        :sys.get_state(new_pid)
+        Call.state(new_pid)
 
         assert Enum.any?(MingaAgent.Session.messages(new_pid), fn
                  {:system, text, level} ->
@@ -1466,7 +1467,7 @@ defmodule MingaAgent.SessionManagerTest do
   @spec crash_session(GenServer.server(), pid()) :: :ok
   defp crash_session(manager, pid) do
     # Read from the manager so the session handles its monitor signal before the query.
-    :sys.replace_state(manager, fn state ->
+    Call.replace_state(manager, fn state ->
       assert {:monitored_by, monitors} = Process.info(pid, :monitored_by)
       assert self() in monitors
       state

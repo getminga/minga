@@ -15,6 +15,7 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
   alias Minga.Parser.BufferRegistry
   alias Minga.Parser.InFlight
   alias Minga.Parser.Manager
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias Minga.Test.ProcessTreeSignal
 
@@ -87,7 +88,7 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
     :ok = Minga.Buffer.apply_edit(bad, 0, 0, 0, 0, "# still bad\n")
 
     # Process the bad edit before round-tripping a fresh edit through the same parser.
-    :sys.get_state(bad)
+    Call.state(bad)
     :ok = Minga.Buffer.apply_edit(good_json, 0, 0, 0, 0, " ")
     {_buffer_version, sequence} = Minga.Buffer.sync_revision(good_json)
 
@@ -116,7 +117,7 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
        %{hangs: library, hang_marker: marker, events: events} do
     server = start_manager(events)
     load_grammar(server, "tomlhang", library)
-    %{port: %{handle: port, os_pid: os_pid}} = :sys.get_state(server)
+    %{port: %{handle: port, os_pid: os_pid}} = Call.state(server)
     port_ref = :erlang.monitor(:port, port)
 
     # The hung scanner writes a line to this signal and holds it open, so it closes only when the parser process dies.
@@ -146,7 +147,7 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
 
     await_records(good)
     assert syntax_off?(server, bad)
-    assert %{port: %{os_pid: new_os_pid}} = :sys.get_state(server)
+    assert %{port: %{os_pid: new_os_pid}} = Call.state(server)
     refute new_os_pid == os_pid
     assert Manager.available?(server)
   end
@@ -213,7 +214,7 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
   end
 
   defp syntax_off?(server, buffer) do
-    {:ok, registration} = BufferRegistry.fetch(:sys.get_state(server).work.buffers, buffer)
+    {:ok, registration} = BufferRegistry.fetch(Call.state(server).work.buffers, buffer)
     BufferRegistration.syntax_off?(registration)
   end
 

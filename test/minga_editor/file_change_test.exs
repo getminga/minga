@@ -9,6 +9,7 @@ defmodule MingaEditor.FileChangeTest do
   alias Minga.FileWatcher
   alias Minga.FileWatcher.ReadyEvent
   alias Minga.Project.FileTree
+  alias Minga.Test.Call
   alias Minga.Test.HeadlessPort
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.Handlers.EventDispatcher
@@ -61,7 +62,7 @@ defmodule MingaEditor.FileChangeTest do
 
     assert buffer_content(ctx) == "aaaa"
     assert notice_message(ctx) == nil
-    assert Minga.Buffer.State.mtime(:sys.get_state(ctx.buffer)) == mtime + 1
+    assert Minga.Buffer.State.mtime(Call.state(ctx.buffer)) == mtime + 1
   end
 
   @tag :tmp_dir
@@ -338,13 +339,13 @@ defmodule MingaEditor.FileChangeTest do
                :message
              )
 
-    watcher_state = :sys.get_state(watcher)
+    watcher_state = Call.state(watcher)
     assert watcher_state.subscriber == self()
     assert watcher_state.intent.files == MapSet.new([file])
     assert watcher_state.intent.project_dirs == MapSet.new([project])
 
     send(watcher, {:file_event, nil, {project_file, [:created]}})
-    :sys.get_state(watcher)
+    Call.state(watcher)
     assert_receive {:file_changed_on_disk, ^project_file}
   end
 

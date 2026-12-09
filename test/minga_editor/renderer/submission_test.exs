@@ -1,6 +1,7 @@
 defmodule MingaEditor.Renderer.SubmissionTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias Minga.Test.HighlightFixture
   alias Minga.Language.Highlight.Span
   alias MingaEditor.RenderPipeline.Intent
@@ -284,7 +285,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     Server.cast_snapshot(renderer, unchanged, 3)
     assert Server.rendering?(renderer)
 
-    retained = :sys.get_state(renderer)
+    retained = Call.state(renderer)
     assert {:awaiting_ack, lease, %FrameAttempt{seq: 3}} = retained.frame_credit
     assert lease.attempt.intent.frame.highlighting.highlights[buffer] == highlight
     assert Highlight.capture_names(retained.highlights[buffer]) == {"function"}
@@ -310,7 +311,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     assert_received {:presented, 1, ^generation, false, ["keyword"]}
 
     assert {:awaiting_ack, %{generation: ^generation, attempt: %FrameAttempt{seq: 1}}, nil} =
-             :sys.get_state(renderer).frame_credit
+             Call.state(renderer).frame_credit
 
     updated = put_highlight(editor, buffer, Highlight.put_names(highlight, ["function"]))
     {render, change} = submit(render, updated)
@@ -366,7 +367,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     editor = MingaEditor.Renderer.reset_connection(editor)
     assert_receive {:presented, _, _, true, ["keyword"]}
     assert editor.render.submitted_highlights == editor.parser.highlighting.revisions
-    assert :sys.get_state(renderer).semantic_tokens == editor.lsp.semantic_tokens
+    assert Call.state(renderer).semantic_tokens == editor.lsp.semantic_tokens
   end
 
   test "failed adaptation cannot replace highlights reused by a later delta", %{

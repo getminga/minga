@@ -7,6 +7,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.Registry, as: ExtensionRegistry
   alias Minga.Extension.Supervisor, as: ExtensionSupervisor
+  alias Minga.Test.Call
   alias Minga.Test.EffectProbe
   alias Minga.Test.HandledObserver
   alias MingaEditor.Effect.Policy
@@ -220,21 +221,21 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     runtime_monitor = Process.monitor(runtime)
     ctx = start_editor("scratch", name: MingaEditor)
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       MingaEditor.State.apply_theme(state, MingaEditor.UI.Theme.get!(:catppuccin_mocha))
     end)
 
     assert :ok =
-             GenServer.call(ctx.editor, {:api_execute_command, :open_differently_nested_picker})
+             Call.call(ctx.editor, {:api_execute_command, :open_differently_nested_picker})
 
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
     source = {:extension, :finalized_picker}
     {:picker, payload} = state.shell_runtime.state.modal
     assert payload.picker_ui.source == Remote.Picker
     assert payload.picker_ui.callback_source == source
 
     scheduler = state.effect_scheduler
-    scheduler_state = :sys.get_state(scheduler)
+    scheduler_state = Call.state(scheduler)
     lane = Map.fetch!(scheduler_state.lanes, {:picker_fetch, Remote.Picker})
     assert lane.running.source == source
 
@@ -277,7 +278,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     refute EffectScheduler.active_source?(scheduler, source)
     assert EffectScheduler.active_source?(scheduler, unrelated_source)
 
-    finalized_state = :sys.get_state(ctx.editor)
+    finalized_state = Call.state(ctx.editor)
     assert finalized_state.shell_runtime.state.modal == :none
     assert finalized_state.appearance.theme.name == :doom_one
     assert Minga.Extension.CallbackRegistry.callbacks_for_source(:source_unload, source) == []
@@ -288,7 +289,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     unrelated_monitor = Process.monitor(unrelated_worker)
     assert :ok = EffectScheduler.cancel_source(scheduler, unrelated_source)
     assert_receive {:DOWN, ^unrelated_monitor, :process, ^unrelated_worker, _reason}
-    _barrier = :sys.get_state(ctx.editor)
+    _barrier = Call.state(ctx.editor)
   end
 
   test "Editor unload callback failure reaches Instance and preserves retry semantics" do
@@ -347,7 +348,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
                runtime_owned_modules: callback_modules()
              )
 
-    _barrier = :sys.get_state(ctx.editor)
+    _barrier = Call.state(ctx.editor)
   end
 
   test "sidebar callback attributes nested picker work and unload cancels it" do
@@ -363,7 +364,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
                action_handler: {SidebarCallback, :open}
              })
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       Sidebar.dispatch_action(table, state, "owned_picker_sidebar", "open", %{})
     end)
 
@@ -456,13 +457,13 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   @spec assert_owned_picker(map(), ContributionCleanup.contribution_source()) ::
           {pid(), pid(), reference()}
   defp assert_owned_picker(ctx, source) do
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
     {:picker, payload} = state.shell_runtime.state.modal
     assert payload.picker_ui.source == Remote.Picker
     assert payload.picker_ui.callback_source == source
 
     scheduler = state.effect_scheduler
-    scheduler_state = :sys.get_state(scheduler)
+    scheduler_state = Call.state(scheduler)
     lane = Map.fetch!(scheduler_state.lanes, {:picker_fetch, Remote.Picker})
     assert lane.running.source == source
 
@@ -508,7 +509,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     assert_receive {:DOWN, ^picker_monitor, :process, ^picker_worker, _reason}
     assert_receive {:DOWN, ^runtime_monitor, :process, ^runtime, _reason}
     refute EffectScheduler.active_source?(scheduler, {:extension, :finalized_picker})
-    assert :sys.get_state(ctx.editor).shell_runtime.state.modal == :none
+    assert Call.state(ctx.editor).shell_runtime.state.modal == :none
     :ok
   end
 
@@ -547,7 +548,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     other_source = {:extension, :unrelated_effect}
 
     state =
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         picker = Picker.new([], title: BlockingSource.title())
 
         picker_state =
@@ -593,13 +594,13 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
 
     assert_receive {:effect_started, :unrelated_reload, unrelated_worker, [:unrelated_reload]}
 
-    assert :ok = GenServer.call(ctx.editor, {:api_execute_command, :reload_config})
+    assert :ok = Call.call(ctx.editor, {:api_execute_command, :reload_config})
 
     assert_receive {:cleanup_reached, ^source}
     assert_receive {:DOWN, ^picker_monitor, :process, ^picker_worker, _reason}
     refute EffectScheduler.active_source?(scheduler, source)
     assert EffectScheduler.active_source?(scheduler, other_source)
-    assert :sys.get_state(ctx.editor).shell_runtime.state.modal == :none
+    assert Call.state(ctx.editor).shell_runtime.state.modal == :none
 
     assert_receive {:cleanup_reached, :config}
     assert :error = ExtensionRegistry.get(:finalized_picker)
@@ -607,13 +608,13 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     assert :ok = EffectScheduler.cancel_source(scheduler, other_source)
     unrelated_monitor = Process.monitor(unrelated_worker)
     assert_receive {:DOWN, ^unrelated_monitor, :process, ^unrelated_worker, _reason}
-    _barrier = :sys.get_state(ctx.editor)
+    _barrier = Call.state(ctx.editor)
   end
 
   test "source quiescence prevents pending and claimed spy candidates from applying" do
     Enum.each([:pending, :claimed], fn candidate_state ->
       ctx = start_editor("scratch")
-      scheduler = :sys.get_state(ctx.editor).effect_scheduler
+      scheduler = Call.state(ctx.editor).effect_scheduler
       source = {:extension, :quiesced_spy}
 
       request =
@@ -645,7 +646,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
         :sys.resume(ctx.editor)
       end
 
-      _barrier = :sys.get_state(ctx.editor)
+      _barrier = Call.state(ctx.editor)
       refute_received {:effect_applied, ^candidate_state, _status}
     end)
   end
@@ -657,7 +658,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     test_pid = self()
 
     state =
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         picker = Picker.new([], title: BlockingSource.title())
 
         picker_state =
@@ -707,13 +708,13 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     refute EffectScheduler.active_source?(scheduler, source)
     assert EffectScheduler.active_source?(scheduler, other_source)
 
-    finalized_state = :sys.get_state(ctx.editor)
+    finalized_state = Call.state(ctx.editor)
     assert finalized_state.shell_runtime.state.modal == :none
 
     assert :ok = EffectScheduler.cancel_source(scheduler, other_source)
     unrelated_monitor = Process.monitor(unrelated_worker)
     assert_receive {:DOWN, ^unrelated_monitor, :process, ^unrelated_worker, _reason}
-    _barrier = :sys.get_state(ctx.editor)
+    _barrier = Call.state(ctx.editor)
   end
 
   # Waits on the scheduler's handled messages until the request's outcome is pending.

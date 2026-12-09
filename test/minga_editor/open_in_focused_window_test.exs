@@ -5,6 +5,7 @@ defmodule MingaEditor.OpenInFocusedWindowTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Test.Call
   alias MingaEditor.State.Pins
   alias MingaEditor.State.TabBar
   alias MingaEditor.State.Windows
@@ -113,7 +114,7 @@ defmodule MingaEditor.OpenInFocusedWindowTest do
   test "a pin opens in the focused window and keeps the split", ctx do
     editor = split_editor(ctx)
 
-    :sys.replace_state(editor.editor, fn state ->
+    Call.replace_state(editor.editor, fn state ->
       MingaEditor.State.put_pins(state, Pins.restore(ctx.root, [path(ctx, "c")]))
     end)
 
@@ -125,7 +126,7 @@ defmodule MingaEditor.OpenInFocusedWindowTest do
     editor = split_editor(ctx)
     send_keys_sync(editor, ":e #{path(ctx, "c")}<CR>")
 
-    :sys.replace_state(editor.editor, fn state ->
+    Call.replace_state(editor.editor, fn state ->
       MingaEditor.State.put_pins(state, Pins.restore(ctx.root, [path(ctx, "b")]))
     end)
 
@@ -139,7 +140,7 @@ defmodule MingaEditor.OpenInFocusedWindowTest do
     c = path(ctx, "c")
 
     # A click on a tree row activates its entry, which is what Enter on the row does too.
-    :sys.replace_state(editor.editor, fn state ->
+    Call.replace_state(editor.editor, fn state ->
       tree = Minga.Project.FileTree.new(ctx.root) |> Minga.Project.FileTree.reveal(c)
       entry = Enum.find(Minga.Project.FileTree.visible_entries(tree), &(&1.path == c))
       MingaEditor.Commands.FileTree.activate_entry(state, tree, entry, :primary)
@@ -154,7 +155,7 @@ defmodule MingaEditor.OpenInFocusedWindowTest do
     uri = Minga.LSP.SyncServer.path_to_uri(path(ctx, "c"))
     File.write!(path(ctx, "c"), "first\n😀c second\n")
 
-    :sys.replace_state(editor.editor, fn state ->
+    Call.replace_state(editor.editor, fn state ->
       MingaEditor.LspActions.open_location(state, uri, 1, 4)
     end)
 

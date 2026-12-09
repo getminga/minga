@@ -1,6 +1,7 @@
 defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
+  alias Minga.Test.Call
   alias MingaEditor.Commands.RemoteMessages
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.Remote
@@ -15,7 +16,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
 
   test "candidates surface update available and upgrade required chips for lagging and incompatible hosts" do
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
 
     feedback =
       state.feedback
@@ -53,7 +54,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
 
   test "messages intent lists only connected remote hosts without Local" do
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
 
     nodes = [
       {"dev-gpu", :dev_gpu@lan, :connected},
@@ -93,7 +94,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
 
   test "on_action(:upgrade, ...) schedules upgrade and avoids duplicate concurrent runs" do
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
 
     item = %Item{id: {:remote, "dev-gpu"}, label: "dev-gpu", meta: %{status: :connected}}
     # Disable scheduler so schedule marks in-flight or degrades cleanly without network.
@@ -113,7 +114,7 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
 
   test "open_on_node and RemoteServerSource :messages action target remote messages command" do
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
 
     opened =
       RemoteMessages.open(state, "missing",

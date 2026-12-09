@@ -4,6 +4,7 @@ defmodule MingaEditor.SystemWakeTest do
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
   alias MingaEditor.GenerationSupervisor
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Tab
@@ -38,7 +39,7 @@ defmodule MingaEditor.SystemWakeTest do
     on_exit(fn -> Process.exit(stale_client, :kill) end)
     SyncServer.put_clients(inactive_buffer, [stale_client])
 
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       active_tab =
         Tab.new_file(1, "active")
         |> Tab.set_context(%{buffers: %Buffers{active: active_buffer, list: [active_buffer]}})
@@ -66,8 +67,8 @@ defmodule MingaEditor.SystemWakeTest do
 
     send(editor, {:minga_input, {:gui_action, :system_did_wake}})
 
-    :sys.get_state(editor)
-    :sys.get_state(SyncServer)
+    Call.state(editor)
+    Call.state(SyncServer)
 
     assert SyncServer.clients_for_buffer(inactive_buffer) == []
   end

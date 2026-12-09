@@ -2,6 +2,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Test.Call
   alias Minga.Test.RecordingFrontend
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
@@ -168,7 +169,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
 
       state = base_state(sidebar_registry: table)
       state1 = TestHelpers.run_pipeline(state)
-      fingerprint1 = :sys.get_state(state1.render.renderer).caches.chrome_prev_fingerprint
+      fingerprint1 = Call.state(state1.render.renderer).caches.chrome_prev_fingerprint
 
       assert :ok =
                Sidebar.publish_snapshot(table, {:extension, :outline}, "outline",
@@ -176,7 +177,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
                )
 
       state2 = TestHelpers.run_pipeline(state1)
-      fingerprint2 = :sys.get_state(state2.render.renderer).caches.chrome_prev_fingerprint
+      fingerprint2 = Call.state(state2.render.renderer).caches.chrome_prev_fingerprint
 
       assert fingerprint2 != fingerprint1
     end
@@ -234,7 +235,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
 
       # First render: builds chrome fresh in renderer-owned state.
       state1 = TestHelpers.run_pipeline(state)
-      cache1 = :sys.get_state(state1.render.renderer).caches
+      cache1 = Call.state(state1.render.renderer).caches
       fp_after_first = cache1.chrome_prev_fingerprint
       chrome_after_first = cache1.chrome_prev_result
 
@@ -243,7 +244,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
 
       # Second render: must thread state1 so caches survive between frames.
       state2 = TestHelpers.run_pipeline(state1)
-      cache2 = :sys.get_state(state2.render.renderer).caches
+      cache2 = Call.state(state2.render.renderer).caches
       fp_after_second = cache2.chrome_prev_fingerprint
       chrome_after_second = cache2.chrome_prev_result
 
@@ -259,14 +260,14 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
 
       # First render.
       state1 = TestHelpers.run_pipeline(state)
-      fp_before = :sys.get_state(state1.render.renderer).caches.chrome_prev_fingerprint
+      fp_before = Call.state(state1.render.renderer).caches.chrome_prev_fingerprint
 
       # Move cursor (changes status bar data).
       Minga.Buffer.move_to(buf, {1, 0})
 
       # Second render with caches from first frame so fingerprint comparison works.
       state2 = TestHelpers.run_pipeline(state1)
-      fp_after = :sys.get_state(state2.render.renderer).caches.chrome_prev_fingerprint
+      fp_after = Call.state(state2.render.renderer).caches.chrome_prev_fingerprint
 
       assert fp_before != fp_after, "cursor move should change chrome fingerprint"
     end
@@ -288,7 +289,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       :ok = BufferProcess.save_as(second_buf, second_path)
 
       state1 = TestHelpers.run_pipeline(state)
-      fp_before = :sys.get_state(state1.render.renderer).caches.chrome_prev_fingerprint
+      fp_before = Call.state(state1.render.renderer).caches.chrome_prev_fingerprint
 
       switched = %{
         state1
@@ -307,7 +308,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       }
 
       state2 = TestHelpers.run_pipeline(switched)
-      renderer_cache = :sys.get_state(state2.render.renderer).caches
+      renderer_cache = Call.state(state2.render.renderer).caches
       fp_after = renderer_cache.chrome_prev_fingerprint
 
       assert %MingaEditor.StatusBar.Data{

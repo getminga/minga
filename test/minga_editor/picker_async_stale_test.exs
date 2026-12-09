@@ -16,6 +16,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
 
   alias Minga.Project
   alias Minga.Project.Root
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effects.TodoSearch
@@ -110,7 +111,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
     ctx = start_editor("scratch", project_root: root)
     test_pid = self()
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       PickerUI.open(state, SuccessfulSource, %{test_pid: test_pid})
     end)
 
@@ -123,7 +124,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
     assert payload.picker_ui.load_status == :ready
     assert Enum.map(payload.picker_ui.picker.items, & &1.label) == ["Scheduled success"]
 
-    scheduler = :sys.get_state(ctx.editor).effect_scheduler
+    scheduler = Call.state(ctx.editor).effect_scheduler
     await_scheduler_finalized(scheduler, FetchEffect)
     refute EffectScheduler.active?(scheduler, FetchEffect)
   end
@@ -359,13 +360,13 @@ defmodule MingaEditor.PickerAsyncStaleTest do
   @spec restore_project(Minga.Project.WorkspaceSnapshot.t() | nil) :: :ok
   defp restore_project(nil) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     :ok
   end
 
   defp restore_project(%Minga.Project.WorkspaceSnapshot{root: root}) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     _ = Project.activate(root)
     :ok
   end

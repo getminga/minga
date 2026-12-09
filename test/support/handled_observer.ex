@@ -7,6 +7,10 @@ defmodule Minga.Test.HandledObserver do
 
   import ExUnit.Assertions
 
+  # Extension suites load this file on its own through `editor_case.ex`, so it sets its own call timeout instead of
+  # reading the suite's through `Minga.Test.Call`; a short one fails a correct test on a busy machine.
+  @call_timeout 30_000
+
   @typedoc "Identifies one installed hook, for `unobserve/2`."
   @opaque hook :: {module(), reference()}
 
@@ -105,10 +109,14 @@ defmodule Minga.Test.HandledObserver do
     test = self()
 
     state =
-      :sys.replace_state(server, fn state ->
-        send(test, {__MODULE__, ref, :read})
-        state
-      end)
+      :sys.replace_state(
+        server,
+        fn state ->
+          send(test, {__MODULE__, ref, :read})
+          state
+        end,
+        @call_timeout
+      )
 
     discard_until_read(ref)
     state

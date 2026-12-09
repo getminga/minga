@@ -11,6 +11,7 @@ defmodule Minga.Buffer.MingaLeaseTest do
   alias Minga.Buffer.State.Swap, as: SwapState
   alias Minga.Events
   alias Minga.Session.Swap
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias Minga.Test.ReceiveTrace
 
@@ -147,7 +148,7 @@ defmodule Minga.Buffer.MingaLeaseTest do
       # directly to hold the buffer open past its last lease.
       token = make_ref()
 
-      :sys.replace_state(buffer, fn state ->
+      Call.replace_state(buffer, fn state ->
         %{state | swap: SwapState.schedule(state.swap, make_ref(), token)}
       end)
 

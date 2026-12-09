@@ -52,6 +52,7 @@ defmodule Minga.Integration.AttachKeyframeTest do
   use Minga.Test.EditorCase, async: true
 
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
   alias Minga.Test.HeadlessPort
   alias Minga.Test.RecordingFrontend
   alias MingaEditor.State.Frontend
@@ -86,7 +87,7 @@ defmodule Minga.Integration.AttachKeyframeTest do
     editor = editor_state(ctx)
     refute Map.has_key?(Map.from_struct(editor), :caches)
 
-    assert :sys.get_state(editor.render.renderer).caches.last_emitted_frame_seq > 0,
+    assert Call.state(editor.render.renderer).caches.last_emitted_frame_seq > 0,
            "expected the renderer to have a non-zero committed frame base"
 
     # ── Second client connects mid-session ────────────────────────────────────
@@ -139,7 +140,7 @@ defmodule Minga.Integration.AttachKeyframeTest do
   # fresh adapter the editor now emits to. :sys.replace_state is the standard
   # test technique in this suite (see EditorCase.ensure_test_buffer_id/1).
   defp attach_client!(editor, client) do
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       %Frontend{} = frontend = state.frontend
       %{state | frontend: %Frontend{frontend | port_manager: client}}
     end)

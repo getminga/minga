@@ -2,6 +2,7 @@ defmodule MingaEditor.Handlers.SessionRestoreTest do
   # Uses the application-wide buffer supervisor and event registry while restoring real file buffers.
   use ExUnit.Case, async: false
 
+  alias Minga.Test.Call
   alias Minga.Test.LineSpansEncoder
   alias MingaEditor.UI.Highlight
   alias Minga.Language.Highlight.Span
@@ -147,11 +148,11 @@ defmodule MingaEditor.Handlers.SessionRestoreTest do
 
     assert :ok = Session.save(snapshot, session_dir: dir)
     Minga.Project.close()
-    _ = :sys.get_state(Minga.Project)
+    _ = Call.state(Minga.Project)
     known_before = Minga.Project.known_projects()
 
     restored = dir |> initial_state(project_root: nil) |> SessionRestore.restore_session()
-    project_state = :sys.get_state(Minga.Project)
+    project_state = Call.state(Minga.Project)
 
     assert Minga.Project.root() == nil
     assert Minga.Project.workspace_root() == nil

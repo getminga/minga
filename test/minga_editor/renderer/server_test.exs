@@ -14,6 +14,7 @@ defmodule MingaEditor.Renderer.ServerTest do
   alias Minga.RenderModel.Window.LineIdentity
   alias Minga.RenderModel.Window.Gutter.Authorship
   alias Minga.Buffer.EditSource
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaEditor.Frontend.ResourcePolicy
   alias MingaEditor.Frontend.Manager
@@ -233,7 +234,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     assert FontRegistry.lookup(failed_registry, "Failed Fallback") == 1
 
     await_idle(renderer)
-    assert :sys.get_state(renderer).font_registry == FontRegistry.new()
+    assert Call.state(renderer).font_registry == FontRegistry.new()
   end
 
   test "retryable rejection reuses font ids and restores registration order" do
@@ -268,7 +269,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
     assert_receive {:font_registry_probe, 21, [{1, "First Fallback"}, {2, "Second Fallback"}]}
 
-    registry = :sys.get_state(renderer).font_registry
+    registry = Call.state(renderer).font_registry
     assert FontRegistry.lookup(registry, "First Fallback") == 1
     assert FontRegistry.lookup(registry, "Second Fallback") == 2
   end
@@ -306,12 +307,12 @@ defmodule MingaEditor.Renderer.ServerTest do
     end
 
     renderer = start_renderer(self(), pipeline: pipeline)
-    before = :sys.get_state(renderer)
+    before = Call.state(renderer)
 
     assert {:error, %MingaEditor.Renderer.StaleSearchError{}} =
              RendererServer.render_sync(renderer, Submission.full(stale_intent), 42)
 
-    after_rejection = :sys.get_state(renderer)
+    after_rejection = Call.state(renderer)
     assert after_rejection.caches == before.caches
     assert_receive {:search_generation_attempt, synchronous_seq, 1}
     refute_receive {:search_generation_attempt, _, _}, 50
@@ -388,7 +389,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
     token = make_ref()
 
-    :sys.replace_state(renderer, fn state ->
+    Call.replace_state(renderer, fn state ->
       state
       |> RendererState.schedule_frame(FrameAttempt.new(in_flight, 11, 0), token)
       |> elem_from_coalesce(FrameAttempt.new(pending, 12, 0))
@@ -457,7 +458,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
     token = make_ref()
 
-    :sys.replace_state(renderer, fn renderer_state ->
+    Call.replace_state(renderer, fn renderer_state ->
       renderer_state
       |> RendererState.schedule_frame(FrameAttempt.new(snapshot.intent, 90, 0), token)
       |> elem_from_coalesce(FrameAttempt.new(snapshot.intent, 91, 0))
@@ -474,7 +475,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     renderer = start_renderer(parent, pipeline: cache_probe_pipeline(parent))
     stale_editor_snapshot = %{stub_snapshot() | caches: %Caches{last_emitted_frame_seq: 10}}
 
-    :sys.replace_state(renderer, fn state ->
+    Call.replace_state(renderer, fn state ->
       %{state | caches: %Caches{last_emitted_frame_seq: 11}}
     end)
 
@@ -494,7 +495,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       | caches: %Caches{last_emitted_frame_seq: 0, recovery_generation: 2}
     }
 
-    :sys.replace_state(renderer, fn state ->
+    Call.replace_state(renderer, fn state ->
       %{state | caches: %Caches{last_emitted_frame_seq: 11}}
     end)
 
@@ -507,19 +508,19 @@ defmodule MingaEditor.Renderer.ServerTest do
 
   test "frame credit phase serializes scheduled, awaiting ack, successor, and idle" do
     renderer = start_ack_renderer(self())
-    assert :sys.get_state(renderer).frame_credit == :idle
+    assert Call.state(renderer).frame_credit == :idle
 
     RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 10)
     assert_receive {:ack_pipeline, 10, 1, 0, true}
 
-    assert {:awaiting_ack, lease10, nil} = :sys.get_state(renderer).frame_credit
+    assert {:awaiting_ack, lease10, nil} = Call.state(renderer).frame_credit
     assert lease10.attempt.seq == 10
 
     RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 11)
     RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 12)
 
     assert {:awaiting_ack, ^lease10, %FrameAttempt{seq: 12}} =
-             :sys.get_state(renderer).frame_credit
+             Call.state(renderer).frame_credit
 
     refute_receive {:ack_pipeline, 11, _, _, _}, 50
     refute_receive {:ack_pipeline, 12, _, _, _}, 50
@@ -531,7 +532,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     RendererServer.frame_status(renderer, {:frame_applied, 1, 12})
     assert_receive {:render_done, %RenderReceipt{frame_seq: 12}}
 
-    assert :sys.get_state(renderer).frame_credit == :idle
+    assert Call.state(renderer).frame_credit == :idle
     refute RendererServer.rendering?(renderer)
   end
 
@@ -717,7 +718,7 @@ defmodule MingaEditor.Renderer.ServerTest do
         )
 
       intent = %{stub_intent() | revision: 37}
-      assert :sys.get_state(renderer).next_frame_seq == 100
+      assert Call.state(renderer).next_frame_seq == 100
 
       assert {:ok, %RenderReceipt{frame_seq: 100, intent_revision: 37}} =
                RendererServer.render_sync(renderer, Submission.full(intent), 1)
@@ -732,7 +733,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert_receive {:ack_pipeline, 101, 8, 0, true}
       RendererServer.frame_status(renderer, {:frame_applied, 8, 101})
       assert_receive {:render_done, %RenderReceipt{frame_seq: 101}}
-      assert :sys.get_state(renderer).next_frame_seq == 102
+      assert Call.state(renderer).next_frame_seq == 102
       assert :atomics.get(counter, 1) == 8
     end
 
@@ -746,13 +747,13 @@ defmodule MingaEditor.Renderer.ServerTest do
            pipeline: acknowledgement_probe_pipeline(self())}
         )
 
-      assert :sys.get_state(renderer).next_frame_seq == 1
+      assert Call.state(renderer).next_frame_seq == 1
 
       assert {:ok, %RenderReceipt{frame_seq: 1}} =
                RendererServer.render_sync(renderer, Submission.full(stub_intent()), 0)
 
       assert_receive {:ack_pipeline, 1, 1, 0, true}
-      assert :sys.get_state(renderer).next_frame_seq == 2
+      assert Call.state(renderer).next_frame_seq == 2
       refute RendererServer.rendering?(renderer)
     end
 
@@ -774,7 +775,7 @@ defmodule MingaEditor.Renderer.ServerTest do
         assert_receive {:ack_pipeline, 20, 1, 0, true}
 
         assert {:awaiting_ack, %AckLease{attempt: %FrameAttempt{seq: 20}}, nil} =
-                 :sys.get_state(renderer).frame_credit
+                 Call.state(renderer).frame_credit
 
         assert RendererServer.acknowledgement_state(renderer) == {1, 0}
 
@@ -788,7 +789,7 @@ defmodule MingaEditor.Renderer.ServerTest do
         assert_receive {:render_done, %RenderReceipt{frame_seq: 21}}
         RendererServer.frame_status(renderer, {:frame_applied, 1, 20})
         send(renderer, {:frame_ack_timeout, 1, 20})
-        assert :sys.get_state(renderer).next_frame_seq == 22
+        assert Call.state(renderer).next_frame_seq == 22
 
         for {requested, wire, revision} <- [{21, 22, 37}, {20, 23, 38}] do
           intent = %{stub_intent() | revision: revision}
@@ -818,7 +819,7 @@ defmodule MingaEditor.Renderer.ServerTest do
           assert_receive {:render_done,
                           %RenderReceipt{frame_seq: ^wire, intent_revision: ^revision}}
 
-          assert :sys.get_state(renderer).next_frame_seq == wire + 1
+          assert Call.state(renderer).next_frame_seq == wire + 1
           refute_receive {:ack_pipeline, _, _, _, _}, 20
         end
       end
@@ -831,20 +832,20 @@ defmodule MingaEditor.Renderer.ServerTest do
       RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 9)
       assert_receive {:pending_window_deltas, 9, [1, 2]}
 
-      assert {:awaiting_ack, lease, nil} = :sys.get_state(renderer).frame_credit
+      assert {:awaiting_ack, lease, nil} = Call.state(renderer).frame_credit
       assert lease.output.caches.adapter_gui_caches.pending_window_delta_ids == MapSet.new([1, 2])
 
       RendererServer.frame_status(renderer, {:frame_applied, 2, 9})
       RendererServer.frame_status(renderer, {:frame_applied, 1, 8})
 
-      unmatched = :sys.get_state(renderer)
+      unmatched = Call.state(renderer)
       assert unmatched.caches.adapter_gui_caches.last_window_content_fps == %{}
       assert {:awaiting_ack, ^lease, nil} = unmatched.frame_credit
 
       RendererServer.frame_status(renderer, {:frame_applied, 1, 9})
       assert_receive {:render_done, %RenderReceipt{frame_seq: 9}}
 
-      committed = :sys.get_state(renderer).caches.adapter_gui_caches
+      committed = Call.state(renderer).caches.adapter_gui_caches
       assert committed.last_window_content_fps == %{1 => 101, 2 => 202}
       assert committed.pending_window_delta_ids == MapSet.new()
     end
@@ -890,7 +891,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert_receive {:ack_pipeline, 11, 2, 0, true}
       assert pending_lease_window_ids(renderer) == MapSet.new()
-      assert :sys.get_state(renderer).caches.adapter_gui_caches.last_window_content_fps == %{}
+      assert Call.state(renderer).caches.adapter_gui_caches.last_window_content_fps == %{}
       assert RendererServer.acknowledgement_state(renderer) == {2, 0}
       refute_receive {:render_done, %RenderReceipt{frame_seq: 10}}, 50
     end
@@ -946,13 +947,13 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert_receive {:ack_pipeline, 21, 2, 0, true}
       assert pending_lease_window_ids(renderer) == MapSet.new()
-      assert :sys.get_state(renderer).caches.adapter_gui_caches.last_window_content_fps == %{}
+      assert Call.state(renderer).caches.adapter_gui_caches.last_window_content_fps == %{}
       assert RendererServer.acknowledgement_state(renderer) == {2, 0}
       refute_receive {:ack_pipeline, _, 3, _, _}, 50
       refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 50
       RendererServer.frame_status(renderer, {:frame_applied, 2, 21})
       assert_receive {:render_done, %RenderReceipt{frame_seq: 21}}
-      assert :sys.get_state(renderer).next_frame_seq == 22
+      assert Call.state(renderer).next_frame_seq == 22
       RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 21)
       assert_receive {:ack_pipeline, 22, 2, 21, false}
     end
@@ -1279,7 +1280,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       renderer = start_renderer(self(), pipeline: pipeline)
 
-      :sys.replace_state(
+      Call.replace_state(
         renderer,
         &%{
           &1
@@ -1422,7 +1423,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert_receive {:readiness_frame, 10, :unwritable, _revision, true}
 
       assert {:awaiting_ack, %AckLease{attempt: %FrameAttempt{seq: 10}}, nil} =
-               :sys.get_state(renderer).frame_credit
+               Call.state(renderer).frame_credit
 
       assert Manager.output_pressure(manager).current_frame_seq == 10
     end
@@ -1822,7 +1823,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert repeated.render.renderer == result.render.renderer
       refute Map.has_key?(Map.from_struct(repeated), :caches)
 
-      resident_before = :sys.get_state(repeated.render.renderer).resident_windows[1]
+      resident_before = Call.state(repeated.render.renderer).resident_windows[1]
 
       identity_before =
         MingaEditor.Renderer.WindowCache.line_identity(resident_before.render_cache)
@@ -1834,7 +1835,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       :ok = Minga.Buffer.insert_text(buffer, "Z")
 
       edited = MingaEditor.Renderer.render_or_async(repeated)
-      resident_after = :sys.get_state(edited.render.renderer).resident_windows[1]
+      resident_after = Call.state(edited.render.renderer).resident_windows[1]
       identity_after = MingaEditor.Renderer.WindowCache.line_identity(resident_after.render_cache)
 
       assert edited.render.renderer == repeated.render.renderer
@@ -1847,7 +1848,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert {:ok, []} = Minga.Buffer.consume_edit_deltas(buffer, :renderer)
 
       confirmed = MingaEditor.Renderer.render_or_async(edited)
-      frontend_window = :sys.get_state(confirmed.frontend.port_manager).windows[1]
+      frontend_window = Call.state(confirmed.frontend.port_manager).windows[1]
 
       assert confirmed.render.renderer == edited.render.renderer
       assert [row] = frontend_window.rows
@@ -2301,7 +2302,7 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   defp park_in_flight(renderer) do
-    :sys.replace_state(renderer, fn state ->
+    Call.replace_state(renderer, fn state ->
       RendererState.schedule_frame(state, FrameAttempt.new(stub_intent(), 0, 0), make_ref())
     end)
   end
@@ -2317,7 +2318,7 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   defp pending_lease_window_ids(renderer) do
-    {:awaiting_ack, lease, _successor} = :sys.get_state(renderer).frame_credit
+    {:awaiting_ack, lease, _successor} = Call.state(renderer).frame_credit
     lease.output.caches.adapter_gui_caches.pending_window_delta_ids
   end
 

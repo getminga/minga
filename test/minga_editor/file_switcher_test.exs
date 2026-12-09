@@ -5,6 +5,7 @@ defmodule MingaEditor.FileSwitcherTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Test.Call
   alias MingaEditor.Handlers.SessionHandler
   alias MingaEditor.Shell.Traditional.{ActMenu, ActMenuWorkflow}
   alias MingaEditor.State.Pins
@@ -44,7 +45,7 @@ defmodule MingaEditor.FileSwitcherTest do
       |> Enum.filter(&File.regular?/1)
       |> Enum.map(&Path.relative_to(&1, ctx.root))
 
-    %{rebuild_pid: worker} = :sys.get_state(project)
+    %{rebuild_pid: worker} = Call.state(project)
     :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, paths})
 
     editor =
@@ -125,7 +126,7 @@ defmodule MingaEditor.FileSwitcherTest do
     open_file(editor, path(ctx, "lib/b.ex"))
     Minga.Buffer.insert_text(editor_state(editor).workspace.buffers.active, "edited ")
 
-    :sys.replace_state(editor.editor, fn state ->
+    Call.replace_state(editor.editor, fn state ->
       MingaEditor.State.put_pins(state, Pins.restore(ctx.root, [path(ctx, "mix.exs")]))
     end)
 
@@ -557,7 +558,7 @@ defmodule MingaEditor.FileSwitcherTest do
     editor = open_project(ctx)
     open_file(editor, path(ctx, "lib/a.ex"))
 
-    :sys.replace_state(editor.editor, fn state ->
+    Call.replace_state(editor.editor, fn state ->
       MingaEditor.State.put_pins(state, Pins.restore(ctx.root, [path(ctx, "lib/b.ex")]))
     end)
 

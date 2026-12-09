@@ -1,6 +1,7 @@
 defmodule MingaAgent.EventLogTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.EventLog
   alias MingaAgent.EventLog.ControllableStore
   alias MingaAgent.EventLog.EventRecord
@@ -289,7 +290,7 @@ defmodule MingaAgent.EventLogTest do
     second_ref = Process.monitor(second_writer)
     send(second_writer, {:event_log_store_open_result, {:error, :permission_denied}})
     assert_receive {:DOWN, ^second_ref, :process, ^second_writer, _reason}
-    assert %{writer: :unavailable, pending_retention: true} = :sys.get_state(log)
+    assert %{writer: :unavailable, pending_retention: true} = Call.state(log)
 
     assert :ok = EventLog.restart_writer(name)
     third_writer = open_controlled_writer()

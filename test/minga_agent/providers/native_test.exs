@@ -5,6 +5,7 @@ defmodule MingaAgent.Providers.NativeTest do
   import MingaAgent.Test.NativeProviderFixture
 
   alias Minga.Git.Stub, as: GitStub
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias MingaAgent.TurnUsage
   alias MingaAgent.ProjectView
@@ -152,7 +153,7 @@ defmodule MingaAgent.Providers.NativeTest do
 
       {:"$gen_call", from, {:prefix_preview, provider}} ->
         Process.put(:native_provider, provider)
-        GenServer.reply(from, GenServer.call(provider, {:preview_prefix, make_ref(), :current}))
+        GenServer.reply(from, Call.call(provider, {:preview_prefix, make_ref(), :current}))
 
         effect_barrier_subscriber_loop(
           owner,
@@ -166,7 +167,7 @@ defmodule MingaAgent.Providers.NativeTest do
       when action in [:commit_prefix_preview, :discard_prefix_preview] ->
         result =
           case action do
-            :commit_prefix_preview -> GenServer.call(provider, {action, token})
+            :commit_prefix_preview -> Call.call(provider, {action, token})
             :discard_prefix_preview -> GenServer.cast(provider, {action, token, self()})
           end
 
@@ -509,7 +510,7 @@ defmodule MingaAgent.Providers.NativeTest do
       assert [%ReqLLM.Tool{callback: nil}] = Native.tools(local)
 
       assert {:ok, ^spec, {registration, ^name}, %{source: {:local, ^name}}} =
-               GenServer.call(local, {:resolve_local_tool, name})
+               Call.call(local, {:resolve_local_tool, name})
 
       assert is_reference(registration)
 
@@ -517,7 +518,7 @@ defmodule MingaAgent.Providers.NativeTest do
       assert %{source: :config} = ReqLLMAdapter.declaration(tool)
 
       assert {:error, {:tool_not_local, ^name}} =
-               GenServer.call(registered, {:resolve_local_tool, name})
+               Call.call(registered, {:resolve_local_tool, name})
     end
 
     test "the compaction summarizer sends one request through the route client and reports its usage",
@@ -2915,7 +2916,7 @@ defmodule MingaAgent.Providers.NativeTest do
       {:ok, pid} = start_provider(tmp_dir: dir)
 
       assert {:error, :stale_generation} =
-               GenServer.call(pid, {:register_tool_workers, 0, [worker_pid]})
+               Call.call(pid, {:register_tool_workers, 0, [worker_pid]})
 
       # A refused worker is not owned by the provider, so stopping the provider leaves it alone.
       assert :ok = Native.new_session(pid)
@@ -3649,22 +3650,22 @@ defmodule MingaAgent.Providers.NativeTest do
 
       {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, max_cost: 5.0)
 
-      assert {:ok, budget} = GenServer.call(pid, :get_budget)
+      assert {:ok, budget} = Call.call(pid, :get_budget)
       assert budget.session_cost == 0.0
       assert budget.max_cost == 5.0
       assert budget.max_turns == 100
 
-      assert :ok = GenServer.call(pid, {:set_max_cost, 10.0})
-      assert {:ok, %{max_cost: 10.0}} = GenServer.call(pid, :get_budget)
+      assert :ok = Call.call(pid, {:set_max_cost, 10.0})
+      assert {:ok, %{max_cost: 10.0}} = Call.call(pid, :get_budget)
 
-      assert :ok = GenServer.call(pid, {:set_max_cost, nil})
-      assert {:ok, %{max_cost: nil}} = GenServer.call(pid, :get_budget)
+      assert :ok = Call.call(pid, {:set_max_cost, nil})
+      assert {:ok, %{max_cost: nil}} = Call.call(pid, :get_budget)
 
       :ok = send_prompt(pid, "test")
       collect_run_events()
 
       :ok = Native.new_session(pid)
-      assert {:ok, budget} = GenServer.call(pid, :get_budget)
+      assert {:ok, budget} = Call.call(pid, :get_budget)
       assert budget.session_cost == 0.0
     end
 
@@ -3699,7 +3700,7 @@ defmodule MingaAgent.Providers.NativeTest do
       initial_events = collect_run_events()
       assert Enum.any?(initial_events, &match?(%Event.TextDelta{delta: "Initial"}, &1))
       assert Enum.any?(initial_events, &match?(%Event.AgentEnd{}, &1))
-      assert {:ok, %{session_cost: 2.0}} = GenServer.call(pid, :get_budget)
+      assert {:ok, %{session_cost: 2.0}} = Call.call(pid, :get_budget)
 
       assert {:error, :cost_limit_reached} = send_prompt(pid, "blocked by budget")
 
@@ -3708,7 +3709,7 @@ defmodule MingaAgent.Providers.NativeTest do
       refute_received {:agent_provider_event, %Event.AgentStart{}}
       assert {:ok, %{is_streaming: false}} = Native.get_state(pid)
 
-      assert :ok = GenServer.call(pid, {:set_max_cost, 3.0})
+      assert :ok = Call.call(pid, {:set_max_cost, 3.0})
       assert :ok = send_prompt(pid, "after budget increase")
 
       events = collect_run_events()

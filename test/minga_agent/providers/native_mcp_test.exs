@@ -1,6 +1,7 @@
 defmodule MingaAgent.Providers.NativeMCPTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
   alias MingaAgent.Config, as: AgentConfig
@@ -112,11 +113,11 @@ defmodule MingaAgent.Providers.NativeMCPTest do
 
       {:"$gen_call", from, {:preview_prefix, provider}} ->
         Process.put(:native_provider, provider)
-        GenServer.reply(from, GenServer.call(provider, {:preview_prefix, make_ref(), :current}))
+        GenServer.reply(from, Call.call(provider, {:preview_prefix, make_ref(), :current}))
         provider_subscriber_loop(owner, owner_ref, store)
 
       {:"$gen_call", from, {:commit_prefix_preview, provider, token}} ->
-        GenServer.reply(from, GenServer.call(provider, {:commit_prefix_preview, token}))
+        GenServer.reply(from, Call.call(provider, {:commit_prefix_preview, token}))
         provider_subscriber_loop(owner, owner_ref, store)
 
       {:"$gen_call", from, {:prepare_tool_invocation, _invocation}} ->
@@ -131,7 +132,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
 
       {:"$gen_call", from, {:start_tool_invocation, invocation}} ->
         {:ok, spec, _registration, _declaration} =
-          GenServer.call(Process.get(:native_provider), {:resolve_local_tool, invocation.name})
+          Call.call(Process.get(:native_provider), {:resolve_local_tool, invocation.name})
 
         GenServer.reply(from, {:ok, spec, store, "test-task"})
         provider_subscriber_loop(owner, owner_ref, store)
@@ -193,9 +194,9 @@ defmodule MingaAgent.Providers.NativeMCPTest do
 
   defp send_prompt(provider, text) do
     subscriber = Process.get({__MODULE__, provider, :subscriber})
-    {:ok, prefix, token, _result} = GenServer.call(subscriber, {:preview_prefix, provider})
+    {:ok, prefix, token, _result} = Call.call(subscriber, {:preview_prefix, provider})
     {:ok, :applied, continuation} = Continuation.change_prefix(Continuation.new(), prefix)
-    :ok = GenServer.call(subscriber, {:commit_prefix_preview, provider, token})
+    :ok = Call.call(subscriber, {:commit_prefix_preview, provider, token})
     turn_id = System.unique_integer([:positive, :monotonic])
 
     {:ok, request, _admitted} =
@@ -206,7 +207,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
         text
       )
 
-    :ok = GenServer.call(subscriber, {:register_test_request, request})
+    :ok = Call.call(subscriber, {:register_test_request, request})
     Native.send_prompt(provider, request)
   end
 
@@ -511,7 +512,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
         }
       )
 
-    inspected = inspect(:sys.get_state(provider), limit: :infinity)
+    inspected = inspect(Call.state(provider), limit: :infinity)
     refute inspected =~ secret
     assert inspected =~ "GITHUB_TOKEN"
     assert inspected =~ "[REDACTED]"

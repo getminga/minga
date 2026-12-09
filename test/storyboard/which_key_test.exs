@@ -6,6 +6,7 @@ defmodule Minga.Storyboard.WhichKeyTest do
   alias Minga.Keymap.Active
   alias Minga.Session.ReviewIndex
   alias Minga.Session.Swap
+  alias Minga.Test.Call
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Session
 
@@ -66,7 +67,7 @@ defmodule Minga.Storyboard.WhichKeyTest do
       DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, index)
     end)
 
-    _ = :sys.get_state(index)
+    _ = Call.state(index)
     assert ReviewIndex.count(root) == 2
 
     session = Registry.drive("minga.whichkey", root: root)

@@ -1,6 +1,7 @@
 defmodule MingaAgent.Session.ConnectionAuthorityTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Credentials
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.Credentials.Snapshot
@@ -223,10 +224,10 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
 
     original = target(session)
     {:ok, ref} = Session.begin_connection(session, original, {:api_key, "openai"}, self())
-    assert :ok = Session.set_model(session, model_b)
+    assert :ok = Session.set_model(session, model_b, Call.timeout())
     second = target(session)
     assert second.epoch != original.epoch
-    assert :ok = Session.set_model(session, model_a)
+    assert :ok = Session.set_model(session, model_a, Call.timeout())
     returned = target(session)
     assert returned.epoch != original.epoch
     assert returned.epoch != second.epoch
@@ -579,7 +580,10 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert ConnectionSnapshot.status(connection) != :ready
     previous = connection.target
     assert {:error, :no_available_model} = Session.cycle_model(session)
-    assert {:error, _reason} = Session.set_model(session, "openai:model-not-in-fixture")
+
+    assert {:error, _reason} =
+             Session.set_model(session, "openai:model-not-in-fixture", Call.timeout())
+
     assert target(session) == previous
   end
 
@@ -612,7 +616,15 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert {:ok, _} = Options.set(options, :agent_model, ModelSelectionFixture.model_intent())
     other = start_session(context, opts)
     session = start_session(context, opts)
-    assert :ok = Session.set_model_for_target(session, target(session), "openai:second-model")
+
+    assert :ok =
+             Session.set_model_for_target(
+               session,
+               target(session),
+               "openai:second-model",
+               Call.timeout()
+             )
+
     assert :ok = Session.set_thinking_level(session, "high")
 
     selected = Session.model_selection(session)
@@ -620,7 +632,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert selected.policy.reasoning.effort == "high"
     assert Session.model_selection(other).route.model_id == "test-model"
 
-    assert {:error, _} = Session.set_model(session, "openai:missing-model")
+    assert {:error, _} = Session.set_model(session, "openai:missing-model", Call.timeout())
     assert {:error, _} = Session.set_thinking_level(session, "unsupported")
 
     fresh = start_session(context, opts)
@@ -720,7 +732,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     worker = cancellation_worker()
     assert :ok = Session.register_connection_worker(session, original, ref, worker)
     assert :ok = Credentials.store("openai", "synthetic-configured", context.credential_opts)
-    assert :ok = Session.set_model_for_target(session, original, intent)
+    assert :ok = Session.set_model_for_target(session, original, intent, Call.timeout())
     assert_receive {:worker_cancelled, ^worker, ^ref}
 
     assert %{target: activated, operation: :idle} = Session.editor_snapshot(session).connection
@@ -748,7 +760,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert system_errors(session) == []
 
     assert :ok = Credentials.store("openai", "synthetic-configured", context.credential_opts)
-    assert :ok = Session.set_model_for_target(session, target(session), intent)
+    assert :ok = Session.set_model_for_target(session, target(session), intent, Call.timeout())
 
     assert Session.editor_snapshot(session).connection.problem == nil
     assert system_errors(session) == []
@@ -823,7 +835,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     direct =
       Task.async(fn ->
         Process.put(:controlled_apple_selection_probe, true)
-        Session.set_model(session, "apple:system")
+        Session.set_model(session, "apple:system", Call.timeout())
       end)
 
     assert_receive {:apple_selection_probe, caller}
@@ -837,7 +849,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     targeted =
       Task.async(fn ->
         Process.put(:controlled_apple_selection_probe, true)
-        Session.set_model_for_target(session, original, "apple:system")
+        Session.set_model_for_target(session, original, "apple:system", Call.timeout())
       end)
 
     assert_receive {:apple_selection_probe, caller}
@@ -851,7 +863,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     Process.put(:controlled_apple_selection_probe, true)
 
     assert {:error, :stale_target} =
-             Session.set_model_for_target(session, original, "apple:system")
+             Session.set_model_for_target(session, original, "apple:system", Call.timeout())
 
     refute_received {:apple_selection_probe, _}
   end

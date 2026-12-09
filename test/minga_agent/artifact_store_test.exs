@@ -1,6 +1,7 @@
 defmodule MingaAgent.ArtifactStoreTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
   alias MingaAgent.ArtifactStore.Capture
@@ -890,7 +891,7 @@ defmodule MingaAgent.ArtifactStoreTest do
       send(quota, :release)
 
       # The store finishes the stalled append, then runs the queued abandon.
-      :sys.get_state(store)
+      Call.state(store)
 
       assert ArtifactQuota.usage(quota) == baseline
 
@@ -920,7 +921,7 @@ defmodule MingaAgent.ArtifactStoreTest do
       assert_receive {:stalled, ^store}
       :atomics.put(stall, 1, 0)
       send(store, :release)
-      :sys.get_state(store)
+      Call.state(store)
 
       assert {:ok, %{capture: :complete, reference: %{bytes: 4}}} =
                ArtifactStore.lookup_delivery(store, {:delivery, "checkpoint-1", "stalled-finish"})

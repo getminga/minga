@@ -4,6 +4,7 @@ defmodule MingaEditor.MCP.SessionsTest do
   import MingaAgent.ArtifactRuntimeCase, only: [start_artifact_runtime: 1]
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias Minga.Test.ScriptedProvider
   alias MingaAgent.Event
@@ -141,7 +142,7 @@ defmodule MingaEditor.MCP.SessionsTest do
     mcp_sup = child_pid!(generation, MingaEditor.MCP.Supervisor)
     mcp_server = child_pid!(mcp_sup, MingaEditor.MCP.Server)
     info = Server.info(mcp_server)
-    _ = :sys.get_state(editor)
+    _ = Call.state(editor)
 
     %{generation: generation, editor: editor, mcp_server: mcp_server, info: info}
   end
@@ -339,7 +340,7 @@ defmodule MingaEditor.MCP.SessionsTest do
       assert %{"ok" => true} =
                call_tool(sock, "open-file", "open_location", %{"path" => "hello.ex", "line" => 1})
 
-      before_state = :sys.get_state(editor)
+      before_state = Call.state(editor)
       before_window_count = map_size(before_state.workspace.windows.map)
       before_active_window = before_state.workspace.windows.active
 
@@ -357,7 +358,7 @@ defmodule MingaEditor.MCP.SessionsTest do
       assert started["label"] == "StandIn warm session"
 
       # Focus and splits are untouched, and drawer shows the session
-      after_start = :sys.get_state(editor)
+      after_start = Call.state(editor)
       assert after_start.last_conversation == nil
       assert after_start.workspace.windows.active == before_active_window
       assert map_size(after_start.workspace.windows.map) == before_window_count
@@ -416,7 +417,7 @@ defmodule MingaEditor.MCP.SessionsTest do
 
       # Verify same live Session pid retained all 3 turns in history
       assert {:ok, %{session: ^session_pid}} =
-               Conversations.fetch(:sys.get_state(editor), session_id)
+               Conversations.fetch(Call.state(editor), session_id)
 
       user_msgs = for {:user, text} <- Session.messages(session_pid), do: text
       assert user_msgs == ["First turn A", "Second turn B", "Third turn C"]
@@ -526,12 +527,12 @@ defmodule MingaEditor.MCP.SessionsTest do
       turn_handle = ny_receipt["turn_handle"]
 
       # Answer the pending approval via TaskWorkflow.answer_presented (drawer path)
-      state = :sys.get_state(editor)
+      state = Call.state(editor)
       {:ok, %{session: session_pid}} = Conversations.fetch(state, session_id)
       pending = Tasks.approval(state.agent_connection.tasks, session_pid)
       assert pending != nil
 
-      :sys.replace_state(editor, fn s ->
+      Call.replace_state(editor, fn s ->
         TaskWorkflow.answer_presented(s, session_pid, pending.approval.target, :approve)
       end)
 
@@ -769,13 +770,13 @@ defmodule MingaEditor.MCP.SessionsTest do
         )
 
       # Start a normal UI-owned background conversation directly on Editor
-      :sys.replace_state(editor, fn state ->
+      Call.replace_state(editor, fn state ->
         {next, _id} = AgentSession.start_background_conversation(state, [])
         next
       end)
 
       ui_session_id =
-        :sys.get_state(editor).conversations
+        Call.state(editor).conversations
         |> Map.keys()
         |> List.first()
 
@@ -833,7 +834,7 @@ defmodule MingaEditor.MCP.SessionsTest do
       {sock, %{"ok" => true}} = connect_and_hello(info)
 
       # Seed max_sessions - 1 synthetic entries in MCPSessions, start 1 real, then next fails
-      :sys.replace_state(editor, fn state ->
+      Call.replace_state(editor, fn state ->
         mcp =
           Enum.reduce(
             1..(MCPSessions.max_sessions() - 1),
@@ -911,11 +912,11 @@ defmodule MingaEditor.MCP.SessionsTest do
       })
 
       wait_until_waiters(editor, 1)
-      assert map_size(:sys.get_state(editor).agent_connection.mcp_sessions.by_monitor) == 1
+      assert map_size(Call.state(editor).agent_connection.mcp_sessions.by_monitor) == 1
 
       :gen_tcp.close(sock2)
       wait_until_exact_waiters(editor, 0)
-      assert :sys.get_state(editor).agent_connection.mcp_sessions.by_monitor == %{}
+      assert Call.state(editor).agent_connection.mcp_sessions.by_monitor == %{}
 
       assert %{"ok" => true, "result" => %{"cancelled" => true, "state" => "cancelled"}} =
                call_tool(sock1, "w-cancel", "cancel_turn", %{"session_id" => session_id})

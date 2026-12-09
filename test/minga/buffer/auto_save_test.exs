@@ -10,6 +10,7 @@ defmodule Minga.Buffer.AutoSaveTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
   @delay_ms 100
@@ -32,7 +33,7 @@ defmodule Minga.Buffer.AutoSaveTest do
       assert File.read!(path) == "!hello"
       refute BufferProcess.dirty?(pid)
 
-      :sys.get_state(Minga.Log.MessagesBuffer)
+      Call.state(Minga.Log.MessagesBuffer)
       archive = Minga.Log.messages_buffer() |> Minga.Buffer.content()
 
       entry = "Auto-saved: #{Path.relative_to_cwd(path)}\n"
@@ -81,7 +82,7 @@ defmodule Minga.Buffer.AutoSaveTest do
         assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
 
         assert :ok = BufferProcess.insert_text(pid, "!")
-        assert %{auto_save_timer: nil} = :sys.get_state(pid)
+        assert %{auto_save_timer: nil} = Call.state(pid)
         refute_received {:minga_event, :buffer_saved, %Events.BufferEvent{path: ^path}}
         assert File.read!(path) == "original"
         assert BufferProcess.dirty?(pid)

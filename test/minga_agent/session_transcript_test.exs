@@ -1,6 +1,8 @@
 defmodule MingaAgent.SessionTranscriptTest do
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Test.Call
+
   describe "toggle_tool_collapse/2" do
     test "toggles collapsed state of tool call messages" do
       session = start_subscribed_session()
@@ -192,7 +194,7 @@ defmodule MingaAgent.SessionTranscriptTest do
         }
       )
 
-      :sys.get_state(session)
+      Call.state(session)
 
       assert_receive {:agent_event, _,
                       {:file_changed, _session_id, "lib/foo.ex", "old content", "new content",

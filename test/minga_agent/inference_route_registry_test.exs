@@ -4,6 +4,7 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InvocationContext
   alias Minga.Extension.ModelRoutes
+  alias Minga.Test.Call
   alias MingaAgent.InferenceRoute.{PlanWindow, Reporter, Status, StatusChangedEvent}
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.Entry
@@ -206,7 +207,7 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
     :ok = InferenceRouteRegistry.unregister_source(registry, {:extension, :one})
 
     assert :discarded =
-             GenServer.call(
+             Call.call(
                registry,
                {:refreshed, "fixture", entry.registration, entry.availability_version,
                 Status.unknown(), {:error, :kept}, nil}
@@ -437,7 +438,7 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
       {:ok, unavailable} = Status.new({:unavailable, :stale, "Stale check."})
 
       assert :discarded =
-               GenServer.call(
+               Call.call(
                  registry,
                  {:refreshed, "fixture", old.registration, old.availability_version, unavailable,
                   {:ok, [FixtureInferenceRoute.model(id: "stale")]}, nil}
@@ -456,7 +457,7 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
       {:ok, unavailable} = Status.new({:unavailable, :stale, "Stale check."})
 
       assert :discarded =
-               GenServer.call(
+               Call.call(
                  registry,
                  {:refreshed, "fixture", before_report.registration,
                   before_report.availability_version, unavailable,

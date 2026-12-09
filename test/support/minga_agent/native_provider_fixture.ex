@@ -5,6 +5,7 @@ defmodule MingaAgent.Test.NativeProviderFixture do
   import ExUnit.Callbacks
 
   alias Minga.Buffer.EffectAdmission
+  alias Minga.Test.Call
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
   alias MingaAgent.Config, as: AgentConfig
@@ -73,7 +74,7 @@ defmodule MingaAgent.Test.NativeProviderFixture do
   @spec dispatch_registered(pid(), Request.t(), (pid(), Request.t() -> term())) :: term()
   def dispatch_registered(pid, request, dispatch) do
     subscriber = Process.get({__MODULE__, pid, :subscriber})
-    :ok = GenServer.call(subscriber, {:register_test_request, request})
+    :ok = Call.call(subscriber, {:register_test_request, request})
     dispatch.(pid, request)
   end
 
@@ -83,15 +84,15 @@ defmodule MingaAgent.Test.NativeProviderFixture do
     continuation = Process.get({__MODULE__, pid, :continuation}, Continuation.new())
 
     with {:ok, prefix, token, _result} <-
-           GenServer.call(subscriber, {:prefix_preview, pid}) do
+           Call.call(subscriber, {:prefix_preview, pid}) do
       case Continuation.change_prefix(continuation, prefix) do
         {:ok, _status, selected} ->
-          :ok = GenServer.call(subscriber, {:commit_prefix_preview, pid, token})
+          :ok = Call.call(subscriber, {:commit_prefix_preview, pid, token})
           Process.put({__MODULE__, pid, :continuation}, selected)
           {:ok, prefix}
 
         {:error, _reason} = error ->
-          :ok = GenServer.call(subscriber, {:discard_prefix_preview, pid, token})
+          :ok = Call.call(subscriber, {:discard_prefix_preview, pid, token})
           error
       end
     end
@@ -201,14 +202,14 @@ defmodule MingaAgent.Test.NativeProviderFixture do
 
       {:"$gen_call", from, {:prefix_preview, provider}} ->
         Process.put(:native_provider, provider)
-        GenServer.reply(from, GenServer.call(provider, {:preview_prefix, make_ref(), :current}))
+        GenServer.reply(from, Call.call(provider, {:preview_prefix, make_ref(), :current}))
         provider_subscriber_loop(owner, owner_ref, store)
 
       {:"$gen_call", from, {action, provider, token}}
       when action in [:commit_prefix_preview, :discard_prefix_preview] ->
         result =
           case action do
-            :commit_prefix_preview -> GenServer.call(provider, {action, token})
+            :commit_prefix_preview -> Call.call(provider, {action, token})
             :discard_prefix_preview -> GenServer.cast(provider, {action, token, self()})
           end
 
@@ -339,7 +340,7 @@ defmodule MingaAgent.Test.NativeProviderFixture do
   @spec current_test_tool(String.t(), pid() | nil) ::
           {:ok, term(), pid() | nil, String.t()} | {:error, term()}
   def current_test_tool(name, store) do
-    case GenServer.call(Process.get(:native_provider), {:resolve_local_tool, name}) do
+    case Call.call(Process.get(:native_provider), {:resolve_local_tool, name}) do
       {:ok, spec, _registration, _declaration} ->
         {:ok, spec, store, "test-task"}
 

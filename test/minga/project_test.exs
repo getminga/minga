@@ -7,6 +7,7 @@ defmodule Minga.ProjectTest do
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
+  alias Minga.Test.Call
   alias Minga.Test.ElixirSubprocess
 
   @moduletag :tmp_dir
@@ -36,7 +37,7 @@ defmodule Minga.ProjectTest do
   # :sys.get_state is a synchronous call that sits behind any queued
   # casts in the GenServer mailbox, so when it returns we know all
   # prior casts have been handled.
-  defp flush(name), do: :sys.get_state(name)
+  defp flush(name), do: Call.state(name)
 
   # An isolated event bus, so failure events from other tests cannot satisfy an assertion here.
   defp start_events_registry do
@@ -59,7 +60,7 @@ defmodule Minga.ProjectTest do
                       %Minga.Events.ProjectRebuiltEvent{root: ^root}}
     end
 
-    _ = :sys.get_state(name)
+    _ = Call.state(name)
   end
 
   describe "resolve_root/0" do

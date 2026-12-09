@@ -3,6 +3,7 @@ defmodule Minga.DiagnosticsTest do
 
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
+  alias Minga.Test.Call
 
   setup do
     server = start_supervised!({Diagnostics, name: :"diag_#{System.unique_integer()}"})
@@ -144,7 +145,7 @@ defmodule Minga.DiagnosticsTest do
       assert Enum.all?(uris, &(Diagnostics.snapshot(s, &1) == {0, []}))
 
       # No per-URI counter or tombstone survives a clear.
-      state = :sys.get_state(s)
+      state = Call.state(s)
 
       for table <- [state.table, state.uri_index, state.published, state.lines] do
         assert :ets.info(table, :size) == 0
@@ -196,7 +197,7 @@ defmodule Minga.DiagnosticsTest do
       committed = Diagnostics.snapshot(s, @uri)
 
       %{table: table, uri_index: uri_index, published: published, lines: lines} =
-        :sys.get_state(s)
+        Call.state(s)
 
       for tab <- [table, uri_index, published, lines] do
         assert_raise ArgumentError, fn -> :ets.insert(tab, {@uri, :forged}) end
@@ -623,7 +624,7 @@ defmodule Minga.DiagnosticsTest do
         assert Diagnostics.report(s, uri) == {0, [], []}
       end
 
-      %{table: table, uri_index: index, published: published, lines: lines} = :sys.get_state(s)
+      %{table: table, uri_index: index, published: published, lines: lines} = Call.state(s)
       for tab <- [table, index, published, lines], do: assert(:ets.info(tab, :size) == 0)
     end
 
@@ -667,7 +668,7 @@ defmodule Minga.DiagnosticsTest do
       Diagnostics.publish(s, {:expert, self()}, uri, [])
       assert {_, [], sources} = Diagnostics.report(s, uri)
       assert Enum.sort(sources) == Enum.sort([source, {:expert, self()}])
-      %{table: table, published: published, uri_index: index, lines: lines} = :sys.get_state(s)
+      %{table: table, published: published, uri_index: index, lines: lines} = Call.state(s)
       assert :ets.info(table, :size) == 2
       assert :ets.info(published, :size) == 1
       assert :ets.info(index, :size) == 1

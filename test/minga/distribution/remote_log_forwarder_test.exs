@@ -5,6 +5,7 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
   alias Minga.Distribution.RemoteLogForwarder
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
+  alias Minga.Test.Call
   alias MingaAgent.RemoteAPI
   alias MingaAgent.RemoteAPI.LogSubscriber
 
@@ -399,7 +400,7 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
     monitor = Process.monitor(task)
     send(task, {:release, result})
     assert_receive {:DOWN, ^monitor, :process, ^task, _reason}
-    _ = :sys.get_state(forwarder)
+    _ = Call.state(forwarder)
     :ok
   end
 
@@ -414,8 +415,8 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
   end
 
   defp flush_relay_and_forwarder(relays, forwarder) do
-    relays |> List.wrap() |> Enum.each(&:sys.get_state/1)
-    _ = :sys.get_state(forwarder)
+    relays |> List.wrap() |> Enum.each(&Call.state/1)
+    _ = Call.state(forwarder)
     :ok
   end
 

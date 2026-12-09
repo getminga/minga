@@ -7,6 +7,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
   alias Minga.Config.Options
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
+  alias Minga.Test.Call
   alias MingaEditor.Frontend.Manager
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
@@ -240,7 +241,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       response = Protocol.encode_application_quit_response(42, :proceeding, 0, "", "")
 
       send(pid, {fake_port, :eof})
-      _ = :sys.get_state(pid)
+      _ = Call.state(pid)
 
       assert :disconnected = Manager.send_lifecycle_command(name, response)
       assert Manager.output_pressure(name).control_batches == 0
@@ -469,7 +470,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       old_frame_batch = IO.iodata_to_binary(old_frame_commands)
       assert :unwritable = Manager.send_render_commands(name, old_frame_commands)
       assert_receive {:port_command, false, ^old_frame_batch}
-      old_retry_token = :sys.get_state(pid).output_pressure.retry_token
+      old_retry_token = Call.state(pid).output_pressure.retry_token
 
       bad = Minga.Protocol.Opcodes.protocol_version() + 99
       ready = ready_packet(120, 40, bad)
@@ -480,7 +481,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert protocol_error =~ "this frontend speaks protocol v#{bad}"
       refute_receive {:minga_input, {:ready, 120, 40}}, 50
 
-      pressure = :sys.get_state(pid).output_pressure
+      pressure = Call.state(pid).output_pressure
       assert pressure.current == nil
       assert pressure.replacement == nil
       assert pressure.retry_token == nil
@@ -493,7 +494,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
                Manager.send_render_commands(name, later_frame_commands)
 
       send(pid, {:retry_frontend_output, old_retry_token})
-      _state = :sys.get_state(pid)
+      _state = Call.state(pid)
 
       refute_received {:port_command, _admitted, ^old_frame_batch}
       refute_received {:port_command, _admitted, ^later_frame_batch}
@@ -528,7 +529,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert :unwritable = Manager.send_render_commands(name, old_frame_commands)
       assert_receive {:mismatch_output_attempt, false, ^old_frame_batch}
 
-      old_pressure = :sys.get_state(pid).output_pressure
+      old_pressure = Call.state(pid).output_pressure
       old_retry_token = old_pressure.retry_token
       old_unwritable_since = old_pressure.unwritable_since
 
@@ -537,7 +538,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       refute Manager.ready?(name)
 
       assert_receive {:mismatch_output_attempt, false, <<0x18, _::binary>> = protocol_error}
-      mismatch_pressure = :sys.get_state(pid).output_pressure
+      mismatch_pressure = Call.state(pid).output_pressure
       assert mismatch_pressure.current == nil
       assert mismatch_pressure.replacement == nil
       assert mismatch_pressure.retry_token == old_retry_token
@@ -554,7 +555,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       Agent.update(writable, fn _ -> true end)
       send(pid, {:retry_frontend_output, old_retry_token})
-      _state = :sys.get_state(pid)
+      _state = Call.state(pid)
 
       assert_received {:mismatch_output_attempt, true, ^protocol_error}
       refute_received {:mismatch_output_attempt, _admitted, ^old_frame_batch}
@@ -696,14 +697,14 @@ defmodule MingaEditor.Frontend.ManagerTest do
       clipboard = ProtocolGUI.encode_clipboard_write("retained clipboard", :general)
 
       assert :unwritable = Manager.send_commands(name, [clipboard])
-      retry_token = :sys.get_state(pid).output_pressure.retry_token
+      retry_token = Call.state(pid).output_pressure.retry_token
 
       log =
         capture_log(fn ->
           send(pid, {:retry_frontend_output, retry_token})
-          _state = :sys.get_state(pid)
+          _state = Call.state(pid)
           send(pid, {:retry_frontend_output, retry_token})
-          _state = :sys.get_state(pid)
+          _state = Call.state(pid)
         end)
 
       assert log =~ "Frontend output transport remained unwritable with retained control messages"
@@ -745,10 +746,10 @@ defmodule MingaEditor.Frontend.ManagerTest do
       mark_ready(name, pid, fake_port)
       assert :unwritable = Manager.send_render_commands(name, frame_commands(11, 0, 1))
       assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = :sys.get_state(pid).output_pressure.retry_token
+      retry_token = Call.state(pid).output_pressure.retry_token
 
       send(pid, {:retry_frontend_output, retry_token})
-      _state = :sys.get_state(pid)
+      _state = Call.state(pid)
 
       refute_received {:minga_input, {:request_keyframe, _, _}}
       assert Manager.output_pressure(name).total_retained_bytes == 0
@@ -774,16 +775,16 @@ defmodule MingaEditor.Frontend.ManagerTest do
       :ok = Manager.subscribe(name)
       mark_ready(name, pid, fake_port)
       assert :unwritable = Manager.send_render_commands(name, frame_commands(11, 0, 1))
-      retry_token = :sys.get_state(pid).output_pressure.retry_token
+      retry_token = Call.state(pid).output_pressure.retry_token
 
       send(pid, {:retry_frontend_output, retry_token})
-      _state = :sys.get_state(pid)
+      _state = Call.state(pid)
 
       assert_received {:minga_input, {:request_keyframe, 0, 1}}
       assert Agent.get(attempts, & &1) == 1
 
       send(pid, {:retry_frontend_output, retry_token})
-      _state = :sys.get_state(pid)
+      _state = Call.state(pid)
 
       refute_received {:minga_input, {:request_keyframe, _, _}}
       assert Agent.get(attempts, & &1) == 1
@@ -864,7 +865,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       assert Manager.output_pressure(name).control_batches == 3
       Agent.update(writable, fn _ -> true end)
-      send(pid, {:retry_frontend_output, :sys.get_state(pid).output_pressure.retry_token})
+      send(pid, {:retry_frontend_output, Call.state(pid).output_pressure.retry_token})
 
       assert_receive {:action_write, first}
       assert_receive {:action_write, second}
@@ -904,7 +905,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       refute_received {:presentation_write, _, ^later}
 
       Agent.update(writable, fn _ -> true end)
-      send(pid, {:retry_frontend_output, :sys.get_state(pid).output_pressure.retry_token})
+      send(pid, {:retry_frontend_output, Call.state(pid).output_pressure.retry_token})
       assert_receive {:presentation_write, true, ^title}
       assert Manager.output_pressure(name).control_batches == 0
       refute_received {:presentation_write, true, ^operation}
@@ -966,11 +967,11 @@ defmodule MingaEditor.Frontend.ManagerTest do
         )
 
       assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = :sys.get_state(pid).output_pressure.retry_token
+      retry_token = Call.state(pid).output_pressure.retry_token
       Agent.update(transport, &%{&1 | writable: true})
 
       send(pid, {:retry_frontend_output, retry_token})
-      state = :sys.get_state(pid)
+      state = Call.state(pid)
 
       assert state.port != nil
       assert Manager.output_pressure(name).total_retained_bytes == 0
@@ -998,10 +999,10 @@ defmodule MingaEditor.Frontend.ManagerTest do
       bad_version = Minga.Protocol.Opcodes.protocol_version() + 1
       send_port_data(pid, fake_port, ready_packet(80, 24, bad_version))
       refute Manager.ready?(name)
-      retry_token = :sys.get_state(pid).output_pressure.retry_token
+      retry_token = Call.state(pid).output_pressure.retry_token
 
       send(pid, {:retry_frontend_output, retry_token})
-      _state = :sys.get_state(pid)
+      _state = Call.state(pid)
 
       refute Manager.ready?(name)
       refute_received {:minga_input, {:ready, _, _}}
@@ -1028,13 +1029,13 @@ defmodule MingaEditor.Frontend.ManagerTest do
         )
 
       assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = :sys.get_state(pid).output_pressure.retry_token
+      retry_token = Call.state(pid).output_pressure.retry_token
 
       log =
         capture_log(fn ->
           send(pid, {:retry_frontend_output, retry_token})
           send(pid, {fake_port, {:exit_status, 1}})
-          _state = :sys.get_state(pid)
+          _state = Call.state(pid)
         end)
 
       assert [["Frontend output transport remained unwritable"]] =
@@ -1062,13 +1063,13 @@ defmodule MingaEditor.Frontend.ManagerTest do
         )
 
       assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = :sys.get_state(pid).output_pressure.retry_token
+      retry_token = Call.state(pid).output_pressure.retry_token
 
       log =
         capture_log(fn ->
           send(pid, {fake_port, {:exit_status, 1}})
           send(pid, {:retry_frontend_output, retry_token})
-          _state = :sys.get_state(pid)
+          _state = Call.state(pid)
         end)
 
       assert [["Renderer: crashed"]] = Regex.scan(~r/Renderer: crashed/, log)
@@ -1156,12 +1157,12 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert :unwritable = Manager.send_render_commands(name, retained_commands)
       assert_receive {:context_write, false, ^retained_batch}
       assert :unwritable = Manager.send_render_commands(name, frame_commands(82, 81, 1))
-      retry_token = :sys.get_state(pid).output_pressure.retry_token
+      retry_token = Call.state(pid).output_pressure.retry_token
 
       # The admitted frame has not acknowledged: its sequence still fences the
       # replacement. Retained frames never crossed the wire and are revoked.
       assert Manager.reserve_recovery_context(name) == {2, 81}
-      reserved = :sys.get_state(pid).output_pressure
+      reserved = Call.state(pid).output_pressure
       assert reserved.current == nil
       assert reserved.replacement == nil
       assert reserved.last_admitted_frame_seq == 80
@@ -1171,13 +1172,13 @@ defmodule MingaEditor.Frontend.ManagerTest do
       # the commander or the pressure/retention/admission watermarks.
       assert :unwritable = Manager.send_render_commands(name, frame_commands(999, 0, 1))
       send_port_data(pid, fake_port, <<0x0A, 1::32, 80::32>>)
-      assert :sys.get_state(pid).output_pressure == reserved
+      assert Call.state(pid).output_pressure == reserved
       refute_receive {:context_write, _, _}, 30
       refute_receive {:minga_input, {:frame_applied, 1, 80}}, 30
 
       Agent.update(writable, fn _ -> true end)
       send(pid, {:retry_frontend_output, retry_token})
-      _state = :sys.get_state(pid)
+      _state = Call.state(pid)
       refute_receive {:context_write, _, _}, 30
 
       replacement_commands = frame_commands(81, 0, 2)
@@ -1430,7 +1431,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       manager_ref = Process.monitor(first_manager)
 
       assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = :sys.get_state(first_manager).output_pressure.retry_token
+      retry_token = Call.state(first_manager).output_pressure.retry_token
       send(first_manager, {:retry_frontend_output, retry_token})
 
       assert_receive {:DOWN, ^manager_ref, :process, ^first_manager,
@@ -1480,7 +1481,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       manager = Process.whereis(name)
 
       assert :unwritable = Manager.send_commands(name, [Protocol.encode_set_title("title")])
-      retry_token = :sys.get_state(manager).output_pressure.retry_token
+      retry_token = Call.state(manager).output_pressure.retry_token
       send(manager, {:retry_frontend_output, retry_token})
 
       assert_receive {:DOWN, ^supervisor_ref, :process, ^supervisor, :shutdown}

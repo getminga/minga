@@ -1,6 +1,7 @@
 defmodule MingaAgent.ToolRouter.SourceCaptureTimeoutTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
   alias MingaAgent.ToolRouter.Context
@@ -44,7 +45,7 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTimeoutTest do
     send(store, :release)
 
     # The store completes the stalled append, then cancels the abandoned capture.
-    :sys.get_state(store)
+    Call.state(store)
 
     assert {:error, :unknown_delivery} = ArtifactStore.lookup_delivery(store, delivery_key)
     assert ArtifactQuota.usage(quota) == baseline

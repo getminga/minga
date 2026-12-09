@@ -6,6 +6,7 @@ defmodule MingaEditor.Commands.ProjectTest do
 
   alias Minga.Project
   alias Minga.Project.Root
+  alias Minga.Test.Call
   alias MingaEditor.Commands.Project, as: ProjectCommands
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.ProjectSource
@@ -29,14 +30,14 @@ defmodule MingaEditor.Commands.ProjectTest do
 
     on_exit(fn ->
       Project.close()
-      _ = :sys.get_state(Project)
+      _ = Call.state(Project)
       Project.remove(root)
-      _ = :sys.get_state(Project)
+      _ = Call.state(Project)
       File.rm_rf!(root)
     end)
 
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     Minga.Events.subscribe(:project_rebuilt)
     state = TestHelpers.base_state(content: "buffer")
 
@@ -59,7 +60,7 @@ defmodule MingaEditor.Commands.ProjectTest do
       %Minga.Events.BufferEvent{buffer: self(), path: file}
     )
 
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     assert Project.recent_files() == ["inside.txt"]
     assert Project.frecency_scores()["inside.txt"] > 0
   end
@@ -68,14 +69,14 @@ defmodule MingaEditor.Commands.ProjectTest do
     root = Path.join(tmp_dir, "workspace")
     File.mkdir_p!(root)
     Project.switch(root)
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
 
     state =
       TestHelpers.base_state(content: "buffer")
       |> set_file_tree_root(root)
 
     state = ProjectCommands.execute(state, :project_close)
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
 
     assert Project.root() == nil
     assert Project.workspace_root() == nil

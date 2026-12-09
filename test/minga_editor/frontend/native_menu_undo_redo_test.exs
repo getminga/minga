@@ -5,6 +5,7 @@ defmodule MingaEditor.Frontend.NativeMenuUndoRedoTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Editing.Completion
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.SignatureHelpWorkflow
@@ -418,7 +419,7 @@ defmodule MingaEditor.Frontend.NativeMenuUndoRedoTest do
       raw: nil
     }
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       owner = state.shell_runtime.state.tab_bar.active_id
       completion = Completion.new([item], {0, 0})
       payload = CompletionPayload.new(owner, completion: completion)
@@ -434,6 +435,6 @@ defmodule MingaEditor.Frontend.NativeMenuUndoRedoTest do
         0
       )
 
-    :sys.replace_state(ctx.editor, &SignatureHelpWorkflow.show(&1, signature_help))
+    Call.replace_state(ctx.editor, &SignatureHelpWorkflow.show(&1, signature_help))
   end
 end

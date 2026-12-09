@@ -9,6 +9,7 @@ defmodule Minga.Buffer.SwapRecoveryAdoptionTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Session.Swap
   alias Minga.Session.Swap.Recovery
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -71,7 +72,7 @@ defmodule Minga.Buffer.SwapRecoveryAdoptionTest do
       :ok = adopt(buffer, old_swap, "unsaved text")
 
       # Recovery does not arm an auto-save; only an edit can start that timer.
-      assert %{auto_save_timer: nil} = :sys.get_state(buffer)
+      assert %{auto_save_timer: nil} = Call.state(buffer)
       refute_received {:minga_event, :buffer_saved, _event}
       assert File.read!(ctx.path) == "saved text"
       assert Buffer.dirty?(buffer)
@@ -357,13 +358,13 @@ defmodule Minga.Buffer.SwapRecoveryAdoptionTest do
   # Fires the debounce timer by hand, then waits for the write worker and its publication.
   defp write_swap_after_debounce(buffer) do
     send(buffer, :write_swap)
-    :sys.get_state(buffer)
+    Call.state(buffer)
 
-    case :sys.get_state(buffer).swap.active do
+    case Call.state(buffer).swap.active do
       {_snapshot, worker, _monitor} ->
         monitor = Process.monitor(worker)
         assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
-        :sys.get_state(buffer)
+        Call.state(buffer)
 
       nil ->
         :ok

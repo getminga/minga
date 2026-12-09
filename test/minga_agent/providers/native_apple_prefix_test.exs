@@ -1,6 +1,7 @@
 defmodule MingaAgent.Providers.NativeApplePrefixTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.ModelResolver
@@ -62,7 +63,7 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
   defp await_preview(pid, operation) do
     token = make_ref()
 
-    case GenServer.call(pid, {:preview_prefix, token, operation}) do
+    case Call.call(pid, {:preview_prefix, token, operation}) do
       {:pending, ^token} ->
         assert_receive {:prefix_preview_ready, ^token, reply}
         reply
@@ -173,11 +174,11 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
     pid = start_apple(project(dir, "project", @rules), counter(self()))
 
     assert {:ok, _prefix, token, :ok} = await_preview(pid, :current)
-    assert :ok = GenServer.call(pid, {:commit_prefix_preview, token})
+    assert :ok = Call.call(pid, {:commit_prefix_preview, token})
     assert_received {:counted, _tools, _reserve, _parts, _candidates}
 
     assert {:ok, _prefix, _token, :ok} =
-             GenServer.call(pid, {:preview_prefix, make_ref(), :current})
+             Call.call(pid, {:preview_prefix, make_ref(), :current})
 
     refute_received {:counted, _tools, _reserve, _parts, _candidates}
   end
@@ -189,13 +190,13 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
     token = make_ref()
 
     # The count has not been let through, so an answer here cannot have waited for it.
-    assert {:pending, ^token} = GenServer.call(pid, {:preview_prefix, token, :current})
+    assert {:pending, ^token} = Call.call(pid, {:preview_prefix, token, :current})
     assert_receive {:counting, counting}
     refute_received {:prefix_preview_ready, _token, _reply}
 
     send(counting, :count)
     assert_receive {:prefix_preview_ready, ^token, {:ok, %Prefix{}, ^token, :ok}}
-    assert :ok = GenServer.call(pid, {:commit_prefix_preview, token})
+    assert :ok = Call.call(pid, {:commit_prefix_preview, token})
   end
 
   test "one count is in flight for a prefix, however many times it is asked for", %{tmp_dir: dir} do
@@ -204,7 +205,7 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
     GenServer.cast(pid, {:warm_prefix, self(), :current})
     GenServer.cast(pid, {:warm_prefix, self(), :current})
     token = make_ref()
-    assert {:pending, ^token} = GenServer.call(pid, {:preview_prefix, token, :current})
+    assert {:pending, ^token} = Call.call(pid, {:preview_prefix, token, :current})
 
     assert_receive {:counting, counting}
     refute_received {:counting, _second}
@@ -225,7 +226,7 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
     assert_receive {:DOWN, ^monitor, :process, ^counting, _reason}
 
     assert {:ok, %Prefix{}, _token, :ok} =
-             GenServer.call(pid, {:preview_prefix, make_ref(), :current})
+             Call.call(pid, {:preview_prefix, make_ref(), :current})
 
     refute_received {:counting, _again}
   end
@@ -233,7 +234,7 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
   test "a count that ends after its waiter left is kept for the next preview", %{tmp_dir: dir} do
     pid = start_apple(project(dir, "project", @rules), held_counter(self()))
     token = make_ref()
-    assert {:pending, ^token} = GenServer.call(pid, {:preview_prefix, token, :current})
+    assert {:pending, ^token} = Call.call(pid, {:preview_prefix, token, :current})
     assert_receive {:counting, counting}
 
     # A Stop during admission discards the waiter; the count goes on.
@@ -243,7 +244,7 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
     assert_receive {:DOWN, ^monitor, :process, ^counting, _reason}
 
     assert {:ok, %Prefix{}, _token, :ok} =
-             GenServer.call(pid, {:preview_prefix, make_ref(), :current})
+             Call.call(pid, {:preview_prefix, make_ref(), :current})
 
     refute_received {:prefix_preview_ready, ^token, _reply}
     refute_received {:counting, _again}
@@ -254,7 +255,7 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
     for failure <- [:reported, :killed] do
       pid = start_apple(project(dir, "project-#{failure}", @rules), held_counter(self()))
       token = make_ref()
-      assert {:pending, ^token} = GenServer.call(pid, {:preview_prefix, token, :current})
+      assert {:pending, ^token} = Call.call(pid, {:preview_prefix, token, :current})
       assert_receive {:counting, counting}
 
       case failure do
@@ -269,16 +270,16 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
                message =~ "could not count"
 
       # Nothing was kept, so the next preview counts again.
-      assert {:pending, _token} = GenServer.call(pid, {:preview_prefix, make_ref(), :current})
+      assert {:pending, _token} = Call.call(pid, {:preview_prefix, make_ref(), :current})
       assert_receive {:counting, _again}
     end
   end
 
   test "a second preview while one waits for its count is refused", %{tmp_dir: dir} do
     pid = start_apple(project(dir, "project", @rules), held_counter(self()))
-    assert {:pending, _token} = GenServer.call(pid, {:preview_prefix, make_ref(), :current})
+    assert {:pending, _token} = Call.call(pid, {:preview_prefix, make_ref(), :current})
 
     assert {:error, :prefix_transition_active} =
-             GenServer.call(pid, {:preview_prefix, make_ref(), :current})
+             Call.call(pid, {:preview_prefix, make_ref(), :current})
   end
 end

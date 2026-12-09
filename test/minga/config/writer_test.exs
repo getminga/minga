@@ -2,6 +2,7 @@ defmodule Minga.Config.WriterTest do
   use ExUnit.Case, async: true
 
   alias Minga.Config.Writer
+  alias Minga.Test.Call
 
   describe "GUI settings overlay" do
     test "writes explicit GUI values using the config DSL" do
@@ -79,7 +80,7 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.set_reloading(writer, true)
       assert :ok = Writer.persist(writer, :wrap, true)
       send(writer, :flush)
-      :sys.get_state(writer)
+      Call.state(writer)
 
       refute File.exists?(path)
 
@@ -87,7 +88,7 @@ defmodule Minga.Config.WriterTest do
       assert Writer.pending?(writer)
 
       send(writer, :flush)
-      :sys.get_state(writer)
+      Call.state(writer)
 
       content = File.read!(path)
       assert content =~ "set :wrap, true"

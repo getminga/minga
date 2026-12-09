@@ -9,6 +9,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Editing.Completion
+  alias Minga.Test.Call
   alias MingaEditor.CompletionHandling
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.CompletionTrigger
@@ -1326,7 +1327,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           }
         ])
 
-        :sys.get_state(Minga.Diagnostics)
+        Call.state(Minga.Diagnostics)
 
         for theme_name <- [:catppuccin_frappe, :astrodark, :catppuccin_latte] do
           theme = Theme.get!(theme_name)
@@ -1369,7 +1370,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       ])
 
       on_exit(fn -> Minga.Diagnostics.clear(:hover_test, uri) end)
-      :sys.get_state(Minga.Diagnostics)
+      Call.state(Minga.Diagnostics)
 
       local_only = CodeHoverWorkflow.open_cursor(state)
 
@@ -1502,7 +1503,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         ])
 
         on_exit(fn -> Minga.Diagnostics.clear(:hover_test, uri) end)
-        :sys.get_state(Minga.Diagnostics)
+        Call.state(Minga.Diagnostics)
 
         assert {:handled, focused} =
                  state |> CodeHoverWorkflow.open_cursor() |> Hover.handle_key(?K, 0)
@@ -2002,7 +2003,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       ])
 
       on_exit(fn -> Minga.Diagnostics.clear(:hover_test, uri) end)
-      :sys.get_state(Minga.Diagnostics)
+      Call.state(Minga.Diagnostics)
 
       outside = state |> point_at(0, 1) |> CodeHoverWorkflow.open_pointer()
       assert Runtime.state(outside.shell_runtime).hover_popup == nil

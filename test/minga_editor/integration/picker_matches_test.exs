@@ -7,6 +7,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
   alias Minga.Project.Root
   alias Minga.Project.SlowFileFind
   alias Minga.Session.Swap
+  alias Minga.Test.Call
   alias MingaEditor.{FocusOwner, Quickfix, ResultList, ResultListWorkflow}
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.RenderPipeline.FrameIntent
@@ -479,7 +480,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
   defp start_project(dir, files, opts \\ []) do
     {project, events} = activate_project(dir)
     Minga.Events.subscribe(:project_rebuilt, events)
-    %{rebuild_pid: worker} = :sys.get_state(project)
+    %{rebuild_pid: worker} = Call.state(project)
     :ok = SlowFileFind.complete(worker, {:ok, ["origin.txt" | files]})
     path = Project.workspace_root(project).path
 
@@ -510,7 +511,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
 
   defp export(ctx, list, content) do
     state =
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         {state, :ok} = ResultListWorkflow.export(state, list, content)
         state
       end)

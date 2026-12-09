@@ -4,6 +4,7 @@ defmodule MingaEditor.MouseTargetingTest do
   use ExUnit.Case, async: false
 
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Test.Call
   alias MingaEditor.Commands.Helpers
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Layout
@@ -297,11 +298,11 @@ defmodule MingaEditor.MouseTargetingTest do
         exit(:target_unavailable)
 
       {:"$gen_call", from, {:move_to, _position} = request} ->
-        GenServer.reply(from, GenServer.call(delegate, request))
+        GenServer.reply(from, Call.call(delegate, request))
         failing_buffer_proxy_loop(delegate, fail_on_move, move_count + 1)
 
       {:"$gen_call", from, request} ->
-        GenServer.reply(from, GenServer.call(delegate, request))
+        GenServer.reply(from, Call.call(delegate, request))
         failing_buffer_proxy_loop(delegate, fail_on_move, move_count)
 
       {:"$gen_cast", request} ->

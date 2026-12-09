@@ -7,6 +7,7 @@ defmodule MingaEditor.CompletionAsyncTest do
   alias Minga.Editing.Completion
   alias Minga.Editing.Completion.ProviderBatch
   alias Minga.Editing.Completion.Session, as: CompletionSession
+  alias Minga.Test.Call
   alias MingaEditor.CompletionHandling
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State.Buffers
@@ -642,7 +643,7 @@ defmodule MingaEditor.CompletionAsyncTest do
           end
 
         state =
-          :sys.replace_state(ctx.editor, fn state ->
+          Call.replace_state(ctx.editor, fn state ->
             payload =
               ModalWorkflow.new_completion_payload(state.shell_runtime.state.tab_bar.active_id,
                 completion: completion,
@@ -719,7 +720,7 @@ defmodule MingaEditor.CompletionAsyncTest do
 
   describe "(e) end-to-end through the live Editor handle_info" do
     defp inject_pending_completion(ctx, ref, client) do
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         owner = state.shell_runtime.state.tab_bar.active_id
         buffer = state.workspace.buffers.active
         version = Minga.Buffer.version(buffer)

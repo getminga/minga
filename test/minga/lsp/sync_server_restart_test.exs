@@ -13,6 +13,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
   alias Minga.LSP.RootDetector
   alias Minga.LSP.Supervisor, as: LSPSupervisor
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias Minga.Test.MockLSPServer
 
@@ -84,7 +85,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
 
       :ok = stop_supervised!(:sync_server)
       :ok = BufferProcess.insert_text(buffer, "a")
-      :sys.get_state(buffer)
+      Call.state(buffer)
       start_sync_server(sync)
       sync_server(sync)
 
@@ -211,7 +212,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
          sequence: sequence,
          delta: %Minga.Buffer.EditDelta{} = delta
        }) do
-    :sys.replace_state(sync.name, fn state ->
+    Call.replace_state(sync.name, fn state ->
       %{
         state
         | pending_changes: Map.put(state.pending_changes, buffer, {version, [{sequence, delta}]}),
@@ -263,17 +264,17 @@ defmodule Minga.LSP.SyncServerRestartTest do
   end
 
   defp sync_server(sync) do
-    :sys.get_state(sync.name)
+    Call.state(sync.name)
     :ok
   end
 
   # Flushes the debounced change now, then waits until the client wrote it to the server.
   defp flush_changes(sync, buffer, client) do
-    :sys.get_state(buffer)
+    Call.state(buffer)
     sync_server(sync)
     send(sync.name, {:flush_did_change, buffer})
     sync_server(sync)
-    :sys.get_state(client)
+    Call.state(client)
     :ok
   end
 

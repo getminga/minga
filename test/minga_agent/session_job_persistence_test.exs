@@ -1,6 +1,7 @@
 defmodule MingaAgent.SessionJobPersistenceTest do
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.ArtifactStores
   alias MingaAgent.ArtifactSupervisor
   alias MingaAgent.Session.JobLedger.Record
@@ -188,7 +189,7 @@ defmodule MingaAgent.SessionJobPersistenceTest do
   # seconds, so polling the record can hold the save off for longer than any deadline.
   defp flush_save(session) do
     send(session, :save_session)
-    _ = :sys.get_state(session)
+    _ = Call.state(session)
     :ok
   end
 

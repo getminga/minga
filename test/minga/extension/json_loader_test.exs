@@ -5,6 +5,7 @@ defmodule Minga.Extension.JsonLoaderTest do
   alias Minga.Extension.ArtifactAdmission
   alias Minga.Extension.ArtifactGenerationState
   alias Minga.Extension.JsonLoader
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -314,7 +315,7 @@ defmodule Minga.Extension.JsonLoaderTest do
              ArtifactAdmission.source_modules(unrelated_source, server: admission)
 
     assert {:ok, [^module_name]} = ArtifactAdmission.source_modules(source, server: admission)
-    assert :sys.get_state(admission).failed?
+    assert Call.state(admission).failed?
   end
 
   defp force_json_commit_failure(context, :unavailable) do

@@ -2,6 +2,7 @@ defmodule Minga.Config.OptionsVersionTest do
   use ExUnit.Case, async: true
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
 
   @policy [:agent_tool_permissions, :agent_tool_approval, :agent_destructive_tools]
 
@@ -48,7 +49,7 @@ defmodule Minga.Config.OptionsVersionTest do
 
   test "missing authority never borrows ordinary read defaults", %{server: server} do
     assert {:ok, _values, stamp} = Options.read_versioned(server, @policy)
-    table = GenServer.call(server, :table_name)
+    table = Call.call(server, :table_name)
     :ets.delete(table, :agent_tool_approval)
     assert Options.get(server, :agent_tool_approval) == Options.default(:agent_tool_approval)
     assert {:error, :options_unavailable} = Options.read_versioned(server, @policy)

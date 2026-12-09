@@ -12,6 +12,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
   use ExUnit.Case, async: false
 
+  alias Minga.Test.Call
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Session
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
@@ -199,7 +200,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
     @impl MingaAgent.Provider
-    def send_prompt(pid, _text), do: GenServer.call(pid, :send_prompt)
+    def send_prompt(pid, _text), do: Call.call(pid, :send_prompt)
 
     @impl MingaAgent.Provider
     def abort(pid, _request_id), do: GenServer.cast(pid, :abort)
@@ -340,7 +341,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
         assert result.shell_runtime.state.notice.message ==
                  "Credential commands must start at the beginning of the prompt."
 
-        :sys.get_state(session)
+        Call.state(session)
         refute_received {:stub_system_message, _, _}
       end
     end
@@ -1575,7 +1576,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
       state = source |> Conversations.open(resumed) |> AgentCommands.open_session(id)
       assert_receive {:capture_requested, ^session, _}
-      :ok = GenServer.call(session, {:release_capture, %{connection: connection}, []})
+      :ok = Call.call(session, {:release_capture, %{connection: connection}, []})
       state = collect_arrival(state, session)
 
       assert state.workspace.agent_ui.panel.model_name == "Restored Model"

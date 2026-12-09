@@ -20,6 +20,7 @@ defmodule Minga.Parser.ManagerTest do
   alias Minga.Parser.PortState
   alias Minga.Parser.Protocol
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
 
   describe "request_document_symbols/2" do
     test "returns no symbols without waiting when the parser port is unavailable" do
@@ -220,7 +221,7 @@ defmodule Minga.Parser.ManagerTest do
       refute_received {:request_sync_snapshot, _, ^manager, _}
 
       send_snapshot(manager, first, first_token, "defmodule First do\nend\n")
-      %{port: %{handle: port}, work: %{scheduler: scheduler}} = :sys.get_state(server)
+      %{port: %{handle: port}, work: %{scheduler: scheduler}} = Call.state(server)
       assert scheduler.active == first
       refute_received {:request_sync_snapshot, _, ^manager, _}
 
@@ -230,7 +231,7 @@ defmodule Minga.Parser.ManagerTest do
       assert_receive {:syntax_delivered, ^first,
                       {:result, {^generation, 1, _sequence}, {:line_spans, {}}}}
 
-      :sys.get_state(server)
+      Call.state(server)
       refute_received {:request_sync_snapshot, _, ^manager, _}
 
       send_parse_complete(manager, port, first_id, 1)
@@ -260,7 +261,7 @@ defmodule Minga.Parser.ManagerTest do
       id = Manager.buffer_id(buffer, server)
       assert_receive {:snapshot_requested, ^buffer, :full, manager, token}
       send_snapshot(manager, buffer, token, "x = ~H\"<p/>\"\n")
-      %{port: %{handle: port}} = :sys.get_state(server)
+      %{port: %{handle: port}} = Call.state(server)
 
       send_parse_line_spans(manager, port, id, 1)
 
@@ -372,7 +373,7 @@ defmodule Minga.Parser.ManagerTest do
       send_snapshot(manager, buffer, snapshot_token, content)
 
       # The write finds the Port closed and waits for its exit, which a real Port sends after its last answer.
-      :sys.get_state(server)
+      Call.state(server)
       refute_received {:minga_highlight, {:parser_restarted, _index, _buffers}}
       send(manager, {port, {:exit_status, 0}})
 
@@ -400,7 +401,7 @@ defmodule Minga.Parser.ManagerTest do
       assert_receive {:snapshot_requested, ^buffer, :full, manager, token}
       send_snapshot(manager, buffer, token, "defmodule Killed do\nend\n")
 
-      %{port: %{handle: port}, work: %{scheduler: scheduler}} = :sys.get_state(server)
+      %{port: %{handle: port}, work: %{scheduler: scheduler}} = Call.state(server)
       assert scheduler.active == buffer
 
       # The parse's line spans arrive, and the parser dies before its parse_complete.
@@ -418,7 +419,7 @@ defmodule Minga.Parser.ManagerTest do
       # The buffer is told it has no highlights, and it is not parsed again until it is registered again.
       assert_receive {:syntax_delivered, ^buffer, {:unavailable, _generation}}
 
-      :sys.get_state(server)
+      Call.state(server)
       refute_received {:snapshot_requested, ^buffer, _, _, _}
     end
 
@@ -434,13 +435,13 @@ defmodule Minga.Parser.ManagerTest do
       # The first program's parse settles, and nothing it published is left to mistake for the restart's.
       before = await_syntax(buffer, &(Syntax.parse_settled?(&1) and Syntax.line_store(&1) != nil))
       flush_syntax(buffer)
-      %{port: %{os_pid: first_os_pid}} = :sys.get_state(server)
+      %{port: %{os_pid: first_os_pid}} = Call.state(server)
 
       assert :ok = Manager.restart(server)
       assert Manager.buffer_id(buffer, server) == buffer_id
       assert Minga.Parser.Worker.resolve_buffer(buffer_id, server) == buffer
       assert_receive {:minga_highlight, {:parser_restarted, 0, _buffers}}
-      refute :sys.get_state(server).port.os_pid == first_os_pid
+      refute Call.state(server).port.os_pid == first_os_pid
 
       # The buffer first counts versions from 0 again, keeping its records, then takes the new program's result.
       reset = await_syntax(buffer, fn _syntax -> true end)
@@ -486,7 +487,7 @@ defmodule Minga.Parser.ManagerTest do
         Manager.register_buffer(stalled, %BufferConfig{language: "elixir"}, server: server)
 
       healthy = setup_buffer(server, "defmodule HealthyAfterTimeout do\nend\n")
-      scheduler = :sys.get_state(server).work.scheduler
+      scheduler = Call.state(server).work.scheduler
       token = scheduler.timeout_token
       send(server, {:parse_admission_timeout, stalled, token})
 
@@ -728,7 +729,7 @@ defmodule Minga.Parser.ManagerTest do
     port = Port.open({:spawn_executable, System.find_executable("cat")}, [:binary])
     Port.close(port)
 
-    :sys.replace_state(server, fn state ->
+    Call.replace_state(server, fn state ->
       :ok = PortLifecycle.close(state.port.handle)
       %{state | port: PortState.opened(state.port, port)}
     end)

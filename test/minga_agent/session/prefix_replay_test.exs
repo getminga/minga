@@ -2,6 +2,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias MingaAgent.Checklist
   alias MingaAgent.Credentials
   alias MingaAgent.DraftAttachment
@@ -88,7 +89,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
           Map.put(saved, :continuation, Continuation.mark_durable(historical))
         end
 
-      restored = Map.put(restored, :model_selection, GenServer.call(session, :model_selection))
+      restored = Map.put(restored, :model_selection, Call.call(session, :model_selection))
 
       assert :ok =
                SessionStore.save(restored, context.store_dir, artifact_runtime: context.runtime)
@@ -349,7 +350,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert_receive {:agent_event, ^session, {:error, _message}}
     assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
     record = Session.session_id(session)
-    assert :ok = Session.set_model(session, "openai:other-model")
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     assert Session.editor_snapshot(session).model_selection.route.model_id == "other-model"
     assert :ok = Session.send_prompt(session, "try again")
     await_idle(session)
@@ -469,7 +470,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
         provider_opts: [llm_client: client]
       )
 
-    assert :ok = Session.set_model(session, source.selection)
+    assert :ok = Session.set_model(session, source.selection, Call.timeout())
     file = ReqLLM.Message.ContentPart.file("%PDF-1.7\nfixture", "notes.pdf", "application/pdf")
 
     assert :ok =
@@ -487,7 +488,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, before_record} =
              SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
 
-    assert {:error, reason} = Session.set_model(session, incompatible.selection)
+    assert {:error, reason} = Session.set_model(session, incompatible.selection, Call.timeout())
     assert reason =~ "application/pdf"
     assert Session.editor_snapshot(session).model_selection == before_selection
     assert Session.messages(session) == before_messages
@@ -498,7 +499,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert rejected_record.model_selection == before_record.model_selection
     assert rejected_record.continuation == before_record.continuation
 
-    assert :ok = Session.set_model(session, compatible.selection)
+    assert :ok = Session.set_model(session, compatible.selection, Call.timeout())
     assert :ok = Session.send_prompt(session, "continue on the compatible model")
     await_idle(session)
     assert_receive {:transport_request, 2, messages, _options}
@@ -509,7 +510,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     assert Enum.any?(saved.continuation.messages, &(file in &1.content))
 
-    assert :ok = Session.set_model(session, router.selection)
+    assert :ok = Session.set_model(session, router.selection, Call.timeout())
 
     for prompt <- ["continue with OpenRouter", "keep the document on the next turn"] do
       assert :ok = Session.send_prompt(session, prompt)
@@ -540,8 +541,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
        context do
     session = start_session(context, tool_call?: false)
     provider = Session.get_provider(session)
-    %{prefix_preview_timeout: timeout} = :sys.get_state(session)
-    :sys.replace_state(session, &%{&1 | prefix_preview_timeout: 0})
+    %{prefix_preview_timeout: timeout} = Call.state(session)
+    Call.replace_state(session, &%{&1 | prefix_preview_timeout: 0})
     :ok = :sys.suspend(provider)
 
     try do
@@ -551,8 +552,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       :sys.resume(provider)
     end
 
-    :sys.replace_state(session, &%{&1 | prefix_preview_timeout: timeout})
-    assert :ok = Session.set_model(session, "openai:other-model")
+    Call.replace_state(session, &%{&1 | prefix_preview_timeout: timeout})
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     assert Session.editor_snapshot(session).model_selection.route.model_id == "other-model"
     assert Session.get_provider(session) == provider
   end
@@ -571,13 +572,13 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       Enum.find_index(Session.messages(session), &match?({:assistant, "finished"}, &1))
 
     assert {:ok, _message} = Session.branch_at(session, first_answer)
-    assert :ok = Session.set_model(session, "openai:other-model")
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     current = Session.messages(session)
     assert {:error, message} = Session.switch_branch(session, 0)
     assert message =~ "another model"
     assert Session.messages(session) == current
     assert Session.editor_snapshot(session).model_selection.route.model_id == "other-model"
-    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol")
+    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
     assert :ok = Session.switch_branch(session, 0)
     assert :ok = Session.send_prompt(session, "third")
     await_idle(session)
@@ -665,18 +666,18 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert_receive {:agent_event, ^session, {:error, _message}}
     # This assertion checks the provider lifecycle's owned timer, not editor presentation state.
     {timer, token} =
-      :sys.get_state(session).provider |> MingaAgent.Session.ProviderLifecycle.retry_timer()
+      Call.state(session).provider |> MingaAgent.Session.ProviderLifecycle.retry_timer()
 
     directory = SessionStore.sessions_dir(context.store_dir)
     File.mkdir_p!(Path.dirname(directory))
     File.write!(directory, "blocked fixture directory")
-    assert {:error, _reason} = Session.set_model(session, "openai:other-model")
+    assert {:error, _reason} = Session.set_model(session, "openai:other-model", Call.timeout())
     assert is_integer(Process.read_timer(timer))
     assert Session.editor_snapshot(session).model_selection.route.model_id == "gpt-6.1-sol"
     assert :ok = File.rm(directory)
     send(session, {:start_provider, token})
     assert is_pid(Session.get_provider(session))
-    assert :ok = Session.set_model(session, "openai:other-model")
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     assert Session.editor_snapshot(session).model_selection.route.model_id == "other-model"
   end
 
@@ -751,7 +752,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     session = start_session(context, provider_opts: [llm_client: client])
     assert :ok = Session.send_prompt(session, "inspect the project")
     await_done(session)
-    assert :ok = Session.set_model(session, "anthropic:target-model")
+    assert :ok = Session.set_model(session, "anthropic:target-model", Call.timeout())
     assert Session.editor_snapshot(session).model_selection.route.request_provider == :anthropic
     assert :ok = Session.send_prompt(session, "continue with Anthropic")
     await_idle(session)
@@ -789,7 +790,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, saved} =
              SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
 
-    assert :ok = Session.set_model(session, "openai:other-model")
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     assert Session.editor_snapshot(session).model_selection.route.model_id == "other-model"
     assert Session.session_id(session) == record
 
@@ -1314,7 +1315,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     ui = UIState.project_draft_save(ui, DraftSave.loaded(draft_save, 1, marker, saved))
     refused = Conversations.open(refused, Conversation.attach(Conversation.new(id, ui), session))
 
-    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol")
+    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
     final = refused |> Drawer.run(:tasks_retry) |> first_task_reply()
     assert final.agent_connection.session_follow_ups == %{}
     assert {:ok, %{ui: settled}} = Conversations.fetch(final, id)
@@ -1381,7 +1382,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, 1, saved} = SessionStore.read_presentation(id, context.store_dir, opts)
     refute_received {:transport_request, _, _, _}
 
-    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol")
+    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
     assert {:ok, ui} = PromptBuffer.restore_draft(UIState.new(), saved)
     buffer = ui.panel.prompt_buffer
     marker = Minga.Buffer.inspection_marker(buffer)
@@ -1590,7 +1591,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       assert {:ok, 1, %DraftSnapshot{attachments: [attachment]} = saved} =
                SessionStore.read_presentation(id, context.store_dir, opts)
 
-      assert :ok = Session.set_model(session, "openai:gpt-6.1-sol")
+      assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
       assert {:ok, ui} = PromptBuffer.restore_draft(UIState.new(), saved)
       buffer = ui.panel.prompt_buffer
       marker = Minga.Buffer.inspection_marker(buffer)

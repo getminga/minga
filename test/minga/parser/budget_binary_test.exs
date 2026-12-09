@@ -14,6 +14,7 @@ defmodule Minga.Parser.BudgetBinaryTest do
   alias Minga.Parser.BufferRegistration
   alias Minga.Parser.BufferRegistry
   alias Minga.Parser.Manager
+  alias Minga.Test.Call
 
   @moduletag :parser_binary
   @moduletag timeout: 120_000
@@ -42,7 +43,7 @@ defmodule Minga.Parser.BudgetBinaryTest do
   test "a buffer over its parse budget loses its colors alone, with no restart, and an edit does not retry it",
        %{events: events} do
     server = start_manager(events, parse_budget_ms: @budget_ms)
-    %{port: %{os_pid: os_pid}} = :sys.get_state(server)
+    %{port: %{os_pid: os_pid}} = Call.state(server)
     json = %BufferConfig{language: "json"}
 
     good = start_buffer(events, @healthy_json)
@@ -61,7 +62,7 @@ defmodule Minga.Parser.BudgetBinaryTest do
 
     # The good buffer is parsed next, from its edit, by the same process: nothing restarted.
     assert_highlighted(good)
-    assert %{port: %{os_pid: ^os_pid}} = :sys.get_state(server)
+    assert %{port: %{os_pid: ^os_pid}} = Call.state(server)
     refute_received {:minga_highlight, {:parser_crashed, _index, _buffers}}
     refute_received {:minga_highlight, {:parser_restarted, _index, _buffers}}
     assert syntax_off?(server, bad)
@@ -75,7 +76,7 @@ defmodule Minga.Parser.BudgetBinaryTest do
     # Wait for the broadcast to reach all subscribers, then drain any snapshot round trip through the parser.
     assert_receive {:minga_event, :buffer_changed, %Events.BufferChangedEvent{buffer: ^bad}}
     _ = Minga.Buffer.syntax(bad)
-    _ = :sys.get_state(server)
+    _ = Call.state(server)
     _ = Minga.Buffer.syntax(bad)
     assert units_written(server) == written_before
     assert syntax_off?(server, bad)
@@ -87,13 +88,13 @@ defmodule Minga.Parser.BudgetBinaryTest do
     _ = Manager.register_buffer(bad, json, server: server, label: "deep.json")
     assert_highlighted(bad)
     refute syntax_off?(server, bad)
-    assert %{port: %{os_pid: ^os_pid}} = :sys.get_state(server)
+    assert %{port: %{os_pid: ^os_pid}} = Call.state(server)
   end
 
   test "requests and snippets over their budgets are answered at once, never refused, and the parser keeps going",
        %{events: events} do
     server = start_manager(events, request_budget_ms: 1, snippet_budget_ms: 1)
-    %{port: %{os_pid: os_pid}} = :sys.get_state(server)
+    %{port: %{os_pid: os_pid}} = Call.state(server)
 
     big = start_buffer(events, big_elixir(2_000))
 
@@ -126,7 +127,7 @@ defmodule Minga.Parser.BudgetBinaryTest do
     # The parser that stopped all of that is the one that parses the next edit.
     :ok = Minga.Buffer.apply_edit(big, 0, 0, 0, 0, "# edited\n")
     assert_highlighted(big)
-    assert %{port: %{os_pid: ^os_pid}} = :sys.get_state(server)
+    assert %{port: %{os_pid: ^os_pid}} = Call.state(server)
     refute_received {:minga_highlight, {:parser_crashed, _index, _buffers}}
     refute syntax_off?(server, big)
   end
@@ -189,10 +190,10 @@ defmodule Minga.Parser.BudgetBinaryTest do
 
   # Every unit of work written to the parser takes the next barrier ID.
   defp units_written(server),
-    do: Minga.Parser.InFlight.next_id(:sys.get_state(server).work.in_flight)
+    do: Minga.Parser.InFlight.next_id(Call.state(server).work.in_flight)
 
   defp syntax_off?(server, buffer) do
-    {:ok, registration} = BufferRegistry.fetch(:sys.get_state(server).work.buffers, buffer)
+    {:ok, registration} = BufferRegistry.fetch(Call.state(server).work.buffers, buffer)
     BufferRegistration.syntax_off?(registration)
   end
 end

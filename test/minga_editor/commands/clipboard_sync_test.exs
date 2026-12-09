@@ -15,6 +15,7 @@ defmodule MingaEditor.Commands.ClipboardSyncTest do
 
   import Hammox
 
+  alias Minga.Test.Call
   alias MingaEditor.Session.State, as: SessionState
   alias Minga.Config.Options
   alias MingaEditor.Commands.Helpers
@@ -57,7 +58,7 @@ defmodule MingaEditor.Commands.ClipboardSyncTest do
   defp wait_for_settlement(worker) do
     monitor = Process.monitor(worker)
     assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
-    :sys.get_state(Minga.Test.ClipboardFixture.server())
+    Call.state(Minga.Test.ClipboardFixture.server())
   end
 
   for {first_result, expected_clipboard} <- [{:ok, "FIRST"}, {{:error, :denied}, "PREVIOUS"}] do

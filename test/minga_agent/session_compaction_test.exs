@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionCompactionTest do
 
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Compaction
   alias MingaAgent.Session.Outcome
   alias ReqLLM.Context
@@ -86,7 +87,7 @@ defmodule MingaAgent.SessionCompactionTest do
     flush_summary_requests()
     overflow(session)
     assert_receive {:agent_event, _, {:status_changed, :error}}
-    :sys.get_state(session)
+    Call.state(session)
     refute_received {:summary_request, _messages}
     refute_received {:continuation_request, _request}
 
@@ -130,7 +131,7 @@ defmodule MingaAgent.SessionCompactionTest do
     overflow(session)
 
     assert_receive {:summary_request, _messages}
-    :sys.get_state(session)
+    Call.state(session)
     refute_received {:continuation_request, _request}
 
     assert continuation_messages(session) == before ++ [Context.user("overflowing #{@padding}")]
@@ -223,7 +224,7 @@ defmodule MingaAgent.SessionCompactionTest do
     monitor = Process.monitor(worker)
     send(worker, {:release_summary, "late summary"})
     assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
-    :sys.get_state(session)
+    Call.state(session)
     assert continuation_messages(session) == fresh
     refute Enum.any?(continuation_messages(session), &Compaction.entry/1)
   end
@@ -233,7 +234,7 @@ defmodule MingaAgent.SessionCompactionTest do
     selection = MingaAgent.Test.ModelSelectionFixture.selection(request_provider: :openai_codex)
     provider_compaction = provider_compaction(selection)
     session = start_session(ctx, server_compaction: {:ok, provider_compaction})
-    :sys.replace_state(session, &%{&1 | model_selection: selection})
+    Call.replace_state(session, &%{&1 | model_selection: selection})
     for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
     before = continuation_messages(session)
     estimate_before = Session.context_usage(session).tokens
@@ -296,7 +297,7 @@ defmodule MingaAgent.SessionCompactionTest do
         limits: %{context: window, input: nil, output: 1_000, request_output: 1_000}
       )
 
-    :sys.replace_state(session, &%{&1 | model_selection: selection})
+    Call.replace_state(session, &%{&1 | model_selection: selection})
   end
 
   defp start_session(ctx, provider_opts \\ []) do
@@ -340,7 +341,7 @@ defmodule MingaAgent.SessionCompactionTest do
     end
   end
 
-  defp continuation_messages(session), do: :sys.get_state(session).continuation.messages
+  defp continuation_messages(session), do: Call.state(session).continuation.messages
 
   defp provider_compaction(selection) do
     part =

@@ -1,6 +1,7 @@
 defmodule MingaAgent.SessionRecoveryTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias Minga.Test.StubProvider
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
@@ -191,7 +192,7 @@ defmodule MingaAgent.SessionRecoveryTest do
 
     @impl MingaAgent.Provider
     def working_folder(pid) do
-      %{test_pid: test_pid} = :sys.get_state(pid)
+      %{test_pid: test_pid} = Call.state(pid)
       send(test_pid, {:provider_attachment_paused, pid})
 
       receive do
@@ -276,13 +277,13 @@ defmodule MingaAgent.SessionRecoveryTest do
     assert {:error, :credentials_not_configured} = Session.send_prompt(session, "draft prompt")
 
     assert {:error, message} =
-             Session.set_model(session, "anthropic:claude-sonnet-4-20250514")
+             Session.set_model(session, "anthropic:claude-sonnet-4-20250514", Call.timeout())
 
     assert message =~ "Credential profile"
     assert Session.get_provider(session) == nil
 
     Agent.update(checker, fn _configured? -> true end)
-    assert :ok = Session.set_model(session, "anthropic:claude-sonnet-4-20250514")
+    assert :ok = Session.set_model(session, "anthropic:claude-sonnet-4-20250514", Call.timeout())
     assert Session.editor_snapshot(session).credential_readiness == :configured
     assert {:ok, selected} = Native.get_state(Session.get_provider(session))
     assert selected.model_selection.credential.provider == "anthropic"
@@ -406,7 +407,9 @@ defmodule MingaAgent.SessionRecoveryTest do
         credentials_configured_fn: credentials_configured_fn
       )
 
-    assert {:error, message} = Session.set_model(session, "anthropic:claude-sonnet-4-20250514")
+    assert {:error, message} =
+             Session.set_model(session, "anthropic:claude-sonnet-4-20250514", Call.timeout())
+
     assert message =~ "Native provider"
   end
 
@@ -927,7 +930,7 @@ defmodule MingaAgent.SessionRecoveryTest do
          credentials_snapshot_fn: fn -> Agent.get(snapshot, & &1) end}
       )
 
-    :sys.get_state(session)
+    Call.state(session)
     assert Session.get_provider(session) == nil
     Agent.update(snapshot, fn _old -> ready_snapshot end)
 

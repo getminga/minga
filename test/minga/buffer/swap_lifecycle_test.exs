@@ -9,6 +9,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
   alias Minga.Session.ControllableSwapBackend
   alias Minga.Session.Swap
   alias Minga.Session.Swap.Recovery
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -22,7 +23,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
 
     :ok = BufferProcess.replace_content(buffer, "newest dirty content")
     send(buffer, :write_swap)
-    :sys.get_state(buffer)
+    Call.state(buffer)
 
     refute_receive {:swap_prepare, _worker, _generation, ^path, "newest dirty content"}, 0
 
@@ -161,7 +162,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
 
     :ok = BufferProcess.replace_content(buffer, "recovered dirty content")
     send(buffer, :write_swap)
-    :sys.get_state(buffer)
+    Call.state(buffer)
 
     failed_monitor = Process.monitor(failed_worker)
     Process.exit(failed_worker, :kill)
@@ -285,7 +286,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     {obsolete_worker, obsolete_generation} = trigger_swap(buffer, path, "obsolete content")
     :ok = BufferProcess.replace_content(buffer, "current content")
     send(buffer, :write_swap)
-    :sys.get_state(buffer)
+    Call.state(buffer)
 
     release_prepare(obsolete_worker, obsolete_generation, discard: {:error, :injected_discard})
 
@@ -349,7 +350,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
 
   defp trigger_swap(buffer, path, content) do
     send(buffer, :write_swap)
-    :sys.get_state(buffer)
+    Call.state(buffer)
     assert_receive {:swap_prepare, worker, generation, ^path, ^content}
     {worker, generation}
   end
@@ -369,7 +370,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
 
   defp drive_swap_timer(buffer, token) do
     send(buffer, {:write_swap, token})
-    :sys.get_state(buffer)
+    Call.state(buffer)
     :ok
   end
 

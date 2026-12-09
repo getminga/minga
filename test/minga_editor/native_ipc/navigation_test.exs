@@ -2,6 +2,7 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
+  alias Minga.Test.Call
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.NativeIPC.Identity
@@ -317,7 +318,7 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
       })
 
     assert {:error, :stale_revision} = Navigation.apply(state, identity, command)
-    assert GenServer.call(buffer, :cursor) == {0, 0}
+    assert Call.call(buffer, :cursor) == {0, 0}
     assert state.workspace.windows.active == 1
     assert current_tab_bar(state).active_id == 1
     refute_receive :precommit_highlight_effect

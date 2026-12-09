@@ -6,6 +6,7 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
   alias Minga.Events
   alias Minga.LSP.Client
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
   alias Minga.Test.MockLSPServer
   alias MingaEditor.Commands.Formatting
   alias MingaEditor.Handlers.LspEventHandler
@@ -57,7 +58,7 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
       Buffer.text_snapshot(buffer)
     )
 
-    :sys.get_state(client)
+    Call.state(client)
     %{events: events, buffer: buffer, client: client, path: path, original: original}
   end
 
@@ -136,7 +137,7 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
     # still exists at the language server until its close notification arrives.
     new_uri = SyncServer.path_to_uri(new_path)
     Client.did_open(client, new_uri, "plaintext", buffer, Buffer.text_snapshot(buffer))
-    :sys.get_state(client)
+    Call.state(client)
 
     assert {:error, :stale_document} =
              SyncServer.request_document(

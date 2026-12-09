@@ -8,6 +8,7 @@ defmodule Minga.Test.ConformanceCase do
   use ExUnit.CaseTemplate
 
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Test.Call
   alias Minga.Test.EditorCase
   alias Minga.Test.NeovimOracle
   alias MingaEditor.State.Registers
@@ -80,7 +81,7 @@ defmodule Minga.Test.ConformanceCase do
       {:macro, setup} when is_map(setup) ->
         alias MingaEditor.MacroRecorder
 
-        :sys.replace_state(ctx.editor, fn st ->
+        Call.replace_state(ctx.editor, fn st ->
           populated =
             Enum.reduce(setup, st.workspace.editing.macro_recorder, fn {name, content}, acc ->
               keys = for <<cp::utf8 <- content>>, do: {cp, 0}
@@ -100,7 +101,7 @@ defmodule Minga.Test.ConformanceCase do
             Registers.put(acc, name, content)
           end)
 
-        :sys.replace_state(ctx.editor, fn st ->
+        Call.replace_state(ctx.editor, fn st ->
           editing = MingaEditor.VimState.set_registers(st.workspace.editing, populated)
           %{st | workspace: MingaEditor.Session.State.set_editing(st.workspace, editing)}
         end)

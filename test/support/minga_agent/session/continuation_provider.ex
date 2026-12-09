@@ -4,6 +4,7 @@ defmodule Minga.Test.SessionContinuationProvider do
   @behaviour MingaAgent.Provider
   use GenServer
 
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias MingaAgent.Session.Outcome
   alias MingaAgent.Session.Request
@@ -15,44 +16,44 @@ defmodule Minga.Test.SessionContinuationProvider do
 
   @impl MingaAgent.Provider
   @spec send_prompt(GenServer.server(), Request.t()) :: :ok
-  def send_prompt(pid, %Request{} = request), do: GenServer.call(pid, {:send_prompt, request})
+  def send_prompt(pid, %Request{} = request), do: Call.call(pid, {:send_prompt, request})
 
   # The summary is `opts[:summary]` (default "test summary"), `{:error, reason}`, or `:hold`; each summary
   # request is reported to the test as `{:summary_request, messages}`.
   @impl MingaAgent.Provider
   @spec compaction_summarizer(GenServer.server()) ::
           {:ok, MingaAgent.Compaction.summarize_fn()}
-  def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
+  def compaction_summarizer(pid), do: Call.call(pid, :compaction_summarizer)
 
   # `opts[:server_compaction]` is `{:ok, message}` or `{:error, reason}`; without it the route has no
   # server compaction. Each request is reported as `{:server_compaction_request, messages}`.
   @impl MingaAgent.Provider
   @spec server_compactor(GenServer.server()) :: {:ok, function()} | {:error, :unsupported}
-  def server_compactor(pid), do: GenServer.call(pid, :server_compactor)
+  def server_compactor(pid), do: Call.call(pid, :server_compactor)
 
   @impl MingaAgent.Provider
   @spec continue(GenServer.server(), Request.t()) :: :ok
-  def continue(pid, %Request{} = request), do: GenServer.call(pid, {:send_prompt, request})
+  def continue(pid, %Request{} = request), do: Call.call(pid, {:send_prompt, request})
 
   @impl MingaAgent.Provider
   @spec abort(GenServer.server(), String.t()) :: :ok
-  def abort(pid, _request_id), do: GenServer.call(pid, :abort)
+  def abort(pid, _request_id), do: Call.call(pid, :abort)
 
   @impl MingaAgent.Provider
   @spec new_session(GenServer.server()) :: :ok
-  def new_session(pid), do: GenServer.call(pid, :new_session)
+  def new_session(pid), do: Call.call(pid, :new_session)
 
   @impl MingaAgent.Provider
   @spec get_state(GenServer.server()) :: {:ok, map()}
-  def get_state(pid), do: GenServer.call(pid, :get_state)
+  def get_state(pid), do: Call.call(pid, :get_state)
 
   @impl MingaAgent.Provider
   @spec set_model(GenServer.server(), String.t()) :: :ok | {:error, term()}
-  def set_model(pid, model), do: GenServer.call(pid, {:set_model, model})
+  def set_model(pid, model), do: Call.call(pid, {:set_model, model})
 
   @spec complete(GenServer.server(), Request.t(), [ReqLLM.Message.t()]) :: :ok
   def complete(pid, %Request{} = request, messages) when is_list(messages) do
-    GenServer.call(pid, {:complete, request, messages})
+    Call.call(pid, {:complete, request, messages})
   end
 
   @impl GenServer

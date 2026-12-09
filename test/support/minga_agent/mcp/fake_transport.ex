@@ -5,6 +5,7 @@ defmodule MingaAgent.MCP.FakeTransport do
 
   use GenServer
 
+  alias Minga.Test.Call
   alias MingaAgent.MCP.ServerConfig
 
   @type state :: %{
@@ -38,7 +39,7 @@ defmodule MingaAgent.MCP.FakeTransport do
   @impl MingaAgent.MCP.Transport
   @spec notify(pid(), map()) :: :ok
   def notify(pid, message) when is_pid(pid) do
-    GenServer.call(pid, {:notify, message})
+    Call.call(pid, {:notify, message})
   end
 
   @impl MingaAgent.MCP.Transport
@@ -56,7 +57,7 @@ defmodule MingaAgent.MCP.FakeTransport do
   def handle_transport_info(_message, pid), do: {:ok, pid}
 
   @spec crash(pid()) :: :ok
-  def crash(pid), do: GenServer.call(pid, :crash)
+  def crash(pid), do: Call.call(pid, :crash)
 
   @impl GenServer
   @spec init({String.t(), pid(), keyword()}) :: {:ok, state()}

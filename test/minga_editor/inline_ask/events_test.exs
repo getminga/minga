@@ -3,6 +3,7 @@ defmodule MingaEditor.InlineAsk.EventsTest do
   use ExUnit.Case, async: false
 
   alias Minga.Project.FileRef
+  alias Minga.Test.Call
   alias MingaAgent.Session
   alias MingaAgent.SessionManager
   alias MingaEditor.InlineAsk.Events
@@ -68,7 +69,7 @@ defmodule MingaEditor.InlineAsk.EventsTest do
         id: {:inline_events_session, make_ref()}
       )
 
-    :sys.get_state(session)
+    Call.state(session)
     Session.seed_messages(session, [{:assistant, "final answer"}])
     {state, buffer} = state_with_ask(session)
 

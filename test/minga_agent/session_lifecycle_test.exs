@@ -1,6 +1,7 @@
 defmodule MingaAgent.SessionLifecycleTest do
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.Session.SubscriberLifecycle
 
@@ -307,7 +308,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.enter_plan(session)
       assert :ok = Session.send_prompt(session, "start plan turn")
       send_provider_event(session, %Event.AgentStart{})
-      :sys.get_state(session)
+      Call.state(session)
 
       assert reclaim_timer(session) == nil
       ref = Process.monitor(session)
@@ -351,7 +352,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       ref = Process.monitor(session)
 
       send(session, :save_session)
-      state = :sys.get_state(session)
+      state = Call.state(session)
 
       assert state.persistence.timer != nil
       assert state.persistence.retry_count == 1
@@ -624,7 +625,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       messages_before = Session.messages(session)
       assert Enum.count(messages_before) >= 3
 
-      assert {:error, message} = Session.set_model(session, "openai:gpt-4o")
+      assert {:error, message} = Session.set_model(session, "openai:gpt-4o", Call.timeout())
       assert message =~ "Native provider"
 
       messages_after = Session.messages(session)
@@ -759,7 +760,7 @@ defmodule MingaAgent.SessionLifecycleTest do
   # ── Queue API ──────────────────────────────────────────────────────────────
   defp reclaim_timer(session) do
     session
-    |> :sys.get_state()
+    |> Call.state()
     |> Map.fetch!(:subscriber_lifecycle)
     |> SubscriberLifecycle.reclaim_timer()
   end

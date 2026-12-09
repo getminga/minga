@@ -12,6 +12,7 @@ defmodule Minga.Extension.CompileCacheTest do
   alias Minga.Extension.ArtifactGenerationState
   alias Minga.Extension.ArtifactInventory
   alias Minga.Extension.CompileCache
+  alias Minga.Test.Call
   alias Minga.Test.ProcessTreeSignal
 
   setup do
@@ -951,7 +952,7 @@ defmodule Minga.Extension.CompileCacheTest do
     assert Path.wildcard(Path.join(context.cache, "**/*.beam")) == prior_beams
     assert {:ok, [^prior]} = ArtifactAdmission.source_modules(prior_source, server: admission)
     assert {:ok, [^attempt]} = ArtifactAdmission.source_modules(attempt_source, server: admission)
-    assert :sys.get_state(admission).failed?
+    assert Call.state(admission).failed?
   end
 
   defp force_commit_failure(context, :unavailable) do

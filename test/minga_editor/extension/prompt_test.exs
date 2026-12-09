@@ -4,6 +4,7 @@ defmodule MingaEditor.Extension.PromptTest do
   alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.CodeLease
   alias Minga.Extension.InvocationContext
+  alias Minga.Test.Call
   alias MingaEditor.Extension.EditorAPI
   alias MingaEditor.Extension.Prompt
   alias MingaEditor.Extension.SourceFinalizer
@@ -217,7 +218,7 @@ defmodule MingaEditor.Extension.PromptTest do
   end
 
   defp present(ctx, source, kind, handler, args, opts) do
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       {:ok, opened} = invoke(state, source, kind, handler, args, opts)
       opened
     end)

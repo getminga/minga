@@ -27,6 +27,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   alias Minga.Distribution.ConnectionManager
   alias Minga.Distribution.Events.{NodeConnectedEvent, NodeDisconnectedEvent}
   alias Minga.Session.{BufferEntry, Pane, Snapshot}
+  alias Minga.Test.Call
   alias Minga.Test.ReceiveTrace
   alias MingaEditor.Agent.ConversationRestore
   alias MingaEditor.Effect.{Outcome, Policy, Request}
@@ -592,7 +593,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:ok, driver} = Attachment.start(editor.editor, id, session)
 
     state =
-      :sys.replace_state(editor.editor, fn state ->
+      Call.replace_state(editor.editor, fn state ->
         window = Windows.active_struct(state.workspace.windows)
         {remote, []} = Remote.begin_attach(state.remote, request)
 
@@ -617,7 +618,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     }
 
     state =
-      :sys.replace_state(
+      Call.replace_state(
         editor.editor,
         &EventDispatcher.dispatch(&1, :node_disconnected, event, nil)
       )
@@ -631,10 +632,10 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       connected_at: DateTime.utc_now()
     }
 
-    :sys.replace_state(editor.editor, &EventDispatcher.dispatch(&1, :node_connected, event, nil))
+    Call.replace_state(editor.editor, &EventDispatcher.dispatch(&1, :node_connected, event, nil))
 
     assert {:error, :stale_attachment} =
-             GenServer.call(
+             Call.call(
                editor.editor,
                {:stage_remote_attachment, request, {"fixture", id, session, driver}, nil}
              )
@@ -651,7 +652,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     assert :ok = Attachment.retire(driver)
 
-    :sys.replace_state(
+    Call.replace_state(
       editor.editor,
       &ConversationRestore.schedule_remote(&1, key, session, token, 0)
     )
@@ -675,8 +676,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     editor = start_editor("ordinary source\n", rendering: :disabled)
     key = {id, "fixture"}
     open = &ConversationRestore.schedule_remote(&1, key, session, token, 0)
-    :sys.replace_state(editor.editor, &pause_at_stage(&1, open, session))
-    driver = pending_driver(:sys.get_state(editor.editor), id)
+    Call.replace_state(editor.editor, &pause_at_stage(&1, open, session))
+    driver = pending_driver(Call.state(editor.editor), id)
     await_broker_request(editor, session, driver.pid)
     %{pid: retired} = driver
     monitor = Process.monitor(retired)
@@ -689,7 +690,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     }
 
     try do
-      :sys.replace_state(
+      Call.replace_state(
         editor.editor,
         &EventDispatcher.dispatch(&1, :node_disconnected, disconnect, nil)
       )
@@ -713,7 +714,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       connected_at: DateTime.utc_now()
     }
 
-    :sys.replace_state(
+    Call.replace_state(
       editor.editor,
       &EventDispatcher.dispatch(&1, :node_connected, connect, nil)
     )
@@ -723,7 +724,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       message: "expected the Session to consume the retired endpoint's monitor"
     )
 
-    :sys.replace_state(editor.editor, open)
+    Call.replace_state(editor.editor, open)
 
     current =
       wait_until(editor, &(Conversations.focused_id(&1) == id),
@@ -818,11 +819,11 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     endpoint =
       try do
-        :sys.replace_state(editor.editor, &pause_at_stage(&1, open, session))
+        Call.replace_state(editor.editor, &pause_at_stage(&1, open, session))
         first = pending_editor_endpoint(editor, id, nil)
         await_broker_request(editor, session, first)
 
-        :sys.replace_state(editor.editor, &ConversationRestore.schedule(&1, key, "new-call", nil))
+        Call.replace_state(editor.editor, &ConversationRestore.schedule(&1, key, "new-call", nil))
         assert [^first] = broker_requests(session)
         first
       after
@@ -847,13 +848,13 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     state = send_keys_sync(editor, "q")
     assert Buffer.cursor(state.workspace.buffers.active) == {1, 0}
 
-    :sys.replace_state(
+    Call.replace_state(
       editor.editor,
       &MingaEditor.Commands.AgentSession.detach_current_remote_session/1
     )
 
     assert nil == Session.subscriber_role(session, endpoint)
-    :sys.replace_state(editor.editor, &ConversationRestore.schedule(&1, key, nil, nil))
+    Call.replace_state(editor.editor, &ConversationRestore.schedule(&1, key, nil, nil))
 
     state =
       wait_until(
@@ -885,7 +886,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       editor = start_editor("ordinary source\nsecond line\n", rendering: :disabled)
       key = {id, "fixture"}
       open = &ConversationRestore.schedule_remote(&1, key, session, token, 0)
-      :sys.replace_state(editor.editor, &pause_at_stage(&1, open, session))
+      Call.replace_state(editor.editor, &pause_at_stage(&1, open, session))
 
       {endpoint, withdrawn} =
         try do
@@ -893,7 +894,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
           await_broker_request(editor, session, endpoint)
 
           if via == :detach do
-            :sys.replace_state(
+            Call.replace_state(
               editor.editor,
               &MingaEditor.Commands.AgentSession.detach_current_remote_session/1
             )
@@ -903,7 +904,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
             assert :ok = MingaEditor.open_file(editor.editor, source)
           end
 
-          blocked = :sys.replace_state(editor.editor, open)
+          blocked = Call.replace_state(editor.editor, open)
 
           assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(blocked) ==
                    "That conversation is unavailable"
@@ -911,7 +912,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
           assert Conversations.focused_id(blocked) == nil
           assert [^endpoint] = broker_requests(session)
 
-          :sys.replace_state(editor.editor, fn state ->
+          Call.replace_state(editor.editor, fn state ->
             ConversationRestore.schedule_remote(
               state,
               {other, "fixture"},
@@ -925,7 +926,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
             message: "expected the unrelated peer conversation to remain available"
           )
 
-          {endpoint, pending_driver(:sys.get_state(editor.editor), id)}
+          {endpoint, pending_driver(Call.state(editor.editor), id)}
         after
           :ok = :sys.resume(session)
         end
@@ -944,7 +945,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
       assert {:error, :not_driver} = SessionClient.drive(withdrawn, {:composer, :read})
 
-      :sys.replace_state(editor.editor, open)
+      Call.replace_state(editor.editor, open)
 
       current =
         wait_until(editor, &(Conversations.focused_id(&1) == id),
@@ -977,7 +978,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     {entry, replay} = ConversationRestore.remote_attachment(id, "fixture", session, 0, attached)
     result = Outcome.completed(request, {Conversation.set_remote_driver(entry, driver), replay})
 
-    :sys.replace_state(editor.editor, fn state ->
+    Call.replace_state(editor.editor, fn state ->
       state = stage_attachment(state, request, driver)
       attachment_ref = {request.resource, request.id}
 
@@ -998,7 +999,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     # endpoint's actual attachment deadline.
     assert_receive {:DOWN, ^monitor, :process, ^endpoint, :normal}
 
-    :sys.replace_state(
+    Call.replace_state(
       editor.editor,
       &ConversationRestore.schedule_remote(&1, key, session, token, 0)
     )
@@ -1025,7 +1026,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     refute replacement == session
 
-    :sys.replace_state(editor.editor, fn state ->
+    Call.replace_state(editor.editor, fn state ->
       ConversationRestore.schedule_remote(state, key, replacement, fresh_token, 0)
     end)
 
@@ -1264,7 +1265,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert marker.id > baseline
     assert remote_pane in Minga.Session.Layout.panes(Capture.snapshot(inactive).layout)
 
-    :sys.replace_state(editor.editor, fn state ->
+    Call.replace_state(editor.editor, fn state ->
       state = %{state | remote: Remote.put_server_status(state.remote, server_name, :connected)}
       {:ok, entry} = Conversations.fetch(state, id)
       ConversationRestore.refresh(state, entry.remote_session)
@@ -1331,7 +1332,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   defp register_connected_peer(name, node) do
     assert node in Node.list()
 
-    :sys.replace_state(ConnectionManager, fn state ->
+    Call.replace_state(ConnectionManager, fn state ->
       server = %{
         node: node,
         status: :connected,
@@ -1350,7 +1351,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     end)
 
     on_exit(fn ->
-      :sys.replace_state(ConnectionManager, fn state ->
+      Call.replace_state(ConnectionManager, fn state ->
         %{
           state
           | servers: Map.delete(state.servers, name),

@@ -6,6 +6,7 @@ defmodule MingaEditor.FileWatcherRestartTest do
   alias Minga.FileWatcher
   alias Minga.FileWatcher.ReadyEvent
   alias Minga.Project.FileTree
+  alias Minga.Test.Call
   alias Minga.Test.FileTreeWatcherRestartRaceBackend
   alias Minga.Test.HandledObserver
   alias MingaEditor.EffectScheduler
@@ -34,7 +35,7 @@ defmodule MingaEditor.FileWatcherRestartTest do
     assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: ^watcher}}
 
     ctx = start_editor("open", file_path: file, events_registry: registry)
-    initial_state = :sys.get_state(watcher)
+    initial_state = Call.state(watcher)
     assert initial_state.subscriber == ctx.editor
     assert initial_state.intent.files == MapSet.new([file])
 
@@ -137,7 +138,7 @@ defmodule MingaEditor.FileWatcherRestartTest do
     assert_receive {:DOWN, ^stale_ref, :process, ^stale_worker, :killed}
 
     send(stale_worker, {:release_restart_race_watcher, :stale})
-    replacement_state = :sys.get_state(replacement)
+    replacement_state = Call.state(replacement)
     assert replacement_state.intent.project_dirs == MapSet.new([new_root])
     assert replacement_state.watched_dirs == MapSet.new([new_root])
     assert EffectScheduler.stats(scheduler).running == 0
@@ -145,7 +146,7 @@ defmodule MingaEditor.FileWatcherRestartTest do
 
     send(replacement, {:file_event, nil, {old_event, [:created]}})
     send(replacement, {:file_event, nil, {new_event, [:created]}})
-    :sys.get_state(replacement)
+    Call.state(replacement)
 
     assert_receive {:file_changed_on_disk, ^new_event}
     refute_receive {:file_changed_on_disk, ^old_event}, 50

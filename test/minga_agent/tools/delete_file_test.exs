@@ -2,6 +2,7 @@ defmodule MingaAgent.Tools.DeleteFileTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
+  alias Minga.Test.Call
   alias MingaAgent.ProjectView
   alias MingaAgent.Test.RetainedContextFixture
   alias MingaAgent.Tool.Context
@@ -149,7 +150,7 @@ defmodule MingaAgent.Tools.DeleteFileTest do
 
     # The buffer holds recovered text when it cannot move an unadoptable swap aside; its swap owner's transition
     # stands in for that, because a test cannot make a directory unwritable for a root user.
-    :sys.replace_state(buffer, fn state ->
+    Call.replace_state(buffer, fn state ->
       %{state | swap: Minga.Buffer.State.Swap.hold_for_recovery(state.swap)}
     end)
 

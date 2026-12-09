@@ -2,6 +2,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   use Minga.Test.SessionCase, async: true
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptSentState
+  alias Minga.Test.Call
   alias MingaAgent.Branch
   alias MingaAgent.ArtifactStore
   alias MingaAgent.ArtifactStore.CaptureSpec
@@ -940,12 +941,12 @@ defmodule MingaAgent.SessionPersistenceTest do
     current_id = Session.session_id(session)
     assert :ok = Session.send_prompt(session, "keep active work")
     assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
-    request_id = :sys.get_state(session).continuation.active_request.request_id
+    request_id = Call.state(session).continuation.active_request.request_id
 
     assert {:error, {:checkpoint_reconciliation_failed, :session_persistence_disabled}} =
              Session.load_session(session, "target-with-checkpoint")
 
-    state = :sys.get_state(session)
+    state = Call.state(session)
     assert Session.session_id(session) == current_id
     assert state.continuation.active_request.request_id == request_id
     assert Session.status(session) == :thinking
@@ -1177,7 +1178,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       end)
 
     boundary_id =
-      :sys.get_state(session).continuation.boundaries
+      Call.state(session).continuation.boundaries
       |> List.last()
       |> Map.fetch!(:transcript_id)
 
@@ -1212,7 +1213,7 @@ defmodule MingaAgent.SessionPersistenceTest do
        %MingaAgent.Event.AgentEnd{outcome: late_outcome}}
     )
 
-    state = :sys.get_state(session)
+    state = Call.state(session)
     assert state.continuation.active_request.request_id == second_request.request_id
     assert state.continuation.messages == first_request.messages
 
@@ -1227,9 +1228,9 @@ defmodule MingaAgent.SessionPersistenceTest do
        %MingaAgent.Event.AgentEnd{outcome: outcome}}
     )
 
-    :sys.get_state(session)
+    Call.state(session)
 
-    assert :sys.get_state(session).continuation.messages == outcome_messages
+    assert Call.state(session).continuation.messages == outcome_messages
   end
 
   test "failed boundary write keeps the prior durable continuation resumable", %{tmp_dir: dir} do
@@ -1268,7 +1269,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       # The continuation provider notifies us inside the synchronous send_prompt call.
       refute_received {:continuation_request, _request}
 
-      assert :sys.get_state(session).continuation.messages ==
+      assert Call.state(session).continuation.messages ==
                saved_before_failure.continuation.messages
 
       assert Enum.any?(Session.messages(session), fn
@@ -1320,13 +1321,13 @@ defmodule MingaAgent.SessionPersistenceTest do
 
         send_provider_event(session, %MingaAgent.Event.AgentEnd{outcome: outcome})
         assert Session.status(session) == :error
-        before_retry = :sys.get_state(session).persistence
+        before_retry = Call.state(session).persistence
         durability_error = Session.editor_snapshot(session).error
 
         assert {:error, {:conversation_persistence_failed, _reason}} =
                  Session.send_prompt(session, "do not publish this rejected draft")
 
-        after_retry = :sys.get_state(session).persistence
+        after_retry = Call.state(session).persistence
         assert after_retry.retry_count == before_retry.retry_count + 1
         assert Session.editor_snapshot(session).error == durability_error
         refute {:user, "do not publish this rejected draft"} in Session.messages(session)
@@ -1367,7 +1368,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert Continuation.durable?(saved.continuation)
     assert [last_message | _rest] = Enum.reverse(saved.continuation.messages)
     assert last_message == ReqLLM.Context.user("keep this prompt")
-    assert :sys.get_state(session).continuation == saved.continuation
+    assert Call.state(session).continuation == saved.continuation
   end
 
   test "branch changes do not invalidate an active provider request" do
@@ -1382,7 +1383,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert {:error, :request_active} = Session.branch_at(session, 1)
     assert {:error, :request_active} = Session.switch_branch(session, 1)
-    assert :sys.get_state(session).continuation.active_request.request_id == request.request_id
+    assert Call.state(session).continuation.active_request.request_id == request.request_id
   end
 
   test "a seeded finished tool call is the assistant's call and its paired result; a running one is refused" do
@@ -1414,7 +1415,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Session.seed_messages(session, [{:user, "go"} | calls])
     assert Enum.take(Session.messages(session), -2) == calls
 
-    model = :sys.get_state(session).continuation.messages
+    model = Call.state(session).continuation.messages
 
     assert [
              %{role: :user},
@@ -1481,7 +1482,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     send_provider_event(session, %MingaAgent.Event.AgentEnd{outcome: outcome})
 
-    state = :sys.get_state(session)
+    state = Call.state(session)
     assert Session.status(session) == :error
     assert state.continuation.active_request == nil
     assert state.continuation.messages == request.messages
@@ -1523,7 +1524,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     try do
       assert {:error, {:tool_checkpoint_failed, _reason}} =
-               GenServer.call(
+               Call.call(
                  session,
                  {:checkpoint_tool_group, request.request_id,
                   Enum.concat(request.messages, [assistant]),
@@ -1536,7 +1537,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                   ]}
                )
 
-      state = :sys.get_state(session)
+      state = Call.state(session)
       assert state.continuation.tool_checkpoint == nil
     after
       assert :ok = File.rm(sessions_dir)
@@ -1581,7 +1582,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert [%{status: {:completed, ^result}}] = saved.continuation.tool_checkpoint.calls
 
     assert :ok =
-             GenServer.call(
+             Call.call(
                session,
                {:complete_tool_effect, request.request_id, checkpoint_id, "expiry-call", result,
                 nil}
@@ -1715,7 +1716,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     assert {:ok, checkpoint_id} =
-             GenServer.call(
+             Call.call(
                session,
                {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
                 calls}
@@ -1734,7 +1735,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       if admission == :admitted do
         assert {:ok, _store} =
-                 GenServer.call(
+                 Call.call(
                    session,
                    {:admit_tool_effect, request.request_id, checkpoint_id, id, "write_file", args}
                  )
@@ -1767,13 +1768,13 @@ defmodule MingaAgent.SessionPersistenceTest do
 
         try do
           assert {:error, {:tool_outcome_persistence_failed, _reason}} =
-                   GenServer.call(session, completion)
+                   Call.call(session, completion)
         after
           File.rm!(sessions_dir)
           File.rename!(backup, sessions_dir)
         end
       else
-        assert :ok = GenServer.call(session, completion)
+        assert :ok = Call.call(session, completion)
       end
 
       assert {:tool_call, %ToolCall{source: nil}} =
@@ -2017,7 +2018,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         )
 
       assert {:ok, checkpoint_id} =
-               GenServer.call(
+               Call.call(
                  session,
                  {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
                   calls}
@@ -2030,7 +2031,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert Session.status(session) == :tool_executing
 
       assert {:ok, store} =
-               GenServer.call(
+               Call.call(
                  session,
                  {:admit_tool_effect, request.request_id, checkpoint_id, "retained-stop", "shell",
                   args}
@@ -2038,7 +2039,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       for id <- ["legacy-stop", "saved-stop"] do
         assert {:ok, ^store} =
-                 GenServer.call(
+                 Call.call(
                    session,
                    {:admit_tool_effect, request.request_id, checkpoint_id, id, "shell", args}
                  )
@@ -2080,7 +2081,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         })
 
       assert :ok =
-               GenServer.call(
+               Call.call(
                  session,
                  {:complete_tool_effect, request.request_id, checkpoint_id, "saved-stop",
                   saved_result, nil}
@@ -2482,7 +2483,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                messages
              )
 
-    :sys.get_state(session)
+    Call.state(session)
     assert {:ok, saved} = SessionStore.load(session_id, dir)
     assert saved.continuation.messages == messages
 
@@ -2559,7 +2560,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     assert {:ok, checkpoint_id} =
-             GenServer.call(
+             Call.call(
                session,
                {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
                 [%{tool_call_id: "expiry-call", name: "shell", arguments: args}]}
@@ -2592,7 +2593,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       Task.async(fn ->
         receive do
           :expire ->
-            GenServer.call(
+            Call.call(
               session,
               {:complete_tool_effect, request.request_id, checkpoint_id, "expiry-call", result,
                nil}

@@ -5,6 +5,7 @@ defmodule Minga.Session.ReviewIndexTest do
   alias Minga.Session.ReviewIndex
   alias Minga.Session.ReviewIndex.ChangedEvent
   alias Minga.Session.Swap
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -44,7 +45,7 @@ defmodule Minga.Session.ReviewIndexTest do
     assert {:ok, pid} = ReviewIndex.ensure_started(ctx.project, ctx.opts)
     assert ReviewIndex.ensure_started(ctx.project, ctx.opts) == {:ok, pid}
     # The index reads its records after it starts; this waits for that read.
-    _ = :sys.get_state(pid)
+    _ = Call.state(pid)
 
     assert ReviewIndex.files(ctx.project, ctx.opts) == [one, two]
     assert ReviewIndex.count(ctx.project, ctx.opts) == 2
@@ -77,7 +78,7 @@ defmodule Minga.Session.ReviewIndexTest do
     record(ctx.swap_dir, outside, true)
     :ok = Events.broadcast(:buffer_saved, buffer_event(outside), ctx.events)
     :ok = Events.broadcast(:buffer_saved, buffer_event(file), ctx.events)
-    _ = :sys.get_state(index)
+    _ = Call.state(index)
 
     refute_received {:minga_event, :review_index_changed, _}
     assert ReviewIndex.files(ctx.project, ctx.opts) == []
@@ -93,7 +94,7 @@ defmodule Minga.Session.ReviewIndexTest do
     {:ok, index} = ReviewIndex.ensure_started(ctx.project, ctx.opts)
     record(ctx.swap_dir, linked_file, true)
     :ok = Events.broadcast(:buffer_saved, buffer_event(linked_file), ctx.events)
-    _ = :sys.get_state(index)
+    _ = Call.state(index)
 
     assert ReviewIndex.files(ctx.project, ctx.opts) == [linked_file]
     refute file in ReviewIndex.files(ctx.project, ctx.opts)
@@ -103,12 +104,12 @@ defmodule Minga.Session.ReviewIndexTest do
     file = Path.join(ctx.project, "reloaded.ex")
     record(ctx.swap_dir, file, true)
     {:ok, index} = ReviewIndex.ensure_started(ctx.project, ctx.opts)
-    _ = :sys.get_state(index)
+    _ = Call.state(index)
     assert ReviewIndex.files(ctx.project, ctx.opts) == [file]
 
     record(ctx.swap_dir, file, false)
     :ok = Events.broadcast(:content_replaced, buffer_event(file), ctx.events)
-    _ = :sys.get_state(index)
+    _ = Call.state(index)
 
     assert ReviewIndex.files(ctx.project, ctx.opts) == []
   end
@@ -123,7 +124,7 @@ defmodule Minga.Session.ReviewIndexTest do
     File.rm!(Swap.swap_path(old, swap_dir: ctx.swap_dir, os_pid: 99_999))
     record(ctx.swap_dir, new, true)
     :ok = Events.broadcast(:buffer_path_changed, buffer_event(new), ctx.events)
-    _ = :sys.get_state(index)
+    _ = Call.state(index)
 
     assert ReviewIndex.files(ctx.project, ctx.opts) == [new]
   end

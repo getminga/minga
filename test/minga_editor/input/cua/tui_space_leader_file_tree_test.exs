@@ -10,6 +10,7 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeaderFileTreeTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias MingaEditor.Commands
   alias MingaEditor.FocusOwner
 
@@ -53,7 +54,7 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeaderFileTreeTest do
         options_server: options
       )
 
-    :sys.replace_state(ctx.editor, &Commands.execute(&1, :toggle_file_tree))
+    Call.replace_state(ctx.editor, &Commands.execute(&1, :toggle_file_tree))
     assert %{surface: :file_tree} = FocusOwner.derive(editor_state(ctx))
     ctx
   end

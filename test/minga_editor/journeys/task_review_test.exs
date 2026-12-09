@@ -15,6 +15,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   alias Minga.LSP.SyncServer
   alias Minga.RenderModel.UI.StatusBar
   alias Minga.RenderModel.Window.Row
+  alias Minga.Test.Call
   alias MingaAgent.Session
   alias MingaAgent.{SessionManager, SessionStore}
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
@@ -94,7 +95,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   end
 
   defp focus_named_review_chat(ctx, timeline) do
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       ui = UIState.replace_edit_timeline(state.workspace.agent_ui, timeline)
       alpha = Conversation.new(@task, ui) |> Conversation.attach(ui.connection.target.session)
       beta = Conversation.new("a newer task", UIState.new())
@@ -566,7 +567,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert active_window_buffer(ctx) == review
     refute DiagnosticsDrawerWorkflow.focused?(editor_state(ctx))
 
-    :sys.replace_state(ctx.editor, &MingaEditor.Shell.Traditional.ModelineInspection.open/1)
+    Call.replace_state(ctx.editor, &MingaEditor.Shell.Traditional.ModelineInspection.open/1)
     popup = editor_state(ctx).shell_runtime.state.hover_popup
     assert popup.focused
 
@@ -617,7 +618,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     ctx = start_review_editor(dir, agent_task_clock: clock)
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       state
       |> TaskWorkflow.follow(owner, session_id: @task, title: "First goal")
       |> TaskWorkflow.observe(owner, {:status_changed, :thinking})
@@ -1219,7 +1220,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     send_gui_action(ctx, {:focus_window, other, map[other].accessibility_generation})
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       buffers = Buffers.switch_to_pid(state.workspace.buffers, sibling)
       MingaEditor.BufferActivation.activate(state, buffers, notify_shell?: false)
     end)
@@ -1252,7 +1253,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
   defp fold_ordinary_panes(ctx, ranges) do
     state =
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         windows =
           Enum.reduce(ranges, state.workspace.windows, fn {window, first, last}, windows ->
             windows
@@ -1354,7 +1355,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
       problem: nil
     }
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       ui = UIState.project_connection(state.workspace.agent_ui, connection)
       Workflow.install_agent_ui(state, ui)
     end)
@@ -1369,7 +1370,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
         id: {:background, path}
       )
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       buffers = Buffers.add_background(state.workspace.buffers, other)
       %{state | workspace: SessionState.set_buffers(state.workspace, buffers)}
     end)
@@ -1426,7 +1427,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   # HeadlessPort has no frontend interaction index, so dispatch through the same
   # mouse ingress once the retained semantic resolver has produced the target.
   defp click_review(ctx, {event, target}) do
-    :sys.replace_state(ctx.editor, &Mouse.handle_text_event(&1, event, target))
+    Call.replace_state(ctx.editor, &Mouse.handle_text_event(&1, event, target))
   end
 
   defp semantic_review_target(ctx, command) do
@@ -1465,7 +1466,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   end
 
   defp click_semantic_review(ctx, {id, generation, line, field, offer}) do
-    :sys.replace_state(
+    Call.replace_state(
       ctx.editor,
       &TaskReviewWorkflow.press(&1, id, generation, line, field, offer)
     )

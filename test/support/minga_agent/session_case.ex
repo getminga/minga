@@ -3,6 +3,8 @@ defmodule Minga.Test.SessionCase do
 
   use ExUnit.CaseTemplate
 
+  alias Minga.Test.Call
+
   @provider_startup_timeout 30_000
 
   setup_all do
@@ -37,7 +39,7 @@ defmodule Minga.Test.SessionCase do
 
   @spec send_provider_event(GenServer.server(), MingaAgent.Event.t()) :: :ok
   def send_provider_event(session, event) do
-    case {:sys.get_state(session).continuation.active_request, event} do
+    case {Call.state(session).continuation.active_request, event} do
       {nil, %MingaAgent.Event.Error{} = lifecycle_error} ->
         send(session, {:agent_provider_lifecycle_event, lifecycle_error})
 

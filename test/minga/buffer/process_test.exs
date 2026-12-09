@@ -7,6 +7,7 @@ defmodule Minga.Buffer.ProcessTest do
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Config.Options
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -1627,7 +1628,7 @@ defmodule Minga.Buffer.ProcessTest do
         BufferProcess.insert_char(pid, "x")
       end
 
-      undo_bytes = :erlang.external_size(:sys.get_state(pid).undo_history)
+      undo_bytes = :erlang.external_size(Call.state(pid).undo_history)
       assert undo_bytes < 10 * 1024 * 1024
     end
   end

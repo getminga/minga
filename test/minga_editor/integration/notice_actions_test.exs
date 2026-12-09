@@ -4,6 +4,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   alias Minga.Buffer
   alias Minga.Buffer.EditSource
   alias Minga.Keymap.Active
+  alias Minga.Test.Call
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Session
   alias MingaEditor.Session.State, as: SessionState
@@ -361,7 +362,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       assert text =~ "Config"
 
       # A later search offer must not be consumed by the retained notice.
-      :sys.replace_state(session.ctx.editor, fn state ->
+      Call.replace_state(session.ctx.editor, fn state ->
         search =
           SearchData.offer_project_query(
             state.workspace.search,

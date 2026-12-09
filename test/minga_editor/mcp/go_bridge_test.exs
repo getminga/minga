@@ -5,6 +5,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
 
   alias Minga.Config.Options
   alias Minga.Runtime.Supervisor, as: RuntimeSupervisor
+  alias Minga.Test.Call
   alias Minga.Test.ScriptedProvider
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.ProviderPacks.StandIn
@@ -344,7 +345,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
     mcp_sup = child_pid!(generation, MingaEditor.MCP.Supervisor)
     mcp_server = child_pid!(mcp_sup, Server)
     info = Server.info(mcp_server)
-    _ = :sys.get_state(editor)
+    _ = Call.state(editor)
 
     %{generation: generation, editor: editor, mcp_server: mcp_server, info: info}
   end
@@ -374,7 +375,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
     mcp_sup = child_pid!(generation, MingaEditor.MCP.Supervisor)
     mcp_server = child_pid!(mcp_sup, Server)
     info = Server.info(mcp_server)
-    _ = :sys.get_state(editor)
+    _ = Call.state(editor)
 
     %{rt_sup: rt_sup, editor: editor, mcp_server: mcp_server, info: info}
   end

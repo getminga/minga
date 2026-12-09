@@ -2,6 +2,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
   @moduledoc "Drives real Session and Native turns through the fixture contributed route."
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.InferenceRoute.{ConversationRef, Credential, Message, Request, ToolCall, Usage}
   alias MingaAgent.InferenceRouteRegistry
@@ -339,7 +340,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
     assert_receive {:agent_event, ^session, {:error, "Agent provider crashed. Retrying in " <> _}}
 
-    {_timer_ref, token} = ProviderLifecycle.retry_timer(:sys.get_state(session).provider)
+    {_timer_ref, token} = ProviderLifecycle.retry_timer(Call.state(session).provider)
     :ok = InferenceRouteRegistry.unregister_source(ctx.registry, @source)
     send(session, {:start_provider, token})
 
@@ -360,7 +361,8 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     :ok =
       InferenceRouteRegistry.report_status(ctx.registry, ctx.reporter, {:ready, "me@example.com"})
 
-    assert :ok = Session.set_model(session, "#{ctx.route_id}:#{ctx.second_model_id}")
+    assert :ok =
+             Session.set_model(session, "#{ctx.route_id}:#{ctx.second_model_id}", Call.timeout())
 
     assert %ModelSelection{
              route: %{request_provider: :contributed, model_id: second_model_id},
@@ -376,7 +378,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       store_dir = Path.join(ctx.dir, "sessions")
       session = start_route_session(ctx, persist?: true, session_store_dir: store_dir)
       assert {:ok, _, nil, _} = Session.discover_available_models(session)
-      assert :ok = Session.set_model(session, "#{ctx.route_id}:#{ctx.model_id}")
+      assert :ok = Session.set_model(session, "#{ctx.route_id}:#{ctx.model_id}", Call.timeout())
       assert :ok = Session.send_prompt(session, "warm up")
       assert_request(ctx.model_id)
       await_turn_complete()

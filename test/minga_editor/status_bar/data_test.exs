@@ -12,6 +12,7 @@ defmodule MingaEditor.StatusBar.DataTest do
   alias Minga.Project.FileTree
   alias Minga.Project.FileTree.BufferSync
   alias Minga.Mode.VisualState
+  alias Minga.Test.Call
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.PendingApproval
@@ -354,7 +355,7 @@ defmodule MingaEditor.StatusBar.DataTest do
       assert %Data{content: %StatusAgent{} = agent} = Data.from_state(state)
       assert agent.message_count == 2
 
-      :sys.get_state(session)
+      Call.state(session)
       refute_received {:session_called, ^session, _request}
     end
   end
@@ -912,7 +913,7 @@ defmodule MingaEditor.StatusBar.DataTest do
       end)
 
       # The index reads its records after it starts; this waits for that read.
-      _ = :sys.get_state(index)
+      _ = Call.state(index)
       state = state_with_tab_bar(TabBar.new(Tab.new_file(1, "a")))
       file_tree = MingaEditor.State.FileTree.set_project_root(state.workspace.file_tree, root)
       state = %{state | workspace: SessionState.set_file_tree(state.workspace, file_tree)}
@@ -967,7 +968,7 @@ defmodule MingaEditor.StatusBar.DataTest do
           DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, index)
         end)
 
-        :sys.get_state(index)
+        Call.state(index)
       end
 
       assert Minga.Session.ReviewIndex.count(main) == 1

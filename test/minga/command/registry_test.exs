@@ -3,12 +3,13 @@ defmodule Minga.Command.RegistryTest do
 
   alias Minga.Command
   alias Minga.Command.Registry
+  alias Minga.Test.Call
 
   # Each test gets its own named registry to avoid cross-test pollution.
   setup do
     name = :"registry_#{System.unique_integer([:positive])}"
     {:ok, pid} = Registry.start_link(name: name)
-    :sys.get_state(pid)
+    Call.state(pid)
     {:ok, registry: name}
   end
 

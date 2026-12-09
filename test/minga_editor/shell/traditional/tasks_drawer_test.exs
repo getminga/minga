@@ -7,6 +7,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
 
   alias Minga.RenderModel.UI.EmptyList
   alias Minga.RenderModel.UI.TasksDrawer
+  alias Minga.Test.Call
   alias Minga.Test.FakeTaskSession
   alias Minga.Test.Storyboard.Session, as: StoryboardSession
   alias Minga.Test.ScriptedProvider
@@ -316,10 +317,10 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
 
         start = pending_start(ctx)
         id = start.workspace
-        :sys.replace_state(ctx.editor, &ConversationWorkflow.open(&1, id))
+        Call.replace_state(ctx.editor, &ConversationWorkflow.open(&1, id))
         prompt = editor_state(ctx).workspace.agent_ui.panel.prompt_buffer
         :ok = Minga.Buffer.replace_content(prompt, "My unsent note.txt draft", :user)
-        :sys.replace_state(ctx.editor, &ConversationWorkflow.close_visible/1)
+        Call.replace_state(ctx.editor, &ConversationWorkflow.close_visible/1)
         {handle, id}
       end)
 
@@ -331,7 +332,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert UIState.start_remedy(ui) == :retry
 
     with_manager_paused(manager, fn ->
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         state |> ConversationWorkflow.open(id) |> AgentSession.retry_start()
       end)
 
@@ -387,7 +388,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   end
 
   defp fill_task_slots(editor) do
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       receipts =
         Enum.reduce(1..159, state.agent_connection.task_receipts, fn n, receipts ->
           {:ok, receipts} = TaskReceipts.reserve_live(receipts, "held-#{n}")
@@ -428,7 +429,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     parent = self()
     ref = make_ref()
 
-    :sys.replace_state(ctx.editor, fn prev ->
+    Call.replace_state(ctx.editor, fn prev ->
       {reply, next} = TaskWorkflow.submit(prev, launch, goal, sub_id, :infinity)
       send(parent, {ref, reply})
 
@@ -728,7 +729,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert [%{id: row}] = drawer(ctx).rows
     drawer_click(ctx, row, "select")
 
-    :sys.replace_state(ctx.editor, &MingaEditor.State.forget_agent_task(&1, task))
+    Call.replace_state(ctx.editor, &MingaEditor.State.forget_agent_task(&1, task))
     assert %TasksDrawer{visible?: true, rows: [], empty: %EmptyList{selected: 0}} = drawer(ctx)
 
     send_keys_sync(ctx, "<CR>")
@@ -872,7 +873,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     test "letters are ignored while a drawer that opened on its own is arming", %{ctx: ctx} do
       asking = FakeTaskSession.start(ctx.editor, "Add tests", :needs_you, observer: self())
 
-      :sys.replace_state(
+      Call.replace_state(
         ctx.editor,
         &MingaEditor.Shell.Traditional.TasksDrawerWorkflow.open_on(&1, asking)
       )

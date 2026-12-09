@@ -3,6 +3,7 @@ defmodule Minga.Test.SessionDeferredMockProvider do
 
   use GenServer
 
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias MingaAgent.Session
   alias Minga.Test.ProviderRequest
@@ -26,10 +27,10 @@ defmodule Minga.Test.SessionDeferredMockProvider do
   def get_state(_pid), do: {:ok, %{model: nil, is_streaming: false, token_usage: nil}}
 
   @spec release_start(GenServer.server()) :: :ok
-  def release_start(pid), do: GenServer.call(pid, :release_start)
+  def release_start(pid), do: Call.call(pid, :release_start)
 
   @spec release_end(GenServer.server()) :: :ok
-  def release_end(pid), do: GenServer.call(pid, :release_end)
+  def release_end(pid), do: Call.call(pid, :release_end)
 
   @impl GenServer
   def init(opts) do

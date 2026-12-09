@@ -1,6 +1,7 @@
 defmodule MingaAgent.ArtifactStoresTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
   alias MingaAgent.ArtifactStore.CaptureSpec
@@ -57,7 +58,7 @@ defmodule MingaAgent.ArtifactStoresTest do
 
     Process.exit(old_quota, :kill)
     assert_receive {:DOWN, ^old_store_monitor, :process, ^old_store, _reason}
-    :sys.get_state(supervisor)
+    Call.state(supervisor)
 
     new_quota = Process.whereis(runtime.quota)
     refute new_quota == old_quota

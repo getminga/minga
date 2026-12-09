@@ -7,6 +7,7 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.RenderModel.UI.Picker, as: PickerModel
+  alias Minga.Test.Call
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.PickerBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
@@ -54,7 +55,7 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
 
     Enum.each(1..2, fn _ ->
       Project.record_file_for_root(root_a, "marked/two.txt")
-      _ = :sys.get_state(Project)
+      _ = Call.state(Project)
     end)
 
     production_state =
@@ -178,7 +179,7 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
         initial_state
       )
 
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
 
     assert Minga.Buffer.file_path(selected_state.workspace.buffers.active) == nil
     assert selected_state.shell_runtime.state.notice.message =~ "Project changed"
@@ -200,20 +201,20 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
                       %Minga.Events.ProjectRebuiltEvent{root: ^path}}
     end
 
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     Project.snapshot()
   end
 
   @spec restore_project(Minga.Project.WorkspaceSnapshot.t() | nil) :: :ok
   defp restore_project(nil) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     :ok
   end
 
   defp restore_project(%Minga.Project.WorkspaceSnapshot{root: root}) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     _ = Project.activate(root)
     :ok
   end

@@ -15,6 +15,7 @@ defmodule Minga.Extension.LifecycleContractTest do
   alias Minga.Extension.RuntimeSupervisor
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap.Active, as: KeymapActive
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
 
   defmodule Runtime do
@@ -1423,7 +1424,7 @@ defmodule Minga.Extension.LifecycleContractTest do
       end)
 
     send(authority, {Worker, :timeout, worker_id, :start})
-    _barrier = :sys.get_state(authority)
+    _barrier = Call.state(authority)
     :ok = :sys.resume(callback_registry)
 
     assert {:error, {:transition_timeout, :start, ^timeout_ms}} =
@@ -1475,7 +1476,7 @@ defmodule Minga.Extension.LifecycleContractTest do
       end)
 
     send(old_instance, {Worker, :timeout, worker_id, :start})
-    _barrier = :sys.get_state(old_instance)
+    _barrier = Call.state(old_instance)
 
     assert {:error, {:transition_timeout, :start, ^timeout_ms}} =
              Task.await(start_task, wait_timeout())
@@ -1638,7 +1639,7 @@ defmodule Minga.Extension.LifecycleContractTest do
              phase:
                {:stopping,
                 %{worker: %Worker{id: cleanup_worker_id, kind: :cleanup, pid: ^cleanup_worker}}}
-           } = :sys.get_state(authority)
+           } = Call.state(authority)
 
     send(authority, {Worker, :timeout, cleanup_worker_id, :cleanup})
 

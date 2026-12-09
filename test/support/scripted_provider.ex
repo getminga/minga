@@ -12,6 +12,7 @@ defmodule Minga.Test.ScriptedProvider do
 
   use GenServer
 
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias Minga.Test.ProviderRequest
   alias MingaAgent.Session.Request
@@ -106,7 +107,7 @@ defmodule Minga.Test.ScriptedProvider do
 
   @impl MingaAgent.Provider
   @spec working_folder(GenServer.server()) :: MingaAgent.Provider.working_folder()
-  def working_folder(pid), do: GenServer.call(pid, :working_folder)
+  def working_folder(pid), do: Call.call(pid, :working_folder)
 
   @impl GenServer
   @spec init(keyword()) :: {:ok, state()}

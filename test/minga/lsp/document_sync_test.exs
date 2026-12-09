@@ -22,6 +22,7 @@ defmodule Minga.LSP.DocumentSyncTest do
   alias Minga.LSP.RootDetector
   alias Minga.LSP.Supervisor, as: LSPSupervisor
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
   alias Minga.Test.MockLSPServer
 
   @filetype :document_sync_mock
@@ -243,7 +244,7 @@ defmodule Minga.LSP.DocumentSyncTest do
 
         # The sync server sees these changes before it attaches a client, so it does not forward them.
         :ok = BufferProcess.insert_text(buffer, "early ")
-        :sys.get_state(buffer)
+        Call.state(buffer)
         sync_server(ctx.sync)
 
         doc = %{buffer: buffer, path: path, uri: SyncServer.path_to_uri(path)}
@@ -457,7 +458,7 @@ defmodule Minga.LSP.DocumentSyncTest do
 
   # The changes the buffer published so far and the test has not collected, oldest first.
   defp published(buffer) do
-    :sys.get_state(buffer)
+    Call.state(buffer)
     collect_published(buffer, [])
   end
 
@@ -516,7 +517,7 @@ defmodule Minga.LSP.DocumentSyncTest do
 
   # A document request flushes the buffer's pending changes itself, so the server holds the requested text.
   defp assert_admitted(ctx, doc) do
-    :sys.get_state(doc.buffer)
+    Call.state(doc.buffer)
     revision = BufferProcess.version(doc.buffer)
 
     # Use the mock's document query as the request so the reply captures the text
@@ -541,16 +542,16 @@ defmodule Minga.LSP.DocumentSyncTest do
 
   # The buffer publishes its changes after it replies, so wait for it, then for the sync server, then flush.
   defp flush(ctx, doc) do
-    :sys.get_state(doc.buffer)
+    Call.state(doc.buffer)
     sync_server(ctx.sync)
     send(ctx.sync.name, {:flush_did_change, doc.buffer})
     sync_server(ctx.sync)
-    :sys.get_state(ctx.client)
+    Call.state(ctx.client)
     :ok
   end
 
   defp receive_changes(buffer, count) do
-    :sys.get_state(buffer)
+    Call.state(buffer)
 
     for _ <- 1..count do
       assert_receive {:minga_event, :buffer_changed,
@@ -602,7 +603,7 @@ defmodule Minga.LSP.DocumentSyncTest do
   end
 
   defp sync_server(sync) do
-    :sys.get_state(sync.name)
+    Call.state(sync.name)
     :ok
   end
 end

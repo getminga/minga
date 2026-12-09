@@ -4,6 +4,7 @@ defmodule MingaAgent.RemoteAPITest do
 
   import ExUnit.CaptureLog
 
+  alias Minga.Test.Call
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.RemoteAPI
   alias MingaAgent.RemoteAPI.SessionInfo
@@ -418,11 +419,11 @@ defmodule MingaAgent.RemoteAPITest do
 
     on_exit(fn -> SessionManager.stop_session(session_id) end)
 
-    %{metadata_listing_timeout: default_timeout} = :sys.get_state(SessionManager)
+    %{metadata_listing_timeout: default_timeout} = Call.state(SessionManager)
     :ok = :sys.suspend(pid)
 
     try do
-      :sys.replace_state(SessionManager, &%{&1 | metadata_listing_timeout: 250})
+      Call.replace_state(SessionManager, &%{&1 | metadata_listing_timeout: 250})
 
       assert %SessionInfo{
                session_id: ^session_id,
@@ -434,7 +435,7 @@ defmodule MingaAgent.RemoteAPITest do
 
       assert {:ok, ^pid} = SessionManager.get_session(session_id)
     after
-      :sys.replace_state(SessionManager, &%{&1 | metadata_listing_timeout: default_timeout})
+      Call.replace_state(SessionManager, &%{&1 | metadata_listing_timeout: default_timeout})
       :ok = :sys.resume(pid)
     end
 

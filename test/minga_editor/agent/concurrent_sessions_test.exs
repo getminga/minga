@@ -3,6 +3,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaEditor.Agent.Ingest
   alias Minga.Test.TranscriptFixture
   alias MingaEditor.Agent.TaskWorkflow
@@ -202,8 +203,8 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
 
       assert Conversations.focused_id(switched) == b_id
       assert {:ok, %Conversation{session: ^a}} = Conversations.fetch(switched, a_id)
-      assert GenServer.call(a, :status) == :idle
-      assert GenServer.call(b, :status) == :idle
+      assert Call.call(a, :status) == :idle
+      assert Call.call(b, :status) == :idle
 
       returned = arrive(switched, 1, a)
       assert Conversations.focused_id(returned) == a_id
@@ -459,7 +460,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
 
       away = arrive(first_visit, 1, a)
       assert_receive {:switch_calls, :changed, 2}
-      :ok = GenServer.call(b, {:release_capture, %{pending_approval: p, error: "old error"}, []})
+      :ok = Call.call(b, {:release_capture, %{pending_approval: p, error: "old error"}, []})
       assert_receive {:agent_event, ^b, {:editor_arrival_ready, ^old_token, _}} = old
       assert handle(away, old) === away
 
@@ -475,7 +476,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       ]
 
       snapshot = %{pending_approval: q, error: "current error", display_status: :approval_waiting}
-      :ok = GenServer.call(b, {:release_capture, snapshot, pre_fence})
+      :ok = Call.call(b, {:release_capture, snapshot, pre_fence})
 
       for event <- pre_fence do
         assert_receive {:agent_event, ^b, ^event} = message
@@ -541,7 +542,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       pre_fence = [{:todo_plan_updated, []}]
 
       :ok =
-        GenServer.call(
+        Call.call(
           b,
           {:release_capture,
            %{
@@ -577,7 +578,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       assert_receive {:capture_requested, ^b, question_token}
 
       :ok =
-        GenServer.call(
+        Call.call(
           b,
           {:release_capture,
            %{
@@ -739,7 +740,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
 
       assert url == offer.url
 
-      :ok = GenServer.call(b, {:release_capture, %{connection: connection}, []})
+      :ok = Call.call(b, {:release_capture, %{connection: connection}, []})
       assert_receive {:agent_event, ^b, {:editor_arrival_ready, ^token, _}} = fence
       recovered = handle(state, fence)
 
@@ -756,7 +757,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
         session_b = start_session(:session_b)
         messages = for index <- 1..count, do: {:user, "B entry #{index}"}
 
-        :sys.replace_state(session_b, fn source ->
+        Call.replace_state(session_b, fn source ->
           %{source | transcript: SourceTranscript.new(messages, DateTime.utc_now(), make_ref())}
         end)
 
@@ -808,7 +809,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       assert_receive {:transcript_sync, :changed, count}
       original = state.workspace.agent_ui.panel.transcript
 
-      :sys.replace_state(session, fn source ->
+      Call.replace_state(session, fn source ->
         Map.update!(source, :transcript, &SourceTranscript.touch(&1, DateTime.utc_now()))
       end)
 

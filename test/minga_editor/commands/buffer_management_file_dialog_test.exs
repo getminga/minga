@@ -4,6 +4,7 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
+  alias Minga.Test.Call
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.State.Frontend
@@ -18,11 +19,11 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
     lifecycle = lifecycle_port(self())
     install_native_frontend(ctx.editor, lifecycle)
 
-    :sys.replace_state(ctx.editor, &BufferManagement.execute(&1, :save))
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :save))
 
     assert_receive {:file_dialog_command, command}
     assert {1, :save_as, _suggested_path} = decode_gui_request(command)
-    assert {:save_as, 1, originating_buffer} = :sys.get_state(ctx.editor).frontend.file_dialog
+    assert {:save_as, 1, originating_buffer} = Call.state(ctx.editor).frontend.file_dialog
     assert originating_buffer == ctx.buffer
 
     target = Path.join(root, "first-save.txt")
@@ -44,17 +45,17 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
     lifecycle = lifecycle_port(self())
     install_native_frontend(ctx.editor, lifecycle)
 
-    :sys.replace_state(ctx.editor, &BufferManagement.execute(&1, :save_as_dialog))
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :save_as_dialog))
     assert_receive {:file_dialog_command, _command}
 
     deliver_gui_action(ctx.editor, {:open_file, other_path})
-    refute :sys.get_state(ctx.editor).workspace.buffers.active == ctx.buffer
+    refute Call.state(ctx.editor).workspace.buffers.active == ctx.buffer
 
     send_file_dialog_result(ctx.editor, 1, {:save_as, target})
 
     assert File.read!(target) == "changed origin"
     assert Buffer.file_path(ctx.buffer) == target
-    assert Buffer.file_path(:sys.get_state(ctx.editor).workspace.buffers.active) == other_path
+    assert Buffer.file_path(Call.state(ctx.editor).workspace.buffers.active) == other_path
   end
 
   test "Save As rejects another open destination even after the panel confirms replacement",
@@ -69,7 +70,7 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
     lifecycle = lifecycle_port(self())
     install_native_frontend(ctx.editor, lifecycle)
 
-    :sys.replace_state(ctx.editor, &BufferManagement.execute(&1, :save_as_dialog))
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :save_as_dialog))
     assert_receive {:file_dialog_command, _command}
 
     deliver_gui_action(ctx.editor, {:open_file, target})
@@ -97,14 +98,14 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
     lifecycle = lifecycle_port(self())
     install_native_frontend(ctx.editor, lifecycle)
 
-    :sys.replace_state(ctx.editor, &BufferManagement.execute(&1, :save_as_dialog))
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :save_as_dialog))
     assert_receive {:file_dialog_command, _command}
     send_file_dialog_result(ctx.editor, 1, :cancel)
 
     assert Buffer.content(ctx.buffer) == "changed draft"
     assert Buffer.file_path(ctx.buffer) == nil
     assert Buffer.dirty?(ctx.buffer)
-    assert :sys.get_state(ctx.editor).frontend.file_dialog == :idle
+    assert Call.state(ctx.editor).frontend.file_dialog == :idle
     refute File.exists?(Path.join(root, "draft"))
   end
 
@@ -115,9 +116,9 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
     lifecycle = lifecycle_port(self())
     install_native_frontend(ctx.editor, lifecycle)
 
-    :sys.replace_state(ctx.editor, &BufferManagement.execute(&1, :save_as_dialog))
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :save_as_dialog))
     assert_receive {:file_dialog_command, _command}
-    :sys.replace_state(ctx.editor, &BufferManagement.execute(&1, :force_kill_buffer))
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :force_kill_buffer))
     send_file_dialog_result(ctx.editor, 1, {:save_as, target})
 
     refute File.exists?(target)
@@ -130,7 +131,7 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
     lifecycle = lifecycle_port(self())
     install_native_frontend(ctx.editor, lifecycle)
 
-    :sys.replace_state(ctx.editor, &BufferManagement.execute(&1, :save_as_dialog))
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :save_as_dialog))
     assert_receive {:file_dialog_command, _command}
     invalid_target = Path.join(root, "directory-target")
     File.mkdir!(invalid_target)
@@ -152,13 +153,13 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
     lifecycle = lifecycle_port(self())
     install_native_frontend(ctx.editor, lifecycle)
 
-    :sys.replace_state(ctx.editor, &BufferManagement.execute(&1, :open_file_dialog))
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :open_file_dialog))
 
     assert_receive {:file_dialog_command, command}
     assert {1, :open, ""} = decode_gui_request(command)
     send_file_dialog_result(ctx.editor, 1, {:open, [first, second]})
 
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
     paths = Enum.map(state.workspace.buffers.list, &Buffer.file_path/1)
     assert first in paths
     assert second in paths
@@ -166,7 +167,7 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
   end
 
   defp install_native_frontend(editor, port_manager) do
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       capabilities = %Capabilities{frontend_type: :native_gui, semantic_ui: true}
       %Frontend{} = current_frontend = state.frontend
 
@@ -208,7 +209,7 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
 
   defp deliver_gui_action(editor, action) do
     send(editor, {:minga_input, {:gui_action, action}})
-    _state = :sys.get_state(editor)
+    _state = Call.state(editor)
     :ok
   end
 end

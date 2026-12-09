@@ -10,6 +10,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
   use Minga.Test.EditorCase, async: true
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias Minga.Test.TempDir
   alias MingaAgent.Credentials
   alias MingaAgent.ModelCatalog
@@ -93,7 +94,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
 
     # No provider has credentials here, so the session starts without a model; the on-device
     # model is picked the way the model picker picks it.
-    assert :ok = Session.set_model(session, "apple:system")
+    assert :ok = Session.set_model(session, "apple:system", Call.timeout())
     await_model(ctx)
     Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
 
@@ -293,7 +294,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
       MingaEditor.Shell.Traditional.State.agent(editor_state(ctx).shell_runtime.state).stop_target
 
     send(editor, {:minga_input, {:gui_action, {:agent_stop_turn, target}}})
-    :sys.get_state(editor)
+    Call.state(editor)
     :ok
   end
 

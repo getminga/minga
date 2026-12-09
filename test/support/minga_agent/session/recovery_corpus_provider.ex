@@ -15,6 +15,7 @@ defmodule Minga.Test.RecoveryCorpusProvider do
 
   use GenServer
 
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias MingaAgent.Session.Request
   alias Minga.Test.ProviderRequest
@@ -50,7 +51,7 @@ defmodule Minga.Test.RecoveryCorpusProvider do
   @doc "Releases the provider past its current barrier."
   @spec release(GenServer.server()) :: :ok
   def release(pid) do
-    GenServer.call(pid, :release_barrier)
+    Call.call(pid, :release_barrier)
   end
 
   @impl MingaAgent.Provider
@@ -91,7 +92,7 @@ defmodule Minga.Test.RecoveryCorpusProvider do
   @impl MingaAgent.Provider
   @spec compaction_summarizer(GenServer.server()) ::
           {:ok, MingaAgent.Compaction.summarize_fn()}
-  def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
+  def compaction_summarizer(pid), do: Call.call(pid, :compaction_summarizer)
 
   @impl GenServer
   @spec init(keyword()) :: {:ok, state()}

@@ -5,6 +5,7 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
   alias Minga.Distribution.Events.{NodeConnectedEvent, NodeDisconnectedEvent}
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.RemoteAPI
   alias MingaEditor.Commands.RemoteMessages
@@ -18,7 +19,7 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
 
   test "opens read-only [host] *Messages* populated from snapshot, tails live events, and unsubscribes on close" do
     ctx = start_editor("local")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
     remote_registry = start_remote_registry()
     test_pid = self()
 
@@ -96,7 +97,7 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
 
   test "pauses tail on disconnect and resumes with a new subscription on reconnect" do
     ctx = start_editor("local")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
     remote_registry = start_remote_registry()
     test_pid = self()
 

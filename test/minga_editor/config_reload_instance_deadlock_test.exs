@@ -12,6 +12,7 @@ defmodule MingaEditor.ConfigReloadInstanceDeadlockTest do
   alias Minga.Extension.RootSupervisor
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap.Active, as: KeymapActive
+  alias Minga.Test.Call
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
 
@@ -114,7 +115,7 @@ defmodule MingaEditor.ConfigReloadInstanceDeadlockTest do
 
     runtime_ref = Process.monitor(runtime)
 
-    :sys.replace_state(
+    Call.replace_state(
       ctx.editor,
       &BufferManagement.reload_config(&1, Loader, [loader])
     )

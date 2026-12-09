@@ -7,6 +7,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
   alias Minga.Extension.CallbackRegistry
   alias Minga.Extension.CodeLease
   alias Minga.Extension.InvocationContext
+  alias Minga.Test.Call
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.EditorAPI
@@ -456,7 +457,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
 
     assert state == ctx.state
     EffectScheduler.finalize(ctx.scheduler, applied)
-    _lease_state = :sys.get_state(ctx.code_lease)
+    _lease_state = Call.state(ctx.code_lease)
     assert CodeLease.active_leases(server: ctx.code_lease, source: ctx.source) == []
   end
 

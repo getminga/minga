@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
 
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.Compaction.BranchSummary
   alias MingaAgent.Session.Outcome
@@ -139,7 +140,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
     :ok
   end
 
-  defp continuation_messages(session), do: :sys.get_state(session).continuation.messages
+  defp continuation_messages(session), do: Call.state(session).continuation.messages
 
   defp text(%ReqLLM.Message{content: parts}),
     do: Enum.map_join(parts, "", fn part -> part.text || "" end)

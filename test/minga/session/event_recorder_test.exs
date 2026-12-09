@@ -4,6 +4,7 @@ defmodule Minga.Session.EventRecorderTest do
   alias Minga.Events
   alias Minga.Session.EventRecorder
   alias Minga.Session.EventRecorder.Store
+  alias Minga.Test.Call
 
   setup do
     tmp_dir = Path.join(db_base_dir(), "minga_test_#{:erlang.unique_integer([:positive])}")
@@ -17,7 +18,7 @@ defmodule Minga.Session.EventRecorderTest do
          subscribe: false}
       )
 
-    :sys.get_state(recorder)
+    Call.state(recorder)
 
     on_exit(fn -> File.rm_rf!(tmp_dir) end)
 
@@ -38,7 +39,7 @@ defmodule Minga.Session.EventRecorderTest do
   end
 
   defp wait_for_processing(recorder) do
-    :sys.get_state(recorder)
+    Call.state(recorder)
     :ok
   end
 
@@ -304,7 +305,7 @@ defmodule Minga.Session.EventRecorderTest do
       # The first sweep must run shortly after boot (not an hour later), so
       # short-lived sessions still prune. Assert a pending timer exists with a
       # delay well under the recurring hour, deterministically and without sleeping.
-      state = :sys.get_state(recorder)
+      state = Call.state(recorder)
       assert is_reference(state.sweep_ref)
 
       remaining = Process.read_timer(state.sweep_ref)
@@ -601,7 +602,7 @@ defmodule Minga.Session.EventRecorderTest do
       send(recorder, {:unexpected, "data"})
 
       # If the recorder crashed, this would raise
-      :sys.get_state(recorder)
+      Call.state(recorder)
     end
 
     test "handles corrupt database by recreating", %{db_dir: db_dir} do

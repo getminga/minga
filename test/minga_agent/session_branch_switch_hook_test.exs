@@ -5,6 +5,7 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
   use Minga.Test.SessionCase, async: false
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.Compaction.BranchSummary
   alias MingaAgent.Session.Outcome
@@ -109,5 +110,5 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
     :ok
   end
 
-  defp continuation_messages(session), do: :sys.get_state(session).continuation.messages
+  defp continuation_messages(session), do: Call.state(session).continuation.messages
 end

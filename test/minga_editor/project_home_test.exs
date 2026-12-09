@@ -5,6 +5,7 @@ defmodule MingaEditor.ProjectHomeTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Test.Call
   alias MingaEditor.Input.EmptyState, as: HomeInput
   alias MingaEditor.State.Conversations
 
@@ -399,7 +400,7 @@ defmodule MingaEditor.ProjectHomeTest do
     item = %MingaEditor.UI.Picker.Item{id: {:buffer, buffer}, label: "a"}
 
     # The action runs in the Editor process, as the picker runs it.
-    :sys.replace_state(
+    Call.replace_state(
       editor.editor,
       &MingaEditor.UI.Picker.BufferSource.on_action(:kill, item, &1)
     )
@@ -535,7 +536,7 @@ defmodule MingaEditor.ProjectHomeTest do
 
       help = start_supervised!({Minga.Buffer.Process, content: "help"})
 
-      :sys.replace_state(editor.editor, fn state ->
+      Call.replace_state(editor.editor, fn state ->
         {:ok, state} =
           MingaEditor.UI.Popup.Lifecycle.open_popup(state, "*Help*", help, registry: table)
 
@@ -562,7 +563,7 @@ defmodule MingaEditor.ProjectHomeTest do
       path = Path.join(ctx.root, "lib/a.ex")
 
       # The action runs in the Editor process, as the project file picker runs it.
-      :sys.replace_state(
+      Call.replace_state(
         editor.editor,
         &MingaEditor.Handlers.BufferRegistry.open_file_by_path(&1, path)
       )

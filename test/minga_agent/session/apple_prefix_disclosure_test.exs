@@ -1,6 +1,7 @@
 defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Credentials
   alias MingaAgent.Session
   alias MingaAgent.Test.ModelSelectionFixture
@@ -72,7 +73,7 @@ defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
       "Apple Intelligence (On Device) is not sending the project instruction files: they do not fit its context with room for the conversation. Choose a model with a larger context to use them."
 
     refute notice in system_messages(session)
-    assert :ok = Session.set_model(session, "apple:system")
+    assert :ok = Session.set_model(session, "apple:system", Call.timeout())
     assert Enum.count(system_messages(session), &(&1 == notice)) == 1
   end
 
@@ -80,12 +81,12 @@ defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
     session: session,
     root: root
   } do
-    assert :ok = Session.set_model(session, "apple:system")
+    assert :ok = Session.set_model(session, "apple:system", Call.timeout())
 
-    %{prefix_count_wait: count_budget} = :sys.get_state(session)
+    %{prefix_count_wait: count_budget} = Call.state(session)
 
     # Exhaust the count budget only after selection has finished its own asynchronous count.
-    :sys.replace_state(session, &%{&1 | prefix_count_wait: 0})
+    Call.replace_state(session, &%{&1 | prefix_count_wait: 0})
     File.write!(Path.join(root, "AGENTS.md"), "#{@stuck_rule}.\n")
 
     trace = :trace.session_create(__MODULE__, self(), [])

@@ -5,6 +5,8 @@ defmodule MingaEditor.Commands.PasteRegisterTest do
 
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
+  alias Minga.Test.Call
+
   test "counted named paste after uses the selected register for every copy" do
     ctx = start_editor("ALPHA\nBETA\nTARGET\n")
 
@@ -64,7 +66,7 @@ defmodule MingaEditor.Commands.PasteRegisterTest do
       ctx = start_editor("界bcd")
       payload = terminator <> "β"
 
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         MingaEditor.Commands.Helpers.put_in_register(state, "a", payload, :charwise)
       end)
 

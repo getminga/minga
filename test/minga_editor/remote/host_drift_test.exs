@@ -5,6 +5,7 @@ defmodule MingaEditor.Remote.HostDriftTest do
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
   alias Minga.RenderModel.UI.StatusBar.Segment
+  alias Minga.Test.Call
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
@@ -25,7 +26,7 @@ defmodule MingaEditor.Remote.HostDriftTest do
 
   test "prompt mode shows one deduplicated NotificationCenter notice and keeps modeline quiet" do
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
     Options.set(state.interaction.options_server, :remote_auto_upgrade, :prompt)
 
     updated =
@@ -75,7 +76,7 @@ defmodule MingaEditor.Remote.HostDriftTest do
 
   test "upgrade_required surfaces persistent failed problem segment in modeline until cleared" do
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
 
     refute Enum.any?(modeline_left_segments(state), &(&1.id == :problem))
 
@@ -101,7 +102,7 @@ defmodule MingaEditor.Remote.HostDriftTest do
   test "when_idle triggers auto-upgrade once when active_tasks == 0 and logs one *Messages* line" do
     Events.subscribe(:log_message)
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
     Options.set(state.interaction.options_server, :remote_auto_upgrade, :when_idle)
 
     # Busy host skips auto-upgrade and prompts instead.
@@ -152,7 +153,7 @@ defmodule MingaEditor.Remote.HostDriftTest do
 
   test "off mode stays quiet on version drift" do
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
     Options.set(state.interaction.options_server, :remote_auto_upgrade, :off)
 
     updated =
@@ -175,7 +176,7 @@ defmodule MingaEditor.Remote.HostDriftTest do
   test "RemoteUpgrade.apply clears in-flight state and version drift after successful upgrade" do
     Events.subscribe(:log_message)
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
 
     {:ok, feedback} = Feedback.begin_remote_upgrade(state.feedback, "dev-gpu")
     state = %{state | feedback: feedback}

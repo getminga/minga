@@ -6,6 +6,7 @@ defmodule MingaEditor.Commands.LspTest do
 
   alias Minga.LSP.Supervisor, as: LSPSupervisor
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
   alias Minga.Test.LspIsolation
   alias Minga.Test.MockLSPServer
   alias MingaEditor.Commands.Lsp, as: LspCommands
@@ -121,7 +122,7 @@ defmodule MingaEditor.Commands.LspTest do
       assert DiagnosticsDrawerWorkflow.focused?(restarted)
       assert restarted.workspace.buffers.active == active
       assert restarted.workspace.windows.active == 1
-      :sys.get_state(SyncServer)
+      Call.state(SyncServer)
       assert {:ok, replacement} = LSPSupervisor.find_client({:mock_lsp, source_root})
       refute replacement == source_client
       assert LSPSupervisor.find_client({:mock_lsp, active_root}) == {:ok, active_client}
@@ -193,7 +194,7 @@ defmodule MingaEditor.Commands.LspTest do
       stopped = LspCommands.execute(state, :lsp_stop)
 
       assert stopped.shell_runtime.state.notice.message == "Stopping mock_lsp"
-      :sys.get_state(SyncServer)
+      Call.state(SyncServer)
       assert LSPSupervisor.find_client({:mock_lsp, root}) == :not_found
       assert LSPSupervisor.find_client({:mock_lsp, other_root}) == {:ok, other}
     end

@@ -11,6 +11,7 @@ defmodule MingaEditor.SyntaxRegistrationTest do
 
   alias Minga.Buffer.Syntax
   alias Minga.Core.Decorations
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias Minga.Test.HeadlessPort
   alias Minga.Session.BufferEntry
@@ -261,7 +262,7 @@ defmodule MingaEditor.SyntaxRegistrationTest do
 
       # The recovered session rebuilds the split the Editor had, as `MingaEditor.Session.Recovery` does on the
       # Editor process. Its two buffers' ensures are deferred and queued together.
-      :sys.replace_state(
+      Call.replace_state(
         editor,
         &SessionRestore.apply_session_snapshot(&1, split_session(ctx, second_path))
       )
@@ -400,7 +401,7 @@ defmodule MingaEditor.SyntaxRegistrationTest do
   # The Editor's calls reach the counter before the Editor answers the barrier.
   defp registrations(ctx, manager) do
     _ = editor_state(ctx)
-    GenServer.call(manager, :registrations)
+    Call.call(manager, :registrations)
   end
 
   # The generation supervisor starts the replacement while it handles the old Editor's exit.

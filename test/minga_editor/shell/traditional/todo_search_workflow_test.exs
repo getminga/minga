@@ -4,6 +4,7 @@ defmodule MingaEditor.Shell.Traditional.TodoSearchWorkflowTest do
 
   alias Minga.Project
   alias Minga.Project.Root
+  alias Minga.Test.Call
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Request
   alias MingaEditor.EffectScheduler
@@ -56,7 +57,7 @@ defmodule MingaEditor.Shell.Traditional.TodoSearchWorkflowTest do
 
   test "does not reconstruct a Root from the file-tree path when no workspace is active" do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     file_tree_path = temporary_root("file-tree-only")
     scheduler = start_scheduler()
 
@@ -119,7 +120,7 @@ defmodule MingaEditor.Shell.Traditional.TodoSearchWorkflowTest do
 
     on_exit(fn ->
       Project.remove(path)
-      _ = :sys.get_state(Project)
+      _ = Call.state(Project)
       File.rm_rf(path)
     end)
 
@@ -129,13 +130,13 @@ defmodule MingaEditor.Shell.Traditional.TodoSearchWorkflowTest do
   @spec restore_project(Minga.Project.WorkspaceSnapshot.t() | nil) :: :ok
   defp restore_project(nil) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     :ok
   end
 
   defp restore_project(%Minga.Project.WorkspaceSnapshot{root: root}) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     _ = Project.activate(root)
     :ok
   end

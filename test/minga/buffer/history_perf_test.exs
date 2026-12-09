@@ -9,6 +9,7 @@ defmodule Minga.Buffer.HistoryPerfTest do
   alias Minga.Buffer.Provenance
   alias Minga.Buffer.UndoHistory
   alias Minga.Buffer.UndoPatch
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
 
   @moduletag :perf
@@ -62,13 +63,13 @@ defmodule Minga.Buffer.HistoryPerfTest do
   end
 
   defp runs(buffer) do
-    %{undo_history: history} = :sys.get_state(buffer)
+    %{undo_history: history} = Call.state(buffer)
     history |> UndoHistory.provenance() |> Provenance.run_count()
   end
 
   # Replacement records against runs, and the record's memory per run in bytes (flat size of the whole provenance).
   defp records(buffer) do
-    %{undo_history: history} = :sys.get_state(buffer)
+    %{undo_history: history} = Call.state(buffer)
     provenance = UndoHistory.provenance(history)
     records = provenance |> Provenance.change_records() |> map_size()
     run_count = Provenance.run_count(provenance)
@@ -78,7 +79,7 @@ defmodule Minga.Buffer.HistoryPerfTest do
 
   # Records plus pull edges, and runs.
   defp record_links(buffer) do
-    %{undo_history: history} = :sys.get_state(buffer)
+    %{undo_history: history} = Call.state(buffer)
     provenance = UndoHistory.provenance(history)
     records = Provenance.change_records(provenance)
     pulls = records |> Map.values() |> Enum.map(&length(&1.pulls)) |> Enum.sum()

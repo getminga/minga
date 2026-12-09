@@ -19,6 +19,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   alias Minga.Parser.InFlight
   alias Minga.Parser.Manager
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
 
   @elixir %BufferConfig{language: "elixir"}
@@ -56,7 +57,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
         complete_parse(server, buffer)
       end
 
-      :sys.get_state(server)
+      Call.state(server)
       refute_received {:snapshot_requested, ^a, _, _}
       refute_received {:minga_event, :log_message, _}
       assert syntax_off?(server, a)
@@ -73,7 +74,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       assert_unhighlighted(a)
 
       for sequence <- 2..5, do: edit(server, a, sequence)
-      :sys.get_state(server)
+      Call.state(server)
 
       refute_received {:snapshot_requested, ^a, _, _}
       refute InFlight.busy?(in_flight(server))
@@ -263,7 +264,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     test "a grammar load that kills the parser is not sent again", ctx do
       server = start_manager(ctx)
       Manager.load_grammar("hostile", "/tmp/libhostile.so", server)
-      :sys.get_state(server)
+      Call.state(server)
 
       die(server, 134)
       assert_receive {:minga_event, :log_message, %Events.LogMessageEvent{text: text}}
@@ -284,12 +285,12 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       # The Port died after answering A's barrier. A command written in between finds it closed; the answer and the
       # exit are still behind it in the mailbox, in the order the Port delivered them.
       port = replace_port_with_closed_handle(server)
-      %{work: work} = :sys.get_state(server)
+      %{work: work} = Call.state(server)
       {barrier, {:parse, ^a, _, _, _}} = InFlight.head(work.in_flight)
       Manager.send_commands(server, [<<0>>])
       send(server, {port, {:data, <<Opcodes.language_at_response(), barrier::32, 0::16>>}})
       send(server, {port, {:exit_status, 1}})
-      :sys.get_state(server)
+      Call.state(server)
 
       refute syntax_off?(server, a)
       refute_received {:minga_event, :log_message, _}
@@ -362,7 +363,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       server = start_manager(ctx)
       a = register(server, "lib/a.ex")
       b = register(server, "lib/b.ex")
-      %{port: %{os_pid: os_pid}} = :sys.get_state(server)
+      %{port: %{os_pid: os_pid}} = Call.state(server)
 
       {token, _} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
@@ -389,7 +390,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
       stale = {:parser_stalled, InFlight.next_id(in_flight(server)) - 1}
       send(server, stale)
-      :sys.get_state(server)
+      Call.state(server)
       refute_received {:parser_os_process_killed, _}
       assert Manager.available?(server)
     end
@@ -397,7 +398,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     test "kills a parser that still has work in flight when the manager stops", ctx do
       server = start_manager(ctx)
       a = register(server, "lib/a.ex")
-      %{port: %{os_pid: os_pid}} = :sys.get_state(server)
+      %{port: %{os_pid: os_pid}} = Call.state(server)
       {token, _} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
 
@@ -412,14 +413,14 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       server = start_manager(ctx)
       manager = Process.whereis(server)
       a = register(server, "lib/a.ex")
-      %{port: %{os_pid: os_pid}} = :sys.get_state(server)
+      %{port: %{os_pid: os_pid}} = Call.state(server)
       {token, _} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
 
       # Frames still queued when the process dies make the Port fail with :epipe and send no exit status.
       {_, 0} = System.cmd("kill", ["-STOP", Integer.to_string(os_pid)])
       for n <- 1..4, do: Manager.send_commands(server, [log_frame(n)])
-      :sys.get_state(server)
+      Call.state(server)
       {_, 0} = System.cmd("kill", ["-KILL", Integer.to_string(os_pid)])
 
       assert_receive {:minga_highlight, {:parser_crashed, 0, _buffers}}
@@ -467,7 +468,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       refute_received {:minga_highlight, {:parser_restarted, _index, _buffers}}
 
       edit(server, a, 2)
-      :sys.get_state(server)
+      Call.state(server)
       refute_received {:snapshot_requested, ^a, _, _}
     end
   end
@@ -566,7 +567,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       wait_for_head(server, &match?({:mirror, {:grammar, "mine"}}, &1))
       grammar_loaded(server, true, "mine")
       grammar_loaded(server, false, "mine")
-      :sys.get_state(server)
+      Call.state(server)
       refute_received {:minga_highlight, {:grammar_loaded, _loaded?, "mine"}}
     end
 
@@ -608,7 +609,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       server = start_manager(ctx)
       a = register(server, "lib/a.ex")
       b = register(server, "lib/b.ex")
-      %{port: %{handle: port, os_pid: os_pid}} = :sys.get_state(server)
+      %{port: %{handle: port, os_pid: os_pid}} = Call.state(server)
 
       {token, :full} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
@@ -626,7 +627,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       send_snapshot(server, b, token, 1)
       complete_parse(server, b)
 
-      assert %{port: %{handle: ^port, os_pid: ^os_pid}} = :sys.get_state(server)
+      assert %{port: %{handle: ^port, os_pid: ^os_pid}} = Call.state(server)
       refute_received {:minga_highlight, {:parser_crashed, _index, _buffers}}
       refute_received {:minga_highlight, {:parser_restarted, _index, _buffers}}
       refute_received {:parser_os_process_killed, _}
@@ -646,7 +647,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       assert_unhighlighted(a)
 
       edit(server, a, 2)
-      :sys.get_state(server)
+      Call.state(server)
       refute_received {:snapshot_requested, ^a, _, _}
 
       _ = Manager.register_buffer_correlated(a, @elixir, server: server, label: "lib/a.ex")
@@ -675,7 +676,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       # The request waits for the parse in flight, which reads the buffer through sequence 2.
       {fence, 1} = await_snapshot(a)
       send(server, {:buffer_sync_snapshot, snapshot(a, fence, 2, :unchanged)})
-      :sys.get_state(server)
+      Call.state(server)
 
       exceed_parse_budget(server, a)
       assert Task.await(request, wait_timeout()) == nil
@@ -710,7 +711,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
          ctx do
       server = start_manager(ctx, stall_timeout_ms: 300, parse_budget_ms: 20_000)
       a = register(server, "lib/a.ex")
-      %{port: %{os_pid: os_pid}} = :sys.get_state(server)
+      %{port: %{os_pid: os_pid}} = Call.state(server)
       {token, :full} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
 
@@ -730,11 +731,11 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       {token, :full} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
 
-      %{port: %{handle: port}} = :sys.get_state(server)
+      %{port: %{handle: port}} = Call.state(server)
       id = Manager.buffer_id(a, server)
       send(server, {port, {:data, <<Opcodes.budget_exceeded(), 0, id::32, 999::32>>}})
       send(server, {port, {:data, <<Opcodes.budget_exceeded(), 1, id::32, 999::32>>}})
-      :sys.get_state(server)
+      Call.state(server)
 
       refute syntax_off?(server, a)
       complete_parse(server, a)
@@ -774,7 +775,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       source = "[[[[[[[[[[[[[[[[[[[["
 
       snippet = snippet_written(server, source)
-      %{port: %{handle: port}, snippets: snippets} = :sys.get_state(server)
+      %{port: %{handle: port}, snippets: snippets} = Call.state(server)
       [buffer_id] = Map.keys(snippets.pending)
       send(server, {port, {:data, <<Opcodes.budget_exceeded(), 0, buffer_id::32, 1::32>>}})
 
@@ -796,7 +797,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       ref = Process.monitor(manager)
       test = self()
 
-      :sys.replace_state(server, fn state ->
+      Call.replace_state(server, fn state ->
         send(test, {:linked, spawn_link(fn -> receive do: (:never -> :ok) end)})
         state
       end)
@@ -811,14 +812,14 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     test "is not treated as a dead parser, and every command is delivered in order once it drains",
          ctx do
       server = start_manager(ctx)
-      %{port: %{os_pid: os_pid}} = :sys.get_state(server)
+      %{port: %{os_pid: os_pid}} = Call.state(server)
 
       # A stopped cat reads nothing, so the frames queue in the Port far past its default busy limit.
       {_, 0} = System.cmd("kill", ["-STOP", Integer.to_string(os_pid)])
 
       try do
         for n <- 1..40, do: Manager.send_commands(server, [log_frame(n)])
-        :sys.get_state(server)
+        Call.state(server)
 
         assert Manager.available?(server)
         refute_received {:minga_highlight, {:parser_crashed, _index, _buffers}}
@@ -919,7 +920,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   end
 
   defp unit_owners(server) do
-    %{work: %{in_flight: in_flight}} = :sys.get_state(server)
+    %{work: %{in_flight: in_flight}} = Call.state(server)
     in_flight.units |> :queue.to_list() |> Enum.map(&elem(&1, 1))
   end
 
@@ -928,7 +929,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     port = Port.open({:spawn_executable, System.find_executable("cat")}, [:binary])
     Port.close(port)
 
-    :sys.replace_state(server, fn state ->
+    Call.replace_state(server, fn state ->
       :ok = Minga.Parser.PortLifecycle.close(state.port.handle)
       %{state | port: Minga.Parser.PortState.opened(state.port, port)}
     end)
@@ -938,7 +939,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
   # Answers the admitted parse the way the parser does: its line spans, its parse_complete, then its barrier.
   defp complete_parse(server, buffer, opts \\ []) do
-    %{port: %{handle: port}, work: work} = :sys.get_state(server)
+    %{port: %{handle: port}, work: work} = Call.state(server)
     {_barrier, {:parse, ^buffer, _generation, version, _sequence}} = InFlight.head(work.in_flight)
     id = Manager.buffer_id(buffer, server)
     send(server, {port, {:data, <<Opcodes.highlight_line_spans(), id::32, version::32, 0::32>>}})
@@ -949,32 +950,32 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
   # Plays a parser that stopped the head unit, a parse of `buffer`, for running past its budget.
   defp exceed_parse_budget(server, buffer) do
-    %{port: %{handle: port}, work: work} = :sys.get_state(server)
+    %{port: %{handle: port}, work: work} = Call.state(server)
     {_barrier, {:parse, ^buffer, _generation, version, _sequence}} = InFlight.head(work.in_flight)
     id = Manager.buffer_id(buffer, server)
     send(server, {port, {:data, <<Opcodes.budget_exceeded(), 0, id::32, version::32>>}})
-    :sys.get_state(server)
+    Call.state(server)
   end
 
   # Plays a parser that stopped the head unit, a request, for running past its budget.
   defp exceed_request_budget(server) do
-    %{port: %{handle: port}, work: work} = :sys.get_state(server)
+    %{port: %{handle: port}, work: work} = Call.state(server)
     {_barrier, {:request, buffer, _generation, _sequence}} = InFlight.head(work.in_flight)
     [request_id] = Map.keys(work.requests.in_flight)
     id = Manager.buffer_id(buffer, server)
     send(server, {port, {:data, <<Opcodes.budget_exceeded(), 1, id::32, request_id::32>>}})
-    :sys.get_state(server)
+    Call.state(server)
   end
 
   defp answer_indent(server, level) do
-    %{port: %{handle: port}, work: work} = :sys.get_state(server)
+    %{port: %{handle: port}, work: work} = Call.state(server)
     [request_id] = Map.keys(work.requests.in_flight)
     send(server, {port, {:data, <<Opcodes.indent_result(), request_id::32, 0::32, level::32>>}})
-    :sys.get_state(server)
+    Call.state(server)
   end
 
   defp grammar_loaded(server, success?, name) do
-    %{port: %{handle: port}} = :sys.get_state(server)
+    %{port: %{handle: port}} = Call.state(server)
     flag = if success?, do: 1, else: 0
 
     send(
@@ -982,20 +983,20 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       {port, {:data, <<Opcodes.grammar_loaded(), flag, byte_size(name)::16, name::binary>>}}
     )
 
-    :sys.get_state(server)
+    Call.state(server)
   end
 
   defp answer_barrier(server) do
-    %{port: %{handle: port}, work: work} = :sys.get_state(server)
+    %{port: %{handle: port}, work: work} = Call.state(server)
     {barrier, _owner} = InFlight.head(work.in_flight)
     send(server, {port, {:data, <<Opcodes.language_at_response(), barrier::32, 0::16>>}})
-    :sys.get_state(server)
+    Call.state(server)
   end
 
   defp die(server, status) do
-    %{port: %{handle: port}} = :sys.get_state(server)
+    %{port: %{handle: port}} = Call.state(server)
     send(server, {port, {:exit_status, status}})
-    :sys.get_state(server)
+    Call.state(server)
   end
 
   defp restart(server) do
@@ -1021,13 +1022,13 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     :ok
   end
 
-  defp in_flight(server), do: :sys.get_state(server).work.in_flight
+  defp in_flight(server), do: Call.state(server).work.in_flight
 
-  defp backoff(server), do: :sys.get_state(server).port.backoff_ms
+  defp backoff(server), do: Call.state(server).port.backoff_ms
 
   defp syntax_off?(server, buffer) do
     {:ok, registration} =
-      Minga.Parser.BufferRegistry.fetch(:sys.get_state(server).work.buffers, buffer)
+      Minga.Parser.BufferRegistry.fetch(Call.state(server).work.buffers, buffer)
 
     BufferRegistration.syntax_off?(registration)
   end

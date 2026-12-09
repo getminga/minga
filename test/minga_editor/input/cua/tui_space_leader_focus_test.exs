@@ -10,6 +10,7 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeaderFocusTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Session.State, as: SessionState
@@ -98,7 +99,7 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeaderFocusTest do
   test "a buffer search takes spaces literally even with the terminal space leader enabled",
        %{tmp_dir: dir} do
     ctx = cua_tui_editor(dir)
-    :sys.replace_state(ctx.editor, &MingaEditor.Commands.execute(&1, :which_key_open))
+    Call.replace_state(ctx.editor, &MingaEditor.Commands.execute(&1, :which_key_open))
     send_keys_async(ctx, "ss")
     assert editor_mode(ctx) == :search
 
@@ -117,7 +118,7 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeaderFocusTest do
 
       test "a lone SPC leaves the hidden file unchanged", %{tmp_dir: dir} do
         ctx = cua_tui_editor(dir)
-        :sys.replace_state(ctx.editor, &focus_surface(&1, @surface))
+        Call.replace_state(ctx.editor, &focus_surface(&1, @surface))
 
         send_keys_sync(ctx, "<SPC>")
 
@@ -127,7 +128,7 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeaderFocusTest do
 
       test "SPC f f opens find-file without editing the hidden file", %{tmp_dir: dir} do
         ctx = cua_tui_editor(dir)
-        :sys.replace_state(ctx.editor, &focus_surface(&1, @surface))
+        Call.replace_state(ctx.editor, &focus_surface(&1, @surface))
 
         # Queue all three keys before the editor reads the first: the space opens a 200 ms retract window,
         # and a key that arrives after it (a slow test process) would find the space already real.
@@ -142,7 +143,7 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeaderFocusTest do
   for {composer, panel_visible?} <- [side_panel_composer: true, agent_tab_composer: false] do
     test "a focused #{composer} takes the space and the hidden file does not", %{tmp_dir: dir} do
       ctx = cua_tui_editor(dir)
-      :sys.replace_state(ctx.editor, &focus_composer(&1, unquote(panel_visible?)))
+      Call.replace_state(ctx.editor, &focus_composer(&1, unquote(panel_visible?)))
 
       send_keys_sync(ctx, "<SPC>")
 

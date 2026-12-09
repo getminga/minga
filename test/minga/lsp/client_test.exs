@@ -10,6 +10,7 @@ defmodule Minga.LSP.ClientTest do
   alias Minga.Buffer.TextSnapshot
   alias Minga.Diagnostics
   alias Minga.LSP.Client
+  alias Minga.Test.Call
   alias Minga.Test.MockLSPServer
 
   @uri "file:///tmp/test.ex"
@@ -98,7 +99,7 @@ defmodule Minga.LSP.ClientTest do
 
       assert [_diagnostic] = Diagnostics.for_uri(uri)
       Client.did_close(client, uri)
-      _state = :sys.get_state(client)
+      _state = Call.state(client)
       assert Diagnostics.for_uri(uri) == []
     end
 
@@ -255,7 +256,7 @@ defmodule Minga.LSP.ClientTest do
       assert Client.status(client) == :initializing
 
       assert %{@uri => %{text: "three", snapshot: %TextSnapshot{sequence: 3}}} =
-               :sys.get_state(client).pending_document_opens
+               Call.state(client).pending_document_opens
     end
 
     test "didChange, didSave, and unknown-uri didChange are safe no-ops", %{client: client} do
@@ -313,7 +314,7 @@ defmodule Minga.LSP.ClientTest do
       assert [_diagnostic] = Diagnostics.for_uri(second_diagnostics, uri)
 
       Client.did_close(first_client, uri)
-      _state = :sys.get_state(first_client)
+      _state = Call.state(first_client)
 
       assert Diagnostics.for_uri(first_diagnostics, uri) == []
       assert [_diagnostic] = Diagnostics.for_uri(second_diagnostics, uri)

@@ -12,6 +12,7 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
   alias Minga.Config.Options
   alias Minga.Project
   alias Minga.Project.Root
+  alias Minga.Test.Call
   alias Minga.Test.TranscriptFixture
   alias MingaAgent.FileMention
   alias MingaAgent.Session
@@ -312,7 +313,7 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
   end
 
   defp configure_model(%{editor: editor}) do
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       ui = UIState.set_model_name(state.workspace.agent_ui, "openai:test-model")
       Workflow.install_agent_ui(state, ui)
     end)

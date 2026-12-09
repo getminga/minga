@@ -15,6 +15,7 @@ defmodule Minga.Buffer.MingaWriteTest do
   alias Minga.Events
   alias Minga.Session.ControllableSwapBackend
   alias Minga.Session.Swap
+  alias Minga.Test.Call
   alias MingaAgent.{ProjectView, WorkingFolder}
 
   @moduletag :tmp_dir
@@ -179,7 +180,7 @@ defmodule Minga.Buffer.MingaWriteTest do
       assert :empty = Buffer.prepare_review(buffer, :latest)
 
       # The edit's change events were never sent, so nothing downstream saw a change the buffer does not hold.
-      _barrier = :sys.get_state(buffer)
+      _barrier = Call.state(buffer)
       refute_received {:minga_event, :buffer_changed, _}
       refute_received {:minga_event, :buffer_saved, _}
     end
@@ -189,7 +190,7 @@ defmodule Minga.Buffer.MingaWriteTest do
 
       # A buffer gets here when it cannot move an unadoptable swap aside. Producing that needs a directory the
       # test cannot write to, which a root CI user can, so the swap owner's own transition stands in for it.
-      :sys.replace_state(buffer, fn state ->
+      Call.replace_state(buffer, fn state ->
         %{state | swap: SwapState.hold_for_recovery(state.swap)}
       end)
 

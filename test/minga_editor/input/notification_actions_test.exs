@@ -8,6 +8,7 @@ defmodule MingaEditor.Input.NotificationActionsTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.CommandOutput
   alias Minga.Events
+  alias Minga.Test.Call
 
   setup do
     on_exit(fn ->
@@ -51,7 +52,7 @@ defmodule MingaEditor.Input.NotificationActionsTest do
 
     await_command_done("*test*", 1)
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       %{
         state
         | session:

@@ -3,6 +3,7 @@ defmodule Minga.Config.HooksTest do
 
   alias Minga.Config.Hooks
   alias Minga.Events
+  alias Minga.Test.Call
 
   setup context do
     registry = Module.concat([context.module, context.test, Events])
@@ -160,7 +161,7 @@ defmodule Minga.Config.HooksTest do
       # Queue two more while the runner is blocked.
       Hooks.run(hooks, :after_save, [:buf, "/path/2"])
       Hooks.run(hooks, :after_save, [:buf, "/path/3"])
-      :sys.get_state(hooks)
+      Call.state(hooks)
 
       # Release the first runner.
       send(runner_pid, {gate, :release})
@@ -259,7 +260,7 @@ defmodule Minga.Config.HooksTest do
       Hooks.run(hooks, :after_save, [:buf, "/path/2"])
       Hooks.run(hooks, :after_save, [:buf, "/path/3"])
       Hooks.run(hooks, :after_save, [:buf, "/path/4"])
-      :sys.get_state(hooks)
+      Call.state(hooks)
 
       send(runner_pid, {gate, :release})
 
@@ -323,7 +324,7 @@ defmodule Minga.Config.HooksTest do
       Hooks.reset(hooks)
 
       Hooks.run(hooks, :after_save, [:buf, "/path"])
-      :sys.get_state(hooks)
+      Call.state(hooks)
 
       refute_receive {^ref, :should_not_fire}, 100
     end
@@ -412,11 +413,11 @@ defmodule Minga.Config.HooksTest do
       end)
 
       Hooks.run(hooks, :after_save, [:buf, "/after-reload"])
-      :sys.get_state(hooks)
+      Call.state(hooks)
 
       send(old_runner, {gate, :release})
       assert_receive {^gate, :new_started, "/after-reload"}
-      :sys.get_state(hooks)
+      Call.state(hooks)
       refute_received {^gate, :new_started, "/queued-before-reset"}
     end
   end
