@@ -249,7 +249,8 @@ def macos_closure(commands, root, files, minimum):
         versions = re.findall(r"\bminos\s+(\d+\.\d+(?:\.\d+)?)", loads)
         if not versions:
             versions = re.findall(r"cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\d+\.\d+(?:\.\d+)?)", loads)
-        require(versions and all(tuple(map(int, v.split(".")[:2])) == (15, 0) for v in versions),
+        wanted = tuple(map(int, minimum.split(".")[:2]))
+        require(versions and all(tuple(map(int, v.split(".")[:2])) == wanted for v in versions),
                 "Mach-O minimum macOS is not %s: %s" % (minimum, path))
         dependencies = []
         for line in commands.run(["/usr/bin/otool", "-L", path], seconds=30).splitlines()[1:]:
