@@ -328,7 +328,7 @@ Use `--output-dir PATH` to retain the actual result summaries, test trees, logs,
 Replay coverage requires all seven named passed argument nodes; global xcresult counts represent logical functions, not parameterized executions.
 
 The same entrypoint then builds `MingaApprovalGeometry`, a plain Swift observer, and `MingaApprovalHost` (`com.minga.approval-host`), the production-card fixture.
-Both build inside the shared `macos/DerivedData` tree so approval geometry reuses `MingaProtocol` and `MingaUI` without altering `MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest` or `.xctestrun` plans needed by later recovery and conformance replay.
+Both build inside the shared `DerivedData` tree so approval geometry reuses `MingaProtocol` and `MingaUI` without altering `MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest` or `.xctestrun` plans needed by later recovery and conformance replay.
 The entrypoint rechecks previously qualified bare and hosted products and `.xctestrun` plans after geometry before reporting success.
 It does not use an XCTest UI runner, provisioning profile, or Apple account.
 Python alone launches and supervises both children through retained `Popen` handles, holds the host's stdin lifeline, and independently terminates and reaps each created process.
