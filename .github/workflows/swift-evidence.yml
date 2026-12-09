@@ -18,10 +18,10 @@ env:
 jobs:
   evidence:
     name: Pixel timing, mutations, and warm unit evidence
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       MINGA_REQUIRE_METAL: "1"
     steps:
       - uses: actions/checkout@v7

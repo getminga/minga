@@ -22,7 +22,7 @@ defmodule Mix.Tasks.App.Assemble do
 
   ## CPU Architecture
 
-  Apple Silicon (arm64) only. All native components are built for arm64. The candidate pipeline uses `macos-15` (Apple Silicon) runners and verifies the actual packaged architecture.
+  Apple Silicon (arm64) only. All native components are built for arm64. The candidate pipeline uses `xcode-27` (Apple Silicon) runners and verifies the actual packaged architecture.
 
   ## Prerequisites
 
