@@ -6,10 +6,18 @@ All notable changes to `minga_sdk` are documented here. The SDK is versioned sep
 
 | minga_sdk | Minga |
 |-----------|-------|
+| 0.2.1 | First rolling Minga build after [#5357](https://github.com/getminga/minga/pull/5357), which adds provider model lists and conversation forking |
 | 0.2.0 | First rolling Minga build after [#5353](https://github.com/getminga/minga/pull/5353), which adds extension agent providers |
 | 0.1.2 | First rolling Minga build after [#3819](https://github.com/getminga/minga/pull/3819), which adds the source-owned picker, prompt, and Git workflow APIs |
 | 0.1.1 | Minga builds with the extension notice API and optional extension support (#3764) |
 | 0.1.0 | `main` from getminga/minga#3756 (model routes with setup rows and plan usage) onward; the first rolling build after that merge and later |
+
+## 0.2.1
+
+- Agent providers can list their models. Call `Minga.Extension.Providers.report_models/3` with the reporter from `register/2`, and `/model` shows one row per model. Each entry has an `:id`, a `:name`, and an optional `:description`. Reporting `[]` goes back to a single row for the provider. An invalid list returns `{:error, :invalid_models}`.
+- Choosing one of those models passes its id to the provider as the `:model` start option, or calls `set_model/2` with it when the provider is already running.
+- `MingaAgent.Provider` adds the optional `fork_session/1` callback. Minga calls it when the user branches a conversation, so the provider can fork its remote state. The callback does not say where the branch starts, so Minga allows branching an external provider only from its latest answer.
+- Minga passes the conversation's `:session_id` in the provider start options, so a provider can resume its own state when a conversation is reopened. Read it at every start: Minga restarts a running provider with the new id when the user starts a new conversation with `/new`.
 
 ## 0.2.0
 
