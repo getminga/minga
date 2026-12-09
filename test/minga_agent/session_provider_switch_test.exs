@@ -4,7 +4,6 @@ defmodule MingaAgent.SessionProviderSwitchTest do
   alias Minga.Extension.CodeLease
   alias Minga.Extension.ContributionCleanup
   alias Minga.Test.Call
-  alias Minga.Test.Call
   alias MingaAgent.Event
   alias MingaAgent.ProviderRegistry
   alias MingaAgent.Session

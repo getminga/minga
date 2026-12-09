@@ -6,6 +6,8 @@ defmodule Minga.Test.Call do
 
   A test that wants a call to time out, or calls a process it suspended, passes its own timeout to the OTP function instead.
 
+  These read `:assert_receive_timeout` from `test_helper.exs`. A script that starts ExUnit without that file gets ExUnit's own 100 millisecond default, so scripts under `bench/` must not use this module.
+
   `test/support/editor_case.ex` and the files it loads pass their own timeout and do not use this module, because extension suites load them on their own with `Code.require_file/1`.
   """
 

@@ -283,7 +283,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
   # still in flight is waited out on the Editor's handled messages, and once it answers no edit is left to arm another.
   defp start_autosave_while_held(ctx, owner) do
     :ok = :sys.suspend(ctx.editor)
-    %{workspace: %{agent_ui: %{draft_save: save}}} = :sys.get_state(ctx.editor)
+    %{workspace: %{agent_ui: %{draft_save: save}}} = Call.state(ctx.editor)
 
     case save do
       %{request: {:ready, _, saved}, buffer: buffer} when is_pid(buffer) ->
