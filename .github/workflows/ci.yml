@@ -303,6 +303,11 @@ jobs:
       - name: Check the drive server's checkout resolution
         run: python3 -m unittest discover -s test/scripts -p minga_drive_test.py
 
+      - name: Check native result classification and document types
+        run: |
+          python3 -m unittest discover -s test/scripts -p macos_unit_results_test.py
+          python3 -m unittest discover -s test/scripts -p macos_document_types_test.py
+
       # site_check.py reads lib/, macos/Sources, go/tui and this workflow (see design/tools/site_claims.toml). site.yml's path filter misses most of those, so the check runs here on every change.
       - name: Check site copy against the keymap and design docs
         run: python3 design/tools/site_check.py
@@ -765,12 +770,11 @@ jobs:
 
   swift-tests:
     name: Swift (macOS worker)
-    needs: [changes, test, lint, dialyzer, test-zig, conformance, keystroke-latency-baseline]
-    # Fail fast: a red early lane skips this expensive macOS lane. Pushes and nightly runs stay the backstop.
+    needs: [changes, lint, elixir-conformance]
+    # Fail fast: the macOS lane waits only for lint and elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
     if: >-
       ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' ||
-        needs.test.result == 'success' && needs.lint.result == 'success' && needs.dialyzer.result == 'success' &&
-        needs.test-zig.result == 'success' && needs.conformance.result == 'success' && needs.keystroke-latency-baseline.result == 'success') &&
+        needs.lint.result == 'success' && needs.elixir-conformance.result == 'success') &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' }}
     runs-on: xcode-27
     # Leave room for shared setup and cleanup outside the two step timeouts.
@@ -822,7 +826,7 @@ jobs:
         with: *macos-test-deps-cache
       - name: Require Linux corpus verification for this checkout
         env:
-          CHECKED_SHA: ${{ needs.test.outputs.conformance_sha }}
+          CHECKED_SHA: ${{ needs.elixir-conformance.outputs.conformance_sha }}
         run: |
           if [[ "$CHECKED_SHA" != "$(git rev-parse HEAD)" ]]; then
             echo '::error::Linux did not verify the committed conformance corpus for this revision'
@@ -843,12 +847,11 @@ jobs:
 
   swift-performance:
     name: Swift (macOS performance)
-    needs: [changes, test, lint, dialyzer, test-zig, conformance, keystroke-latency-baseline]
-    # Fail fast: a red early lane skips this expensive macOS lane. Pushes and nightly runs stay the backstop.
+    needs: [changes, lint, elixir-conformance]
+    # Fail fast: the macOS lane waits only for lint and elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
     if: >-
       ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' ||
-        needs.test.result == 'success' && needs.lint.result == 'success' && needs.dialyzer.result == 'success' &&
-        needs.test-zig.result == 'success' && needs.conformance.result == 'success' && needs.keystroke-latency-baseline.result == 'success') &&
+        needs.lint.result == 'success' && needs.elixir-conformance.result == 'success') &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift_performance == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 30
@@ -971,12 +974,11 @@ jobs:
   release-prerequisites-macos:
     # Retain the existing check name; it no longer describes the worker's runner label.
     name: Native release prerequisites (macos-15)
-    needs: [changes, test, lint, dialyzer, test-zig, conformance, keystroke-latency-baseline]
-    # Fail fast: a red early lane skips this expensive macOS lane. Pushes and nightly runs stay the backstop.
+    needs: [changes, lint, elixir-conformance]
+    # Fail fast: the macOS lane waits only for lint and elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
     if: >-
       ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' ||
-        needs.test.result == 'success' && needs.lint.result == 'success' && needs.dialyzer.result == 'success' &&
-        needs.test-zig.result == 'success' && needs.conformance.result == 'success' && needs.keystroke-latency-baseline.result == 'success') &&
+        needs.lint.result == 'success' && needs.elixir-conformance.result == 'success') &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 30

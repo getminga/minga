@@ -32,6 +32,14 @@ runs:
         key: xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/**', '!macos/DerivedData/**', '!macos/Minga.xcodeproj/**', 'docs/protocol_schema.toml') }}
         restore-keys: xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.xcode-build }}-
 
+    - name: Restore SwiftPM packages
+      id: swiftpm-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: macos/DerivedData/SourcePackages
+        key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/project.yml', 'macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+        restore-keys: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-
+
     - name: Configure compiler cache for correctness builds
       shell: bash
       run: |
@@ -42,7 +50,7 @@ runs:
         COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS = YES
         COMPILATION_CACHE_CAS_PATH = $runner_temp/swift-compiler-cas
         COMPILATION_CACHE_KEEP_CAS_DIRECTORY = YES
-        COMPILATION_CACHE_LIMIT_SIZE = 1G
+        COMPILATION_CACHE_LIMIT_SIZE = 4G
         EOF
 
     - name: Generate Xcode project
@@ -70,7 +78,7 @@ runs:
           priv/minga-lsp-guard
           priv/minga-hook-runner
           priv/minga-run
-        key: swift-zig-helpers-v3-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('zig/src/lsp_guard.c', 'zig/src/hook_runner_main.zig', 'zig/src/pty.zig', 'zig/src/pty_os.c', 'zig/src/run_main.zig', 'zig/build.zig', '.github/actions/swift-correctness/action.yml') }}
+        key: swift-zig-helpers-v4-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('zig/src/lsp_guard.c', 'zig/src/hook_runner_main.zig', 'zig/src/pty.zig', 'zig/src/pty_os.c', 'zig/src/run_main.zig', 'zig/build.zig') }}
 
     - uses: mlugg/setup-zig@v2
       if: steps.zig-helpers.outputs.cache-hit != 'true'
@@ -108,12 +116,6 @@ runs:
         codesign --force --sign - --identifier minga-run priv/minga-run
         python3 test/zig/run_protocol_test.py priv/minga-run
 
-    - name: Test native result classification and document types
-      shell: bash
-      run: |
-        python3 -m unittest discover -s test/scripts -p macos_unit_results_test.py
-        python3 -m unittest discover -s test/scripts -p macos_document_types_test.py
-
     # Timing, inverse mutations, and a second warm run live in swift-evidence.yml.
     # The canonical unit runner still executes all Metal and production-view regressions here.
     - name: Test native units and Metal conformance
@@ -122,6 +124,13 @@ runs:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
       shell: bash
       run: scripts/test_macos_unit --output-dir macos-unit-evidence
+
+    - name: Save SwiftPM packages
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: macos/DerivedData/SourcePackages
+        key: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
 
     # Run after native units, which also use the worker's general pasteboard.
     - name: Test native system clipboard exact text

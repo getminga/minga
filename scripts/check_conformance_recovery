@@ -40,6 +40,26 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _remove_path(path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def clone_cache(source, destination):
+    """Clone a cache directory into a private copy, using APFS copy-on-write on macOS."""
+    if sys.platform == "darwin":
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        _remove_path(destination)
+        try:
+            subprocess.run(["cp", "-cR", str(source), str(destination)], check=True)
+            return
+        except subprocess.CalledProcessError:
+            _remove_path(destination)
+    shutil.copytree(source, destination, symlinks=False, dirs_exist_ok=True)
+
+
 def inverse(source):
     if source.count(OLD) != 1:
         raise RuntimeError("RecoveryDecision generation boundary is not unique: " + OLD)
@@ -404,12 +424,12 @@ def main():
             if added["exit_code"] != 0:
                 raise RuntimeError("Cannot create disposable committed-HEAD worktree")
             try:
-                # Dereference caches into private files: no shared mutable build/deps.
+                # Clone caches into private files: no shared mutable build/deps.
                 cache_copy_started = time.monotonic()
                 for source, destination in [(ROOT / "deps", worktree / "deps"),
                                             (ROOT / "_build/test", worktree / "_build/test")]:
                     if source.exists():
-                        shutil.copytree(source, destination, symlinks=False, dirs_exist_ok=True)
+                        clone_cache(source, destination)
                 evidence["cache_copy_seconds"] = time.monotonic() - cache_copy_started
                 environment = dict(os.environ, MIX_ENV="test", MIX_DEPS_PATH=str(worktree / "deps"),
                                    MIX_BUILD_PATH=str(worktree / "_build/test"), NO_COLOR="1")
