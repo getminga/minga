@@ -9,7 +9,10 @@ defmodule MingaAgent.Providers.NativeTest do
   alias MingaAgent.Event
   alias MingaAgent.TurnUsage
   alias MingaAgent.ProjectView
+  alias MingaAgent.InferenceRoute.Response, as: RouteResponse
+  alias MingaAgent.InferenceRoute.Usage, as: RouteUsage
   alias MingaAgent.Providers.Native
+  alias MingaAgent.Providers.Native.InferenceRouteResponse
   alias ReqLLM.StreamChunk
   alias MingaAgent.Providers.Native.ReqLLMAdapter
   alias MingaAgent.Tool.Registry, as: ToolRegistry
@@ -851,6 +854,32 @@ defmodule MingaAgent.Providers.NativeTest do
         assert %{metadata: %{"minga_usage" => %{"tokens" => tokens}}} = List.last(messages)
         assert tokens == @expected + 5
       end
+    end
+
+    # A contributed route reports Anthropic-style counts; its context total must match the
+    # built-in provider's for the same prompt, so compaction triggers at the same point.
+    test "a route's cache reads and writes count toward the context", %{tmp_dir: dir} do
+      {:ok, usage} =
+        RouteUsage.new(
+          input_tokens: 2_000,
+          cache_read_tokens: 70_000,
+          cache_write_tokens: 8_000,
+          output_tokens: 5
+        )
+
+      route_client = fn model, messages, _opts ->
+        events = [{:text, "ok"}, {:usage, usage}, {:finish, :stop}]
+        response = %RouteResponse{events: events, cancel: fn -> :ok end}
+        InferenceRouteResponse.to_stream_response(response, model, messages)
+      end
+
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: route_client)
+      assert :ok = send_prompt(pid, "Hi")
+
+      assert [%Event.AgentEnd{outcome: %{messages: messages}}] =
+               Enum.filter(collect_run_events(), &match?(%Event.AgentEnd{}, &1))
+
+      assert %{metadata: %{"minga_usage" => %{"tokens" => 80_005}}} = List.last(messages)
     end
   end
 

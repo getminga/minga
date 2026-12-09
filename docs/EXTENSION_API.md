@@ -990,6 +990,15 @@ Minga passes a `MingaAgent.InferenceRoute.Credential` holding the `routes.<route
 
 With `usage: :tokens`, the counts in your `{:usage, usage}` event appear in Minga's usage totals. The last usage event in a stream wins. With `cost: :subscription`, Minga shows no per-request dollar cost.
 
+`MingaAgent.InferenceRoute.Usage` splits the prompt the way Anthropic's API does, so the input counts never overlap:
+
+- `input_tokens` is the part of the prompt the model read without the prompt cache. It does not include cache reads or writes.
+- `cache_read_tokens` is the part of the prompt read from the cache.
+- `cache_write_tokens` is the part of the prompt this request wrote to the cache.
+- `output_tokens` is what the model generated.
+
+Minga shows how full the context is, and decides when to compact automatically, from the sum of all four counts on the latest response. That is the same total it uses for a built-in provider, so a route reaches the compaction threshold at the same point. Report the whole prompt across the three input counts. If your upstream counts cached tokens inside its input, as OpenAI's API does, subtract them from `input_tokens` before you report it, or Minga counts them twice. Minga reads the counts as the size of the request's final prompt, so if your route makes several model calls to answer one request, report the last call's prompt rather than the sum of every call's prompt, which would overstate the context.
+
 ---
 
 ## Agent providers
