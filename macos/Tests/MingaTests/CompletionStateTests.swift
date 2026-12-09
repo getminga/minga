@@ -1,7 +1,6 @@
 import Testing
 @testable import MingaUI
 import MingaProtocol
-@testable import Minga
 
 @MainActor
 @Suite("CompletionState local preview")

@@ -1,7 +1,6 @@
 import Foundation
 import MingaProtocol
 import Testing
-@testable import Minga
 
 @Suite("Editor pane accessibility projection")
 struct EditorAccessibilityTests {

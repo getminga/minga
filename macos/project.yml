@@ -21,6 +21,43 @@ packages:
     url: https://github.com/nalexn/ViewInspector
     from: "0.10.5"
 
+aggregateTargets:
+  MingaProtocolCodegen:
+    platform: macOS
+    buildScripts:
+      - name: Generate protocol opcodes
+        script: |
+          cd "${SRCROOT}/.."
+          if [ "${MINGA_APP_PROTOCOL_PREGENERATED:-0}" = "1" ] || [ "${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}" = "1" ]; then
+            for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do
+              file="macos/.generated/protocol/$name.generated.swift"
+              if [ ! -s "$file" ]; then
+                echo "error: missing pregenerated Swift protocol artifact: $file"
+                exit 1
+              fi
+            done
+            exit 0
+          fi
+          if ! command -v mix >/dev/null 2>&1; then
+            if [ -f macos/.generated/protocol/ProtocolOpcodes.generated.swift ]; then
+              echo "warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)"
+              exit 0
+            fi
+            echo "error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen"
+            exit 1
+          fi
+          mix protocol.gen
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(SRCROOT)/../docs/protocol_schema.toml
+          - $(SRCROOT)/../mix/protocol_generator.ex
+          - $(SRCROOT)/../mix/tasks/protocol.gen.ex
+        outputFiles:
+          - $(SRCROOT)/.generated/protocol/ProtocolOpcodes.generated.swift
+          - $(SRCROOT)/.generated/protocol/ProtocolConsumers.generated.swift
+          - $(SRCROOT)/.generated/protocol/ProtocolCommandSize.generated.swift
+          - $(SRCROOT)/.generated/protocol/ProtocolSemanticDecode.generated.swift
+
 targets:
   MingaProtocol:
     type: framework
@@ -235,38 +272,10 @@ targets:
         Release:
           SWIFT_OPTIMIZATION_LEVEL: "-O"
     dependencies:
+      - target: MingaProtocolCodegen
       - target: MingaProtocol
       - target: MingaUI
       - target: MingaIPC
-    preBuildScripts:
-      - name: Generate protocol opcodes
-        script: &app_protocol_script |
-          cd "${SRCROOT}/.."
-          if [ "${MINGA_APP_PROTOCOL_PREGENERATED:-0}" = "1" ]; then
-            for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do
-              file="macos/.generated/protocol/$name.generated.swift"
-              if [ ! -s "$file" ]; then
-                echo "error: missing pregenerated Swift protocol artifact: $file"
-                exit 1
-              fi
-            done
-            exit 0
-          fi
-          if ! command -v mix >/dev/null 2>&1; then
-            if [ -f macos/.generated/protocol/ProtocolOpcodes.generated.swift ]; then
-              echo "warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)"
-              exit 0
-            fi
-            echo "error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen"
-            exit 1
-          fi
-          mix protocol.gen
-        basedOnDependencyAnalysis: false
-        outputFiles:
-          - $(SRCROOT)/.generated/protocol/ProtocolOpcodes.generated.swift
-          - $(SRCROOT)/.generated/protocol/ProtocolConsumers.generated.swift
-          - $(SRCROOT)/.generated/protocol/ProtocolCommandSize.generated.swift
-          - $(SRCROOT)/.generated/protocol/ProtocolSemanticDecode.generated.swift
     postCompileScripts:
       - name: Copy CLI launchers
         script: |
@@ -278,10 +287,11 @@ targets:
             "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga" \
             "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga-tui" \
             "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/bin/minga-ipc"
-        basedOnDependencyAnalysis: false
+        basedOnDependencyAnalysis: true
         inputFiles:
           - $(SRCROOT)/Resources/bin/minga
           - $(SRCROOT)/Resources/bin/minga-tui
+          - $(BUILT_PRODUCTS_DIR)/minga-ipc
         outputFiles:
           - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/bin/minga
           - $(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/bin/minga-tui
@@ -367,6 +377,7 @@ targets:
           - "Protocol/LatencyRecorder.swift"
           - "Protocol/RenderPerformanceGate.swift"
           - "Protocol/FrontendExtensionRuntimeMessage.swift"
+          - "Protocol/OperationReceiptTypes.swift"
           # MingaUI-owned (Slice 3)
           - "Protocol/OutboundAction.swift"
           - "FrontendActionComposition.swift"
@@ -418,13 +429,10 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MINGA_SNAPSHOT_RENDERER"
     dependencies:
+      - target: MingaProtocolCodegen
       - target: MingaProtocol
       - target: MingaUI
       - package: ViewInspector
-    preBuildScripts:
-      - name: Generate protocol opcodes
-        script: *app_protocol_script
-        basedOnDependencyAnalysis: false
 
   MingaHostedTests:
     type: bundle.unit-test
@@ -507,13 +515,10 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MingaTestHost.app/Contents/MacOS/MingaTestHost"
         BUNDLE_LOADER: "$(TEST_HOST)"
     dependencies:
+      - target: MingaProtocolCodegen
       - target: MingaTestHost
       - target: MingaProtocol
       - target: MingaUI
-    preBuildScripts:
-      - name: Generate protocol opcodes
-        script: *app_protocol_script
-        basedOnDependencyAnalysis: false
 
   MingaAccessibilityTests:
     type: bundle.ui-testing
@@ -582,6 +587,7 @@ targets:
           - "Protocol/LatencyRecorder.swift"
           - "Protocol/RenderPerformanceGate.swift"
           - "Protocol/FrontendExtensionRuntimeMessage.swift"
+          - "Protocol/OperationReceiptTypes.swift"
           - "Protocol/OutboundAction.swift"
           - "FrontendActionComposition.swift"
           - "Protocol/PortLogger.swift"
@@ -630,17 +636,9 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MINGA_SNAPSHOT_RENDERER"
     dependencies:
+      - target: MingaProtocolCodegen
       - target: MingaProtocol
       - target: MingaUI
-    preBuildScripts:
-      - name: Generate protocol opcodes
-        script: |
-          if [[ "${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}" == "1" ]]; then
-            exit 0
-          fi
-          cd "${SRCROOT}/.."
-          mix protocol.gen
-        basedOnDependencyAnalysis: false
 
   PreviewHost:
     type: application
@@ -665,6 +663,7 @@ targets:
           - "Protocol/LatencyRecorder.swift"
           - "Protocol/RenderPerformanceGate.swift"
           - "Protocol/FrontendExtensionRuntimeMessage.swift"
+          - "Protocol/OperationReceiptTypes.swift"
           # MingaUI-owned (Slice 3)
           - "Protocol/OutboundAction.swift"
           - "FrontendActionComposition.swift"
@@ -722,17 +721,9 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         SWIFT_OPTIMIZATION_LEVEL: "-Onone"
     dependencies:
+      - target: MingaProtocolCodegen
       - target: MingaProtocol
       - target: MingaUI
-    preBuildScripts:
-      - name: Generate protocol opcodes
-        script: *app_protocol_script
-        basedOnDependencyAnalysis: false
-        outputFiles:
-          - $(SRCROOT)/.generated/protocol/ProtocolOpcodes.generated.swift
-          - $(SRCROOT)/.generated/protocol/ProtocolConsumers.generated.swift
-          - $(SRCROOT)/.generated/protocol/ProtocolCommandSize.generated.swift
-          - $(SRCROOT)/.generated/protocol/ProtocolSemanticDecode.generated.swift
 
 schemes:
   Minga:
@@ -742,7 +733,7 @@ schemes:
   MingaUnitTests:
     build:
       # Build the shipping module and app probes first, without making Minga an application host or embedding tests in its deep-signed product.
-      parallelizeBuild: false
+      parallelizeBuild: true
       targets:
         Minga: all
         MingaTestHost: [test]
@@ -756,7 +747,7 @@ schemes:
         MINGA_TEST_PRODUCTION_APP_PATH: "$(BUILT_PRODUCTS_DIR)/Minga.app"
   MingaApprovalGeometry:
     build:
-      parallelizeBuild: false
+      parallelizeBuild: true
       targets:
         MingaApprovalHost: all
         MingaApprovalGeometry: all
@@ -766,7 +757,7 @@ schemes:
         PreviewHost: all
   MingaAccessibility:
     build:
-      parallelizeBuild: false
+      parallelizeBuild: true
       targets:
         Minga: all
         MingaAccessibilityTests: [test]

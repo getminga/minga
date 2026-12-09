@@ -3,8 +3,6 @@ import MingaProtocol
 import Foundation
 import Testing
 
-@testable import Minga
-
 /// Verifies the latency HUD's formatting model, env-driven boot visibility, and
 /// runtime toggle (ticket #2215). The formatting model mirrors the Go TUI HUD.
 @Suite("Latency HUD")
