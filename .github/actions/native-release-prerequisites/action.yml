@@ -48,3 +48,14 @@ runs:
         bash -n scripts/smoke-linux-packages
         bash -n scripts/linux-packaging-toolchain
         bash -n scripts/build-package-repos scripts/test-package-repos test/scripts/package_repos_e2e.sh
+
+    # The unit tests above use fixtures; only this builds the pinned runtime the way release preparation does, so a toolchain, SDK or
+    # deployment-target change fails the pull request instead of the first release run on main.
+    - name: Build and qualify the pinned native ERTS input
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "$(uname -s)" in Darwin) os=macos ;; Linux) os=linux ;; *) exit 1 ;; esac
+        case "$(uname -m)" in arm64 | aarch64) arch=aarch64 ;; x86_64) arch=x86_64 ;; *) exit 1 ;; esac
+        python3 scripts/build-release-erts.py --os "$os" --arch "$arch" --output "$RUNNER_TEMP/erts-input"
+        test -s "$RUNNER_TEMP/erts-input/receipt.json"
