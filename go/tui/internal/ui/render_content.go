@@ -955,7 +955,7 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 			caret := int(cursor.Column) - scrollLeft
 			gapCols := caret - xansi.StringWidth(builder.String())
 			if gapCols >= 0 {
-				builder.WriteString(strings.Repeat(" ", gapCols))
+				builder.WriteString(cursorlinePad(cursorline, cursorlineBG).Render(strings.Repeat(" ", gapCols)))
 				builder.WriteString(base.Width(0).Foreground(chipInk).Render("│"))
 			}
 		}
@@ -965,7 +965,7 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 			ink := base.Width(0).Italic(true)
 			builder.WriteString(ink.Render(gap(spaceXL) + diagnostic))
 		}
-		if annotation := m.renderRowAnnotationsAt(window, sourceRowIndex, contentRowIndex); annotation != "" {
+		if annotation := m.renderRowAnnotationsAt(window, sourceRowIndex, contentRowIndex, cursorline, cursorlineBG); annotation != "" {
 			builder.WriteString(annotation)
 		}
 	}
@@ -993,7 +993,7 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 		if label == "" {
 			continue
 		}
-		builder.WriteString(strings.Repeat(" ", start-used))
+		builder.WriteString(cursorlinePad(cursorline, cursorlineBG).Render(strings.Repeat(" ", start-used)))
 		builder.WriteString(lipgloss.NewStyle().Foreground(m.editorBackground()).Background(chipInk).Padding(padding(spaceHairline, spaceSM)).Render(label))
 		chips = append(chips, mingaChipHit{
 			col:    start,
@@ -1001,7 +1001,16 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 			target: cursor.Target,
 		})
 	}
-	return base.Render(fitStyled(builder.String(), width)), chips
+	return base.Render(fitStyledWithPad(builder.String(), width, cursorlinePad(cursorline, cursorlineBG))), chips
+}
+
+// cursorlinePad styles the blank cells after a row's text. The cursorline band spans the whole text area, so on its
+// row they take the band; elsewhere they stay unstyled and show the editor background the terminal already paints.
+func cursorlinePad(cursorline bool, cursorlineBG uint32) lipgloss.Style {
+	if !cursorline || cursorlineBG == 0 {
+		return lipgloss.NewStyle()
+	}
+	return lipgloss.NewStyle().Background(lipgloss.Color(fmt.Sprintf("#%06X", cursorlineBG)))
 }
 
 func (m Model) reviewEdgeCursor(window protocol.WindowContent, sourceRowIndex, contentRowIndex, edge int) bool {
@@ -1128,10 +1137,12 @@ func (m Model) applyWindowOverlaysAt(style lipgloss.Style, window protocol.Windo
 }
 
 func (m Model) renderRowAnnotations(window protocol.WindowContent, rowIndex int) string {
-	return m.renderRowAnnotationsAt(window, rowIndex, rowIndex)
+	return m.renderRowAnnotationsAt(window, rowIndex, rowIndex, false, 0)
 }
 
-func (m Model) renderRowAnnotationsAt(window protocol.WindowContent, sourceRowIndex int, contentRowIndex int) string {
+// renderRowAnnotationsAt draws a row's annotations after its text. An annotation without its own background sits on
+// the row's surface: the cursorline band on the cursor row, the editor background elsewhere.
+func (m Model) renderRowAnnotationsAt(window protocol.WindowContent, sourceRowIndex int, contentRowIndex int, cursorline bool, cursorlineBG uint32) string {
 	parts := make([]string, 0, 1)
 	annotations := window.Annotations
 	if semantics := m.residentSemanticsFor(window); semantics != nil {
@@ -1145,6 +1156,9 @@ func (m Model) renderRowAnnotationsAt(window protocol.WindowContent, sourceRowIn
 			continue
 		}
 		style := lipgloss.NewStyle().Foreground(m.palette().Accent()).Background(m.editorBackground())
+		if cursorline && cursorlineBG != 0 {
+			style = style.Background(lipgloss.Color(fmt.Sprintf("#%06X", cursorlineBG)))
+		}
 		if annotation.FG != 0 {
 			style = style.Foreground(lipgloss.Color(fmt.Sprintf("#%06X", annotation.FG)))
 		}
@@ -1245,7 +1259,7 @@ func (m Model) withLegacyCursorline(lines []string) []string {
 		style = style.Background(lipgloss.Color(fmt.Sprintf("#%06X", m.cursorlineChrome.BG)))
 	}
 	row := int(m.cursorlineChrome.Row)
-	out[row] = style.Render(fitStyled(out[row], m.width))
+	out[row] = style.Render(fitStyledWithPad(out[row], m.width, cursorlinePad(true, m.cursorlineChrome.BG)))
 	return out
 }
 
