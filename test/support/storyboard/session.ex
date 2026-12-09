@@ -754,10 +754,13 @@ defmodule Minga.Test.Storyboard.Session do
         {[agent_task_clock: provider.task_clock()] ++ opts, children}
 
       true ->
+        {manager, children} = isolated_session_manager([])
+
         {[
            agent_provider_module: Minga.Test.SessionSlowMockProvider,
+           agent_session_manager: manager,
            agent_arrival_budget_ms: 4_000
-         ], []}
+         ], children}
     end
   end
 
@@ -792,22 +795,38 @@ defmodule Minga.Test.Storyboard.Session do
   defp native_fixture(provider_opts) do
     # The real Native route waits for the packaged catalog even with a fixture resolver. Complete that prerequisite before timing startup.
     {:ok, :ready} = MingaAgent.ModelCatalog.load()
+    {manager, children} = isolated_session_manager(background_provider_opts: provider_opts)
+
+    {
+      [
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: provider_opts,
+        agent_session_manager: manager,
+        agent_arrival_budget_ms: 4_000
+      ],
+      children
+    }
+  end
+
+  # Each fixture's sessions keep their images and tool output in a private artifact store, so a run never fills the application-wide one.
+  @spec isolated_session_manager(keyword()) :: {pid(), [term()]}
+  defp isolated_session_manager(manager_opts) do
     suffix = System.unique_integer([:positive])
     sessions_id = make_ref()
     manager_id = make_ref()
     artifacts_id = make_ref()
 
     artifact_root =
-      Path.join(System.tmp_dir!(), "minga-storyboard-peek-artifacts-#{System.pid()}-#{suffix}")
+      Path.join(System.tmp_dir!(), "minga-storyboard-agent-artifacts-#{System.pid()}-#{suffix}")
 
     ExUnit.Callbacks.on_exit(artifacts_id, fn -> File.rm_rf!(artifact_root) end)
 
     artifact_opts = [
       name: nil,
       root: artifact_root,
-      quota: :"storyboard_peek_quota_#{suffix}",
-      registry: :"storyboard_peek_artifact_registry_#{suffix}",
-      store_supervisor: :"storyboard_peek_artifact_stores_#{suffix}"
+      quota: :"storyboard_agent_quota_#{suffix}",
+      registry: :"storyboard_agent_artifact_registry_#{suffix}",
+      store_supervisor: :"storyboard_agent_artifact_stores_#{suffix}"
     ]
 
     ExUnit.Callbacks.start_supervised!(
@@ -820,7 +839,7 @@ defmodule Minga.Test.Storyboard.Session do
       ExUnit.Callbacks.start_supervised!(
         Supervisor.child_spec(
           {DynamicSupervisor,
-           name: :"storyboard_peek_sessions_#{suffix}", strategy: :one_for_one},
+           name: :"storyboard_agent_sessions_#{suffix}", strategy: :one_for_one},
           id: sessions_id
         )
       )
@@ -829,23 +848,16 @@ defmodule Minga.Test.Storyboard.Session do
       ExUnit.Callbacks.start_supervised!(
         Supervisor.child_spec(
           {MingaAgent.SessionManager,
-           name: :"storyboard_peek_manager_#{suffix}",
-           session_supervisor: sessions,
-           artifact_runtime: artifact_runtime,
-           background_provider_opts: provider_opts},
+           [
+             name: :"storyboard_agent_manager_#{suffix}",
+             session_supervisor: sessions,
+             artifact_runtime: artifact_runtime
+           ] ++ manager_opts},
           id: manager_id
         )
       )
 
-    {
-      [
-        agent_provider_module: MingaAgent.Providers.Native,
-        agent_provider_opts: provider_opts,
-        agent_session_manager: manager,
-        agent_arrival_budget_ms: 4_000
-      ],
-      [manager_id, sessions_id, artifacts_id]
-    }
+    {manager, [manager_id, sessions_id, artifacts_id]}
   end
 
   # Opens the conversation once to start its session, fills it through the

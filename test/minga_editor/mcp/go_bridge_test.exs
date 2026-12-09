@@ -1,6 +1,8 @@
 defmodule MingaEditor.MCP.GoBridgeTest do
   use ExUnit.Case, async: false
 
+  import MingaAgent.ArtifactRuntimeCase, only: [start_temporary_artifact_runtime: 0]
+
   alias Minga.Config.Options
   alias Minga.Runtime.Supervisor, as: RuntimeSupervisor
   alias Minga.Test.ScriptedProvider
@@ -298,7 +300,10 @@ defmodule MingaEditor.MCP.GoBridgeTest do
     session_manager =
       start_supervised!(
         Supervisor.child_spec(
-          {SessionManager, name: nil, session_supervisor: children_sup},
+          {SessionManager,
+           name: nil,
+           session_supervisor: children_sup,
+           artifact_runtime: start_temporary_artifact_runtime()},
           id: {:bridge_gen_session_mgr, tag}
         )
       )

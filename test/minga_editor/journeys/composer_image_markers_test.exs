@@ -6,6 +6,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
   use Minga.Test.EditorCase, async: true
 
   import Hammox
+  import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
 
   alias Minga.Config.Options
   alias MingaAgent.DraftImages
@@ -40,6 +41,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
         capabilities: @capabilities,
         options_server: options,
         agent_provider_module: Minga.Test.SessionSlowMockProvider,
+        agent_session_manager: start_session_manager(),
         agent_arrival_budget_ms: 4_000,
         clipboard: :unnamedplus,
         clipboard_server: clipboard
@@ -208,6 +210,11 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     session: session,
     dir: dir
   } do
+    # A save can only start once the saved draft has loaded, and a suspended session never finishes loading it.
+    wait_until(ctx, &match?({:ready, _, _}, &1.workspace.agent_ui.draft_save.request),
+      message: "expected the saved draft to be loaded"
+    )
+
     :sys.suspend(session)
 
     try do

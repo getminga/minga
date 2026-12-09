@@ -7,6 +7,8 @@ defmodule MingaEditor.Agent.StandInAgentTest do
   # one name per VM, so this file cannot run beside another that starts it.
   use Minga.Test.EditorCase, async: false
 
+  import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
+
   alias Minga.Config.Options
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.ProviderPacks.StandIn
@@ -65,6 +67,7 @@ defmodule MingaEditor.Agent.StandInAgentTest do
         project_root: dir,
         options_server: options,
         agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: start_session_manager(),
         agent_provider_opts: [
           mcp_enabled?: false,
           model_resolver_opts: [inference_routes: registry, models: [], providers: []],

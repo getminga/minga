@@ -60,6 +60,15 @@ defmodule Minga.Test.SessionCase do
   @spec start_test_session(keyword()) :: pid()
   def start_test_session(opts) do
     opts = Keyword.put_new(opts, :persist?, false)
+
+    # A session keeps images and tool output in an artifact store; the application-wide one admits a fixed number of records.
+    opts =
+      Keyword.put_new_lazy(
+        opts,
+        :artifact_runtime,
+        &MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime/0
+      )
+
     opts = native_session_credentials(opts)
     child_id = {:session, System.unique_integer([:positive, :monotonic])}
     session = start_supervised!({MingaAgent.Session, opts}, id: child_id)
