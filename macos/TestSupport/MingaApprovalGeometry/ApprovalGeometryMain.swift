@@ -135,11 +135,11 @@ private struct Arguments {
         }
         let executable = URL(fileURLWithPath: values[4]).standardizedFileURL.resolvingSymlinksInPath()
         let app = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        guard app.lastPathComponent == "MingaTestHost.app",
-              let bundle = Bundle(url: app), bundle.bundleIdentifier == "com.minga.test-host",
+        guard app.lastPathComponent == "MingaApprovalHost.app",
+              let bundle = Bundle(url: app), bundle.bundleIdentifier == "com.minga.approval-host",
               bundle.executableURL?.standardizedFileURL.resolvingSymlinksInPath() == executable,
               FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw InfrastructureFailure("host_identity", "Expected the current MingaTestHost executable")
+            throw InfrastructureFailure("host_identity", "Expected the current MingaApprovalHost executable")
         }
         let output = URL(fileURLWithPath: values[12]).standardizedFileURL.resolvingSymlinksInPath()
         var directory: ObjCBool = false
@@ -235,7 +235,7 @@ private final class GeometryObserver {
         guard value.schema == "minga-approval-host-v1", value.runId == arguments.runId,
               value.width == arguments.width, value.pid == arguments.hostPid,
               URL(fileURLWithPath: value.executable).standardizedFileURL.resolvingSymlinksInPath() == arguments.executable,
-              value.bundleIdentifier == "com.minga.test-host", value.windowId > 0 else {
+              value.bundleIdentifier == "com.minga.approval-host", value.windowId > 0 else {
             throw InfrastructureFailure("host_identity", "Lifecycle receipt does not identify this owned host and run")
         }
         return HostIdentity(pid: value.pid, executable: value.executable,

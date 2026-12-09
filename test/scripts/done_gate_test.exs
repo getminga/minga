@@ -221,7 +221,7 @@ defmodule Minga.DoneGateTest do
     bundle =
       Path.join(
         ctx.dir,
-        "macos/DerivedData/Build/Products/Debug/MingaTestHost.app/Contents/PlugIns/MingaTests.xctest"
+        "macos/DerivedData/Build/Products/Debug/MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest"
       )
 
     assert File.dir?(bundle)
@@ -306,7 +306,7 @@ defmodule Minga.DoneGateTest do
   end
 
   @tag :swift_tools
-  test "a failed hosted build leaves both focused runners unexecuted", ctx do
+  test "a failed unit build leaves all test runners unexecuted", ctx do
     {_output, 1} =
       command(
         ctx.dir,
@@ -317,11 +317,10 @@ defmodule Minga.DoneGateTest do
 
     evidence = native_results(ctx.dir)
     [ordinary, policy, replay, geometry] = evidence["actions"]
-    assert ordinary["success"]
     assert geometry["success"]
     assert policy["execution_identity"]["build"]["exit_code"] == 65
 
-    for action <- [policy, replay] do
+    for action <- [ordinary, policy, replay] do
       refute action["success"]
       refute action["executed"]
       assert action["exit_code"] == 125
@@ -406,17 +405,18 @@ defmodule Minga.DoneGateTest do
     derived = Path(args[args.index("-derivedDataPath") + 1]) if "-derivedDataPath" in args else Path.cwd() / "DerivedData"
     products = derived / "Build/Products"
     host = products / "Debug/MingaTestHost.app/Contents/MacOS/MingaTestHost"
-    bare = "TEST_HOST=" in args
+    approval_host = products / "Debug/MingaApprovalHost.app/Contents/MacOS/MingaApprovalHost"
+    bare_bundle = products / "Debug/MingaTests.xctest"
+    hosted_bundle = products / "Debug/MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest"
     if "MingaApprovalGeometry" in args and "-showBuildSettings" not in args:
-        shutil.rmtree(host.parent.parent / "PlugIns", ignore_errors=True)
         observer = products / "Debug/minga-approval-geometry"
         observer.parent.mkdir(parents=True, exist_ok=True)
         fixture = Path(__file__).with_name("native-approval-geometry-fixture")
         shutil.copyfile(fixture, observer)
         observer.chmod(0o755)
-        host.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(fixture, host)
-        host.chmod(0o755)
+        approval_host.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(fixture, approval_host)
+        approval_host.chmod(0o755)
         framework = products / "Debug/MingaUI.framework"
         framework.mkdir(exist_ok=True)
         (framework / "AccountingFixture").touch()
@@ -425,27 +425,32 @@ defmodule Minga.DoneGateTest do
         if "build-for-testing" not in args:
             print(json.dumps([{"target":"Minga","action":"build","buildSettings":{}}]))
             sys.exit(0)
-        bundle = products / ("Debug/MingaTests.xctest" if bare else "Debug/MingaTestHost.app/Contents/PlugIns/MingaTests.xctest")
-        print(json.dumps([{"target":"MingaTests","buildSettings":{"TEST_HOST":"" if bare else str(host),"BUNDLE_LOADER":"" if bare else str(host),"TARGET_BUILD_DIR":str(bundle.parent),"FULL_PRODUCT_NAME":bundle.name}}]))
+        print(json.dumps([
+            {"target":"MingaTests","buildSettings":{"TARGET_BUILD_DIR":str(bare_bundle.parent),"FULL_PRODUCT_NAME":bare_bundle.name}},
+            {"target":"MingaHostedTests","buildSettings":{"TEST_HOST":str(host),"BUNDLE_LOADER":str(host),"TARGET_BUILD_DIR":str(hosted_bundle.parent),"FULL_PRODUCT_NAME":hosted_bundle.name}},
+        ]))
         sys.exit(0)
-    bundle = products / ("Debug/MingaTests.xctest" if bare else "Debug/MingaTestHost.app/Contents/PlugIns/MingaTests.xctest")
-    if "test-without-building" in args:
-        if not bundle.is_dir() or not host.is_file():
-            print("Missing hosted test product")
-            sys.exit(70)
-    else:
-        bundle.mkdir(parents=True, exist_ok=True)
-        if not bare:
-            host.parent.mkdir(parents=True, exist_ok=True)
-            host.touch()
     if "build-for-testing" in args:
         status = int(os.environ.get("HOSTED_BUILD_EXIT", "0"))
         if status == 0:
-            target = {"BlueprintName":"MingaTests","TestHostPath":"__TESTROOT__/Debug/MingaTestHost.app","TestBundlePath":"__TESTHOST__/Contents/PlugIns/MingaTests.xctest","EnvironmentVariables":{"MINGA_TEST_PRODUCTION_APP_PATH":"__TESTROOT__/Debug/Minga.app"}}
-            (products / "MingaUnitTests_macosx.xctestrun").write_bytes(plistlib.dumps({"__xctestrun_metadata__":{"FormatVersion":1},"MingaTests":target}))
+            bare_bundle.mkdir(parents=True, exist_ok=True)
+            hosted_bundle.mkdir(parents=True, exist_ok=True)
+            host.parent.mkdir(parents=True, exist_ok=True)
+            host.touch()
+            bare_target = {"BlueprintName":"MingaTests","TestHostPath":"__PLATFORMS__/MacOSX.platform/Developer/Library/Xcode/Agents/xctest","TestBundlePath":"__TESTROOT__/Debug/MingaTests.xctest","EnvironmentVariables":{"MINGA_TEST_PRODUCTION_APP_PATH":"__TESTROOT__/Debug/Minga.app"}}
+            hosted_target = {"BlueprintName":"MingaHostedTests","IsAppHostedTestBundle":True,"TestHostPath":"__TESTROOT__/Debug/MingaTestHost.app","TestBundlePath":"__TESTHOST__/Contents/PlugIns/MingaHostedTests.xctest","EnvironmentVariables":{"MINGA_TEST_PRODUCTION_APP_PATH":"__TESTROOT__/Debug/Minga.app"}}
+            (products / "MingaUnitTests_macosx.xctestrun").write_bytes(plistlib.dumps({"__xctestrun_metadata__":{"FormatVersion":1},"MingaTests":bare_target,"MingaHostedTests":hosted_target}))
         sys.exit(status)
+    bare = "-only-testing:MingaTests" in args
+    if "test-without-building" in args:
+        if bare and not bare_bundle.is_dir():
+            print("Missing bare test product")
+            sys.exit(70)
+        if not bare and (not hosted_bundle.is_dir() or not host.is_file()):
+            print("Missing hosted test product")
+            sys.exit(70)
     print("NOISY TEST OUTPUT")
-    policy = "-only-testing:MingaTests/EditorFocusPolicyTests" in args
+    policy = "-only-testing:MingaHostedTests/EditorFocusPolicyTests" in args
     if bare:
         print("xctest[4100:123] native runtime")
     else:

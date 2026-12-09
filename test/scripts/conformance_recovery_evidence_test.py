@@ -154,17 +154,21 @@ class RecoveryEvidenceTest(unittest.TestCase):
                     self.assertEqual(step[key], value)
 
     def test_plan_selection_rejects_cached_bare_and_unrelated_hosts(self):
-        target = {"BlueprintName": "MingaTests", "TestBundlePath": "__TESTHOST__/Contents/PlugIns/MingaTests.xctest",
-                  "TestHostPath": "__TESTROOT__/Debug/MingaTestHost.app"}
-        plan = {"MingaTests": target, "__xctestrun_metadata__": {"FormatVersion": 1}}
+        bare = {"BlueprintName": "MingaTests", "TestBundlePath": "__TESTROOT__/Debug/MingaTests.xctest",
+                "TestHostPath": "__PLATFORMS__/MacOSX.platform/Developer/Library/Xcode/Agents/xctest"}
+        hosted = {"BlueprintName": "MingaHostedTests", "TestBundlePath": "__TESTHOST__/Contents/PlugIns/MingaHostedTests.xctest",
+                  "TestHostPath": "__TESTROOT__/Debug/MingaTestHost.app", "IsAppHostedTestBundle": True}
+        plan = {"MingaTests": bare, "MingaHostedTests": hosted, "__xctestrun_metadata__": {"FormatVersion": 1}}
         self.assertTrue(evidence.current_host_plan(plan))
         for host in ("", "/Developer/usr/bin/xctest", "__TESTROOT__/Debug/Minga.app",
                      "__TESTROOT__/Debug/MingaTestHost.app/Contents/MacOS/MingaTestHost"):
             changed = copy.deepcopy(plan)
-            changed["MingaTests"]["TestHostPath"] = host
+            changed["MingaHostedTests"]["TestHostPath"] = host
             with self.subTest(host=host):
                 self.assertFalse(evidence.current_host_plan(changed))
-        plan["OtherTests"] = copy.deepcopy(target)
+        single_bare = {"MingaTests": copy.deepcopy(bare), "__xctestrun_metadata__": {"FormatVersion": 1}}
+        self.assertFalse(evidence.current_host_plan(single_bare))
+        plan["OtherTests"] = copy.deepcopy(hosted)
         self.assertFalse(evidence.current_host_plan(plan))
 
     def test_relocated_xctestrun_injects_real_data_paths_and_preserves_binary_paths(self):
