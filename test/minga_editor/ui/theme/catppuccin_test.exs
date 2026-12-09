@@ -147,6 +147,12 @@ defmodule MingaEditor.UI.Theme.CatppuccinTest do
         assert theme.editor.bg == p.base
         assert theme.editor.fg == p.text
         assert theme.editor.selection_bg == p.surface2
+
+        # The file tree sits on mantle, one step darker than the editor, never on the raised surface0.
+        assert theme.tree.bg == p.mantle
+        assert theme.tree.header_bg == p.mantle
+        assert theme.tree.separator_fg == p.surface1
+        assert theme.tree.cursor_bg == p.surface0
         # Line numbers move up the ramp to reach the 4.5:1 text target (docs/design/themes.md).
         assert theme.gutter.fg ==
                  if(unquote(theme_name) == :catppuccin_latte, do: p.subtext1, else: p.overlay2)
