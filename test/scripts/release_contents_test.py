@@ -322,7 +322,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.fixture(self.target)
         self.put(destination / "bin/minga_macos", b"#!/bin/sh\n", True)
         (destination / "launchers/minga").unlink()
-        self.put(app / "Contents/Info.plist", plistlib.dumps({"CFBundleShortVersionString": "0.1.0", "CFBundleExecutable": "Minga", "LSMinimumSystemVersion": "15.0"}))
+        self.put(app / "Contents/Info.plist", plistlib.dumps({"CFBundleShortVersionString": "0.1.0", "CFBundleExecutable": "Minga", "LSMinimumSystemVersion": "26.0"}))
         for name in ("Resources/default.metallib", "Resources/Assets.car", "Resources/Fonts/font.ttf"):
             self.put(app / "Contents" / name)
         for name in ("minga", "minga-tui"):
@@ -350,7 +350,7 @@ class ReleaseContentsTest(unittest.TestCase):
 
     def test_gui_version_must_match_embedded_release(self):
         app = self.app_fixture()
-        self.put(app / "Contents/Info.plist", plistlib.dumps({"CFBundleShortVersionString": "0.0.9", "CFBundleExecutable": "Minga", "LSMinimumSystemVersion": "15.0"}))
+        self.put(app / "Contents/Info.plist", plistlib.dumps({"CFBundleShortVersionString": "0.0.9", "CFBundleExecutable": "Minga", "LSMinimumSystemVersion": "26.0"}))
         self.run_checker("--app", app, success=False)
 
     def test_rolling_gui_requires_both_matching_bundle_versions(self):
@@ -369,11 +369,11 @@ class ReleaseContentsTest(unittest.TestCase):
         self.put(info_path, plistlib.dumps(info))
         self.run_checker("--app", app, "--rolling-version", version, success=False)
 
-    def test_gui_minimum_os_cannot_drop_supported_macos_15_0(self):
+    def test_gui_minimum_os_cannot_drop_supported_macos_26_0(self):
         app = self.app_fixture()
         info_path = app / "Contents/Info.plist"
         info = plistlib.loads(info_path.read_bytes())
-        for minimum in ("14.0", "15.1", "16.0", "unknown"):
+        for minimum in ("15.0", "26.1", "27.0", "unknown"):
             with self.subTest(minimum=minimum):
                 info["LSMinimumSystemVersion"] = minimum
                 self.put(info_path, plistlib.dumps(info))
@@ -382,7 +382,7 @@ class ReleaseContentsTest(unittest.TestCase):
     def runtime_receipt(self):
         os_name, arch = self.target.split("_", 1)
         is_linux = os_name == "linux"
-        minimum = None if is_linux else "15.0"
+        minimum = None if is_linux else "26.0"
         interpreters = {"x86_64": "/lib64/ld-linux-x86-64.so.2", "aarch64": "/lib/ld-linux-aarch64.so.1"}
         receipt = {"version": 2, "kind": "local-source-build", "os": os_name, "arch": arch,
                    "otp_version": "29.1.3", "erts_version": "17.1.2", "minimum_macos": minimum,
@@ -399,7 +399,7 @@ class ReleaseContentsTest(unittest.TestCase):
         path.write_text(json.dumps(receipt))
         return path
 
-    def native_fixture(self, minimum="15.0"):
+    def native_fixture(self, minimum="26.0"):
         os_name = {"Darwin": "macos", "Linux": "linux"}[platform.system()]
         arch = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64"}[platform.machine()]
         self.target = f"{os_name}_{arch}"
@@ -444,12 +444,12 @@ class ReleaseContentsTest(unittest.TestCase):
         library_dir = self.release / "lib/exqlite-0.27/priv"
         source = self.put(self.root / "library.c", b"int provided(void) { return 42; }\n")
         library = library_dir / "libprovided.dylib"
-        built = subprocess.run(["cc", "-dynamiclib", "-mmacosx-version-min=15.0", str(source),
+        built = subprocess.run(["cc", "-dynamiclib", "-mmacosx-version-min=26.0", str(source),
                                 "-Wl,-install_name,@loader_path/libprovided.dylib", "-o", str(library)],
                                capture_output=True, text=True, timeout=20)
         self.assertEqual(built.returncode, 0, built.stderr)
         consumer = self.put(self.root / "consumer.c", b"extern int provided(void); int consume(void) { return provided(); }\n")
-        linked = subprocess.run(["cc", "-dynamiclib", "-mmacosx-version-min=15.0", str(consumer), str(library),
+        linked = subprocess.run(["cc", "-dynamiclib", "-mmacosx-version-min=26.0", str(consumer), str(library),
                                  "-o", str(library_dir / "sqlite3_nif.so")], capture_output=True, text=True, timeout=20)
         self.assertEqual(linked.returncode, 0, linked.stderr)
         self.run_checker("--runtime-receipt", self.runtime_receipt())
@@ -457,8 +457,8 @@ class ReleaseContentsTest(unittest.TestCase):
         self.run_checker("--runtime-receipt", self.runtime_receipt(), success=False)
 
     @unittest.skipUnless(platform.system() == "Darwin", "Native Mach-O deployment checks require macOS")
-    def test_runtime_cannot_drop_macos_15_support(self):
-        self.native_fixture(minimum="16.0")
+    def test_runtime_cannot_drop_macos_26_support(self):
+        self.native_fixture(minimum="27.0")
         self.run_checker("--runtime-receipt", self.runtime_receipt(), success=False)
 
     @unittest.skipUnless(platform.system() == "Darwin", "Native Mach-O dependency checks require macOS")
@@ -467,12 +467,12 @@ class ReleaseContentsTest(unittest.TestCase):
         library_dir = self.release / "lib/exqlite-0.27/priv"
         source = self.put(self.root / "library.c", b"int provided(void) { return 42; }\n")
         library = library_dir / "libprovided.dylib"
-        built = subprocess.run(["cc", "-dynamiclib", "-mmacosx-version-min=15.0", str(source),
+        built = subprocess.run(["cc", "-dynamiclib", "-mmacosx-version-min=26.0", str(source),
                                 f"-Wl,-install_name,{library}", "-o", str(library)],
                                capture_output=True, text=True, timeout=20)
         self.assertEqual(built.returncode, 0, built.stderr)
         consumer = self.put(self.root / "consumer.c", b"extern int provided(void); int consume(void) { return provided(); }\n")
-        linked = subprocess.run(["cc", "-dynamiclib", "-mmacosx-version-min=15.0", str(consumer), str(library),
+        linked = subprocess.run(["cc", "-dynamiclib", "-mmacosx-version-min=26.0", str(consumer), str(library),
                                  "-o", str(library_dir / "sqlite3_nif.so")], capture_output=True, text=True, timeout=20)
         self.assertEqual(linked.returncode, 0, linked.stderr)
         self.run_checker("--runtime-receipt", self.runtime_receipt(), success=False)

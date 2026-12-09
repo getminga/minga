@@ -233,8 +233,8 @@ defmodule Minga.Bench.HighlightPipeline do
   # The same target pin as the Mix Zig compiler: Zig 0.16 cannot detect newer macOS versions as a native target.
   defp zig_target_args do
     case {:os.type(), :erlang.system_info(:system_architecture) |> to_string()} do
-      {{:unix, :darwin}, "aarch64" <> _rest} -> ["-Dtarget=aarch64-macos.15.0"]
-      {{:unix, :darwin}, "x86_64" <> _rest} -> ["-Dtarget=x86_64-macos.15.0"]
+      {{:unix, :darwin}, "aarch64" <> _rest} -> ["-Dtarget=aarch64-macos.26.0"]
+      {{:unix, :darwin}, "x86_64" <> _rest} -> ["-Dtarget=x86_64-macos.26.0"]
       _other -> []
     end
   end

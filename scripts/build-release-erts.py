@@ -404,7 +404,7 @@ def native_build(output, manifest, os_name, arch, work):
         sdk_version = commands.run(["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"], seconds=30)
         require(identity.startswith("Apple clang version "), "unqualified macOS compiler")
         cpu = "arm64" if arch == "aarch64" else arch
-        flags = "-arch %s -mmacosx-version-min=15.0 -isysroot %s" % (cpu, sdk)
+        flags = "-arch %s -mmacosx-version-min=26.0 -isysroot %s" % (cpu, sdk)
         # Setting CFLAGS overrides OTP's default optimization level; ERTS requires an explicit -O flag.
         compiler_flags = "-O2 " + flags
         env.update(CC=compiler, CXX=cxx, CFLAGS=compiler_flags, CXXFLAGS=compiler_flags, LDFLAGS=flags,

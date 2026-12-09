@@ -69,7 +69,7 @@ Every preparation uses this complete inventory:
 
 | Final payload | Native target | Preparation runner |
 |---|---|---|
-| `Minga.dmg` | Apple Silicon macOS GUI, declared minimum macOS 15.0 | `xcode-27` |
+| `Minga.dmg` | Apple Silicon macOS GUI, declared minimum macOS 26.0 | `xcode-27` |
 | `minga_macos_aarch64.tar.gz` | Apple Silicon macOS TUI | `xcode-27` |
 | `minga_linux_x86_64.tar.gz` | Linux x86_64 TUI, Ubuntu 24.04 glibc baseline | `ubuntu-24.04` |
 | `minga_linux_aarch64.tar.gz` | Linux ARM64 TUI, Ubuntu 24.04 glibc baseline | `ubuntu-24.04-arm` |
@@ -82,7 +82,7 @@ Runner labels are configuration, not architecture evidence. Each job checks its 
 
 The TUI ships as a native Mix release tarball. The GUI still embeds the plain `minga_macos` release in `Minga.dmg`.
 
-Standalone preparation builds OTP and OpenSSL from checksum-pinned sources in `scripts/release_erts_sources.json`. macOS uses Xcode 27.1 build 27A9275 with a minimum deployment target of macOS 15.0. Linux uses the Ubuntu 24.04 host's glibc and loader. Alpine and older glibc versions are not qualified by this build.
+Standalone preparation builds OTP and OpenSSL from checksum-pinned sources in `scripts/release_erts_sources.json`. macOS uses Xcode 27.1 build 27A9275 with a minimum deployment target of macOS 26.0. Linux uses the Ubuntu 24.04 host's glibc and loader. Alpine and older glibc versions are not qualified by this build.
 
 The producer writes `erts.tar.gz` and a successful `receipt.json` only after source integrity, native architecture, runtime/header completeness, library closure, crypto execution and platform ABI checks pass. A failed rerun invalidates the old successful receipt. For a native standalone build, create the input before invoking Mix:
 

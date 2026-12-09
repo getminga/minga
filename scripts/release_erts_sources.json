@@ -22,7 +22,7 @@
     },
     "libraries": ["libc.so.6", "libdl.so.2", "libm.so.6", "libpthread.so.0", "libresolv.so.2", "librt.so.1", "libutil.so.1"]
   },
-  "minimum_macos": "15.0",
+  "minimum_macos": "26.0",
   "macos_build_environment": {
     "developer_dir": "/Applications/Xcode_27.1.app/Contents/Developer",
     "xcode_version": "27.1",

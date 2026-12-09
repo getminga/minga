@@ -46,7 +46,7 @@ class Minga < Formula
   version "{package_version}"
   license "MIT"
 
-  depends_on macos: :sequoia
+  depends_on macos: :tahoe
 
 {architecture}
 
@@ -77,7 +77,7 @@ cask "minga-mac" do
   homepage "{REPOSITORY}"
 
   depends_on arch: :arm64
-  depends_on macos: :sequoia
+  depends_on macos: :tahoe
 
   app "Minga.app"
 

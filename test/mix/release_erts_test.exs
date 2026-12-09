@@ -123,7 +123,7 @@ defmodule Minga.ReleaseERTSTest do
           Map.put(base, "checks", []),
           Map.put(base, "build_environment", %{}),
           Map.put(base, "abi", %{}),
-          Map.put(base, "minimum_macos", "14.0")
+          Map.put(base, "minimum_macos", "15.0")
         ] do
       write_receipt(context, changed)
       assert_invalid_runtime()
@@ -250,7 +250,7 @@ defmodule Minga.ReleaseERTSTest do
           {"external_dependencies", [%{first | "libraries" => ["libssl.so.3"]} | rest]}
         ]
       else
-        [{"minimum_macos", "14.0"}, {"interpreter", "/unexpected/loader"}]
+        [{"minimum_macos", "15.0"}, {"interpreter", "/unexpected/loader"}]
       end
 
     for {key, value} <- waivers do
@@ -328,7 +328,7 @@ defmodule Minga.ReleaseERTSTest do
       "otp_version" => "29.1.3",
       "erts_version" => "17.1.2",
       "openssl_version" => "3.5.9",
-      "minimum_macos" => if(linux?, do: nil, else: "15.0"),
+      "minimum_macos" => if(linux?, do: nil, else: "26.0"),
       "archive" => %{
         "file" => "erts.tar.gz",
         "root" => root,
@@ -342,7 +342,7 @@ defmodule Minga.ReleaseERTSTest do
       "abi" => %{
         "interpreter" => if(linux?, do: interpreter, else: nil),
         "external_dependencies" => if(linux?, do: dependencies, else: []),
-        "minimum_macos" => if(linux?, do: nil, else: "15.0")
+        "minimum_macos" => if(linux?, do: nil, else: "26.0")
       },
       "checks" =>
         ~w(otp-version erts-version native-architecture crypto-result native-library-closure) ++
