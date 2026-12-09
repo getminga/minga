@@ -1,3 +1,9 @@
+# Extension suites load this file on its own with `Code.require_file/1`, so it brings its support dependency with it.
+# `ensure_compiled` waits for the parallel compiler in this repository, which avoids defining the module twice.
+unless match?({:module, _}, Code.ensure_compiled(Minga.Test.HandledObserver)) do
+  Code.require_file("handled_observer.ex", __DIR__)
+end
+
 defmodule Minga.Test.EditorCase do
   @moduledoc """
   ExUnit case template for headless editor tests.
