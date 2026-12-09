@@ -70,7 +70,7 @@ The renderer uses **CoreText line textures** composited by Metal. This is NOT a 
 
 ## Directory Layout
 
-Start in `macos/Sources/`: `macos/Sources/Protocol/` owns wire types and codecs, `macos/Sources/Renderer/` owns CoreText and Metal rendering, and `macos/Sources/Font/` owns font loading. Views are grouped under `macos/Sources/Views/Shared/`, `macos/Sources/Views/Editor/`, `macos/Sources/Views/EditorChrome/`, and `macos/Sources/Views/Overlays/`; use the owning surface's State + View pair rather than assuming a flat Views directory. Protocol tests live in `macos/Tests/MingaTests/`, and `macos/project.yml` defines the generated Xcode project.
+Start in `macos/Sources/`: `macos/Sources/Protocol/` owns wire types and codecs, `macos/Sources/Renderer/` owns CoreText and Metal rendering, and `macos/Sources/Font/` owns font loading. Views are grouped under `macos/Sources/Views/Shared/`, `macos/Sources/Views/Editor/`, `macos/Sources/Views/EditorChrome/`, and `macos/Sources/Views/Overlays/`; use the owning surface's State + View pair rather than assuming a flat Views directory. Bare unit tests live in `macos/Tests/MingaTests/`, hosted focus tests live in `macos/Tests/MingaHostedTests/`, shared test helpers live in `macos/Tests/SharedTestSupport/`, and `macos/project.yml` defines the generated Xcode project.
 
 ## Code Organization Rules
 
@@ -312,26 +312,24 @@ scripts/test_macos_unit
 ```
 
 Run the native unit entrypoint from the repository root after generating the Xcode project.
-The `MingaUnitTests` scheme builds the existing `MingaTests` target for two execution contexts.
-The canonical script first runs ordinary tests bare with explicit empty `TEST_HOST` and `BUNDLE_LOADER` build settings.
-It then uses explicit hosted `build-for-testing` to restore/relink products and produce a fresh `.xctestrun`.
-Verify the testing-graph settings and plan before running all 13 policy functions with `test-without-building` from a pinned policy copy.
+The `MingaUnitTests` scheme builds `MingaTests` bare and `MingaHostedTests` hosted by `MingaTestHost` in one `xcodebuild build-for-testing` pass and verifies both targets with one `-showBuildSettings -json` probe.
+The canonical script then runs `ordinary` (`MingaTests`), `focus-policy` (`MingaHostedTests/EditorFocusPolicyTests`, all 14 policy functions), and `focus-replay` (`MingaHostedTests/FocusReplayWindowTests`) in separate processes via `test-without-building` from pinned copies of the current `.xctestrun` plan.
 Only accepted policy execution authorizes production-window focus replay in a separate process from a replay copy of that same input, with its original product root bound and suite selectors explicit.
 The host owns AppKit launch and its normal event loop, never production startup or responder policy.
 Query settings with `build-for-testing -showBuildSettings -json`, not the default build graph that omits testing-only targets.
-For this scheme, require the observed format-1 top-level `MingaTests` plan and application-bundle `TestHostPath`; do not infer the plan host path from the executable-valued build setting.
+For this scheme, require the observed format-1 multi-target plan containing bare `MingaTests` and hosted `MingaHostedTests` with application-bundle `TestHostPath` pointing to `MingaTestHost.app`; do not infer the plan host path from the executable-valued build setting.
 Require resolved product/loader settings and actual runtime identity, not merely requested flags.
-Keep the hosted build receipt and raw pre/post plan receipts; failed builds and missing, ambiguous, stale, or wrong-mode plans leave dependent runners explicitly unexecuted.
-CI repeats the canonical unit lifecycle without clearing DerivedData and retains `conformance-pixel-evidence/unit-bundle/warm/results.json` to prove hosted-to-bare reuse.
+Keep the unit build receipt and raw pre/post plan receipts; failed builds and missing, ambiguous, stale, or wrong-mode plans leave dependent runners explicitly unexecuted.
+CI repeats the canonical unit lifecycle without clearing DerivedData and retains `conformance-pixel-evidence/unit-bundle/warm/results.json` to prove warm incremental reuse across both bare and hosted targets.
 Preserve aggregate failure when ordinary tests fail, even if later focused diagnostics pass.
 Keep production `Minga.app` out of `TEST_HOST` and preserve its deep-codesigning safeguard.
 Native-field AX replay requires application focus to equal the exact `field.cell` and `cell.controlView` to equal that production field; the shared field editor remains the separate responder assertion.
 Use `--output-dir PATH` to retain the actual result summaries, test trees, logs, and `.xcresult` bundles.
 Replay coverage requires all seven named passed argument nodes; global xcresult counts represent logical functions, not parameterized executions.
 
-The same entrypoint then builds `MingaApprovalGeometry`, a plain Swift observer, and the existing `MingaTestHost` production-card fixture.
-Its standalone products use a separate `DerivedData/ApprovalGeometry` build tree inside the macOS directory, so normal app packaging cannot remove the hosted `PlugIns/MingaTests.xctest` needed by later recovery and conformance replay.
-The entrypoint rechecks previously qualified hosted products after geometry before reporting success.
+The same entrypoint then builds `MingaApprovalGeometry`, a plain Swift observer, and `MingaApprovalHost` (`com.minga.approval-host`), the production-card fixture.
+Both build inside the shared `DerivedData` tree so approval geometry reuses `MingaProtocol` and `MingaUI` without altering `MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest` or `.xctestrun` plans needed by later recovery and conformance replay.
+The entrypoint rechecks previously qualified bare and hosted products and `.xctestrun` plans after geometry before reporting success.
 It does not use an XCTest UI runner, provisioning profile, or Apple account.
 Python alone launches and supervises both children through retained `Popen` handles, holds the host's stdin lifeline, and independently terminates and reaps each created process.
 The collector receives an explicit host PID, executable, readiness file, run ID, width, and evidence directory; it acquires observations but never claims cleanup.

@@ -12,7 +12,7 @@ import MingaProtocol
 struct FocusReplayWindowTests {
     @Test("focus scenarios are enumerated for both consumers")
     func corpusIsEnumerated() {
-        let entries = ConformanceTranscriptTests.loadIndex().filter { $0.category == "focus" && $0.go }
+        let entries = ConformanceCorpus.loadIndex().filter { $0.category == "focus" && $0.go }
         #expect(Set(entries.map(\.name)) == [
             "picker_open_close", "search_open_close", "rename_confirm", "rename_cancel",
             "agent_toggle", "reattach_keyframe", "hover_and_empty"
@@ -28,7 +28,7 @@ struct FocusReplayWindowTests {
         defer { context.close() }
         try await context.waitUntilAttached()
 
-        for (index, step) in try ConformanceTranscriptTests.loadSteps(entry.file).enumerated() {
+        for (index, step) in try ConformanceCorpus.loadSteps(entry.file).enumerated() {
             if step["reset_frontend"] as? Bool == true {
                 context.close()
                 context = try FocusReplayWindowContext()
@@ -56,7 +56,7 @@ struct FocusReplayWindowTests {
             }
             let expect = try #require(step["expect"] as? [String: Any])
             let target = try #require(expect["focus_target"] as? [String: Any])
-            ConformanceTranscriptTests.assertFocusTarget(expect, gui: gui, index: index, name: entry.name)
+            ConformanceCorpus.assertFocusTarget(expect, gui: gui, index: index, name: entry.name)
             let kind = try #require(target["responder"] as? String)
             let observation = "\(entry.name) step \(index)"
             let responder = try await settle(kind: kind, editor: editor, host: host, window: window, application: application, observation: "\(observation) committed")
@@ -91,7 +91,7 @@ struct FocusReplayWindowTests {
 
         let editor = context.editor
         let policy = editor.focusPolicy
-        let steps = try ConformanceTranscriptTests.loadSteps("focus/picker_open_close.json")
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
         let initial = try #require(steps.first?["payload_base64"] as? String)
         context.dispatcher.dispatch(try decodeFrame(from: #require(Data(base64Encoded: initial))))
         context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
@@ -150,7 +150,7 @@ struct FocusReplayWindowTests {
         let host = context.host
 
         // Start with the same real editor keyframe the shared focus corpus uses.
-        let steps = try ConformanceTranscriptTests.loadSteps("focus/picker_open_close.json")
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
         let initial = try #require(steps.first?["payload_base64"] as? String)
         dispatcher.dispatch(try decodeFrame(from: #require(Data(base64Encoded: initial))))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
@@ -415,7 +415,7 @@ struct FocusReplayWindowTests {
         let window = context.window
         let host = context.host
 
-        let steps = try ConformanceTranscriptTests.loadSteps("focus/picker_open_close.json")
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
         let initial = try #require(steps.first?["payload_base64"] as? String)
         dispatcher.dispatch(try decodeFrame(from: #require(Data(base64Encoded: initial))))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))

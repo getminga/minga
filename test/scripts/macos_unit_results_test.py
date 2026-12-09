@@ -33,7 +33,7 @@ def geometry_fixture(directory, width=220):
 
 
 def geometry_process_fixture(directory):
-    observer, host = directory / "observer", directory / "MingaTestHost"
+    observer, host = directory / "observer", directory / "MingaApprovalHost"
     _, fixture = GEOMETRY_FIXTURE_PATH.read_text().split("\n", 1)
     # The host launches with a scrubbed environment. Both children must use this test's Python.
     # The shell prelude is an inert docstring when Python reads the same file.
@@ -84,15 +84,26 @@ def policy_tree():
 
 
 def hosted_plan():
-    return {"__xctestrun_metadata__": {"FormatVersion": 1}, "MingaTests": {
-        "BlueprintName": "MingaTests",
-        "TestHostPath": "__TESTROOT__/Debug/MingaTestHost.app",
-        "TestBundlePath": "__TESTHOST__/Contents/PlugIns/MingaTests.xctest",
-        "EnvironmentVariables": {"MINGA_TEST_PRODUCTION_APP_PATH": "__TESTROOT__/Debug/Minga.app"},
-        "OnlyTestIdentifiers": [native.POLICY],
-        "SkipTestIdentifiers": [native.REPLAY],
-        "DependentProductPaths": ["__PLATFORMS__/MacOSX.platform"],
-    }}
+    return {
+        "__xctestrun_metadata__": {"FormatVersion": 1},
+        "MingaTests": {
+            "BlueprintName": "MingaTests",
+            "TestHostPath": "__PLATFORMS__/MacOSX.platform/Developer/Library/Xcode/Agents/xctest",
+            "TestBundlePath": "__TESTROOT__/Debug/MingaTests.xctest",
+            "EnvironmentVariables": {"MINGA_TEST_PRODUCTION_APP_PATH": "__TESTROOT__/Debug/Minga.app"},
+            "DependentProductPaths": ["__PLATFORMS__/MacOSX.platform"],
+        },
+        "MingaHostedTests": {
+            "BlueprintName": "MingaHostedTests",
+            "TestHostPath": "__TESTROOT__/Debug/MingaTestHost.app",
+            "TestBundlePath": "__TESTHOST__/Contents/PlugIns/MingaHostedTests.xctest",
+            "IsAppHostedTestBundle": True,
+            "EnvironmentVariables": {"MINGA_TEST_PRODUCTION_APP_PATH": "__TESTROOT__/Debug/Minga.app"},
+            "OnlyTestIdentifiers": [f"MingaHostedTests/{native.POLICY}"],
+            "SkipTestIdentifiers": [native.REPLAY],
+            "DependentProductPaths": ["__PLATFORMS__/MacOSX.platform"],
+        },
+    }
 
 
 def log(pid=4102):
@@ -313,6 +324,9 @@ class MacOSUnitResultsTest(unittest.TestCase):
             tests = tree(suite, [case("example()")])
             errors, _ = native.validate_action("ordinary", summary(1), tests, "", 0)
             self.assertIn("Ordinary action included an isolated focus suite", errors)
+        hosted_tests = tree("MingaHostedTests", [case("example()")])
+        errors, _ = native.validate_action("ordinary", summary(1), hosted_tests, "", 0)
+        self.assertIn("Ordinary action included MingaHostedTests", errors)
         errors, _ = native.validate_action("ordinary", summary(1), tree("RenderingTests", [case("caret()")]), "", 0)
         self.assertEqual(errors, [])
 
@@ -363,9 +377,10 @@ class MacOSUnitResultsTest(unittest.TestCase):
             host.parent.mkdir(parents=True)
             host.touch()
             for hosted in (False, True):
-                bundle = products / ("Debug/MingaTestHost.app/Contents/PlugIns/MingaTests.xctest" if hosted else "Debug/MingaTests.xctest")
+                target_name = "MingaHostedTests" if hosted else "MingaTests"
+                bundle = products / ("Debug/MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest" if hosted else "Debug/MingaTests.xctest")
                 bundle.mkdir(parents=True)
-                settings = [{"target": "MingaTests", "buildSettings": {
+                settings = [{"target": target_name, "buildSettings": {
                     "TEST_HOST": str(host) if hosted else "", "BUNDLE_LOADER": str(host) if hosted else "",
                     "TARGET_BUILD_DIR": str(bundle.parent), "FULL_PRODUCT_NAME": bundle.name,
                 }}]
@@ -392,10 +407,11 @@ class MacOSUnitResultsTest(unittest.TestCase):
             host.parent.mkdir(parents=True)
             host.touch()
             for hosted in (False, True):
-                relative = Path("Debug/MingaTestHost.app/Contents/PlugIns/MingaTests.xctest" if hosted else "Debug/MingaTests.xctest")
+                target_name = "MingaHostedTests" if hosted else "MingaTests"
+                relative = Path("Debug/MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest" if hosted else "Debug/MingaTests.xctest")
                 bundle = products / relative
                 bundle.mkdir(parents=True)
-                settings = [{"target": "MingaTests", "buildSettings": {
+                settings = [{"target": target_name, "buildSettings": {
                     "TEST_HOST": str(alias / host_relative) if hosted else "",
                     "BUNDLE_LOADER": str(alias / host_relative) if hosted else "",
                     "TARGET_BUILD_DIR": str((alias / relative).parent),
@@ -409,9 +425,10 @@ class MacOSUnitResultsTest(unittest.TestCase):
                 bundle.rmdir()
 
             plan = hosted_plan()
-            target = plan["MingaTests"]
+            plan["MingaTests"]["TestBundlePath"] = str(alias / "Debug/MingaTests.xctest")
+            target = plan["MingaHostedTests"]
             target["TestHostPath"] = str(alias / "Debug/MingaTestHost.app")
-            target["TestBundlePath"] = str(alias / "Debug/MingaTestHost.app/Contents/PlugIns/MingaTests.xctest")
+            target["TestBundlePath"] = str(alias / "Debug/MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest")
             target["EnvironmentVariables"]["MINGA_TEST_PRODUCTION_APP_PATH"] = str(alias / "Debug/Minga.app")
             source = products / "MingaUnitTests_macosx.xctestrun"
             source.write_bytes(plistlib.dumps(plan))
@@ -445,12 +462,21 @@ class MacOSUnitResultsTest(unittest.TestCase):
         products = Path("/build/Products")
         for key, value in (
             ("TestHostPath", "__PLATFORMS__/MacOSX.platform/Developer/Library/Xcode/Agents/xctest"),
-            ("TestBundlePath", "__TESTROOT__/Debug/MingaTests.xctest"),
+            ("TestBundlePath", "__TESTROOT__/Debug/MingaHostedTests.xctest"),
             ("BlueprintName", "UnrelatedTests"), ("EnvironmentVariables", {}),
             ("IsAppHostedTestBundle", False),
         ):
             plan = hosted_plan()
             native.plan_target(plan)[key] = value
+            with self.assertRaises(ValueError):
+                native.validate_hosted_plan(plan, products)
+        for key, value in (
+            ("TestHostPath", "__TESTROOT__/Debug/MingaTestHost.app"),
+            ("TestBundlePath", "__TESTHOST__/Contents/PlugIns/MingaTests.xctest"),
+            ("IsAppHostedTestBundle", True),
+        ):
+            plan = hosted_plan()
+            native.plan_target(plan, "MingaTests")[key] = value
             with self.assertRaises(ValueError):
                 native.validate_hosted_plan(plan, products)
         for plan in (
@@ -472,15 +498,21 @@ class MacOSUnitResultsTest(unittest.TestCase):
             for path, suite in ((policy_path, native.POLICY), (replay_path, native.REPLAY)):
                 plan = plistlib.loads(path.read_bytes())
                 native.validate_hosted_plan(plan, products)
+                self.assertNotIn("MingaTests", plan)
                 target = native.plan_target(plan)
-                self.assertEqual(target["OnlyTestIdentifiers"], [suite])
+                self.assertEqual(target["OnlyTestIdentifiers"], [f"MingaHostedTests/{suite}"])
                 self.assertNotIn("SkipTestIdentifiers", target)
                 self.assertEqual(plan["__xctestrun_metadata__"], original["__xctestrun_metadata__"])
                 self.assertTrue(target["TestHostPath"].startswith(str(products)))
                 self.assertEqual(target["DependentProductPaths"], ["__PLATFORMS__/MacOSX.platform"])
                 self.assertEqual(target["EnvironmentVariables"], {"MINGA_TEST_PRODUCTION_APP_PATH": str(products / "Debug/Minga.app")})
-            self.assertEqual(native.plan_target(policy)["OnlyTestIdentifiers"], [native.POLICY])
+            self.assertEqual(native.plan_target(policy)["OnlyTestIdentifiers"], [f"MingaHostedTests/{native.POLICY}"])
             self.assertEqual(native.plan_target(original)["SkipTestIdentifiers"], [native.REPLAY])
+            ordinary_path = Path(directory) / "ordinary.xctestrun"
+            ordinary = native.pin_ordinary_plan(original, products, ordinary_path)
+            self.assertNotIn("MingaHostedTests", ordinary)
+            self.assertNotIn("OnlyTestIdentifiers", native.plan_target(ordinary, "MingaTests"))
+            self.assertNotIn("SkipTestIdentifiers", native.plan_target(ordinary, "MingaTests"))
 
     def test_probe_failures_retain_causes_instead_of_becoming_missing_target_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -500,6 +532,7 @@ class MacOSUnitResultsTest(unittest.TestCase):
                 else:
                     self.assertIsNone(probe["error"])
                     self.assertIn("Missing unique MingaTests", native.validate_execution_identity(settings, "", Path(directory), False)[0])
+                    self.assertIn("Missing unique MingaHostedTests", native.validate_execution_identity(settings, "", Path(directory), True)[0])
             with patch.object(native.subprocess, "run", side_effect=FileNotFoundError("xcodebuild unavailable")):
                 probe, settings = native.capture_build_settings([], [], output, directory)
             self.assertIsNone(settings)

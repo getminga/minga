@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -52,7 +53,9 @@ func run() error {
 	if len(problems) > 0 {
 		log.Printf("[GO_TUI/warn] %s: ignored entries: %s", terminal.OverridesVariable, strings.Join(problems, "; "))
 	}
-	model = model.WithTerminalEnvironment(os.Getenv)
+	// Build at most one frame per terminal frame, so a burst of input costs what the terminal can paint rather than one
+	// frame per message (#5377).
+	model = model.WithTerminalEnvironment(os.Getenv).WithFrameInterval(time.Second / 60)
 	if err := protocol.WritePacket(os.Stdout, model.ReadyPacket()); err != nil {
 		return err
 	}

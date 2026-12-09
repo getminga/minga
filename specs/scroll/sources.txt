@@ -22,3 +22,4 @@ go/tui/internal/ui/local_presentation.go
 go/tui/internal/ui/semantic_mouse.go
 go/tui/internal/ui/render_content.go
 go/tui/internal/ui/model.go
+go/tui/internal/ui/frame_build.go

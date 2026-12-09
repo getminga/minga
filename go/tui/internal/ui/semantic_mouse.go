@@ -143,6 +143,7 @@ func (m *Model) scrollWindowByWheel(mouse tea.Mouse, delta int, horizontal bool)
 	}
 	window := m.frames.Windows[windowID]
 	delta = clampInt(delta, -0x8000, 0x7FFF)
+	m.build.wheelAhead = true
 	if horizontal {
 		m.sendHorizontalPan(window, delta)
 		return true

@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -138,47 +137,10 @@ func (m *zoneManager) Scan(value string) string {
 	clear(m.approvalRoots)
 	m.picker = pickerPointerZones{}
 	m.whichKey = whichKeyPointerZones{}
-	out := make([]byte, 0, len(value))
-	line := make([]byte, 0, 128)
-	tracked := map[string]*zoneInfo{}
 	zones := map[string]*zoneInfo{}
-	y := 0
-
-	for pos := 0; pos < len(value); {
-		if marker, next, ok := readZoneMarker(value, pos); ok {
-			m.retainApprovalMarker(marker)
-			id := m.rids[marker]
-			if id != "" {
-				if start, ok := tracked[marker]; ok {
-					start.EndX = ansi.StringWidth(string(line)) - 1
-					start.EndY = y
-					zones[id] = start
-					delete(tracked, marker)
-				} else {
-					tracked[marker] = &zoneInfo{id: id, StartX: ansi.StringWidth(string(line)), StartY: y}
-				}
-			}
-			pos = next
-			continue
-		}
-
-		r, width := utf8.DecodeRuneInString(value[pos:])
-		if r == utf8.RuneError && width == 0 {
-			break
-		}
-		chunk := value[pos : pos+width]
-		out = append(out, chunk...)
-		if r == '\n' {
-			y++
-			line = line[:0]
-		} else {
-			line = append(line, chunk...)
-		}
-		pos += width
-	}
-
+	out := m.strip(value, 0, 0, func(id string, zone *zoneInfo) { zones[id] = zone })
 	m.zones = zones
-	return string(out)
+	return out
 }
 
 // ScanInto scans a detached content block (a separately composited overlay
@@ -190,44 +152,59 @@ func (m *zoneManager) Scan(value string) string {
 // working even though the overlay is no longer footer-appended into the main
 // vertical layout. Returns the marker-stripped content for compositing.
 func (m *zoneManager) ScanInto(value string, offsetX int, offsetY int) string {
-	out := make([]byte, 0, len(value))
-	line := make([]byte, 0, 128)
+	return m.strip(value, offsetX, offsetY, func(id string, zone *zoneInfo) { m.zones[id] = zone })
+}
+
+// strip removes the zone markers from value and reports each complete zone, in cells offset by (offsetX, offsetY).
+// It runs on every View, so it copies the text between markers in bulk and returns value itself when it holds no marker.
+func (m *zoneManager) strip(value string, offsetX int, offsetY int, found func(id string, zone *zoneInfo)) string {
+	var out []byte
 	tracked := map[string]*zoneInfo{}
-	y := 0
-
-	for pos := 0; pos < len(value); {
-		if marker, next, ok := readZoneMarker(value, pos); ok {
-			m.retainApprovalMarker(marker)
-			id := m.rids[marker]
-			if id != "" {
-				if start, ok := tracked[marker]; ok {
-					start.EndX = ansi.StringWidth(string(line)) - 1 + offsetX
-					start.EndY = y + offsetY
-					m.zones[id] = start
-					delete(tracked, marker)
-				} else {
-					tracked[marker] = &zoneInfo{id: id, StartX: ansi.StringWidth(string(line)) + offsetX, StartY: y + offsetY}
-				}
-			}
-			pos = next
-			continue
+	lineStart, y := 0, 0
+	// emit copies text that holds no marker and keeps the current line and row in step with it.
+	emit := func(text string) {
+		if newline := strings.LastIndexByte(text, '\n'); newline >= 0 {
+			y += strings.Count(text, "\n")
+			lineStart = len(out) + newline + 1
 		}
-
-		r, width := utf8.DecodeRuneInString(value[pos:])
-		if r == utf8.RuneError && width == 0 {
+		out = append(out, text...)
+	}
+	copied := 0
+	for pos := 0; pos < len(value); {
+		escape := strings.IndexByte(value[pos:], zoneMarkerStart)
+		if escape < 0 {
 			break
 		}
-		chunk := value[pos : pos+width]
-		out = append(out, chunk...)
-		if r == '\n' {
-			y++
-			line = line[:0]
-		} else {
-			line = append(line, chunk...)
+		pos += escape
+		marker, next, ok := readZoneMarker(value, pos)
+		if !ok {
+			pos++
+			continue
 		}
-		pos += width
+		if out == nil {
+			out = make([]byte, 0, len(value))
+		}
+		emit(value[copied:pos])
+		copied, pos = next, next
+		m.retainApprovalMarker(marker)
+		id := m.rids[marker]
+		if id == "" {
+			continue
+		}
+		x := ansi.StringWidth(string(out[lineStart:]))
+		if start, ok := tracked[marker]; ok {
+			start.EndX = x - 1 + offsetX
+			start.EndY = y + offsetY
+			found(id, start)
+			delete(tracked, marker)
+		} else {
+			tracked[marker] = &zoneInfo{id: id, StartX: x + offsetX, StartY: y + offsetY}
+		}
 	}
-
+	if out == nil {
+		return value
+	}
+	emit(value[copied:])
 	return string(out)
 }
 

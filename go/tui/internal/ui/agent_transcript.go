@@ -235,6 +235,11 @@ func (t *residentTranscript) returnToBottom() {
 
 func (t *residentTranscript) scrollBy(rows int) {
 	t.pendingScroll += rows
+	if t.pinned {
+		// Pinned to the newest message, a step down does nothing, so several steps queued before the next frame
+		// settle as they would one at a time: down, down, up leaves the transcript one row up, not pinned.
+		t.pendingScroll = min(t.pendingScroll, 0)
+	}
 }
 
 func (t *residentTranscript) discardPendingScroll() int {

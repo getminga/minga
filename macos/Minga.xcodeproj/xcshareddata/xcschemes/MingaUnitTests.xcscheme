@@ -5,7 +5,6 @@
    <BuildAction
       parallelizeBuildables = "NO"
       buildImplicitDependencies = "YES"
-      buildArchitectures = "Automatic"
       runPostActionsOnFailure = "NO">
       <BuildActionEntries>
          <BuildActionEntry
@@ -19,6 +18,20 @@
                BlueprintIdentifier = "D96277718552247F338DD197"
                BuildableName = "Minga.app"
                BlueprintName = "Minga"
+               ReferencedContainer = "container:Minga.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "FC0D4EED97CCED3B86CC7F53"
+               BuildableName = "MingaHostedTests.xctest"
+               BlueprintName = "MingaHostedTests"
                ReferencedContainer = "container:Minga.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -76,6 +89,17 @@
                BlueprintIdentifier = "2734C1C657DD572768745C3F"
                BuildableName = "MingaTests.xctest"
                BlueprintName = "MingaTests"
+               ReferencedContainer = "container:Minga.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "FC0D4EED97CCED3B86CC7F53"
+               BuildableName = "MingaHostedTests.xctest"
+               BlueprintName = "MingaHostedTests"
                ReferencedContainer = "container:Minga.xcodeproj">
             </BuildableReference>
          </TestableReference>
