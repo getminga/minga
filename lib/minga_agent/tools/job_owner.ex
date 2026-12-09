@@ -4,7 +4,7 @@ defmodule MingaAgent.Tools.JobOwner do
 
   The Session admits each job in its `MingaAgent.Session.JobLedger` and passes the admitted record here. The owner runs the command in a linked task through the injected process backend, reports `{:job_started, id, epoch}` once the task exists, and reports exactly one `{:job_settled, id, epoch, outcome, exit_code, output}` for every job, foreground, background or service. It also reports `{:job_backgrounded, id, epoch}` when a foreground job moves to the background, and `{:job_readiness, id, epoch, :ready | :timed_out}` when a service's readiness wait ends. It keeps only live task bookkeeping; job identity and recorded status belong to the Session.
 
-  Every job runs through the same backend call with the same options, so a background job or a service is confined by the same sandbox as a foreground command. The owner keeps a bounded live view of each running job's output (`MingaAgent.Tools.OutputSink`), which `output/2` reads without consuming anything, and the input port of a job that reads standard input, which `send_input/4` writes.
+  Every job runs through the same backend call with the same options, so a background job or a service is confined by the same sandbox as a foreground command. The owner keeps a bounded live view of each running job's output (`MingaAgent.Tools.OutputSink`), which `output/2` reads without consuming anything, and the input writer of a job that reads standard input, which `send_input/4` uses.
 
   When an artifact store is available, job output is retained through it and the settled report carries the output reference. A foreground job captures under its tool call's capture key, because the job's output is the call's result. A background job or service captures under a key derived from its job id, because the start call stores its own handle text under the call's key.
 
@@ -23,7 +23,6 @@ defmodule MingaAgent.Tools.JobOwner do
   alias MingaAgent.Tools.OutputSink
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
   alias MingaAgent.Tools.Shell
-  alias MingaAgent.Tools.Shell.Operation
 
   @auto_background_ms 60_000
   @readiness_timeout_ms 30_000
@@ -157,7 +156,7 @@ defmodule MingaAgent.Tools.JobOwner do
            monitor_ref: reference(),
            from: GenServer.from() | nil,
            sink: OutputSink.t(),
-           input: port() | {:pending, [{binary(), boolean()}]},
+           input: Minga.ExternalCommand.input_writer() | {:pending, [{binary(), boolean()}]},
            streaming: :atomics.atomics_ref() | nil,
            timer: reference() | nil,
            readiness: readiness_wait() | nil
@@ -226,8 +225,8 @@ defmodule MingaAgent.Tools.JobOwner do
         {:ok, %{input: {:pending, queued}} = entry} ->
           queue_input(state, entry, queued, data, close?)
 
-        {:ok, %{input: port}} ->
-          {write_input(port, data, close?), state}
+        {:ok, %{input: writer}} ->
+          {write_input(writer, data, close?), state}
 
         :error ->
           {{:error, :job_not_found}, state}
@@ -289,8 +288,8 @@ defmodule MingaAgent.Tools.JobOwner do
     {:noreply, update_live(state, job_id, &observe_output(state, &1, data))}
   end
 
-  def handle_info({:job_input_ready, job_id, port}, state) do
-    {:noreply, update_live(state, job_id, &flush_input(&1, port))}
+  def handle_info({:job_input_ready, job_id, writer}, state) do
+    {:noreply, update_live(state, job_id, &flush_input(&1, writer))}
   end
 
   def handle_info({:auto_background, job_id}, state) do
@@ -438,7 +437,7 @@ defmodule MingaAgent.Tools.JobOwner do
   end
 
   # Every job sends its raw output to the owner for the live view, and a job that reads input hands over its input
-  # port. A background job or service outlives the tool call that started it, and that call stores its own result
+  # writer. A background job or service outlives the tool call that started it, and that call stores its own result
   # under the call's capture key, so the job captures under a key derived from its id, in the same checkpoint. A
   # foreground job streams to its call only while the call waits for it.
   @spec job_opts(Record.t(), start_opts(), :atomics.atomics_ref() | nil) :: start_opts()
@@ -452,8 +451,8 @@ defmodule MingaAgent.Tools.JobOwner do
       :ok
     end)
     |> Keyword.put(:input?, record.input?)
-    |> Keyword.put(:on_input_ready, fn port ->
-      send(owner, {:job_input_ready, id, port})
+    |> Keyword.put(:on_input_ready, fn writer ->
+      send(owner, {:job_input_ready, id, writer})
       :ok
     end)
     |> stream_while_waited(streaming)
@@ -608,7 +607,7 @@ defmodule MingaAgent.Tools.JobOwner do
     :ok
   end
 
-  # Input sent before the command starts waits here, newest first, until the job hands over its input port.
+  # Input sent before the command starts waits here, newest first, until the job hands over its input writer.
   @spec queue_input(state(), live_entry(), [{binary(), boolean()}], binary(), boolean()) ::
           {:ok | {:error, :input_closed}, state()}
   defp queue_input(state, entry, queued, data, close?) do
@@ -620,23 +619,22 @@ defmodule MingaAgent.Tools.JobOwner do
     end
   end
 
-  @spec flush_input(live_entry(), port()) :: live_entry()
-  defp flush_input(%{input: {:pending, queued}} = entry, port) do
+  @spec flush_input(live_entry(), Minga.ExternalCommand.input_writer()) :: live_entry()
+  defp flush_input(%{input: {:pending, queued}} = entry, writer) do
     queued
     |> Enum.reverse()
-    |> Enum.each(fn {data, close?} -> write_input(port, data, close?) end)
+    |> Enum.each(fn {data, close?} -> write_input(writer, data, close?) end)
 
-    %{entry | input: port}
+    %{entry | input: writer}
   end
 
-  defp flush_input(entry, _port), do: entry
+  defp flush_input(entry, _writer), do: entry
 
-  @spec write_input(port(), binary(), boolean()) :: :ok | {:error, :input_closed}
-  defp write_input(port, data, close?) do
-    with :ok <- Operation.send_input(port, data),
-         :ok <- if(close?, do: Operation.close_input(port), else: :ok) do
-      :ok
-    else
+  @spec write_input(Minga.ExternalCommand.input_writer(), binary(), boolean()) ::
+          :ok | {:error, :input_closed}
+  defp write_input(writer, data, close?) do
+    case writer.(data, close?) do
+      :ok -> :ok
       {:error, :closed} -> {:error, :input_closed}
     end
   end

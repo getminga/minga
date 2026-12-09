@@ -3,6 +3,7 @@ defmodule MingaAgent.Tools.OutputLimit do
   UTF-8-safe output truncation for model-facing agent tool results.
   """
 
+  alias Minga.ExternalCommand
   alias MingaAgent.Tools.OutputLimit.Result
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
   alias MingaAgent.Tools.SandboxDenial
@@ -19,7 +20,8 @@ defmodule MingaAgent.Tools.OutputLimit do
           max_bytes: pos_integer(),
           timeout_ms: pos_integer(),
           sandbox: SandboxPolicy.t(),
-          sandbox_backend: module()
+          sandbox_backend: module(),
+          command_backend: ExternalCommand.backend() | module()
         ]
 
   @typep output_state ::
@@ -102,26 +104,20 @@ defmodule MingaAgent.Tools.OutputLimit do
   defp run_command(cmd, args, opts) do
     max_bytes = Keyword.get(opts, :max_bytes, @default_max_bytes)
     timeout_ms = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
+    backend = ExternalCommand.backend(opts, ExternalCommand.Port)
+    start_opts = Keyword.take(opts, [:cd, :stderr_to_stdout])
 
-    port_opts = [
-      :binary,
-      :exit_status,
-      args: args
-    ]
+    case ExternalCommand.start(backend, cmd, args, start_opts) do
+      {:ok, handle} ->
+        collect(backend, handle, {[], 0, false}, max_bytes, deadline(timeout_ms))
 
-    port_opts =
-      if Keyword.get(opts, :stderr_to_stdout, false),
-        do: [:stderr_to_stdout | port_opts],
-        else: port_opts
+      # A command that cannot be spawned raises, as `Port.open/2` does; callers report a missing executable.
+      {:error, %{__exception__: true} = error} ->
+        raise error
 
-    port_opts =
-      case Keyword.get(opts, :cd) do
-        nil -> port_opts
-        cd -> [{:cd, cd} | port_opts]
-      end
-
-    port = Port.open({:spawn_executable, cmd}, port_opts)
-    collect_port(port, {[], 0, false}, max_bytes, deadline(timeout_ms))
+      {:error, reason} ->
+        raise ErlangError, original: reason
+    end
   end
 
   @doc "Truncates `output` to `max_bytes` without splitting UTF-8 codepoints."
@@ -161,31 +157,68 @@ defmodule MingaAgent.Tools.OutputLimit do
   defp maybe_drop_truncated_tail([] = lines, false), do: lines
   defp maybe_drop_truncated_tail(lines, false), do: Enum.drop(lines, -1)
 
-  @spec collect_port(port(), collecting_output_state(), pos_integer(), integer()) ::
-          command_result()
-  defp collect_port(port, {_chunks, _bytes, false} = output_state, max_bytes, deadline_ms) do
-    receive do
-      {^port, {:data, data}} ->
+  # The deadline is the wait the backend is given; a backend that reports the wait passed has reached it.
+  @spec collect(
+          ExternalCommand.backend(),
+          ExternalCommand.handle(),
+          collecting_output_state(),
+          pos_integer(),
+          integer()
+        ) :: command_result()
+  defp collect({module, _opts} = backend, handle, output_state, max_bytes, deadline_ms) do
+    case module.next(handle, remaining_ms(deadline_ms)) do
+      {:data, data, handle} ->
         if expired?(deadline_ms) do
-          close_port(port)
-          Result.new(output_state_to_binary(output_state), :timeout, {:incomplete, :timeout})
+          timed_out(backend, handle, output_state)
         else
-          next_state = retain_output(output_state, data, max_bytes)
-          collect_after_data(port, next_state, max_bytes, deadline_ms)
+          collect_after_data(
+            backend,
+            handle,
+            retain_output(output_state, data, max_bytes),
+            max_bytes,
+            deadline_ms
+          )
         end
 
-      {^port, {:exit_status, exit_code}} ->
+      {:exit_status, exit_code, _handle} ->
         Result.new(output_state_to_binary(output_state), exit_code, :complete)
-    after
-      remaining_ms(deadline_ms) ->
-        close_port(port)
-        Result.new(output_state_to_binary(output_state), :timeout, {:incomplete, :timeout})
+
+      {:timeout, handle} ->
+        timed_out(backend, handle, output_state)
+
+      {:error, _reason, handle} ->
+        module.stop(handle)
+
+        Result.new(
+          output_state_to_binary(output_state),
+          :terminated,
+          {:incomplete, :capture_failed}
+        )
     end
   end
 
-  @spec collect_after_data(port(), output_state(), pos_integer(), integer()) :: command_result()
-  defp collect_after_data(port, {_chunks, _bytes, true} = output_state, _max_bytes, _deadline) do
-    close_port(port)
+  @spec timed_out(ExternalCommand.backend(), ExternalCommand.handle(), output_state()) ::
+          command_result()
+  defp timed_out({module, _opts}, handle, output_state) do
+    module.stop(handle)
+    Result.new(output_state_to_binary(output_state), :timeout, {:incomplete, :timeout})
+  end
+
+  @spec collect_after_data(
+          ExternalCommand.backend(),
+          ExternalCommand.handle(),
+          output_state(),
+          pos_integer(),
+          integer()
+        ) :: command_result()
+  defp collect_after_data(
+         {module, _opts},
+         handle,
+         {_chunks, _bytes, true} = output_state,
+         _max,
+         _deadline
+       ) do
+    module.stop(handle)
 
     Result.new(
       output_state_to_binary(output_state),
@@ -195,12 +228,13 @@ defmodule MingaAgent.Tools.OutputLimit do
   end
 
   defp collect_after_data(
-         port,
+         backend,
+         handle,
          {_chunks, _bytes, false} = output_state,
          max_bytes,
          deadline_ms
        ) do
-    collect_port(port, output_state, max_bytes, deadline_ms)
+    collect(backend, handle, output_state, max_bytes, deadline_ms)
   end
 
   @spec retain_output(collecting_output_state(), binary(), pos_integer()) :: output_state()
@@ -235,49 +269,4 @@ defmodule MingaAgent.Tools.OutputLimit do
 
   @spec remaining_ms(integer()) :: non_neg_integer()
   defp remaining_ms(deadline_ms), do: max(deadline_ms - System.monotonic_time(:millisecond), 0)
-
-  @doc "Terminates a live command producer, closes its Port, and drains delivered Port messages."
-  @spec close_port(port()) :: :ok
-  def close_port(port) do
-    terminate_producer(port)
-
-    try do
-      Port.close(port)
-    rescue
-      ArgumentError -> :ok
-    end
-
-    drain_port(port)
-  end
-
-  @spec terminate_producer(port()) :: :ok
-  defp terminate_producer(port) do
-    case Port.info(port, :os_pid) do
-      {:os_pid, pid} ->
-        case System.cmd("/bin/kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true) do
-          {_output, 0} ->
-            :ok
-
-          {output, status} ->
-            Minga.Log.warning(
-              :agent,
-              "Tool producer #{pid} kill exited #{status}: #{String.trim(output)}"
-            )
-        end
-
-      nil ->
-        :ok
-    end
-  end
-
-  @spec drain_port(port()) :: :ok
-  defp drain_port(port) do
-    receive do
-      {^port, {:data, _data}} -> drain_port(port)
-      {^port, {:exit_status, _status}} -> drain_port(port)
-      {:EXIT, ^port, _reason} -> drain_port(port)
-    after
-      0 -> :ok
-    end
-  end
 end

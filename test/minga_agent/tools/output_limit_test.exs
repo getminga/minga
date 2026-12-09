@@ -1,22 +1,24 @@
 defmodule MingaAgent.Tools.OutputLimitTest do
-  # Spawns OS processes through Port command collection.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
-  @moduletag :heavy
-
+  alias Minga.Test.FakeCommand
   alias MingaAgent.Tools.OutputLimit
   alias MingaAgent.Tools.OutputLimit.Result
   alias MingaAgent.Tools.SandboxPolicy
 
-  # Commands always run confined.
-  # These tests are about output limits, so they use the default policy (applied by the suite's passthrough backend).
-  defp collect(cmd, args, opts) do
+  # The command never starts: a fake backend reports only the output, exit and timeout each test sends it.
+  # Whether the OS really kills the producer is proven in `OutputLimitProcessTest`.
+  defp collect(events, opts) do
+    id = make_ref()
+    FakeCommand.script(id, events)
     {:ok, policy} = SandboxPolicy.for_workspace(Minga.Test.TempDir.create!())
-    OutputLimit.collect_command(cmd, args, Keyword.put_new(opts, :sandbox, policy))
-  end
 
-  setup do
-    Minga.Test.SandboxEnabled.use!()
+    opts =
+      opts
+      |> Keyword.put_new(:sandbox, policy)
+      |> Keyword.put(:command_backend, FakeCommand.backend(id))
+
+    {OutputLimit.collect_command("/bin/producer", ["arg"], opts), id}
   end
 
   test "UTF-8 preview keeps the valid prefix before invalid or split binary bytes" do
@@ -27,97 +29,63 @@ defmodule MingaAgent.Tools.OutputLimitTest do
   end
 
   describe "collect_command/3" do
-    test "refuses to start a command without a sandbox policy" do
-      marker = Path.join(Minga.Test.TempDir.create!(), "ran")
+    test "a command that exits keeps all its output with its exit status, and is not stopped" do
+      {result, id} = collect([{:data, "abc"}, {:data, "def"}, {:exit_status, 42}], max_bytes: 16)
 
-      assert %Result{status: :refused, output: "Command not run" <> _} =
-               OutputLimit.collect_command("/usr/bin/touch", [marker], timeout_ms: 1_000)
+      assert %Result{output: "abcdef", status: 42, capture: :complete} = result
+      assert_received {:fake_command, ^id, :started, %{args: args}}
+      assert "arg" in args
+      refute_received {:fake_command, ^id, :stopped}
+    end
 
-      refute File.exists?(marker)
+    test "starts the command in the requested directory with stderr merged" do
+      {_result, id} = collect([{:exit_status, 0}], cd: "/work", stderr_to_stdout: true)
+
+      assert_received {:fake_command, ^id, :started, %{opts: opts}}
+      assert opts[:cd] == "/work"
+      assert opts[:stderr_to_stdout] == true
     end
 
     test "keeps an incomplete UTF-8 prefix valid when the cap splits a codepoint" do
+      {result, id} = collect([{:data, <<0xE2>>}, {:data, <<0x82, 0xAC>>}], max_bytes: 1)
+
       assert %Result{
                output: output,
                status: :terminated,
                capture: {:incomplete, :capture_byte_limit}
-             } =
-               collect(
-                 "/bin/sh",
-                 ["-c", "printf '\\342'; printf '\\202\\254'"],
-                 max_bytes: 1,
-                 timeout_ms: 1_000
-               )
+             } = result
 
       assert String.valid?(output)
+      assert_received {:fake_command, ^id, :stopped}
     end
 
-    test "terminates the producer and reports an incomplete capture at the byte allowance" do
+    test "stops the producer and reports an incomplete capture at the byte allowance" do
+      {result, id} = collect([{:data, "abcdef"}, {:exit_status, 42}], max_bytes: 3)
+
       assert %Result{
                output: "abc",
                status: :terminated,
                capture: {:incomplete, :capture_byte_limit}
              } =
-               collect("/bin/sh", ["-c", "printf 'abcdef'; exit 42"],
-                 max_bytes: 3,
-                 timeout_ms: 1_000
-               )
+               result
+
+      assert_received {:fake_command, ^id, :stopped}
     end
 
-    test "returns timeout and incomplete status for a producer that does not exit" do
-      assert %Result{
-               output: output,
-               status: :timeout,
-               capture: {:incomplete, :timeout}
-             } =
-               collect("/bin/sh", ["-c", "exec sleep 60"],
-                 max_bytes: 16,
-                 timeout_ms: 20
-               )
+    test "at the deadline it stops the producer, reports a timeout and keeps the output it had" do
+      {result, id} = collect([{:data, "partial"}, :timeout], max_bytes: 64)
 
-      assert output == ""
+      assert %Result{output: "partial", status: :timeout, capture: {:incomplete, :timeout}} =
+               result
+
+      assert_received {:fake_command, ^id, :stopped}
     end
 
-    test "timeout and byte exhaustion kill a producer that ignores closed output" do
-      root = Minga.Test.TempDir.create!()
+    test "a producer that never wrote anything times out with empty output" do
+      {result, id} = collect([:timeout], max_bytes: 16)
 
-      for {status, reason, opts} <- [
-            {:timeout, :timeout, [max_bytes: 64, timeout_ms: 250]},
-            {:terminated, :capture_byte_limit, [max_bytes: 3, timeout_ms: 5_000]}
-          ] do
-        pid_file = Path.join(root, Atom.to_string(reason))
-        command = "printf '%s' \"$$\" > \"$1\"; printf abcdef; while :; do :; done"
-
-        result =
-          collect(
-            "/bin/sh",
-            ["-c", command, "bounded-producer", pid_file],
-            opts
-          )
-
-        assert %Result{status: ^status, capture: {:incomplete, ^reason}} = result
-        pid = File.read!(pid_file)
-
-        unless await_os_pid_dead(pid, 1_000) do
-          System.cmd("/bin/kill", ["-KILL", pid], stderr_to_stdout: true)
-          flunk("#{reason} left producer #{pid} running")
-        end
-      end
+      assert %Result{output: "", status: :timeout, capture: {:incomplete, :timeout}} = result
+      assert_received {:fake_command, ^id, :stopped}
     end
   end
-
-  defp await_os_pid_dead(pid, remaining) when remaining > 0 do
-    case System.cmd("/bin/kill", ["-0", pid], stderr_to_stdout: true) do
-      {_output, status} when status != 0 ->
-        true
-
-      {_output, 0} ->
-        receive do
-        after
-          5 -> await_os_pid_dead(pid, remaining - 5)
-        end
-    end
-  end
-
-  defp await_os_pid_dead(_pid, 0), do: false
 end

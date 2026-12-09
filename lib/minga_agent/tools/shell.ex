@@ -37,7 +37,7 @@ defmodule MingaAgent.Tools.Shell do
           on_exit_status: (integer() -> :ok),
           on_data: (binary() -> :ok),
           input?: boolean(),
-          on_input_ready: (port() -> :ok),
+          on_input_ready: (Minga.ExternalCommand.input_writer() -> :ok),
           running_indicator_ms: pos_integer(),
           env: [{String.t(), String.t()}],
           artifact_store: GenServer.server() | nil,
@@ -45,9 +45,11 @@ defmodule MingaAgent.Tools.Shell do
           helper_path: String.t(),
           sandbox: MingaAgent.Tools.SandboxPolicy.t(),
           sandbox_backend: module(),
-          monotonic_ms: (-> integer())
+          monotonic_ms: (-> integer()),
+          command_backend: Minga.ExternalCommand.backend() | module()
         ]
 
+  alias Minga.ExternalCommand
   alias MingaAgent.ArtifactStore.Capture
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tools.OutputCapture
@@ -64,7 +66,7 @@ defmodule MingaAgent.Tools.Shell do
 
   @type result :: {:ok, String.t() | Output.t()} | {:error, term()}
   @typep capture :: {GenServer.server(), Capture.t()} | nil
-  @typep transport :: OutputReader.t()
+  @typep transport :: ExternalCommand.handle()
 
   @debounce_ms 200
   @running_indicator_ms 3_000
@@ -95,12 +97,15 @@ defmodule MingaAgent.Tools.Shell do
     - `:on_data` — callback invoked with every raw output chunk as it arrives,
       undebounced and uncapped, for a caller that keeps its own bounded view.
     - `:input?` — when true, the command reads standard input from a pipe instead
-      of `/dev/null`, and `:on_input_ready` is invoked once with the port that
-      `MingaAgent.Tools.Shell.Operation.send_input/2` writes to.
+      of `/dev/null`, and `:on_input_ready` is invoked once with the writer for
+      that input (`t:Minga.ExternalCommand.input_writer/0`).
     - `:running_indicator_ms` — override the silence threshold before sending
       a "running..." indicator (default: #{@running_indicator_ms})
-    - `:monotonic_ms` — clock for output collection, in the VM's monotonic
-      millisecond time domain. Startup and teardown always use the VM clock.
+    - `:monotonic_ms` — clock for output collection: the deadline, debounce and
+      running indicator are measured on it. Startup and teardown always use the
+      VM clock.
+    - `:command_backend` — the `Minga.ExternalCommand` backend that runs the
+      command, as `{module, opts}`. Defaults to `Shell.OutputReader`.
     - `:env` — additional environment variables for the command. With the
       sandbox on they join the policy's environment (the host environment minus
       credential-looking names); with it off they are added to the host
@@ -136,10 +141,12 @@ defmodule MingaAgent.Tools.Shell do
 
   @spec run(String.t(), String.t(), timeout_secs(), execute_opts(), capture()) :: result()
   defp run(command, cwd, timeout_secs, opts, capture) do
-    now = System.monotonic_time(:millisecond)
     clock = Keyword.get(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
+    now = clock.()
+    backend = ExternalCommand.backend(opts, OutputReader)
 
     state = %{
+      backend: backend,
       deadline: deadline(now, timeout_secs),
       clock: clock,
       on_output: Keyword.get(opts, :on_output),
@@ -157,12 +164,14 @@ defmodule MingaAgent.Tools.Shell do
       spill: empty_spill()
     }
 
-    startup_deadline = startup_deadline(now, state.deadline)
+    vm_now = System.monotonic_time(:millisecond)
+    startup_deadline = startup_deadline(vm_now, deadline(vm_now, timeout_secs))
+    env = Keyword.get(opts, :env, [])
 
-    case open_output(command, cwd, Keyword.get(opts, :env, []), capture, startup_deadline, opts) do
-      {:ok, port} ->
-        announce_input(port, opts)
-        collect_output(port, state)
+    case open_output(backend, command, cwd, env, startup_deadline, opts) do
+      {:ok, handle} ->
+        announce_input(backend, handle, opts)
+        collect_output(handle, state)
 
       {:error, message} ->
         failed_start(state, message)
@@ -184,23 +193,23 @@ defmodule MingaAgent.Tools.Shell do
   defp remaining_ms(%{deadline: :infinity}), do: :infinity
   defp remaining_ms(state), do: max(state.deadline - state.clock.(), 0)
 
-  @spec announce_input(OutputReader.t(), execute_opts()) :: :ok
-  defp announce_input(reader, opts) do
+  @spec announce_input(ExternalCommand.backend(), transport(), execute_opts()) :: :ok
+  defp announce_input({module, _backend_opts}, handle, opts) do
     case {Keyword.get(opts, :input?, false), Keyword.get(opts, :on_input_ready)} do
-      {true, ready} when is_function(ready, 1) -> ready.(OutputReader.input_port(reader))
+      {true, ready} when is_function(ready, 1) -> ready.(module.input_writer(handle))
       _no_input -> :ok
     end
   end
 
   @spec open_output(
+          ExternalCommand.backend(),
           String.t(),
           String.t(),
           [{String.t(), String.t()}],
-          capture(),
           integer(),
           execute_opts()
         ) :: {:ok, transport()} | {:error, term()}
-  defp open_output(command, cwd, env, _capture, deadline, opts) do
+  defp open_output(backend, command, cwd, env, deadline, opts) do
     case apply_sandbox(command, env, opts) do
       {:ok, wrapped} ->
         # With the sandbox on, the policy carries the environment (the backend clears the host's).
@@ -209,7 +218,12 @@ defmodule MingaAgent.Tools.Shell do
         port_env =
           if SandboxResolver.enabled?(resolver_opts(opts)), do: [], else: normalized_env() ++ env
 
-        OutputReader.open(wrapped, cwd, safe_env_charlist(port_env), deadline, opts)
+        start_opts =
+          opts
+          |> Keyword.take([:input?, :helper_path])
+          |> Keyword.merge(cd: cwd, env: safe_env_charlist(port_env), deadline: deadline)
+
+        ExternalCommand.start(backend, "/bin/sh", ["-c", wrapped], start_opts)
 
       {:error, reason} ->
         {:error, reason}
@@ -290,6 +304,7 @@ defmodule MingaAgent.Tools.Shell do
            {sent_bytes :: non_neg_integer(), truncated? :: boolean(), utf8_tail :: binary()}
   @typep spill :: RollingTail.t()
   @typep collect_state :: %{
+           backend: ExternalCommand.backend(),
            deadline: integer() | :infinity,
            clock: (-> integer()),
            on_output: (String.t() -> :ok) | nil,
@@ -314,10 +329,12 @@ defmodule MingaAgent.Tools.Shell do
     if remaining == 0 do
       timeout_result(reader, state)
     else
-      case OutputReader.next(reader, min(remaining, wait_ms(state))) do
+      {module, _backend_opts} = state.backend
+
+      case module.next(reader, min(remaining, wait_ms(state))) do
         {:data, data, reader} -> handle_port_data(reader, data, state)
         {:exit_status, status, reader} -> handle_port_exit(reader, status, state)
-        {:wait, reader} -> handle_port_wait(reader, state)
+        {:timeout, reader} -> handle_port_wait(reader, state)
         {:error, reason, reader} -> transport_failure(reader, reason, state)
       end
     end
@@ -336,15 +353,15 @@ defmodule MingaAgent.Tools.Shell do
     end
   end
 
-  @spec transport_failure(OutputReader.t(), term(), collect_state()) :: result()
+  @spec transport_failure(transport(), term(), collect_state()) :: result()
   defp transport_failure(reader, reason, %{capture: nil} = state) do
-    close_output(reader)
+    close_output(reader, state)
     flush_if_needed(state)
     {:error, reason}
   end
 
   defp transport_failure(reader, reason, state) do
-    close_output(reader)
+    close_output(reader, state)
     flush_if_needed(state)
 
     finish_capture(
@@ -354,8 +371,8 @@ defmodule MingaAgent.Tools.Shell do
     )
   end
 
-  @spec close_output(transport()) :: :ok
-  defp close_output(reader), do: OutputReader.close(reader)
+  @spec close_output(transport(), collect_state()) :: :ok
+  defp close_output(handle, %{backend: {module, _backend_opts}}), do: module.stop(handle)
 
   @spec handle_port_data(transport(), binary(), collect_state()) :: result()
   defp handle_port_data(port, data, state) do
@@ -373,7 +390,7 @@ defmodule MingaAgent.Tools.Shell do
           continue_after_append(port, state)
 
         {:error, reason} ->
-          close_output(port)
+          close_output(port, state)
           flush_if_needed(state)
 
           finish_capture(
@@ -561,13 +578,13 @@ defmodule MingaAgent.Tools.Shell do
   @spec timeout_result(transport(), collect_state()) :: result()
   defp timeout_result(port, %{capture: nil} = state) do
     flush_if_needed(state)
-    close_output(port)
+    close_output(port, state)
     {:error, {:incomplete, :timeout, sink_text(state)}}
   end
 
   defp timeout_result(port, state) do
     flush_if_needed(state)
-    close_output(port)
+    close_output(port, state)
     finish_capture(state, {:incomplete, :timeout}, "\n[command timed out]")
   end
 

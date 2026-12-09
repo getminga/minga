@@ -124,6 +124,7 @@ defmodule Minga.LocalEndpointTest do
               end
 
             "fast:" <> id ->
+              send(test_pid, {:serving, id, self()})
               :gen_tcp.send(socket, "ok:" <> id)
           end
         end,
@@ -133,6 +134,9 @@ defmodule Minga.LocalEndpointTest do
     on_exit(fn ->
       if Process.alive?(acceptor), do: Process.unlink(acceptor)
     end)
+
+    # A slot frees only when the acceptor hears that its handler exited, which is after the client has its reply.
+    :erlang.trace(acceptor, true, [:receive])
 
     # Hold 2 slow connections open inside their handler tasks.
     slow1 = connect_unix(endpoint.socket_path)
@@ -148,6 +152,8 @@ defmodule Minga.LocalEndpointTest do
     :ok = :gen_tcp.send(fast, "fast:3")
     assert {:ok, "ok:3"} = :gen_tcp.recv(fast, 0, 1_000)
     :gen_tcp.close(fast)
+    assert_receive {:serving, "3", fast_handler}
+    assert_receive {:trace, ^acceptor, :receive, {:DOWN, _, :process, ^fast_handler, _}}
 
     # Fill the 3rd slot with a slow client to reach the max_connections=3 cap.
     slow3 = connect_unix(endpoint.socket_path)
@@ -164,8 +170,7 @@ defmodule Minga.LocalEndpointTest do
     assert {:ok, "released:1"} = :gen_tcp.recv(slow1, 0, 1_000)
     :gen_tcp.close(slow1)
 
-    ref = Process.monitor(handler1)
-    assert_receive {:DOWN, ^ref, :process, ^handler1, _reason}, 1_000
+    assert_receive {:trace, ^acceptor, :receive, {:DOWN, _, :process, ^handler1, _}}
 
     recovered = connect_unix(endpoint.socket_path)
     :ok = :gen_tcp.send(recovered, "fast:recovered")

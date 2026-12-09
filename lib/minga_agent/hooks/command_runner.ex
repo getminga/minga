@@ -5,8 +5,7 @@ defmodule MingaAgent.Hooks.CommandRunner do
   The helper runs `/bin/sh -c` in a dedicated POSIX process group, feeds the hook payload on stdin, discards stdout, captures bounded stderr, and enforces each hook's timeout. This module owns payload encoding and maps the helper's structured JSON result into `MingaAgent.Hooks.Result`.
   """
 
-  alias MingaAgent.Hooks.CommandRunner.HelperBackend
-  alias MingaAgent.Hooks.CommandRunner.PortHelperBackend
+  alias Minga.ExternalCommand
   alias MingaAgent.Hooks.Hook
   alias MingaAgent.Hooks.PreToolUsePayload
   alias MingaAgent.Hooks.Result
@@ -18,8 +17,7 @@ defmodule MingaAgent.Hooks.CommandRunner do
   @typedoc "Options used by tests to inject helper behavior."
   @type run_opts :: [
           helper_path: String.t(),
-          helper_backend: module(),
-          helper_backend_opts: keyword(),
+          command_backend: ExternalCommand.backend() | module(),
           clock: (-> integer()),
           guard_timeout_ms: non_neg_integer()
         ]
@@ -120,13 +118,13 @@ defmodule MingaAgent.Hooks.CommandRunner do
 
   @spec run_helper(Hook.t(), String.t(), String.t(), run_opts()) :: Result.t()
   defp run_helper(%Hook{} = hook, helper_path, payload_json, opts) do
-    backend = helper_backend(opts)
-    backend_opts = in_directory(Keyword.get(opts, :helper_backend_opts, []), hook, opts)
+    backend = ExternalCommand.backend(opts, ExternalCommand.Port)
+    start_opts = in_directory([input: payload_json], hook, opts)
     clock = Keyword.get(opts, :clock, &monotonic_now_ms/0)
     guard_timeout_ms = Keyword.get(opts, :guard_timeout_ms, @guard_timeout_ms)
     args = helper_args(hook, payload_json)
 
-    case backend.start(helper_path, args, payload_json, backend_opts) do
+    case ExternalCommand.start(backend, helper_path, args, start_opts) do
       {:ok, handle} ->
         guard_deadline_ms = clock.() + hook.timeout_ms + guard_timeout_ms
 
@@ -153,20 +151,15 @@ defmodule MingaAgent.Hooks.CommandRunner do
   # project whose config is in effect. With neither, it runs where Minga runs, as before.
   # `:project_directory` lets a test say which project that is.
   @spec in_directory(keyword(), Hook.t(), run_opts()) :: keyword()
-  defp in_directory(backend_opts, %Hook{cwd: cwd}, opts) do
+  defp in_directory(start_opts, %Hook{cwd: cwd}, opts) do
     directory =
       cwd ||
         Keyword.get_lazy(opts, :project_directory, &Minga.Config.Loader.project_directory/0)
 
     case directory do
-      directory when is_binary(directory) -> Keyword.put_new(backend_opts, :cd, directory)
-      nil -> backend_opts
+      directory when is_binary(directory) -> Keyword.put_new(start_opts, :cd, directory)
+      nil -> start_opts
     end
-  end
-
-  @spec helper_backend(run_opts()) :: module()
-  defp helper_backend(opts) do
-    Keyword.get(opts, :helper_backend, PortHelperBackend)
   end
 
   @spec helper_args(Hook.t(), String.t()) :: [String.t()]
@@ -204,8 +197,8 @@ defmodule MingaAgent.Hooks.CommandRunner do
   end
 
   @spec collect_helper_result(
-          module(),
-          HelperBackend.handle(),
+          ExternalCommand.backend(),
+          ExternalCommand.handle(),
           Hook.t(),
           String.t(),
           integer(),
@@ -226,7 +219,9 @@ defmodule MingaAgent.Hooks.CommandRunner do
     if remaining_ms <= 0 do
       helper_timeout(backend, handle, hook, guard_timeout_ms)
     else
-      case backend.next_event(handle, remaining_ms) do
+      {module, _backend_opts} = backend
+
+      case module.next(handle, remaining_ms) do
         {:data, data, next_handle} ->
           next_stdout = append_helper_stdout(stdout, data)
 
@@ -250,8 +245,12 @@ defmodule MingaAgent.Hooks.CommandRunner do
             {:failed_to_start, {:helper_exit, status}}
           )
 
-        :timeout ->
+        {:timeout, handle} ->
           helper_timeout(backend, handle, hook, guard_timeout_ms)
+
+        {:error, reason, handle} ->
+          module.stop(handle)
+          Result.veto(hook, "hook runner failed: #{inspect(reason)}", {:failed_to_start, reason})
       end
     end
   end
@@ -270,10 +269,14 @@ defmodule MingaAgent.Hooks.CommandRunner do
     end
   end
 
-  @spec helper_timeout(module(), HelperBackend.handle(), Hook.t(), non_neg_integer()) ::
-          Result.t()
-  defp helper_timeout(backend, handle, hook, guard_timeout_ms) do
-    backend.stop(handle)
+  @spec helper_timeout(
+          ExternalCommand.backend(),
+          ExternalCommand.handle(),
+          Hook.t(),
+          non_neg_integer()
+        ) :: Result.t()
+  defp helper_timeout({module, _backend_opts}, handle, hook, guard_timeout_ms) do
+    module.stop(handle)
 
     Result.veto(
       hook,
