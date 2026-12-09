@@ -3031,7 +3031,7 @@ defmodule MingaAgent.Session do
       archived?: state.archived?,
       model_name: state.provider.model_name,
       provider_name: state.provider.provider_name,
-      provider_id: state.provider.id,
+      provider_id: saved_provider_id(state.provider),
       created_at: state.created_at,
       last_message_at: Transcript.last_changed_at(state.transcript),
       message_count: length(messages),
@@ -13559,7 +13559,7 @@ defmodule MingaAgent.Session do
         custom_title: state.custom_title,
         model_name: state.provider.model_name,
         provider_name: state.provider.provider_name,
-        provider_id: state.provider.id,
+        provider_id: saved_provider_id(state.provider),
         model_selection: saved_model_selection(state),
         selection_intent: saved_selection_intent(state),
         messages: messages,
@@ -14024,16 +14024,21 @@ defmodule MingaAgent.Session do
     SessionManager.abort_session_identity(state.session_manager, reservation)
   end
 
+  # Only a registry provider is saved by id, because restore looks the id up in the registry.
+  @spec saved_provider_id(ProviderLifecycle.t()) :: String.t() | nil
+  defp saved_provider_id(provider) when is_registered_external_provider(provider), do: provider.id
+  defp saved_provider_id(_provider), do: nil
+
   # A saved route that cannot resolve now (ambiguous, removed, or missing its credential) does not
   # block access to the saved history. The session opens without a selection and retains the
   # resolution problem, so the connection snapshot shows the route as unavailable with its remedy.
   @spec resolve_saved_model_selection(state(), SessionStore.session_data()) :: saved_route()
   defp resolve_saved_model_selection(state, data) do
     case Map.get(data, :provider_id) do
-      provider_id when is_binary(provider_id) and provider_id != "native" ->
+      provider_id when is_binary(provider_id) ->
         resolve_saved_external_provider(state.provider_registry, provider_id)
 
-      _native_or_legacy ->
+      nil ->
         resolve_saved_native_selection(state, data)
     end
   end
