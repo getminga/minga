@@ -58,6 +58,24 @@ class ProducerTest(unittest.TestCase):
         self.assertFalse((self.output / ".producer.lock").exists())
         return str(failure.exception)
 
+    def test_macos_closure_requires_the_declared_minimum(self):
+        class Tools:
+            def __init__(self, minos):
+                self.minos = minos
+
+            def run(self, command, seconds):
+                if command[1] == "-l":
+                    return "cmd LC_BUILD_VERSION\n    platform 1\n    minos %s\n    sdk 27.0\n" % self.minos
+                return "binary:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+
+        root = Path("/release")
+        files = [root / "bin" / "erlexec"]
+        inventory = PRODUCER.macos_closure(Tools("26.0"), root, files, MANIFEST["minimum_macos"])
+        self.assertEqual(inventory[0]["file"], "bin/erlexec")
+        for wrong in ("15.0", "27.0"):
+            with self.subTest(minos=wrong), self.assertRaisesRegex(Exception, "minimum macOS"):
+                PRODUCER.macos_closure(Tools(wrong), root, files, MANIFEST["minimum_macos"])
+
     def test_corrupt_download_is_removed_and_never_retried(self):
         source = {"url": "https://source.example/official.tar.gz",
                   "sha256": hashlib.sha256(b"official source").hexdigest()}
