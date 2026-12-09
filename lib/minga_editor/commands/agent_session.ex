@@ -591,7 +591,11 @@ defmodule MingaEditor.Commands.AgentSession do
         state
 
       session when node(session) == node() ->
-        MingaAgent.SessionManager.stop_session_by_pid(session)
+        MingaAgent.SessionManager.stop_session_by_pid(
+          state.agent_connection.session_manager,
+          session
+        )
+
         state
 
       session ->

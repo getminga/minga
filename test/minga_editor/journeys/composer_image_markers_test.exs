@@ -6,6 +6,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
   use Minga.Test.EditorCase, async: true
 
   import Hammox
+  import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
 
   alias Minga.Config.Options
   alias MingaAgent.DraftImages
@@ -40,6 +41,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
         capabilities: @capabilities,
         options_server: options,
         agent_provider_module: Minga.Test.SessionSlowMockProvider,
+        agent_session_manager: start_session_manager(),
         agent_arrival_budget_ms: 4_000,
         clipboard: :unnamedplus,
         clipboard_server: clipboard

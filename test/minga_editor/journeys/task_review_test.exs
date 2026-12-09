@@ -1,6 +1,7 @@
 defmodule MingaEditor.Journeys.TaskReviewTest do
   use Minga.Test.EditorCase, async: true
 
+  import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
   import MingaEditor.RenderPipeline.TestHelpers, only: [run_scroll_stage: 2]
 
   alias Minga.Buffer
@@ -736,7 +737,6 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     draft = "Never sent to the provider"
     %{task: id, session: previous} = open_task(before, draft)
-    on_exit(fn -> SessionManager.stop_session(id) end)
 
     wait_until(
       before,
@@ -760,9 +760,9 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert :ok = stop_supervised(first_id)
     assert :ok = stop_supervised(:cold_source)
     down = Process.monitor(previous)
-    assert :ok = SessionManager.stop_session(id)
+    assert :ok = SessionManager.stop_session(opts[:agent_session_manager], id)
     assert_receive {:DOWN, ^down, :process, ^previous, _}
-    assert {:error, :not_found} = SessionManager.get_session(id)
+    assert {:error, :not_found} = SessionManager.get_session(opts[:agent_session_manager], id)
     assert {:ok, _record} = SessionStore.load_recoverable(id)
 
     reopened_source =
@@ -817,6 +817,8 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
       session_dir: Path.join(dir, "sessions"),
       capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true},
       agent_provider_module: Minga.Test.SessionMockProvider,
+      # Both editors reach the same private sessions, which keep their artifacts out of the application-wide store.
+      agent_session_manager: start_session_manager(),
       agent_arrival_budget_ms: 4_000
     ]
   end

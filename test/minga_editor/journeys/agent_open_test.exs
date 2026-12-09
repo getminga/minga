@@ -9,6 +9,8 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
 
   use Minga.Test.EditorCase, async: true
 
+  import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
+
   alias Minga.Buffer
   alias Minga.Config.Options
   alias Minga.Distribution.Events.NodeDisconnectedEvent
@@ -46,6 +48,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
           capabilities: @capabilities,
           options_server: options,
           agent_provider_module: Minga.Test.StubProvider,
+          agent_session_manager: start_session_manager(),
           agent_arrival_budget_ms: @arrival_budget_ms
         ],
         opts

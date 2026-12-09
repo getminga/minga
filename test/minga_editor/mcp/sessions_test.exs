@@ -1,6 +1,8 @@
 defmodule MingaEditor.MCP.SessionsTest do
   use ExUnit.Case, async: false
 
+  import MingaAgent.ArtifactRuntimeCase, only: [start_artifact_runtime: 1]
+
   alias Minga.Config.Options
   alias Minga.Test.HandledObserver
   alias Minga.Test.ScriptedProvider
@@ -79,7 +81,10 @@ defmodule MingaEditor.MCP.SessionsTest do
     session_manager =
       start_supervised!(
         Supervisor.child_spec(
-          {SessionManager, name: nil, session_supervisor: children_sup},
+          {SessionManager,
+           name: nil,
+           session_supervisor: children_sup,
+           artifact_runtime: start_artifact_runtime(Path.join(base, "artifacts"))},
           id: :mcp_sess_manager
         )
       )

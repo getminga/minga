@@ -4,6 +4,8 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
   """
   use Minga.Test.EditorCase, async: true
 
+  import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
+
   alias Minga.Config.Options
   alias MingaAgent.InferenceRoute.{Message, Request, ToolCall}
   alias MingaAgent.InferenceRouteRegistry
@@ -64,6 +66,7 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
         project_root: dir,
         options_server: options,
         agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: start_session_manager(),
         agent_provider_opts: [
           mcp_enabled?: false,
           model_resolver_opts: [inference_routes: registry, models: [], providers: []],
