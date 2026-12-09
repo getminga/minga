@@ -57,7 +57,7 @@ class RenderTuiFormulaTest(unittest.TestCase):
         self.assertIn(f'  url "{RELEASE_URL}/v{display_version}/{asset}"\n', cask)
         self.assertIn(f'  sha256 "{hashlib.sha256(self.dmg.read_bytes()).hexdigest()}"\n', cask)
         self.assertIn("  depends_on arch: :arm64\n", cask)
-        self.assertIn("  depends_on macos: :sequoia\n", cask)
+        self.assertIn("  depends_on macos: :tahoe\n", cask)
         self.assertIn('  app "Minga.app"\n', cask)
         self.assertIn(
             '  zap trash: [\n'
@@ -85,7 +85,7 @@ class RenderTuiFormulaTest(unittest.TestCase):
         self.assertIn(f'  url "{RELEASE_URL}/v{VERSION}/{self.arm64.name}"\n  sha256 "{sha256}"\n', formula)
         self.assertNotIn("x86_64", formula)
         self.assertNotIn("on_intel", formula)
-        self.assertIn("  depends_on macos: :sequoia\n", formula)
+        self.assertIn("  depends_on macos: :tahoe\n", formula)
         self.assertIn('    libexec.install Dir.children(".")\n    bin.install_symlink libexec/"launchers/minga"\n', formula)
         self.assertIn('    assert_equal "minga #{version}", shell_output("#{bin}/minga --version").strip\n', formula)
         self.assertNotIn(str(self.arm64.parent), formula)
@@ -133,7 +133,7 @@ if RUBY_PLATFORM.include?("darwin")
   cask = Cask::CaskLoader::FromPathLoader.new(Pathname(ARGV.fetch(0))).load(config: nil)
   abort "wrong Homebrew cask version" unless cask.version.to_s == newer
   macos = cask.depends_on.macos
-  abort "wrong cask macOS floor" unless macos.comparator == ">=" && macos.version.to_s == "15"
+  abort "wrong cask macOS floor" unless macos.comparator == ">=" && macos.version.to_s == "26"
 end'''
         result = subprocess.run(
             [brew, "ruby", "-e", ruby, str(self.output / f"{VERSION}-dev.10" / "minga-mac.rb")],

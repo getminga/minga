@@ -13,7 +13,7 @@ defmodule Minga.ReleaseERTS do
   @otp "29.1.3"
   @erts "17.1.2"
   @openssl "3.5.9"
-  @minimum_macos "15.0"
+  @minimum_macos "26.0"
   @checks ~w(otp-version erts-version native-architecture crypto-result native-library-closure)
 
   @doc """

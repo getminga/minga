@@ -15,7 +15,7 @@
 //!
 //!     zig build highlight-bench -Doptimize=ReleaseSafe -- --fixture F --language elixir --edits F.edits
 //!
-//! Paths are relative to the directory `zig build` runs in. On macOS add `-Dtarget=aarch64-macos.15.0`, as the
+//! Paths are relative to the directory `zig build` runs in. On macOS add `-Dtarget=aarch64-macos.26.0`, as the
 //! Mix build does. `bench/highlight_pipeline.exs` writes the fixtures and runs this for every one of them.
 //!
 //! The edit script is the format `bench/fixtures/highlight_fixtures.exs` writes: one insertion per line,

@@ -3,7 +3,7 @@ options:
   minimumXcodeGenVersion: "2.46.0"
   bundleIdPrefix: com.minga
   deploymentTarget:
-    macOS: "15.0"
+    macOS: "26.0"
   xcodeVersion: "26.0"
   generateEmptyDirectories: true
   createIntermediateGroups: true

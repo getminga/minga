@@ -61,7 +61,7 @@ defmodule Mix.Tasks.Native.Build.Apple do
           "-parse-as-library",
           "-O",
           "-target",
-          "arm64-apple-macos15.0",
+          "arm64-apple-macos26.0",
           @source,
           "-o",
           pending

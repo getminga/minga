@@ -7,7 +7,7 @@ import os
 
 private let nativePresentationLog = OSLog(subsystem: PortLogger.subsystem, category: "NativePresentation")
 
-/// Metal does not expose a per-device 2D edge property. macOS 15's documented
+/// Metal does not expose a per-device 2D edge property. Apple's documented
 /// feature tables guarantee and cap 2D textures at 16,384 for every supported
 /// Mac GPU family; keep that device-API ceiling separate from configured policy.
 func nativeDeviceTextureDimensionLimit(_ device: MTLDevice) -> Int {

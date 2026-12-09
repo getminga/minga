@@ -10,7 +10,7 @@ The command builds an isolated Minga app with its embedded BEAM release, creates
 
 ## Prerequisites
 
-- macOS 15 or later with an interactive GUI login session
+- macOS 26 or later with an interactive GUI login session
 - the repository-pinned Erlang, Elixir, Zig, Go, and Xcode toolchains
 - the XcodeGen version in `.xcodegen-version`
 - macOS Accessibility permission for `MingaAccessibilityTests-Runner`, because XCTest does not expose selected-text range attributes
