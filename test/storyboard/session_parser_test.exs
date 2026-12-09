@@ -5,6 +5,7 @@ defmodule Minga.Storyboard.SessionParserTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.Test.HandledObserver
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Session
 
@@ -35,8 +36,13 @@ defmodule Minga.Storyboard.SessionParserTest do
     session = Session.press(session, "G o : o k esc")
     assert byte_size(buffer_text(session)) > original
 
-    assert eventually(fn -> highlighted_extent(session) > original end),
-           "the new line was never highlighted; the session's edits do not reach the shared parser"
+    # The editor adopts each parse result in a handled message.
+    HandledObserver.await_any(
+      [session.ctx.editor],
+      fn -> highlighted_extent(session) > original end,
+      message:
+        "the new line was never highlighted; the session's edits do not reach the shared parser"
+    )
 
     Session.stop(session)
   end
@@ -85,23 +91,6 @@ defmodule Minga.Storyboard.SessionParserTest do
           )
 
         spans |> Enum.map(& &1.end_byte) |> Enum.max(fn -> 0 end)
-    end
-  end
-
-  # The parser answers asynchronously; poll the observable state with a deadline instead of sleeping a fixed time.
-  defp eventually(check, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
-    cond do
-      check.() ->
-        true
-
-      System.monotonic_time(:millisecond) > deadline ->
-        false
-
-      true ->
-        receive do
-        after
-          10 -> eventually(check, deadline)
-        end
     end
   end
 end

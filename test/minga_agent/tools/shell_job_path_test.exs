@@ -10,6 +10,8 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tools
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
+  alias MingaAgent.Tools.JobOwner
+  alias Minga.Test.HandledObserver
 
   defmodule ProbeBackend do
     @moduledoc false
@@ -172,10 +174,13 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
 
     job_output = tool_callback(ctx, "job_output", metadata)
 
-    assert eventually(fn ->
-             match?({:ok, text} when is_binary(text), job_output.(%{"job_id" => id})) and
-               elem(job_output.(%{"job_id" => id}), 1) =~ "got:hi"
-           end)
+    # The JobOwner holds the live output and appends to it when it handles the job's output.
+    owner = :sys.get_state(ctx.session).owner
+
+    HandledObserver.await_any([owner], fn ->
+      match?({:ok, view, _summary} when is_binary(view), JobOwner.output(owner, id)) and
+        elem(JobOwner.output(owner, id), 1) =~ "got:hi"
+    end)
 
     assert {:ok, live} = job_output.(%{"job_id" => id})
     assert live =~ "still running; output so far"
@@ -200,18 +205,6 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
 
     assert backend_runs(ctx) == []
     refute_received {:"$gen_call", _from, _request}
-  end
-
-  defp eventually(fun, attempts \\ 200)
-  defp eventually(_fun, 0), do: false
-
-  defp eventually(fun, attempts) do
-    if fun.() do
-      true
-    else
-      Process.sleep(20)
-      eventually(fun, attempts - 1)
-    end
   end
 
   defp backend_runs(ctx) do

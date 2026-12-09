@@ -27,6 +27,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   alias Minga.Distribution.ConnectionManager
   alias Minga.Distribution.Events.{NodeConnectedEvent, NodeDisconnectedEvent}
   alias Minga.Session.{BufferEntry, Pane, Snapshot}
+  alias Minga.Test.ReceiveTrace
   alias MingaEditor.Agent.ConversationRestore
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaAgent.DraftSnapshot
@@ -702,7 +703,6 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       wait_until(
         editor,
         &(Remote.recovery_fence(&1.remote.withdrawing, key, session) == driver),
-        timeout: 2_000,
         message: "expected the failed attach to retain its exact retired endpoint"
       )
     after
@@ -722,7 +722,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     )
 
     wait_until(editor, fn _state -> Session.subscriber_role(session, retired) == nil end,
-      timeout: 2_000,
+      observe: [session],
       message: "expected the Session to consume the retired endpoint's monitor"
     )
 
@@ -730,7 +730,6 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     current =
       wait_until(editor, &(Conversations.focused_id(&1) == id),
-        timeout: 2_000,
         message: "expected the surviving Session to reopen after its exact endpoint fence"
       )
 
@@ -1096,10 +1095,18 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     end)
   end
 
-  defp await_broker_request(editor, session, endpoint) do
-    wait_until(editor, fn _state -> endpoint in broker_requests(session) end,
-      message: "expected the real broker to have attempted attachment"
-    )
+  # The Session is suspended, so the only fact to wait on is the broker's request reaching its mailbox.
+  defp await_broker_request(_editor, session, endpoint) do
+    trace = ReceiveTrace.start(session)
+
+    unless endpoint in broker_requests(session) do
+      ReceiveTrace.await(
+        trace,
+        &match?({:"$gen_call", _from, {:broker_commit_editor, ^endpoint, _}}, &1)
+      )
+    end
+
+    ReceiveTrace.stop(trace)
   end
 
   defp broker_requests(session) do

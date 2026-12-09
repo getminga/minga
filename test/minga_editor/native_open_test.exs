@@ -64,7 +64,6 @@ defmodule MingaEditor.NativeOpenTest do
             false
         end
       end,
-      max_attempts: 100,
       message: "expected Find file to present the private project's discovery result"
     )
 

@@ -31,21 +31,31 @@ defmodule Minga.Test.HandledObserver do
   """
   @spec kill_and_await_restart(pid()) :: :ok
   def kill_and_await_restart(child) when is_pid(child) do
+    await_restart(child, fn -> Process.exit(child, :kill) end)
+  end
+
+  @doc """
+  Runs `stop`, which must end the supervised `child`, and returns once the child's supervisor has handled its exit, so any restart has already happened.
+  """
+  @spec await_restart(pid(), (-> term())) :: :ok
+  def await_restart(child, stop) when is_pid(child) and is_function(stop, 0) do
     {:dictionary, dictionary} = Process.info(child, :dictionary)
     [parent | _ancestors] = Keyword.fetch!(dictionary, :"$ancestors")
     supervisor = GenServer.whereis(parent)
     hook = observe(supervisor)
     monitor = Process.monitor(child)
-    Process.exit(child, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^child, :killed}
-    assert_receive {:handled, ^supervisor, {:EXIT, ^child, :killed}, _state}
+    stop.()
+    assert_receive {:DOWN, ^monitor, :process, ^child, reason}
+    assert_receive {:handled, ^supervisor, {:EXIT, ^child, ^reason}, _state}
     unobserve(supervisor, hook)
   end
 
   @doc """
   Returns the first truthy result of `fun` applied to the server's state, waiting on handled messages until one leaves a matching state.
 
-  The hook is installed before the current state is read, so a change that lands between the two is still seen. `fun` returns `nil` or `false` for a state that does not match yet.
+  The hook is installed before the current state is read, so a change that lands between the two is still seen. Reports of messages handled before that read describe older states, so they are discarded. `fun` returns `nil` or `false` for a state that does not match yet, and must not depend on anything but the state.
+
+  Requests the calling process makes itself are not reported, so `fun` may call the server without waking the wait.
   """
   @spec await(GenServer.server(), (term() -> result)) :: result when result: term()
   def await(server, fun) when is_function(fun, 1) do
@@ -53,7 +63,11 @@ defmodule Minga.Test.HandledObserver do
     id = install(server, {__MODULE__, ref})
 
     try do
-      case fun.(:sys.get_state(server)) do
+      state = :sys.get_state(server)
+      # The server sent every earlier report before it replied, so they are all queued now.
+      flush(__MODULE__, ref)
+
+      case fun.(state) do
         empty when empty in [nil, false] -> await_handled(ref, fun)
         result -> result
       end
@@ -63,16 +77,44 @@ defmodule Minga.Test.HandledObserver do
     end
   end
 
+  @doc """
+  Returns the first truthy result of `check`, running it again each time one of `servers` finishes handling a message.
+
+  Use it when the condition reads more than one process: list every process whose handled messages can change the answer. The hooks are installed before the first check, so a change that lands during the check runs it again. `opts` takes `:message`, the failure message if no change ever satisfies `check`.
+
+  Requests the calling process makes itself are not reported, so `check` may call the servers without waking the wait.
+  """
+  @spec await_any([GenServer.server()], (-> result), keyword()) :: result when result: term()
+  def await_any(servers, check, opts \\ []) when is_list(servers) and is_function(check, 0) do
+    ref = make_ref()
+    hooks = Enum.map(Enum.uniq(servers), &{&1, install(&1, {__MODULE__, ref})})
+    message = Keyword.get(opts, :message, "no handled message satisfied the condition")
+
+    try do
+      flush(__MODULE__, ref)
+      await_check(ref, check, message)
+    after
+      Enum.each(hooks, fn {server, id} -> remove(server, id) end)
+      flush(__MODULE__, ref)
+    end
+  end
+
   @spec install(GenServer.server(), {term(), term()}) :: hook()
   defp install(server, {tag, key}) do
     test = self()
 
     # Calls and casts arrive wrapped; the report carries the request itself. A `handle_continue/2`
-    # that follows a callback is reported again, with `:continue` as its message.
+    # that follows a callback is reported again, with `:continue` as its message. A waiting test's own
+    # calls are skipped, so a check that calls the server does not wake its own wait.
+    own = if tag == __MODULE__, do: test
+
     hook = fn
+      _acc, {:in, {:"$gen_call", {^own, _tag}, _message}}, _name -> :own
       _acc, {:in, {:"$gen_call", _from, message}}, _name -> {:in, message}
       _acc, {:in, {:"$gen_cast", message}}, _name -> {:in, message}
       _acc, {:in, message}, _name -> {:in, message}
+      :own, {:noreply, _state}, _name -> :reported
+      :own, {:out, _reply, _to, _state}, _name -> :reported
       acc, {:noreply, state}, _name -> report(test, {tag, key}, acc, state)
       acc, {:out, _reply, _to, state}, _name -> report(test, {tag, key}, acc, state)
       acc, _event, _name -> acc
@@ -105,6 +147,21 @@ defmodule Minga.Test.HandledObserver do
       result -> result
     end
   end
+
+  @spec await_check(reference(), (-> result), String.t()) :: result when result: term()
+  defp await_check(ref, check, message) do
+    case check.() do
+      empty when empty in [nil, false] ->
+        assert_receive {__MODULE__, ^ref, _message, _state}, assert_receive_timeout(), message
+        flush(__MODULE__, ref)
+        await_check(ref, check, message)
+
+      result ->
+        result
+    end
+  end
+
+  defp assert_receive_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 
   @spec remove(GenServer.server(), hook()) :: :ok
   defp remove(server, id) do

@@ -9,6 +9,7 @@ defmodule Minga.Buffer.HistoryPerfTest do
   alias Minga.Buffer.Provenance
   alias Minga.Buffer.UndoHistory
   alias Minga.Buffer.UndoPatch
+  alias Minga.Test.HandledObserver
 
   @moduletag :perf
   @moduletag timeout: 600_000
@@ -54,15 +55,10 @@ defmodule Minga.Buffer.HistoryPerfTest do
     {micros / 1000, value}
   end
 
-  # Compaction runs in slices between messages; wait until the buffer has no slice left to run.
-  defp settled(buffer, attempts \\ 100_000)
-  defp settled(_buffer, 0), do: flunk("compaction never settled")
-
-  defp settled(buffer, attempts) do
-    case :sys.get_state(buffer) do
-      %{compaction_scheduled: true} -> settled(buffer, attempts - 1)
-      _idle -> buffer
-    end
+  # Compaction runs in slices the buffer sends itself; wait until it has handled the last one.
+  defp settled(buffer) do
+    HandledObserver.await(buffer, &match?(%{compaction_scheduled: false}, &1))
+    buffer
   end
 
   defp runs(buffer) do

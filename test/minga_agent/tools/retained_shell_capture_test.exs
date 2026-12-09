@@ -13,6 +13,7 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
   alias MingaAgent.Tools.FetchOutput
   alias MingaAgent.Tools.OutputLimit
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemBackend
+  alias Minga.Test.HandledObserver
   alias Minga.Test.ShellHarness, as: Shell
 
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
@@ -595,16 +596,14 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
     reference
   end
 
-  # A background job ends after its start call returned, so poll the session's public query.
-  defp await_job_end(session, job_id, attempts \\ 200) do
-    case MingaAgent.Session.job(session, job_id) do
-      {:ok, %Record{status: :running}} when attempts > 0 ->
-        Process.sleep(25)
-        await_job_end(session, job_id, attempts - 1)
-
-      {:ok, record} ->
-        record
-    end
+  # A background job ends after its start call returned; the session records the end when it handles the settle.
+  defp await_job_end(session, job_id) do
+    HandledObserver.await_any([session], fn ->
+      case MingaAgent.Session.job(session, job_id) do
+        {:ok, %Record{status: :running}} -> nil
+        {:ok, record} -> record
+      end
+    end)
   end
 
   defp start_store(root, opts \\ []) do

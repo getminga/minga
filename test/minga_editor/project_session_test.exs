@@ -70,7 +70,6 @@ defmodule MingaEditor.ProjectSessionTest do
 
     state =
       wait_until(editor, &match?([_, _], &1.workspace.buffers.list),
-        max_attempts: 100,
         message: "the saved session was not restored"
       )
 
@@ -135,7 +134,7 @@ defmodule MingaEditor.ProjectSessionTest do
     save_split_session(ctx, 0)
     editor = open_project(ctx)
 
-    state = wait_until(editor, &(map_size(&1.workspace.windows.map) == 2), max_attempts: 100)
+    state = wait_until(editor, &(map_size(&1.workspace.windows.map) == 2))
 
     assert {:split, :vertical, {:leaf, left}, {:leaf, _right}, 0} = state.workspace.windows.tree
     assert state.workspace.windows.active == left
@@ -148,7 +147,7 @@ defmodule MingaEditor.ProjectSessionTest do
     File.rm!(ctx.lib_a)
     editor = open_project(ctx)
 
-    state = wait_until(editor, &match?([_], &1.workspace.buffers.list), max_attempts: 100)
+    state = wait_until(editor, &match?([_], &1.workspace.buffers.list))
 
     assert {:leaf, only} = state.workspace.windows.tree
     assert state.workspace.windows.active == only
@@ -209,7 +208,7 @@ defmodule MingaEditor.ProjectSessionTest do
   test "starting fresh closes the restored files and keeps unsaved ones", ctx do
     save_split_session(ctx)
     editor = open_project(ctx)
-    wait_until(editor, &match?([_, _], &1.workspace.buffers.list), max_attempts: 100)
+    wait_until(editor, &match?([_, _], &1.workspace.buffers.list))
 
     send_keys_sync(editor, "ix<Esc>")
     dirty_buffer = editor_state(editor).workspace.buffers.active
@@ -228,7 +227,7 @@ defmodule MingaEditor.ProjectSessionTest do
   test "starting fresh with nothing unsaved leaves no files open", ctx do
     save_split_session(ctx)
     editor = open_project(ctx)
-    wait_until(editor, &match?([_, _], &1.workspace.buffers.list), max_attempts: 100)
+    wait_until(editor, &match?([_, _], &1.workspace.buffers.list))
 
     assert MingaEditor.Handlers.BufferRegistry.buffer_inventory(start_fresh(editor)) == []
   end
@@ -249,7 +248,7 @@ defmodule MingaEditor.ProjectSessionTest do
   test "the session captured from the editor round-trips through restore", ctx do
     save_split_session(ctx)
     editor = open_project(ctx)
-    state = wait_until(editor, &match?([_, _], &1.workspace.buffers.list), max_attempts: 100)
+    state = wait_until(editor, &match?([_, _], &1.workspace.buffers.list))
 
     captured = Capture.snapshot(state)
 
@@ -280,7 +279,7 @@ defmodule MingaEditor.ProjectSessionTest do
     on_exit(fn -> MingaAgent.SessionManager.stop_session(id) end)
     :ok = save_source_and_conversation(ctx, %Pane{session_id: id})
     editor = open_project(ctx)
-    state = wait_until(editor, &(Conversations.focused_id(&1) == id), max_attempts: 100)
+    state = wait_until(editor, &(Conversations.focused_id(&1) == id))
 
     assert Conversations.session(state) == pid
     assert_capture_source_and_conversation(state, ctx.lib_a, id)
@@ -341,7 +340,7 @@ defmodule MingaEditor.ProjectSessionTest do
       save_source_and_conversation(ctx, %Pane{session_id: id, server_name: "absent test server"})
 
     editor = open_project(ctx)
-    state = wait_until(editor, &(length(&1.workspace.buffers.list) == 1), max_attempts: 100)
+    state = wait_until(editor, &(length(&1.workspace.buffers.list) == 1))
 
     assert :error = Conversations.fetch(state, id)
     assert is_nil(Conversations.focused_id(state))
@@ -416,7 +415,6 @@ defmodule MingaEditor.ProjectSessionTest do
 
     state =
       wait_until(editor, &(MingaEditor.Handlers.BufferRegistry.buffer_inventory(&1) != []),
-        max_attempts: 100,
         message: "the saved session was not restored"
       )
 

@@ -61,7 +61,9 @@ defmodule MingaEditor.Commands.CommentInjectionTest do
       ctx = open_file(tag.file_name, tag.text)
       %{block_line: line, language: language, prefix: prefix} = tag
 
+      # The parser delivers injection ranges to the buffer, not the editor.
       wait_until(ctx, fn _state -> Buffer.language_at_line(ctx.buffer, line) == language end,
+        observe: [ctx.buffer],
         message: "the parse never reported the #{language} region"
       )
 

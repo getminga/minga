@@ -15,6 +15,7 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
   alias Minga.Parser.BufferRegistry
   alias Minga.Parser.InFlight
   alias Minga.Parser.Manager
+  alias Minga.Test.HandledObserver
 
   @moduletag :parser_binary
   @moduletag :c_compiler
@@ -214,24 +215,34 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
     BufferRegistration.syntax_off?(registration)
   end
 
-  defp await_stalled_parse(server, buffer, marker, attempts \\ 500)
+  # The parser server puts the parse at the head of its work and arms its watchdog in handled messages. The marker is a
+  # file the hung parser subprocess writes once it is inside the parse, an OS fact no message reports.
+  defp await_stalled_parse(server, buffer, marker) do
+    barrier =
+      HandledObserver.await(server, fn state ->
+        in_flight = state.work.in_flight
 
-  defp await_stalled_parse(_server, _buffer, _marker, 0),
-    do: flunk("the hung parse never became the parser's active work")
-
-  defp await_stalled_parse(server, buffer, marker, attempts) do
-    in_flight = :sys.get_state(server).work.in_flight
-
-    with {barrier, {:parse, ^buffer, _, _, _}} <- InFlight.head(in_flight),
-         {^barrier, _timer} <- InFlight.watchdog(in_flight),
-         {:ok, _stat} <- File.stat(marker) do
-      barrier
-    else
-      _ ->
-        receive do
-        after
-          10 -> await_stalled_parse(server, buffer, marker, attempts - 1)
+        with {barrier, {:parse, ^buffer, _, _, _}} <- InFlight.head(in_flight),
+             {^barrier, _timer} <- InFlight.watchdog(in_flight) do
+          barrier
+        else
+          _ -> nil
         end
+      end)
+
+    await_marker(marker)
+    barrier
+  end
+
+  defp await_marker(marker, attempts \\ 500)
+  defp await_marker(_marker, 0), do: flunk("the hung parser never started the parse")
+
+  defp await_marker(marker, attempts) do
+    unless File.exists?(marker) do
+      receive do
+      after
+        10 -> await_marker(marker, attempts - 1)
+      end
     end
   end
 

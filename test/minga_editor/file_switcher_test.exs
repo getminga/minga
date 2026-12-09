@@ -63,12 +63,16 @@ defmodule MingaEditor.FileSwitcherTest do
         )
       )
 
-    wait_until(editor, fn _state ->
-      match?(
-        %Minga.Project.WorkspaceSnapshot{rebuilding?: false},
-        Minga.Project.snapshot(project)
-      )
-    end)
+    wait_until(
+      editor,
+      fn _state ->
+        match?(
+          %Minga.Project.WorkspaceSnapshot{rebuilding?: false},
+          Minga.Project.snapshot(project)
+        )
+      end,
+      observe: [project]
+    )
 
     editor
   end

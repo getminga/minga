@@ -135,7 +135,7 @@ defmodule MingaEditor.WatchdogTest do
 
           Stream.repeatedly(fn ->
             receive do
-              :drain -> :ok
+              {:drain, from} -> send(from, :drained)
               :stop -> exit(:normal)
               _other -> :ok
             end
@@ -164,10 +164,9 @@ defmodule MingaEditor.WatchdogTest do
           send(watchdog, :sample)
           _ = :sys.get_state(watchdog)
 
-          # Drain the queue before the second sample.
-          send(healthy, :drain)
-          # Give the stand-in time to process its messages.
-          Process.sleep(10)
+          # The stand-in handles its mailbox in order, so its reply means the queue before it is drained.
+          send(healthy, {:drain, parent})
+          assert_receive :drained
 
           send(watchdog, :sample)
           _ = :sys.get_state(watchdog)
@@ -240,10 +239,10 @@ defmodule MingaEditor.WatchdogTest do
       send(watchdog, :sample)
       _ = :sys.get_state(watchdog)
 
-      # Kill the first editor.
+      # Kill the first editor. Its name is free once its DOWN arrives.
+      monitor = Process.monitor(first)
       Process.exit(first, :kill)
-      # Allow time for the process to exit and unregister.
-      Process.sleep(10)
+      assert_receive {:DOWN, ^monitor, :process, ^first, :killed}
 
       # Register a new one.
       second =
@@ -303,8 +302,9 @@ defmodule MingaEditor.WatchdogTest do
       assert first_log =~ "Editor stall detected"
 
       # Kill the blocked stand-in and replace with a fresh idle one (empty queue).
+      monitor = Process.monitor(blocked)
       Process.exit(blocked, :kill)
-      Process.sleep(10)
+      assert_receive {:DOWN, ^monitor, :process, ^blocked, :killed}
 
       idle =
         spawn(fn ->

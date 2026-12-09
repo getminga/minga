@@ -522,8 +522,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
   defp await_drop_result(ctx, id) do
     wait_until(ctx, fn _state -> Enum.any?(drop_results(ctx), &(elem(&1, 0) == id)) end,
-      max_attempts: 500,
-      interval_ms: 20,
+      observe: [ctx.port],
       message: "expected drop #{id} to be answered"
     )
   end
@@ -553,8 +552,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     wait_until(
       ctx,
       fn _state -> length(DraftImages.live_ids(draft_images(ctx), prompt(ctx))) == count end,
-      max_attempts: 500,
-      interval_ms: 20,
       message: "expected #{count} image markers in the composer"
     )
   end
@@ -584,8 +581,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
             state.workspace.agent_ui
           )
       end,
-      max_attempts: 500,
-      interval_ms: 20,
       message: "expected SPC a v to attach a running session with its draft loaded"
     )
   end

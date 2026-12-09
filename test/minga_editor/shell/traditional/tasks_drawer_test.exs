@@ -424,13 +424,12 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   end
 
   defp submit(ctx, launch, goal, id) do
-    deadline = System.monotonic_time(:millisecond) + 5_000
     sub_id = submission_id(id)
     parent = self()
     ref = make_ref()
 
     :sys.replace_state(ctx.editor, fn prev ->
-      {reply, next} = TaskWorkflow.submit(prev, launch, goal, sub_id, deadline)
+      {reply, next} = TaskWorkflow.submit(prev, launch, goal, sub_id, :infinity)
       send(parent, {ref, reply})
 
       if next === prev do

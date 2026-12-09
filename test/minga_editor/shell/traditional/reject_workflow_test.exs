@@ -13,6 +13,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
   alias Minga.Session.{ReviewIndex, Swap}
+  alias Minga.Test.HandledObserver
   alias MingaAgent.SessionStore
   alias MingaEditor.Commands.Editing
   alias MingaEditor.Effect.Outcome
@@ -526,9 +527,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
   # The parked request is the buffer's own state; polling it is the barrier for the caller's asynchronous call.
   defp await_parked(buffer) do
-    if Minga.Buffer.State.MingaWaits.empty?(:sys.get_state(buffer).minga_waits),
-      do: await_parked(buffer),
-      else: :ok
+    HandledObserver.await(buffer, &(not Minga.Buffer.State.MingaWaits.empty?(&1.minga_waits)))
+    :ok
   end
 
   defp label(%{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: %{label: label}}}}}}),

@@ -154,7 +154,6 @@ defmodule MingaEditor.SwapFilesTest do
 
       state =
         wait_until(editor, &match?([_, _, _], &1.workspace.buffers.list),
-          max_attempts: 200,
           message: "the session and the unsaved text did not come back"
         )
 
@@ -188,11 +187,11 @@ defmodule MingaEditor.SwapFilesTest do
 
       editor = open_project(ctx)
 
-      wait_until(
+      await_recovered(
         editor,
-        fn _state -> buffer_text(ctx.files.elsewhere) == {"unsaved elsewhere\n", true} end,
-        max_attempts: 300,
-        message: "the reopened file did not get its unsaved text back"
+        ctx.files.elsewhere,
+        "unsaved elsewhere\n",
+        "the reopened file did not get its unsaved text back"
       )
 
       # Both files come back into the one editor.
@@ -213,7 +212,7 @@ defmodule MingaEditor.SwapFilesTest do
       leftover_swap(ctx, gone, "typed for an hour\n")
 
       editor = open_project(ctx)
-      wait_until(editor, &match?([_], &1.workspace.buffers.list), max_attempts: 200)
+      wait_until(editor, &match?([_], &1.workspace.buffers.list))
 
       assert buffer_text(gone) == {"typed for an hour\n", true}
       assert Buffer.file_path(active_buffer(editor)) == gone
@@ -234,9 +233,11 @@ defmodule MingaEditor.SwapFilesTest do
           backend: :tui
         )
 
-      wait_until(editor, fn _state -> buffer_text(ctx.files.a) == {"unsaved a\n", true} end,
-        max_attempts: 200,
-        message: "the file's unsaved text did not come back"
+      await_recovered(
+        editor,
+        ctx.files.a,
+        "unsaved a\n",
+        "the file's unsaved text did not come back"
       )
 
       assert Buffer.pid_for_path(ctx.files.b) == :not_found
@@ -252,7 +253,7 @@ defmodule MingaEditor.SwapFilesTest do
       swap_path = Swap.swap_path(ctx.files.a, swap_dir: ctx.swap_dir)
 
       editor = open_project(ctx)
-      wait_until(editor, &match?([_], &1.workspace.buffers.list), max_attempts: 200)
+      wait_until(editor, &match?([_], &1.workspace.buffers.list))
 
       assert buffer_text(ctx.files.a) == {"unsaved before the reboot\n", true}
       # The same file name now holds this run's swap of that text.
@@ -263,7 +264,7 @@ defmodule MingaEditor.SwapFilesTest do
     test "recovered text that the user then discards is not offered again", ctx do
       leftover_swap(ctx, ctx.files.a, "unsaved a\n")
       editor = open_project(ctx)
-      wait_until(editor, &match?([_], &1.workspace.buffers.list), max_attempts: 200)
+      wait_until(editor, &match?([_], &1.workspace.buffers.list))
 
       send_ex_sync(editor, "qa!")
       assert_receive {:shutdown, 0}, 2_000
@@ -316,6 +317,17 @@ defmodule MingaEditor.SwapFilesTest do
     {:ok, prepared} = Swap.prepare(path, content, opts)
     :ok = Swap.publish(prepared)
     Swap.swap_path(path, opts)
+  end
+
+  # The editor opens the buffer, and the buffer takes its unsaved text back itself.
+  defp await_recovered(editor, path, text, message) do
+    wait_until(editor, fn _state -> buffer_text(path) != :not_open end, message: message)
+    {:ok, buffer} = Buffer.pid_for_path(path)
+
+    wait_until(editor, fn _state -> buffer_text(path) == {text, true} end,
+      observe: [buffer],
+      message: message
+    )
   end
 
   defp buffer_text(path) do

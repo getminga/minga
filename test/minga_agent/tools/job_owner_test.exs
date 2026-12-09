@@ -4,6 +4,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
   alias MingaAgent.Session.JobLedger.Record
   alias MingaAgent.Tools.JobOwner
+  alias Minga.Test.HandledObserver
 
   # Real OS commands with wall-clock timeouts make these inherently slow.
   # Excluded from test.llm; runs in test.heavy and full suite.
@@ -172,7 +173,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
                JobOwner.start_foreground(owner, record, auto_background_ms: 300)
 
       assert_receive {:job_backgrounded, "job-1", @epoch}
-      assert await(fn -> live_output(owner, "job-1", "started") end) =~ "started"
+      assert await_output(owner, "job-1", "started") =~ "started"
 
       File.write!(Path.join(dir, "release"), "")
       assert_receive {:job_settled, "job-1", @epoch, :completed, 0, %{preview: preview}}, 10_000
@@ -197,7 +198,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
                  record("job-1", "echo first; sleep 30", background?: true, timeout_secs: 30)
                )
 
-      assert await(fn -> live_output(owner, "job-1", "first") end) =~ "first"
+      assert await_output(owner, "job-1", "first") =~ "first"
       # Reading does not end or consume anything.
       assert {:ok, _view, %{total_bytes: 6}} = JobOwner.output(owner, "job-1")
       assert :ok = JobOwner.cancel(owner, "job-1")
@@ -335,7 +336,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
       assert_received {:job_readiness, "job-1", @epoch, :timed_out}
       refute_received {:job_settled, "job-1", @epoch, _outcome, _code, _output}
-      assert await(fn -> live_output(owner, "job-1", "booting") end) =~ "booting"
+      assert await_output(owner, "job-1", "booting") =~ "booting"
       assert :ok = JobOwner.cancel(owner, "job-1")
     end
 
@@ -427,6 +428,16 @@ defmodule MingaAgent.Tools.JobOwnerTest do
     Record.admit(id, @epoch, spec, DateTime.utc_now())
   end
 
+  # The owner appends a job's output when it handles the job's Port data, so wait on its handled messages.
+  defp await_output(owner, id, expected) do
+    HandledObserver.await_any([owner], fn ->
+      case live_output(owner, id, expected) do
+        {:ok, view} -> view
+        _waiting -> nil
+      end
+    end)
+  end
+
   defp live_output(owner, id, expected) do
     case JobOwner.output(owner, id) do
       {:ok, view, _summary} -> if view =~ expected, do: {:ok, view}, else: :waiting
@@ -443,7 +454,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
   defp now_ms, do: System.monotonic_time(:millisecond)
 
-  # The OS process ends asynchronously after its port closes, so poll its observable state.
+  # Waits on OS facts the BEAM is never told about: a pid file a job writes, or an OS process ending.
   @spec await((-> {:ok, term()} | term()), non_neg_integer()) :: term()
   defp await(check, attempts \\ 500) do
     case check.() do

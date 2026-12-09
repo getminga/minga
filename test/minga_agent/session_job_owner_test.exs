@@ -3,7 +3,6 @@ defmodule MingaAgent.SessionJobOwnerTest do
   use Minga.Test.SessionCase, async: false
 
   alias Minga.Test.HandledObserver
-  alias MingaAgent.Session.JobLedger
   alias MingaAgent.Session.JobLedger.Record
   alias MingaAgent.Tools.JobOwner
 
@@ -312,10 +311,11 @@ defmodule MingaAgent.SessionJobOwnerTest do
     end
   end
 
-  # Waits on the Session's handled messages until job `id` matches, including after a runtime-sent DOWN.
+  # Waits on the Session's handled messages until its public view of job `id` matches, including after a runtime-sent
+  # DOWN.
   @spec await_job(pid(), String.t(), ({:ok, Record.t()} | {:error, term()} -> boolean())) ::
           boolean()
   defp await_job(session, id, fun) do
-    HandledObserver.await(session, fn state -> fun.(JobLedger.fetch(state.job_ledger, id)) end)
+    HandledObserver.await_any([session], fn -> fun.(Session.job(session, id)) end)
   end
 end

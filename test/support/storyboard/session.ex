@@ -16,6 +16,7 @@ defmodule Minga.Test.Storyboard.Session do
   alias MingaEditor.Shell.Traditional.RejectWorkflow
   alias Minga.Test.EditorCase
   alias Minga.Test.FakeTaskSession
+  alias Minga.Test.HandledObserver
   alias Minga.Test.Storyboard.Keys
   alias Minga.Test.Storyboard.Model
   alias Minga.Test.StubServer
@@ -939,7 +940,6 @@ defmodule Minga.Test.Storyboard.Session do
         fn state ->
           is_nil(Windows.find_conversation(state.workspace.windows, state.last_conversation))
         end,
-        max_attempts: 500,
         message: "expected the storyboard conversation's split to close before the first key"
       )
     end
@@ -1013,7 +1013,7 @@ defmodule Minga.Test.Storyboard.Session do
     :ok = send_paste(ctx, path)
 
     EditorCase.wait_until(ctx, fn _state -> composer_marker_count(ctx) == before + 1 end,
-      max_attempts: 500,
+      observe: [prompt_buffer(ctx)],
       message: "expected the pasted image #{name} to become a marker"
     )
 
@@ -1028,7 +1028,7 @@ defmodule Minga.Test.Storyboard.Session do
     EditorCase.wait_until(
       ctx,
       fn _state -> EditorCase.minibuffer(ctx) =~ "Not attached: #{name}" end,
-      max_attempts: 500,
+      observe: [prompt_buffer(ctx)],
       message: "expected the pasted image #{name} to be refused"
     )
 
@@ -1047,6 +1047,10 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp write_refused_image(path, :unsupported),
     do: File.write!(path, "BM" <> :binary.copy(<<0>>, 52))
+
+  # The composer's prompt buffer: attaching or refusing an image edits it as well as the Editor.
+  @spec prompt_buffer(EditorCase.editor_ctx()) :: pid()
+  defp prompt_buffer(ctx), do: EditorCase.editor_state(ctx).workspace.agent_ui.panel.prompt_buffer
 
   @spec composer_marker_count(EditorCase.editor_ctx()) :: non_neg_integer()
   defp composer_marker_count(ctx) do
@@ -1093,7 +1097,6 @@ defmodule Minga.Test.Storyboard.Session do
           _loading -> false
         end
       end,
-      max_attempts: 500,
       message: "expected the open conversation to display its seeded queue"
     )
 
@@ -1136,6 +1139,7 @@ defmodule Minga.Test.Storyboard.Session do
           Minga.Project.snapshot(project)
         )
       end,
+      observe: [project],
       message: "expected the fixture project's file inventory"
     )
 
@@ -1159,6 +1163,7 @@ defmodule Minga.Test.Storyboard.Session do
           Minga.Project.snapshot(project)
         )
       end,
+      observe: [project],
       message: "expected the file-list fixture inventory to be installed"
     )
 
@@ -1528,7 +1533,6 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp await_restore!(ctx, true) do
     EditorCase.wait_until(ctx, &match?([_ | _], &1.workspace.buffers.list),
-      max_attempts: 200,
       message: "the storyboard session was not restored"
     )
 
@@ -1548,7 +1552,6 @@ defmodule Minga.Test.Storyboard.Session do
           state.workspace.agent_ui.panel.transcript
         ) == expected
       end,
-      max_attempts: 500,
       message: "expected the Editor to hold the storyboard conversation's transcript"
     )
   end
@@ -1647,7 +1650,6 @@ defmodule Minga.Test.Storyboard.Session do
             false
         end
       end,
-      max_attempts: 500,
       message: "expected the fixture's Started row and the exact committed first report"
     )
 
@@ -1677,7 +1679,7 @@ defmodule Minga.Test.Storyboard.Session do
       fn _state ->
         match?(%{pending_approval: %{target: _}}, MingaAgent.Session.editor_snapshot(session))
       end,
-      max_attempts: 500,
+      observe: [session],
       message: "expected the real conditional edit's approval request"
     )
 
@@ -1693,7 +1695,7 @@ defmodule Minga.Test.Storyboard.Session do
             _other -> false
           end)
       end,
-      max_attempts: 500,
+      observe: [session],
       message: "expected the real completed edit to retain its verified source"
     )
 
@@ -1729,7 +1731,6 @@ defmodule Minga.Test.Storyboard.Session do
             false
         end
       end,
-      max_attempts: 500,
       message: "expected the real Native ask_user invocation to reach the question card"
     )
 
@@ -1786,7 +1787,6 @@ defmodule Minga.Test.Storyboard.Session do
               false
           end)
         end,
-        max_attempts: 500,
         message: "expected the new background task to ask for edit approval"
       )
 
@@ -1831,7 +1831,6 @@ defmodule Minga.Test.Storyboard.Session do
     :ok = Minga.Test.SessionSlowMockProvider.proceed(MingaAgent.Session.get_provider(session))
 
     EditorCase.wait_until(ctx, &(agent_status(&1) == :idle),
-      max_attempts: 500,
       message: "expected the storyboard conversation to finish its turn"
     )
 
@@ -1844,7 +1843,6 @@ defmodule Minga.Test.Storyboard.Session do
     :ok = MingaAgent.Session.stop_turn(session, target)
 
     EditorCase.wait_until(ctx, &(agent_status(&1) == :stopped),
-      max_attempts: 500,
       message: "expected the storyboard conversation to stop"
     )
 
@@ -1854,7 +1852,6 @@ defmodule Minga.Test.Storyboard.Session do
   @spec await_working!(EditorCase.editor_ctx()) :: map()
   defp await_working!(ctx) do
     EditorCase.wait_until(ctx, &(agent_status(&1) in [:thinking, :tool_executing]),
-      max_attempts: 500,
       message: "expected the storyboard conversation to be working"
     )
   end
@@ -1873,8 +1870,6 @@ defmodule Minga.Test.Storyboard.Session do
               state.workspace.agent_ui
             )
         end,
-        max_attempts: 500,
-        interval_ms: 20,
         message: "expected SPC a v to start the storyboard conversation's session"
       )
 
@@ -2083,7 +2078,6 @@ defmodule Minga.Test.Storyboard.Session do
     EditorCase.wait_until(
       ctx,
       fn _state -> not action_pending?(ctx) end,
-      max_attempts: 500,
       message: "expected the storyboard action to settle"
     )
   end
@@ -2142,7 +2136,6 @@ defmodule Minga.Test.Storyboard.Session do
     with ^session <- MingaEditor.State.Conversations.session(state),
          {:ok, now} when now > held <- session_message_count(session) do
       EditorCase.wait_until(ctx, &(shown_messages(&1) - shown >= now - held),
-        max_attempts: 500,
         message: "expected the Editor to show the messages the key sent"
       )
     else
@@ -2185,7 +2178,6 @@ defmodule Minga.Test.Storyboard.Session do
           _other -> false
         end)
       end,
-      max_attempts: 500,
       message: "expected the drawer task to begin its first turn"
     )
   end
@@ -2194,8 +2186,6 @@ defmodule Minga.Test.Storyboard.Session do
   defp await_file_tree_scan!(ctx, %{workspace: %{keymap_scope: :file_tree, file_tree: tree}}) do
     if FileTreeState.status(tree) == :loading do
       EditorCase.wait_until(ctx, &(FileTreeState.status(&1.workspace.file_tree) != :loading),
-        max_attempts: 250,
-        interval_ms: 20,
         message: "expected the file tree scan to settle before the next key"
       )
     end
@@ -2216,7 +2206,6 @@ defmodule Minga.Test.Storyboard.Session do
   @spec await_keep!(EditorCase.editor_ctx()) :: map()
   defp await_keep!(ctx) do
     EditorCase.wait_until(ctx, &is_nil(&1.interaction.keep_requests),
-      max_attempts: 500,
       message: "expected the in-file Keep decision to settle"
     )
   end
@@ -2226,7 +2215,6 @@ defmodule Minga.Test.Storyboard.Session do
     case EditorCase.editor_state(ctx).workspace.agent_ui.queue.edit_request do
       ref when is_reference(ref) ->
         EditorCase.wait_until(ctx, &(&1.workspace.agent_ui.queue.edit_request != ref),
-          max_attempts: 500,
           message: "expected the queue's Enter action to settle"
         )
 
@@ -2247,7 +2235,6 @@ defmodule Minga.Test.Storyboard.Session do
           _settled -> true
         end
       end,
-      max_attempts: 500,
       message: "expected the selected child reader to settle"
     )
   end
@@ -2558,7 +2545,6 @@ defmodule Minga.Test.Storyboard.Session do
           RenderCorrelation.last_receipt_revision(correlation) ==
             RenderCorrelation.latest_intent_revision(correlation)
       end,
-      max_attempts: 500,
       message: "expected the headless frontend to show the editor's latest frame"
     )
   end
@@ -2869,8 +2855,6 @@ defmodule Minga.Test.Storyboard.Session do
   defp record(%__MODULE__{path: path} = session, label), do: %{session | path: [label | path]}
 
   @shared_parser Minga.Test.Storyboard.Parser
-  @highlight_deadline_ms 10_000
-  @wake_ms 20
 
   @doc """
   The child spec of the parser every storyboard session shares.
@@ -2903,42 +2887,24 @@ defmodule Minga.Test.Storyboard.Session do
   # The parser answers asynchronously: the buffer takes the spans and publishes its syntax, the editor adopts it and
   # schedules a render; conceals and fold ranges follow, and the parse's completion, which the buffer publishes with its
   # fold ranges, ends the parse. A session is ready when the newest parse is complete and, when it renders, the frame
-  # that shows all of it has reached the headless frontend (#4314). Parser events and the buffer's publications wake the
-  # wait early; the short timeout only re-checks a render that is still in flight.
+  # that shows all of it has reached the headless frontend (#4314). The editor adopts each step and records each render
+  # receipt in a handled message, so the check runs again after each message the editor handles.
   @spec await_highlights!(EditorCase.editor_ctx(), GenServer.server()) :: :ok
-  defp await_highlights!(ctx, parser) do
-    :ok = Minga.Parser.Manager.subscribe(parser)
-    :ok = Minga.Events.subscribe(:buffer_syntax_changed, registry: ctx.events_registry)
-    deadline = System.monotonic_time(:millisecond) + @highlight_deadline_ms
-    wait_for_highlights!(ctx, deadline)
-    :ok = Minga.Events.unsubscribe(:buffer_syntax_changed, registry: ctx.events_registry)
-    flush_parser_events()
+  defp await_highlights!(ctx, _parser) do
+    HandledObserver.await_any(
+      [ctx.editor],
+      fn ->
+        state = EditorCase.editor_state(ctx)
+        highlights_settled?(state) and rendered?(ctx, state)
+      end,
+      message:
+        "the storyboard parser applied no highlights, or never completed the parse; " <>
+          "is priv/minga-parser built and current (mix native.build.support)?"
+    )
+
+    :ok
   end
 
-  defp wait_for_highlights!(ctx, deadline) do
-    state = EditorCase.editor_state(ctx)
-
-    cond do
-      highlights_settled?(state) and rendered?(ctx, state) ->
-        :ok
-
-      System.monotonic_time(:millisecond) > deadline ->
-        raise "the storyboard parser applied no highlights, or never completed the parse, within " <>
-                "#{@highlight_deadline_ms} ms; is priv/minga-parser built and current (mix native.build.support)?"
-
-      true ->
-        receive do
-          {:minga_highlight, _event} -> :ok
-          {:minga_event, :buffer_syntax_changed, _event} -> :ok
-        after
-          @wake_ms -> :ok
-        end
-
-        wait_for_highlights!(ctx, deadline)
-    end
-  end
-
-  @spec rendered?(EditorCase.editor_ctx(), MingaEditor.State.t()) :: boolean()
   defp rendered?(%{rendering: :disabled}, _state), do: true
 
   defp rendered?(%{port: port}, state) do
@@ -2954,31 +2920,21 @@ defmodule Minga.Test.Storyboard.Session do
     settled
   end
 
-  @fetch_deadline_ms 10_000
-
   # An async picker (project search, find file) opens while it loads and fills in when its fetch lands.
   # A scenario that ends on one is the frame after the fetch, so pressing waits for it, and for the frame that shows it.
+  # The editor takes the fetch, the file tree listing and the render receipt in handled messages.
   @spec await_picker_fetch!(EditorCase.editor_ctx()) :: :ok
   defp await_picker_fetch!(ctx) do
-    wait_for_fetch!(ctx, System.monotonic_time(:millisecond) + @fetch_deadline_ms)
-  end
+    HandledObserver.await_any(
+      [ctx.editor],
+      fn ->
+        state = EditorCase.editor_state(ctx)
+        not picker_loading?(state) and not tree_loading?(state) and rendered?(ctx, state)
+      end,
+      message: "the picker fetch or file tree load did not finish"
+    )
 
-  defp wait_for_fetch!(ctx, deadline) do
-    state = EditorCase.editor_state(ctx)
-
-    cond do
-      not picker_loading?(state) and not tree_loading?(state) and rendered?(ctx, state) ->
-        :ok
-
-      System.monotonic_time(:millisecond) > deadline ->
-        raise "the picker fetch or file tree load did not finish within #{@fetch_deadline_ms} ms"
-
-      true ->
-        receive do
-        after
-          @wake_ms -> wait_for_fetch!(ctx, deadline)
-        end
-    end
+    :ok
   end
 
   # A rerooted or opened file tree lists its folder off the Editor process.
@@ -2989,16 +2945,6 @@ defmodule Minga.Test.Storyboard.Session do
   @spec picker_loading?(MingaEditor.State.t()) :: boolean()
   defp picker_loading?(state),
     do: match?({:picker, %{picker_ui: %{load_status: :loading}}}, state.shell_runtime.state.modal)
-
-  @spec flush_parser_events() :: :ok
-  defp flush_parser_events do
-    receive do
-      {:minga_highlight, _event} -> flush_parser_events()
-      {:minga_event, :buffer_syntax_changed, _event} -> flush_parser_events()
-    after
-      0 -> :ok
-    end
-  end
 
   @spec highlights_settled?(MingaEditor.State.t()) :: boolean()
   defp highlights_settled?(state) do

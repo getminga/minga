@@ -63,7 +63,10 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
                             %{"textDocument" => %{"uri" => ^uri}, "position" => ^position}}
 
             definition = Session.fixture_position(Session.default_file(), 404, "normalize_path")
-            wait_until(session.ctx, fn _ -> Buffer.cursor(buffer) == definition end)
+
+            wait_until(session.ctx, fn _ -> Buffer.cursor(buffer) == definition end,
+              observe: [buffer]
+            )
         end
 
         assert Buffer.content(buffer) == content
@@ -506,7 +509,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
         height: 24
       )
 
-    state = wait_until(editor, &match?([_], &1.workspace.buffers.list), max_attempts: 100)
+    state = wait_until(editor, &match?([_], &1.workspace.buffers.list))
 
     assert [
              %{id: fresh, key: "", label: "start fresh"},

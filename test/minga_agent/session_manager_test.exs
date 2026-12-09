@@ -1010,13 +1010,15 @@ defmodule MingaAgent.SessionManagerTest do
 
   test "restart attempt counters reset after the window expires", %{manager: manager} do
     Minga.Events.subscribe(:agent_session_restarted)
+    clock = :atomics.new(1, signed: true)
 
     {:ok, session_id, pid} =
       SessionManager.start_session(manager,
         restart_max_attempts: 1,
         restart_backoff_base_ms: 1,
         restart_backoff_max_ms: 1,
-        restart_window_ms: 1
+        restart_window_ms: 1,
+        restart_clock: fn -> :atomics.get(clock, 1) end
       )
 
     first_restart = crash_and_wait_for_restart(manager, session_id, pid)
@@ -1033,10 +1035,8 @@ defmodule MingaAgent.SessionManagerTest do
                    },
                    1000
 
-    receive do
-    after
-      10 -> :ok
-    end
+    # Move the restart clock past the one-millisecond window.
+    :atomics.add(clock, 1, 2)
 
     second_restart = crash_and_wait_for_restart(manager, session_id, first_restart)
 

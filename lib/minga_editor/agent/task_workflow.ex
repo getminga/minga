@@ -32,6 +32,9 @@ defmodule MingaEditor.Agent.TaskWorkflow do
   @typedoc "How an approval is answered: once, for the session, for the turn, or denied."
   @type decision :: MingaAgent.Session.approval_decision()
 
+  @typedoc "When a submission expires, in monotonic milliseconds, or `:infinity` when it never does."
+  @type deadline :: integer() | :infinity
+
   @already_answered "Already answered in Minga"
 
   @doc "The words shown when an approval was answered somewhere else first."
@@ -164,8 +167,8 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     end
   end
 
-  @doc "Admits an external goal once within this generation's pinned project."
-  @spec submit(EditorState.t(), WorkingFolder.launch_selection(), term(), term(), integer()) ::
+  @doc "Admits an external goal once within this generation's pinned project, before `deadline` in monotonic milliseconds (`:infinity` for none)."
+  @spec submit(EditorState.t(), WorkingFolder.launch_selection(), term(), term(), deadline()) ::
           {{:ok, TaskReceipts.reply()} | {:error, atom()}, EditorState.t()}
   def submit(state, launch, goal, submission_id, deadline) do
     with :ok <- before_deadline(deadline),
@@ -196,7 +199,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
           String.t(),
           {TaskReceipts.handle(), WorkingFolder.launch_selection()},
           TaskReceipts.t(),
-          integer()
+          deadline()
         ) :: {{:ok, TaskReceipts.reply()} | {:error, :submission_expired}, EditorState.t()}
   defp admit_before_deadline(state, goal, {handle, _launch} = receipt, receipts, deadline) do
     case before_deadline(deadline) do
@@ -213,7 +216,9 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     end
   end
 
-  @spec before_deadline(integer()) :: :ok | {:error, :submission_expired}
+  @spec before_deadline(deadline()) :: :ok | {:error, :submission_expired}
+  defp before_deadline(:infinity), do: :ok
+
   defp before_deadline(deadline) do
     if System.monotonic_time(:millisecond) < deadline,
       do: :ok,

@@ -574,6 +574,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
       send_keys_sync(ctx, "<SPC>as")
 
       wait_until(ctx, fn _state -> Session.status(session) == :stopped end,
+        observe: [session],
         message: "expected SPC a s to stop the turn from a file buffer"
       )
 

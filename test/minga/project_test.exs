@@ -415,10 +415,8 @@ defmodule Minga.ProjectTest do
       worker = flush(name).rebuild_pid
 
       Process.exit(worker, :kill)
-      # Wait for the DOWN message to be processed by the Project GenServer.
-      Process.sleep(50)
-      _ = flush(name)
 
+      # The Project broadcasts the failure when it handles the worker's DOWN.
       assert_receive {:minga_event, :project_rebuild_failed,
                       %Minga.Events.ProjectRebuildFailedEvent{root: ^root}},
                      1_000

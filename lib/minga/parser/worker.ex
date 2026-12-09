@@ -465,12 +465,17 @@ defmodule Minga.Parser.Worker do
     :exit, reason -> log_unavailable(:unregister_buffer, reason, :ok)
   end
 
-  @doc "Evicts stale parser trees except for explicitly protected buffers and returns an explicit availability result."
-  @spec evict_inactive([pid()], non_neg_integer(), GenServer.server()) ::
+  @doc """
+  Evicts stale parser trees except for explicitly protected buffers and returns an explicit availability result.
+
+  `opts` takes `:now`, the monotonic millisecond time the TTL is measured to; it defaults to the worker's clock when it handles the call.
+  """
+  @spec evict_inactive([pid()], non_neg_integer(), GenServer.server(), keyword()) ::
           {:ok, [pid()]} | {:error, :unavailable}
-  def evict_inactive(protected_pids, ttl_ms, server \\ __MODULE__)
+  def evict_inactive(protected_pids, ttl_ms, server \\ __MODULE__, opts \\ [])
       when is_list(protected_pids) and is_integer(ttl_ms) and ttl_ms >= 0 do
-    {:ok, GenServer.call(server, {:evict_inactive, protected_pids, ttl_ms})}
+    {:ok,
+     GenServer.call(server, {:evict_inactive, protected_pids, ttl_ms, Keyword.get(opts, :now)})}
   catch
     :exit, reason -> log_unavailable(:evict_inactive, reason, {:error, :unavailable})
   end
@@ -665,9 +670,9 @@ defmodule Minga.Parser.Worker do
     {:reply, :ok, unregister_buffer_state(state, buffer)}
   end
 
-  def handle_call({:evict_inactive, protected, ttl_ms}, _from, state) do
+  def handle_call({:evict_inactive, protected, ttl_ms, now}, _from, state) do
     {evicted, work} =
-      BufferLifecycle.evict_inactive(state.work, state.port.handle, protected, ttl_ms)
+      BufferLifecycle.evict_inactive(state.work, state.port.handle, protected, ttl_ms, now)
 
     Enum.each(evicted, &Buffer.deliver_syntax(&1, :unregistered))
 

@@ -57,11 +57,11 @@ defmodule Minga.Parser.BufferLifecycle do
   def touch(buffers, buffer_pid), do: BufferRegistry.touch(buffers, buffer_pid, monotonic_ms())
 
   @doc "Evicts inactive registrations and fails every request owned by each evicted PID."
-  @spec evict_inactive(ParseSync.t(), port() | nil, [pid()], non_neg_integer()) ::
+  @spec evict_inactive(ParseSync.t(), port() | nil, [pid()], non_neg_integer(), integer() | nil) ::
           {[pid()], ParseSync.t()}
-  def evict_inactive(work, port, protected_pids, ttl_ms) do
+  def evict_inactive(work, port, protected_pids, ttl_ms, now \\ nil) do
     {evicted, buffers} =
-      BufferRegistry.evict_inactive(work.buffers, protected_pids, ttl_ms, monotonic_ms())
+      BufferRegistry.evict_inactive(work.buffers, protected_pids, ttl_ms, now || monotonic_ms())
 
     in_flight =
       Enum.reduce(evicted, work.in_flight, fn {_buffer_pid, buffer_id, monitor_ref}, in_flight ->

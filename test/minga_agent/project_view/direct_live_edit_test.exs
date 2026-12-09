@@ -10,6 +10,7 @@ defmodule MingaAgent.ProjectView.DirectLiveEditTest do
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.FileMutation.Receipt
+  alias Minga.Test.HandledObserver
   alias MingaAgent.ProjectView
   alias MingaAgent.Test.RetainedContextFixture
   alias MingaAgent.ToolRouter
@@ -276,9 +277,7 @@ defmodule MingaAgent.ProjectView.DirectLiveEditTest do
 
   # The buffer hears a holder's end from the runtime, so no call to it is a barrier for that message.
   defp await_lease_count(buffer, count) do
-    case map_size(:sys.get_state(buffer).leases.holders) do
-      ^count -> :ok
-      _other -> await_lease_count(buffer, count)
-    end
+    HandledObserver.await(buffer, &(map_size(&1.leases.holders) == count))
+    :ok
   end
 end

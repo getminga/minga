@@ -127,8 +127,6 @@ defmodule Minga.Test.Storyboard.Registry do
         entry.recognize.(model) and seeded_turn_ready?(model, turn) and
           not conversation_starting?(model)
       end,
-      max_attempts: 250,
-      interval_ms: 20,
       message: "expected #{entry.id}'s reach keys to land on #{entry.id} with the seeded turn"
     )
 

@@ -117,15 +117,21 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
 
     send(counting, :count)
 
-    eventually(ctx, "expected the first message to be sent when the count ended", fn _state ->
-      user_messages(session) == ["first"]
-    end)
+    eventually(
+      ctx,
+      "expected the first message to be sent when the count ended",
+      fn _state ->
+        user_messages(session) == ["first"]
+      end,
+      [session]
+    )
 
     eventually(
       ctx,
       "expected the second press to be queued behind the first message",
       # ↩ while Minga works queues the next message, as in Claude Code (#5242); ⌃↩ would steer instead.
-      fn _state -> Session.get_queued_messages(session) == {[], ["second"]} end
+      fn _state -> Session.get_queued_messages(session) == {[], ["second"]} end,
+      [session]
     )
 
     await_prompt(ctx, "")
@@ -157,9 +163,14 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
         keys -> send_keys_sync(ctx, keys)
       end
 
-      eventually(ctx, "expected #{unquote(label)} to stop the admission", fn _state ->
-        Session.status(session) == :stopped
-      end)
+      eventually(
+        ctx,
+        "expected #{unquote(label)} to stop the admission",
+        fn _state ->
+          Session.status(session) == :stopped
+        end,
+        [session]
+      )
 
       eventually(ctx, "expected the modeline to say Minga stopped", fn _state ->
         modeline(ctx) =~ "Minga stopped"
@@ -176,9 +187,14 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
 
       send_keys_sync(ctx, "<CR>")
 
-      eventually(ctx, "expected the kept draft to be sent on the next press", fn _state ->
-        user_messages(session) == ["first"]
-      end)
+      eventually(
+        ctx,
+        "expected the kept draft to be sent on the next press",
+        fn _state ->
+          user_messages(session) == ["first"]
+        end,
+        [session]
+      )
 
       refute_received {:counting, _again}
     end
@@ -298,8 +314,6 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
               state.workspace.agent_ui
             )
         end,
-        max_attempts: 500,
-        interval_ms: 20,
         message: "expected SPC a v to attach a session with its draft loaded"
       )
 
@@ -313,7 +327,6 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
         ui = state.workspace.agent_ui
         ui.connection.provider_phase == :running and is_binary(ui.panel.model_name)
       end,
-      max_attempts: 300,
       message: "expected a running provider with the Apple on-device model shown"
     )
   end
@@ -328,7 +341,6 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
         agent.runtime.status in [:thinking, :tool_executing] and agent.queue_target != nil and
           agent.stop_target != nil
       end,
-      max_attempts: 200,
       message: "expected Minga to be working"
     )
   end
@@ -339,9 +351,9 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
     end)
   end
 
-  # A Session round trip can outlast the default wait on a busy machine.
-  defp eventually(ctx, message, condition),
-    do: wait_until(ctx, condition, max_attempts: 300, interval_ms: 20, message: message)
+  # `observe` lists the processes besides the editor whose handled messages can change the answer.
+  defp eventually(ctx, message, condition, observe \\ []),
+    do: wait_until(ctx, condition, message: message, observe: observe)
 
   defp prompt(ctx),
     do: MingaEditor.Agent.PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui)

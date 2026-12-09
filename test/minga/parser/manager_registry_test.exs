@@ -98,12 +98,9 @@ defmodule Minga.Parser.ManagerRegistryTest do
     stale_id = register(server, stale)
     protected_id = register(server, protected)
 
-    receive do
-    after
-      2 -> :ok
-    end
+    assert Manager.evict_inactive([protected], 0, server, now: after_registrations()) ==
+             {:ok, [stale]}
 
-    assert Manager.evict_inactive([protected], 0, server) == {:ok, [stale]}
     assert Minga.Parser.Worker.resolve_buffer(stale_id, server) == nil
     assert Minga.Parser.Worker.resolve_buffer(protected_id, server) == protected
     refute monitored?(server, stale)
@@ -124,4 +121,7 @@ defmodule Minga.Parser.ManagerRegistryTest do
     on_exit(fn -> if Process.alive?(pid), do: send(pid, :stop) end)
     pid
   end
+
+  # A time one millisecond past every registration so far, so a zero TTL makes each of them stale.
+  defp after_registrations, do: System.monotonic_time(:millisecond) + 1
 end

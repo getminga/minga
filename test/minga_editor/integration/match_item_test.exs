@@ -117,9 +117,7 @@ defmodule MingaEditor.Integration.MatchItemTest do
         state
         |> MingaEditor.HighlightSync.get_active_highlight()
         |> MingaEditor.UI.Highlight.has_line_spans?()
-      end,
-      max_attempts: 100,
-      interval_ms: 20
+      end
     )
   end
 

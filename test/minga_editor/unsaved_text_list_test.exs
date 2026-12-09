@@ -173,7 +173,6 @@ defmodule MingaEditor.UnsavedTextListTest do
     send_keys_sync(editor, "<SPC>qu")
 
     wait_until(editor, fn _state -> loaded?(picker_state(editor)) end,
-      max_attempts: 200,
       message: "the list of waiting unsaved text did not load"
     )
   end

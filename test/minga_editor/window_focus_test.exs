@@ -45,9 +45,7 @@ defmodule MingaEditor.WindowFocusTest do
 
     assert is_integer(Manager.buffer_id(second_buffer, manager))
 
-    Process.sleep(2)
-
-    evicted = HighlightSync.evict_inactive(state, ttl_ms: 0)
+    evicted = HighlightSync.evict_inactive(state, ttl_ms: 0, now: after_registrations())
 
     assert Manager.buffer_id(second_buffer, manager) == nil
     refute Map.has_key?(evicted.parser.highlighting.highlights, second_buffer)
@@ -143,9 +141,7 @@ defmodule MingaEditor.WindowFocusTest do
 
     assert is_integer(Manager.buffer_id(second_buffer, manager))
 
-    Process.sleep(2)
-
-    evicted = HighlightSync.evict_inactive(state, ttl_ms: 0)
+    evicted = HighlightSync.evict_inactive(state, ttl_ms: 0, now: after_registrations())
 
     assert Manager.buffer_id(second_buffer, manager) == nil
     refute Map.has_key?(evicted.parser.highlighting.highlights, second_buffer)
@@ -396,4 +392,7 @@ defmodule MingaEditor.WindowFocusTest do
         fake_buffer_loop(parent, cursor)
     end
   end
+
+  # A time one millisecond past every registration so far, so a zero TTL makes each of them stale.
+  defp after_registrations, do: System.monotonic_time(:millisecond) + 1
 end

@@ -143,7 +143,7 @@ defmodule MingaEditor.Commands.AgentSplitTest do
   defp active_window(editor), do: Windows.active_struct(editor_state(editor).workspace.windows)
 
   defp attached_conversation(editor) do
-    state = wait_until(editor, &is_pid(Conversations.session(&1)), max_attempts: 100)
+    state = wait_until(editor, &is_pid(Conversations.session(&1)))
     session = Conversations.session(state)
     id = Conversations.focused_id(state)
     assert MingaAgent.Session.session_id(session) == id

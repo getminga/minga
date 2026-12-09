@@ -76,6 +76,7 @@ defmodule MingaEditor.Journeys.SendWhileSessionBusyTest do
 
     # The first answer names the turn it started, so the press behind it queues into that turn.
     wait_until(ctx, fn _state -> Session.get_queued_messages(session) == {["second"], []} end,
+      observe: [session],
       message: "expected the second press to be queued behind the first message"
     )
 
@@ -154,8 +155,6 @@ defmodule MingaEditor.Journeys.SendWhileSessionBusyTest do
               state.workspace.agent_ui
             )
         end,
-        max_attempts: 500,
-        interval_ms: 20,
         message: "expected SPC a v to attach a running session with its draft loaded"
       )
 
@@ -175,7 +174,6 @@ defmodule MingaEditor.Journeys.SendWhileSessionBusyTest do
 
   defp await_prompt(ctx, expected) do
     wait_until(ctx, fn _state -> prompt(ctx) == expected end,
-      max_attempts: 200,
       message: "expected the composer to read #{inspect(expected)}"
     )
   end
