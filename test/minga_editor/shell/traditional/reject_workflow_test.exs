@@ -13,6 +13,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
   alias Minga.Session.{ReviewIndex, Swap}
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.SessionStore
   alias MingaEditor.Commands.Editing
@@ -468,7 +469,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
                swap_opts: [swap_dir: ctx.swap_dir]
              )
 
-    :sys.get_state(index)
+    Call.state(index)
 
     on_exit(fn ->
       DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, index)

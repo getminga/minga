@@ -6,6 +6,7 @@ defmodule MingaAgent.ReactiveDiagnosticsTest do
   alias Minga.Diagnostics.Diagnostic
   alias Minga.Events
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
   alias MingaAgent.ReactiveDiagnostics
   alias MingaAgent.SessionMetadata
 
@@ -185,7 +186,7 @@ defmodule MingaAgent.ReactiveDiagnosticsTest do
   defp enable(options), do: Options.set(options, :agent_react_to_lsp_errors_on_save, true)
 
   defp sync(watcher) do
-    :sys.get_state(watcher)
+    Call.state(watcher)
     :ok
   end
 

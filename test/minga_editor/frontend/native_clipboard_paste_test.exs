@@ -6,6 +6,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
   alias Minga.Buffer
   alias Minga.Clipboard
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
   alias Minga.Test.HeadlessPort
   alias MingaEditor.Agent.{PromptBuffer, UIState}
   alias MingaEditor.Frontend.Protocol
@@ -72,7 +73,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
   test "a click queued before resize uses the original split geometry", %{clipboard: clipboard} do
     hold_reads()
     ctx = start_editor("first\nsecond", clipboard_server: clipboard, width: 80, height: 24)
-    assert :ok = GenServer.call(ctx.editor, {:api_execute_command, :split_vertical})
+    assert :ok = Call.call(ctx.editor, {:api_execute_command, :split_vertical})
     state = editor_state(ctx)
 
     {right, %{content: {row, col, _width, _height}}} =
@@ -112,7 +113,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     # same lease admission that the native frame acknowledgement performs.
     renderer = editor_state(ctx).render.renderer
 
-    :sys.replace_state(renderer, fn state ->
+    Call.replace_state(renderer, fn state ->
       rendered = state.resident_windows[window_id].render_cache.text_presentation
       assert rendered.presentation_id == presentation
 
@@ -184,7 +185,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     entry = %Minga.Git.StatusEntry{path: path, status: :modified, staged: false}
     panel = MingaEditor.GitStatus.Panel.new(%{git_root: File.cwd!(), entries: [entry]})
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       MingaEditor.Shell.Traditional.SidebarWorkflow.replace_git_status(state, panel)
     end)
 
@@ -293,11 +294,11 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
   test "a reopened project prompt rejects the earlier pending paste", %{clipboard: clipboard} do
     hold_reads()
     ctx = start_editor("ordinary document", clipboard_server: clipboard)
-    assert :ok = GenServer.call(ctx.editor, {:api_execute_command, :project_add})
+    assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
     paste(ctx)
     assert_receive {:read_started, worker}
 
-    assert :ok = GenServer.call(ctx.editor, {:api_execute_command, :project_add})
+    assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
     {:prompt, %{prompt_ui: current}} = editor_state(ctx).shell_runtime.state.modal
 
     ref = barrier(ctx, 212, fn -> send(ctx.editor, {:minga_input, {:key_press, ?x, 0, 212}}) end)
@@ -312,7 +313,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
   test "a pending paste remains valid for the unchanged project prompt", %{clipboard: clipboard} do
     hold_reads()
     ctx = start_editor("ordinary document", clipboard_server: clipboard)
-    assert :ok = GenServer.call(ctx.editor, {:api_execute_command, :project_add})
+    assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
     paste(ctx)
     assert_receive {:read_started, worker}
     {:prompt, %{prompt_ui: current}} = editor_state(ctx).shell_runtime.state.modal
@@ -390,7 +391,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     paste(ctx)
     assert_receive {:read_started, worker}
 
-    assert :ok = GenServer.call(ctx.editor, {:api_execute_command, :new_buffer})
+    assert :ok = Call.call(ctx.editor, {:api_execute_command, :new_buffer})
     target = active_buffer(ctx)
     refute target == ctx.buffer
     ref = barrier(ctx, 206, fn -> send(ctx.editor, {:minga_input, {:key_press, ?x, 0, 101}}) end)
@@ -487,7 +488,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     stub(Minga.Clipboard.Mock, :read, fn -> "draft text" end)
     ctx = start_editor("document", clipboard_server: clipboard)
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       agent_ui =
         state.workspace.agent_ui |> PromptBuffer.set_input_focused(true) |> UIState.toggle()
 

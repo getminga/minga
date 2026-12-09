@@ -5,6 +5,7 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
   use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
   alias MingaEditor.LspActions
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.OperationFeedback
@@ -77,7 +78,7 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
     ctx = start_editor(@content, file_path: path)
     editor_state(ctx)
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       {feedback, operation} =
         OperationFeedback.start(
           state.feedback.operation_feedback,
@@ -112,7 +113,7 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
     SyncServer.put_clients(ctx.buffer, [client])
     Minga.Buffer.move_to(ctx.buffer, {4, 13})
 
-    :sys.replace_state(ctx.editor, &LspActions.find_references/1)
+    Call.replace_state(ctx.editor, &LspActions.find_references/1)
     assert_receive {:references_request, _params, ref}
     send(client, {:set_encoding, :utf8})
     assert_receive {:encoding_changed, :utf8}
@@ -144,7 +145,7 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
     SyncServer.put_clients(ctx.buffer, [client])
     Minga.Buffer.move_to(ctx.buffer, {4, 13})
 
-    :sys.replace_state(ctx.editor, &LspActions.find_references/1)
+    Call.replace_state(ctx.editor, &LspActions.find_references/1)
     assert_receive {:references_request, _params, ref}
     send(client, {:set_encoding, :utf16})
     assert_receive {:encoding_changed, :utf16}
@@ -193,7 +194,7 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
       Process.exit(client, :normal)
     end)
 
-    :sys.replace_state(ctx.editor, &LspActions.find_references/1)
+    Call.replace_state(ctx.editor, &LspActions.find_references/1)
 
     assert_receive {:references_request, %{"position" => %{"line" => 0, "character" => 12}}}
   end
@@ -236,7 +237,7 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
   defp install_references(ctx, refs) when is_list(refs) do
     path = Minga.Buffer.file_path(ctx.buffer)
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       {feedback, operation} =
         OperationFeedback.start(
           state.feedback.operation_feedback,

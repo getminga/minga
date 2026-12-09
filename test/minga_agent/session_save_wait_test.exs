@@ -7,6 +7,7 @@ defmodule MingaAgent.SessionSaveWaitTest do
   alias Minga.Buffer
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -23,7 +24,7 @@ defmodule MingaAgent.SessionSaveWaitTest do
     })
 
     {buffer, path} = dirty_buffer(dir)
-    task_id = :sys.get_state(session).session_id
+    task_id = Call.state(session).session_id
     call = park_edit(buffer, path, EditSource.minga(task_id, "tc1"))
 
     send_provider_event(session, %Event.ToolWaitingForSave{
@@ -78,7 +79,7 @@ defmodule MingaAgent.SessionSaveWaitTest do
       result: "Waited for the user to save code.txt, then made the edit."
     })
 
-    assert :sys.get_state(session).save_waits == %{}
+    assert Call.state(session).save_waits == %{}
   end
 
   defp tool_call(session) do

@@ -8,6 +8,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
   use Minga.Test.EditorCase, async: true
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.Session
   alias MingaEditor.Agent.DraftSave
@@ -193,8 +194,8 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
 
       send(ctx.editor, {:minga_input, {:key_press, 13, @cmd}})
       :ok = :sys.resume(ctx.editor)
-      :sys.get_state(ctx.editor)
-      :sys.get_state(ctx.editor)
+      Call.state(ctx.editor)
+      Call.state(ctx.editor)
 
       # The send is answered in the Editor's mailbox; reading the Session first lets its answer land.
       assert Enum.count(Session.messages(session), &(&1 == {:user, "hello"})) == 1
@@ -223,7 +224,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
     ref = make_ref()
     %{target: target, buffer: buffer, request: {:ready, revision, _}} = draft_save(ctx)
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       ui = state.workspace.agent_ui
       loading = DraftSave.loading(target, buffer, ref, Minga.Buffer.inspection_marker(buffer))
       Workflow.install_agent_ui(state, UIState.project_draft_save(ui, loading))
@@ -248,7 +249,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
 
   defp send_result(ctx, message) do
     send(ctx.editor, message)
-    :sys.get_state(ctx.editor)
+    Call.state(ctx.editor)
     :ok
   end
 
@@ -310,7 +311,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
     token = make_ref()
 
     %{workspace: %{agent_ui: %{draft_save: %{timer: timer}}}} =
-      :sys.replace_state(editor, fn state ->
+      Call.replace_state(editor, fn state ->
         ui = state.workspace.agent_ui
 
         case DraftSave.schedule(ui.draft_save, token) do
@@ -359,7 +360,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
   end
 
   defp configure_model(%{editor: editor}) do
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       ui = UIState.set_model_name(state.workspace.agent_ui, "openai:test-model")
       Workflow.install_agent_ui(state, ui)
     end)

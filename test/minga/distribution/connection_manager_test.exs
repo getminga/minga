@@ -6,6 +6,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
   alias Minga.Distribution.Events.NodeConnectedEvent
   alias Minga.Distribution.Events.NodeDisconnectedEvent
   alias Minga.Events
+  alias Minga.Test.Call
 
   test "connected_nodes/0 is safe when manager is not running" do
     assert is_list(ConnectionManager.connected_nodes())
@@ -15,7 +16,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     {:ok, pid} =
       start_supervised({ConnectionManager, name: nil, servers: [], connect_on_init: false})
 
-    assert GenServer.call(pid, :connected_nodes) == []
+    assert Call.call(pid, :connected_nodes) == []
   end
 
   test "query API reports disconnected configured servers" do
@@ -24,16 +25,16 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     {:ok, pid} =
       start_supervised({ConnectionManager, name: nil, servers: servers, connect_on_init: false})
 
-    assert GenServer.call(pid, :connected_nodes) == [
+    assert Call.call(pid, :connected_nodes) == [
              {"home", :"minga_server@home.test", :disconnected}
            ]
 
-    assert GenServer.call(pid, {:node_for_server, "home"}) == {:error, :disconnected}
+    assert Call.call(pid, {:node_for_server, "home"}) == {:error, :disconnected}
 
-    assert GenServer.call(pid, {:server_name_for_node, :"minga_server@home.test"}) ==
+    assert Call.call(pid, {:server_name_for_node, :"minga_server@home.test"}) ==
              {:ok, "home"}
 
-    assert GenServer.call(pid, {:connected?, "home"}) == false
+    assert Call.call(pid, {:connected?, "home"}) == false
   end
 
   test "backoff is capped at thirty seconds" do
@@ -74,7 +75,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     assert_receive {:minga_event, :node_connected, %NodeConnectedEvent{}}
 
     send(pid, {:nodedown, node, :test_down})
-    :sys.get_state(pid)
+    Call.state(pid)
 
     assert_receive {:minga_event, :node_disconnected,
                     %NodeDisconnectedEvent{
@@ -89,7 +90,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     assert is_reference(first_timer)
 
     send(pid, {:nodedown, node, :duplicate_down})
-    :sys.get_state(pid)
+    Call.state(pid)
 
     assert retry_timer(pid, "local") == first_timer
     refute_receive {:minga_event, :node_disconnected, %NodeDisconnectedEvent{}}, 50
@@ -121,7 +122,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
 
     send(pid, :connect_all)
     assert_receive {:connect_started, connect_pid}
-    assert GenServer.call(pid, :connected_nodes) == [{"slow", node, :disconnected}]
+    assert Call.call(pid, :connected_nodes) == [{"slow", node, :disconnected}]
     send(connect_pid, :finish_connect)
   end
 
@@ -153,11 +154,11 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     send(pid, :connect_all)
 
     assert_receive {:disconnected_incompatible, ^node}
-    :sys.get_state(pid)
+    Call.state(pid)
 
-    assert GenServer.call(pid, :connected_nodes) == [{"legacy", node, :upgrade_required}]
-    assert GenServer.call(pid, {:node_for_server, "legacy"}) == {:error, :upgrade_required}
-    assert GenServer.call(pid, {:connected?, "legacy"}) == false
+    assert Call.call(pid, :connected_nodes) == [{"legacy", node, :upgrade_required}]
+    assert Call.call(pid, {:node_for_server, "legacy"}) == {:error, :upgrade_required}
+    assert Call.call(pid, {:connected?, "legacy"}) == false
     refute_receive {:minga_event, :node_connected, %NodeConnectedEvent{}}, 50
   end
 
@@ -189,11 +190,11 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     send(pid, :connect_all)
 
     assert_receive {:disconnected_error, ^node}
-    :sys.get_state(pid)
+    Call.state(pid)
 
-    assert GenServer.call(pid, :connected_nodes) == [{"broken", node, :disconnected}]
-    assert GenServer.call(pid, {:node_for_server, "broken"}) == {:error, :disconnected}
-    assert GenServer.call(pid, {:connected?, "broken"}) == false
+    assert Call.call(pid, :connected_nodes) == [{"broken", node, :disconnected}]
+    assert Call.call(pid, {:node_for_server, "broken"}) == {:error, :disconnected}
+    assert Call.call(pid, {:connected?, "broken"}) == false
     refute_receive {:minga_event, :node_connected, %NodeConnectedEvent{}}, 50
   end
 

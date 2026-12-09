@@ -4,6 +4,7 @@ defmodule MingaEditor.FileTree.ProjectCacheTest do
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
+  alias Minga.Test.Call
   alias MingaEditor.FileTree.ProjectCache
   alias MingaEditor.FileTree.ProjectCache.Snapshot
 
@@ -27,7 +28,7 @@ defmodule MingaEditor.FileTree.ProjectCacheTest do
              ProjectCache.snapshot(other, server)
 
     Minga.Events.subscribe(:project_rebuilt)
-    worker = :sys.get_state(server).rebuild_pid
+    worker = Call.state(server).rebuild_pid
     :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["lib/app.ex"]})
 
     assert_receive {:minga_event, :project_rebuilt,

@@ -9,6 +9,7 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
 
   alias Minga.Buffer
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.RenderPipeline.FrameIntent
 
@@ -67,7 +68,7 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
     buffer = active_buffer(ctx)
     :ok = Buffer.set_filetype(buffer, :elixir)
     # The buffer publishes its deferred invalidation before answering this barrier.
-    :sys.get_state(buffer)
+    Call.state(buffer)
     assert %{"m a" => "alternate_file", "m t t" => "test_file"} = filetype_commands(ctx)
   end
 

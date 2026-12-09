@@ -7,6 +7,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Test.Call
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.State.WhichKey
 
@@ -230,7 +231,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     payload = MingaEditor.State.ModalOverlay.Completion.new(1, completion: completion)
 
     # Opening a real popup needs a completion source; the modal it opens is the same one.
-    :sys.replace_state(
+    Call.replace_state(
       ctx.editor,
       &MingaEditor.Shell.Traditional.ModalWorkflow.open(&1, {:completion, payload})
     )
@@ -251,7 +252,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     # A completion waiting on its source is the completion modal with no items yet.
     payload = MingaEditor.State.ModalOverlay.Completion.new(1, completion: nil)
 
-    :sys.replace_state(
+    Call.replace_state(
       ctx.editor,
       &MingaEditor.Shell.Traditional.ModalWorkflow.open(&1, {:completion, payload})
     )

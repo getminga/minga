@@ -3,6 +3,7 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflowTest do
 
   alias Minga.Buffer
   alias Minga.RenderModel.UI.OutputDrawer, as: View
+  alias Minga.Test.Call
   alias MingaEditor.Input.OutputDrawer, as: Input
   alias MingaEditor.MessageLog
   alias MingaEditor.PromptUI
@@ -221,7 +222,7 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflowTest do
   defp base_state, do: %State{workspace: %SessionState{}}
 
   defp show_messages(ctx),
-    do: :ok = GenServer.call(ctx.editor, {:api_execute_command, :view_messages})
+    do: :ok = Call.call(ctx.editor, {:api_execute_command, :view_messages})
 
   defp action(state, action) do
     {offer, stream} = Drawer.target(state)

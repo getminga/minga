@@ -17,6 +17,7 @@ defmodule Minga.Parser.PoolTest do
   alias Minga.Parser.PortLifecycle
   alias Minga.Parser.Protocol
   alias Minga.Parser.Worker
+  alias Minga.Test.Call
 
   @moduletag :parser_binary
   @moduletag timeout: 60_000
@@ -100,8 +101,7 @@ defmodule Minga.Parser.PoolTest do
       refute_received {:minga_highlight, {:grammar_loaded, _loaded?, "nosuchgrammar"}}
 
       for worker <- Tuple.to_list(Pool.workers(pool)),
-          do:
-            assert(List.keymember?(:sys.get_state(worker).setup, {:grammar, "nosuchgrammar"}, 0))
+          do: assert(List.keymember?(Call.state(worker).setup, {:grammar, "nosuchgrammar"}, 0))
     end
 
     test "a missing parser binary is logged once, though every worker reports it", ctx do
@@ -170,7 +170,7 @@ defmodule Minga.Parser.PoolTest do
       [first, second] = buffers_on_each_worker(ctx, pool)
       for buffer <- [first, second], do: register_and_await_parse(pool, buffer)
       File.rm!(path)
-      %{port: %{os_pid: os_pid}} = :sys.get_state(worker(pool, 1))
+      %{port: %{os_pid: os_pid}} = Call.state(worker(pool, 1))
 
       log =
         ExUnit.CaptureLog.capture_log([level: :warning], fn ->
@@ -180,7 +180,7 @@ defmodule Minga.Parser.PoolTest do
 
           # A worker announces the missing binary before it logs why. A call each worker answers after that turn
           # ends, so every line a worker logged before it is in the capture.
-          for index <- [0, 1], do: :sys.get_state(worker(pool, index))
+          for index <- [0, 1], do: Call.state(worker(pool, index))
         end)
 
       # Worker 0 kept its program and found nothing missing, so worker 1 is the one that says why.
@@ -198,8 +198,8 @@ defmodule Minga.Parser.PoolTest do
 
       dead = Manager.worker_for(first, pool)
       survivor = other_worker(pool, dead)
-      %{port: %{os_pid: dead_os_pid}, index: dead_index} = :sys.get_state(dead)
-      %{port: %{os_pid: survivor_os_pid}} = :sys.get_state(survivor)
+      %{port: %{os_pid: dead_os_pid}, index: dead_index} = Call.state(dead)
+      %{port: %{os_pid: survivor_os_pid}} = Call.state(survivor)
 
       {_output, 0} = System.cmd("kill", ["-KILL", Integer.to_string(dead_os_pid)])
 
@@ -208,7 +208,7 @@ defmodule Minga.Parser.PoolTest do
       await_parse(first)
 
       # The other program kept running, and nothing parsed its buffer again or named it in a restart.
-      assert %{port: %{os_pid: ^survivor_os_pid}} = :sys.get_state(survivor)
+      assert %{port: %{os_pid: ^survivor_os_pid}} = Call.state(survivor)
       refute_received {:minga_event, :buffer_syntax_changed, %BufferSyntaxEvent{buffer: ^second}}
       refute_received {:minga_highlight, {:parser_crashed, _index, _buffers}}
       refute_received {:minga_highlight, {:parser_restarted, _index, _buffers}}
@@ -231,8 +231,8 @@ defmodule Minga.Parser.PoolTest do
       prepare = Protocol.encode_prepare_language("elixir")
 
       # Each worker's port writes are traced in order; the barrier makes every write of the casts above happen first.
-      _ = :sys.get_state(owner)
-      _ = :sys.get_state(other)
+      _ = Call.state(owner)
+      _ = Call.state(other)
 
       assert_receive {:trace, ^other, :call, {PortLifecycle, :write, [_port, [^prepare]]}}
       refute_receive {:trace, _worker, :call, {PortLifecycle, :write, [_port, [^prepare]]}}, 200
@@ -263,8 +263,8 @@ defmodule Minga.Parser.PoolTest do
       register.()
 
       # The owner shares a language before it routes the result that names it, so its casts precede the parse event.
-      _ = :sys.get_state(owner)
-      _ = :sys.get_state(other)
+      _ = Call.state(owner)
+      _ = Call.state(other)
 
       for worker <- [owner, other] do
         ref = :erlang.trace_delivered(worker)

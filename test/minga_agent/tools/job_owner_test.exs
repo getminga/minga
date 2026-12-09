@@ -1,6 +1,7 @@
 defmodule MingaAgent.Tools.JobOwnerTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias Minga.Test.FakeCommand
   alias MingaAgent.Session.JobLedger.Record
   alias MingaAgent.Tools.JobOwner
@@ -201,7 +202,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert {:settled, {:ok, _output}, {:completed, 0}} = Task.await(caller, wait_timeout())
 
       send(owner, {:auto_background, "job-1"})
-      :sys.get_state(owner)
+      Call.state(owner)
       refute_received {:job_backgrounded, "job-1", @epoch}
     end
   end

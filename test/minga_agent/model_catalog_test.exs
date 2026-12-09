@@ -4,6 +4,7 @@ defmodule MingaAgent.ModelCatalogTest do
 
   import ExUnit.CaptureLog
 
+  alias Minga.Test.Call
   alias MingaAgent.ModelCatalog
 
   defp start_catalog(loader) do
@@ -67,7 +68,7 @@ defmodule MingaAgent.ModelCatalogTest do
     ModelCatalog.preload(catalog)
     assert_receive {:catalog_preparing, task}
     request = :gen_server.send_request(catalog, :load)
-    :sys.get_state(catalog)
+    Call.state(catalog)
     assert :gen_server.wait_response(request, 0) == :timeout
     send(task, :prepared)
     assert :gen_server.wait_response(request, 1_000) == {:reply, {:ok, :ready}}

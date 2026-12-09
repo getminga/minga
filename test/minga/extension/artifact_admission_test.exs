@@ -3,6 +3,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
 
   alias Minga.Extension.ArtifactAdmission
   alias Minga.Extension.ArtifactGenerationState
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
 
   setup do
@@ -351,7 +352,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     owner_monitor = Process.monitor(owner)
     Process.exit(owner, :kill)
     assert_receive {:DOWN, ^owner_monitor, :process, ^owner, :killed}
-    _ = :sys.get_state(admission)
+    _ = Call.state(admission)
 
     assert :ok = ArtifactAdmission.abort_attempt(abandoned, server: admission)
     assert {:ok, replacement} = claim(admission, source, [module], "owner-release")
@@ -377,7 +378,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     waiter_monitor = Process.monitor(waiter)
     Process.exit(waiter, :kill)
     assert_receive {:DOWN, ^waiter_monitor, :process, ^waiter, :killed}
-    _ = :sys.get_state(admission)
+    _ = Call.state(admission)
 
     assert :ok = ArtifactAdmission.abort_attempt(owner, server: admission)
     assert {:ok, replacement} = claim(admission, source, [module], "dead-waiter")
@@ -475,7 +476,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     assert {:ok, [^pending_module]} =
              ArtifactAdmission.source_modules(pending_source, server: admission)
 
-    state = :sys.get_state(admission)
+    state = Call.state(admission)
     assert state.failed?
     assert state.module_sources[committed_module] == committed_source
     assert state.module_sources[loading_module] == loading_source
@@ -573,7 +574,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     assert {:ok, [^module]} = ArtifactAdmission.source_modules(source, server: restarted)
     assert_receive {:DOWN, ^waiter_ref, :process, ^waiter, :normal}
 
-    state = :sys.get_state(restarted)
+    state = Call.state(restarted)
     assert state.failed?
     assert state.module_sources[module] == source
     assert state.sources[source].status == :failed

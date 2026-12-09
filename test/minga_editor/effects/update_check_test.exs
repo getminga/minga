@@ -1,6 +1,7 @@
 defmodule MingaEditor.Effects.UpdateCheckTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
+  alias Minga.Test.Call
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
@@ -11,7 +12,7 @@ defmodule MingaEditor.Effects.UpdateCheckTest do
     Minga.Events.subscribe(:log_message)
 
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
 
     effect = %UpdateCheckEffect{current_version: "0.1.0-dev.10", backend: :tui}
     request = Request.new(effect, :release_update_check, Policy.latest_wins())
@@ -47,7 +48,7 @@ defmodule MingaEditor.Effects.UpdateCheckTest do
 
   test "apply leaves state unchanged and skips render when no update is available" do
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
 
     effect = %UpdateCheckEffect{current_version: "0.1.0", backend: :tui}
     request = Request.new(effect, :release_update_check, Policy.latest_wins())
@@ -60,7 +61,7 @@ defmodule MingaEditor.Effects.UpdateCheckTest do
 
   test "schedule is a no-op in test/headless editor environments" do
     ctx = start_editor("hello")
-    state = :sys.get_state(ctx.editor)
+    state = Call.state(ctx.editor)
 
     assert UpdateCheckEffect.schedule(state) == state
 

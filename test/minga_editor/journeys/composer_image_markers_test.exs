@@ -9,6 +9,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias MingaAgent.DraftImages
   alias MingaAgent.Session
   alias Minga.Events.LogMessageEvent
@@ -379,9 +380,9 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
         capabilities: %{tools: true, images: images?, streaming: true}
       )
 
-    if session, do: :sys.replace_state(session, &%{&1 | model_selection: selection})
+    if session, do: Call.replace_state(session, &%{&1 | model_selection: selection})
 
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       ui = state.workspace.agent_ui
       ui = %{ui | connection: %{ui.connection | model_selection: selection}}
       Workflow.install_agent_ui(state, ui)
@@ -457,10 +458,10 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
   end
 
   defp provider(session),
-    do: :sys.get_state(session).provider |> MingaAgent.Session.ProviderLifecycle.pid()
+    do: Call.state(session).provider |> MingaAgent.Session.ProviderLifecycle.pid()
 
   defp configure_model(%{editor: editor}) do
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       ui = UIState.set_model_name(state.workspace.agent_ui, "openai:test-model")
       Workflow.install_agent_ui(state, ui)
     end)

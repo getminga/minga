@@ -8,6 +8,7 @@ defmodule Minga.LSP.SupervisorTest do
   alias Minga.Diagnostics
   alias Minga.LSP.Client
   alias Minga.LSP.Supervisor, as: LSPSupervisor
+  alias Minga.Test.Call
   alias Minga.Test.MockLSPServer
 
   setup do
@@ -226,12 +227,12 @@ defmodule Minga.LSP.SupervisorTest do
 
     key = {:mock_lsp, root}
     :ok = Minga.LSP.SyncServer.stop_clients([key], events, sync)
-    :sys.get_state(sync)
+    Call.state(sync)
     assert LSPSupervisor.find_client(sup, key) == :not_found
 
     :ok = Minga.LSP.SyncServer.retry_client(key, sync)
     :ok = Minga.LSP.SyncServer.stop_clients([key], events, sync)
-    :sys.get_state(sync)
+    Call.state(sync)
     assert LSPSupervisor.find_client(sup, key) == :not_found
   end
 

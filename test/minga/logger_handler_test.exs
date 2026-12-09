@@ -6,6 +6,7 @@ defmodule Minga.LoggerHandlerTest do
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
   alias Minga.LoggerHandler
+  alias Minga.Test.Call
 
   @buffer_table :minga_log_buffer
 
@@ -118,7 +119,7 @@ defmodule Minga.LoggerHandlerTest do
   end
 
   defp assert_messages_buffer_contains(tag) do
-    :sys.get_state(Minga.Log.MessagesBuffer)
+    Call.state(Minga.Log.MessagesBuffer)
     content = Buffer.content(Minga.Log.messages_buffer())
 
     assert String.contains?(content, tag),

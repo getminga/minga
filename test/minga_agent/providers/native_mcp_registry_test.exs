@@ -2,6 +2,7 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
   # async: false because these tests mutate the global MCP server contribution registry.
   use ExUnit.Case, async: false
 
+  alias Minga.Test.Call
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Event
   alias MingaAgent.MCP.FakeTransport
@@ -36,7 +37,7 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
       )
 
     assert :ok = ServerRegistry.register_many(@source, [{:ext_tools, command: "ignored"}])
-    :sys.get_state(provider)
+    Call.state(provider)
 
     assert {:ok, %{mcp_status: []}} = Native.get_state(provider)
     refute Enum.any?(Native.tools(provider), &(&1.name == "list_mcp_tools"))
@@ -59,7 +60,7 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
     assert {:ok, %{mcp_status: [%{"name" => "override_tools"}]}} = Native.get_state(provider)
 
     assert :ok = ServerRegistry.register_many(@source, [{:ext_tools, command: "ignored"}])
-    :sys.get_state(provider)
+    Call.state(provider)
 
     assert {:ok, %{mcp_status: statuses}} = Native.get_state(provider)
     assert Enum.any?(statuses, &(&1["name"] == "override_tools"))
@@ -85,7 +86,7 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
     assert Native.tools(provider) == []
 
     assert :ok = ServerRegistry.unregister_source(@source)
-    :sys.get_state(provider)
+    Call.state(provider)
 
     assert Native.tools(provider) == []
   end
@@ -122,7 +123,7 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
     assert_receive {:mcp_transport_started, "ext_tools", transport}
 
     assert :ok = ServerRegistry.unregister_source(@source)
-    :sys.get_state(provider)
+    Call.state(provider)
 
     assert_receive {:mcp_transport_stopped, "ext_tools", ^transport}
     assert_receive {:agent_provider_event, %Event.SystemMessage{message: message, level: :info}}
@@ -163,7 +164,7 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
 
     # A server that arrives while the session runs goes through the same place.
     assert :ok = ServerRegistry.register_many(@source, [early, late])
-    :sys.get_state(provider)
+    Call.state(provider)
     assert {:ok, [_early_tool, _late_tool]} = GenServer.call(provider, :list_mcp_tools, :infinity)
     assert_receive {:mcp_transport_config, %{name: "late", cwd: ^folder}}
   end

@@ -5,6 +5,7 @@ defmodule MingaEditor.EffectSchedulerTest do
 
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
+  alias Minga.Test.Call
   alias Minga.Test.EffectOwner
   alias Minga.Test.LatestWinsEffectProbe
   alias Minga.Test.EffectProbe
@@ -46,7 +47,7 @@ defmodule MingaEditor.EffectSchedulerTest do
     assert_receive {:effect_started, :normal, _worker, [:normal]}
     outcome = receive_candidate(scheduler, request.id, :completed)
     assert outcome.value == {:completed, :done}
-    assert :sys.get_state(scheduler).timers == %{}
+    assert Call.state(scheduler).timers == %{}
 
     send(scheduler, {:effect_timeout, request.id})
     finalize_once(scheduler, outcome)
@@ -89,7 +90,7 @@ defmodule MingaEditor.EffectSchedulerTest do
              raised_outcome.value
            )
 
-    assert :sys.get_state(scheduler).timers == %{}
+    assert Call.state(scheduler).timers == %{}
     finalize_once(scheduler, raised_outcome)
 
     killed =
@@ -101,7 +102,7 @@ defmodule MingaEditor.EffectSchedulerTest do
 
     killed_outcome = receive_candidate(scheduler, killed.id, :failed)
     assert killed_outcome.value == {:failed, {:worker_exit, :killed}}
-    assert :sys.get_state(scheduler).timers == %{}
+    assert Call.state(scheduler).timers == %{}
     finalize_once(scheduler, killed_outcome)
   end
 
@@ -135,7 +136,7 @@ defmodule MingaEditor.EffectSchedulerTest do
     assert_receive {:effect_started, :timed_out, _worker, [:timed_out]}
 
     [{_, {_, _, first_task}}] =
-      scheduler |> :sys.get_state() |> Map.fetch!(:tasks) |> Map.to_list()
+      scheduler |> Call.state() |> Map.fetch!(:tasks) |> Map.to_list()
 
     assert {:ok, _, :queued} = EffectScheduler.schedule(scheduler, second)
     send(scheduler, {:effect_timeout, first.id})
@@ -194,7 +195,7 @@ defmodule MingaEditor.EffectSchedulerTest do
     outcome = receive_candidate(scheduler, request.id, :canceled)
     assert outcome.value == {:canceled, :requested}
     assert_receive {:DOWN, ^worker_monitor, :process, ^worker, _reason}
-    assert :sys.get_state(scheduler).timers == %{}
+    assert Call.state(scheduler).timers == %{}
     finalize_once(scheduler, outcome)
 
     send(scheduler, {:effect_timeout, request.id})
@@ -231,7 +232,7 @@ defmodule MingaEditor.EffectSchedulerTest do
     refute EffectScheduler.active_source?(scheduler, source)
     assert EffectScheduler.active_source?(scheduler, other_source)
     assert_receive {:DOWN, ^worker_monitor, :process, ^worker, _reason}
-    refute Enum.any?(:sys.get_state(scheduler).timers, fn {_timer, id} -> id == running.id end)
+    refute Enum.any?(Call.state(scheduler).timers, fn {_timer, id} -> id == running.id end)
     assert_terminal_direct(running.id, :canceled, :source_canceled)
     assert_terminal_direct(queued.id, :canceled, :source_canceled)
     assert_receive {:effect_started, :retained, retained_worker, [:retained]}
@@ -321,14 +322,14 @@ defmodule MingaEditor.EffectSchedulerTest do
     assert_receive {:effect_started, :delayed, _worker, [:delayed]}
 
     [{_, {_, _, task}}] =
-      scheduler |> :sys.get_state() |> Map.fetch!(:tasks) |> Map.to_list()
+      scheduler |> Call.state() |> Map.fetch!(:tasks) |> Map.to_list()
 
     assert :ok = EffectScheduler.cancel_source(scheduler, source)
     assert :ok = EffectScheduler.cancel_source(scheduler, source)
     assert_terminal_direct(request.id, :canceled, :source_canceled)
 
     send(scheduler, {task.ref, {:ok, :late}})
-    _state = :sys.get_state(scheduler)
+    _state = Call.state(scheduler)
     request_id = request.id
     refute_received {:effect_result, ^scheduler, %Outcome{request: %{id: ^request_id}}}
     refute_received {:effect_terminal, %Outcome{request: %{id: ^request_id}}}
@@ -870,7 +871,7 @@ defmodule MingaEditor.EffectSchedulerTest do
     assert_terminal_direct(running.id, :canceled, :owner_shutdown)
     assert_terminal_direct(queued.id, :canceled, :owner_shutdown)
     assert_receive {:DOWN, ^worker_monitor, :process, ^worker, _reason}
-    assert :sys.get_state(scheduler).timers == %{}
+    assert Call.state(scheduler).timers == %{}
     assert EffectScheduler.stats(scheduler) == stats(0, 0, 0, 0, 0)
     assert {:error, :owner_unavailable} = EffectScheduler.schedule(scheduler, running)
 
@@ -894,7 +895,7 @@ defmodule MingaEditor.EffectSchedulerTest do
 
     assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
     assert GenServer.whereis(editor_name) == editor
-    scheduler = :sys.get_state(editor).effect_scheduler
+    scheduler = Call.state(editor).effect_scheduler
     assert is_pid(GenServer.whereis(scheduler))
     assert EffectScheduler.stats(scheduler).capacity == 64
     assert :ok = Supervisor.stop(generation)
@@ -967,7 +968,7 @@ defmodule MingaEditor.EffectSchedulerTest do
 
     worker_monitor = Process.monitor(worker)
     scheduler_monitor = Process.monitor(first_scheduler)
-    :sys.get_state(first_scheduler)
+    Call.state(first_scheduler)
     Process.exit(first_owner, :kill)
 
     request_id = request.id

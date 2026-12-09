@@ -2,6 +2,7 @@ defmodule Minga.Conformance.RecoveryCorpusTest do
   use ExUnit.Case, async: true
 
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
   alias MingaEditor.Frontend.Protocol
   alias Mix.Tasks.Conformance.RecoveryDriver, as: Driver
   alias Mix.Tasks.Conformance.RecoveryOracle
@@ -52,7 +53,7 @@ defmodule Minga.Conformance.RecoveryCorpusTest do
 
   test "a pane reference miss replays a sibling's rejected same-row-count edit and semantics" do
     Driver.with_driver([], fn driver ->
-      :ok = GenServer.call(driver.editor, {:api_execute_command, :split_vertical})
+      :ok = Call.call(driver.editor, {:api_execute_command, :split_vertical})
       first = Driver.render(driver, 20)
       Driver.acknowledge(driver, first)
       warm = Driver.render(driver, 21)
@@ -62,7 +63,7 @@ defmodule Minga.Conformance.RecoveryCorpusTest do
       assert [%{"text" => "recovery line 0"} | _] = previous_rows
       assert {_base, warm_revision, _row_revision} = semantic_revisions(decode(warm), 2)
 
-      {:ok, buffer} = GenServer.call(driver.editor, :api_active_buffer)
+      {:ok, buffer} = Call.call(driver.editor, :api_active_buffer)
       :ok = Minga.Buffer.apply_edit(buffer, 0, 0, 0, 1, "RE")
       pending = Driver.render(driver, 22)
       decoded_pending = decode(pending)

@@ -3,6 +3,7 @@ defmodule MingaEditor.Frontend.NativeTextCommitTest do
 
   alias Minga.Buffer
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
   alias Minga.Test.HeadlessPort
   alias MingaEditor.Agent.{PromptBuffer, UIState}
   alias MingaEditor.Commands
@@ -52,7 +53,7 @@ defmodule MingaEditor.Frontend.NativeTextCommitTest do
   test "a marked commit cannot edit a different owner after focus changes", %{tmp_dir: dir} do
     ctx = selected_file(dir)
     origin = displayed_document(ctx)
-    :sys.replace_state(ctx.editor, &focus_composer/1)
+    Call.replace_state(ctx.editor, &focus_composer/1)
     commit(ctx, origin, "日本")
     assert buffer_content(ctx) == "original"
     assert PromptBuffer.prompt_text(editor_state(ctx).workspace.agent_ui) == ""
@@ -83,7 +84,7 @@ defmodule MingaEditor.Frontend.NativeTextCommitTest do
   test "ordered committed text follows an open picker rather than replacing a hidden selection",
        %{tmp_dir: dir} do
     ctx = selected_file(dir)
-    :sys.replace_state(ctx.editor, &Commands.execute(&1, :find_file))
+    Call.replace_state(ctx.editor, &Commands.execute(&1, :find_file))
     query = picker_state(ctx).query
     commit(ctx, :ordered, "日本")
     assert picker_state(ctx).query == query <> "日本"
@@ -102,7 +103,7 @@ defmodule MingaEditor.Frontend.NativeTextCommitTest do
 
   test "ordered committed text follows the focused composer rather than the file", %{tmp_dir: dir} do
     ctx = selected_file(dir)
-    :sys.replace_state(ctx.editor, &focus_composer/1)
+    Call.replace_state(ctx.editor, &focus_composer/1)
     commit(ctx, :ordered, "日本")
     assert PromptBuffer.prompt_text(editor_state(ctx).workspace.agent_ui) == "日本"
     assert buffer_content(ctx) == "original"
@@ -154,7 +155,7 @@ defmodule MingaEditor.Frontend.NativeTextCommitTest do
 
     # Headless frontend does not acknowledge native text presentations. Admit
     # the actual rendered source lease before driving the marked text action.
-    :sys.replace_state(renderer, fn state ->
+    Call.replace_state(renderer, fn state ->
       rendered = state.resident_windows[window_id].render_cache.text_presentation
       assert rendered.presentation_id == presentation_id
       leases = TextPresentations.acknowledge(state.text_presentations, [rendered])

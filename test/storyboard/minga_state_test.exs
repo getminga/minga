@@ -8,6 +8,7 @@ defmodule Minga.Storyboard.MingaStateTest do
   import Minga.Test.Storyboard.Assertions
 
   alias Minga.Buffer.EditSource
+  alias Minga.Test.Call
   alias Minga.Test.EditorCase
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Model
@@ -291,7 +292,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       other_id = "other-modeline-goal"
       other = start_supervised!({Minga.Test.StubServer, []}, id: :other_modeline_goal)
 
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         {:ok, reviewed_entry} = Conversations.fetch(state, reviewed_id)
         reviewed_target = ConnectionTarget.new(reviewed_session, reviewed_id, nil, make_ref())
 
@@ -416,7 +417,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       alias MingaEditor.RenderModel.UI.EmptyStateBuilder
       alias MingaEditor.Shell.Traditional.NoticeWorkflow
 
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         NoticeWorkflow.publish(
           state,
           "Independent recovery",
@@ -447,7 +448,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       assert HoverPopup.copy_text(fresh) =~ "Notice and next steps: Independent recovery"
       assert {:modeline, {:notice, _}} = HoverPopup.link_at(fresh, 2)
 
-      :sys.replace_state(ctx.editor, &NoticeWorkflow.publish(&1, "Replacement recovery"))
+      Call.replace_state(ctx.editor, &NoticeWorkflow.publish(&1, "Replacement recovery"))
 
       session =
         Session.click(session, {:gui_action, {:hover_open_action, fresh.offer_id, {:link, 2}}})

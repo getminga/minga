@@ -4,6 +4,7 @@ defmodule Minga.SystemObserverTest do
   alias Minga.SystemObserver
   alias Minga.SystemObserver.ProcessSnapshot
   alias Minga.SystemObserver.RestartRecord
+  alias Minga.Test.Call
 
   defp unique_name, do: :"observer_#{System.unique_integer([:positive])}"
 
@@ -199,12 +200,12 @@ defmodule Minga.SystemObserverTest do
 
   defp poll_once(name) do
     send(name, :tick)
-    :sys.get_state(name)
+    Call.state(name)
     :ok
   end
 
   defp monitor_and_kill_as_supervisor(name, pid, supervisor_name) do
-    :sys.replace_state(name, fn state ->
+    Call.replace_state(name, fn state ->
       ref = Process.monitor(pid)
       Process.exit(pid, :kill)
       %{state | monitors: Map.put(state.monitors, ref, supervisor_name)}

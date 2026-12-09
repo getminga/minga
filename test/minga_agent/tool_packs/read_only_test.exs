@@ -1,6 +1,7 @@
 defmodule MingaAgent.ToolPacks.ReadOnlyTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Tool.Context, as: ToolContext
   alias MingaAgent.Tool.Executor
   alias MingaAgent.Tool.Registry
@@ -182,7 +183,7 @@ defmodule MingaAgent.ToolPacks.ReadOnlyTest do
         callback: fn _args -> {:ok, "existing"} end
       )
 
-    :sys.replace_state(table, fn ^table ->
+    Call.replace_state(table, fn ^table ->
       :ets.insert(table, {"grep", grep_owner})
       table
     end)

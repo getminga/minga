@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionProviderRegistryTest do
   use ExUnit.Case, async: false
 
   alias Minga.Extension.CodeLease
+  alias Minga.Test.Call
   alias MingaAgent.ProviderPacks.Native, as: NativeProviderPack
   alias MingaAgent.ProviderRegistry
   alias MingaAgent.Session
@@ -95,7 +96,7 @@ defmodule MingaAgent.SessionProviderRegistryTest do
     assert_receive {:DOWN, ^provider_ref, :process, ^provider, _reason}
 
     assert Session.get_provider(session) == nil
-    assert ProviderLifecycle.retry_timer(:sys.get_state(session).provider) == nil
+    assert ProviderLifecycle.retry_timer(Call.state(session).provider) == nil
     assert [] = CodeLease.active_leases(source: source, module: RegistryProvider)
 
     send(session, :start_provider)
@@ -139,7 +140,7 @@ defmodule MingaAgent.SessionProviderRegistryTest do
 
     assert_receive {:agent_event, ^session, {:error, "Agent provider crashed. Retrying in " <> _}}
 
-    {_timer_ref, token} = ProviderLifecycle.retry_timer(:sys.get_state(session).provider)
+    {_timer_ref, token} = ProviderLifecycle.retry_timer(Call.state(session).provider)
     assert :ok = ProviderRegistry.unregister_source(source)
 
     send(session, {:start_provider, token})

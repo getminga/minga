@@ -8,6 +8,7 @@ defmodule MingaAgent.StatusCommandTest do
 
   alias Minga.Config.Options
   alias Minga.Events
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaAgent.StatusCommand
 
@@ -99,7 +100,7 @@ defmodule MingaAgent.StatusCommandTest do
 
     assert_receive {:command_failed, first}
     # Make the same command eligible again without waiting for the production interval.
-    :sys.replace_state(ctx.command, &%{&1 | next_run_at_ms: nil})
+    Call.replace_state(ctx.command, &%{&1 | next_run_at_ms: nil})
     assert StatusCommand.content(context, ctx.command) == nil
     assert_receive {:command_failed, second}
     refute first == second

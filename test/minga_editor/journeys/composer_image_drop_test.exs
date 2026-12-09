@@ -11,6 +11,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   alias Minga.Config.Options
   alias Minga.Events.LogMessageEvent
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
   alias MingaAgent.DraftImages
   alias MingaEditor.Agent.ImageOpen
   alias MingaEditor.Agent.PromptBuffer
@@ -177,7 +178,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
         drop: %{id: 8, skipped: []}
       }
 
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         MingaEditor.Agent.DraftWorkflow.attach_images(state, attempt.owner, [image], attempt)
       end)
 
@@ -286,7 +287,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       File.rm!(shot)
       test = self()
 
-      :sys.replace_state(
+      Call.replace_state(
         ctx.editor,
         &tap(&1, fn _ -> Minga.Platform.Stub.notify_open_file(test) end)
       )
@@ -301,7 +302,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert {:ok, %{access: :read}} = File.stat(opened)
 
       # Clearing the draft deletes the copy.
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         Workflow.install_agent_ui(state, PromptBuffer.clear_input(state.workspace.agent_ui))
       end)
 
@@ -311,7 +312,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     test "Open that fails says why in a notice and a Warning line", %{editor_ctx: ctx, id: id} do
       test = self()
 
-      :sys.replace_state(
+      Call.replace_state(
         ctx.editor,
         &tap(&1, fn _ -> Minga.Platform.Stub.notify_open_file(test, {:error, "open exited"}) end)
       )
@@ -469,7 +470,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     {:ok, registry} = TextPresentations.activate(registry, 65_534, presentation_id)
     reader = TextPresentations.reader(registry)
 
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       %{state | render: Render.connect_renderer(state.render, state.render.renderer, reader)}
     end)
 

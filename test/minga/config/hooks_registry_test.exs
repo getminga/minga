@@ -3,6 +3,7 @@ defmodule Minga.Config.HooksRegistryTest do
 
   alias Minga.Config.Hooks
   alias Minga.Events
+  alias Minga.Test.Call
 
   defp start_registry(label) do
     name = :"#{label}_#{System.unique_integer([:positive])}"
@@ -45,7 +46,7 @@ defmodule Minga.Config.HooksRegistryTest do
       registry_b
     )
 
-    _ = :sys.get_state(hooks)
+    _ = Call.state(hooks)
     refute_receive {:hook_fired, ^buf, "/wrong.ex"}, 50
 
     Events.broadcast(

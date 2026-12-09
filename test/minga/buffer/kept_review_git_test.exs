@@ -10,6 +10,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
   alias Minga.Git.Repo
   alias Minga.Git.Stub, as: GitStub
   alias Minga.Git.System, as: GitSystem
+  alias Minga.Test.Call
 
   @moduletag timeout: 60_000
 
@@ -279,7 +280,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     git!(ctx.root, ["symbolic-ref", "HEAD", "refs/heads/alternate"])
     GitStub.set_branch(ctx.root, "alternate")
     refresh(ctx.repo, ctx.root)
-    assert %{kept_proof: {^worker, _, _, _, _, true}} = :sys.get_state(buffer)
+    assert %{kept_proof: {^worker, _, _, _, _, true}} = Call.state(buffer)
 
     send(worker, :publish_proof)
     assert_receive {:proof_without_match, _}

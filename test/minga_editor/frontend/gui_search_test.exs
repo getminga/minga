@@ -5,6 +5,7 @@ defmodule MingaEditor.Frontend.GUISearchTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Search.IndexGeneration
   alias Minga.Search.IndexOwner
+  alias Minga.Test.Call
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.Frontend.Protocol
@@ -923,7 +924,7 @@ defmodule MingaEditor.Frontend.GUISearchTest do
   end
 
   defp replace_active_buffer(ctx, buffer) do
-    :sys.replace_state(ctx.editor, fn editor_state ->
+    Call.replace_state(ctx.editor, fn editor_state ->
       buffers = Buffers.set_active_override(editor_state.workspace.buffers, buffer)
       %{editor_state | workspace: State.set_buffers(editor_state.workspace, buffers)}
     end)

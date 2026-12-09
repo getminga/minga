@@ -10,6 +10,7 @@ defmodule Minga.LSP.SyncServerTest do
   alias Minga.LSP.Client.OpenDocument
   alias Minga.LSP.ServerRegistry
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -251,7 +252,7 @@ defmodule Minga.LSP.SyncServerTest do
       revision = BufferProcess.version(buf)
 
       # Seed a pending full sync without a debounce timer that could flush independently.
-      :sys.replace_state(sync.name, fn state ->
+      Call.replace_state(sync.name, fn state ->
         %{state | pending_changes: Map.put(state.pending_changes, buf, {revision, :full_sync})}
       end)
 
@@ -452,7 +453,7 @@ defmodule Minga.LSP.SyncServerTest do
         :ok = :sys.resume(server)
       end
 
-      refute Map.has_key?(:sys.get_state(server).pending_changes, buf)
+      refute Map.has_key?(Call.state(server).pending_changes, buf)
       ref = :erlang.trace_delivered(server)
       assert_receive {:trace_delivered, ^server, ^ref}
       refute_received {:trace, ^server, :send, {:"$gen_cast", _message}, ^full}
@@ -480,13 +481,13 @@ defmodule Minga.LSP.SyncServerTest do
       SyncServer.put_clients(buf, [client], sync.table)
       _ref = monitor_client_in_sync_server(sync, buf, client)
 
-      :sys.replace_state(sync.name, fn state ->
+      Call.replace_state(sync.name, fn state ->
         %{state | pending_changes: Map.put(state.pending_changes, buf, {1, :full_sync})}
       end)
 
       restart_sync_server(sync)
 
-      state = :sys.get_state(sync.name)
+      state = Call.state(sync.name)
       assert state.pending_changes == %{}
       assert state.client_monitors == %{}
       assert state.debounce_timers == %{}
@@ -588,8 +589,8 @@ defmodule Minga.LSP.SyncServerTest do
   @spec flush_buffer(map(), pid()) :: term()
   defp flush_buffer(sync, buf) do
     # The buffer publishes its changes after it replies, so wait for it and then for the sync server.
-    :sys.get_state(buf)
-    :sys.get_state(sync.name)
+    Call.state(buf)
+    Call.state(sync.name)
     send(sync.name, {:flush_did_change, buf})
   end
 
@@ -760,7 +761,7 @@ defmodule Minga.LSP.SyncServerTest do
   defp monitor_client_in_sync_server(sync, buf, client) do
     parent = self()
 
-    :sys.replace_state(sync.name, fn state ->
+    Call.replace_state(sync.name, fn state ->
       ref = Process.monitor(client)
       send(parent, {:sync_server_monitor, ref})
       entry = {buf, client, {:test_server, "/test-root"}}
@@ -785,7 +786,7 @@ defmodule Minga.LSP.SyncServerTest do
   end
 
   defp sync_server(sync) do
-    :sys.get_state(sync.name)
+    Call.state(sync.name)
     :ok
   end
 

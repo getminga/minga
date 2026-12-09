@@ -9,6 +9,7 @@ defmodule Minga.Storyboard.RenderTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Test.Call
   alias Minga.Test.EditorCase
   alias Minga.Test.Storyboard.Inventory
   alias Minga.Test.Storyboard.QuestionProvider
@@ -214,7 +215,7 @@ defmodule Minga.Storyboard.RenderTest do
     editor = session.ctx.editor
     {row, col} = Minga.Buffer.cursor(buffer)
     help = SignatureHelp.from_response(signature_response(index), row + 1, col + 4)
-    :sys.replace_state(editor, &SignatureHelpWorkflow.show(&1, help))
+    Call.replace_state(editor, &SignatureHelpWorkflow.show(&1, help))
     MingaEditor.render(editor)
   end
 

@@ -15,13 +15,14 @@ defmodule Minga.Log.MessagesBufferTest do
   alias Minga.Buffer
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
+  alias Minga.Test.Call
 
   defp unique_tag(prefix) do
     "#{prefix}-#{System.unique_integer([:positive])}"
   end
 
   defp assert_messages_buffer_contains(tag) do
-    :sys.get_state(Minga.Log.MessagesBuffer)
+    Call.state(Minga.Log.MessagesBuffer)
     content = Buffer.content(Minga.Log.messages_buffer())
 
     assert String.contains?(content, tag),

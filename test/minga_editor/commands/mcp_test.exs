@@ -4,6 +4,7 @@ defmodule MingaEditor.Commands.MCPTest do
 
   alias Minga.Command.Registry
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias MingaEditor.Commands.MCP, as: MCPCommands
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effects.McpSetup, as: McpSetupEffect
@@ -85,7 +86,7 @@ defmodule MingaEditor.Commands.MCPTest do
         {json, 0}
       end
 
-      editor_state = :sys.get_state(ctx.editor)
+      editor_state = Call.state(ctx.editor)
 
       picker_context =
         Context.from_editor_state(editor_state, %{
@@ -116,7 +117,7 @@ defmodule MingaEditor.Commands.MCPTest do
     test "async_fetch/1 returns an error when minga-mcp fails" do
       fake_exe = write_fake_minga_mcp!()
       ctx = start_editor("hello")
-      editor_state = :sys.get_state(ctx.editor)
+      editor_state = Call.state(ctx.editor)
 
       runner = fn ^fake_exe, _args -> {"broken binary", 1} end
 
@@ -134,7 +135,7 @@ defmodule MingaEditor.Commands.MCPTest do
   describe "McpSetup effect and :mcp-setup command" do
     test ":mcp-setup opens the McpSetup picker asynchronously without blocking" do
       ctx = start_editor("hello")
-      state = :sys.get_state(ctx.editor)
+      state = Call.state(ctx.editor)
 
       next_state = MCPCommands.execute(state, :mcp_setup)
 
@@ -145,7 +146,7 @@ defmodule MingaEditor.Commands.MCPTest do
     test "apply_setup_outcome/2 publishes result and includes :mcp_server == :off notice when disabled" do
       options = start_supervised!({Options, name: nil})
       ctx = start_editor("hello", options_server: options)
-      state = :sys.get_state(ctx.editor)
+      state = Call.state(ctx.editor)
 
       report = %{
         "ok" => true,
@@ -208,7 +209,7 @@ defmodule MingaEditor.Commands.MCPTest do
         label: "omp (user)"
       }
 
-      state = :sys.get_state(ctx.editor)
+      state = Call.state(ctx.editor)
       scheduled_state = McpSetupSource.on_select(item, state)
       assert scheduled_state.shell_runtime.state.notice.message =~ "Connecting omp (user)"
 
@@ -231,7 +232,7 @@ defmodule MingaEditor.Commands.MCPTest do
     test "run_doctor/2 schedules doctor effect and displays output in *Help* buffer" do
       fake_exe = write_fake_minga_mcp!()
       ctx = start_editor("hello")
-      state = :sys.get_state(ctx.editor)
+      state = Call.state(ctx.editor)
 
       runner = fn ^fake_exe, ["doctor"] ->
         {"Minga MCP Doctor\n\n[ok] config :mcp_server = read_only\n", 0}
@@ -249,7 +250,7 @@ defmodule MingaEditor.Commands.MCPTest do
 
     test "PickerUI.open/3 with McpSetup opens without crashing even when scheduler is nil" do
       ctx = start_editor("hello")
-      state = %{:sys.get_state(ctx.editor) | effect_scheduler: nil}
+      state = %{Call.state(ctx.editor) | effect_scheduler: nil}
       opened = PickerUI.open(state, McpSetupSource)
       assert {:picker, %{picker_ui: %{source: McpSetupSource}}} = opened.shell_runtime.state.modal
     end

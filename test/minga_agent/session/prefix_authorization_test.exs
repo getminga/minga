@@ -5,6 +5,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   alias Minga.Config.Advice
   alias Minga.Config.Options
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Test.Call
   alias MingaAgent.ProjectView
   alias MingaAgent.Credentials
   alias MingaAgent.DraftAttachment
@@ -694,7 +695,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
           provider_opts: [project_root: folder, working_folder: working_folder]
         )
 
-      assert :sys.get_state(Session.get_provider(session)).project_root == folder
+      assert Call.state(Session.get_provider(session)).project_root == folder
       assert :ok = Session.send_prompt(session, "work on lib/other.ex")
       await_done(session, context.tool)
 
@@ -916,7 +917,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
       # A save keeps the conversation's folder, not the folder of the session that shows it.
       send(session, :save_session)
-      :sys.get_state(session)
+      Call.state(session)
       assert stored_folder(context, record) == %{"kind" => "folder", "root" => context.folder}
     end
 
@@ -933,7 +934,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
                Session.send_prompt(elsewhere, "read it")
 
       send(elsewhere, :save_session)
-      :sys.get_state(elsewhere)
+      Call.state(elsewhere)
       assert :ok = stop_supervised!({:session, context.suffix})
 
       # The session that could only show it wrote nothing into its record.
@@ -1029,7 +1030,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       assert :ok = Session.load_session(session, record)
 
       send(session, :save_session)
-      :sys.get_state(session)
+      Call.state(session)
       assert stored_folder(context, record) == %{"kind" => "folder", "root" => context.folder}
     end
 
@@ -1056,7 +1057,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       # This save is a real write: the conversation continues here, so its record is this session's to keep.
       rewrite_record(context, record, &Map.delete(&1, "working_folder"))
       send(session, :save_session)
-      :sys.get_state(session)
+      Call.state(session)
       assert stored_folder(context, record) == %{"kind" => "folder", "root" => context.folder}
     end
 
@@ -1072,7 +1073,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
       # The folder came from the instructions the conversation ran with.
       # The restore itself writes it into the record, before any prompt, so the next restore reads the entry.
-      :sys.get_state(session)
+      Call.state(session)
       assert stored_folder(context, record) == %{"kind" => "folder", "root" => context.folder}
 
       assert :ok = Session.send_prompt(session, "read lib/other.ex")
@@ -1110,7 +1111,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       # Read from the captured instructions alone, the folder is the real one, so it continues here.
       refute read_only_line?(session)
       send(session, :save_session)
-      :sys.get_state(session)
+      Call.state(session)
       assert stored_folder(context, record) == %{"kind" => "folder", "root" => context.folder}
     end
 
@@ -1173,7 +1174,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       assert {:error, {:conversation_read_only, ^line}} = Session.send_prompt(session, "continue")
 
       send(session, :save_session)
-      :sys.get_state(session)
+      Call.state(session)
       assert stored_folder(context, record) == %{"kind" => "folder", "root" => context.folder}
 
       # A second restore of the same record has nothing new to say.
@@ -1212,7 +1213,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
       assert line in system_lines(session)
       send(session, :save_session)
-      :sys.get_state(session)
+      Call.state(session)
       assert stored_folder(context, record) == %{"kind" => "none"}
     end
   end
@@ -2245,7 +2246,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     try do
       File.write!(context.store_dir, "snapshot writes are unavailable")
-      assert :ok = GenServer.call(session, completion)
+      assert :ok = Call.call(session, completion)
     after
       File.rm!(context.store_dir)
       File.rename!(backup, context.store_dir)
@@ -2264,7 +2265,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     conflicting = %{change | path: path <> ".other"}
 
     assert {:error, {:tool_outcome_persistence_failed, :file_change_identity_conflict}} =
-             GenServer.call(
+             Call.call(
                session,
                {:complete_tool_effect, request, checkpoint, call_id, message, conflicting}
              )

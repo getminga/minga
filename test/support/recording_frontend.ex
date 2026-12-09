@@ -7,6 +7,7 @@ defmodule Minga.Test.RecordingFrontend do
 
   @behaviour MingaEditor.Frontend.Adapter
 
+  alias Minga.Test.Call
   alias MingaEditor.Frontend.Capabilities
 
   @type start_opt ::
@@ -40,37 +41,37 @@ defmodule Minga.Test.RecordingFrontend do
   @impl MingaEditor.Frontend.Adapter
   @spec subscribe(GenServer.server()) :: :ok
   def subscribe(server) do
-    GenServer.call(server, {:subscribe, self()})
+    Call.call(server, {:subscribe, self()})
   end
 
   @impl MingaEditor.Frontend.Adapter
   @spec terminal_size(GenServer.server()) :: {pos_integer(), pos_integer()}
   def terminal_size(server) do
-    GenServer.call(server, :terminal_size)
+    Call.call(server, :terminal_size)
   end
 
   @impl MingaEditor.Frontend.Adapter
   @spec ready?(GenServer.server()) :: boolean()
   def ready?(server) do
-    GenServer.call(server, :ready?)
+    Call.call(server, :ready?)
   end
 
   @impl MingaEditor.Frontend.Adapter
   @spec capabilities(GenServer.server()) :: Capabilities.t()
   def capabilities(server) do
-    GenServer.call(server, :capabilities)
+    Call.call(server, :capabilities)
   end
 
   @doc "Returns all commands recorded so far in receive order."
   @spec commands(GenServer.server()) :: [binary()]
   def commands(server) do
-    GenServer.call(server, :commands)
+    Call.call(server, :commands)
   end
 
   @doc "Clears recorded commands."
   @spec reset(GenServer.server()) :: :ok
   def reset(server) do
-    GenServer.call(server, :reset)
+    Call.call(server, :reset)
   end
 
   @impl GenServer

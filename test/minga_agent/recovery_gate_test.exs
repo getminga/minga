@@ -9,6 +9,7 @@ defmodule MingaAgent.RecoveryGateTest do
 
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Test.Call
   alias Minga.Test.RecoveryCorpusProvider, as: CorpusProvider
 
   describe "compaction after a multi-tool turn" do
@@ -109,14 +110,14 @@ defmodule MingaAgent.RecoveryGateTest do
 
       assert :ok = Session.abort(session)
       assert_receive {:recovery_provider_abort, ^provider}
-      :sys.get_state(session)
+      Call.state(session)
       status_after_abort = Session.status(session)
       assert status_after_abort == :idle
 
       # The provider now emits the rest of the aborted turn, still tagged with its request.
       CorpusProvider.release(provider)
-      :sys.get_state(provider)
-      :sys.get_state(session)
+      Call.state(provider)
+      Call.state(session)
 
       assert Session.status(session) == status_after_abort
       refute Enum.any?(Session.messages(session), &(inspect(&1) =~ "late output"))
@@ -208,7 +209,7 @@ defmodule MingaAgent.RecoveryGateTest do
 
       assert is_pid(Session.get_provider(session_2))
 
-      state = :sys.get_state(session_2)
+      state = Call.state(session_2)
       assert state.continuation.revision > 0
       assert state.continuation.active_request == nil
     end
@@ -280,20 +281,20 @@ defmodule MingaAgent.RecoveryGateTest do
 
       session = start_subscribed_session(CorpusProvider, provider_opts)
 
-      state_before = :sys.get_state(session)
+      state_before = Call.state(session)
       rev_before = state_before.continuation.revision
 
       assert :ok = Session.send_prompt(session, "first", :infinity)
       assert_receive {:agent_event, _, {:status_changed, :idle}}
 
-      state_mid = :sys.get_state(session)
+      state_mid = Call.state(session)
       rev_mid = state_mid.continuation.revision
       assert rev_mid > rev_before
 
       assert :ok = Session.send_prompt(session, "second", :infinity)
       assert_receive {:agent_event, _, {:status_changed, :idle}}
 
-      state_after = :sys.get_state(session)
+      state_after = Call.state(session)
       rev_after = state_after.continuation.revision
       assert rev_after > rev_mid
 

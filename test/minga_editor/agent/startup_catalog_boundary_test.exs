@@ -4,6 +4,7 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
 
   alias LLMDB.Catalog
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Test.Call
   alias MingaAgent.ModelCatalog
   alias Minga.Test.TempDir
   alias MingaEditor.Agent.CatalogStartup
@@ -126,7 +127,7 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
 
     # Keep the first load held until the concurrent request reaches its owner.
     waiter = :gen_server.send_request(ModelCatalog, :load)
-    _ = :sys.get_state(ModelCatalog)
+    _ = Call.state(ModelCatalog)
     assert Task.Supervisor.children(tasks) == [loader]
     send(loader, :finish_load)
 
@@ -221,13 +222,13 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
 
   @spec hold_catalog_load(pid()) :: :ok
   defp hold_catalog_load(tasks) do
-    original = :sys.get_state(ModelCatalog)
+    original = Call.state(ModelCatalog)
     test = self()
     saved = Catalog.get()
     Catalog.clear!()
 
     on_exit(fn ->
-      :sys.replace_state(ModelCatalog, fn state ->
+      Call.replace_state(ModelCatalog, fn state ->
         %{state | loader: original.loader, task_supervisor: original.task_supervisor}
       end)
 
@@ -235,7 +236,7 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
     end)
 
     # Keep the real catalog owner and suspend only the load.
-    :sys.replace_state(ModelCatalog, fn state ->
+    Call.replace_state(ModelCatalog, fn state ->
       loader = fn ->
         send(test, {:catalog_loading, self()})
         receive do: (:finish_load -> :ok)

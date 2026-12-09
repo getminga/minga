@@ -6,6 +6,7 @@ defmodule MingaEditor.PickerUITest do
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Test.Call
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
@@ -459,7 +460,7 @@ defmodule MingaEditor.PickerUITest do
 
   @spec flush_file_visits() :: [String.t()]
   defp flush_file_visits do
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     Project.recent_files()
   end
 
@@ -473,20 +474,20 @@ defmodule MingaEditor.PickerUITest do
                       %Minga.Events.ProjectRebuiltEvent{root: ^path}}
     end
 
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     Project.snapshot()
   end
 
   @spec restore_project(Minga.Project.WorkspaceSnapshot.t() | nil) :: :ok
   defp restore_project(nil) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     :ok
   end
 
   defp restore_project(%Minga.Project.WorkspaceSnapshot{root: root}) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     _ = Project.activate(root)
     :ok
   end

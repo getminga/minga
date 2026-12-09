@@ -3,6 +3,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
 
   alias Minga.Buffer
   alias Minga.Buffer.{EditSource, Provenance, UndoHistory}
+  alias Minga.Test.Call
   alias MingaEditor.RenderPipeline.{Intent, TestHelpers, WindowIntent}
   alias MingaEditor.Renderer.{BufferChanges, RenderWindow, SourceAuthorship, State, WindowCache}
   alias MingaEditor.Shell.Traditional.ClickRegions
@@ -74,7 +75,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
 
     # Simulate history bookkeeping getting one byte ahead of the document without changing its lease.
     # The append must run the actual install_document recovery, not an explicit cache reset.
-    :sys.replace_state(buffer, fn state ->
+    Call.replace_state(buffer, fn state ->
       history = state.undo_history
 
       provenance =

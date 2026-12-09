@@ -10,6 +10,7 @@ defmodule MingaEditor.Input.PlatformKeysTest do
   alias Minga.Buffer
   alias Minga.Config.Options
   alias Minga.Events
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -51,7 +52,7 @@ defmodule MingaEditor.Input.PlatformKeysTest do
         refute Buffer.dirty?(ctx.buffer)
 
         # One press is one save: in the CUA profile the Editor scope binds ⌘S too, and only one of the two may run.
-        :sys.get_state(ctx.editor)
+        Call.state(ctx.editor)
         refute_received {:minga_event, :buffer_saved, _event}
       end
     end

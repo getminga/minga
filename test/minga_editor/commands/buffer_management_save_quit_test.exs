@@ -11,6 +11,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   alias Minga.Frontend.WaitRequests
   alias Minga.Session.ControllableSwapBackend
   alias Minga.Session.Swap
+  alias Minga.Test.Call
   alias MingaAgent.ProjectView
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.UIState
@@ -90,14 +91,14 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
     quit = fn state -> BufferManagement.execute(state, :quit_all) end
 
-    :sys.replace_state(ctx.editor, quit)
+    Call.replace_state(ctx.editor, quit)
     assert notice_message(ctx) =~ "File tree operation in progress"
     assert active_window_id(ctx) == chat
     refute_received {:shutdown, 0}
 
     send(worker, {:release_effect, :file_tree_busy})
     assert_receive {:effect_applied, :file_tree_busy, {:completed, []}}
-    :sys.replace_state(ctx.editor, quit)
+    Call.replace_state(ctx.editor, quit)
     assert_receive {:shutdown, 0}
   end
 
@@ -195,7 +196,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     refute_received {:shutdown, 0}
 
     send(ctx.editor, {:lsp_format_timeout, ref})
-    :sys.get_state(ctx.editor)
+    Call.state(ctx.editor)
 
     assert_receive {:shutdown, 0}
     assert File.read!(path) == " editedfile"
@@ -225,7 +226,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     refute_received {:shutdown, 0}
 
     send(ctx.editor, {:lsp_response, ref, {:ok, []}})
-    :sys.get_state(ctx.editor)
+    Call.state(ctx.editor)
 
     assert_receive {:shutdown, 0}
     assert File.read!(path) == " editedfile"
@@ -254,7 +255,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert {:split, _, _, _, _} = editor_state(ctx).workspace.windows.tree
 
     send(ctx.editor, {:lsp_format_timeout, ref})
-    :sys.get_state(ctx.editor)
+    Call.state(ctx.editor)
 
     assert File.read!(first_path) == " editedfirst"
     assert {:leaf, _only} = editor_state(ctx).workspace.windows.tree
@@ -290,7 +291,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert active_buffer(ctx) == c_buffer
 
     send(ctx.editor, {:lsp_format_timeout, ref})
-    :sys.get_state(ctx.editor)
+    Call.state(ctx.editor)
 
     assert File.read!(first_path) == " editedfirst"
     assert {:split, _, _, _, _} = editor_state(ctx).workspace.windows.tree
@@ -320,7 +321,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     open_conversation(ctx, "task-b")
     chat = active_window_id(ctx)
     send(ctx.editor, {:lsp_format_timeout, ref})
-    :sys.get_state(ctx.editor)
+    Call.state(ctx.editor)
 
     assert File.read!(first_path) == " editedfirst"
     state = editor_state(ctx)
@@ -1223,7 +1224,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
       assert MingaEditor.Target.resolve(state, target.(generation + 1, "Cancel")) ==
                {:error, :stale_generation}
 
-      :sys.replace_state(ctx.editor, fn _ -> state end)
+      Call.replace_state(ctx.editor, fn _ -> state end)
       send(ctx.editor, {:minga_input, {:gui_action, target.(generation + 1, "Discard and quit")}})
       assert %QuitPrompt{} = pending_quit(ctx)
 
@@ -1341,7 +1342,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   defp put_inactive_file_tab(ctx, buffer, label) do
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       tb = state.shell_runtime.state.tab_bar
       {tb, tab} = TabBar.insert(tb, :file, label)
 
@@ -1359,7 +1360,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   defp track_working_task(ctx) do
     session = start_supervised!({Minga.Test.StubServer, []})
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       state
       |> TaskWorkflow.follow(session, session_id: "parser-task", title: "Fix the parser")
       |> TaskWorkflow.observe(session, {:status_changed, :thinking})
@@ -1367,7 +1368,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   defp open_conversation(ctx, id) do
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       entry = Conversation.new(id, UIState.new(), state.workspace.file_tree.project_root)
       state |> Conversations.open(entry) |> Conversations.open_in_split(id)
     end)
@@ -1468,7 +1469,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   # gt / gT retired with tabs (docs/design/keys.md); the tab commands stay reachable by name.
   defp run_command(%{editor: editor}, name) do
     send(editor, {:minga_input, {:gui_action, {:execute_command, name}}})
-    :sys.get_state(editor)
+    Call.state(editor)
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)

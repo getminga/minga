@@ -4,6 +4,7 @@ defmodule Minga.Parser.ManagerRegistryTest do
   alias Minga.Buffer.SyncSnapshot
   alias Minga.Parser.BufferConfig
   alias Minga.Parser.Manager
+  alias Minga.Test.Call
 
   setup do
     name = Module.concat(__MODULE__, "Server#{System.unique_integer([:positive])}")
@@ -53,7 +54,7 @@ defmodule Minga.Parser.ManagerRegistryTest do
     assert Manager.buffer_id(buffer, server) == nil
     assert Minga.Parser.Worker.resolve_buffer(id, server) == nil
     assert :ok = Manager.request_parse(buffer, server)
-    assert :sys.get_state(server)
+    assert Call.state(server)
   end
 
   test "buffer monitors are idempotent, reference-aware, and removed on unregister", %{
@@ -65,7 +66,7 @@ defmodule Minga.Parser.ManagerRegistryTest do
     assert monitored?(server, buffer)
 
     send(server, {:DOWN, make_ref(), :process, buffer, :fake})
-    :sys.get_state(server)
+    Call.state(server)
     assert Manager.buffer_id(buffer, server) == id
 
     assert :ok = Manager.unregister_buffer(buffer, server)
@@ -88,7 +89,7 @@ defmodule Minga.Parser.ManagerRegistryTest do
        }}
     )
 
-    :sys.get_state(server)
+    Call.state(server)
     assert Manager.buffer_id(unknown, server) == nil
   end
 

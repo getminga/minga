@@ -17,6 +17,7 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
   alias Minga.LSP.Client
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.DocumentSyncedEvent
+  alias Minga.Test.Call
   alias Minga.Test.MockLSPServer
 
   @uri "file:///tmp/document-synced.ex"
@@ -80,7 +81,7 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
       Client.did_open(client, "file:///tmp/unbound.ex", "elixir", "unbound\n")
       Client.did_change(client, "file:///tmp/unbound.ex", "changed\n")
 
-      :sys.get_state(client)
+      Call.state(client)
       refute_received {:minga_event, :lsp_document_synced, _event}
 
       assert document_events(transcript(client), @uri) == [
@@ -129,7 +130,7 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
 
       # A buffer the server holds no document for is announced by nothing.
       Client.announce_document(client, spawn(fn -> :ok end))
-      :sys.get_state(client)
+      Call.state(client)
       refute_received {:minga_event, :lsp_document_synced, _event}
 
       assert document_events(transcript(client), @uri) == [

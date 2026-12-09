@@ -24,6 +24,10 @@ defmodule Minga.Test.HeadlessPort do
   alias Minga.Test.GUIWindowDecoder
   alias MingaEditor.Frontend.Protocol
 
+  # Benchmarks and other scripts use this module outside the test suite, so it sets its own call timeout instead of
+  # reading the suite's through `Minga.Test.Call`; a short one fails a correct test on a busy machine.
+  @call_timeout 30_000
+
   @op_begin_frame Opcodes.begin_frame()
   @op_commit_frame Opcodes.commit_frame()
   @op_set_title Opcodes.set_title()
@@ -154,7 +158,7 @@ defmodule Minga.Test.HeadlessPort do
   @doc "Admits one lifecycle command for editor integration tests."
   @spec send_lifecycle_command(GenServer.server(), binary()) :: :accepted
   def send_lifecycle_command(server, command) when is_binary(command) do
-    GenServer.call(server, {:send_lifecycle_command, command})
+    GenServer.call(server, {:send_lifecycle_command, command}, @call_timeout)
   end
 
   @doc "Submits commands through the production begin/commit transaction gate."
@@ -175,34 +179,34 @@ defmodule Minga.Test.HeadlessPort do
 
   @doc "Returns observed decoder/apply transaction state for production-gate tests."
   @spec production_state(GenServer.server()) :: map()
-  def production_state(server), do: GenServer.call(server, :production_state)
+  def production_state(server), do: GenServer.call(server, :production_state, @call_timeout)
 
   @doc "Subscribes the calling process to receive input events."
   @impl MingaEditor.Frontend.Adapter
   @spec subscribe(GenServer.server()) :: :ok
   def subscribe(server) do
-    GenServer.call(server, {:subscribe, self()})
+    GenServer.call(server, {:subscribe, self()}, @call_timeout)
   end
 
   @doc "Returns the screen dimensions as `{width, height}`."
   @impl MingaEditor.Frontend.Adapter
   @spec terminal_size(GenServer.server()) :: {pos_integer(), pos_integer()} | nil
   def terminal_size(server) do
-    GenServer.call(server, :terminal_size)
+    GenServer.call(server, :terminal_size, @call_timeout)
   end
 
   @doc "Returns whether the headless port is ready (always true)."
   @impl MingaEditor.Frontend.Adapter
   @spec ready?(GenServer.server()) :: boolean()
   def ready?(server) do
-    GenServer.call(server, :ready?)
+    GenServer.call(server, :ready?, @call_timeout)
   end
 
   @doc "Returns default headless capabilities."
   @impl MingaEditor.Frontend.Adapter
   @spec capabilities(GenServer.server()) :: MingaEditor.Frontend.Capabilities.t()
   def capabilities(server) do
-    GenServer.call(server, :capabilities)
+    GenServer.call(server, :capabilities, @call_timeout)
   end
 
   # ── Screen query API ────────────────────────────────────────────────────────
@@ -210,7 +214,7 @@ defmodule Minga.Test.HeadlessPort do
   @doc "Returns the screen as a list of strings (one per row)."
   @spec get_screen_text(GenServer.server()) :: [String.t()]
   def get_screen_text(server) do
-    GenServer.call(server, :get_screen_text)
+    GenServer.call(server, :get_screen_text, @call_timeout)
   end
 
   @doc """
@@ -220,7 +224,7 @@ defmodule Minga.Test.HeadlessPort do
   """
   @spec packets(GenServer.server()) :: [binary()]
   def packets(server) do
-    case GenServer.call(server, :packets) do
+    case GenServer.call(server, :packets, @call_timeout) do
       {:ok, packets} -> packets
       :not_recording -> raise ArgumentError, "start the headless port with record_packets: true"
     end
@@ -229,59 +233,59 @@ defmodule Minga.Test.HeadlessPort do
   @doc "Returns the full screen snapshot."
   @spec get_screen(GenServer.server()) :: screen()
   def get_screen(server) do
-    GenServer.call(server, :get_screen)
+    GenServer.call(server, :get_screen, @call_timeout)
   end
 
   @doc "Returns the decoded Agent chat from the latest committed frame."
   @spec agent_chat(GenServer.server()) :: map() | nil
-  def agent_chat(server), do: GenServer.call(server, :agent_chat)
+  def agent_chat(server), do: GenServer.call(server, :agent_chat, @call_timeout)
 
   @doc "Returns the decoded file tree (rows, selection, focus) from the latest committed frame."
   @spec file_tree(GenServer.server()) :: map() | nil
-  def file_tree(server), do: GenServer.call(server, :file_tree)
+  def file_tree(server), do: GenServer.call(server, :file_tree, @call_timeout)
 
   @doc "Returns the decoded minibuffer (visibility, prompt, input) from the latest committed frame."
   @spec minibuffer(GenServer.server()) :: map() | nil
-  def minibuffer(server), do: GenServer.call(server, :minibuffer)
+  def minibuffer(server), do: GenServer.call(server, :minibuffer, @call_timeout)
 
   @doc "Returns the retained decoded wire state for one window."
   @spec window(GenServer.server(), non_neg_integer()) :: map() | nil
-  def window(server, id), do: GenServer.call(server, {:window, id})
+  def window(server, id), do: GenServer.call(server, {:window, id}, @call_timeout)
 
   @doc "Returns just the text of a specific row."
   @spec get_row_text(GenServer.server(), non_neg_integer()) :: String.t()
   def get_row_text(server, row) do
-    GenServer.call(server, {:get_row_text, row})
+    GenServer.call(server, {:get_row_text, row}, @call_timeout)
   end
 
   @doc "Returns the cursor position from the last render."
   @spec get_cursor(GenServer.server()) :: {non_neg_integer(), non_neg_integer()}
   def get_cursor(server) do
-    GenServer.call(server, :get_cursor)
+    GenServer.call(server, :get_cursor, @call_timeout)
   end
 
   @doc "Returns the current cursor shape."
   @spec get_cursor_shape(GenServer.server()) :: Protocol.cursor_shape()
   def get_cursor_shape(server) do
-    GenServer.call(server, :get_cursor_shape)
+    GenServer.call(server, :get_cursor_shape, @call_timeout)
   end
 
   @doc "Returns the cell at a given row and col."
   @spec get_cell(GenServer.server(), non_neg_integer(), non_neg_integer()) :: cell()
   def get_cell(server, row, col) do
-    GenServer.call(server, {:get_cell, row, col})
+    GenServer.call(server, {:get_cell, row, col}, @call_timeout)
   end
 
   @doc "Resizes the headless port grid to new dimensions."
   @spec resize(GenServer.server(), pos_integer(), pos_integer()) :: :ok
   def resize(server, width, height) do
-    GenServer.call(server, {:resize, width, height})
+    GenServer.call(server, {:resize, width, height}, @call_timeout)
   end
 
   @doc "Returns the total number of completed frames (commit_frame count)."
   @spec frame_count(GenServer.server()) :: non_neg_integer()
   def frame_count(server) do
-    GenServer.call(server, :frame_count)
+    GenServer.call(server, :frame_count, @call_timeout)
   end
 
   @doc """
@@ -304,7 +308,7 @@ defmodule Minga.Test.HeadlessPort do
   @spec prepare_await(GenServer.server(), non_neg_integer() | nil) :: reference()
   def prepare_await(server, input_seq \\ nil) do
     ref = make_ref()
-    :ok = GenServer.call(server, {:wait_for_frame, self(), ref, input_seq})
+    :ok = GenServer.call(server, {:wait_for_frame, self(), ref, input_seq}, @call_timeout)
     ref
   end
 
@@ -332,7 +336,7 @@ defmodule Minga.Test.HeadlessPort do
   """
   @spec cancel_await(GenServer.server(), reference()) :: :ok
   def cancel_await(server, ref) do
-    :ok = GenServer.call(server, {:cancel_wait_for_frame, ref})
+    :ok = GenServer.call(server, {:cancel_wait_for_frame, ref}, @call_timeout)
 
     receive do
       {:frame_ready, ^ref, _snapshot} -> :ok
@@ -344,7 +348,7 @@ defmodule Minga.Test.HeadlessPort do
   @doc "Resets the screen to blank state."
   @spec reset(GenServer.server()) :: :ok
   def reset(server) do
-    GenServer.call(server, :reset)
+    GenServer.call(server, :reset, @call_timeout)
   end
 
   # ── GenServer Callbacks ─────────────────────────────────────────────────────

@@ -8,6 +8,7 @@ defmodule MingaEditor.MCP.ServerTest do
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
   alias Minga.Runtime.Supervisor, as: RuntimeSupervisor
+  alias Minga.Test.Call
   alias MingaEditor.Commands.MCP, as: MCPCommands
   alias MingaEditor.GenerationSupervisor
   alias MingaEditor.MCP.Connection
@@ -275,8 +276,8 @@ defmodule MingaEditor.MCP.ServerTest do
       %{editor: editor, mcp_server: mcp_server, info: info} = start_mcp_generation!(ctx)
 
       # Ensure editor received :mcp_server_started and status bar shows MCP
-      _ = :sys.get_state(editor)
-      %MingaEditor.State{} = editor_state = :sys.get_state(editor)
+      _ = Call.state(editor)
+      %MingaEditor.State{} = editor_state = Call.state(editor)
       assert %{pid: ^mcp_server, mode: :read_only} = editor_state.session.mcp_server
 
       status_data = StatusBarData.from_state(editor_state)
@@ -964,8 +965,8 @@ defmodule MingaEditor.MCP.ServerTest do
 
       assert info.status == :active
       assert info.identity.mode == :read_only
-      assert :sys.get_state(editor).frontend.rendering == :disabled
-      assert :sys.get_state(editor).frontend.port_manager == nil
+      assert Call.state(editor).frontend.rendering == :disabled
+      assert Call.state(editor).frontend.port_manager == nil
 
       # Verify open_location (triggers Renderer.render_or_async) does NOT crash with :noproc
       {sock, %{"type" => "hello_ok", "ok" => true}} =

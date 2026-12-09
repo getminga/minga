@@ -5,6 +5,7 @@ defmodule Minga.Git.BufferTest do
   alias Minga.Git
   alias Minga.Git.Buffer, as: GitBuffer
   alias Minga.Git.Stub, as: GitStub
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -27,7 +28,7 @@ defmodule Minga.Git.BufferTest do
         {GitBuffer, git_root: root, file_path: file_path, initial_content: conflict_content()}
       )
 
-    refute Map.has_key?(:sys.get_state(pid), :conflicts)
+    refute Map.has_key?(Call.state(pid), :conflicts)
   end
 
   test "sync_tracked_buffer returns after diff state is updated", %{

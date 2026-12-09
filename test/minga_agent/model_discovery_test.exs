@@ -1,6 +1,7 @@
 defmodule MingaAgent.ModelDiscoveryTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.CodexModels
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.InferenceRouteRegistry
@@ -60,7 +61,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     Task.shutdown(waiter, :brutal_kill)
     ModelDiscovery.request(parent)
     ModelDiscovery.request(other)
-    :sys.get_state(ModelDiscovery)
+    Call.state(ModelDiscovery)
     refute_received {:apple_probe, _duplicate}
 
     send(probe, :finish)

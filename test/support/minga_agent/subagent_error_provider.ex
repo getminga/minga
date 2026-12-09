@@ -5,6 +5,7 @@ defmodule Minga.Test.SubagentErrorProvider do
 
   use GenServer
 
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias Minga.Test.ProviderRequest
   alias MingaAgent.Session.Request
@@ -17,15 +18,15 @@ defmodule Minga.Test.SubagentErrorProvider do
 
   @spec send_prompt(GenServer.server(), Request.t()) :: :ok
   @impl MingaAgent.Provider
-  def send_prompt(pid, request), do: GenServer.call(pid, {:prompt, request})
+  def send_prompt(pid, request), do: Call.call(pid, {:prompt, request})
 
   @spec abort(GenServer.server(), String.t()) :: :ok
   @impl MingaAgent.Provider
-  def abort(pid, _request_id), do: GenServer.call(pid, :abort)
+  def abort(pid, _request_id), do: Call.call(pid, :abort)
 
   @spec new_session(GenServer.server()) :: :ok
   @impl MingaAgent.Provider
-  def new_session(pid), do: GenServer.call(pid, :new_session)
+  def new_session(pid), do: Call.call(pid, :new_session)
 
   @spec get_state(GenServer.server()) :: {:ok, map()}
   @impl MingaAgent.Provider

@@ -7,6 +7,7 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
 
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Test.Call
   alias Minga.Test.TranscriptFixture
   alias Minga.Test.TranscriptSyncDriver
   alias MingaAgent.Session
@@ -35,7 +36,7 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
     assert {:assistant, "First answer"} in Session.messages(session)
 
     Session.add_system_message(session, "Arrived while busy")
-    :sys.get_state(session)
+    Call.state(session)
     :ok = :sys.suspend(session)
     :erlang.trace(session, true, [:receive, {:tracer, self()}])
 

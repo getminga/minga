@@ -4,6 +4,7 @@ defmodule MingaAgent.Session.ContextReservationTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias MingaAgent.Compaction
   alias MingaAgent.ProjectView
   alias MingaAgent.WorkingFolder
@@ -85,8 +86,8 @@ defmodule MingaAgent.Session.ContextReservationTest do
     # The turn has ended, so once the provider and then the session have handled everything sent to them,
     # nothing is left that could settle the task a second time.
     assert Session.editor_snapshot(session).status == :idle
-    :sys.get_state(Session.get_provider(session))
-    :sys.get_state(session)
+    Call.state(Session.get_provider(session))
+    Call.state(session)
     refute_received {:task_turn_completed, ^session, "handle", _id, _result}
   end
 
@@ -128,7 +129,7 @@ defmodule MingaAgent.Session.ContextReservationTest do
 
     # Stop settles the held turn before it returns, so the session is idle and has asked for no resumed request.
     assert Session.editor_snapshot(session).status == :idle
-    :sys.get_state(Session.get_provider(session))
+    Call.state(Session.get_provider(session))
     refute_received {:transport_request, 3, _messages, _options}
     assert File.read!(Path.join(context.project, "effect.txt")) == "written\n"
   end
@@ -151,10 +152,10 @@ defmodule MingaAgent.Session.ContextReservationTest do
              JobOwner.start_background(owner, record, process_backend: __MODULE__.InstantBackend)
 
     assert_receive {:job_settling, ^session, _job_id}
-    :sys.get_state(session)
+    Call.state(session)
     refute_received {:transport_request, 3, _messages, _options}
 
-    %{compaction: %{task: summary_task}} = :sys.get_state(session)
+    %{compaction: %{task: summary_task}} = Call.state(session)
     send(summary_task.pid, :release_transport)
 
     # The compaction is installed and the task resumes; the notice is delivered once afterwards.
@@ -194,13 +195,13 @@ defmodule MingaAgent.Session.ContextReservationTest do
 
   # The fixture transport waits in the provider's task for this message.
   defp send_release(session) do
-    %{execution: %{task: task}} = :sys.get_state(Session.get_provider(session))
+    %{execution: %{task: task}} = Call.state(Session.get_provider(session))
     send(task.pid, :release_transport)
   end
 
   # Leaves almost no room, so the request after the first tool round passes the threshold.
   defp leave_no_room(context, session) do
-    window = :sys.get_state(session).model_selection.policy.limits.context
+    window = Call.state(session).model_selection.policy.limits.context
 
     assert {:ok, _} =
              Options.set(context.options_name, :agent_compaction_reserve_tokens, window - 50)

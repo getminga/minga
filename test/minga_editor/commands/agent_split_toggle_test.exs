@@ -1,6 +1,7 @@
 defmodule MingaEditor.Commands.AgentSplitToggleTest do
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Test.Call
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Handlers.GuiActionHandler
@@ -132,7 +133,7 @@ defmodule MingaEditor.Commands.AgentSplitToggleTest do
     source = editor_state(editor).workspace.windows.active
     missing = "unknown-#{System.unique_integer([:positive])}"
 
-    :sys.replace_state(editor.editor, &AgentCommands.open_session(&1, missing, "tc"))
+    Call.replace_state(editor.editor, &AgentCommands.open_session(&1, missing, "tc"))
 
     updated =
       wait_until(editor, &(NoticeWorkflow.message(&1) == "That conversation is unavailable"))

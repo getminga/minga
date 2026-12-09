@@ -3,6 +3,7 @@ defmodule MingaEditor.Journeys.ConversationComparisonTest do
 
   alias Minga.Buffer
   alias Minga.Editing.Scroll
+  alias Minga.Test.Call
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.{Panel, TranscriptProjection}
@@ -36,7 +37,7 @@ defmodule MingaEditor.Journeys.ConversationComparisonTest do
       |> RemoteFileConflictSource.candidates()
       |> Enum.find(&(&1.label == "Show diff"))
 
-    :sys.replace_state(ctx.editor, &RemoteFileConflictSource.on_select(row, &1))
+    Call.replace_state(ctx.editor, &RemoteFileConflictSource.on_select(row, &1))
     comparison = active_window_buffer(ctx)
     assert comparison != ctx.buffer
     assert Buffer.read_only?(comparison)
@@ -59,7 +60,7 @@ defmodule MingaEditor.Journeys.ConversationComparisonTest do
     File.write!(path, original)
     ctx = start_editor(original, file_path: path, input_only: true)
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       alpha = Conversation.new("alpha", proposal_ui(path, text("alpha")))
       newer = Conversation.new("beta", proposal_ui(path, text("beta")))
 
@@ -77,7 +78,7 @@ defmodule MingaEditor.Journeys.ConversationComparisonTest do
       WindowFocus.focus(state, chat)
     end)
 
-    :sys.replace_state(ctx.editor, &Agent.scope_apply_code_block/1)
+    Call.replace_state(ctx.editor, &Agent.scope_apply_code_block/1)
     comparison = active_window_buffer(ctx)
     assert Buffer.read_only?(comparison)
     assert Buffer.content(comparison) =~ "+alpha line 90"
@@ -89,7 +90,7 @@ defmodule MingaEditor.Journeys.ConversationComparisonTest do
     send_keys_sync(ctx, "q")
     assert Conversations.focused_id(editor_state(ctx)) == "alpha"
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       state |> Conversations.close("alpha") |> Agent.scope_apply_code_block()
     end)
 
@@ -102,7 +103,7 @@ defmodule MingaEditor.Journeys.ConversationComparisonTest do
     contents = "from the selected proposal"
     ctx = start_editor("source", input_only: true)
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       conversation = Conversation.new("proposal", proposal_ui(path, contents))
 
       state

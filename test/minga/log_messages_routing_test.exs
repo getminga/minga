@@ -6,6 +6,7 @@ defmodule Minga.LogMessagesRoutingTest do
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
   alias Minga.Log
+  alias Minga.Test.Call
 
   setup do
     {:ok, _opts} = Options.start_link(name: :"opts_#{System.unique_integer()}")
@@ -119,7 +120,7 @@ defmodule Minga.LogMessagesRoutingTest do
 
       refute_received {:minga_event, :log_message, %LogMessageEvent{text: ^text}}
 
-      :sys.get_state(Minga.Log.MessagesBuffer)
+      Call.state(Minga.Log.MessagesBuffer)
       archive = Minga.Buffer.content(Log.messages_buffer())
       assert Enum.count(String.split(archive, "\n"), &String.ends_with?(&1, tag)) == 1
     end
@@ -179,7 +180,7 @@ defmodule Minga.LogMessagesRoutingTest do
 
       refute_received {:minga_event, :log_message, %LogMessageEvent{subsystem: :lsp}}
 
-      :sys.get_state(Minga.Log.MessagesBuffer)
+      Call.state(Minga.Log.MessagesBuffer)
       lines = Log.messages_buffer() |> Minga.Buffer.content() |> String.split("\n")
       assert Enum.count(lines, &String.ends_with?(&1, notice)) == 2
       assert Enum.count(lines, &String.ends_with?(&1, warning)) == 1

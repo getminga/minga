@@ -9,6 +9,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.SlowFileFind
+  alias Minga.Test.Call
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State.FileTree
@@ -82,7 +83,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
     {:ok, current} = Project.activate(server, root)
     assert FileSource.async_fetch(pinned) == {:error, "Project file inventory is loading"}
 
-    %{rebuild_pid: worker} = :sys.get_state(server)
+    %{rebuild_pid: worker} = Call.state(server)
     :ok = SlowFileFind.complete(worker, {:error, "permission denied"})
 
     assert_receive {:minga_event, :project_rebuild_failed, %{root: ^project}}
@@ -91,7 +92,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
              {:error, "Project file inventory failed: permission denied"}
 
     :ok = Project.invalidate(server)
-    %{rebuild_pid: worker} = :sys.get_state(server)
+    %{rebuild_pid: worker} = Call.state(server)
     :ok = SlowFileFind.complete(worker, {:ok, ["current.txt"]})
 
     assert_receive {:minga_event, :project_rebuilt, %{root: ^project}}
@@ -127,7 +128,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
 
     {:ok, root} = Root.directory(project)
     {:ok, _snapshot} = Project.activate(server, root)
-    %{rebuild_pid: worker} = :sys.get_state(server)
+    %{rebuild_pid: worker} = Call.state(server)
     :ok = SlowFileFind.complete(worker, {:ok, files})
     assert_receive {:minga_event, :project_rebuilt, %{root: ^project}}
 
@@ -266,20 +267,20 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
                       %Minga.Events.ProjectRebuiltEvent{root: ^path}}
     end
 
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     Project.snapshot()
   end
 
   @spec restore_project(Minga.Project.WorkspaceSnapshot.t() | nil) :: :ok
   defp restore_project(nil) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     :ok
   end
 
   defp restore_project(%Minga.Project.WorkspaceSnapshot{root: root}) do
     Project.close()
-    _ = :sys.get_state(Project)
+    _ = Call.state(Project)
     _ = Project.activate(root)
     :ok
   end

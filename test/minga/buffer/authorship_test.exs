@@ -9,6 +9,7 @@ defmodule Minga.Buffer.AuthorshipTest do
   alias Minga.Buffer.Provenance
   alias Minga.Buffer.UndoHistory
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
 
   @minga EditSource.minga("task-1", "call-1")
@@ -461,7 +462,7 @@ defmodule Minga.Buffer.AuthorshipTest do
                       %{text: "Compacted Minga's history in " <> compacted}}
 
       assert compacted =~ "task t step s1 into task t step s2"
-      %{undo_history: history} = :sys.get_state(buffer)
+      %{undo_history: history} = Call.state(buffer)
       provenance = UndoHistory.provenance(history)
       assert Provenance.run_count(provenance) <= 45 or Provenance.draft_count(provenance) == 0
 
@@ -654,7 +655,7 @@ defmodule Minga.Buffer.AuthorshipTest do
       replace_at(buffer, {0, 4}, 2, "xy")
       minga_replace(buffer, "QQQ ZyB\n", step("t1", "s2"))
       settle_compaction(buffer)
-      %{undo_history: history} = :sys.get_state(buffer)
+      %{undo_history: history} = Call.state(buffer)
       assert Provenance.draft_count(UndoHistory.provenance(history)) > 0
 
       assert {:ok, 1} = BufferProcess.undo_agent_session(buffer)
@@ -1154,7 +1155,7 @@ defmodule Minga.Buffer.AuthorshipTest do
           id: make_ref()
         )
 
-      :sys.replace_state(buffer, fn state ->
+      Call.replace_state(buffer, fn state ->
         %{
           state
           | undo_history: Minga.Buffer.UndoHistory.new(Minga.Buffer.Document.new("wrong size"))
@@ -1183,7 +1184,7 @@ defmodule Minga.Buffer.AuthorshipTest do
 
       replace_at(buffer, {0, 0}, 1, "J")
 
-      :sys.replace_state(
+      Call.replace_state(
         buffer,
         &%{&1 | undo_history: %{&1.undo_history | undo_entries: [:broken]}}
       )
@@ -1194,7 +1195,7 @@ defmodule Minga.Buffer.AuthorshipTest do
       assert_receive {:minga_event, :log_message,
                       %{level: :error, text: "Undo history and authorship" <> _}}
 
-      :sys.replace_state(
+      Call.replace_state(
         buffer,
         &%{&1 | undo_history: %{&1.undo_history | redo_entries: [:broken]}}
       )
@@ -1204,7 +1205,7 @@ defmodule Minga.Buffer.AuthorshipTest do
       assert_receive {:minga_event, :log_message,
                       %{level: :error, text: "Undo history and authorship" <> _}}
 
-      :sys.replace_state(buffer, fn state ->
+      Call.replace_state(buffer, fn state ->
         history = state.undo_history
 
         broken = %{
@@ -1222,7 +1223,7 @@ defmodule Minga.Buffer.AuthorshipTest do
       assert_receive {:minga_event, :log_message,
                       %{level: :error, text: "Undo history and authorship" <> _}}
 
-      :sys.replace_state(buffer, fn state ->
+      Call.replace_state(buffer, fn state ->
         history = state.undo_history
         broken = %{history.provenance | drafts: :broken}
         %{state | undo_history: %{history | provenance: broken, compaction_wanted: true}}

@@ -1,6 +1,7 @@
 defmodule MingaEditor.Agent.SlashCommandTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Memory
   alias MingaAgent.ModelCandidate
   alias MingaAgent.Session
@@ -38,7 +39,7 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     def get_state(_pid), do: {:ok, %{model: nil, is_streaming: false, token_usage: nil}}
 
     @impl MingaAgent.Provider
-    def get_available_models(pid), do: GenServer.call(pid, :get_available_models)
+    def get_available_models(pid), do: Call.call(pid, :get_available_models)
 
     @impl MingaAgent.Provider
     def cycle_model(_pid), do: {:error, "Model cycling is unavailable"}

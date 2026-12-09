@@ -7,6 +7,7 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Credentials
   alias MingaAgent.Session
   alias MingaAgent.Test.ModelSelectionFixture
@@ -70,7 +71,7 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
         id: make_ref()
       )
 
-    assert :ok = Session.set_model(session, "apple:system")
+    assert :ok = Session.set_model(session, "apple:system", Call.timeout())
     %{session: session, root: root}
   end
 

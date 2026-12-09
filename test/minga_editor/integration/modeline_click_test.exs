@@ -8,6 +8,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   alias Minga.Buffer
   alias Minga.Buffer.EditSource
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
+  alias Minga.Test.Call
   alias Minga.Test.EditorCase
   alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.Registry
@@ -397,7 +398,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
         Session.press(inspected, "esc")
 
-        :sys.replace_state(
+        Call.replace_state(
           session.ctx.editor,
           &MingaEditor.Shell.Traditional.CodeHoverWorkflow.open_cursor/1
         )

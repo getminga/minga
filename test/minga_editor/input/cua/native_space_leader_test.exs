@@ -4,6 +4,7 @@ defmodule MingaEditor.Input.CUA.NativeSpaceLeaderTest do
   alias Minga.Buffer
   alias Minga.Config.Options
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.Call
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Commands
@@ -85,7 +86,7 @@ defmodule MingaEditor.Input.CUA.NativeSpaceLeaderTest do
     test "on a focused #{surface}, SPC held into f f opens find-file and leaves the hidden file unchanged",
          %{tmp_dir: dir} do
       ctx = cua_gui_editor(dir)
-      :sys.replace_state(ctx.editor, &focus_surface(&1, unquote(surface)))
+      Call.replace_state(ctx.editor, &focus_surface(&1, unquote(surface)))
 
       held_space_then(ctx, ?f)
       send_keys_sync(ctx, "f")
@@ -99,7 +100,7 @@ defmodule MingaEditor.Input.CUA.NativeSpaceLeaderTest do
     tmp_dir: dir
   } do
     ctx = cua_gui_editor(dir)
-    :sys.replace_state(ctx.editor, &focus_composer/1)
+    Call.replace_state(ctx.editor, &focus_composer/1)
 
     held_space_then(ctx, ?f)
     send_keys_sync(ctx, "f")
@@ -114,7 +115,7 @@ defmodule MingaEditor.Input.CUA.NativeSpaceLeaderTest do
       ctx = cua_gui_editor(dir)
       send_key_sync(ctx, ?a, 2)
       begin_space(ctx)
-      :sys.replace_state(ctx.editor, &focus_composer/1)
+      Call.replace_state(ctx.editor, &focus_composer/1)
       gesture(ctx, unquote(resolution))
       assert buffer_content(ctx) == "focus"
       assert PromptBuffer.prompt_text(editor_state(ctx).workspace.agent_ui) == ""
@@ -170,7 +171,7 @@ defmodule MingaEditor.Input.CUA.NativeSpaceLeaderTest do
 
   test "on a focused file tree, SPC held into f leaves the file unchanged", %{tmp_dir: dir} do
     ctx = cua_gui_editor(dir)
-    :sys.replace_state(ctx.editor, &Commands.execute(&1, :toggle_file_tree))
+    Call.replace_state(ctx.editor, &Commands.execute(&1, :toggle_file_tree))
     assert %{surface: :file_tree} = FocusOwner.derive(editor_state(ctx))
 
     held_space_then(ctx, ?f)
@@ -180,7 +181,7 @@ defmodule MingaEditor.Input.CUA.NativeSpaceLeaderTest do
 
   test "with a picker open, SPC held into f types both keys into the query", %{tmp_dir: dir} do
     ctx = cua_gui_editor(dir)
-    :sys.replace_state(ctx.editor, &Commands.execute(&1, :find_file))
+    Call.replace_state(ctx.editor, &Commands.execute(&1, :find_file))
     query = picker_state(ctx).query
 
     held_space_then(ctx, ?f)

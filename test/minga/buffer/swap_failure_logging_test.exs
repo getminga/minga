@@ -5,6 +5,7 @@ defmodule Minga.Buffer.SwapFailureLoggingTest do
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Session.ControllableSwapBackend
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -15,7 +16,7 @@ defmodule Minga.Buffer.SwapFailureLoggingTest do
     {obsolete_worker, obsolete_generation} = trigger_swap(buffer, path, "obsolete content")
     :ok = BufferProcess.replace_content(buffer, "current content")
     send(buffer, :write_swap)
-    :sys.get_state(buffer)
+    Call.state(buffer)
 
     discard_log =
       capture_log(fn ->
@@ -28,7 +29,7 @@ defmodule Minga.Buffer.SwapFailureLoggingTest do
         assert_receive {:swap_discarded, ^buffer, ^obsolete_worker, ^obsolete_generation, ^path,
                         "obsolete content", {:error, :injected_discard}}
 
-        :sys.get_state(buffer)
+        Call.state(buffer)
       end)
 
     assert discard_log =~ "discard_failed"
@@ -73,7 +74,7 @@ defmodule Minga.Buffer.SwapFailureLoggingTest do
 
   defp trigger_swap(buffer, path, content) do
     send(buffer, :write_swap)
-    :sys.get_state(buffer)
+    Call.state(buffer)
     assert_receive {:swap_prepare, worker, generation, ^path, ^content}
     {worker, generation}
   end

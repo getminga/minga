@@ -16,6 +16,10 @@ defmodule Minga.Test.StubProvider do
 
   use GenServer
 
+  # Benchmarks and other scripts use this module outside the test suite, so it sets its own call timeout instead of
+  # reading the suite's through `Minga.Test.Call`; a short one fails a correct test on a busy machine.
+  @call_timeout 30_000
+
   @impl MingaAgent.Provider
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts)
@@ -23,7 +27,7 @@ defmodule Minga.Test.StubProvider do
 
   @impl MingaAgent.Provider
   def send_prompt(pid, request) do
-    case GenServer.call(pid, {:send_prompt, request}) do
+    case GenServer.call(pid, {:send_prompt, request}, @call_timeout) do
       :raise_on_send -> raise "Test provider dispatch failed for #{inspect(request)}"
       result -> result
     end

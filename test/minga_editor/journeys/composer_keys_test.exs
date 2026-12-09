@@ -8,6 +8,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   use Minga.Test.EditorCase, async: true
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias MingaAgent.Session
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
   alias MingaEditor.Agent.QueueSurface
@@ -679,7 +680,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   # The mock provider reports no model selection, so the panel would block sends as
   # "No model configured"; name a configured model the way a picked model does.
   defp configure_model(%{editor: editor}) do
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       ui = MingaEditor.Agent.UIState.set_model_name(state.workspace.agent_ui, "openai:test-model")
       MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
     end)

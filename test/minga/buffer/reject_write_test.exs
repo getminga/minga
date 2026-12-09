@@ -11,6 +11,7 @@ defmodule Minga.Buffer.RejectWriteTest do
   alias Minga.Buffer.TaskReject
   alias Minga.Events
   alias Minga.Session.Swap
+  alias Minga.Test.Call
   alias Minga.Test.HandledObserver
 
   @moduletag :tmp_dir
@@ -94,7 +95,7 @@ defmodule Minga.Buffer.RejectWriteTest do
 
       assert {:ok, _receipt} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
 
-      :sys.replace_state(buffer, fn state ->
+      Call.replace_state(buffer, fn state ->
         put_in(state.local_persistence.file_system_options, fail_at: :rename)
       end)
 

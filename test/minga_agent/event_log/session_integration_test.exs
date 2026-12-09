@@ -1,6 +1,7 @@
 defmodule MingaAgent.EventLog.SessionIntegrationTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias MingaAgent.EventLog
   alias MingaAgent.EventLog.ControllableStore
@@ -24,7 +25,7 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
     def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
     @impl MingaAgent.Provider
-    def send_prompt(pid, request), do: GenServer.call(pid, {:prompt, request})
+    def send_prompt(pid, request), do: Call.call(pid, {:prompt, request})
 
     @impl MingaAgent.Provider
     def abort(pid, _request_id), do: GenServer.cast(pid, :abort)
@@ -112,14 +113,14 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
       ]
 
       {:ok, checkpoint_id} =
-        GenServer.call(
+        Call.call(
           state.subscriber,
           {:checkpoint_tool_group, request.request_id,
            Enum.concat(request.messages, [assistant_tool_message]), calls}
         )
 
       {:ok, _artifact_store} =
-        GenServer.call(
+        Call.call(
           state.subscriber,
           {:admit_tool_effect, request.request_id, checkpoint_id, "tool-1", "read_file", args}
         )
@@ -137,7 +138,7 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
         })
 
       :ok =
-        GenServer.call(
+        Call.call(
           state.subscriber,
           {:complete_tool_effect, request.request_id, checkpoint_id, "tool-1", result_message,
            nil}
@@ -271,7 +272,7 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
          provider_opts: [test_pid: self()]}
       )
 
-    :sys.get_state(session)
+    Call.state(session)
     assert :ok = Session.send_prompt(session, "hello")
     assert_receive {:replay_provider_finished, "hello"}, @durable_workflow_timeout
 
@@ -418,11 +419,11 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
     assert is_reference(receipt)
 
     Session.add_system_message(session, "persistence recovered", :info)
-    :sys.get_state(session)
+    Call.state(session)
     assert_receive {:event_log_store_insert, ^writer, %{event_type: :system_message}}
     send(writer, {:event_log_store_insert_result, {:ok, 41}})
     assert :ok = EventLog.await_idle(log_name)
-    :sys.get_state(session)
+    Call.state(session)
 
     parent = self()
 
@@ -561,9 +562,9 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
          hooks_enabled?: false}
       )
 
-    :sys.get_state(session)
+    Call.state(session)
     Session.add_system_message(session, "before crash", :info)
-    :sys.get_state(session)
+    Call.state(session)
     assert :ok = EventLog.await_idle(log_pid)
 
     ref = Process.monitor(session)

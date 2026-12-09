@@ -5,6 +5,8 @@ defmodule MingaAgent.Providers.RecordingProvider do
 
   use GenServer
 
+  alias Minga.Test.Call
+
   @impl MingaAgent.Provider
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -25,7 +27,7 @@ defmodule MingaAgent.Providers.RecordingProvider do
 
   @impl MingaAgent.Provider
   @spec get_state(GenServer.server()) :: {:ok, map()} | {:error, term()}
-  def get_state(pid), do: GenServer.call(pid, :get_state)
+  def get_state(pid), do: Call.call(pid, :get_state)
 
   @impl MingaAgent.Provider
   @spec get_available_models(GenServer.server()) :: {:ok, [map()]} | {:error, term()}

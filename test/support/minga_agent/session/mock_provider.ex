@@ -3,6 +3,7 @@ defmodule Minga.Test.SessionMockProvider do
 
   use GenServer
 
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias Minga.Test.ProviderRequest
 
@@ -73,6 +74,6 @@ defmodule Minga.Test.SessionMockProvider do
 
   @impl MingaAgent.Provider
   def set_model(pid, model) do
-    GenServer.call(pid, {:set_model, model})
+    Call.call(pid, {:set_model, model})
   end
 end

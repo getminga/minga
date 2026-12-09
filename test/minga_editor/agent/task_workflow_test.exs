@@ -6,6 +6,7 @@ defmodule MingaEditor.Agent.TaskWorkflowTest do
   use Minga.Test.EditorCase, async: true
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias Minga.Test.FakeTaskSession
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.ToolApproval.Public
@@ -13,7 +14,7 @@ defmodule MingaEditor.Agent.TaskWorkflowTest do
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
 
-  defp tasks(%{editor: editor}), do: :sys.get_state(editor).agent_connection.tasks
+  defp tasks(%{editor: editor}), do: Call.state(editor).agent_connection.tasks
 
   test "a background session's approval is kept on its task until the session resolves it" do
     ctx = start_editor("hello")
@@ -105,7 +106,7 @@ defmodule MingaEditor.Agent.TaskWorkflowTest do
 
       target = FakeTaskSession.approval(asking).target
 
-      :sys.replace_state(
+      Call.replace_state(
         ctx.editor,
         &MingaEditor.Agent.TaskWorkflow.answer_presented(&1, asking, target, :approve)
       )
@@ -123,7 +124,7 @@ defmodule MingaEditor.Agent.TaskWorkflowTest do
       assert_receive {:minga_event, :agent_desktop_notification, %{kind: :bell, id: id}}
 
       # A detached remote session stays alive, so the frontend's monitor on it never fires.
-      :sys.replace_state(ctx.editor, &MingaEditor.Agent.TaskWorkflow.stopped(&1, asking))
+      Call.replace_state(ctx.editor, &MingaEditor.Agent.TaskWorkflow.stopped(&1, asking))
 
       assert_receive {:minga_event, :agent_desktop_notification,
                       %{kind: :withdrawn, id: ^id, owner: ^asking}}

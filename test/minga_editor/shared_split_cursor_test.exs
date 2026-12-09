@@ -2,6 +2,7 @@ defmodule MingaEditor.SharedSplitCursorTest do
   use Minga.Test.EditorCase, async: true
 
   alias Minga.Buffer
+  alias Minga.Test.Call
   alias Minga.Test.HeadlessPort
   alias MingaEditor.Renderer.TextPresentations
 
@@ -159,7 +160,7 @@ defmodule MingaEditor.SharedSplitCursorTest do
 
     # Headless commits geometry without a native frame acknowledgement. Admit the
     # real rendered presentation as the native acknowledgement would.
-    :sys.replace_state(state.render.renderer, fn renderer ->
+    Call.replace_state(state.render.renderer, fn renderer ->
       rendered = renderer.resident_windows[target].render_cache.text_presentation
       assert rendered.presentation_id == presentation
       leases = TextPresentations.acknowledge(renderer.text_presentations, [rendered])

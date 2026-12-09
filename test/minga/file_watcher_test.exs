@@ -8,6 +8,7 @@ defmodule Minga.FileWatcherTest do
 
   alias Minga.FileWatcher
   alias Minga.FileWatcher.ReadyEvent
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -105,11 +106,11 @@ defmodule Minga.FileWatcherTest do
     end
 
     assert %{pending: %{^explicit => explicit_timer, ^descendant => descendant_timer}} =
-             :sys.get_state(watcher)
+             Call.state(watcher)
 
     FileWatcher.unwatch_directory_tree(watcher, root)
 
-    assert %{pending: %{^explicit => ^explicit_timer}} = :sys.get_state(watcher)
+    assert %{pending: %{^explicit => ^explicit_timer}} = Call.state(watcher)
     assert is_integer(Process.read_timer(explicit_timer))
     assert Process.read_timer(descendant_timer) == false
 

@@ -7,6 +7,7 @@ defmodule MingaEditor.Renderer.TranscriptAdmissionTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Session.Transcript, as: Source
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
@@ -97,7 +98,7 @@ defmodule MingaEditor.Renderer.TranscriptAdmissionTest do
     Server.cast_snapshot(renderer, frame_b, 2)
     Server.cast_snapshot(renderer, frame_c, 3)
 
-    retained = :sys.get_state(renderer)
+    retained = Call.state(renderer)
     assert {:awaiting_ack, lease, %FrameAttempt{seq: 3} = successor} = retained.frame_credit
     assert {2, :approval} in summary(lease.attempt.intent)
     assert {2, {:tool_call, :complete}} in summary(successor.intent)
@@ -281,7 +282,7 @@ defmodule MingaEditor.Renderer.TranscriptAdmissionTest do
     assert_receive {:presented, 4, _, _, after_append}
     assert {2, :system} in after_append
     assert {4, :assistant} in after_append
-    assert :sys.get_state(renderer).agent_transcript.revision == 3
+    assert Call.state(renderer).agent_transcript.revision == 3
     refute_received {:renderer_transcript_reseed, _}
   end
 

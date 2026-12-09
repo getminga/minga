@@ -5,6 +5,7 @@ defmodule Minga.Test.SubagentRecordingProvider do
 
   use GenServer
 
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias Minga.Test.ProviderRequest
   alias MingaAgent.Session.Request
@@ -20,7 +21,7 @@ defmodule Minga.Test.SubagentRecordingProvider do
   @spec send_prompt(GenServer.server(), Request.t()) :: :ok
   @impl MingaAgent.Provider
   def send_prompt(pid, request) do
-    GenServer.call(pid, {:send_prompt, request})
+    Call.call(pid, {:send_prompt, request})
   end
 
   @spec abort(GenServer.server(), String.t()) :: :ok
@@ -40,7 +41,7 @@ defmodule Minga.Test.SubagentRecordingProvider do
   @spec get_state(GenServer.server()) :: {:ok, map()}
   @impl MingaAgent.Provider
   def get_state(pid) do
-    GenServer.call(pid, :get_state)
+    Call.call(pid, :get_state)
   end
 
   @spec init(keyword()) :: {:ok, state()}

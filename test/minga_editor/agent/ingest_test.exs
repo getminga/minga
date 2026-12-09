@@ -13,6 +13,7 @@ defmodule MingaEditor.Agent.IngestTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaEditor.Agent.Ingest
 
   # Minimal stand-in for `MingaAgent.Session`: answers the `{:subscribe, pid,
@@ -62,7 +63,7 @@ defmodule MingaEditor.Agent.IngestTest do
     start_supervised!({Ingest, [editor: self(), window_ms: window_ms] ++ opts})
   end
 
-  defp sync(pid), do: :sys.get_state(pid)
+  defp sync(pid), do: Call.state(pid)
 
   # Takes the next message Ingest forwarded to us (the Editor), in mailbox order,
   # so ordering assertions are positional rather than selective.
@@ -363,7 +364,7 @@ defmodule MingaEditor.Agent.IngestTest do
       assert_receive {:agent_stream_batch, ^session, [{:text_delta, "lead"}]}
       send(ingest, {:agent_event, session, {:text_delta, "trailing"}})
       sync(ingest)
-      assert Map.has_key?(:sys.get_state(ingest).sessions, session)
+      assert Map.has_key?(Call.state(ingest).sessions, session)
 
       # Kill the session abruptly: no control event flows through Ingest, so the
       # only path that can drop the entry is the {:DOWN, ...} monitor message.
@@ -373,7 +374,7 @@ defmodule MingaEditor.Agent.IngestTest do
 
       # Sync once so Ingest processes its own :DOWN before we inspect state.
       sync(ingest)
-      refute Map.has_key?(:sys.get_state(ingest).sessions, session)
+      refute Map.has_key?(Call.state(ingest).sessions, session)
     end
   end
 

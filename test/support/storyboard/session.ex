@@ -12,6 +12,7 @@ defmodule Minga.Test.Storyboard.Session do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Buffer.Syntax
   alias Minga.Events.LogMessageEvent
+  alias Minga.Test.Call
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Shell.Traditional.RejectWorkflow
   alias Minga.Test.EditorCase
@@ -285,7 +286,7 @@ defmodule Minga.Test.Storyboard.Session do
     if entries = Keyword.get(opts, :terminal_report) do
       report = MingaEditor.Frontend.TerminalReport.new(entries)
       send(ctx.editor, {:minga_input, {:terminal_report, report}})
-      :sys.get_state(ctx.editor)
+      Call.state(ctx.editor)
     end
 
     seed_tasks(ctx, Keyword.get(opts, :tasks, []), root)
@@ -378,7 +379,7 @@ defmodule Minga.Test.Storyboard.Session do
     atomic_write!(path, "use Minga.Config\n\n)\n")
     failure = Minga.Config.LoadFailure.new(path, "Unexpected closing parenthesis", 3)
 
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       MingaEditor.Handlers.Notifications.report_config_load(state, failure)
     end)
 
@@ -986,9 +987,9 @@ defmodule Minga.Test.Storyboard.Session do
         capabilities: %{tools: true, images: images?, streaming: true}
       )
 
-    :sys.replace_state(session, &%{&1 | model_selection: selection})
+    Call.replace_state(session, &%{&1 | model_selection: selection})
 
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       ui = state.workspace.agent_ui
       ui = %{ui | connection: %{ui.connection | model_selection: selection}}
       MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
@@ -1164,7 +1165,7 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp seed_file_picker(%__MODULE__{ctx: ctx, root: root} = session, project, paths) do
     Enum.each(paths, fn path -> atomic_write!(Path.join(root, path), path <> "\n") end)
-    %{rebuild_pid: worker} = :sys.get_state(project)
+    %{rebuild_pid: worker} = Call.state(project)
     :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, paths})
 
     EditorCase.wait_until(
@@ -1300,7 +1301,7 @@ defmodule Minga.Test.Storyboard.Session do
 
   @spec retain_review_fixture(EditorCase.editor_ctx(), Buffer.t()) :: MingaEditor.State.t()
   defp retain_review_fixture(ctx, buffer) do
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       buffers = MingaEditor.State.Buffers.add_background(state.workspace.buffers, buffer)
       %{state | workspace: MingaEditor.Session.State.set_buffers(state.workspace, buffers)}
     end)
@@ -1381,9 +1382,9 @@ defmodule Minga.Test.Storyboard.Session do
     pid = start_fixture_session()
     id = "home-local-task"
     connection = fixture_connection(pid, id)
-    :sys.replace_state(pid, &Map.put(&1, :connection, connection))
+    Call.replace_state(pid, &Map.put(&1, :connection, connection))
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       ui = UIState.project_connection(state.workspace.agent_ui, connection)
 
       state
@@ -1407,9 +1408,9 @@ defmodule Minga.Test.Storyboard.Session do
     title = Keyword.fetch!(options, :title)
     pid = start_fixture_session()
     connection = fixture_connection(pid, task)
-    :sys.replace_state(pid, &Map.put(&1, :connection, connection))
+    Call.replace_state(pid, &Map.put(&1, :connection, connection))
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       ui = UIState.project_connection(state.workspace.agent_ui, connection)
 
       state =
@@ -1447,9 +1448,9 @@ defmodule Minga.Test.Storyboard.Session do
     title = Keyword.fetch!(options, :title)
     pid = start_fixture_session()
     connection = fixture_connection(pid, task)
-    :sys.replace_state(pid, &Map.put(&1, :connection, connection))
+    Call.replace_state(pid, &Map.put(&1, :connection, connection))
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       ui = UIState.project_connection(state.workspace.agent_ui, connection)
 
       state
@@ -1747,7 +1748,7 @@ defmodule Minga.Test.Storyboard.Session do
     )
 
     # Exercise intentional answers without waiting for the real-time key guard.
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       alias MingaEditor.State.Agent, as: AgentState
       agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
       %{target: target, question: question} = agent.pending_question
@@ -1774,7 +1775,7 @@ defmodule Minga.Test.Storyboard.Session do
     ^source = EditorCase.editor_state(ctx).last_conversation
     goal = conversation[:prompt]
 
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       {next, _row, _conversation} =
         TaskWorkflow.admit(state, goal, model: UIState.model_selection(state.workspace.agent_ui))
 
@@ -1921,7 +1922,7 @@ defmodule Minga.Test.Storyboard.Session do
     %ConnectionTarget{session: pid, session_id: id} = connection.target
     {raw_status, display_status, pending} = fixture_status(status, pid, id)
 
-    :sys.replace_state(pid, fn snapshot ->
+    Call.replace_state(pid, fn snapshot ->
       Map.merge(snapshot, %{
         connection: connection,
         status: raw_status,
@@ -1930,7 +1931,7 @@ defmodule Minga.Test.Storyboard.Session do
       })
     end)
 
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       ui = UIState.project_connection(state.workspace.agent_ui, connection)
       ui = record_fixture_file(ui, id, changed_file)
 
@@ -2002,7 +2003,7 @@ defmodule Minga.Test.Storyboard.Session do
     panel =
       MingaEditor.GitStatus.Panel.new(Map.merge(%{git_root: root, entry_base_path: root}, facts))
 
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       state
       |> SidebarWorkflow.replace_git_status(panel)
       |> SidebarWorkflow.handle_git_status_action("activate", :builtin)
@@ -2026,7 +2027,7 @@ defmodule Minga.Test.Storyboard.Session do
       {title, :failed_output} ->
         pid = FakeTaskSession.start(ctx.editor, title, :failed_output)
 
-        :sys.replace_state(ctx.editor, fn state ->
+        Call.replace_state(ctx.editor, fn state ->
           id = "storyboard-task-output"
           conversation = Conversation.new(id, UIState.new(), root) |> Conversation.attach(pid)
           state |> Conversations.open(conversation) |> TaskWorkflow.follow(pid, session_id: id)
@@ -2101,7 +2102,7 @@ defmodule Minga.Test.Storyboard.Session do
 
     # Inspect at the editor owner: a state snapshot can predate a deferred
     # refresh even when a subsequent scheduler query reports its lane idle.
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       scheduler = state.effect_scheduler
       agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
 
@@ -2590,7 +2591,7 @@ defmodule Minga.Test.Storyboard.Session do
   """
   @spec fit_prompt(t(), pos_integer(), pos_integer()) :: t()
   def fit_prompt(%__MODULE__{ctx: %{editor: editor} = ctx} = session, cols, rows) do
-    :sys.replace_state(editor, fn state ->
+    Call.replace_state(editor, fn state ->
       agent_ui = state.workspace.agent_ui
       panel = MingaEditor.Agent.UIState.Panel.fit_prompt(agent_ui.panel, cols, rows)
 

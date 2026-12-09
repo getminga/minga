@@ -7,6 +7,7 @@ defmodule Minga.Frontend.WaitRequestsTest do
   alias Minga.Events
   alias Minga.Frontend.WaitRequestCompletion
   alias Minga.Frontend.WaitRequests
+  alias Minga.Test.Call
 
   setup do
     registry = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
@@ -53,7 +54,7 @@ defmodule Minga.Frontend.WaitRequestsTest do
 
     assert File.read!(path) == "minga's text\n"
     # The buffer broadcasts before it replies, so the tracker has the event once it answers.
-    _barrier = :sys.get_state(ctx.server)
+    _barrier = Call.state(ctx.server)
     refute_received %WaitRequestCompletion{request_id: ^request_id}
 
     :ok = Buffer.insert_text(buffer, "yours ")

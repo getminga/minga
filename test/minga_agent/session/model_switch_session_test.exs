@@ -4,6 +4,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias MingaAgent.Compaction
   alias MingaAgent.EventLog
   alias MingaAgent.Session
@@ -20,7 +21,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
 
     # The switch is accepted while the response streams and waits for the next model request.
-    assert :ok = Session.set_model(session, "openai:other-model")
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     assert Session.model_selection(session).route.model_id == "gpt-6.1-sol"
 
     assert Enum.any?(Session.messages(session), fn
@@ -62,7 +63,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
     assert :ok = Session.send_prompt(session, "answer")
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
-    assert :ok = Session.set_model(session, "openai:other-model")
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     assert Session.model_selection(session).route.model_id == "gpt-6.1-sol"
 
     send_release(session)
@@ -87,7 +88,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
     assert :ok = Session.send_prompt(session, "write the file")
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
-    assert :ok = Session.set_model(session, "anthropic:target-model")
+    assert :ok = Session.set_model(session, "anthropic:target-model", Call.timeout())
     send_release(session)
 
     # The loop's assistant message came from another model and lost its thinking block, which
@@ -146,7 +147,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     refute Enum.any?(sent, &(text_of(&1) == "first task"))
 
     # Another provider cannot read it, so the switch is allowed and sends the raw history.
-    assert :ok = Session.set_model(session, "anthropic:target-model")
+    assert :ok = Session.set_model(session, "anthropic:target-model", Call.timeout())
     assert :ok = Session.send_prompt(session, "fourth task")
     await_idle(session)
     assert_receive {:transport_request, 4, sent, _options}
@@ -175,7 +176,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert_receive {:transport_request, 1, _messages, _options}
     assert_receive {:transport_request, 2, _messages, _options}
 
-    assert :ok = Session.set_model(session, "anthropic:target-model")
+    assert :ok = Session.set_model(session, "anthropic:target-model", Call.timeout())
     assert :ok = Session.send_prompt(session, "continue with Anthropic")
     await_idle(session)
     assert_receive {:transport_request, 3, sent, _options}
@@ -205,7 +206,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     await_idle(session)
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
 
-    assert :ok = Session.set_model(session, "openai:small-model")
+    assert :ok = Session.set_model(session, "openai:small-model", Call.timeout())
 
     assert_receive {:agent_event, ^session, {:context_usage, _tokens, 50_000, _reported, _method}}
 
@@ -228,7 +229,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert :ok = Session.send_prompt(session, "first")
     await_idle(session)
 
-    assert :ok = Session.set_model(session, "openai:other-model")
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     record = Session.session_id(session)
     assert :ok = stop_supervised!({:session, context.suffix})
 
@@ -256,12 +257,12 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert {:ok, _} =
              Options.set(context.options_name, :agent_thinking_level_model_overrides, overrides)
 
-    assert :ok = Session.set_model(session, "openai:other-model")
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     # The fixture models stop at "high", so "xhigh" is limited to it.
     assert Session.model_selection(session).policy.reasoning.effort == "high"
 
     assert {:ok, _} = Options.set(context.options_name, :agent_thinking_level, "low")
-    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol")
+    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
     assert Session.model_selection(session).policy.reasoning.effort == "low"
   end
 
@@ -273,7 +274,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     File.rm!(Keyword.fetch!(context.credential_opts, :oauth_path))
 
     assert {:error, _reason} = Session.cycle_model(session)
-    assert {:error, _reason} = Session.set_model(session, "openai:other-model")
+    assert {:error, _reason} = Session.set_model(session, "openai:other-model", Call.timeout())
     assert Session.model_selection(session) == before
   end
 
@@ -285,7 +286,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
   # The fixture transport waits in the provider's task for this message.
   defp send_release(session) do
-    %{execution: %{task: task}} = :sys.get_state(Session.get_provider(session))
+    %{execution: %{task: task}} = Call.state(Session.get_provider(session))
     send(task.pid, :release_transport)
   end
 

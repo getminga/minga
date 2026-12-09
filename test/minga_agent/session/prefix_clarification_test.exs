@@ -1,6 +1,7 @@
 defmodule MingaAgent.Session.PrefixClarificationTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
@@ -284,7 +285,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       assert_receive {:agent_event, ^session, {:question_requested, target, _}}
       assert target.tool_call_id == "first-question"
 
-      %{turn_execution: execution} = :sys.get_state(session)
+      %{turn_execution: execution} = Call.state(session)
       %{reply_to: {worker, _}} = Session.TurnExecution.pending_question(execution)
 
       if unquote(answer_queued_first?) do

@@ -5,6 +5,7 @@ defmodule Minga.Git.TrackerRegistryTest do
   alias Minga.Events
   alias Minga.Git.Stub, as: GitStub
   alias Minga.Git.Tracker
+  alias Minga.Test.Call
 
   @moduletag :tmp_dir
 
@@ -41,7 +42,7 @@ defmodule Minga.Git.TrackerRegistryTest do
 
     # The test dispatches the event to the tracker itself, so a call after it is handled after it.
     Events.broadcast(:buffer_opened, %Events.BufferEvent{buffer: buf, path: path}, registry_a)
-    :sys.get_state(tracker_name)
+    Call.state(tracker_name)
     assert Tracker.tracked?(buf, table)
   end
 end

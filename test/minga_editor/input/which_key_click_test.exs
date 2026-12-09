@@ -8,6 +8,7 @@ defmodule MingaEditor.Input.WhichKeyClickTest do
   use Minga.Test.EditorCase, async: true
 
   alias Minga.Config.Options
+  alias Minga.Test.Call
   alias MingaEditor.Mouse
   alias MingaEditor.Mouse.Target.Text, as: TextTarget
   alias MingaEditor.Mouse.TextEvent
@@ -58,7 +59,7 @@ defmodule MingaEditor.Input.WhichKeyClickTest do
   defp leader_open?(ctx), do: Runtime.state(editor_state(ctx).shell_runtime).whichkey.node != nil
 
   defp click_at(ctx, {line, byte}) do
-    :sys.replace_state(ctx.editor, fn state ->
+    Call.replace_state(ctx.editor, fn state ->
       window_id = state.workspace.windows.active
       buffer = state.workspace.buffers.active
 

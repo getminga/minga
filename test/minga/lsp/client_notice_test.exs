@@ -8,6 +8,7 @@ defmodule Minga.LSP.ClientNoticeTest do
   alias Minga.Events.LspStatusEvent
   alias Minga.LSP.Client
   alias Minga.RenderModel.UI.OutputDrawer
+  alias Minga.Test.Call
   alias Minga.Test.MockLSPServer
   alias MingaEditor.UI.Panel.MessageStore
 
@@ -118,7 +119,7 @@ defmodule Minga.LSP.ClientNoticeTest do
   end
 
   defp assert_archive(expected) do
-    :sys.get_state(Minga.Log.MessagesBuffer)
+    Call.state(Minga.Log.MessagesBuffer)
     lines = Minga.Log.messages_buffer() |> Buffer.content() |> String.split("\n")
 
     for {text, entries} <- Enum.group_by(expected, fn {_level, text} -> text end) do

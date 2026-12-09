@@ -7,6 +7,7 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
   alias Minga.Session.Swap
+  alias Minga.Test.Call
   alias MingaEditor.Handlers.BufferRegistry
 
   @moduletag :tmp_dir
@@ -20,7 +21,7 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
     swap_dir = Path.join(dir, "swap")
 
     ctx = start_editor("scratch")
-    registry = :sys.get_state(ctx.editor).extension_surfaces.events_registry
+    registry = Call.state(ctx.editor).extension_surfaces.events_registry
     :ok = Events.subscribe(:buffer_opened, registry)
 
     crashed =
@@ -29,7 +30,7 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
         id: make_ref()
       )
 
-    :sys.replace_state(ctx.editor, &BufferRegistry.register_buffer(&1, crashed, path))
+    Call.replace_state(ctx.editor, &BufferRegistry.register_buffer(&1, crashed, path))
     :ok = BufferProcess.replace_content(crashed, "unsaved text")
 
     monitor = Process.monitor(crashed)
@@ -43,7 +44,7 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
     on_exit(fn -> stop_buffer(reopened) end)
 
     # The reopen is still running inside the editor when the event arrives; this waits for it to finish.
-    :sys.get_state(ctx.editor)
+    Call.state(ctx.editor)
 
     assert reopened != crashed
     assert Buffer.content(reopened) == "unsaved text"
@@ -70,7 +71,7 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
     File.write!(path, "saved text")
 
     ctx = start_editor("scratch")
-    registry = :sys.get_state(ctx.editor).extension_surfaces.events_registry
+    registry = Call.state(ctx.editor).extension_surfaces.events_registry
     :ok = Events.subscribe(:buffer_opened, registry)
 
     crashed =
@@ -80,7 +81,7 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
         id: make_ref()
       )
 
-    :sys.replace_state(ctx.editor, &BufferRegistry.register_buffer(&1, crashed, path))
+    Call.replace_state(ctx.editor, &BufferRegistry.register_buffer(&1, crashed, path))
 
     monitor = Process.monitor(crashed)
     send(crashed, :message_no_callback_handles)
@@ -89,7 +90,7 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
     # The runtime delivers the editor's own `:DOWN` separately, so wait for the retirement itself.
     wait_until(ctx, fn state -> crashed not in state.workspace.buffers.list end)
 
-    :sys.get_state(ctx.editor)
+    Call.state(ctx.editor)
     refute_receive {:minga_event, :buffer_opened, %Events.BufferEvent{path: ^path}}, 0
     # The crashed buffer is dead (its `:DOWN` arrived above), so the lookup no longer names it.
     assert Buffer.pid_for_path(path) == :not_found

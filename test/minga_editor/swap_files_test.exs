@@ -12,6 +12,7 @@ defmodule MingaEditor.SwapFilesTest do
   alias Minga.Session.Snapshot
   alias Minga.Session.Swap
   alias Minga.Session.Swap.Recovery
+  alias Minga.Test.Call
   alias Minga.Test.TempDir
 
   @moduletag capture_log: true
@@ -341,11 +342,11 @@ defmodule MingaEditor.SwapFilesTest do
   defp write_swap_after_debounce(buffer) do
     send(buffer, :write_swap)
 
-    case :sys.get_state(buffer).swap.active do
+    case Call.state(buffer).swap.active do
       {_snapshot, worker, _monitor} ->
         monitor = Process.monitor(worker)
         assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
-        :sys.get_state(buffer)
+        Call.state(buffer)
 
       nil ->
         :ok

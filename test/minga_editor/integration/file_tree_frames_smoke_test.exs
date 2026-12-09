@@ -8,6 +8,7 @@ defmodule MingaEditor.Integration.FileTreeFramesSmokeTest do
   use Minga.Test.EditorCase, async: true
 
   alias Minga.Project.FileTree
+  alias Minga.Test.Call
   alias Minga.Test.FileTreeRefreshScanner
   alias Minga.Test.HeadlessPort
   alias MingaEditor.Commands.FileTree.DuplicateBackend
@@ -344,7 +345,7 @@ defmodule MingaEditor.Integration.FileTreeFramesSmokeTest do
     File.rmdir!(preceding)
     arriving = Path.join(nested, "arriving.txt")
     File.write!(arriving, "")
-    :sys.replace_state(ctx.editor, &Freshness.request_refresh(&1, 0))
+    Call.replace_state(ctx.editor, &Freshness.request_refresh(&1, 0))
 
     wait_until_screen(ctx, fn ->
       match?(
@@ -369,7 +370,7 @@ defmodule MingaEditor.Integration.FileTreeFramesSmokeTest do
     send_keys_sync(ctx, "new.txt")
 
     File.rmdir!(nested)
-    :sys.replace_state(ctx.editor, &Freshness.request_refresh(&1, 0))
+    Call.replace_state(ctx.editor, &Freshness.request_refresh(&1, 0))
     wait_until_screen(ctx, fn -> match?(%{rows: []}, frontend_tree(ctx)) end)
 
     send_keys_sync(ctx, "<CR>")
@@ -417,7 +418,7 @@ defmodule MingaEditor.Integration.FileTreeFramesSmokeTest do
     send_keys_sync(ctx, "<Space>op")
     assert %{visible?: true, rows: []} = frontend_tree(ctx)
 
-    :sys.replace_state(ctx.editor, &Freshness.request_refresh(&1, 0))
+    Call.replace_state(ctx.editor, &Freshness.request_refresh(&1, 0))
     send_keys_sync(ctx, "j")
     assert %{visible?: true, rows: []} = frontend_tree(ctx)
 
@@ -447,7 +448,7 @@ defmodule MingaEditor.Integration.FileTreeFramesSmokeTest do
     scheduler = editor_state(ctx).effect_scheduler
     test = self()
 
-    :sys.replace_state(scheduler, fn state ->
+    Call.replace_state(scheduler, fn state ->
       :ok = Minga.Platform.Stub.set_trash_result({:wait, test, {:error, "native trash failed"}})
       state
     end)

@@ -2,6 +2,7 @@ defmodule MingaAgent.ToolPacks.LSPTest do
   # async: false because provider reload tests mutate the global agent tool registry.
   use ExUnit.Case, async: false
 
+  alias Minga.Test.Call
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Providers.Native
   alias MingaAgent.Tool.Executor
@@ -115,7 +116,7 @@ defmodule MingaAgent.ToolPacks.LSPTest do
   test "registration failure rolls back partially registered LSP specs", %{table: table} do
     existing_definition = conflicting_definition_spec()
 
-    :sys.replace_state(table, fn ^table ->
+    Call.replace_state(table, fn ^table ->
       :ets.insert(table, {"definition", existing_definition})
       table
     end)
@@ -163,13 +164,13 @@ defmodule MingaAgent.ToolPacks.LSPTest do
     assert_provider_tool(provider, "rename")
 
     assert :ok = Registry.unregister_source(LSP.source())
-    :sys.get_state(provider)
+    Call.state(provider)
 
     refute_provider_tool(provider, "definition")
     refute_provider_tool(provider, "rename")
 
     assert :ok = LSP.register()
-    :sys.get_state(provider)
+    Call.state(provider)
 
     names = provider_tool_names(provider)
 

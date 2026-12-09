@@ -2,6 +2,7 @@ defmodule MingaEditor.WatchdogTest do
   # erl_signal_server is VM-global, and the recovery contract sends a real OS signal.
   use ExUnit.Case, async: false
 
+  alias Minga.Test.Call
   alias MingaEditor.Watchdog
   alias MingaEditor.Watchdog.SignalHandler
 
@@ -53,7 +54,7 @@ defmodule MingaEditor.WatchdogTest do
         )
 
       :ok = :gen_event.notify(:erl_signal_server, :sigusr2)
-      _ = :sys.get_state(watchdog)
+      _ = Call.state(watchdog)
       assert Process.alive?(watchdog)
 
       GenServer.stop(watchdog)
@@ -69,7 +70,7 @@ defmodule MingaEditor.WatchdogTest do
       send(watchdog, {:signal, :sigusr2})
       send(watchdog, {:signal, :sigusr2})
       send(watchdog, {:signal, :sigusr2})
-      _ = :sys.get_state(watchdog)
+      _ = Call.state(watchdog)
       assert Process.alive?(watchdog)
 
       GenServer.stop(watchdog)
@@ -108,11 +109,11 @@ defmodule MingaEditor.WatchdogTest do
         capture_log(fn ->
           # First sample: establishes baseline (prev_queue_len was 0).
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
 
           # Second sample: prev_queue_len > 0, process is :waiting, triggers warning.
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
         end)
 
       assert log =~ "Editor stall detected"
@@ -162,14 +163,14 @@ defmodule MingaEditor.WatchdogTest do
           send(healthy, :msg2)
 
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
 
           # The stand-in handles its mailbox in order, so its reply means the queue before it is drained.
           send(healthy, {:drain, parent})
           assert_receive :drained
 
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
         end)
 
       refute log =~ "Editor stall detected"
@@ -203,10 +204,10 @@ defmodule MingaEditor.WatchdogTest do
       log =
         capture_log(fn ->
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
 
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
         end)
 
       refute log =~ "Editor stall detected"
@@ -237,7 +238,7 @@ defmodule MingaEditor.WatchdogTest do
 
       # Sample while editor is alive.
       send(watchdog, :sample)
-      _ = :sys.get_state(watchdog)
+      _ = Call.state(watchdog)
 
       # Kill the first editor. Its name is free once its DOWN arrives.
       monitor = Process.monitor(first)
@@ -257,7 +258,7 @@ defmodule MingaEditor.WatchdogTest do
 
       # Sample again; should not crash.
       send(watchdog, :sample)
-      _ = :sys.get_state(watchdog)
+      _ = Call.state(watchdog)
       assert Process.alive?(watchdog)
 
       GenServer.stop(watchdog)
@@ -293,10 +294,10 @@ defmodule MingaEditor.WatchdogTest do
       first_log =
         capture_log(fn ->
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
 
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
         end)
 
       assert first_log =~ "Editor stall detected"
@@ -318,7 +319,7 @@ defmodule MingaEditor.WatchdogTest do
 
       # Sample at zero to reset stall_reported.
       send(watchdog, :sample)
-      state = :sys.get_state(watchdog)
+      state = Call.state(watchdog)
       refute state.stall_reported
 
       # Trigger another stall on the new stand-in.
@@ -328,10 +329,10 @@ defmodule MingaEditor.WatchdogTest do
       second_log =
         capture_log(fn ->
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
 
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
         end)
 
       assert second_log =~ "Editor stall detected"
@@ -368,23 +369,23 @@ defmodule MingaEditor.WatchdogTest do
       # First two samples: triggers stall warning.
       capture_log(fn ->
         send(watchdog, :sample)
-        _ = :sys.get_state(watchdog)
+        _ = Call.state(watchdog)
 
         send(watchdog, :sample)
-        _ = :sys.get_state(watchdog)
+        _ = Call.state(watchdog)
       end)
 
       # Third, fourth, fifth samples: should NOT warn again.
       log =
         capture_log(fn ->
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
 
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
 
           send(watchdog, :sample)
-          _ = :sys.get_state(watchdog)
+          _ = Call.state(watchdog)
         end)
 
       refute log =~ "Editor stall detected"
@@ -402,7 +403,7 @@ defmodule MingaEditor.WatchdogTest do
       send(watchdog, :random_message)
       send(watchdog, {:signal, :sigusr1})
       send(watchdog, {:some, :tuple})
-      _ = :sys.get_state(watchdog)
+      _ = Call.state(watchdog)
       assert Process.alive?(watchdog)
 
       GenServer.stop(watchdog)

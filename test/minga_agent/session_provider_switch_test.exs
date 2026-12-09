@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
 
   alias Minga.Extension.CodeLease
   alias Minga.Extension.ContributionCleanup
+  alias Minga.Test.Call
   alias MingaAgent.Event
   alias MingaAgent.ProviderRegistry
   alias MingaAgent.Session
@@ -19,16 +20,16 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
     @impl MingaAgent.Provider
-    def send_prompt(pid, request), do: GenServer.call(pid, {:send_prompt, request})
+    def send_prompt(pid, request), do: Call.call(pid, {:send_prompt, request})
 
     @impl MingaAgent.Provider
-    def abort(pid, request_id), do: GenServer.call(pid, {:abort, request_id})
+    def abort(pid, request_id), do: Call.call(pid, {:abort, request_id})
 
     @impl MingaAgent.Provider
-    def new_session(pid), do: GenServer.call(pid, :new_session)
+    def new_session(pid), do: Call.call(pid, :new_session)
 
     @impl MingaAgent.Provider
-    def get_state(pid), do: GenServer.call(pid, :get_state)
+    def get_state(pid), do: Call.call(pid, :get_state)
 
     @impl GenServer
     def init(opts) do
@@ -185,7 +186,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
   test "switches to an external provider, streams events, and round-trips tool approval", %{
     session: session
   } do
-    assert :ok = Session.set_provider(session, "agy_acp")
+    assert :ok = Session.set_provider(session, "agy_acp", Call.timeout())
     provider_pid = active_provider_pid(session)
     assert is_pid(provider_pid) and Process.alive?(provider_pid)
 
@@ -207,13 +208,13 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     registry: registry
   } do
     :ok = MingaAgent.ProviderPacks.Native.register(registry)
-    assert :ok = Session.set_provider(session, "agy_acp")
+    assert :ok = Session.set_provider(session, "agy_acp", Call.timeout())
     provider_pid = active_provider_pid(session)
     ref = Process.monitor(provider_pid)
 
-    assert :ok = Session.set_model(session, "openai:gpt-4o")
+    assert :ok = Session.set_model(session, "openai:gpt-4o", Call.timeout())
     assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}
-    assert :sys.get_state(session).provider.id == "native"
+    assert Call.state(session).provider.id == "native"
   end
 
   test "rejects switching to an unavailable provider with its remedy message", %{
@@ -228,14 +229,15 @@ defmodule MingaAgent.SessionProviderSwitchTest do
         {:unavailable, :not_signed_in, "Run: agy to sign in."}
       )
 
-    assert {:error, "Run: agy to sign in."} = Session.set_provider(session, "agy_acp")
+    assert {:error, "Run: agy to sign in."} =
+             Session.set_provider(session, "agy_acp", Call.timeout())
   end
 
   test "unloading a provider's source terminates the active external provider process", %{
     session: session,
     registry: registry
   } do
-    assert :ok = Session.set_provider(session, "agy_acp")
+    assert :ok = Session.set_provider(session, "agy_acp", Call.timeout())
     provider_pid = active_provider_pid(session)
     ref = Process.monitor(provider_pid)
 
@@ -245,13 +247,13 @@ defmodule MingaAgent.SessionProviderSwitchTest do
 
   test "rejects switching to reserved native id via set_provider", %{session: session} do
     assert {:error, "Use /model to choose a native model."} =
-             Session.set_provider(session, "native")
+             Session.set_provider(session, "native", Call.timeout())
   end
 
   test "list_skills returns empty lists instead of crashing on an external provider", %{
     session: session
   } do
-    assert :ok = Session.set_provider(session, "agy_acp")
+    assert :ok = Session.set_provider(session, "agy_acp", Call.timeout())
     assert {:ok, [], []} = Session.list_skills(session)
   end
 
@@ -259,9 +261,9 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     session: session,
     registry: registry
   } do
-    assert :ok = Session.set_provider(session, "agy_acp")
+    assert :ok = Session.set_provider(session, "agy_acp", Call.timeout())
 
-    snapshot = :sys.get_state(session).connection.published
+    snapshot = Call.state(session).connection.published
     assert snapshot.provider_id == "agy_acp"
     assert snapshot.provider_display_name == "Antigravity (ACP)"
 
@@ -271,7 +273,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
 
     assert :ok = ProviderRegistry.unregister_source(registry, :config)
 
-    unloaded_snapshot = :sys.get_state(session).connection.published
+    unloaded_snapshot = Call.state(session).connection.published
     assert ConnectionSnapshot.status(unloaded_snapshot) == :unconfigured
     unloaded_ui = UIState.project_connection(ui, unloaded_snapshot)
     refute Panel.configured_model?(unloaded_ui.panel)
@@ -318,7 +320,7 @@ defmodule MingaAgent.SessionProviderSwitchTest do
       )
 
     :ok = Session.subscribe(session)
-    assert :ok = Session.set_provider(session, "acp_drain")
+    assert :ok = Session.set_provider(session, "acp_drain", Call.timeout())
     provider_pid = active_provider_pid(session)
     ref = Process.monitor(provider_pid)
 
@@ -331,15 +333,15 @@ defmodule MingaAgent.SessionProviderSwitchTest do
 
     # Session is unwedged and ready to switch immediately.
     :ok = MingaAgent.ProviderPacks.Native.register(registry)
-    assert :ok = Session.set_model(session, "openai:gpt-4o")
-    assert :sys.get_state(session).provider.id == "native"
+    assert :ok = Session.set_model(session, "openai:gpt-4o", Call.timeout())
+    assert Call.state(session).provider.id == "native"
     _ = ContributionCleanup
   end
 
   test "passes through structured auth_failed messages from external providers verbatim", %{
     session: session
   } do
-    assert :ok = Session.set_provider(session, "agy_acp")
+    assert :ok = Session.set_provider(session, "agy_acp", Call.timeout())
     assert :ok = Session.send_prompt(session, "AUTH_ERROR")
 
     assert_receive {:agent_event, ^session,
@@ -709,6 +711,6 @@ defmodule MingaAgent.SessionProviderSwitchTest do
   end
 
   defp active_provider_pid(session) do
-    session |> :sys.get_state() |> Map.fetch!(:provider) |> ProviderLifecycle.pid()
+    session |> Call.state() |> Map.fetch!(:provider) |> ProviderLifecycle.pid()
   end
 end

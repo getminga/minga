@@ -1,6 +1,7 @@
 defmodule MingaAgent.Tool.RegistryTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Test.Call
   alias MingaAgent.Tool.Executor
   alias MingaAgent.Tool.Registry
   alias MingaAgent.Tool.Spec
@@ -289,7 +290,7 @@ defmodule MingaAgent.Tool.RegistryTest do
 
       table = :"registry_allocation_#{System.unique_integer([:positive])}"
       registry_pid = start_supervised!({Registry, name: table})
-      :sys.get_state(registry_pid)
+      Call.state(registry_pid)
       assert :ok = MingaAgent.ToolPacks.Introspection.register(table)
       refute_received {:factory_built, ^registry_pid, _, _, _}
 

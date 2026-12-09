@@ -10,6 +10,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
   alias Minga.Session.LegacySwapRecord
   alias Minga.Session.Swap
   alias Minga.Session.Swap.Recovery
+  alias Minga.Test.Call
   alias MingaAgent.Session, as: AgentSession
 
   @moduletag :tmp_dir
@@ -434,7 +435,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
     assert :ok = Buffer.save(buffer)
 
     replace(buffer, {1, 5}, 0, "!", :user)
-    pending_save = :sys.get_state(buffer).auto_save_token
+    pending_save = Call.state(buffer).auto_save_token
     assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
     assert {:ok, [receipt]} = Buffer.decide_review(buffer, target, :reject)
     deliver_pending_saves(buffer, pending_save)

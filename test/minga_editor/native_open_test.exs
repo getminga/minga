@@ -5,6 +5,7 @@ defmodule MingaEditor.NativeOpenTest do
 
   alias Minga.Project
   alias Minga.Project.SlowFileFind
+  alias Minga.Test.Call
   alias MingaEditor.UI.Picker
 
   test "a native file request can open a missing path without creating it", %{tmp_dir: tmp_dir} do
@@ -46,7 +47,7 @@ defmodule MingaEditor.NativeOpenTest do
     assert Project.root(project_server) == project
 
     Minga.Events.subscribe(:project_rebuilt, events)
-    %{rebuild_pid: worker} = :sys.get_state(project_server)
+    %{rebuild_pid: worker} = Call.state(project_server)
     :ok = SlowFileFind.complete(worker, {:ok, [relative_path]})
 
     assert_receive {:minga_event, :project_rebuilt,

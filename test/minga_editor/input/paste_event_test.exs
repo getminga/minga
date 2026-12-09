@@ -2,6 +2,7 @@ defmodule MingaEditor.Input.PasteEventTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
+  alias Minga.Test.Call
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Agent.PromptBuffer
@@ -246,7 +247,7 @@ defmodule MingaEditor.Input.PasteEventTest do
 
     test "select all replaces the whole document, including a trailing newline and Unicode" do
       ctx = start_editor("a😀b\n")
-      :sys.replace_state(ctx.editor, &MingaEditor.Commands.execute(&1, :select_all))
+      Call.replace_state(ctx.editor, &MingaEditor.Commands.execute(&1, :select_all))
       assert editor_mode(ctx) == :visual
 
       paste(ctx, "Z")
@@ -494,7 +495,7 @@ defmodule MingaEditor.Input.PasteEventTest do
     test "prompt and picker overlays receive paste without mutating the document" do
       prompt = start_editor("document")
 
-      :sys.replace_state(prompt.editor, fn state ->
+      Call.replace_state(prompt.editor, fn state ->
         PromptUI.open(state, PromptHandler, default: "ab")
       end)
 
@@ -505,7 +506,7 @@ defmodule MingaEditor.Input.PasteEventTest do
       assert Buffer.content(prompt.buffer) == "document"
 
       picker = start_editor("document")
-      :sys.replace_state(picker.editor, &PickerUI.open(&1, PickerSource))
+      Call.replace_state(picker.editor, &PickerUI.open(&1, PickerSource))
 
       picker_state = paste(picker, "alp")
       {:picker, %{picker_ui: %{picker: picker_ui}}} = picker_state.shell_runtime.state.modal
@@ -516,7 +517,7 @@ defmodule MingaEditor.Input.PasteEventTest do
     test "agent prompt receives paste without mutating the document" do
       ctx = start_editor("document")
 
-      :sys.replace_state(ctx.editor, fn state ->
+      Call.replace_state(ctx.editor, fn state ->
         agent_ui =
           state.workspace.agent_ui |> PromptBuffer.set_input_focused(true) |> UIState.toggle()
 
@@ -555,7 +556,7 @@ defmodule MingaEditor.Input.PasteEventTest do
     test "focused output drawer claims paste without mutating the background document" do
       ctx = start_editor("document")
 
-      :sys.replace_state(ctx.editor, &OutputDrawerWorkflow.open(&1, :messages))
+      Call.replace_state(ctx.editor, &OutputDrawerWorkflow.open(&1, :messages))
 
       state = paste(ctx, "ignored")
 
