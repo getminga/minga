@@ -2,7 +2,6 @@ import Testing
 @testable import MingaUI
 import MingaProtocol
 import CoreGraphics
-@testable import Minga
 
 @MainActor
 @Suite("PickerState local preview")

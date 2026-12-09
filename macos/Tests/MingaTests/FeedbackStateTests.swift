@@ -2,8 +2,6 @@ import Foundation
 @testable import MingaUI
 import Testing
 
-@testable import Minga
-
 @Suite("FeedbackState")
 struct FeedbackStateTests {
 

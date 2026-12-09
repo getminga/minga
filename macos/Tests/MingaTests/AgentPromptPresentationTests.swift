@@ -6,7 +6,6 @@ import MingaProtocol
 import SwiftUI
 import Testing
 import ViewInspector
-@testable import Minga
 
 private final class PromptWheelEvent: NSEvent {
     let point: CGPoint

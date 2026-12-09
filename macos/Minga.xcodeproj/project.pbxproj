@@ -6,6 +6,22 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXAggregateTarget section */
+		25BB08C6B2E74A5BD96D39F1 /* MingaProtocolCodegen */ = {
+			isa = PBXAggregateTarget;
+			buildConfigurationList = 37EB47339F5E02FACA7E5776 /* Build configuration list for PBXAggregateTarget "MingaProtocolCodegen" */;
+			buildPhases = (
+				0318C7A7B332FB5837E1C6D5 /* Generate protocol opcodes */,
+			);
+			dependencies = (
+			);
+			name = MingaProtocolCodegen;
+			packageProductDependencies = (
+			);
+			productName = MingaProtocolCodegen;
+		};
+/* End PBXAggregateTarget section */
+
 /* Begin PBXBuildFile section */
 		003EA26054584B2CAC50C6A2 /* ConversationDropState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53511B2CDFEA4628FA8B096C /* ConversationDropState.swift */; };
 		00B5D4B4321202B3F1F0547D /* DriverCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4465535B55AD12C1CF8A393E /* DriverCommand.swift */; };
@@ -21,7 +37,6 @@
 		05EC70C811170EE160C5E4D9 /* PowerThermalPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4D576456737CFE8706B66F5 /* PowerThermalPolicy.swift */; };
 		067369CB702835E93D254606 /* PipelineCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EE75BA15B74A84B77B5B911 /* PipelineCache.swift */; };
 		06D741E1FB11DDFC35EC3B18 /* LineTextureAtlas.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4742DDE225F256A140177301 /* LineTextureAtlas.swift */; };
-		07003988BA5D544D1D5D6A68 /* OperationReceiptTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41827D81991F10BAE2D88FF /* OperationReceiptTypes.swift */; };
 		071C333C4DF41FD71939049D /* DriverSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85523C303BC2833D1B874277 /* DriverSession.swift */; };
 		077AF22C34E2851B1F975C78 /* PreviewHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9978FBBB4E1BC671AF1C49F5 /* PreviewHostApp.swift */; };
 		078EC75BF2594A24C7D64D51 /* StoryboardPixelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF3DC43CC5D5AEB9406808D3 /* StoryboardPixelsTests.swift */; };
@@ -151,7 +166,6 @@
 		34F2E7C171D777C4CE7F0978 /* NativeTextCommandRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF00AA30A3F2887F49DA9E90 /* NativeTextCommandRouter.swift */; };
 		3535A85D824D23299BA91A86 /* ProtocolOpcodes.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25B93E05D6126B3BC32280CA /* ProtocolOpcodes.generated.swift */; };
 		35BC48D994D19CA4E09AFFC2 /* EditorPaneAccessibilityElement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63256D7F6DACF69CD784E226 /* EditorPaneAccessibilityElement.swift */; };
-		36040697620E2EA5D62B1A7C /* OperationReceiptTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41827D81991F10BAE2D88FF /* OperationReceiptTypes.swift */; };
 		364C48575BB95C9CA535A9C8 /* ProtocolReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AF6BEBA233BA1169CF8C642 /* ProtocolReader.swift */; };
 		36DFF207767E1F0896F0450D /* PresentedTextLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 142572DC7370F7C7BD227891 /* PresentedTextLayout.swift */; };
 		384AC3273F54DFE9E87177C6 /* ResidentRowStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7FFB77269C17AB9036BC17B /* ResidentRowStoreTests.swift */; };
@@ -200,7 +214,6 @@
 		4ADE54090FEEF5AA2A6C86A0 /* WindowContentRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC335D7973205BF8B7EDD8EA /* WindowContentRenderer.swift */; };
 		4B2CC06AC01C955A2966E626 /* ProtocolConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = C441427A427E23B912F70092 /* ProtocolConstants.swift */; };
 		4B40427E70816455D4F1F66C /* FrameState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2D59D9EEB390C8DF351D595 /* FrameState.swift */; };
-		4BC82E5D7B75A3365DFFC323 /* OperationReceiptTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41827D81991F10BAE2D88FF /* OperationReceiptTypes.swift */; };
 		4BD4DD608F5A5EC9C4624297 /* FocusReplayWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 453C4548EEFE9FA2E38FBB4A /* FocusReplayWindowTests.swift */; };
 		4CBC4101191FA686C76D6DDF /* MainRunLoopAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCE21D8CE7F63E5298CE289B /* MainRunLoopAction.swift */; };
 		4D19C281FEC63A1DBCE49CBA /* CoreTextShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 48E21C30D142028698027567 /* CoreTextShaders.metal */; };
@@ -702,6 +715,13 @@
 			remoteGlobalIDString = D96277718552247F338DD197;
 			remoteInfo = Minga;
 		};
+		040B81706BB9088EFDDC74CC /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 408C02F1934F748B5B5586FC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 25BB08C6B2E74A5BD96D39F1;
+			remoteInfo = MingaProtocolCodegen;
+		};
 		11E7EF0AEA69376CA0D28F8F /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 408C02F1934F748B5B5586FC /* Project object */;
@@ -786,6 +806,20 @@
 			remoteGlobalIDString = 853A7F20F3909F3BE071C5E6;
 			remoteInfo = MingaProtocol;
 		};
+		7DE379C9B93D9294BFD0CBCB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 408C02F1934F748B5B5586FC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 25BB08C6B2E74A5BD96D39F1;
+			remoteInfo = MingaProtocolCodegen;
+		};
+		82092CC34CC95887BFE2F325 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 408C02F1934F748B5B5586FC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 25BB08C6B2E74A5BD96D39F1;
+			remoteInfo = MingaProtocolCodegen;
+		};
 		83618911DE3B73543F89A092 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 408C02F1934F748B5B5586FC /* Project object */;
@@ -807,6 +841,13 @@
 			remoteGlobalIDString = 853A7F20F3909F3BE071C5E6;
 			remoteInfo = MingaProtocol;
 		};
+		B8A6EEC8B4B8702E6D61DDA9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 408C02F1934F748B5B5586FC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 25BB08C6B2E74A5BD96D39F1;
+			remoteInfo = MingaProtocolCodegen;
+		};
 		BA0422852442F60122A11F08 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 408C02F1934F748B5B5586FC /* Project object */;
@@ -820,6 +861,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 853A7F20F3909F3BE071C5E6;
 			remoteInfo = MingaProtocol;
+		};
+		F16FC1DDBB23BA8BBA926CFA /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 408C02F1934F748B5B5586FC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 25BB08C6B2E74A5BD96D39F1;
+			remoteInfo = MingaProtocolCodegen;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -2025,7 +2073,6 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = D780919DB5E11DE4AB14FA57 /* Build configuration list for PBXNativeTarget "MingaTests" */;
 			buildPhases = (
-				77AE57735A00C26BF1B3675A /* Generate protocol opcodes */,
 				C8F3C47EE52117DADE97B9F9 /* Sources */,
 				055B5DD060ABF986C99376D6 /* Frameworks */,
 				F12F9E99F0454734D2BF6945 /* Embed Frameworks */,
@@ -2033,6 +2080,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				D405BCD13E90F2E25B5BD547 /* PBXTargetDependency */,
 				14655DB45254F3E7CB774C7C /* PBXTargetDependency */,
 				54CBF20E3992D0B45F1B64AA /* PBXTargetDependency */,
 			);
@@ -2069,13 +2117,13 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 14B2F9D1BCAAF186936F1567 /* Build configuration list for PBXNativeTarget "NativeRenderPerformance" */;
 			buildPhases = (
-				AB3377FF36C885204FE3C13A /* Generate protocol opcodes */,
 				37B95ECD09B57D0C0A26F4F5 /* Sources */,
 				8C2817EBDB4990304CFE8923 /* Frameworks */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				DBC7C80B7729DBAF16574A49 /* PBXTargetDependency */,
 				BDCD942BF64F4D653BF8DEFC /* PBXTargetDependency */,
 				22712CAAE127D0D4F23219FE /* PBXTargetDependency */,
 			);
@@ -2182,7 +2230,6 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = F541977CFF8D668ECB697168 /* Build configuration list for PBXNativeTarget "PreviewHost" */;
 			buildPhases = (
-				32E4BD311DB3937B26DEE906 /* Generate protocol opcodes */,
 				3B2D9C9C9EC032BA12E6F535 /* Sources */,
 				DB0174EC0ABB7CBD5BF0E0B7 /* Resources */,
 				A321E55FF7679234F563A18B /* Frameworks */,
@@ -2191,6 +2238,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				558DA53A1CCA25438728D3DF /* PBXTargetDependency */,
 				AAFC157948BFE862AF115F0E /* PBXTargetDependency */,
 				0A5296D3524A477B2AEF0AA1 /* PBXTargetDependency */,
 			);
@@ -2205,7 +2253,6 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = D46DE51E179B7A9200E28B87 /* Build configuration list for PBXNativeTarget "Minga" */;
 			buildPhases = (
-				658E1AB9C3D7AAE877712688 /* Generate protocol opcodes */,
 				0DC99D5910B06BE8D7B8DE3E /* Sources */,
 				FB60326F2222AD739AD91872 /* Copy CLI launchers */,
 				F708F0C1577DD5141846EFB7 /* Resources */,
@@ -2216,6 +2263,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				512E5801715776657FF34FEA /* PBXTargetDependency */,
 				1403D72EC5F51911BCAE764C /* PBXTargetDependency */,
 				89D5AD3207F90EBB2EFFA6CD /* PBXTargetDependency */,
 				B3852C7CA3C24157D03CCEB5 /* PBXTargetDependency */,
@@ -2231,7 +2279,6 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = E07EECA32DA038A79A1984D0 /* Build configuration list for PBXNativeTarget "MingaHostedTests" */;
 			buildPhases = (
-				10C0D85E24CB2ADE06986077 /* Generate protocol opcodes */,
 				64A91E0450F392E3F6FD3C20 /* Sources */,
 				FA189D73669526305D033E40 /* Frameworks */,
 				580F020D3BFB2870324AF444 /* Embed Frameworks */,
@@ -2239,6 +2286,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				5C4B827721B5BA62C3BB2757 /* PBXTargetDependency */,
 				2B46AD1BD18A3BA6455CAFBF /* PBXTargetDependency */,
 				F1669409E6724508058AFF4D /* PBXTargetDependency */,
 				B4BB69D03848D55DC9E3B860 /* PBXTargetDependency */,
@@ -2293,6 +2341,7 @@
 				1ABDDDBA9F06B51AB07E9F0F /* MingaApprovalGeometry */,
 				5F0005CFBBE5B5BCF7C310E0 /* NativeRenderPerformance */,
 				AD057EA18D39D4B97E8AE743 /* PreviewHost */,
+				25BB08C6B2E74A5BD96D39F1 /* MingaProtocolCodegen */,
 			);
 		};
 /* End PBXProject section */
@@ -2320,34 +2369,17 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		10C0D85E24CB2ADE06986077 /* Generate protocol opcodes */ = {
+		0318C7A7B332FB5837E1C6D5 /* Generate protocol opcodes */ = {
 			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			inputFileListPaths = (
 			);
 			inputPaths = (
-			);
-			name = "Generate protocol opcodes";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "cd \"${SRCROOT}/..\"\nif [ \"${MINGA_APP_PROTOCOL_PREGENERATED:-0}\" = \"1\" ]; then\n  for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do\n    file=\"macos/.generated/protocol/$name.generated.swift\"\n    if [ ! -s \"$file\" ]; then\n      echo \"error: missing pregenerated Swift protocol artifact: $file\"\n      exit 1\n    fi\n  done\n  exit 0\nfi\nif ! command -v mix >/dev/null 2>&1; then\n  if [ -f macos/.generated/protocol/ProtocolOpcodes.generated.swift ]; then\n    echo \"warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)\"\n    exit 0\n  fi\n  echo \"error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen\"\n  exit 1\nfi\nmix protocol.gen\n";
-		};
-		32E4BD311DB3937B26DEE906 /* Generate protocol opcodes */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
+				"$(SRCROOT)/../docs/protocol_schema.toml",
+				"$(SRCROOT)/../mix/protocol_generator.ex",
+				"$(SRCROOT)/../mix/tasks/protocol.gen.ex",
 			);
 			name = "Generate protocol opcodes";
 			outputFileListPaths = (
@@ -2360,68 +2392,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "cd \"${SRCROOT}/..\"\nif [ \"${MINGA_APP_PROTOCOL_PREGENERATED:-0}\" = \"1\" ]; then\n  for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do\n    file=\"macos/.generated/protocol/$name.generated.swift\"\n    if [ ! -s \"$file\" ]; then\n      echo \"error: missing pregenerated Swift protocol artifact: $file\"\n      exit 1\n    fi\n  done\n  exit 0\nfi\nif ! command -v mix >/dev/null 2>&1; then\n  if [ -f macos/.generated/protocol/ProtocolOpcodes.generated.swift ]; then\n    echo \"warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)\"\n    exit 0\n  fi\n  echo \"error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen\"\n  exit 1\nfi\nmix protocol.gen\n";
-		};
-		658E1AB9C3D7AAE877712688 /* Generate protocol opcodes */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-			);
-			name = "Generate protocol opcodes";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-				"$(SRCROOT)/.generated/protocol/ProtocolOpcodes.generated.swift",
-				"$(SRCROOT)/.generated/protocol/ProtocolConsumers.generated.swift",
-				"$(SRCROOT)/.generated/protocol/ProtocolCommandSize.generated.swift",
-				"$(SRCROOT)/.generated/protocol/ProtocolSemanticDecode.generated.swift",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "cd \"${SRCROOT}/..\"\nif [ \"${MINGA_APP_PROTOCOL_PREGENERATED:-0}\" = \"1\" ]; then\n  for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do\n    file=\"macos/.generated/protocol/$name.generated.swift\"\n    if [ ! -s \"$file\" ]; then\n      echo \"error: missing pregenerated Swift protocol artifact: $file\"\n      exit 1\n    fi\n  done\n  exit 0\nfi\nif ! command -v mix >/dev/null 2>&1; then\n  if [ -f macos/.generated/protocol/ProtocolOpcodes.generated.swift ]; then\n    echo \"warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)\"\n    exit 0\n  fi\n  echo \"error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen\"\n  exit 1\nfi\nmix protocol.gen\n";
-		};
-		77AE57735A00C26BF1B3675A /* Generate protocol opcodes */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-			);
-			name = "Generate protocol opcodes";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "cd \"${SRCROOT}/..\"\nif [ \"${MINGA_APP_PROTOCOL_PREGENERATED:-0}\" = \"1\" ]; then\n  for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do\n    file=\"macos/.generated/protocol/$name.generated.swift\"\n    if [ ! -s \"$file\" ]; then\n      echo \"error: missing pregenerated Swift protocol artifact: $file\"\n      exit 1\n    fi\n  done\n  exit 0\nfi\nif ! command -v mix >/dev/null 2>&1; then\n  if [ -f macos/.generated/protocol/ProtocolOpcodes.generated.swift ]; then\n    echo \"warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)\"\n    exit 0\n  fi\n  echo \"error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen\"\n  exit 1\nfi\nmix protocol.gen\n";
-		};
-		AB3377FF36C885204FE3C13A /* Generate protocol opcodes */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-			);
-			name = "Generate protocol opcodes";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "if [[ \"${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}\" == \"1\" ]]; then\n  exit 0\nfi\ncd \"${SRCROOT}/..\"\nmix protocol.gen\n";
+			shellScript = "cd \"${SRCROOT}/..\"\nif [ \"${MINGA_APP_PROTOCOL_PREGENERATED:-0}\" = \"1\" ] || [ \"${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}\" = \"1\" ]; then\n  for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do\n    file=\"macos/.generated/protocol/$name.generated.swift\"\n    if [ ! -s \"$file\" ]; then\n      echo \"error: missing pregenerated Swift protocol artifact: $file\"\n      exit 1\n    fi\n  done\n  exit 0\nfi\nif ! command -v mix >/dev/null 2>&1; then\n  if [ -f macos/.generated/protocol/ProtocolOpcodes.generated.swift ]; then\n    echo \"warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)\"\n    exit 0\n  fi\n  echo \"error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen\"\n  exit 1\nfi\nmix protocol.gen\n";
 		};
 		DB4598C0910E3166689E6F1A /* Codesign */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -2444,7 +2415,6 @@
 		};
 		FB60326F2222AD739AD91872 /* Copy CLI launchers */ = {
 			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);
@@ -2453,6 +2423,7 @@
 			inputPaths = (
 				"$(SRCROOT)/Resources/bin/minga",
 				"$(SRCROOT)/Resources/bin/minga-tui",
+				"$(BUILT_PRODUCTS_DIR)/minga-ipc",
 			);
 			name = "Copy CLI launchers";
 			outputFileListPaths = (
@@ -2613,7 +2584,6 @@
 				5F8BC72C8547CB32B13FD775 /* NativeResourceInvestigation.swift in Sources */,
 				B48BC4542B423D422705314A /* NativeTextCommandRouter.swift in Sources */,
 				5EE07BDB6F4106780833146F /* OperationReadiness.swift in Sources */,
-				4BC82E5D7B75A3365DFFC323 /* OperationReceiptTypes.swift in Sources */,
 				FF0739EA09327D30D5B6DD3B /* PipelineCache.swift in Sources */,
 				65C137EB08F6E784742D5B68 /* PowerThermalPolicy.swift in Sources */,
 				05A024F8BFA924976FB7D68D /* PreparedFrameTransaction.swift in Sources */,
@@ -2694,7 +2664,6 @@
 				B6F6BC02D79641B220329521 /* NativeRenderResources.swift in Sources */,
 				6FFA15B975A574EB4D11A804 /* NativeTextCommandRouter.swift in Sources */,
 				B86B7A0AE6B4FE1FE161F513 /* OperationReadiness.swift in Sources */,
-				07003988BA5D544D1D5D6A68 /* OperationReceiptTypes.swift in Sources */,
 				E3B2DB94D802E1831C17474E /* PipelineCache.swift in Sources */,
 				68886327B4EB9F0766EB7DCD /* PowerThermalPolicy.swift in Sources */,
 				03C97AFD225BCEA6E7A8E0BF /* PreparedFrameTransaction.swift in Sources */,
@@ -3119,7 +3088,6 @@
 				C1E71A70BB0E2EE65DA4D67F /* OperationProtocolTests.swift in Sources */,
 				B560AA260DA6DC554626BA95 /* OperationReadiness.swift in Sources */,
 				482B2E6F610EE3DF5A517231 /* OperationReadinessTests.swift in Sources */,
-				36040697620E2EA5D62B1A7C /* OperationReceiptTypes.swift in Sources */,
 				17E3ACF17E6CEC947EE56255 /* OutputDrawerTests.swift in Sources */,
 				715BDC47F6D55E8C7765068C /* PickerQueryFieldTests.swift in Sources */,
 				798E677ABC34C730785559B4 /* PickerStateTests.swift in Sources */,
@@ -3227,6 +3195,11 @@
 			target = 51D3512DB286B1F3BC948FC1 /* MingaTestHost */;
 			targetProxy = 3D71442D19C3495F3D8EC4EB /* PBXContainerItemProxy */;
 		};
+		512E5801715776657FF34FEA /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 25BB08C6B2E74A5BD96D39F1 /* MingaProtocolCodegen */;
+			targetProxy = 040B81706BB9088EFDDC74CC /* PBXContainerItemProxy */;
+		};
 		54CBF20E3992D0B45F1B64AA /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 969B3EB40D6CCF3C8DC3F1F9 /* MingaUI */;
@@ -3237,10 +3210,20 @@
 			target = 853A7F20F3909F3BE071C5E6 /* MingaProtocol */;
 			targetProxy = 40611C1E7BEEBAD7DF7CD3DC /* PBXContainerItemProxy */;
 		};
+		558DA53A1CCA25438728D3DF /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 25BB08C6B2E74A5BD96D39F1 /* MingaProtocolCodegen */;
+			targetProxy = 7DE379C9B93D9294BFD0CBCB /* PBXContainerItemProxy */;
+		};
 		5B5841E998CF3AA6261208E5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 853A7F20F3909F3BE071C5E6 /* MingaProtocol */;
 			targetProxy = 7A3847260F213FDCC6F1B946 /* PBXContainerItemProxy */;
+		};
+		5C4B827721B5BA62C3BB2757 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 25BB08C6B2E74A5BD96D39F1 /* MingaProtocolCodegen */;
+			targetProxy = B8A6EEC8B4B8702E6D61DDA9 /* PBXContainerItemProxy */;
 		};
 		88DA455D8101ABE6787247BD /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -3281,6 +3264,16 @@
 			isa = PBXTargetDependency;
 			target = 969B3EB40D6CCF3C8DC3F1F9 /* MingaUI */;
 			targetProxy = 17131D2149B832A6319F8D52 /* PBXContainerItemProxy */;
+		};
+		D405BCD13E90F2E25B5BD547 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 25BB08C6B2E74A5BD96D39F1 /* MingaProtocolCodegen */;
+			targetProxy = 82092CC34CC95887BFE2F325 /* PBXContainerItemProxy */;
+		};
+		DBC7C80B7729DBAF16574A49 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 25BB08C6B2E74A5BD96D39F1 /* MingaProtocolCodegen */;
+			targetProxy = F16FC1DDBB23BA8BBA926CFA /* PBXContainerItemProxy */;
 		};
 		EAD3BB0F4D7485BF0DDC7CCE /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -3423,6 +3416,12 @@
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
 			name = Debug;
+		};
+		27D4D96F5094ED0F4ACE6F1F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+			};
+			name = Release;
 		};
 		284A3FBD229D8F09DE95690D /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -3651,6 +3650,12 @@
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
+		};
+		A403394A7DD2BF85D7D085DD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+			};
+			name = Debug;
 		};
 		A45D6FB5B02E245625F0B6EB /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -3906,6 +3911,15 @@
 			buildConfigurations = (
 				7FEE6B2139BA3FC8618A8FA7 /* Debug */,
 				6C8D23C56A9229B38E86416C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		37EB47339F5E02FACA7E5776 /* Build configuration list for PBXAggregateTarget "MingaProtocolCodegen" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A403394A7DD2BF85D7D085DD /* Debug */,
+				27D4D96F5094ED0F4ACE6F1F /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
