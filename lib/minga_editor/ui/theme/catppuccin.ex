@@ -97,7 +97,8 @@ defmodule MingaEditor.UI.Theme.Catppuccin do
       },
       popup: %{border_fg: p.overlay2},
       editor: %{split_border_fg: p.overlay2},
-      modeline: %{mode_colors: %{normal: {p.base, @latte_accent_ink}}}
+      modeline: %{mode_colors: %{normal: {p.base, @latte_accent_ink}}},
+      tree: tree(p)
     }
   end
 
@@ -107,8 +108,18 @@ defmodule MingaEditor.UI.Theme.Catppuccin do
 
     %{
       syntax: syntax(p),
-      gutter: gutter
+      gutter: gutter,
+      tree: tree(p)
     }
+  end
+
+  # The file tree sits on mantle, one step darker than the editor, as Catppuccin's own sidebar integrations draw it.
+  # The shared default, surface0, is Catppuccin's raised-element colour and would draw the tree lighter than the code.
+  # On that darker ground the background already separates tree and code, so the divider and tree guides step down to
+  # surface1 and the selected row to surface0; the shared overlay1 and surface2 outshine the file names.
+  @spec tree(map()) :: map()
+  defp tree(p) do
+    %{bg: p.mantle, header_bg: p.mantle, separator_fg: p.surface1, cursor_bg: p.surface0}
   end
 
   @spec syntax(map()) :: MingaEditor.UI.Theme.syntax()
