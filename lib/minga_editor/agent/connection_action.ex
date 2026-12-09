@@ -24,6 +24,7 @@ defmodule MingaEditor.Agent.ConnectionAction do
   @type intent ::
           {:model, String.t() | ModelSelection.t()}
           | {:provider, provider_id :: String.t()}
+          | {:provider_model, provider_id :: String.t(), model_id :: String.t()}
           | :retry
           | {:cancel, reference()}
           | {:check_route, route_id :: String.t(), short_name :: String.t()}
@@ -188,6 +189,9 @@ defmodule MingaEditor.Agent.ConnectionAction do
 
   defp execute(target, {:provider, provider_id}),
     do: Session.set_provider_for_target(target.session, target, provider_id)
+
+  defp execute(target, {:provider_model, provider_id, model_id}),
+    do: Session.set_provider_for_target(target.session, target, provider_id, model: model_id)
 
   defp execute(target, :retry), do: Session.retry_connection(target.session, target)
 

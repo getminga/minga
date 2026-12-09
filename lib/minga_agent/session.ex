@@ -1259,11 +1259,14 @@ defmodule MingaAgent.Session do
 
   # A saved route resolved for restore, or the resolution problem that keeps it unavailable.
   @typep saved_route ::
-           {:resolved, ModelSelection.t() | nil} | {:unresolved, ModelResolver.resolution_error()}
+           {:resolved, ModelSelection.t() | nil}
+           | {:unresolved, ModelResolver.resolution_error()}
+           | {:external, ProviderRegistry.Entry.t()}
+           | {:external_unavailable, String.t(), term()}
 
   # The stored selection and intent of a restored route that did not resolve. Saving writes them
   # back verbatim so an unavailable route keeps its exact route and policy until a model is chosen.
-  @typep unresolved_route :: {Stored.t() | nil, map() | nil}
+  @typep unresolved_route :: {Stored.t() | nil, map() | nil, provider_id :: String.t() | nil}
 
   @typedoc "Internal rollback handle for a broker attach that may have created a monitor."
   @type broker_attachment :: :existing | {:created, pid(), reference()}
@@ -1511,9 +1514,25 @@ defmodule MingaAgent.Session do
   end
 
   @doc "Switches the session to a registered agent provider while idle."
-  @spec set_provider(GenServer.server(), String.t(), timeout()) :: :ok | {:error, term()}
-  def set_provider(session, provider_id, timeout \\ 5_000) when is_binary(provider_id) do
-    GenServer.call(session, {:set_provider, provider_id}, timeout)
+  @spec set_provider(GenServer.server(), String.t(), keyword() | timeout()) ::
+          :ok | {:error, term()}
+  @spec set_provider(GenServer.server(), String.t(), keyword(), timeout()) ::
+          :ok | {:error, term()}
+  def set_provider(session, provider_id, opts_or_timeout \\ 5_000)
+
+  def set_provider(session, provider_id, opts)
+      when is_binary(provider_id) and is_list(opts) do
+    set_provider(session, provider_id, opts, 5_000)
+  end
+
+  def set_provider(session, provider_id, timeout)
+      when is_binary(provider_id) and (is_integer(timeout) or timeout == :infinity) do
+    set_provider(session, provider_id, [], timeout)
+  end
+
+  def set_provider(session, provider_id, opts, timeout)
+      when is_binary(provider_id) and is_list(opts) do
+    GenServer.call(session, {:set_provider, provider_id, opts}, timeout)
   end
 
   @doc "Switches the session to a registered agent provider only while the captured target is current."
@@ -1521,11 +1540,30 @@ defmodule MingaAgent.Session do
           GenServer.server(),
           ConnectionTarget.t(),
           String.t(),
+          keyword() | timeout()
+        ) :: :ok | {:error, term()}
+  @spec set_provider_for_target(
+          GenServer.server(),
+          ConnectionTarget.t(),
+          String.t(),
+          keyword(),
           timeout()
         ) :: :ok | {:error, term()}
-  def set_provider_for_target(session, target, provider_id, timeout \\ 5_000)
-      when is_binary(provider_id) do
-    GenServer.call(session, {:set_provider_for_target, target, provider_id}, timeout)
+  def set_provider_for_target(session, target, provider_id, opts_or_timeout \\ 5_000)
+
+  def set_provider_for_target(session, target, provider_id, opts)
+      when is_binary(provider_id) and is_list(opts) do
+    set_provider_for_target(session, target, provider_id, opts, 5_000)
+  end
+
+  def set_provider_for_target(session, target, provider_id, timeout)
+      when is_binary(provider_id) and (is_integer(timeout) or timeout == :infinity) do
+    set_provider_for_target(session, target, provider_id, [], timeout)
+  end
+
+  def set_provider_for_target(session, target, provider_id, opts, timeout)
+      when is_binary(provider_id) and is_list(opts) do
+    GenServer.call(session, {:set_provider_for_target, target, provider_id, opts}, timeout)
   end
 
   @spec request_model_change(GenServer.server(), tuple(), timeout()) :: :ok | {:error, term()}
@@ -2993,6 +3031,7 @@ defmodule MingaAgent.Session do
       archived?: state.archived?,
       model_name: state.provider.model_name,
       provider_name: state.provider.provider_name,
+      provider_id: saved_provider_id(state),
       created_at: state.created_at,
       last_message_at: Transcript.last_changed_at(state.transcript),
       message_count: length(messages),
@@ -3418,12 +3457,23 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:set_provider, provider_id}, _from, state) do
-    set_provider_workflow(state, provider_id)
+    set_provider_workflow(state, provider_id, [])
+  end
+
+  defp session_call({:set_provider, provider_id, opts}, _from, state) do
+    set_provider_workflow(state, provider_id, opts)
   end
 
   defp session_call({:set_provider_for_target, target, provider_id}, _from, state) do
     case validate_connection_target(state, target) do
-      :ok -> set_provider_workflow(state, provider_id)
+      :ok -> set_provider_workflow(state, provider_id, [])
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp session_call({:set_provider_for_target, target, provider_id, opts}, _from, state) do
+    case validate_connection_target(state, target) do
+      :ok -> set_provider_workflow(state, provider_id, opts)
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
@@ -5369,6 +5419,8 @@ defmodule MingaAgent.Session do
         ) :: {:reply, term(), state()}
   defp commit_branch_at(state, candidate, turn_index, branch_name, decorate) do
     with :ok <- validate_branch_model(candidate),
+         :ok <- validate_external_branch_point(state, candidate),
+         :ok <- maybe_fork_external_provider(state),
          {:ok, candidate} <- decorate.(candidate),
          {:ok, committed} <- commit_conversation_transition(state, candidate) do
       {:reply, {:ok, "Branched at turn #{turn_index}. Branch saved as '#{branch_name}'."},
@@ -5381,6 +5433,45 @@ defmodule MingaAgent.Session do
         {:reply, {:error, reason}, state}
     end
   end
+
+  # `fork_session/1` carries no branch point, so a provider's copy would keep anything the branch drops.
+  @spec validate_external_branch_point(state(), state()) :: :ok | {:error, String.t()}
+  defp validate_external_branch_point(%{provider: provider} = state, candidate)
+       when is_registered_external_provider(provider) do
+    kept = MapSet.new(Transcript.messages_with_ids(candidate.transcript), &elem(&1, 0))
+
+    dropped_conversation? =
+      state.transcript
+      |> Transcript.messages_with_ids()
+      |> Enum.any?(fn {id, message} ->
+        not MapSet.member?(kept, id) and elem(message, 0) in [:user, :assistant, :tool_call]
+      end)
+
+    if dropped_conversation?,
+      do:
+        {:error,
+         "#{provider.provider_name} can't branch from an earlier message. Branch from its latest answer."},
+      else: :ok
+  end
+
+  defp validate_external_branch_point(_state, _candidate), do: :ok
+
+  @spec maybe_fork_external_provider(state()) :: :ok | {:error, term()}
+  defp maybe_fork_external_provider(%{provider: provider})
+       when is_registered_external_provider(provider) do
+    pid = ProviderLifecycle.pid(provider)
+
+    if is_pid(pid) and function_exported?(provider.module, :fork_session, 1) do
+      case provider.module.fork_session(pid) do
+        {:ok, _fork_id} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp maybe_fork_external_provider(_state), do: :ok
 
   @spec reply_to_switch_branch(
           state(),
@@ -5453,6 +5544,27 @@ defmodule MingaAgent.Session do
 
   defp validate_branch_model(_state), do: :ok
 
+  # A registry provider is restarted with the new id instead, see `restart_external_provider/1`.
+  @spec reset_provider_conversation(state()) :: term()
+  defp reset_provider_conversation(%{provider: provider})
+       when is_registered_external_provider(provider),
+       do: :ok
+
+  defp reset_provider_conversation(%{provider: provider}) do
+    if ProviderLifecycle.pid(provider),
+      do: provider.module.new_session(ProviderLifecycle.pid(provider))
+  end
+
+  @spec restart_external_provider(state()) :: state()
+  defp restart_external_provider(%{provider: provider} = state)
+       when is_registered_external_provider(provider) and
+              not ProviderLifecycle.is_detached(provider) do
+    {restarted, _result} = state |> stop_provider_lifecycle() |> maybe_start_provider_result()
+    restarted
+  end
+
+  defp restart_external_provider(state), do: state
+
   @spec reset_new_session(state(), String.t()) :: state()
   defp reset_new_session(state, session_id) do
     # A send still being admitted belongs to the conversation that is being replaced.
@@ -5465,9 +5577,7 @@ defmodule MingaAgent.Session do
     source_execution = state.turn_execution
     state = interrupt_execution_approval(state, source_execution)
 
-    if ProviderLifecycle.pid(state.provider) do
-      state.provider.module.new_session(ProviderLifecycle.pid(state.provider))
-    end
+    reset_provider_conversation(state)
 
     record_critical_event(state, :session_stopped, %{
       reason: "new_session",
@@ -5510,7 +5620,7 @@ defmodule MingaAgent.Session do
         tool_authority: %{state.tool_authority | revision: make_ref(), invocations: %{}}
     }
 
-    state = install_job_ledger(state, JobLedger.new())
+    state = state |> install_job_ledger(JobLedger.new()) |> restart_external_provider()
 
     record_critical_event(state, :session_started, %{
       model: state.provider.model_name,
@@ -6518,15 +6628,21 @@ defmodule MingaAgent.Session do
            | {:rejected, String.t()}}
   defp apply_provider_outcome(%{provider: provider} = state, nil)
        when is_registered_external_provider(provider) do
-    continuation = Continuation.interrupt_request(state.continuation)
-    state = %{state | continuation: continuation} |> reconcile_interrupted_checkpoint()
-
     case TurnExecution.error(state.turn_execution) do
       nil ->
         transcript_id = boundary_transcript_id(state.transcript)
-        {freeze_checklist(state, transcript_id), :accepted}
+        continuation = Continuation.complete_external(state.continuation, transcript_id)
+
+        state =
+          %{state | continuation: continuation}
+          |> reconcile_interrupted_checkpoint()
+          |> freeze_checklist(transcript_id)
+
+        {state, :accepted}
 
       reported ->
+        continuation = Continuation.interrupt_request(state.continuation)
+        state = %{state | continuation: continuation} |> reconcile_interrupted_checkpoint()
         {state, {:reported, reported}}
     end
   end
@@ -10270,11 +10386,12 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec set_provider_workflow(state(), String.t()) :: {:reply, :ok | {:error, term()}, state()}
-  defp set_provider_workflow(state, provider_id) do
+  @spec set_provider_workflow(state(), String.t(), keyword()) ::
+          {:reply, :ok | {:error, term()}, state()}
+  defp set_provider_workflow(state, provider_id, opts) do
     with :ok <- model_change_allowed(state),
          {:ok, entry} <- fetch_switchable_provider(state.provider_registry, provider_id) do
-      switch_to_external_provider(state, entry.spec)
+      switch_to_external_provider(state, entry.spec, Keyword.get(opts, :model))
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -10306,19 +10423,25 @@ defmodule MingaAgent.Session do
     :exit, _reason -> {:error, "Agent provider registry is unavailable."}
   end
 
-  @spec switch_to_external_provider(state(), MingaAgent.Provider.Spec.t()) ::
+  @spec switch_to_external_provider(state(), MingaAgent.Provider.Spec.t(), String.t() | nil) ::
           {:reply, :ok | {:error, term()}, state()}
   defp switch_to_external_provider(
          %{provider: %ProviderLifecycle{id: id} = current} = state,
-         %{id: id}
+         %{id: id},
+         model_id
        )
        when not ProviderLifecycle.is_detached(current) do
-    {:reply, :ok, state}
+    if is_nil(model_id) or model_id == current.model_name do
+      {:reply, :ok, state}
+    else
+      switch_external_provider_model(state, current, model_id)
+    end
   end
 
-  defp switch_to_external_provider(state, spec) do
+  defp switch_to_external_provider(state, spec, model_id) do
     previous_provider = state.provider
-    provider_opts = external_provider_opts(state)
+    provider_opts = external_provider_opts(state, model_id)
+    model_name = model_id || spec.display_name
 
     next_lifecycle =
       ProviderLifecycle.new(
@@ -10326,7 +10449,7 @@ defmodule MingaAgent.Session do
         id: spec.id,
         source: spec.source,
         provider_opts: provider_opts,
-        model_name: spec.display_name,
+        model_name: model_name,
         provider_name: spec.display_name,
         lease: nil,
         restart: Map.to_list(previous_provider.restart_policy)
@@ -10336,7 +10459,8 @@ defmodule MingaAgent.Session do
       %{
         state
         | provider: next_lifecycle,
-          model_selection: nil
+          model_selection: nil,
+          unresolved_route: nil
       }
       |> install_credential_readiness(:configured)
 
@@ -10353,12 +10477,38 @@ defmodule MingaAgent.Session do
           |> append_system_message("Switched agent provider to #{spec.display_name}.", :info)
           |> broadcast_credential_readiness()
           |> publish_connection()
+          |> schedule_save()
 
         broadcast(committed, :messages_changed)
         {:reply, :ok, committed}
 
       {:error, reason} ->
         {:reply, {:error, "Could not start #{spec.display_name}: #{inspect(reason)}"}, state}
+    end
+  end
+
+  @spec switch_external_provider_model(state(), ProviderLifecycle.t(), String.t()) ::
+          {:reply, :ok | {:error, term()}, state()}
+  defp switch_external_provider_model(state, current, model_id) do
+    pid = ProviderLifecycle.pid(current)
+
+    case dispatch_optional(current.module, :set_model, [pid, model_id]) do
+      :ok ->
+        updated_opts = Keyword.put(current.opts, :model, model_id)
+
+        updated_provider =
+          ProviderLifecycle.replace(current, model_id, current.provider_name, updated_opts)
+
+        committed =
+          %{state | provider: updated_provider}
+          |> invalidate_connection(:selection)
+          |> publish_connection()
+          |> schedule_save()
+
+        {:reply, :ok, committed}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -10451,10 +10601,41 @@ defmodule MingaAgent.Session do
           {:reply, :ok | {:error, term()}, state()}
   defp dispatch_external_set_model(state, pid, intent) do
     case state.provider.module.set_model(pid, intent) do
-      :ok -> {:reply, :ok, state}
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      :ok ->
+        model_name = external_model_name(intent, state.provider.model_name)
+        updated_opts = Keyword.put(state.provider.opts, :model, model_name)
+
+        updated_provider =
+          ProviderLifecycle.replace(
+            state.provider,
+            model_name,
+            state.provider.provider_name,
+            updated_opts
+          )
+
+        committed =
+          %{state | provider: updated_provider}
+          |> invalidate_connection(:selection)
+          |> publish_connection()
+          |> schedule_save()
+
+        {:reply, :ok, committed}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
+
+  @spec external_model_name(ModelResolver.intent(), String.t()) :: String.t()
+  defp external_model_name(model, _fallback) when is_binary(model) and model != "", do: model
+
+  defp external_model_name(%{"model" => model}, _fallback) when is_binary(model) and model != "",
+    do: model
+
+  defp external_model_name(%{model: model}, _fallback) when is_binary(model) and model != "",
+    do: model
+
+  defp external_model_name(_intent, fallback), do: fallback
 
   @spec initial_native_provider_opts(module(), keyword(), keyword()) :: keyword()
   defp initial_native_provider_opts(MingaAgent.Providers.Native, provider_opts, _opts),
@@ -10494,10 +10675,11 @@ defmodule MingaAgent.Session do
     |> broadcast({:error, notice})
   end
 
-  @spec external_provider_opts(state()) :: keyword()
-  defp external_provider_opts(state) do
+  @spec external_provider_opts(state(), String.t() | nil) :: keyword()
+  defp external_provider_opts(state, model_id) do
     opts = [subscriber: self()]
-    if is_binary(state.workdir), do: Keyword.put(opts, :workdir, state.workdir), else: opts
+    opts = if is_binary(state.workdir), do: Keyword.put(opts, :workdir, state.workdir), else: opts
+    if is_binary(model_id), do: Keyword.put(opts, :model, model_id), else: opts
   end
 
   @spec stop_detached_or_running_provider(ProviderLifecycle.t()) :: :ok
@@ -10823,16 +11005,23 @@ defmodule MingaAgent.Session do
       snapshot.target.session_id == state.session_id and
       snapshot.target.epoch == state.connection.epoch and
       snapshot.model_selection == state.model_selection and
-      snapshot.provider_id == state.provider.id and
-      snapshot.provider_display_name ==
-        if(state.provider.id != "native", do: state.provider.provider_name, else: nil) and
+      provider_projection_current?(state, snapshot) and
       snapshot.credential_readiness == state.credential_readiness and
-      snapshot.provider_phase == ProviderLifecycle.phase(state.provider) and
       snapshot.operation == Connection.activity(state.connection) and
       snapshot.problem == Connection.problem(state.connection)
   end
 
   defp connection_projection_current?(_state, nil), do: false
+
+  @spec provider_projection_current?(state(), ConnectionSnapshot.t()) :: boolean()
+  defp provider_projection_current?(state, snapshot) do
+    snapshot.provider_id == state.provider.id and
+      snapshot.provider_display_name ==
+        if(state.provider.id != "native", do: state.provider.provider_name, else: nil) and
+      snapshot.provider_model_name ==
+        if(state.provider.id != "native", do: state.provider.model_name, else: nil) and
+      snapshot.provider_phase == ProviderLifecycle.phase(state.provider)
+  end
 
   # Tells the editor a child's request ended, with its final answer, once the ledger has taken the report.
   @spec announce_child_settled(state(), ChildRecord.id(), pid(), term()) :: state()
@@ -11544,7 +11733,7 @@ defmodule MingaAgent.Session do
           |> maybe_put_session_manager(manager)
 
         _provider ->
-          state.provider.opts
+          external_start_opts(state)
       end
 
     {selection, provider_opts} = Keyword.pop(provider_opts, :launch_folder)
@@ -11566,6 +11755,14 @@ defmodule MingaAgent.Session do
       {:error, reason} -> {:error, reason, state}
     end
   end
+
+  # Read at every start, because `/new` and session loads change the id.
+  @spec external_start_opts(state()) :: keyword()
+  defp external_start_opts(%{provider: provider} = state)
+       when is_registered_external_provider(provider),
+       do: Keyword.put(provider.opts, :session_id, state.session_id)
+
+  defp external_start_opts(state), do: state.provider.opts
 
   @spec maybe_put_session_manager(keyword(), pid() | nil) :: keyword()
   defp maybe_put_session_manager(opts, manager) when is_pid(manager),
@@ -13379,13 +13576,13 @@ defmodule MingaAgent.Session do
   end
 
   @spec saved_model_selection(state()) :: ModelSelection.t() | Stored.t() | nil
-  defp saved_model_selection(%{model_selection: nil, unresolved_route: {stored, _intent}}),
+  defp saved_model_selection(%{model_selection: nil, unresolved_route: {stored, _intent, _id}}),
     do: stored
 
   defp saved_model_selection(state), do: state.model_selection
 
   @spec saved_selection_intent(state()) :: map()
-  defp saved_selection_intent(%{model_selection: nil, unresolved_route: {_stored, intent}})
+  defp saved_selection_intent(%{model_selection: nil, unresolved_route: {_stored, intent, _id}})
        when is_map(intent),
        do: intent
 
@@ -13413,6 +13610,7 @@ defmodule MingaAgent.Session do
         custom_title: state.custom_title,
         model_name: state.provider.model_name,
         provider_name: state.provider.provider_name,
+        provider_id: saved_provider_id(state),
         model_selection: saved_model_selection(state),
         selection_intent: saved_selection_intent(state),
         messages: messages,
@@ -13773,7 +13971,7 @@ defmodule MingaAgent.Session do
           }
 
           {:ok, restored} = install_loaded_session_state(state, staged, execution, now)
-          {:reply, :ok, restored}
+          {:reply, :ok, restart_external_provider(restored)}
 
         {:error, reason} ->
           abort_session_identity(state, reservation)
@@ -13790,7 +13988,7 @@ defmodule MingaAgent.Session do
           GenServer.from()
         ) :: {:reply, term(), state()} | {:noreply, state()}
   defp begin_loaded_session_restore(state, data, _from) do
-    route = resolve_saved_model_selection(state, data)
+    route = resolve_saved_model_selection(restore_base(state, data), data)
 
     case restore_loaded_session(state, data, route) do
       {:ok, restored} -> {:reply, :ok, record_recovered_folder(restored, data)}
@@ -13877,11 +14075,50 @@ defmodule MingaAgent.Session do
     SessionManager.abort_session_identity(state.session_manager, reservation)
   end
 
+  # Only a registry provider is saved by id, because restore looks the id up in the registry.
+  @spec saved_provider_id(state()) :: String.t() | nil
+  defp saved_provider_id(%{unresolved_route: {_stored, _intent, id}}) when is_binary(id), do: id
+
+  defp saved_provider_id(%{provider: provider}) when is_registered_external_provider(provider),
+    do: provider.id
+
+  defp saved_provider_id(_state), do: nil
+
   # A saved route that cannot resolve now (ambiguous, removed, or missing its credential) does not
   # block access to the saved history. The session opens without a selection and retains the
   # resolution problem, so the connection snapshot shows the route as unavailable with its remedy.
   @spec resolve_saved_model_selection(state(), SessionStore.session_data()) :: saved_route()
-  defp resolve_saved_model_selection(
+  defp resolve_saved_model_selection(state, data) do
+    case Map.get(data, :provider_id) do
+      provider_id when is_binary(provider_id) ->
+        resolve_saved_external_provider(state.provider_registry, provider_id)
+
+      nil ->
+        resolve_saved_native_selection(state, data)
+    end
+  end
+
+  @spec resolve_saved_external_provider(GenServer.server(), String.t()) :: saved_route()
+  defp resolve_saved_external_provider(registry, provider_id) do
+    case ProviderRegistry.lookup(registry, provider_id) do
+      {:ok,
+       %ProviderRegistry.Entry{
+         status: %ProviderStatus{availability: {:unavailable, _reason, _remedy}} = status
+       }} ->
+        {:external_unavailable, provider_id, {:provider_unavailable, status}}
+
+      {:ok, %ProviderRegistry.Entry{} = entry} ->
+        {:external, entry}
+
+      {:error, reason} ->
+        {:external_unavailable, provider_id, reason}
+    end
+  catch
+    :exit, _reason -> {:external_unavailable, provider_id, :registry_unavailable}
+  end
+
+  @spec resolve_saved_native_selection(state(), SessionStore.session_data()) :: saved_route()
+  defp resolve_saved_native_selection(
          %{provider: %{module: MingaAgent.Providers.Native}} = state,
          data
        ) do
@@ -13906,7 +14143,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp resolve_saved_model_selection(_state, _data), do: {:resolved, nil}
+  defp resolve_saved_native_selection(_state, _data), do: {:resolved, nil}
 
   # Sessions saved before the selection problem moved to the connection snapshot stored it as a
   # permanent transcript error. A restore now retains any current selection problem in the
@@ -13938,20 +14175,12 @@ defmodule MingaAgent.Session do
     unresolved_route = saved_unresolved_route(route, data)
     loaded_at = parse_datetime(Map.get(data, :last_message_at)) || DateTime.utc_now()
     model_name = selection_model_name(selection, data.model_name)
-    provider_name = if selection, do: selection.route.model_provider, else: data.provider_name
+    provider_name = saved_route_provider_name(route, selection, data)
 
-    provider_opts =
-      state.provider.opts
-      |> Keyword.put(:model, model_name)
-      |> maybe_put_model_selection(selection)
+    base = restore_base(state, data)
 
     lifecycle =
-      ProviderLifecycle.replace(
-        state.provider,
-        model_name,
-        provider_name,
-        provider_opts
-      )
+      restored_provider_lifecycle(base, data, route, model_name, provider_name, selection)
 
     transcript =
       Transcript.restore(
@@ -13969,7 +14198,7 @@ defmodule MingaAgent.Session do
       TurnExecution.restore_pending_inputs(Map.get(data, :pending_inputs, {1, [], [], []}))
 
     {credential_readiness, credentials_configured} =
-      loaded_selection_readiness(state, selection)
+      loaded_selection_readiness(base, route, selection)
 
     candidate = %{
       state
@@ -14011,6 +14240,42 @@ defmodule MingaAgent.Session do
         reservation
       )
     end
+  end
+
+  # A record without a provider id is native, so it must not restore into a running registry provider.
+  @spec restore_base(state(), SessionStore.session_data()) :: state()
+  defp restore_base(%{provider: provider} = state, data)
+       when is_registered_external_provider(provider) do
+    with nil <- Map.get(data, :provider_id),
+         {:ok, %ProviderRegistry.Entry{spec: spec}} <-
+           ProviderRegistry.lookup(state.provider_registry, "native") do
+      %{state | provider: detached_native_lifecycle(state, spec)}
+    else
+      _external_or_unavailable -> state
+    end
+  catch
+    :exit, _reason -> state
+  end
+
+  defp restore_base(state, _data), do: state
+
+  @spec detached_native_lifecycle(state(), MingaAgent.Provider.Spec.t()) :: ProviderLifecycle.t()
+  defp detached_native_lifecycle(state, spec) do
+    opts =
+      state.native_provider_opts
+      |> Keyword.put(:subscriber, self())
+      |> Keyword.put_new(:workdir, state.workdir)
+
+    ProviderLifecycle.new(
+      module: spec.module,
+      id: spec.id,
+      source: spec.source,
+      provider_opts: opts,
+      model_name: state.provider.model_name,
+      provider_name: state.provider.provider_name,
+      lease: nil,
+      restart: Map.to_list(state.provider.restart_policy)
+    )
   end
 
   # What the record holds decides: its folder entry, else the system instructions it ran with,
@@ -14077,10 +14342,98 @@ defmodule MingaAgent.Session do
           {ModelSelection.t() | nil, ModelResolver.resolution_error() | nil}
   defp saved_route_selection({:resolved, selection}), do: {selection, nil}
   defp saved_route_selection({:unresolved, reason}), do: {nil, reason}
+  defp saved_route_selection({:external, _entry}), do: {nil, nil}
+
+  defp saved_route_selection({:external_unavailable, provider_id, reason}),
+    do: {nil, {:route_unavailable, external_unavailable_message(provider_id, reason)}}
+
+  @spec saved_route_provider_name(
+          saved_route(),
+          ModelSelection.t() | nil,
+          SessionStore.session_data()
+        ) :: String.t()
+  defp saved_route_provider_name(_route, %ModelSelection{} = selection, _data),
+    do: selection.route.model_provider
+
+  defp saved_route_provider_name(
+         {:external, %ProviderRegistry.Entry{spec: spec}},
+         _selection,
+         _data
+       ),
+       do: spec.display_name
+
+  defp saved_route_provider_name(_route, _selection, data), do: data.provider_name
+
+  @spec restored_provider_lifecycle(
+          state(),
+          SessionStore.session_data(),
+          saved_route(),
+          String.t(),
+          String.t(),
+          ModelSelection.t() | nil
+        ) :: ProviderLifecycle.t()
+  defp restored_provider_lifecycle(
+         state,
+         data,
+         {:external, %ProviderRegistry.Entry{spec: spec}},
+         model_name,
+         provider_name,
+         _selection
+       ) do
+    restored_model =
+      if data.model_name != "",
+        do: data.model_name,
+        else: spec.display_name
+
+    provider_opts = external_provider_opts(state, restored_model)
+
+    ProviderLifecycle.new(
+      module: spec.module,
+      id: spec.id,
+      source: spec.source,
+      provider_opts: provider_opts,
+      model_name: model_name,
+      provider_name: provider_name,
+      lease: nil,
+      restart: Map.to_list(state.provider.restart_policy)
+    )
+  end
+
+  defp restored_provider_lifecycle(state, _data, _route, model_name, provider_name, selection) do
+    provider_opts =
+      state.provider.opts
+      |> Keyword.put(:model, model_name)
+      |> maybe_put_model_selection(selection)
+
+    ProviderLifecycle.replace(
+      state.provider,
+      model_name,
+      provider_name,
+      provider_opts
+    )
+  end
+
+  @spec external_unavailable_message(String.t(), term()) :: String.t()
+  defp external_unavailable_message(
+         _provider_id,
+         {:provider_unavailable, %ProviderStatus{availability: {:unavailable, _reason, remedy}}}
+       ),
+       do: remedy
+
+  defp external_unavailable_message(provider_id, :disabled),
+    do: "Agent provider #{provider_id} is disabled. Enable it or pick another model with /model."
+
+  defp external_unavailable_message(provider_id, _reason),
+    do: "Agent provider #{provider_id} is unavailable. Choose another model with /model."
 
   @spec saved_unresolved_route(saved_route(), SessionStore.session_data()) ::
           unresolved_route() | nil
   defp saved_unresolved_route({:resolved, _selection}, _data), do: nil
+  defp saved_unresolved_route({:external, _entry}, _data), do: nil
+
+  defp saved_unresolved_route({:external_unavailable, provider_id, _reason}, data) do
+    {nil, Map.get(data, :selection_intent), provider_id}
+  end
 
   defp saved_unresolved_route({:unresolved, _reason}, data) do
     stored =
@@ -14089,7 +14442,7 @@ defmodule MingaAgent.Session do
         _absent -> nil
       end
 
-    {stored, Map.get(data, :selection_intent)}
+    {stored, Map.get(data, :selection_intent), nil}
   end
 
   # An unresolved saved route has no exact selection to hand the provider, so the provider is
@@ -14100,21 +14453,38 @@ defmodule MingaAgent.Session do
   defp restore_loaded_route_provider(staged, current_selection, {:resolved, _selection}),
     do: restore_loaded_provider_model(staged, current_selection)
 
+  defp restore_loaded_route_provider(staged, current_selection, {:external, _entry}),
+    do: restore_loaded_provider_model(staged, current_selection)
+
   defp restore_loaded_route_provider(staged, _current_selection, {:unresolved, _reason}),
     do: {:ok, staged}
 
-  @spec loaded_selection_readiness(state(), ModelSelection.t() | nil) ::
+  defp restore_loaded_route_provider(
+         staged,
+         _current_selection,
+         {:external_unavailable, _provider_id, _reason}
+       ),
+       do: {:ok, staged}
+
+  @spec loaded_selection_readiness(state(), saved_route(), ModelSelection.t() | nil) ::
           {Credentials.readiness(), boolean()}
-  defp loaded_selection_readiness(_state, %ModelSelection{}), do: {:configured, true}
+  defp loaded_selection_readiness(_state, {:external, _entry}, _selection),
+    do: {:configured, true}
+
+  defp loaded_selection_readiness(_state, {:external_unavailable, _id, _reason}, _selection),
+    do: {:unconfigured, false}
+
+  defp loaded_selection_readiness(_state, _route, %ModelSelection{}), do: {:configured, true}
 
   defp loaded_selection_readiness(
          %{provider: %{module: MingaAgent.Providers.Native}},
+         _route,
          nil
        ) do
     {:unconfigured, false}
   end
 
-  defp loaded_selection_readiness(state, nil) do
+  defp loaded_selection_readiness(state, _route, nil) do
     {state.credential_readiness, state.credentials_configured}
   end
 
@@ -14261,8 +14631,12 @@ defmodule MingaAgent.Session do
   # lease go with it. No attachment effects (onboarding notice, SessionStart hook, manager
   # notification) run, because no provider started.
   @spec settle_loaded_provider(state(), ProviderLifecycle.t()) :: state()
-  defp settle_loaded_provider(%{unresolved_route: {_stored, _intent}} = state, _previous),
-    do: stop_provider_lifecycle(state)
+  defp settle_loaded_provider(%{unresolved_route: {_stored, _intent, _id}} = state, previous) do
+    if ProviderLifecycle.pid(previous) != ProviderLifecycle.pid(state.provider),
+      do: stop_detached_or_running_provider(previous)
+
+    stop_provider_lifecycle(state)
+  end
 
   defp settle_loaded_provider(state, previous),
     do: finish_loaded_provider_attachment(state, previous)
@@ -14275,7 +14649,14 @@ defmodule MingaAgent.Session do
     finish_provider_attachment(state)
   end
 
-  defp finish_loaded_provider_attachment(state, _previous), do: state
+  defp finish_loaded_provider_attachment(state, previous) do
+    if ProviderLifecycle.pid(state.provider) != ProviderLifecycle.pid(previous) do
+      stop_detached_or_running_provider(previous)
+      finish_provider_attachment(state)
+    else
+      state
+    end
+  end
 
   @spec finish_loaded_session_restore(state()) :: {:ok, state()}
   defp finish_loaded_session_restore(state) do
@@ -14426,7 +14807,8 @@ defmodule MingaAgent.Session do
         {:ok, state}
 
       {:error, :not_supported}
-      when current_selection != nil and current_selection == state.model_selection ->
+      when is_registered_external_provider(state.provider) or
+             (current_selection != nil and current_selection == state.model_selection) ->
         {:ok, state}
 
       {:error, reason} ->
@@ -14474,11 +14856,24 @@ defmodule MingaAgent.Session do
     :ok
   end
 
-  defp rollback_loaded_provider_model(state, current_selection, _previous_provider)
+  defp rollback_loaded_provider_model(state, current_selection, previous_provider) do
+    pid = ProviderLifecycle.pid(state.provider)
+
+    if is_pid(pid) and pid != ProviderLifecycle.pid(previous_provider) do
+      _stopped = stop_provider_lifecycle(state)
+      :ok
+    else
+      rollback_existing_provider_model(state, current_selection, previous_provider)
+    end
+  end
+
+  @spec rollback_existing_provider_model(state(), ModelSelection.t() | nil, ProviderLifecycle.t()) ::
+          :ok | {:error, term()}
+  defp rollback_existing_provider_model(state, current_selection, _previous_provider)
        when current_selection == state.model_selection,
        do: :ok
 
-  defp rollback_loaded_provider_model(state, current_selection, _previous_provider) do
+  defp rollback_existing_provider_model(state, current_selection, _previous_provider) do
     argument =
       if state.provider.module == MingaAgent.Providers.Native,
         do: current_selection,

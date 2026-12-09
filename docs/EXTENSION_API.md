@@ -1028,6 +1028,22 @@ end
 
 Registered external providers appear in `/model` under their own section with their display name and last reported readiness. Selecting a ready provider switches the idle session to that provider; selecting an unavailable provider (`{:unavailable, reason, remedy}`) shows the remedy message and leaves the current model unchanged. When your extension stops or is unloaded, Minga removes its provider from `/model` and stops any active provider processes owned by that extension.
 
+To advertise individual models under your provider's section in `/model`, call `Minga.Extension.Providers.report_models/3` with the same `reporter` and a list of maps (`%{id: String.t(), name: String.t(), description: String.t() | nil}`):
+
+```elixir
+:ok =
+  Minga.Extension.Providers.report_models(reporter, [
+    %{id: "claude-sonnet-4", name: "Claude Sonnet 4", description: "Fast coding model"},
+    %{id: "claude-opus-4", name: "Claude Opus 4", description: nil}
+  ])
+```
+
+When models are reported, `/model` emits one selectable item per model under your provider's `display_name` group. Selecting a model starts the provider with `model: model.id` in `start_link/1` options, or calls the optional `set_model/2` callback with `model.id` when the provider is already running. Passing `[]` clears the dynamic model list and reverts `/model` to the single provider row.
+
+When `MingaAgent.Session` starts your provider via `start_link/1`, `opts` includes `session_id: session_id` (Minga's stable session identifier) alongside `:subscriber`, optional `:workdir`, and optional `:model`. Minga persists `provider_id` with the session record so `/resume` can restore your provider with `session_id` and `model`. Minga restarts your provider when the conversation changes, for example on `/new`, so read `session_id` at every start.
+
+Users can branch an external provider's conversation only from its latest answer, because `fork_session/1` does not say where to cut. To keep your remote state separate for the new branch, implement the optional `c:MingaAgent.Provider.fork_session/1` callback (`fork_session(pid) :: {:ok, String.t()} | {:error, term()}`). Minga calls it before committing the branch.
+
 ---
 
 ## Editor Utilities

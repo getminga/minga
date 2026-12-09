@@ -1688,6 +1688,58 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     refute updated.active
   end
 
+  test "external providers with reported models emit per-model items and schedule provider_model intent" do
+    session = start_supervised!({ModelPickerSession, []})
+    id = "acp_models_#{System.unique_integer([:positive])}"
+    source = {:extension, :"acp_models_#{System.unique_integer([:positive])}"}
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: id,
+        source: source,
+        module: Native,
+        display_name: "Antigravity (ACP)"
+      )
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(source) end)
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "user@example.com"})
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "claude-sonnet-4", name: "Claude Sonnet 4", description: "Fast coding"},
+        %{id: "claude-opus-4", name: "Claude Opus 4", description: nil}
+      ])
+
+    conn = %{connection(session) | provider_id: id, provider_model_name: "claude-opus-4"}
+    items = AgentModelSource.candidates(context(conn, 1))
+
+    refute Enum.any?(items, &(&1.id == {:provider, id}))
+
+    sonnet = Enum.find(items, &(&1.id == {:provider_model, id, "claude-sonnet-4"}))
+    opus = Enum.find(items, &(&1.id == {:provider_model, id, "claude-opus-4"}))
+
+    assert sonnet
+    assert sonnet.label == "Claude Sonnet 4"
+    assert sonnet.group == "Antigravity (ACP)"
+    assert sonnet.description == "user@example.com · Fast coding"
+    assert sonnet.search_text == "Antigravity (ACP) #{id} Claude Sonnet 4 claude-sonnet-4"
+    refute sonnet.active
+    assert sonnet.meta.intent == {:provider_model, id, "claude-sonnet-4"}
+
+    assert opus
+    assert opus.label == "Claude Opus 4"
+    assert opus.description == "user@example.com"
+    assert opus.active
+    assert opus.meta.intent == {:provider_model, id, "claude-opus-4"}
+
+    task_supervisor = start_supervised!({Task.Supervisor, []})
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+    {state, _workspace_id} = editor_state(conn, "claude-opus-4", scheduler)
+    next_state = AgentModelSource.on_select(sonnet, state)
+    assert next_state != state
+  end
+
   defp connection(session, id \\ "fixture-conversation") do
     %ConnectionSnapshot{
       target: ConnectionTarget.new(session, id, nil, make_ref()),

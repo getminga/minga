@@ -134,6 +134,12 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     def handle_info(_msg, state), do: {:noreply, state}
   end
 
+  # The first catalog load takes seconds. Pay it here, not inside a session call's deadline.
+  setup_all do
+    _providers = LLMDB.providers()
+    :ok
+  end
+
   setup do
     events = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
     registry = Module.concat(__MODULE__, "Registry#{System.unique_integer([:positive])}")
@@ -340,6 +346,368 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     assert_receive {:agent_event, ^session,
                     {:error, "Antigravity CLI is not signed in. Run: agy"}},
                    2_000
+  end
+
+  defmodule ModelAndForkExternalProvider do
+    @behaviour MingaAgent.Provider
+    use GenServer
+
+    @impl MingaAgent.Provider
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl MingaAgent.Provider
+    def send_prompt(pid, request), do: GenServer.call(pid, {:send_prompt, request})
+
+    @impl MingaAgent.Provider
+    def abort(pid, request_id), do: GenServer.call(pid, {:abort, request_id})
+
+    @impl MingaAgent.Provider
+    def new_session(pid), do: GenServer.call(pid, :new_session)
+
+    @impl MingaAgent.Provider
+    def get_state(pid), do: GenServer.call(pid, :get_state)
+
+    @impl MingaAgent.Provider
+    def set_model(pid, model), do: GenServer.call(pid, {:set_model, model})
+
+    @impl MingaAgent.Provider
+    def fork_session(pid), do: GenServer.call(pid, :fork_session)
+
+    @impl GenServer
+    def init(opts) do
+      {:ok,
+       %{
+         subscriber: Keyword.fetch!(opts, :subscriber),
+         session_id: Keyword.get(opts, :session_id),
+         model: Keyword.get(opts, :model),
+         set_model_calls: [],
+         fork_calls: 0,
+         set_model_result: :ok,
+         fork_result: {:ok, "fork-1"}
+       }}
+    end
+
+    @impl GenServer
+    def handle_call({:configure_test, key, val}, _from, state) do
+      {:reply, :ok, Map.put(state, key, val)}
+    end
+
+    def handle_call({:send_prompt, request}, _from, state) do
+      sub = state.subscriber
+      req_id = request.request_id
+      send(sub, {:agent_provider_event, req_id, %Event.AgentStart{}})
+      send(sub, {:agent_provider_event, req_id, %Event.TextDelta{delta: "External reply."}})
+      send(sub, {:agent_provider_event, req_id, %Event.AgentEnd{usage: nil}})
+      {:reply, :ok, state}
+    end
+
+    def handle_call({:abort, _request_id}, _from, state), do: {:reply, :ok, state}
+    def handle_call(:new_session, _from, state), do: {:reply, :ok, state}
+
+    def handle_call(:get_state, _from, state) do
+      {:reply,
+       {:ok,
+        %{
+          model: state.model || "default",
+          is_streaming: false,
+          token_usage: nil
+        }}, state}
+    end
+
+    def handle_call({:set_model, model}, _from, state) do
+      state = %{state | set_model_calls: [model | state.set_model_calls]}
+
+      case state.set_model_result do
+        :ok -> {:reply, :ok, %{state | model: model}}
+        {:error, _reason} = err -> {:reply, err, state}
+      end
+    end
+
+    def handle_call(:fork_session, _from, state) do
+      {:reply, state.fork_result, %{state | fork_calls: state.fork_calls + 1}}
+    end
+  end
+
+  @tag :tmp_dir
+  test "external provider model selection, session_id, persistence, restore, and fork_session", %{
+    tmp_dir: tmp_dir
+  } do
+    events = Module.concat(__MODULE__, "ModelForkEvents#{System.unique_integer([:positive])}")
+    registry = Module.concat(__MODULE__, "ModelForkRegistry#{System.unique_integer([:positive])}")
+
+    start_supervised!({Registry, keys: :duplicate, name: events})
+    start_supervised!({ProviderRegistry, name: registry, events: events})
+    :ok = MingaAgent.ProviderPacks.Native.register(registry)
+
+    {:ok, reporter} =
+      ProviderRegistry.register_with_reporter(registry,
+        id: "model_ext",
+        source: :config,
+        module: ModelAndForkExternalProvider,
+        display_name: "Model Ext"
+      )
+
+    :ok = ProviderRegistry.report_status(registry, reporter, {:ready, "signed in"})
+
+    session_id = "ext-session-#{System.unique_integer([:positive])}"
+
+    {:ok, session} =
+      start_supervised(
+        {Session,
+         session_id: session_id,
+         provider_registry: registry,
+         events_registry: events,
+         session_store_dir: tmp_dir,
+         persist?: true,
+         start_job_owner?: false,
+         hooks_enabled?: false,
+         credentials_configured_fn: fn -> false end,
+         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end},
+        id: :ext_session_1
+      )
+
+    :ok = Session.subscribe(session)
+
+    # 1. Switch to external provider with a specific model
+    assert :ok = Session.set_provider(session, "model_ext", model: "claude-sonnet-4")
+
+    pid1 = active_provider_pid(session)
+    assert %{session_id: ^session_id, model: "claude-sonnet-4"} = :sys.get_state(pid1)
+
+    snapshot1 = :sys.get_state(session).connection.published
+    assert snapshot1.provider_id == "model_ext"
+    assert snapshot1.provider_model_name == "claude-sonnet-4"
+    ui1 = UIState.new() |> UIState.project_connection(snapshot1)
+    assert Panel.model_label(ui1.panel) == "claude-sonnet-4"
+
+    # 2. Switch model while already on the external provider via set_provider_for_target
+    assert :ok =
+             Session.set_provider_for_target(
+               session,
+               snapshot1.target,
+               "model_ext",
+               model: "claude-opus-4"
+             )
+
+    assert active_provider_pid(session) == pid1
+    assert %{set_model_calls: ["claude-opus-4"]} = :sys.get_state(pid1)
+
+    snapshot2 = :sys.get_state(session).connection.published
+    assert snapshot2.provider_model_name == "claude-opus-4"
+
+    # 3. Direct set_model also updates provider_model_name and connection snapshot
+    assert :ok = Session.set_model(session, "claude-haiku-4")
+    assert %{set_model_calls: ["claude-haiku-4", "claude-opus-4"]} = :sys.get_state(pid1)
+    assert :sys.get_state(session).connection.published.provider_model_name == "claude-haiku-4"
+
+    # 4. Run a turn so transcript & continuation record an external boundary, then branch with fork_session
+    assert :ok = Session.send_prompt(session, "Hello external")
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 2_000
+
+    first_answer =
+      Enum.find_index(Session.messages(session), &match?({:assistant, _text}, &1))
+
+    assert is_integer(first_answer)
+
+    # When fork_session fails, branch_at returns the error
+    :ok = GenServer.call(pid1, {:configure_test, :fork_result, {:error, :fork_failed}})
+    assert {:error, :fork_failed} = Session.branch_at(session, first_answer)
+    assert %{fork_calls: 1} = :sys.get_state(pid1)
+
+    # When fork_session succeeds, branch_at commits
+    :ok = GenServer.call(pid1, {:configure_test, :fork_result, {:ok, "fork-2"}})
+    assert {:ok, msg} = Session.branch_at(session, first_answer)
+    assert msg =~ "Branched at turn #{first_answer}"
+    assert %{fork_calls: 2} = :sys.get_state(pid1)
+
+    # Persist by stopping the session cleanly
+    :ok = stop_supervised(:ext_session_1)
+
+    # 5. Restore into a fresh session (starting on Native) when provider IS available
+    {:ok, restored_session} =
+      start_supervised(
+        {Session,
+         id: "fresh-session-#{System.unique_integer([:positive])}",
+         provider_registry: registry,
+         events_registry: events,
+         session_store_dir: tmp_dir,
+         persist?: true,
+         start_job_owner?: false,
+         hooks_enabled?: false,
+         credentials_configured_fn: fn -> false end,
+         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end},
+        id: :ext_session_2
+      )
+
+    assert :ok = Session.load_session(restored_session, session_id)
+    pid2 = active_provider_pid(restored_session)
+    assert is_pid(pid2)
+    assert %{session_id: ^session_id, model: "claude-haiku-4"} = :sys.get_state(pid2)
+
+    restored_snap = :sys.get_state(restored_session).connection.published
+    assert restored_snap.provider_id == "model_ext"
+    assert restored_snap.provider_model_name == "claude-haiku-4"
+
+    # 6. Restore when provider is UNAVAILABLE keeps history open with :unsupported status
+    :ok =
+      ProviderRegistry.report_status(
+        registry,
+        reporter,
+        {:unavailable, :not_signed_in, "Sign in with model_ext CLI."}
+      )
+
+    {:ok, unavail_session} =
+      start_supervised(
+        {Session,
+         id: "fresh-unavail-#{System.unique_integer([:positive])}",
+         provider_registry: registry,
+         events_registry: events,
+         session_store_dir: tmp_dir,
+         persist?: false,
+         start_job_owner?: false,
+         hooks_enabled?: false,
+         credentials_configured_fn: fn -> false end,
+         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end},
+        id: :ext_session_3
+      )
+
+    assert :ok = Session.load_session(unavail_session, session_id)
+    unavail_snap = :sys.get_state(unavail_session).connection.published
+    assert ConnectionSnapshot.status(unavail_snap) == :unsupported
+    assert ConnectionSnapshot.resolution_message(unavail_snap) == "Sign in with model_ext CLI."
+    assert [_first, _second | _rest] = Session.messages(unavail_session)
+  end
+
+  @tag :tmp_dir
+  test "a new conversation restarts the external provider with the new session_id", %{
+    tmp_dir: dir
+  } do
+    ctx = external_context()
+    session = start_external_session(ctx, dir, :new_id_session)
+    assert :ok = Session.set_provider(session, "model_ext")
+    first = active_provider_pid(session)
+
+    assert :ok = Session.new_session(session)
+
+    second = active_provider_pid(session)
+    assert second != first
+    new_id = Session.session_id(session)
+    assert %{session_id: ^new_id} = :sys.get_state(second)
+  end
+
+  @tag :tmp_dir
+  test "loading a native record replaces a running external provider", %{tmp_dir: dir} do
+    ctx = external_context()
+
+    source = start_external_session(ctx, dir, :native_record_session)
+    native_id = Session.session_id(source)
+    assert :ok = Session.set_provider(source, "model_ext")
+    run_turn(source)
+    :ok = stop_supervised(:native_record_session)
+
+    # Rewrite the record as one Minga's native provider saved.
+    {:ok, data} = MingaAgent.SessionStore.load(native_id, dir)
+    data = %{data | provider_id: nil, model_name: "openai:gpt-4o", provider_name: "openai"}
+    :ok = MingaAgent.SessionStore.save(data, dir)
+
+    session = start_external_session(ctx, dir, :external_then_native)
+    assert :ok = Session.set_provider(session, "model_ext", model: "claude-sonnet-4")
+    external = active_provider_pid(session)
+    ref = Process.monitor(external)
+
+    assert :ok = Session.load_session(session, native_id)
+
+    assert_receive {:DOWN, ^ref, :process, ^external, _reason}, 2_000
+    assert :sys.get_state(session).provider.id == "native"
+    assert Session.metadata(session).provider_id == nil
+  end
+
+  @tag :tmp_dir
+  test "saving a restore whose external provider is unavailable keeps its provider_id", %{
+    tmp_dir: dir
+  } do
+    ctx = external_context()
+    original = start_external_session(ctx, dir, :original_session)
+    id = Session.session_id(original)
+    assert :ok = Session.set_provider(original, "model_ext", model: "claude-sonnet-4")
+    run_turn(original)
+    :ok = stop_supervised(:original_session)
+
+    :ok =
+      ProviderRegistry.report_status(
+        ctx.registry,
+        ctx.reporter,
+        {:unavailable, :not_signed_in, "Sign in."}
+      )
+
+    unavailable = start_external_session(ctx, dir, :unavailable_session)
+    assert :ok = Session.load_session(unavailable, id)
+    send(unavailable, :save_session)
+    _ = :sys.get_state(unavailable)
+    :ok = stop_supervised(:unavailable_session)
+
+    assert {:ok, %{provider_id: "model_ext", model_name: "claude-sonnet-4"}} =
+             MingaAgent.SessionStore.load(id, dir)
+  end
+
+  @tag :tmp_dir
+  test "an external provider refuses to branch from an earlier answer", %{tmp_dir: dir} do
+    ctx = external_context()
+    session = start_external_session(ctx, dir, :earlier_branch_session)
+    assert :ok = Session.set_provider(session, "model_ext")
+    run_turn(session)
+    run_turn(session)
+    messages = Session.messages(session)
+    first_answer = Enum.find_index(messages, &match?({:assistant, _text}, &1))
+
+    assert {:error, "Model Ext can't branch from an earlier message." <> _} =
+             Session.branch_at(session, first_answer)
+
+    assert Session.messages(session) == messages
+    assert %{fork_calls: 0} = :sys.get_state(active_provider_pid(session))
+  end
+
+  defp external_context do
+    events = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
+    registry = Module.concat(__MODULE__, "Registry#{System.unique_integer([:positive])}")
+    start_supervised!({Registry, keys: :duplicate, name: events})
+    start_supervised!({ProviderRegistry, name: registry, events: events})
+    :ok = MingaAgent.ProviderPacks.Native.register(registry)
+
+    {:ok, reporter} =
+      ProviderRegistry.register_with_reporter(registry,
+        id: "model_ext",
+        source: :config,
+        module: ModelAndForkExternalProvider,
+        display_name: "Model Ext"
+      )
+
+    :ok = ProviderRegistry.report_status(registry, reporter, {:ready, "signed in"})
+    %{events: events, registry: registry, reporter: reporter}
+  end
+
+  defp run_turn(session) do
+    :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "Hello")
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 2_000
+  end
+
+  defp start_external_session(ctx, dir, child_id, extra \\ []) do
+    start_supervised!(
+      {Session,
+       extra ++
+         [
+           provider_registry: ctx.registry,
+           events_registry: ctx.events,
+           session_store_dir: dir,
+           persist?: true,
+           start_job_owner?: false,
+           hooks_enabled?: false,
+           credentials_configured_fn: fn -> false end,
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end
+         ]},
+      id: child_id
+    )
   end
 
   defp active_provider_pid(session) do

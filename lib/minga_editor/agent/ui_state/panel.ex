@@ -328,13 +328,14 @@ defmodule MingaEditor.Agent.UIState.Panel do
         model_selection: nil,
         provider_phase: :running,
         provider_id: provider_id,
-        provider_display_name: display_name
+        provider_display_name: display_name,
+        provider_model_name: provider_model_name
       })
       when is_binary(provider_id) and provider_id != "native" and is_binary(display_name) and
              display_name != "" do
     %{
       panel
-      | model_name: display_name,
+      | model_name: provider_model_name || display_name,
         provider_name: provider_id,
         provider_label: nil,
         thinking_level: nil
