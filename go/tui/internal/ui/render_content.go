@@ -965,7 +965,7 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 			ink := base.Width(0).Italic(true)
 			builder.WriteString(ink.Render(gap(spaceXL) + diagnostic))
 		}
-		if annotation := m.renderRowAnnotationsAt(window, sourceRowIndex, contentRowIndex); annotation != "" {
+		if annotation := m.renderRowAnnotationsAt(window, sourceRowIndex, contentRowIndex, cursorline, cursorlineBG); annotation != "" {
 			builder.WriteString(annotation)
 		}
 	}
@@ -1137,10 +1137,12 @@ func (m Model) applyWindowOverlaysAt(style lipgloss.Style, window protocol.Windo
 }
 
 func (m Model) renderRowAnnotations(window protocol.WindowContent, rowIndex int) string {
-	return m.renderRowAnnotationsAt(window, rowIndex, rowIndex)
+	return m.renderRowAnnotationsAt(window, rowIndex, rowIndex, false, 0)
 }
 
-func (m Model) renderRowAnnotationsAt(window protocol.WindowContent, sourceRowIndex int, contentRowIndex int) string {
+// renderRowAnnotationsAt draws a row's annotations after its text. An annotation without its own background sits on
+// the row's surface: the cursorline band on the cursor row, the editor background elsewhere.
+func (m Model) renderRowAnnotationsAt(window protocol.WindowContent, sourceRowIndex int, contentRowIndex int, cursorline bool, cursorlineBG uint32) string {
 	parts := make([]string, 0, 1)
 	annotations := window.Annotations
 	if semantics := m.residentSemanticsFor(window); semantics != nil {
@@ -1154,6 +1156,9 @@ func (m Model) renderRowAnnotationsAt(window protocol.WindowContent, sourceRowIn
 			continue
 		}
 		style := lipgloss.NewStyle().Foreground(m.palette().Accent()).Background(m.editorBackground())
+		if cursorline && cursorlineBG != 0 {
+			style = style.Background(lipgloss.Color(fmt.Sprintf("#%06X", cursorlineBG)))
+		}
 		if annotation.FG != 0 {
 			style = style.Foreground(lipgloss.Color(fmt.Sprintf("#%06X", annotation.FG)))
 		}

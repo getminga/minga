@@ -94,6 +94,14 @@ func TestCursorlineBandFillsTheRowPastItsText(t *testing.T) {
 	rendered := model.renderRow(window, row, 0, wide, true, band)
 	assertBandCells(t, rendered, wide, band, 4, 6)
 	assertBandCells(t, rendered, wide, band, 7, 9)
+
+	// An annotation without its own background sits on the band; one with a deliberate background keeps it.
+	const tag = 0x8CAAEE
+	annotated := protocol.WindowContent{Annotations: []protocol.LineAnnotation{{Row: 0, Text: "hint"}, {Row: 0, Text: "tag", BG: tag}}}
+	rendered = model.renderRow(annotated, protocol.WindowRow{Text: "defm"}, 0, wide, true, band)
+	assertBandCells(t, rendered, wide, band, 4, 9)
+	assertBandCells(t, rendered, wide, tag, 9, 13)
+	assertBandCells(t, rendered, wide, band, 13, wide)
 }
 
 func assertBandCells(t *testing.T, rendered string, width int, band uint32, from int, to int) {
