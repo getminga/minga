@@ -405,6 +405,7 @@ func agentAnimationTick() tea.Cmd {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	msg = normalizeTerminalInput(msg)
+	scrolledPastPainted := m.build.wheelAhead
 	if m.build.stale && !deferrableFrameBuild(msg) {
 		// Every other message reads state the build settles, so it sees the frame it acts on.
 		m.present()
@@ -630,6 +631,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		click, press := msg.(tea.MouseClickMsg)
 		if (hit.claimed || (press && (click.Button == tea.MouseLeft || click.Button == tea.MouseRight))) && hit.publicationChanged() {
 			break // The press could belong to either side of the terminal write.
+		}
+		if !hit.claimed && press && (click.Button == tea.MouseLeft || click.Button == tea.MouseRight) && scrolledPastPainted {
+			break // The wheel moved the model past the painted rows; the press could mean either.
 		}
 		if hit.claimed && !hit.maskedGit && !hit.sidebarModal {
 			if hit.modelinePress != nil && !strings.HasPrefix(hit.modelinePress.segment.Command, reviewModelineCommand) &&

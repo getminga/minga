@@ -28,6 +28,11 @@ type frameBuild struct {
 	last        time.Time
 	stale       bool
 	tickPending bool
+	// wheelAhead says the model has scrolled past the last built frame. A press then cannot be resolved against the
+	// model, because the rows under the pointer are the ones the earlier frame painted.
+	wheelAhead bool
+	// count is the number of frames built, for the burst tests.
+	count uint64
 	// inputSeqs are latency stamps whose commit has applied; they resolve when the frame showing them is built.
 	inputSeqs []uint32
 }
@@ -91,6 +96,9 @@ func (m *Model) settleFrame(msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	m.build.stale = true
+	if _, wheel := msg.(tea.MouseWheelMsg); wheel {
+		m.build.wheelAhead = true
+	}
 	if m.build.tickPending {
 		return nil
 	}
@@ -117,6 +125,8 @@ func (m *Model) present() {
 	}
 	m.build.inputSeqs = nil
 	m.build.stale = false
+	m.build.wheelAhead = false
+	m.build.count++
 	if m.build.interval <= 0 {
 		return // View renders this state itself.
 	}
