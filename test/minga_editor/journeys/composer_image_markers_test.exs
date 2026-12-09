@@ -210,6 +210,11 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     session: session,
     dir: dir
   } do
+    # A save can only start once the saved draft has loaded, and a suspended session never finishes loading it.
+    wait_until(ctx, &match?({:ready, _, _}, &1.workspace.agent_ui.draft_save.request),
+      message: "expected the saved draft to be loaded"
+    )
+
     :sys.suspend(session)
 
     try do
