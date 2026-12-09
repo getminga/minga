@@ -22,7 +22,6 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
-  @effect_timeout 2_000
   test "origin creates and terminalizes feedback when the scheduler is unavailable" do
     state = base_state("defmodule Example, do: nil\n", filetype: :elixir)
     state = Formatting.format_buffer(state)
@@ -446,8 +445,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     assert_receive {:trace, ^task_pid, :send,
                     {:"$gen_call", {_from, _tag},
                      {:replace_content_if_snapshot, ^identity, "FORMATTED\n", :formatter}},
-                    ^buffer},
-                   @effect_timeout
+                    ^buffer}
 
     insert_tag = make_ref()
 
@@ -457,8 +455,8 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     )
 
     :ok = :sys.resume(buffer)
-    assert_receive {^insert_tag, :ok}, @effect_timeout
-    {new_state, outcome} = Task.await(task)
+    assert_receive {^insert_tag, :ok}
+    {new_state, outcome} = Task.await(task, wait_timeout())
 
     assert Buffer.content(buffer) == "!FORMATTED\n"
     assert feedback(new_state).message == "Formatted"
@@ -497,8 +495,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     assert_receive {:trace, ^task_pid, :send,
                     {:"$gen_call", {_from, _tag},
                      {:replace_content_if_snapshot, ^identity, "FORMATTED\n", :formatter}},
-                    ^buffer},
-                   @effect_timeout
+                    ^buffer}
 
     # Both calls are already in the buffer mailbox before the replacement can reply.
     # The save is sent only after that reply, so it must see the post-undo sequence.
@@ -512,9 +509,9 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
 
     send(buffer, {:"$gen_call", {self(), undo_tag}, :undo})
     :ok = :sys.resume(buffer)
-    assert_receive {^insert_tag, :ok}, @effect_timeout
-    assert_receive {^undo_tag, :ok}, @effect_timeout
-    {new_state, _outcome} = Task.await(task)
+    assert_receive {^insert_tag, :ok}
+    assert_receive {^undo_tag, :ok}
+    {new_state, _outcome} = Task.await(task, wait_timeout())
 
     assert Buffer.content(buffer) == "FORMATTED\n"
     assert File.read!(path) == "original\n"
@@ -676,4 +673,6 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
       workspace: workspace
     }
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

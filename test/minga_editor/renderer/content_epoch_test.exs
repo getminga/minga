@@ -5,7 +5,6 @@ defmodule MingaEditor.Renderer.ContentEpochTest do
   alias MingaEditor.Renderer.ContentEpoch
 
   @counter_key {ContentEpoch, :counter}
-  @task_timeout 20_000
 
   setup do
     previous_counter = :persistent_term.get(@counter_key, nil)
@@ -31,12 +30,12 @@ defmodule MingaEditor.Renderer.ContentEpochTest do
 
     task_pids =
       Enum.map(tasks, fn _task ->
-        assert_receive {:allocator_ready, task_pid}, @task_timeout
+        assert_receive {:allocator_ready, task_pid}
         task_pid
       end)
 
     Enum.each(task_pids, &send(&1, :allocate))
-    epochs = tasks |> Task.await_many(@task_timeout) |> List.flatten()
+    epochs = tasks |> Task.await_many(wait_timeout()) |> List.flatten()
 
     assert Enum.all?(epochs, &is_integer/1)
     assert MapSet.size(MapSet.new(epochs)) == length(epochs)
@@ -47,4 +46,6 @@ defmodule MingaEditor.Renderer.ContentEpochTest do
 
   # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
   defp restore_counter(counter), do: :persistent_term.put(@counter_key, counter)
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

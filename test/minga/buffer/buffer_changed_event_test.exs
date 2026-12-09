@@ -88,7 +88,7 @@ defmodule Minga.Buffer.BufferChangedEventTest do
                           version: ^version,
                           sequence: ^sequence
                         }},
-                       1_000,
+                       Application.fetch_env!(:ex_unit, :assert_receive_timeout),
                        "#{name} did not publish its change"
 
         refute_receive {:minga_event, :buffer_changed, %BufferChangedEvent{buffer: ^buf}}, 50
@@ -113,7 +113,7 @@ defmodule Minga.Buffer.BufferChangedEventTest do
                           sequence: 2,
                           changes: {:edits, [%EditDelta{inserted_text: "TWO"}]}
                         }},
-                       1_000,
+                       Application.fetch_env!(:ex_unit, :assert_receive_timeout),
                        "#{name} made the parser read the whole text"
       end
     end
@@ -138,7 +138,7 @@ defmodule Minga.Buffer.BufferChangedEventTest do
                           },
                           sequence: 2
                         }},
-                       1_000,
+                       Application.fetch_env!(:ex_unit, :assert_receive_timeout),
                        "#{name} did not publish an empty edit"
       end
     end
@@ -159,7 +159,7 @@ defmodule Minga.Buffer.BufferChangedEventTest do
                           source: :unknown,
                           sequence: 2
                         }},
-                       1_000,
+                       Application.fetch_env!(:ex_unit, :assert_receive_timeout),
                        "#{name} did not publish an unknown change"
       end
     end

@@ -416,7 +416,8 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
       {:minga_event, :log_message, %LogMessageEvent{text: text, level: ^level}} ->
         if String.contains?(text, expected), do: text, else: assert_logged(level, expected)
     after
-      2_000 -> flunk("expected a #{level} *Messages* line containing #{inspect(expected)}")
+      wait_timeout() ->
+        flunk("expected a #{level} *Messages* line containing #{inspect(expected)}")
     end
   end
 
@@ -472,4 +473,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
 
   defp draft_images(ctx), do: editor_state(ctx).workspace.agent_ui.panel.draft_images
   defp prompt(ctx), do: PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui)
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

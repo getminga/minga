@@ -125,7 +125,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     send(buffer, {:swap_prepare_result, generation, :ok})
     assert_receive {:swap_prepare, ^buffer, generation, ^path, ""}
     send(buffer, {:swap_prepare_result, generation, :ok})
-    assert :ok = Task.await(save)
+    assert :ok = Task.await(save, wait_timeout())
 
     assert :ok = Buffer.replace_content(buffer, "discarded text", :agent)
     send(buffer, :write_swap)
@@ -138,7 +138,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
         quit = Task.async(fn -> send_ex_sync(ctx, "qa!") end)
         assert_receive {:swap_prepare, ^buffer, generation, ^path, ""}
         send(buffer, {:swap_prepare_result, generation, {:error, :disk_full}})
-        Task.await(quit)
+        Task.await(quit, wait_timeout())
       end)
 
     assert_receive {:shutdown, 1}
@@ -151,7 +151,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     cleanup = Task.async(fn -> BufferProcess.release_swap(buffer, swap_dir) end)
     assert_receive {:swap_prepare, ^buffer, generation, ^path, ""}
     send(buffer, {:swap_prepare_result, generation, :ok})
-    assert :ok = Task.await(cleanup)
+    assert :ok = Task.await(cleanup, wait_timeout())
   end
 
   test ":wq in a split saves and closes that window, keeping the other", %{tmp_dir: root} do
@@ -1470,4 +1470,6 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     send(editor, {:minga_input, {:gui_action, {:execute_command, name}}})
     :sys.get_state(editor)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

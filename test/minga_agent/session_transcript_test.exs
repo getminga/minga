@@ -156,8 +156,7 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       assert_receive {:agent_event, _,
                       {:file_changed, _session_id, "lib/foo.ex", "old content", "new content",
-                       "tc1", _tool_name}},
-                     200
+                       "tc1", _tool_name}}
     end
 
     test "captures file diff preview on the matching tool call" do
@@ -197,8 +196,7 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       assert_receive {:agent_event, _,
                       {:file_changed, _session_id, "lib/foo.ex", "old content", "new content",
-                       "tc1", _tool_name}},
-                     200
+                       "tc1", _tool_name}}
 
       tool_call =
         Session.messages(session)
@@ -321,7 +319,7 @@ defmodule MingaAgent.SessionTranscriptTest do
       assert length(pairs_after_second) == length(Session.messages(session))
 
       :ok = Session.new_session(session)
-      assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :idle}}
       assert [{1, {:system, _, :info}}] = Session.messages_with_ids(session)
 
       loaded_id = "id-test-session-#{System.unique_integer([:positive])}"
@@ -345,7 +343,7 @@ defmodule MingaAgent.SessionTranscriptTest do
       )
 
       :ok = Session.load_session(session, loaded_id)
-      assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :idle}}
 
       assert [{1, {:user, "loaded"}}, {2, {:assistant, "reply"}}] =
                Session.messages_with_ids(session)

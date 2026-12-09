@@ -149,7 +149,7 @@ defmodule MingaEditor.Commands.ClipboardSyncTest do
       )
 
       # Clipboard write is async; wait for the Task to complete
-      assert_receive {:clipboard_written, ^sentinel}, 200
+      assert_receive {:clipboard_written, ^sentinel}
       assert clipboard_contents(agent) == sentinel
     end
 
@@ -165,7 +165,7 @@ defmodule MingaEditor.Commands.ClipboardSyncTest do
         :unnamedplus
       )
 
-      assert_receive {:clipboard_written, ^sentinel}, 200
+      assert_receive {:clipboard_written, ^sentinel}
       assert clipboard_contents(agent) == sentinel
     end
 
@@ -192,7 +192,7 @@ defmodule MingaEditor.Commands.ClipboardSyncTest do
         :unnamedplus
       )
 
-      assert_receive {:clipboard_written, ^sentinel}, 200
+      assert_receive {:clipboard_written, ^sentinel}
       assert clipboard_contents(agent) == sentinel
     end
 
@@ -203,7 +203,7 @@ defmodule MingaEditor.Commands.ClipboardSyncTest do
         |> MingaEditor.Editing.set_active_register("A")
         |> Helpers.put_register_with_clipboard_override("β", :yank, :charwise, :unnamedplus)
 
-      assert_receive {:clipboard_written, "界first\nβ\n"}, 200
+      assert_receive {:clipboard_written, "界first\nβ\n"}
       assert clipboard_contents(agent) == "界first\nβ\n"
       assert {"界first\nβ\n", :linewise, _} = Helpers.get_register(state, :unnamedplus)
     end
@@ -260,7 +260,7 @@ defmodule MingaEditor.Commands.ClipboardSyncTest do
         :unnamedplus
       )
 
-      assert_receive {:clipboard_written, ^sentinel}, 200
+      assert_receive {:clipboard_written, ^sentinel}
       assert clipboard_contents(agent) == sentinel
     end
   end
@@ -300,7 +300,7 @@ defmodule MingaEditor.Commands.ClipboardSyncTest do
 
       Helpers.put_register_with_clipboard_override(state, sentinel, :yank, :charwise, :none)
 
-      assert_receive {:clipboard_written, ^sentinel}, 200
+      assert_receive {:clipboard_written, ^sentinel}
       assert clipboard_contents(agent) == sentinel
     end
   end

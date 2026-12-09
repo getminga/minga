@@ -28,7 +28,6 @@ defmodule MingaEditor.SemanticTokenSyncTest do
   alias MingaEditor.WindowTree
 
   @legend {["variable", "function"], []}
-  @timeout 1_000
 
   # Each test registers its buffers' clients in a private table, which the Editor state names.
   setup do
@@ -155,7 +154,7 @@ defmodule MingaEditor.SemanticTokenSyncTest do
       {_context, ref} = assert_requested(client)
       {state, []} = LspEventHandler.handle(state, response(ref, [0, 0, 5, 0, 0, 1, 0, 5, 1, 0]))
 
-      assert_receive {:buffer_lines, {:semantic_tokens, ^ref}, {:ok, _records}} = lines, @timeout
+      assert_receive {:buffer_lines, {:semantic_tokens, ^ref}, {:ok, _records}} = lines
       {state, [:render_now]} = LspEventHandler.handle(state, lines)
 
       assert records(state, buffer, 1) == [{0, 5, 1}]
@@ -273,7 +272,7 @@ defmodule MingaEditor.SemanticTokenSyncTest do
       :ok = BufferProcess.insert_text(buffer, "\n")
       {state, []} = LspEventHandler.handle(state, response(ref, [0, 0, 3, 0, 0]))
 
-      assert_receive {:buffer_lines, {:semantic_tokens, ^ref}, :stale} = lines, @timeout
+      assert_receive {:buffer_lines, {:semantic_tokens, ^ref}, :stale} = lines
       assert {state, []} = LspEventHandler.handle(state, lines)
       refute Map.has_key?(state.lsp.semantic_tokens, buffer)
     end
@@ -285,7 +284,7 @@ defmodule MingaEditor.SemanticTokenSyncTest do
 
       :ok = BufferProcess.accept_saved_content(buffer, "same\n")
       {state, []} = LspEventHandler.handle(state, response(ref, [0, 0, 4, 0, 0]))
-      assert_receive {:buffer_lines, {:semantic_tokens, ^ref}, :stale}, @timeout
+      assert_receive {:buffer_lines, {:semantic_tokens, ^ref}, :stale}
       _state = follow_changes(state, buffer)
     end
 
@@ -575,8 +574,7 @@ defmodule MingaEditor.SemanticTokenSyncTest do
 
   defp assert_requested(client) do
     assert_receive {:client, ^client,
-                    {:semantic_tokens_request, %DocumentContext{} = context, caller, ref}},
-                   @timeout
+                    {:semantic_tokens_request, %DocumentContext{} = context, caller, ref}}
 
     assert caller == self()
     assert context.client == client
@@ -590,7 +588,7 @@ defmodule MingaEditor.SemanticTokenSyncTest do
     do: LspEventHandler.handle(state, response(ref, [0, 0, 1, 0, 0]))
 
   defp converted(state, ref) do
-    assert_receive {:buffer_lines, {:semantic_tokens, ^ref}, {:ok, _records}} = lines, @timeout
+    assert_receive {:buffer_lines, {:semantic_tokens, ^ref}, {:ok, _records}} = lines
     LspEventHandler.handle(state, lines)
   end
 
@@ -613,16 +611,16 @@ defmodule MingaEditor.SemanticTokenSyncTest do
         {state, _effects} = FileEventHandler.handle(state, message)
         if event.sequence < sequence, do: follow_changes(state, buffer), else: state
     after
-      @timeout -> flunk("the buffer published no change up to sequence #{sequence}")
+      wait_timeout() -> flunk("the buffer published no change up to sequence #{sequence}")
     end
   end
 
   defp exit_client(state, client) do
     monitor = Process.monitor(client)
     send(client, :exit)
-    assert_receive {:DOWN, ^monitor, :process, ^client, _reason}, @timeout
+    assert_receive {:DOWN, ^monitor, :process, ^client, _reason}
 
-    assert_receive {:DOWN, editor_monitor, :process, ^client, _reason}, @timeout
+    assert_receive {:DOWN, editor_monitor, :process, ^client, _reason}
 
     case SemanticTokenSync.client_down(state, editor_monitor, client) do
       {:ok, state} -> state
@@ -641,4 +639,6 @@ defmodule MingaEditor.SemanticTokenSyncTest do
     for record <- LineSpans.records(layer.store, line),
         do: {record.start_col, record.end_col, record.capture_id}
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

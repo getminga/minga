@@ -17,8 +17,6 @@ defmodule MingaEditor.CompletionAsyncTest do
   alias MingaEditor.State.ModalOverlay.Completion, as: CompletionPayload
   alias MingaEditor.State.LSP, as: LSPState
 
-  @sync_timeout 15_000
-
   defp items(raws), do: Completion.parse_response(%{"items" => raws})
 
   defp completion_from(raws, trigger_pos, prefix) do
@@ -72,8 +70,7 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(returned) == nil
 
       assert_receive {:completion_processed, 1, :primary, %Completion{} = built, {0, 0}, ^buffer,
-                      ^version},
-                     @sync_timeout
+                      ^version}
 
       assert labels(built) == ["apple", "banana"]
     end
@@ -167,8 +164,7 @@ defmodule MingaEditor.CompletionAsyncTest do
     assert buffer_content(ctx) == "    hand(1)"
     assert buffer_cursor(ctx) == {0, 7}
 
-    assert_receive {^client, {:async_request, "textDocument/completion", params, caller, ref}},
-                   @sync_timeout
+    assert_receive {^client, {:async_request, "textDocument/completion", params, caller, ref}}
 
     assert params["position"] == %{"line" => 0, "character" => 7}
 
@@ -873,7 +869,7 @@ defmodule MingaEditor.CompletionAsyncTest do
           CompletionTrigger.put_session(trigger, replacement_session)
         )
 
-      assert_receive {:completion_processed, ^fact, %ProviderBatch{} = batch}, @sync_timeout
+      assert_receive {:completion_processed, ^fact, %ProviderBatch{} = batch}
 
       assert CompletionHandling.apply_processed(superseded, fact, batch) == superseded
 

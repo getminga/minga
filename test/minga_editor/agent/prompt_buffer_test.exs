@@ -61,7 +61,7 @@ defmodule MingaEditor.Agent.PromptBufferTest do
       receive do
         {:EXIT, ^old_pid, :killed} -> :ok
       after
-        100 -> flunk("expected EXIT signal")
+        wait_timeout() -> flunk("expected EXIT signal")
       end
 
       panel = MingaEditor.Agent.PromptBuffer.ensure(panel)
@@ -298,4 +298,6 @@ defmodule MingaEditor.Agent.PromptBufferTest do
       assert PromptBuffer.input_text(ui) == "lXater still"
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

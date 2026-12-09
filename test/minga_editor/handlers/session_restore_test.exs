@@ -323,7 +323,7 @@ defmodule MingaEditor.Handlers.SessionRestoreTest do
       ref = :erlang.trace_delivered(self())
       assert_receive {:trace_delivered, _, ^ref}
       send(tracer.pid, :done)
-      {Task.await(tracer), restored}
+      {Task.await(tracer, wait_timeout()), restored}
     after
       :trace.session_destroy(trace)
     end
@@ -357,4 +357,6 @@ defmodule MingaEditor.Handlers.SessionRestoreTest do
       project_root: Keyword.get(opts, :project_root, dir)
     )
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

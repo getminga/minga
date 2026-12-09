@@ -13,8 +13,14 @@ defmodule MingaAgent.SessionStartOffPathTest do
   alias MingaAgent.ModelResolver
   alias MingaAgent.SessionManager
 
+  # The hook and its gate outlast the test's metadata call, so a session that blocked on the hook fails that call
+  # instead of answering once the hook gives up.
+  @hook_guard_ms 60_000
+
   defmodule BlockingHook do
     @moduledoc false
+
+    @hook_guard_ms 60_000
 
     @spec run(map()) :: :allow
     def run(_payload) do
@@ -23,7 +29,7 @@ defmodule MingaAgent.SessionStartOffPathTest do
       receive do
         :release -> :allow
       after
-        10_000 -> :allow
+        @hook_guard_ms -> :allow
       end
     end
   end
@@ -35,7 +41,12 @@ defmodule MingaAgent.SessionStartOffPathTest do
 
       {:ok, _hooks} =
         Options.set(:agent_hooks, [
-          %{event: "SessionStart", module: BlockingHook, function: :run, timeout_ms: 10_000}
+          %{
+            event: "SessionStart",
+            module: BlockingHook,
+            function: :run,
+            timeout_ms: @hook_guard_ms
+          }
         ])
 
       on_exit(fn -> Options.set(:agent_hooks, previous) end)
@@ -51,14 +62,20 @@ defmodule MingaAgent.SessionStartOffPathTest do
       on_exit(fn -> SessionManager.stop_session_by_pid(session) end)
 
       # The attach acknowledgement is the first event in the session's order.
-      assert_receive {:agent_event, ^session, first}, 2_000
+      assert_receive {:agent_event, ^session, first}
       assert first == {:session_start_attached, token}
 
-      assert_receive {:hook_started, hook}, 2_000
+      assert_receive {:hook_started, hook}
 
       # While the hook is still running, the session answers calls and has
       # already broadcast that its provider is ready.
-      assert %MingaAgent.SessionMetadata{} = GenServer.call(session, :metadata, 500)
+      assert %MingaAgent.SessionMetadata{} =
+               GenServer.call(
+                 session,
+                 :metadata,
+                 Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+               )
+
       assert_receive {:agent_event, ^session, {:connection_changed, %{provider_phase: :running}}}
 
       send(hook, :release)

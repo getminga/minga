@@ -1310,8 +1310,7 @@ defmodule MingaEditor.StatusBar.DataTest do
 
     assert_receive {:effect_result, ^scheduler,
                     %MingaEditor.Effect.Outcome{request: %{id: ^token}, value: {:completed, _}} =
-                      outcome},
-                   2_000
+                      outcome}
 
     assert :ok = MingaEditor.EffectScheduler.claim(scheduler, outcome)
 

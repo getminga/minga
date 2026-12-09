@@ -175,8 +175,8 @@ defmodule Minga.Parser.PoolTest do
       log =
         ExUnit.CaptureLog.capture_log([level: :warning], fn ->
           {_output, 0} = System.cmd("kill", ["-KILL", Integer.to_string(os_pid)])
-          assert_receive {:minga_highlight, {:parser_crashed, 1, [^second]}}, 5_000
-          assert_receive {:minga_highlight, {:parser_unavailable, 1}}, 5_000
+          assert_receive {:minga_highlight, {:parser_crashed, 1, [^second]}}
+          assert_receive {:minga_highlight, {:parser_unavailable, 1}}
 
           # A worker announces the missing binary before it logs why. A call each worker answers after that turn
           # ends, so every line a worker logged before it is in the capture.
@@ -203,8 +203,8 @@ defmodule Minga.Parser.PoolTest do
 
       {_output, 0} = System.cmd("kill", ["-KILL", Integer.to_string(dead_os_pid)])
 
-      assert_receive {:minga_highlight, {:parser_crashed, ^dead_index, [^first]}}, 5_000
-      assert_receive {:minga_highlight, {:parser_restarted, ^dead_index, [^first]}}, 5_000
+      assert_receive {:minga_highlight, {:parser_crashed, ^dead_index, [^first]}}
+      assert_receive {:minga_highlight, {:parser_restarted, ^dead_index, [^first]}}
       await_parse(first)
 
       # The other program kept running, and nothing parsed its buffer again or named it in a restart.
@@ -234,7 +234,7 @@ defmodule Minga.Parser.PoolTest do
       _ = :sys.get_state(owner)
       _ = :sys.get_state(other)
 
-      assert_receive {:trace, ^other, :call, {PortLifecycle, :write, [_port, [^prepare]]}}, 1_000
+      assert_receive {:trace, ^other, :call, {PortLifecycle, :write, [_port, [^prepare]]}}
       refute_receive {:trace, _worker, :call, {PortLifecycle, :write, [_port, [^prepare]]}}, 200
     end
 
@@ -268,7 +268,7 @@ defmodule Minga.Parser.PoolTest do
 
       for worker <- [owner, other] do
         ref = :erlang.trace_delivered(worker)
-        assert_receive {:trace_delivered, ^worker, ^ref}, 1_000
+        assert_receive {:trace_delivered, ^worker, ^ref}
       end
 
       for language <- ["elixir", "markdown_inline"] do
@@ -340,8 +340,7 @@ defmodule Minga.Parser.PoolTest do
   # The buffer's publication of a completed parse.
   defp await_parse(buffer) do
     assert_receive {:minga_event, :buffer_syntax_changed,
-                    %BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}},
-                   5_000
+                    %BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}}
 
     unless Syntax.parse_settled?(syntax), do: await_parse(buffer)
   end

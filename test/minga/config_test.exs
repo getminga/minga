@@ -240,7 +240,7 @@ defmodule Minga.ConfigTest do
       Minga.Config.on(:after_save, fn _buf, path -> send(test_pid, {:saved, path}) end)
 
       Hooks.run(:after_save, [:buf, "/tmp/test.ex"])
-      assert_receive {:saved, "/tmp/test.ex"}, 500
+      assert_receive {:saved, "/tmp/test.ex"}
     end
 
     test "raises for unknown event" do

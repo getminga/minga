@@ -17,7 +17,6 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.OperationFeedback
 
-  @effect_timeout 10_000
   @elixir_fixture Path.expand("../../fixtures/formatter_stream_fixture", __DIR__)
   @shell_fixture Path.expand("../../fixtures/formatter_stream_fixture.sh", __DIR__)
 
@@ -56,8 +55,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
                         effect: %ExternalFormat{}
                       },
                       value: :running
-                    } = lifecycle},
-                   @effect_timeout
+                    } = lifecycle}
 
     assert operation_id == operation.id
     {:noreply, state} = MingaEditor.handle_info({:effect_lifecycle, lifecycle}, state)
@@ -130,8 +128,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
                     %Outcome{
                       request: %Request{id: ^old_id},
                       value: {:completed, _result}
-                    } = old_candidate},
-                   @effect_timeout
+                    } = old_candidate}
 
     {replacement_feedback, replacement_operation} =
       OperationFeedback.start(
@@ -160,8 +157,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
                     %Outcome{
                       request: %Request{id: ^old_id},
                       value: {:canceled, :superseded}
-                    }},
-                   @effect_timeout
+                    }}
 
     assert {:noreply, ^state} =
              MingaEditor.handle_info({:effect_result, scheduler, old_candidate}, state)
@@ -179,9 +175,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
       state = BufferManagement.execute(state, :save)
       assert File.read!(path) == "original\n"
 
-      assert_receive {:effect_result, ^scheduler,
-                      %Outcome{value: {:completed, result}} = outcome},
-                     @effect_timeout
+      assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, result}} = outcome}
 
       assert result.content == "formatted:original\n"
       assert result.diagnostics == "formatter warning: optional setting ignored\n"
@@ -215,9 +209,9 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     assert requested_version == 0
     state = BufferManagement.execute(state, :save)
 
-    {:ok, socket} = :gen_tcp.accept(listener, @effect_timeout)
+    {:ok, socket} = :gen_tcp.accept(listener, wait_timeout())
     on_exit(fn -> :gen_tcp.close(socket) end)
-    assert {:ok, "ready\n"} = :gen_tcp.recv(socket, 0, @effect_timeout)
+    assert {:ok, "ready\n"} = :gen_tcp.recv(socket, 0, wait_timeout())
 
     File.write!(path, "reloaded\n")
     assert :ok = Buffer.reload(buffer)
@@ -227,8 +221,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
 
     :ok = :gen_tcp.send(socket, "release\n")
 
-    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, result}} = outcome},
-                   @effect_timeout
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, result}} = outcome}
 
     assert result.content == "formatted:original\n"
     {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
@@ -250,8 +243,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     assert :ok = Buffer.insert_text(buffer, "local ")
     state = BufferManagement.execute(state, :save)
 
-    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _result}} = outcome},
-                   @effect_timeout
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _result}} = outcome}
 
     assert {:ok, _previous} = Buffer.set_option(buffer, :format_on_save, false)
     state = BufferManagement.execute(state, {:execute_ex_command, {:save_as, [target]}})
@@ -276,8 +268,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     version = Buffer.version(buffer)
     state = BufferManagement.execute(state, :save)
 
-    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _result}} = outcome},
-                   @effect_timeout
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _result}} = outcome}
 
     assert :ok = Buffer.insert_text(buffer, "temporary ")
     assert :ok = Buffer.undo(buffer)
@@ -297,8 +288,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     buffer = state.workspace.buffers.active
     state = BufferManagement.execute(state, :save)
 
-    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, result}} = outcome},
-                   @effect_timeout
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, result}} = outcome}
 
     assert result.content == ""
     assert result.diagnostics == "formatter warning: empty result\n"
@@ -314,8 +304,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     state = BufferManagement.execute(state, :save)
 
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{value: {:failed, %FormatterFailure{} = failure}} = outcome},
-                   @effect_timeout
+                    %Outcome{value: {:failed, %FormatterFailure{} = failure}} = outcome}
 
     assert failure.exit_code == 7
     assert failure.stdout == "partial formatter output\n"
@@ -358,8 +347,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
 
     state = BufferManagement.execute(state, {:execute_ex_command, {:save_as, [target]}})
 
-    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _result}} = outcome},
-                   @effect_timeout
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _result}} = outcome}
 
     File.write!(target, <<0, 1, 2, 255>>)
     {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
@@ -381,8 +369,7 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
 
     state = BufferManagement.execute(state, {:execute_ex_command, {:save_as, [path]}})
 
-    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _result}} = outcome},
-                   @effect_timeout
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _result}} = outcome}
 
     File.write!(path, <<0, 1, 2, 255>>)
     {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
@@ -453,4 +440,6 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
 
   @spec shell_escape(String.t()) :: String.t()
   defp shell_escape(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

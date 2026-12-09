@@ -134,7 +134,7 @@ defmodule MingaAgent.Gateway.IntegrationTest do
     :ok = :gen_tcp.send(socket, upgrade_request)
 
     # Read the HTTP upgrade response
-    {:ok, response} = :gen_tcp.recv(socket, 0, 5_000)
+    {:ok, response} = :gen_tcp.recv(socket, 0, wait_timeout())
     assert response =~ "101 Switching Protocols", "WebSocket upgrade failed: #{response}"
 
     {:ok, socket}
@@ -187,7 +187,7 @@ defmodule MingaAgent.Gateway.IntegrationTest do
 
   defp ws_read_frame(socket) do
     # Read a text frame. Simplified parser: assumes single unfragmented frame.
-    {:ok, <<_fin_opcode, len_byte>>} = :gen_tcp.recv(socket, 2, 5_000)
+    {:ok, <<_fin_opcode, len_byte>>} = :gen_tcp.recv(socket, 2, wait_timeout())
     # Server frames are unmasked
     payload_len = len_byte &&& 0x7F
 
@@ -197,15 +197,15 @@ defmodule MingaAgent.Gateway.IntegrationTest do
           payload_len
 
         payload_len == 126 ->
-          {:ok, <<ext_len::16>>} = :gen_tcp.recv(socket, 2, 5_000)
+          {:ok, <<ext_len::16>>} = :gen_tcp.recv(socket, 2, wait_timeout())
           ext_len
 
         payload_len == 127 ->
-          {:ok, <<ext_len::64>>} = :gen_tcp.recv(socket, 8, 5_000)
+          {:ok, <<ext_len::64>>} = :gen_tcp.recv(socket, 8, wait_timeout())
           ext_len
       end
 
-    {:ok, payload} = :gen_tcp.recv(socket, actual_len, 5_000)
+    {:ok, payload} = :gen_tcp.recv(socket, actual_len, wait_timeout())
     JSON.decode!(payload)
   end
 
@@ -249,7 +249,9 @@ defmodule MingaAgent.Gateway.IntegrationTest do
             {:error, reason}
         end
     after
-      5_000 -> {:error, :timeout}
+      wait_timeout() -> {:error, :timeout}
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

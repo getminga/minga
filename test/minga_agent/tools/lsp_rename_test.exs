@@ -275,7 +275,7 @@ defmodule MingaAgent.Tools.LspRenameTest do
     :ok = Buffer.replace_content(buffer, "user_txt\n", :user)
     send(client, :respond)
 
-    assert {:error, result} = Task.await(tool)
+    assert {:error, result} = Task.await(tool, wait_timeout())
     assert result =~ "Not written: in_flight.ex"
     assert File.read!(path) == "old_name\n"
     assert :ok = Buffer.save(buffer)
@@ -302,7 +302,7 @@ defmodule MingaAgent.Tools.LspRenameTest do
     :ok = Buffer.save(buffer)
     send(client, :respond)
 
-    assert Task.await(tool) ==
+    assert Task.await(tool, wait_timeout()) ==
              {:error, "The file changed after prepare rename; no files were changed"}
 
     assert File.read!(path) == "alternate\n"
@@ -387,7 +387,7 @@ defmodule MingaAgent.Tools.LspRenameTest do
       if unquote(failure) == :changed_bytes, do: File.write!(target, "user_txt\n")
       send(client, :respond)
 
-      assert {:error, message} = Task.await(tool)
+      assert {:error, message} = Task.await(tool, wait_timeout())
       assert message =~ "refused before writing"
       assert message =~ "Rerun"
       assert File.read!(source) == "old_name\n"
@@ -533,4 +533,6 @@ defmodule MingaAgent.Tools.LspRenameTest do
     SyncServer.put_clients(buffer, clients)
     on_exit(fn -> SyncServer.remove_buffer(buffer) end)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -24,8 +24,6 @@ defmodule MingaEditor.Agent.IngestApprovalRegressionTest do
   alias MingaEditor.Agent.UIState
   alias Minga.Test.ScopedInputHelpers
 
-  @event_timeout 5_000
-
   test "the trusted local operation resolves the displayed target when Ingest is the driver" do
     %{session: session} = session_with_ingest_driver()
     approval = inject_pending_approval(session)
@@ -34,7 +32,7 @@ defmodule MingaEditor.Agent.IngestApprovalRegressionTest do
              editor_state_with(session, approval)
              |> AgentSession.respond_to_approval_pid(session, approval.target, :approve)
 
-    assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+    assert_receive {:tool_approval_response, "tc1", :approve}
     assert Session.editor_snapshot(session).pending_approval == nil
   end
 
@@ -45,7 +43,7 @@ defmodule MingaEditor.Agent.IngestApprovalRegressionTest do
 
     resolved = AgentSubStates.approve_tool(state)
 
-    assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+    assert_receive {:tool_approval_response, "tc1", :approve}
     assert agent(resolved).pending_approval == nil
     assert Session.editor_snapshot(session).pending_approval == nil
   end
@@ -55,7 +53,7 @@ defmodule MingaEditor.Agent.IngestApprovalRegressionTest do
     approval = inject_pending_approval(session)
     state = editor_state_with(session, approval)
     assert :ok = Session.respond_to_approval(session, approval.target, :approve)
-    assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+    assert_receive {:tool_approval_response, "tc1", :approve}
 
     resolved = AgentSubStates.approve_tool(state)
 
@@ -71,7 +69,7 @@ defmodule MingaEditor.Agent.IngestApprovalRegressionTest do
     %{session: session} = session_with_ingest_driver()
     first = inject_pending_approval(session)
     assert :ok = Session.respond_to_approval(session, first.target, :approve)
-    assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+    assert_receive {:tool_approval_response, "tc1", :approve}
     assert :ok = Session.abort(session)
     second = inject_pending_approval(session)
     refute second.target.request_id == first.target.request_id
@@ -91,7 +89,7 @@ defmodule MingaEditor.Agent.IngestApprovalRegressionTest do
 
     resolved = AgentSubStates.respond_to_tool_approval(stale, second.target, :reject)
 
-    assert_receive {:tool_approval_response, "tc1", :reject}, @event_timeout
+    assert_receive {:tool_approval_response, "tc1", :reject}
     assert agent(resolved).pending_approval == nil
     assert Session.editor_snapshot(session).pending_approval == nil
   end
@@ -121,7 +119,7 @@ defmodule MingaEditor.Agent.IngestApprovalRegressionTest do
 
     resolved = AgentSubStates.approve_tool(state)
 
-    assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+    assert_receive {:tool_approval_response, "tc1", :approve}
     assert Tasks.posted_alert(resolved.agent_connection.tasks, session) == nil
 
     assert_receive {:minga_event, :agent_desktop_notification,
@@ -136,7 +134,7 @@ defmodule MingaEditor.Agent.IngestApprovalRegressionTest do
 
       answered = TaskWorkflow.answer_presented(state, session, approval.target, :approve)
 
-      assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :approve}
       assert Tasks.approval(answered.agent_connection.tasks, session) == nil
       assert agent(answered).pending_approval == nil
     end
@@ -146,7 +144,7 @@ defmodule MingaEditor.Agent.IngestApprovalRegressionTest do
       approval = inject_pending_approval(session)
       state = session |> editor_state_with(approval) |> task_asks(session, approval)
       assert :ok = Session.respond_to_approval(session, approval.target, :approve)
-      assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :approve}
 
       answered = TaskWorkflow.answer_presented(state, session, approval.target, :reject)
 
@@ -199,7 +197,7 @@ defmodule MingaEditor.Agent.IngestApprovalRegressionTest do
   @spec inject_pending_approval(pid()) :: Public.t()
   defp inject_pending_approval(session) do
     assert :ok = Session.send_prompt(session, "approval turn")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
     Minga.Test.SessionCase.send_provider_event(session, %Event.AgentStart{})
 
     Minga.Test.SessionCase.send_provider_event(

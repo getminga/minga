@@ -246,7 +246,7 @@ defmodule Minga.Buffer.MingaWriteTest do
       # Then the file, then the promotion.
       send(buffer, :continue_local_save_commit)
       release_prepare(buffer, ctx.path, "", :ok)
-      assert {:ok, _receipt} = Task.await(call)
+      assert {:ok, _receipt} = Task.await(call, wait_timeout())
       assert File.read!(ctx.path) == "one\nTWO\nthree\n"
 
       assert {:ok,
@@ -266,7 +266,7 @@ defmodule Minga.Buffer.MingaWriteTest do
 
       release_prepare(buffer, ctx.path, "", {:error, :disk_full})
 
-      assert {:error, {:pending_checkpoint_failed, :disk_full}} = Task.await(call)
+      assert {:error, {:pending_checkpoint_failed, :disk_full}} = Task.await(call, wait_timeout())
       assert File.read!(ctx.path) == "one\ntwo\nthree\n"
       assert Buffer.content(buffer) == "one\ntwo\nthree\n"
       assert Buffer.version(buffer) == version
@@ -289,7 +289,7 @@ defmodule Minga.Buffer.MingaWriteTest do
 
       release_prepare(buffer, ctx.path, "", :ok)
 
-      assert {:error, {:injected, :rename}} = Task.await(call)
+      assert {:error, {:injected, :rename}} = Task.await(call, wait_timeout())
       assert File.read!(ctx.path) == "one\ntwo\nthree\n"
       assert Buffer.content(buffer) == "one\ntwo\nthree\n"
 
@@ -308,7 +308,7 @@ defmodule Minga.Buffer.MingaWriteTest do
 
       release_prepare(buffer, ctx.path, "", :ok)
       release_prepare(buffer, ctx.path, "", {:ok, [publish: {:error, :disk_full}]})
-      assert {:ok, _receipt} = Task.await(call)
+      assert {:ok, _receipt} = Task.await(call, wait_timeout())
 
       monitor = Process.monitor(buffer)
       Process.exit(buffer, :kill)
@@ -395,7 +395,7 @@ defmodule Minga.Buffer.MingaWriteTest do
       File.write!(path, "made outside\n")
       send(buffer, :continue_local_save_commit)
 
-      assert {:error, :already_exists} = Task.await(call)
+      assert {:error, :already_exists} = Task.await(call, wait_timeout())
       assert File.read!(path) == "made outside\n"
       assert Buffer.content(buffer) == ""
       assert :empty = Buffer.prepare_review(buffer, :latest)
@@ -533,7 +533,7 @@ defmodule Minga.Buffer.MingaWriteTest do
 
       release_prepare(buffer, ctx.path, "", :ok)
       release_prepare(buffer, ctx.path, "", :ok)
-      assert {:ok, _receipt} = Task.await(call)
+      assert {:ok, _receipt} = Task.await(call, wait_timeout())
 
       File.write!(ctx.path, "ONE\ntwo\nthree\nfirst outside\n")
       expected = revision(buffer, ctx.path)
@@ -546,7 +546,7 @@ defmodule Minga.Buffer.MingaWriteTest do
       File.write!(ctx.path, "ONE\ntwo\nthree\nsecond outside\n")
       send(buffer, {:swap_prepare_result, generation, :ok})
 
-      assert {:error, :file_changed} = Task.await(call)
+      assert {:error, :file_changed} = Task.await(call, wait_timeout())
       assert File.read!(ctx.path) == "ONE\ntwo\nthree\nsecond outside\n"
       assert Buffer.content(buffer) == "ONE\ntwo\nthree\nfirst outside\n"
       refute Buffer.dirty?(buffer)
@@ -597,12 +597,12 @@ defmodule Minga.Buffer.MingaWriteTest do
         ProjectView.conditional_mutate(view, "note.txt", expected, {:replace, "wrong\n"})
       end)
 
-    assert_receive {:local_save_temp_opened, ^buffer, _temp}, 2_000
+    assert_receive {:local_save_temp_opened, ^buffer, _temp}
     File.rename!(root, moved)
     File.ln_s!(moved, root)
     send(buffer, :continue_local_save_write)
 
-    assert {:error, :write_target_changed} = Task.await(writer)
+    assert {:error, :write_target_changed} = Task.await(writer, wait_timeout())
     assert File.read!(Path.join(moved, "note.txt")) == "original\n"
     assert Buffer.content(buffer) == "original\n"
 
@@ -732,4 +732,6 @@ defmodule Minga.Buffer.MingaWriteTest do
   end
 
   defp swap_path(ctx), do: Swap.swap_path(ctx.path, swap_dir: ctx.swap_dir)
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

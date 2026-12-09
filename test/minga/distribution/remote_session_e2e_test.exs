@@ -124,7 +124,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     # pids, which is network-transparent: the event crosses the node boundary.
     Session.add_system_message(remote_pid, "hello from the server")
 
-    assert_receive {:agent_event, ^remote_pid, :messages_changed}, 2_000
+    assert_receive {:agent_event, ^remote_pid, :messages_changed}
 
     # Full history is readable across nodes (GenServer.call to a remote pid).
     messages = Session.messages(remote_pid)
@@ -143,7 +143,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     assert :ok = Session.subscribe(remote_pid, subscriber)
     Process.exit(subscriber, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^subscriber, _}, 1_000
+    assert_receive {:DOWN, ^ref, :process, ^subscriber, _}
 
     # The session keeps running on the server with zero subscribers...
     assert :erpc.call(server, Process, :alive?, [remote_pid])
@@ -204,7 +204,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         end
       end)
 
-    assert_receive {:viewer_attached, {:ok, %{role: :viewer}}}, 1_000
+    assert_receive {:viewer_attached, {:ok, %{role: :viewer}}}
 
     assert {:error, :not_driver} =
              :erpc.call(server, RemoteAPI, :send_prompt, [
@@ -215,8 +215,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
              ])
 
     Session.add_system_message(remote_pid, "event visible to all clients")
-    assert_receive {:agent_event, ^remote_pid, :messages_changed}, 2_000
-    assert_receive {:viewer_event, :messages_changed}, 2_000
+    assert_receive {:agent_event, ^remote_pid, :messages_changed}
+    assert_receive {:viewer_event, :messages_changed}
 
     Process.exit(viewer, :kill)
   end
@@ -240,7 +240,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     # And the reattached client receives new live events across the node boundary.
     Session.add_system_message(remote_pid, "message after reconnect")
-    assert_receive {:agent_event, ^remote_pid, :messages_changed}, 2_000
+    assert_receive {:agent_event, ^remote_pid, :messages_changed}
 
     assert Enum.any?(
              Session.messages(remote_pid),
@@ -328,16 +328,14 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         reconnect_draft_owner(state, server, record, session, token, restart?, delivery)
 
       assert_receive {:composer_draft_result, ^session, ^record, {^owner, lookup},
-                      {:ok, ^receipt}},
-                     2_000
+                      {:ok, ^receipt}}
 
       assert lookup != original
       assert :ok = SessionClient.drive(second, :detach)
       state = DraftWorkflow.handle_result(state, session, record, owner, lookup, {:ok, receipt})
 
       assert_receive {:composer_draft_result, ^session, ^record, {^owner, lost},
-                      {:error, :not_driver}},
-                     2_000
+                      {:error, :not_driver}}
 
       state =
         DraftWorkflow.handle_result(state, session, record, owner, lost, {:error, :not_driver})
@@ -345,7 +343,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       {state, session, token, third} =
         reconnect_draft_owner(state, server, record, session, token, restart?, delivery)
 
-      assert_receive {:composer_draft_result, ^session, ^record, {^owner, retired}, :ok}, 2_000
+      assert_receive {:composer_draft_result, ^session, ^record, {^owner, retired}, :ok}
       assert retired != lost
       state = DraftWorkflow.handle_result(state, session, record, owner, retired, :ok)
       assert {:ok, _state} = DraftWorkflow.before_close(state, owner)
@@ -362,12 +360,11 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       newer = "Keep new inactive draft text"
       Buffer.insert_text(buffer, newer)
       state = DraftWorkflow.edited(state, buffer)
-      assert_receive {:composer_draft_due, ^owner, timer}, 1_000
+      assert_receive {:composer_draft_due, ^owner, timer}
       state = DraftWorkflow.due(state, owner, timer)
 
       assert_receive {:composer_draft_result, ^session, ^record, {^owner, write},
-                      {:error, :not_driver}},
-                     2_000
+                      {:error, :not_driver}}
 
       {state, ^session, ^token, fourth} =
         reconnect_draft_owner(state, server, record, session, token, false, delivery)
@@ -375,9 +372,9 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       state =
         DraftWorkflow.handle_result(state, session, record, owner, write, {:error, :not_driver})
 
-      assert_receive {:composer_draft_due, ^owner, retry}, 1_000
+      assert_receive {:composer_draft_due, ^owner, retry}
       state = DraftWorkflow.due(state, owner, retry)
-      assert_receive {:composer_draft_result, ^session, ^record, {^owner, saved}, {:ok, 3}}, 2_000
+      assert_receive {:composer_draft_result, ^session, ^record, {^owner, saved}, {:ok, 3}}
       _state = DraftWorkflow.handle_result(state, session, record, owner, saved, {:ok, 3})
 
       assert {:ok, 3, %DraftSnapshot{text: ^newer}} =
@@ -481,7 +478,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
                )
     end
 
-    assert_receive {:remote_agent_authority_ready, ^endpoint, ^session} = ready, 2_000
+    assert_receive {:remote_agent_authority_ready, ^endpoint, ^session} = ready
     {:noreply, state} = MingaEditor.handle_info(ready, state)
     assert SessionClient.driver(state, session) == driver
     if restart?, do: assert(SessionClient.driver(state, previous) == nil)
@@ -520,7 +517,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:ok, driver, _result} = SessionClient.attach_editor(self(), id, session, token, 0)
     Attachment.commit(driver)
     endpoint = driver.pid
-    assert_receive {:remote_agent_authority_ready, ^endpoint, ^session}, 2_000
+    assert_receive {:remote_agent_authority_ready, ^endpoint, ^session}
     driver
   end
 
@@ -538,7 +535,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       "http://localhost:1455/auth/callback?error=access_denied&error_description=callback-sentinel"
 
     assert {:ok, _state} = SlashCommand.execute(state, "/login --complete #{ref} #{callback}")
-    assert_receive {:remote_agent_event, _, ^session, :messages_changed}, 2_000
+    assert_receive {:remote_agent_event, _, ^session, :messages_changed}
 
     failures = for {:system, text, :error} <- Session.messages(session), do: text
 
@@ -576,7 +573,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     assert {:ok, 0, nil} =
              Task.async(fn -> SessionClient.drive(driver, {:composer, :read}) end)
-             |> Task.await()
+             |> Task.await(wait_timeout())
 
     assert :driver == Session.subscriber_role(session, driver.pid)
   end
@@ -698,7 +695,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       )
 
       assert Node.disconnect(server)
-      assert_receive {:DOWN, ^monitor, :process, ^retired, _reason}, 1_000
+      assert_receive {:DOWN, ^monitor, :process, ^retired, _reason}
 
       wait_until(
         editor,
@@ -798,7 +795,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     {state, _result} =
       ConversationRestore.apply(state, Outcome.failed(request, :invalid_event_cursor))
 
-    assert_receive {:DOWN, ^monitor, :process, ^endpoint, _reason}, 1_000
+    assert_receive {:DOWN, ^monitor, :process, ^endpoint, _reason}
     assert SessionClient.driver(state, session) == nil
 
     fresh = attach_editor(id, session, token)
@@ -934,7 +931,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         end
 
       monitor = Process.monitor(endpoint)
-      assert_receive {:DOWN, ^monitor, :process, ^endpoint, _reason}, 2_000
+      assert_receive {:DOWN, ^monitor, :process, ^endpoint, _reason}
 
       state =
         wait_until(editor, &(not Remote.blocked?(&1.remote, key, session)),
@@ -999,7 +996,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     # With no private receipt, the broker cannot affirm retirement before the
     # endpoint's actual attachment deadline.
-    assert_receive {:DOWN, ^monitor, :process, ^endpoint, :normal}, 17_000
+    assert_receive {:DOWN, ^monitor, :process, ^endpoint, :normal}
 
     :sys.replace_state(
       editor.editor,
@@ -1069,7 +1066,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
         GenServer.reply(from, :ok)
         state
     after
-      2_000 -> flunk("worker did not stage the reserved endpoint")
+      wait_timeout() -> flunk("worker did not stage the reserved endpoint")
     end
   end
 
@@ -1198,7 +1195,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     Attachment.commit(driver)
     endpoint = driver.pid
-    assert_receive {:remote_agent_authority_ready, ^endpoint, ^session}, 2_000
+    assert_receive {:remote_agent_authority_ready, ^endpoint, ^session}
     assert baseline > 0
 
     assert :ok = SessionClient.drive(driver, :detach)
@@ -1397,4 +1394,6 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     Conversations.open(state, entry)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

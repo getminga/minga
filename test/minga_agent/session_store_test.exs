@@ -1939,8 +1939,8 @@ defmodule MingaAgent.SessionStoreTest do
         end
 
       Enum.each(writer_pids, &send(&1, :write))
-      assert :ok = Task.await(transcript_task)
-      assert {:ok, "concurrent-token"} = Task.await(token_task)
+      assert :ok = Task.await(transcript_task, wait_timeout())
+      assert {:ok, "concurrent-token"} = Task.await(token_task, wait_timeout())
 
       assert {:ok, transcript} = SessionStore.load(data.id, dir)
       assert transcript.messages == data.messages
@@ -2524,7 +2524,7 @@ defmodule MingaAgent.SessionStoreTest do
 
       assert :ok = DynamicSupervisor.terminate_child(runtime.store_supervisor, store)
       send(writer_pid, :resume_snapshot)
-      assert :ok = Task.await(writer)
+      assert :ok = Task.await(writer, wait_timeout())
       assert {:ok, loaded} = SessionStore.load(id, config_dir, artifact_runtime: runtime)
       assert [{:tool_call, %ToolCall{output: ^output}}] = loaded.messages
       {:ok, reopened} = ArtifactStores.ensure_record(id, runtime)
@@ -3245,4 +3245,6 @@ defmodule MingaAgent.SessionStoreTest do
 
   defp model_selection,
     do: MingaAgent.Test.ModelSelectionFixture.selection(model_provider: "test")
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

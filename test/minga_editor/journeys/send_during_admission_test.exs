@@ -104,7 +104,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
        %{editor_ctx: ctx, session: session, root: root} do
     cold(root)
     send_keys_sync(ctx, "first<Esc><CR>")
-    assert_receive {:counting, counting}, 5_000
+    assert_receive {:counting, counting}
 
     # The message is being admitted: Minga reads as working, and the composer keeps the text.
     await_working(ctx)
@@ -153,7 +153,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
     } do
       cold(root)
       send_keys_sync(ctx, "first<Esc><CR>")
-      assert_receive {:counting, counting}, 5_000
+      assert_receive {:counting, counting}
       await_working(ctx)
 
       case unquote(stop) do
@@ -183,7 +183,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
       # The count was not stopped with the admission. Its result admits the next press at once.
       send(counting, :count)
       monitor = Process.monitor(counting)
-      assert_receive {:DOWN, ^monitor, :process, ^counting, _reason}, 5_000
+      assert_receive {:DOWN, ^monitor, :process, ^counting, _reason}
 
       send_keys_sync(ctx, "<CR>")
 
@@ -207,7 +207,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
   } do
     cold(root)
     send_keys_sync(ctx, "first<Esc><CR>")
-    assert_receive {:counting, counting}, 5_000
+    assert_receive {:counting, counting}
     await_working(ctx)
 
     send(counting, {:fail, :apple_count_timeout})
@@ -229,7 +229,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
        %{editor_ctx: ctx, session: session, root: root} do
     cold(root)
     send_keys_sync(ctx, "first<Esc><CR>")
-    assert_receive {:counting, counting}, 5_000
+    assert_receive {:counting, counting}
     await_working(ctx)
 
     ingest = editor_state(ctx).agent_connection.agent_ingest
@@ -247,7 +247,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
 
     # The Session publishes its error and answers the send in one step, so once the error is out,
     # holding the Session leaves the answer with the Editor and keeps every later save out.
-    assert_receive {:agent_event, ^session, {:error, _message}}, 5_000
+    assert_receive {:agent_event, ^session, {:error, _message}}
     :ok = :sys.suspend(session)
     :ok = :sys.resume(ctx.editor)
 

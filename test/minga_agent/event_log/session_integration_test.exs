@@ -11,8 +11,6 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
 
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 
-  @event_timeout 2_000
-
   # The replay fixture commits several durable checkpoints before reporting completion.
   @durable_workflow_timeout 30_000
 
@@ -323,7 +321,7 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
 
     assert :ok = Session.subscribe(session)
     assert :ok = Session.send_prompt(session, "plan this")
-    assert_receive :todo_provider_finished, @event_timeout
+    assert_receive :todo_provider_finished
 
     refute_received {:agent_event, ^session, {:todo_plan_updated, _}}
     assert {0, []} = MingaAgent.Checklist.snapshot(Session.editor_snapshot(session).checklist)
@@ -389,7 +387,7 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
        health_check: :none}
     )
 
-    assert_receive {:event_log_store_open, writer, _path}, @event_timeout
+    assert_receive {:event_log_store_open, writer, _path}
     send(writer, {:event_log_store_open_result, :ok})
 
     session =

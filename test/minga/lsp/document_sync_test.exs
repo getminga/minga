@@ -24,7 +24,6 @@ defmodule Minga.LSP.DocumentSyncTest do
   alias Minga.LSP.SyncServer
   alias Minga.Test.MockLSPServer
 
-  @response_timeout 10_000
   @filetype :document_sync_mock
   @root_marker "document-sync-root"
 
@@ -55,8 +54,7 @@ defmodule Minga.LSP.DocumentSyncTest do
         events_registry: events
       )
 
-    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}},
-                   @response_timeout
+    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}}
 
     assert Client.sync_kind(client) == sync_kind
     assert Client.encoding(client) == :utf8
@@ -283,8 +281,7 @@ defmodule Minga.LSP.DocumentSyncTest do
                           buffer_sequence: 0,
                           lsp_version: 1
                         }
-                      }},
-                     @response_timeout
+                      }}
 
       assert SyncServer.clients_for_buffer(buffer, ctx.sync.table) == [client]
 
@@ -297,8 +294,7 @@ defmodule Minga.LSP.DocumentSyncTest do
       assert_receive {:minga_event, :lsp_document_synced,
                       %Minga.LSP.DocumentSyncedEvent{
                         context: %{buffer: ^buffer, buffer_sequence: 2, lsp_version: 2}
-                      }},
-                     @response_timeout
+                      }}
 
       refute_received {:minga_event, :lsp_document_synced, _event}
     end
@@ -538,7 +534,7 @@ defmodule Minga.LSP.DocumentSyncTest do
              )
 
     expected = BufferProcess.content(doc.buffer)
-    assert_receive {:lsp_response, ^ref, {:ok, ^expected}}, @response_timeout
+    assert_receive {:lsp_response, ^ref, {:ok, ^expected}}
     assert context.buffer_revision == revision
     assert Client.context_current?(context)
   end
@@ -566,7 +562,7 @@ defmodule Minga.LSP.DocumentSyncTest do
 
   defp transcript(client, uri) do
     ref = Client.request(client, "mock/transcript", %{"uri" => uri})
-    assert_receive {:lsp_response, ^ref, {:ok, transcript}}, @response_timeout
+    assert_receive {:lsp_response, ^ref, {:ok, transcript}}
     transcript
   end
 

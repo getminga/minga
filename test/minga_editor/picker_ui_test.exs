@@ -470,8 +470,7 @@ defmodule MingaEditor.PickerUITest do
 
     if snapshot.rebuilding? do
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^path}},
-                     5_000
+                      %Minga.Events.ProjectRebuiltEvent{root: ^path}}
     end
 
     _ = :sys.get_state(Project)
@@ -569,8 +568,7 @@ defmodule MingaEditor.PickerUITest do
 
       pending = GuiActionHandler.dispatch(new_state, {:act_menu_action, menu.id, choice.id})
 
-      assert_receive {:effect_result, scheduler, %Outcome{value: {:completed, _}} = outcome},
-                     1_000
+      assert_receive {:effect_result, scheduler, %Outcome{value: {:completed, _}} = outcome}
 
       assert :ok = EffectScheduler.claim(scheduler, outcome)
       {new_state, terminal} = MingaEditor.UI.Picker.MatchEffect.apply(pending, outcome)
@@ -589,8 +587,7 @@ defmodule MingaEditor.PickerUITest do
       choice = Enum.find(menu.rows, &(&1.label == "Close 2 matching buffers"))
       waiting = GuiActionHandler.dispatch(offered, {:act_menu_action, menu.id, choice.id})
 
-      assert_receive {:effect_result, scheduler, %Outcome{value: {:completed, _}} = outcome},
-                     1_000
+      assert_receive {:effect_result, scheduler, %Outcome{value: {:completed, _}} = outcome}
 
       :ok = Minga.Buffer.insert_text(beta, "unsaved ")
       assert :ok = EffectScheduler.claim(scheduler, outcome)

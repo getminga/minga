@@ -49,7 +49,7 @@ defmodule MingaEditor.InlineAsk.EventsTest do
 
     state = Events.handle_prompt_result(state, session, {:error, :provider_not_ready})
 
-    assert_receive {:DOWN, ^ref, :process, ^session, _reason}, 1_000
+    assert_receive {:DOWN, ^ref, :process, ^session, _reason}
 
     ask = active_ask(state, buffer)
     assert InlineAsk.failed?(ask)

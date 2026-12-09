@@ -197,7 +197,8 @@ defmodule MingaAgent.SessionRecoveryTest do
       receive do
         {:finish_provider_attachment, ^pid} -> {:unavailable, :not_recorded}
       after
-        5_000 -> raise "test did not release the provider attachment"
+        Application.fetch_env!(:ex_unit, :assert_receive_timeout) ->
+          raise "test did not release the provider attachment"
       end
     end
   end
@@ -426,9 +427,9 @@ defmodule MingaAgent.SessionRecoveryTest do
       Process.exit(tracker, :kill)
     end)
 
-    assert_receive {:flaky_start_attempt, 1}, 1_000
-    assert_receive {:flaky_start_attempt, 2}, 1_000
-    assert_receive {:flaky_provider_started, provider}, 1_000
+    assert_receive {:flaky_start_attempt, 1}
+    assert_receive {:flaky_start_attempt, 2}
+    assert_receive {:flaky_provider_started, provider}
     await_provider_startup(session)
     assert Session.get_provider(session) == provider
     assert Session.status(session) == :idle
@@ -449,7 +450,7 @@ defmodule MingaAgent.SessionRecoveryTest do
          provider_restart_max_attempts: 1}
       )
 
-    assert_receive {:flaky_start_attempt, 1}, 1_000
+    assert_receive {:flaky_start_attempt, 1}
     waiting = Session.editor_snapshot(session)
     assert waiting.connection.provider_phase == :retrying
     assert waiting.error =~ "Retrying in 30.0s"
@@ -464,7 +465,7 @@ defmodule MingaAgent.SessionRecoveryTest do
     refute_received {:flaky_start_attempt, _}
 
     send(session, {:start_provider, token})
-    assert_receive {:flaky_start_attempt, 2}, 1_000
+    assert_receive {:flaky_start_attempt, 2}
     exhausted = Session.editor_snapshot(session)
     assert exhausted.connection.provider_phase == :terminal_failure
     assert exhausted.error =~ "Automatic restart stopped"
@@ -480,8 +481,8 @@ defmodule MingaAgent.SessionRecoveryTest do
     refute_received {:flaky_start_attempt, _}
 
     assert :ok = Session.retry_connection(session, still_exhausted.connection.target)
-    assert_receive {:flaky_start_attempt, 3}, 1_000
-    assert_receive {:flaky_provider_started, provider}, 1_000
+    assert_receive {:flaky_start_attempt, 3}
+    assert_receive {:flaky_provider_started, provider}
     assert Session.get_provider(session) == provider
   end
 
@@ -501,9 +502,9 @@ defmodule MingaAgent.SessionRecoveryTest do
          provider_restart_window_ms: 0}
       )
 
-    assert_receive {:flaky_start_attempt, 1}, 1_000
-    assert_receive {:flaky_start_attempt, 2}, 1_000
-    assert_receive {:flaky_start_attempt, 3}, 1_000
+    assert_receive {:flaky_start_attempt, 1}
+    assert_receive {:flaky_start_attempt, 2}
+    assert_receive {:flaky_start_attempt, 3}
     exhausted = Session.editor_snapshot(session)
     assert exhausted.connection.provider_phase == :terminal_failure
     assert exhausted.error =~ "Automatic restart stopped"
@@ -527,9 +528,9 @@ defmodule MingaAgent.SessionRecoveryTest do
          provider_restart_window_ms: window_ms}
       )
 
-    assert_receive {:flaky_start_attempt, 1}, 1_000
-    assert_receive {:flaky_start_attempt, 2}, 1_000
-    assert_receive {:provider_attachment_paused, provider}, 1_000
+    assert_receive {:flaky_start_attempt, 1}
+    assert_receive {:flaky_start_attempt, 2}
+    assert_receive {:provider_attachment_paused, provider}
     monitor_ref = Process.monitor(provider)
     Process.exit(provider, :kill)
     assert_receive {:DOWN, ^monitor_ref, :process, ^provider, :killed}
@@ -537,7 +538,7 @@ defmodule MingaAgent.SessionRecoveryTest do
     # Session is still in the attachment callback. Cross the threshold with the
     # provider already dead, so handling its queued DOWN cannot show liveness.
     timer = :erlang.start_timer(window_ms + 1, self(), :past_health_window)
-    assert_receive {:timeout, ^timer, :past_health_window}, 1_000
+    assert_receive {:timeout, ^timer, :past_health_window}
     send(session, {:finish_provider_attachment, provider})
 
     assert_snapshot_error(session, "Automatic restart stopped")
@@ -560,10 +561,10 @@ defmodule MingaAgent.SessionRecoveryTest do
          provider_restart_window_ms: 30_000}
       )
 
-    assert_receive {:crashable_provider_started, first}, 1_000
+    assert_receive {:crashable_provider_started, first}
     assert Session.get_provider(session) == first
     Process.exit(first, :kill)
-    assert_receive {:crashable_provider_started, replacement}, 1_000
+    assert_receive {:crashable_provider_started, replacement}
 
     timer = ProviderLifecycle.health_timer(await_provider_startup(session).provider)
     assert is_reference(timer)
@@ -571,7 +572,7 @@ defmodule MingaAgent.SessionRecoveryTest do
     assert Session.get_provider(session) == replacement
     Process.exit(replacement, :kill)
 
-    assert_receive {:crashable_provider_started, recovered}, 1_000
+    assert_receive {:crashable_provider_started, recovered}
     assert Session.get_provider(session) == recovered
 
     # The health message is ahead of DOWN in the suspended Session's mailbox,
@@ -647,14 +648,14 @@ defmodule MingaAgent.SessionRecoveryTest do
       Process.exit(tracker, :kill)
     end)
 
-    assert_receive {:flaky_start_attempt, 1}, 1_000
+    assert_receive {:flaky_start_attempt, 1}
     state = await_provider_startup(session)
     assert {timer_ref, token} = ProviderLifecycle.retry_timer(state.provider)
     assert is_integer(Process.read_timer(timer_ref))
 
     assert {:error, _reason} = Session.restart_provider(session)
 
-    assert_receive {:flaky_start_attempt, 2}, 1_000
+    assert_receive {:flaky_start_attempt, 2}
     assert Process.read_timer(timer_ref) == false
     send(session, {:start_provider, token})
     assert Session.editor_snapshot(session).connection.provider_phase == :retrying
@@ -675,11 +676,11 @@ defmodule MingaAgent.SessionRecoveryTest do
 
     assert :ok = Session.subscribe(session)
 
-    assert_receive {:crashable_provider_started, provider1}, 1_000
+    assert_receive {:crashable_provider_started, provider1}
     Process.exit(provider1, :kill)
-    assert_receive {:crashable_provider_started, provider2}, 1_000
+    assert_receive {:crashable_provider_started, provider2}
     Process.exit(provider2, :kill)
-    assert_receive {:crashable_provider_started, provider3}, 1_000
+    assert_receive {:crashable_provider_started, provider3}
     Process.exit(provider3, :kill)
 
     assert_snapshot_error(session, "Automatic restart stopped")
@@ -700,7 +701,7 @@ defmodule MingaAgent.SessionRecoveryTest do
 
     on_exit(fn -> Process.exit(session, :kill) end)
 
-    assert_receive {:crashable_provider_started, provider}, 1_000
+    assert_receive {:crashable_provider_started, provider}
     state = await_provider_startup(session)
     monitor_ref = ProviderLifecycle.monitor_ref(state.provider)
 
@@ -722,7 +723,7 @@ defmodule MingaAgent.SessionRecoveryTest do
     on_exit(fn -> Process.exit(session, :kill) end)
 
     assert :ok = Session.subscribe(session)
-    assert_receive {:crashable_provider_started, provider}, 1_000
+    assert_receive {:crashable_provider_started, provider}
     original = await_provider_startup(session).provider
     original_ref = ProviderLifecycle.monitor_ref(original)
 
@@ -747,12 +748,12 @@ defmodule MingaAgent.SessionRecoveryTest do
     on_exit(fn -> Process.exit(session, :kill) end)
 
     assert :ok = Session.subscribe(session)
-    assert_receive {:crashable_provider_started, old_provider}, 1_000
+    assert_receive {:crashable_provider_started, old_provider}
     old_lifecycle = await_provider_startup(session).provider
     old_ref = ProviderLifecycle.monitor_ref(old_lifecycle)
 
     Process.exit(old_provider, :kill)
-    assert_receive {:crashable_provider_started, replacement}, 1_000
+    assert_receive {:crashable_provider_started, replacement}
     replacement_lifecycle = await_provider_startup(session).provider
     replacement_ref = ProviderLifecycle.monitor_ref(replacement_lifecycle)
 
@@ -779,7 +780,7 @@ defmodule MingaAgent.SessionRecoveryTest do
 
       on_exit(fn -> Process.exit(session, :kill) end)
 
-      assert_receive {:crashable_provider_started, provider}, 1_000
+      assert_receive {:crashable_provider_started, provider}
       lifecycle = await_provider_startup(session).provider
       provider_ref = ProviderLifecycle.monitor_ref(lifecycle)
       test_ref = Process.monitor(provider)
@@ -836,16 +837,16 @@ defmodule MingaAgent.SessionRecoveryTest do
     end)
 
     assert :ok = Session.subscribe(session)
-    assert_receive {:flaky_start_attempt, 1}, 1_000
-    assert_receive {:flaky_start_attempt, 2}, 1_000
+    assert_receive {:flaky_start_attempt, 1}
+    assert_receive {:flaky_start_attempt, 2}
 
     assert_snapshot_error(session, "Automatic restart stopped")
 
     Agent.update(tracker, &%{&1 | failures_remaining: 0})
 
     assert :ok = Session.restart_provider(session)
-    assert_receive {:flaky_start_attempt, 3}, 1_000
-    assert_receive {:flaky_provider_started, provider}, 1_000
+    assert_receive {:flaky_start_attempt, 3}
+    assert_receive {:flaky_provider_started, provider}
     assert Session.get_provider(session) == provider
     assert Session.status(session) == :idle
   end
@@ -1171,11 +1172,13 @@ defmodule MingaAgent.SessionRecoveryTest do
       receive do
         {:agent_event, ^session, _event} -> assert_snapshot_error(session, expected_text)
       after
-        1_000 ->
+        wait_timeout() ->
           flunk(
             "session never reported #{inspect(expected_text)}; last error: #{inspect(snapshot.error)}"
           )
       end
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

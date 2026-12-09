@@ -114,7 +114,9 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
     expire(ctx.clock)
     FakeCommand.emit(pid, ctx.id, :timeout)
 
-    assert {:error, %Output{capture: {:incomplete, :timeout}} = output} = Task.await(task)
+    assert {:error, %Output{capture: {:incomplete, :timeout}} = output} =
+             Task.await(task, wait_timeout())
+
     assert output.view == "before timeout \t\n\n[command timed out]"
     assert output.selection.kind == :captured_prefix
     assert fetch_all(store, output.reference, :error) == "before timeout \t\n"
@@ -147,7 +149,9 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
     expire(ctx.clock)
     send(store, :release_append)
 
-    assert {:error, %Output{capture: {:incomplete, :timeout}} = output} = Task.await(task)
+    assert {:error, %Output{capture: {:incomplete, :timeout}} = output} =
+             Task.await(task, wait_timeout())
+
     assert output.view == "slow durable prefix\n[command timed out]"
     assert output.selection.kind == :captured_prefix
     assert fetch_all(store, output.reference, :error) == "slow durable prefix"
@@ -248,7 +252,7 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
 
     FakeCommand.emit(pid, ctx.id, {:data, "late\n"})
     FakeCommand.emit(pid, ctx.id, {:exit_status, 0})
-    assert {:ok, output} = Task.await(task)
+    assert {:ok, output} = Task.await(task, wait_timeout())
     assert output.view == "early\nlate\n"
     assert fetch_all(store, output.reference) == "early\nlate\n"
   end
@@ -339,4 +343,6 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
       0 -> acc |> Enum.reverse() |> IO.iodata_to_binary()
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

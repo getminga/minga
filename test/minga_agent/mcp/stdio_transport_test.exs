@@ -63,8 +63,8 @@ defmodule MingaAgent.MCP.StdioTransportTest do
         {:env, env}
       ])
 
-    assert_receive {^port, {:data, {:eol, "masked"}}}, 1_000
-    assert_receive {^port, {:exit_status, 0}}, 1_000
+    assert_receive {^port, {:data, {:eol, "masked"}}}
+    assert_receive {^port, {:exit_status, 0}}
   end
 
   describe "multi-chunk line reassembly" do

@@ -424,8 +424,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
         assert {:handled, state} = AgentPanel.handle_paste(state, "ant")
 
         assert_receive {:effect_result, ^scheduler,
-                        %Outcome{request: %{effect: %SlashModelCompletion{}}} = outcome},
-                       2_000
+                        %Outcome{request: %{effect: %SlashModelCompletion{}}} = outcome}
 
         assert {:noreply, state} =
                  MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
@@ -495,8 +494,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
                           %Outcome{
                             request: %{effect: %ConnectionAction{intent: {:model, ^selected_id}}},
                             value: {:completed, :applied}
-                          }},
-                         2_000
+                          }}
 
           assert PromptBuffer.input_text(state.workspace.agent_ui) == ""
         else

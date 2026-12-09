@@ -55,8 +55,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     send(pid, :connect_all)
 
     assert_receive {:minga_event, :node_connected,
-                    %NodeConnectedEvent{server_name: "local", node: connected_node}},
-                   1_000
+                    %NodeConnectedEvent{server_name: "local", node: connected_node}}
 
     assert connected_node == node
   end
@@ -72,7 +71,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     {:ok, pid} = start_connection_manager(servers, registry)
 
     send(pid, :connect_all)
-    assert_receive {:minga_event, :node_connected, %NodeConnectedEvent{}}, 1_000
+    assert_receive {:minga_event, :node_connected, %NodeConnectedEvent{}}
 
     send(pid, {:nodedown, node, :test_down})
     :sys.get_state(pid)
@@ -113,7 +112,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
            receive do
              :finish_connect -> false
            after
-             5_000 -> false
+             wait_timeout() -> false
            end
          end,
          monitor_fun: fn _node, _flag -> true end,
@@ -121,7 +120,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
       )
 
     send(pid, :connect_all)
-    assert_receive {:connect_started, connect_pid}, 1_000
+    assert_receive {:connect_started, connect_pid}
     assert GenServer.call(pid, :connected_nodes) == [{"slow", node, :disconnected}]
     send(connect_pid, :finish_connect)
   end
@@ -153,7 +152,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
 
     send(pid, :connect_all)
 
-    assert_receive {:disconnected_incompatible, ^node}, 1_000
+    assert_receive {:disconnected_incompatible, ^node}
     :sys.get_state(pid)
 
     assert GenServer.call(pid, :connected_nodes) == [{"legacy", node, :upgrade_required}]
@@ -189,7 +188,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
 
     send(pid, :connect_all)
 
-    assert_receive {:disconnected_error, ^node}, 1_000
+    assert_receive {:disconnected_error, ^node}
     :sys.get_state(pid)
 
     assert GenServer.call(pid, :connected_nodes) == [{"broken", node, :disconnected}]
@@ -246,12 +245,10 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     send(pid, :connect_all)
 
     assert_receive {:minga_event, :node_connected,
-                    %NodeConnectedEvent{server_name: "basement", capabilities: ^linux_caps}},
-                   1_000
+                    %NodeConnectedEvent{server_name: "basement", capabilities: ^linux_caps}}
 
     assert_receive {:minga_event, :node_connected,
-                    %NodeConnectedEvent{server_name: "studio", capabilities: nil}},
-                   1_000
+                    %NodeConnectedEvent{server_name: "studio", capabilities: nil}}
 
     assert {:ok, ^linux_caps} = ConnectionManager.worker_capabilities(pid, "basement")
     assert {:ok, nil} = ConnectionManager.worker_capabilities(pid, "studio")
@@ -273,7 +270,7 @@ defmodule Minga.Distribution.ConnectionManagerTest do
 
     # Node down withdraws cached capabilities and disconnects cleanly.
     send(pid, {:nodedown, linux_node})
-    assert_receive {:minga_event, :node_disconnected, %{server_name: "basement"}}, 1_000
+    assert_receive {:minga_event, :node_disconnected, %{server_name: "basement"}}
     assert {:error, :disconnected} = ConnectionManager.worker_capabilities(pid, "basement")
   end
 
@@ -301,4 +298,6 @@ defmodule Minga.Distribution.ConnectionManagerTest do
   defp retry_timer(pid, server_name) do
     ConnectionManager.retry_timer(pid, server_name)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

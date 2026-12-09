@@ -29,7 +29,7 @@ defmodule Minga.Test.Invariants do
   def collect_result(%{editor: editor, buffer: buffer}) do
     mode =
       try do
-        GenServer.call(editor, :api_mode, 500)
+        GenServer.call(editor, :api_mode, wait_timeout())
       catch
         :exit, _ -> nil
       end
@@ -117,4 +117,6 @@ defmodule Minga.Test.Invariants do
   def assert_valid_content!(%{content: nil}) do
     raise "INVARIANT VIOLATED: Buffer content is nil (editor likely crashed)"
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

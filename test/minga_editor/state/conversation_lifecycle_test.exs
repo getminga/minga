@@ -100,8 +100,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
 
     assert_receive {:minga_event, :agent_session_stopped,
                     %SessionManager.SessionStoppedEvent{session_id: ^id, pid: ^session} = event} =
-                     message,
-                   1_000
+                     message
 
     ended = EventDispatcher.dispatch(state, :agent_session_stopped, event, message)
     assert only_empty_pane?(ended)
@@ -285,8 +284,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     assert_receive {:effect_result, ^scheduler,
                     %Outcome{
                       request: %Request{resource: {:picker_fetch, AgentRetainedOutputSource}}
-                    } = outcome},
-                   5_000
+                    } = outcome}
 
     assert :ok = EffectScheduler.claim(scheduler, outcome)
     {next, finished} = FetchEffect.apply(state, outcome)
@@ -685,8 +683,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
                       session_id: ^id,
                       old_pid: ^session,
                       new_pid: replacement
-                    } = event} = message,
-                   3_000
+                    } = event} = message
 
     restored = EventDispatcher.dispatch(pending, :agent_session_restarted, event, message)
     assert {:ok, %{session: ^replacement}} = Conversations.fetch(restored, id)
@@ -827,7 +824,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
 
     buffer = state.workspace.agent_ui.panel.prompt_buffer
     state = DraftWorkflow.bind(state)
-    assert_receive {:composer_draft_result, ^session, ^id, {^id, ref}, {:ok, 0, nil}}, 1_000
+    assert_receive {:composer_draft_result, ^session, ^id, {^id, ref}, {:ok, 0, nil}}
     state = DraftWorkflow.handle_result(state, session, id, id, ref, {:ok, 0, nil})
     {state, {:ok, 1}} = save_composer_edit(state, session, id, id, buffer)
     {state, session, id, id, buffer}

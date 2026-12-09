@@ -145,11 +145,11 @@ defmodule MingaAgent.Subagent.RunnerTest do
            remote_call_fun: remote_call_fun}
         )
 
-      assert_receive {:remote_start_opts, remote_opts}, 1_000
+      assert_receive {:remote_start_opts, remote_opts}
       assert remote_opts[:worktree?] == true
       assert remote_opts[:repo_root] == "/srv/minga"
 
-      assert_receive {:attached_driver, ^runner}, 1_000
+      assert_receive {:attached_driver, ^runner}
 
       assert_receive {:minga_event, :background_subagent_started,
                       %MingaAgent.Subagent.Handle{
@@ -158,8 +158,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
                         node: ^remote_node,
                         branch: "minga/subagent/agent-1",
                         worktree_path: "/srv/worktrees/agent-1"
-                      }},
-                     1_000
+                      }}
 
       assert_receive {:child_agent_event, "agent-1", ^runner,
                       {:started, "remote-sess-1", "claude-sonnet-4-6",
@@ -167,17 +166,15 @@ defmodule MingaAgent.Subagent.RunnerTest do
                          remote_host: "basement",
                          branch: "minga/subagent/agent-1",
                          worktree_path: "/srv/worktrees/agent-1"
-                       }}},
-                     1_000
+                       }}}
 
-      assert_receive {:remote_prompt, ^runner, "run tests"}, 1_000
+      assert_receive {:remote_prompt, ^runner, "run tests"}
 
       send(runner, {:agent_event, child, {:status_changed, :thinking}})
       send(runner, {:agent_event, child, {:status_changed, :idle}})
 
       assert_receive {:child_agent_event, "agent-1", ^runner,
-                      {:settled, :completed, "All 42 Linux tests passed."}},
-                     1_000
+                      {:settled, :completed, "All 42 Linux tests passed."}}
     end
 
     test "explicit remote target refuses draining without falling back locally" do
@@ -210,7 +207,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
            end}
         )
 
-      assert_receive {:child_agent_event, "agent-2", ^runner, {:settled, :failed, msg}}, 1_000
+      assert_receive {:child_agent_event, "agent-2", ^runner, {:settled, :failed, msg}}
       assert msg =~ "draining"
     end
 
@@ -274,11 +271,9 @@ defmodule MingaAgent.Subagent.RunnerTest do
            end}
         )
 
-      assert_receive {:local_fallback_started, "Fallback on start exit"}, 1_000
+      assert_receive {:local_fallback_started, "Fallback on start exit"}
 
-      assert_receive {:child_agent_event, "agent-3", ^runner,
-                      {:started, "local-fallback-1", nil}},
-                     1_000
+      assert_receive {:child_agent_event, "agent-3", ^runner, {:started, "local-fallback-1", nil}}
     end
 
     test "cleans up remote session and worktree and falls back locally when :attach returns {:exit, reason} under :auto" do
@@ -357,17 +352,14 @@ defmodule MingaAgent.Subagent.RunnerTest do
            remote_call_fun: remote_call_fun}
         )
 
-      assert_receive {:cleaned_remote_session, "remote-sess-abort"}, 1_000
+      assert_receive {:cleaned_remote_session, "remote-sess-abort"}
 
       assert_receive {:cleaned_remote_worktree, "/srv/worktrees/agent-4",
-                      "minga/subagent/agent-4"},
-                     1_000
+                      "minga/subagent/agent-4"}
 
-      assert_receive {:local_fallback_started, "Fallback on attach exit"}, 1_000
+      assert_receive {:local_fallback_started, "Fallback on attach exit"}
 
-      assert_receive {:child_agent_event, "agent-4", ^runner,
-                      {:started, "local-fallback-1", nil}},
-                     1_000
+      assert_receive {:child_agent_event, "agent-4", ^runner, {:started, "local-fallback-1", nil}}
     end
 
     test "explicit remote target settles failed without falling back when :attach returns {:exit, reason}" do
@@ -432,9 +424,9 @@ defmodule MingaAgent.Subagent.RunnerTest do
            remote_call_fun: remote_call_fun}
         )
 
-      assert_receive {:cleaned_remote_session, "remote-sess-named"}, 1_000
-      assert_receive {:cleaned_remote_worktree, "/srv/worktrees/agent-5"}, 1_000
-      assert_receive {:child_agent_event, "agent-5", ^runner, {:settled, :failed, msg}}, 1_000
+      assert_receive {:cleaned_remote_session, "remote-sess-named"}
+      assert_receive {:cleaned_remote_worktree, "/srv/worktrees/agent-5"}
+      assert_receive {:child_agent_event, "agent-5", ^runner, {:settled, :failed, msg}}
       assert msg =~ "Could not attach to remote child on basement"
       refute_receive {:local_fallback_started, _}, 50
     end

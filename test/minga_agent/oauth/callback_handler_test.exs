@@ -21,7 +21,7 @@ defmodule MingaAgent.OAuth.CallbackHandlerTest do
 
       assert conn.status == 200
       assert conn.resp_body =~ "Received"
-      assert_receive {:oauth_callback, "test_code", "test_state"}, 1000
+      assert_receive {:oauth_callback, "test_code", "test_state"}
     end
 
     test "sends error message when code is missing and returns 400" do
@@ -31,7 +31,7 @@ defmodule MingaAgent.OAuth.CallbackHandlerTest do
 
       assert conn.status == 400
       assert conn.resp_body =~ "Missing authorization code"
-      assert_receive {:oauth_callback_error, :missing_code}, 1000
+      assert_receive {:oauth_callback_error, :missing_code}
     end
 
     test "sends provider error details when OpenAI redirects with an error" do
@@ -42,7 +42,7 @@ defmodule MingaAgent.OAuth.CallbackHandlerTest do
       assert conn.status == 400
       assert conn.resp_body =~ "access_denied"
       assert conn.resp_body =~ "Nope"
-      assert_receive {:oauth_callback_error, {:provider_error, "access_denied: Nope"}}, 1000
+      assert_receive {:oauth_callback_error, {:provider_error, "access_denied: Nope"}}
     end
 
     test "does not crash when no flow process is registered" do
@@ -61,7 +61,7 @@ defmodule MingaAgent.OAuth.CallbackHandlerTest do
         |> CallbackHandler.call(CallbackHandler.init([]))
 
       assert conn.status == 200
-      assert_receive {:oauth_callback, "the_code", nil}, 1000
+      assert_receive {:oauth_callback, "the_code", nil}
     end
   end
 
@@ -72,7 +72,7 @@ defmodule MingaAgent.OAuth.CallbackHandlerTest do
         |> CallbackHandler.call(CallbackHandler.init([]))
 
       assert conn.status == 200
-      assert_receive {:oauth_callback, "legacy_code", "legacy_state"}, 1000
+      assert_receive {:oauth_callback, "legacy_code", "legacy_state"}
     end
   end
 
@@ -105,7 +105,7 @@ defmodule MingaAgent.OAuth.CallbackHandlerTest do
 
       assert resp.status == 200
       assert resp.body =~ "Received"
-      assert_receive {:oauth_callback, "http_code", "http_state"}, 1000
+      assert_receive {:oauth_callback, "http_code", "http_state"}
 
       Supervisor.stop(pid, :normal)
     end

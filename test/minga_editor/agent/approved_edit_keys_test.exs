@@ -14,7 +14,6 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
   alias MingaEditor.Shell.Runtime
 
   @moduletag :tmp_dir
-  @event_timeout 10_000
 
   setup_all do
     # A Native session waits for the model catalog before it starts; load it up front.
@@ -92,7 +91,7 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
 
     ref = Process.monitor(session)
     send_keys_sync(ctx, "<SPC>aSs")
-    assert_receive {:DOWN, ^ref, :process, ^session, _reason}, @event_timeout
+    assert_receive {:DOWN, ^ref, :process, ^session, _reason}
 
     send_keys_sync(ctx, ":")
     assert editor_mode(ctx) == :command
@@ -113,13 +112,12 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
     # The composer opens in Insert; Normal-mode Enter sends.
     send_keys_sync(ctx, "Replace the TODO line<Esc><CR>")
 
-    assert_receive {:agent_event, ^session, {:approval_pending, %{name: "edit_file"} = approval}},
-                   @event_timeout
+    assert_receive {:agent_event, ^session, {:approval_pending, %{name: "edit_file"} = approval}}
 
     wait_for_agent_approval(ctx, session, approval)
 
     send_keys_sync(ctx, "<Esc>y")
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
     assert Minga.Buffer.content(ctx.buffer) == "Title: Minga bridge test\n"
     session
   end

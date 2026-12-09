@@ -130,7 +130,7 @@ defmodule MingaEditor.Commands.UI.FrontendTest do
 
       # The collection ran in a supervised Task and reported back as a message,
       # exactly like a picker/async-action result.
-      assert_receive {:observatory_data_result, ^token, %Observatory.Data{}}, 2_000
+      assert_receive {:observatory_data_result, ^token, %Observatory.Data{}}
     end
 
     test "a stale tick does not spawn collection" do

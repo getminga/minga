@@ -14,7 +14,6 @@ defmodule MingaEditor.Handlers.GuiFileTreeRefreshSelectionTest do
   alias MingaEditor.State.FileTree, as: FileTreeState
 
   @moduletag :tmp_dir
-  @timeout 2_000
 
   for move_selection? <- [false, true] do
     @move_selection? move_selection?
@@ -69,7 +68,7 @@ defmodule MingaEditor.Handlers.GuiFileTreeRefreshSelectionTest do
       # Consume the actual mutation debounce, then submit the production scanner
       # through the real scheduler. Watcher reconciliation is orthogonal here.
       {:debounced, timer, _attempt} = mutated.workspace.file_tree.refresh.phase
-      assert_receive {:file_tree_refresh_timer, ^timer}, @timeout
+      assert_receive {:file_tree_refresh_timer, ^timer}
 
       {:ready, scan_tree, _attempt, file_tree} =
         FileTreeState.refresh_debounce_elapsed(mutated.workspace.file_tree, timer)
@@ -99,8 +98,7 @@ defmodule MingaEditor.Handlers.GuiFileTreeRefreshSelectionTest do
                       %Outcome{
                         request: %{id: ^request_id},
                         value: {:completed, worker_tree}
-                      } = outcome},
-                     @timeout
+                      } = outcome}
 
       # The worker's numeric cursor demonstrably names a different file now.
       refute FileTree.selected_entry(worker_tree).path == expected_path

@@ -71,7 +71,7 @@ defmodule MingaEditor.Agent.IngestTest do
       {:agent_stream_batch, _, _} = msg -> msg
       {:agent_event, _, _} = msg -> msg
     after
-      500 -> flunk("expected a forwarded message but none arrived")
+      wait_timeout() -> flunk("expected a forwarded message but none arrived")
     end
   end
 
@@ -376,4 +376,6 @@ defmodule MingaEditor.Agent.IngestTest do
       refute Map.has_key?(:sys.get_state(ingest).sessions, session)
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

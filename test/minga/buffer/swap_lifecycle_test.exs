@@ -11,7 +11,6 @@ defmodule Minga.Buffer.SwapLifecycleTest do
   alias Minga.Session.Swap.Recovery
 
   @moduletag :tmp_dir
-  @publication_timeout 2_000
 
   test "newer admitted content cannot complete behind an older paused preparation", %{
     tmp_dir: tmp_dir
@@ -30,19 +29,16 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     release_prepare(older_worker, older_generation)
 
     assert_receive {:swap_discarded, ^buffer, ^older_worker, ^older_generation, ^path,
-                    "older dirty content", :ok},
-                   @publication_timeout
+                    "older dirty content", :ok}
 
     assert_receive {:swap_prepare, newest_worker, newest_generation, ^path,
-                    "newest dirty content"},
-                   @publication_timeout
+                    "newest dirty content"}
 
     assert newest_generation > older_generation
     release_prepare(newest_worker, newest_generation)
 
     assert_receive {:swap_published, ^buffer, ^newest_worker, ^newest_generation, ^path,
-                    "newest dirty content", :ok},
-                   @publication_timeout
+                    "newest dirty content", :ok}
 
     refute_receive {:swap_published, ^buffer, ^older_worker, ^older_generation, ^path, _content,
                     _result},
@@ -61,7 +57,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
 
     assert :ok = BufferProcess.save(buffer)
     assert_receive {:DOWN, ^worker_monitor, :process, ^worker, :killed}
-    assert_receive {:swap_deleted, ^buffer, ^path, :ok}, @publication_timeout
+    assert_receive {:swap_deleted, ^buffer, ^path, :ok}
 
     release_prepare(worker, generation)
     refute_receive {:swap_published, ^buffer, ^worker, ^generation, ^path, _content, _result}, 0
@@ -93,7 +89,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     assert_receive {:swap_prepare, ^buffer, new_generation, ^path, "from Minga"}
     assert new_generation > old_generation
     release_prepare(buffer, new_generation)
-    assert Task.await(keeping) == :ok
+    assert Task.await(keeping, wait_timeout()) == :ok
     release_prepare(worker, old_generation)
 
     assert {:ok, %{kind: :dirty, review: %{dirty: snapshot}}, "from Minga"} =
@@ -118,7 +114,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     assert :ok = GenServer.stop(buffer, :normal)
     assert_receive {:DOWN, ^worker_monitor, :process, ^worker, :killed}
     assert_receive {:DOWN, ^buffer_monitor, :process, ^buffer, :normal}
-    assert_receive {:swap_deleted, ^buffer, ^path, :ok}, @publication_timeout
+    assert_receive {:swap_deleted, ^buffer, ^path, :ok}
 
     release_prepare(worker, generation)
     refute_receive {:swap_published, ^buffer, ^worker, ^generation, ^path, _content, _result}, 0
@@ -172,15 +168,13 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     assert_receive {:DOWN, ^failed_monitor, :process, ^failed_worker, :killed}
 
     assert_receive {:swap_prepare, recovery_worker, recovery_generation, ^path,
-                    "recovered dirty content"},
-                   @publication_timeout
+                    "recovered dirty content"}
 
     assert recovery_generation > failed_generation
     release_prepare(recovery_worker, recovery_generation)
 
     assert_receive {:swap_published, ^buffer, ^recovery_worker, ^recovery_generation, ^path,
-                    "recovered dirty content", :ok},
-                   @publication_timeout
+                    "recovered dirty content", :ok}
 
     assert BufferProcess.content(buffer) == "recovered dirty content"
     swap_path = Swap.swap_path(path, swap_options(tmp_dir))
@@ -198,14 +192,12 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     drive_swap_timer(buffer, first_token)
 
     assert_receive {:swap_prepare, first_worker, first_generation, ^path,
-                    "published dirty content"},
-                   @publication_timeout
+                    "published dirty content"}
 
     release_prepare(first_worker, first_generation)
 
     assert_receive {:swap_published, ^buffer, ^first_worker, ^first_generation, ^path,
-                    "published dirty content", :ok},
-                   @publication_timeout
+                    "published dirty content", :ok}
 
     :ok = BufferProcess.replace_content(buffer, "middle dirty content")
     assert_receive {:swap_scheduled, ^buffer, {:write_swap, middle_token}}
@@ -220,14 +212,12 @@ defmodule Minga.Buffer.SwapLifecycleTest do
 
     drive_swap_timer(buffer, undo_token)
 
-    assert_receive {:swap_prepare, undo_worker, undo_generation, ^path, "middle dirty content"},
-                   @publication_timeout
+    assert_receive {:swap_prepare, undo_worker, undo_generation, ^path, "middle dirty content"}
 
     release_prepare(undo_worker, undo_generation)
 
     assert_receive {:swap_published, ^buffer, ^undo_worker, ^undo_generation, ^path,
-                    "middle dirty content", :ok},
-                   @publication_timeout
+                    "middle dirty content", :ok}
 
     swap_path = Swap.swap_path(path, swap_options(tmp_dir))
     assert {:ok, ^path, "middle dirty content"} = Session.recover_swap_file(swap_path)
@@ -247,7 +237,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
 
     assert :ok = BufferProcess.save(buffer)
     assert_receive {:DOWN, ^worker_monitor, :process, ^worker, :killed}
-    assert_receive {:swap_deleted, ^buffer, ^path, :ok}, @publication_timeout
+    assert_receive {:swap_deleted, ^buffer, ^path, :ok}
     refute File.exists?(temporary_path)
   end
 
@@ -262,8 +252,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     release_prepare(first_worker, first_generation)
 
     assert_receive {:swap_published, ^buffer, ^first_worker, ^first_generation, ^path,
-                    "previously published", :ok},
-                   @publication_timeout
+                    "previously published", :ok}
 
     assert File.exists?(swap_path)
 
@@ -272,10 +261,9 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     release_prepare(failed_worker, failed_generation, publish: {:error, :injected_publish})
 
     assert_receive {:swap_published, ^buffer, ^failed_worker, ^failed_generation, ^path,
-                    "failed publication", {:error, :injected_publish}},
-                   @publication_timeout
+                    "failed publication", {:error, :injected_publish}}
 
-    assert_receive {:swap_deleted, ^buffer, ^path, :ok}, @publication_timeout
+    assert_receive {:swap_deleted, ^buffer, ^path, :ok}
     refute File.exists?(swap_path)
 
     :ok = BufferProcess.replace_content(buffer, "later recovery content")
@@ -283,8 +271,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     release_prepare(later_worker, later_generation)
 
     assert_receive {:swap_published, ^buffer, ^later_worker, ^later_generation, ^path,
-                    "later recovery content", :ok},
-                   @publication_timeout
+                    "later recovery content", :ok}
 
     assert {:ok, ^path, "later recovery content"} = Session.recover_swap_file(swap_path)
   end
@@ -303,17 +290,14 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     release_prepare(obsolete_worker, obsolete_generation, discard: {:error, :injected_discard})
 
     assert_receive {:swap_discarded, ^buffer, ^obsolete_worker, ^obsolete_generation, ^path,
-                    "obsolete content", {:error, :injected_discard}},
-                   @publication_timeout
+                    "obsolete content", {:error, :injected_discard}}
 
-    assert_receive {:swap_prepare, current_worker, current_generation, ^path, "current content"},
-                   @publication_timeout
+    assert_receive {:swap_prepare, current_worker, current_generation, ^path, "current content"}
 
     release_prepare(current_worker, current_generation)
 
     assert_receive {:swap_published, ^buffer, ^current_worker, ^current_generation, ^path,
-                    "current content", :ok},
-                   @publication_timeout
+                    "current content", :ok}
 
     assert BufferProcess.content(buffer) == "current content"
   end
@@ -329,13 +313,11 @@ defmodule Minga.Buffer.SwapLifecycleTest do
     release_prepare(worker, generation)
 
     assert_receive {:swap_published, ^buffer, ^worker, ^generation, ^path, "content before save",
-                    :ok},
-                   @publication_timeout
+                    :ok}
 
     assert :ok = BufferProcess.save(buffer)
 
-    assert_receive {:swap_deleted, ^buffer, ^path, {:error, :injected_delete}},
-                   @publication_timeout
+    assert_receive {:swap_deleted, ^buffer, ^path, {:error, :injected_delete}}
 
     assert Process.alive?(buffer)
     assert BufferProcess.content(buffer) == "content before save"
@@ -368,7 +350,7 @@ defmodule Minga.Buffer.SwapLifecycleTest do
   defp trigger_swap(buffer, path, content) do
     send(buffer, :write_swap)
     :sys.get_state(buffer)
-    assert_receive {:swap_prepare, worker, generation, ^path, ^content}, @publication_timeout
+    assert_receive {:swap_prepare, worker, generation, ^path, ^content}
     {worker, generation}
   end
 
@@ -392,4 +374,6 @@ defmodule Minga.Buffer.SwapLifecycleTest do
   end
 
   defp swap_options(tmp_dir), do: [swap_dir: tmp_dir, os_pid: 99_999]
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

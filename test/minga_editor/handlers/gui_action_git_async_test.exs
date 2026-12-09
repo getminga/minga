@@ -28,8 +28,6 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.OperationQueue
 
-  @effect_timeout 2_000
-
   setup do
     git_root = Path.join(System.tmp_dir!(), "stub_git_#{System.unique_integer([:positive])}")
     Stub.set_root(git_root, git_root)
@@ -156,7 +154,7 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
     state = GuiActionHandler.dispatch(state, {:git_commit, panel_id, "nonblocking", false}, opts)
     assert feedback(state).message == "Committing…"
     assert feedback(state).status == :pending
-    assert_receive {:git_resolver_blocked, ^tag, resolver_worker}, @effect_timeout
+    assert_receive {:git_resolver_blocked, ^tag, resolver_worker}
     assert feedback(state).status == :pending
 
     send(resolver_worker, {:release_git_resolver, tag})
@@ -200,8 +198,7 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
                     %Outcome{
                       request: %Request{id: ^overflow_id},
                       value: {:failed, :queue_full}
-                    }},
-                   @effect_timeout
+                    }}
 
     assert feedback_for(overflow_state, overflow_operation_id).message ==
              "Git action queue is full"
@@ -280,8 +277,7 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
                         }
                       },
                       value: :running
-                    }},
-                   @effect_timeout
+                    }}
   end
 
   test "explicit remote keys dispatch on a synchronized clean tree",
@@ -301,8 +297,7 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
                           }
                         },
                         value: :running
-                      }},
-                     @effect_timeout
+                      }}
 
       {state, _outcome} = receive_result(state, scheduler, request_id)
       state
@@ -494,8 +489,7 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
                         effect: %GitMutationAdmission{operation: ^operation}
                       },
                       value: :running
-                    } = lifecycle},
-                   @effect_timeout
+                    } = lifecycle}
 
     state = apply_lifecycle(state, lifecycle)
 
@@ -504,8 +498,7 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
                       request: %Request{
                         effect: %GitMutationAdmission{operation: ^operation}
                       }
-                    } = outcome},
-                   @effect_timeout
+                    } = outcome}
 
     {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
     refute feedback_for(state, outcome.request.operation_id).status == :success
@@ -519,8 +512,7 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
                     %Outcome{
                       request: %Request{effect: %GitMutation{operation: ^operation}} = request,
                       value: :running
-                    } = outcome},
-                   @effect_timeout
+                    } = outcome}
 
     {apply_lifecycle(state, outcome), request}
   end
@@ -544,7 +536,7 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
           receive_queued_lifecycle(state, operation, expected_operation_id)
         end
     after
-      @effect_timeout ->
+      wait_timeout() ->
         flunk("timed out waiting for queued #{operation} operation #{expected_operation_id}")
     end
   end
@@ -552,8 +544,7 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
   @spec receive_result(EditorState.t(), pid(), reference()) :: {EditorState.t(), Outcome.t()}
   defp receive_result(state, scheduler, request_id) do
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %Request{id: ^request_id}} = outcome},
-                   @effect_timeout
+                    %Outcome{request: %Request{id: ^request_id}} = outcome}
 
     {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
     {state, outcome}
@@ -573,4 +564,6 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
     {:noreply, state} = MingaEditor.handle_info({:effect_lifecycle, outcome}, state)
     state
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

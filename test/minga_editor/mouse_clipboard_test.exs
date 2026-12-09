@@ -46,7 +46,7 @@ defmodule MingaEditor.MouseClipboardTest do
 
     _state = Mouse.handle(state, 1, 0, :left, 0, :release, 1)
 
-    assert_receive {:clipboard_written, "hello"}, 200
+    assert_receive {:clipboard_written, "hello"}
   end
 
   test "releasing a retired pane selection cannot copy from the replacement buffer" do

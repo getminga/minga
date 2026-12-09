@@ -15,9 +15,6 @@ defmodule Minga.Test.FifoGate do
 
   @type t :: %__MODULE__{path: String.t()}
 
-  # Bounds a release only so a process that never reaches its gate fails the test instead of hanging it.
-  @hang_guard_ms 10_000
-
   @doc "Makes a closed gate in `dir`."
   @spec open!(String.t()) :: t()
   def open!(dir) do
@@ -44,7 +41,7 @@ defmodule Minga.Test.FifoGate do
     receive do
       {^port, {:exit_status, 0}} -> :ok
     after
-      @hang_guard_ms -> ExUnit.Assertions.flunk("nothing reached the gate at #{path}")
+      wait_timeout() -> ExUnit.Assertions.flunk("nothing reached the gate at #{path}")
     end
   end
 
@@ -57,4 +54,7 @@ defmodule Minga.Test.FifoGate do
 
   @spec shell_quote(String.t()) :: String.t()
   defp shell_quote(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
+
+  # Bounds a release only so a process that never reaches its gate fails the test instead of hanging it.
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

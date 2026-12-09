@@ -102,9 +102,9 @@ defmodule MingaAgent.SessionSourceLeaseTest do
     if mode == :cooperative, do: send(provider, :allow_stop)
 
     expected_reason = if mode == :cooperative, do: :normal, else: :killed
-    assert_receive {:DOWN, ^provider_ref, :process, ^provider, ^expected_reason}, 2_000
+    assert_receive {:DOWN, ^provider_ref, :process, ^provider, ^expected_reason}
     assert_receive {:DOWN, ^session_ref, :process, ^session, :normal}
-    assert :ok = Task.await(stopper)
+    assert :ok = Task.await(stopper, wait_timeout())
     assert [] = CodeLease.active_leases(source: source, module: ControlledStopProvider)
 
     :ok
@@ -150,4 +150,6 @@ defmodule MingaAgent.SessionSourceLeaseTest do
 
     :ok
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

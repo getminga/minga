@@ -329,7 +329,7 @@ defmodule Minga.Buffer.RejectWriteTest do
 
       observed =
         Task.async(fn -> TaskReject.scope(@task, [ctx.path], opts) end)
-        |> Task.await()
+        |> Task.await(wait_timeout())
 
       assert observed.changes == 1
       await_closed(ctx.path)
@@ -368,7 +368,7 @@ defmodule Minga.Buffer.RejectWriteTest do
       Task.async(fn ->
         TaskReject.scope(@task, buffers, Keyword.put(opts, :skip, List.wrap(origin)))
       end)
-      |> Task.await()
+      |> Task.await(wait_timeout())
 
     TaskReject.decide(scope.entries, offer, opts)
   end
@@ -445,4 +445,6 @@ defmodule Minga.Buffer.RejectWriteTest do
   end
 
   defp swap_path(ctx), do: Swap.swap_path(ctx.path, swap_dir: ctx.swap_dir)
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

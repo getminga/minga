@@ -71,8 +71,7 @@ defmodule MingaEditor.MessagesBufferTest do
     assert :ok = BufferProcess.insert_text(buffer, "!")
 
     assert_receive {:minga_event, :buffer_saved,
-                    %Events.BufferEvent{buffer: ^buffer, path: ^path, save_origin: :auto}},
-                   5_000
+                    %Events.BufferEvent{buffer: ^buffer, path: ^path, save_origin: :auto}}
 
     assert File.read!(path) == "!original"
     refute BufferProcess.dirty?(buffer)

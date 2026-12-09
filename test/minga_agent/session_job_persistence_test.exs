@@ -69,7 +69,7 @@ defmodule MingaAgent.SessionJobPersistenceTest do
 
     # The settle wakes the idle agent, and its notice turn saves the record before announcing the
     # notice, so the announcement is the barrier for that save.
-    assert_receive {:agent_event, ^first, :messages_changed}, 5_000
+    assert_receive {:agent_event, ^first, :messages_changed}
     assert saved_status(ctx, id, record.id) == {:terminal, :failed, 3}
     stop_session(first)
 
@@ -85,7 +85,7 @@ defmodule MingaAgent.SessionJobPersistenceTest do
     assert :ok = Session.load_session(second, id)
 
     # The replaced conversation's live job is reaped with its owner.
-    assert_receive {:DOWN, ^owner_ref, :process, ^second_owner, _reason}, 5_000
+    assert_receive {:DOWN, ^owner_ref, :process, ^second_owner, _reason}
 
     assert [
              %Record{
@@ -144,8 +144,8 @@ defmodule MingaAgent.SessionJobPersistenceTest do
 
     assert :ok = Session.new_session(session)
 
-    assert_receive {:DOWN, ^task_ref, :process, ^task, _reason}, 5_000
-    assert_receive {:DOWN, ^owner_ref, :process, ^owner, _reason}, 5_000
+    assert_receive {:DOWN, ^task_ref, :process, ^task, _reason}
+    assert_receive {:DOWN, ^owner_ref, :process, ^owner, _reason}
     assert Session.jobs(session) == []
 
     assert {:ok, %Record{id: "job-1", epoch: epoch}, new_owner} =
@@ -180,7 +180,7 @@ defmodule MingaAgent.SessionJobPersistenceTest do
   defp stop_session(session) do
     ref = Process.monitor(session)
     GenServer.stop(session, :normal)
-    assert_receive {:DOWN, ^ref, :process, ^session, :normal}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^session, :normal}
   end
 
   # Runs the debounced save now instead of polling for it. Each SessionStore read takes the record

@@ -175,7 +175,7 @@ defmodule MingaEditor.Integration.FileTreeFramesSmokeTest do
     }
 
     send(ctx.editor, {:minga_input, {:gui_action, target}})
-    assert_receive {:duplicate_copy_started, worker}, 2_000
+    assert_receive {:duplicate_copy_started, worker}
 
     try do
       refute worker == ctx.editor
@@ -323,7 +323,7 @@ defmodule MingaEditor.Integration.FileTreeFramesSmokeTest do
       )
 
     assert {:ok, _, :running} = EffectScheduler.schedule(state.effect_scheduler, blocker)
-    assert_receive {:file_tree_scan_started, :before_create, worker}, 1_000
+    assert_receive {:file_tree_scan_started, :before_create, worker}
 
     send_keys_sync(ctx, "a")
 
@@ -392,7 +392,7 @@ defmodule MingaEditor.Integration.FileTreeFramesSmokeTest do
       )
 
     assert {:ok, _, :running} = EffectScheduler.schedule(state.effect_scheduler, blocked)
-    assert_receive {:file_tree_scan_started, :before_open, worker}, 1_000
+    assert_receive {:file_tree_scan_started, :before_open, worker}
 
     send_keys_sync(ctx, "<Space>op")
     assert %{visible?: true, rows: []} = frontend_tree(ctx)
@@ -433,7 +433,7 @@ defmodule MingaEditor.Integration.FileTreeFramesSmokeTest do
   defp start_blocked_trash(dir) do
     {ctx, nested} = prepare_trash(dir)
     send_keys_sync(ctx, "dy")
-    assert_receive {:trash_started, worker, ^nested}, 1_000
+    assert_receive {:trash_started, worker, ^nested}
     {ctx, nested, worker}
   end
 

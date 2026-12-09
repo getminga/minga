@@ -275,7 +275,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     {generation, 0} = Server.acknowledgement_state(renderer)
     {render, first} = submit(render, editor)
     Server.cast_snapshot(renderer, first, 1)
-    assert_receive {:presented, 1, ^generation, false, ["keyword"]}, 1_000
+    assert_receive {:presented, 1, ^generation, false, ["keyword"]}
 
     updated = put_highlight(editor, buffer, Highlight.put_names(highlight, ["function"]))
     {render, change} = submit(render, updated)
@@ -290,7 +290,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     assert Highlight.capture_names(retained.highlights[buffer]) == {"function"}
 
     Server.frame_status(renderer, {:frame_applied, generation, 1})
-    assert_receive {:presented, 3, ^generation, false, ["function"]}, 1_000
+    assert_receive {:presented, 3, ^generation, false, ["function"]}
     refute_receive {:presented, 2, _, _, _}, 0
     Server.frame_status(renderer, {:frame_applied, generation, 3})
   end
@@ -334,7 +334,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
       Render.prepare_submission(render, intent, editor.lsp.semantic_token_revisions)
 
     Server.cast_snapshot(renderer, next, 4)
-    assert_receive {:presented, 4, ^generation, false, ["keyword"]}, 1_000
+    assert_receive {:presented, 4, ^generation, false, ["keyword"]}
     Server.frame_status(renderer, {:frame_applied, generation, 4})
   end
 
@@ -342,16 +342,16 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     renderer = start_renderer()
     {render, first} = submit(render, editor)
     Server.cast_snapshot(renderer, first, 1)
-    assert_receive {:presented, 1, generation, false, ["keyword"]}, 1_000
+    assert_receive {:presented, 1, generation, false, ["keyword"]}
     {render, reset} = submit(render, editor)
     assert :ok = Server.reset_connection(renderer, reset, 2)
-    assert_receive {:presented, 2, reset_generation, true, ["keyword"]}, 1_000
+    assert_receive {:presented, 2, reset_generation, true, ["keyword"]}
     assert reset_generation > generation
 
     {_render, pending} = submit(render, editor)
     Server.cast_snapshot(renderer, pending, 3)
     assert :recovery_started = Server.request_recovery(renderer, reset_generation, 0)
-    assert_receive {:presented, 3, recovered_generation, true, ["keyword"]}, 1_000
+    assert_receive {:presented, 3, recovered_generation, true, ["keyword"]}
     assert recovered_generation > reset_generation
     Server.frame_status(renderer, {:frame_applied, recovered_generation, 3})
   end
@@ -360,11 +360,11 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     renderer = start_renderer(require_ack?: false)
     editor = %{editor | render: Render.connect_renderer(editor.render, renderer)}
     editor = MingaEditor.Renderer.render_buffer(editor)
-    assert_receive {:presented, _, _, false, ["keyword"]}, 1_000
+    assert_receive {:presented, _, _, false, ["keyword"]}
     editor = MingaEditor.Renderer.render_buffer(editor)
-    assert_receive {:presented, _, _, false, ["keyword"]}, 1_000
+    assert_receive {:presented, _, _, false, ["keyword"]}
     editor = MingaEditor.Renderer.reset_connection(editor)
-    assert_receive {:presented, _, _, true, ["keyword"]}, 1_000
+    assert_receive {:presented, _, _, true, ["keyword"]}
     assert editor.render.submitted_highlights == editor.parser.highlighting.revisions
     assert :sys.get_state(renderer).semantic_tokens == editor.lsp.semantic_tokens
   end
@@ -379,7 +379,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     {generation, 0} = Server.acknowledgement_state(renderer)
     {render, first} = submit(render, editor)
     Server.cast_snapshot(renderer, first, 1)
-    assert_receive {:presented, 1, ^generation, false, ["keyword"]}, 1_000
+    assert_receive {:presented, 1, ^generation, false, ["keyword"]}
     adapted = put_highlight(editor, buffer, Highlight.put_names(highlight, ["wrong"]))
 
     assert :error =
@@ -396,7 +396,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     {_render, unchanged} = submit(render, editor)
     Server.cast_snapshot(renderer, unchanged, 2)
     Server.frame_status(renderer, {:frame_applied, generation, 1})
-    assert_receive {:presented, 2, ^generation, false, ["keyword"]}, 1_000
+    assert_receive {:presented, 2, ^generation, false, ["keyword"]}
     Server.frame_status(renderer, {:frame_applied, generation, 2})
   end
 
@@ -420,9 +420,9 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     {generation, 0} = Server.acknowledgement_state(renderer)
     {render, first} = submit(render, editor)
     Server.cast_snapshot(renderer, first, 1)
-    assert_receive {:presented, 1, ^generation, false, ["keyword"]}, 1_000
+    assert_receive {:presented, 1, ^generation, false, ["keyword"]}
     Server.frame_status(renderer, {:frame_applied, generation, 1})
-    assert_receive {:render_done, %RenderReceipt{frame_seq: 1}}, 1_000
+    assert_receive {:render_done, %RenderReceipt{frame_seq: 1}}
 
     id = {__MODULE__, make_ref()}
 
@@ -437,12 +437,12 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     on_exit(fn -> :telemetry.detach(id) end)
     {_render, unchanged} = submit(render, editor)
     Server.cast_snapshot(renderer, unchanged, 2)
-    assert_receive {:boundary, %{request_bytes: request_bytes}, %{frame_seq: 2}}, 1_000
+    assert_receive {:boundary, %{request_bytes: request_bytes}, %{frame_seq: 2}}
     assert request_bytes == :erlang.external_size(unchanged)
     assert request_bytes < :erlang.external_size(first)
-    assert_receive {:presented, 2, ^generation, false, ["keyword"]}, 1_000
+    assert_receive {:presented, 2, ^generation, false, ["keyword"]}
     Server.frame_status(renderer, {:frame_applied, generation, 2})
-    assert_receive {:boundary, %{receipt_bytes: receipt_bytes}, %{frame_seq: 2}}, 1_000
+    assert_receive {:boundary, %{receipt_bytes: receipt_bytes}, %{frame_seq: 2}}
 
     assert ProductionGate.boundary_failures(%{
              request_bytes: request_bytes,

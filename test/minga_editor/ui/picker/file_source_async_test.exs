@@ -85,7 +85,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
     %{rebuild_pid: worker} = :sys.get_state(server)
     :ok = SlowFileFind.complete(worker, {:error, "permission denied"})
 
-    assert_receive {:minga_event, :project_rebuild_failed, %{root: ^project}}, 1_000
+    assert_receive {:minga_event, :project_rebuild_failed, %{root: ^project}}
 
     assert FileSource.async_fetch(pinned) ==
              {:error, "Project file inventory failed: permission denied"}
@@ -94,7 +94,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
     %{rebuild_pid: worker} = :sys.get_state(server)
     :ok = SlowFileFind.complete(worker, {:ok, ["current.txt"]})
 
-    assert_receive {:minga_event, :project_rebuilt, %{root: ^project}}, 1_000
+    assert_receive {:minga_event, :project_rebuilt, %{root: ^project}}
     assert FileSource.async_fetch(pinned) == {:error, "Directory workspace is no longer active"}
 
     live = Context.with_picker_context(pinned, nil)
@@ -129,7 +129,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
     {:ok, _snapshot} = Project.activate(server, root)
     %{rebuild_pid: worker} = :sys.get_state(server)
     :ok = SlowFileFind.complete(worker, {:ok, files})
-    assert_receive {:minga_event, :project_rebuilt, %{root: ^project}}, 1_000
+    assert_receive {:minga_event, :project_rebuilt, %{root: ^project}}
 
     context = TestHelpers.base_state(content: "initial") |> Context.from_editor_state()
     context = %{context | project_server: server}
@@ -263,8 +263,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
 
     if snapshot.rebuilding? do
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^path}},
-                     5_000
+                      %Minga.Events.ProjectRebuiltEvent{root: ^path}}
     end
 
     _ = :sys.get_state(Project)

@@ -304,7 +304,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     assert {:ok, _} = Project.activate(project, root)
     %{rebuild_pid: worker} = :sys.get_state(project)
     :ok = SlowFileFind.complete(worker, {:ok, ["other.txt", "journey.txt"]})
-    assert_receive {:minga_event, :project_rebuilt, %{root: ^dir}}, 2_000
+    assert_receive {:minga_event, :project_rebuilt, %{root: ^dir}}
     ctx = open_editor(dir, project_server: project)
 
     Buffer.insert_text(ctx.buffer, String.duplicate("x", 100) <> selection_tail)
@@ -417,7 +417,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
     assert :ok = EffectScheduler.attach(scheduler, self())
     assert {:ok, _, :running} = EffectScheduler.schedule(scheduler, request)
-    assert_receive {:effect_result, ^scheduler, %Outcome{} = outcome}, 2_000
+    assert_receive {:effect_result, ^scheduler, %Outcome{} = outcome}
     assert outcome.request == request
     assert EffectScheduler.stats(scheduler).pending == 1
     status = :sys.get_status(scheduler)
@@ -728,7 +728,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
 
   # Match the requested draft only after the named conversation commits its session arrival.
   defp await_conversation(ctx, expected),
-    do: await_conversation(ctx, expected, System.monotonic_time(:millisecond) + 5_000)
+    do: await_conversation(ctx, expected, System.monotonic_time(:millisecond) + wait_timeout())
 
   defp await_conversation(ctx, expected, deadline) do
     ref = HeadlessPort.prepare_await(ctx.port)
@@ -770,4 +770,6 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     _ = editor_state(ctx)
     handle
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

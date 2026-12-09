@@ -44,7 +44,7 @@ defmodule MingaAgent.MCP.FakeTransport do
   @impl MingaAgent.MCP.Transport
   @spec stop(pid()) :: :ok
   def stop(pid) when is_pid(pid) do
-    GenServer.call(pid, :stop, 1_000)
+    GenServer.call(pid, :stop, wait_timeout())
     :ok
   catch
     :exit, _ -> :ok
@@ -177,4 +177,6 @@ defmodule MingaAgent.MCP.FakeTransport do
 
   defp maybe_report(%{test_pid: nil}, _message), do: :ok
   defp maybe_report(%{test_pid: test_pid}, message), do: send(test_pid, message)
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -39,7 +39,7 @@ defmodule Minga.Config.HooksTest do
 
       Hooks.run(hooks, :after_save, [:fake_buf, "/tmp/test.ex"])
 
-      assert_receive {^ref, :hook_fired, :fake_buf, "/tmp/test.ex"}, 500
+      assert_receive {^ref, :hook_fired, :fake_buf, "/tmp/test.ex"}
     end
 
     test "fires every registered hook", %{hooks: hooks} do
@@ -50,8 +50,8 @@ defmodule Minga.Config.HooksTest do
 
       Hooks.run(hooks, :after_save, [:buf, "/path"])
 
-      assert_receive {^ref, :first}, 500
-      assert_receive {^ref, :second}, 500
+      assert_receive {^ref, :first}
+      assert_receive {^ref, :second}
     end
 
     test "crashing hook does not prevent other hooks from running", %{hooks: hooks} do
@@ -62,7 +62,7 @@ defmodule Minga.Config.HooksTest do
 
       Hooks.run(hooks, :after_save, [:buf, "/path"])
 
-      assert_receive {^ref, :second_ran}, 500
+      assert_receive {^ref, :second_ran}
     end
 
     test "no-op when no hooks registered", %{hooks: hooks} do
@@ -79,7 +79,7 @@ defmodule Minga.Config.HooksTest do
 
       Hooks.run(hooks, :on_mode_change, [:normal, :insert])
 
-      assert_receive {^ref, :mode_change, :normal, :insert}, 500
+      assert_receive {^ref, :mode_change, :normal, :insert}
     end
   end
 
@@ -97,7 +97,7 @@ defmodule Minga.Config.HooksTest do
       Hooks.run(hooks, :after_save, [:buf, "/path"])
 
       for i <- 1..5 do
-        assert_receive {^ref, :effect, ^i}, 500
+        assert_receive {^ref, :effect, ^i}
       end
     end
 
@@ -123,14 +123,14 @@ defmodule Minga.Config.HooksTest do
       Hooks.run(hooks, :after_save, [:buf, "/path"])
 
       # Hook 1 starts; hook 2 has not started yet.
-      assert_receive {^gate, :started, 1, runner_pid}, 500
+      assert_receive {^gate, :started, 1, runner_pid}
       refute_receive {^gate, :started, 2, _}, 50
 
       # Release hook 1; both complete in order.
       send(runner_pid, {gate, :release, 1})
-      assert_receive {^gate, :completed, 1}, 500
-      assert_receive {^gate, :started, 2, _}, 500
-      assert_receive {^gate, :completed, 2}, 500
+      assert_receive {^gate, :completed, 1}
+      assert_receive {^gate, :started, 2, _}
+      assert_receive {^gate, :completed, 2}
     end
 
     test "queued event firings execute in FIFO order", %{hooks: hooks} do
@@ -155,7 +155,7 @@ defmodule Minga.Config.HooksTest do
 
       # First invocation starts the runner and blocks.
       Hooks.run(hooks, :after_save, [:buf, "/path/1"])
-      assert_receive {^gate, :first_started, runner_pid}, 500
+      assert_receive {^gate, :first_started, runner_pid}
 
       # Queue two more while the runner is blocked.
       Hooks.run(hooks, :after_save, [:buf, "/path/2"])
@@ -166,9 +166,9 @@ defmodule Minga.Config.HooksTest do
       send(runner_pid, {gate, :release})
 
       # All three complete in FIFO order.
-      assert_receive {^gate, :completed, "/path/1"}, 500
-      assert_receive {^gate, :completed, "/path/2"}, 500
-      assert_receive {^gate, :completed, "/path/3"}, 500
+      assert_receive {^gate, :completed, "/path/1"}
+      assert_receive {^gate, :completed, "/path/2"}
+      assert_receive {^gate, :completed, "/path/3"}
     end
   end
 
@@ -183,8 +183,8 @@ defmodule Minga.Config.HooksTest do
 
       Hooks.run(hooks, :after_save, [:buf, "/path"])
 
-      assert_receive {^ref, :effect, 1}, 500
-      assert_receive {^ref, :effect, 3}, 500
+      assert_receive {^ref, :effect, 1}
+      assert_receive {^ref, :effect, 3}
     end
 
     test "throw in a hook is isolated", %{hooks: hooks} do
@@ -196,7 +196,7 @@ defmodule Minga.Config.HooksTest do
 
       Hooks.run(hooks, :after_save, [:buf, "/path"])
 
-      assert_receive {^ref, :survived}, 500
+      assert_receive {^ref, :survived}
     end
 
     test "exit in a hook is isolated", %{hooks: hooks} do
@@ -208,7 +208,7 @@ defmodule Minga.Config.HooksTest do
 
       Hooks.run(hooks, :after_save, [:buf, "/path"])
 
-      assert_receive {^ref, :survived}, 500
+      assert_receive {^ref, :survived}
     end
   end
 
@@ -252,7 +252,7 @@ defmodule Minga.Config.HooksTest do
 
       # Invocation 1: starts runner, blocks.
       Hooks.run(hooks, :after_save, [:buf, "/path/1"])
-      assert_receive {^gate, :first_started, runner_pid}, 500
+      assert_receive {^gate, :first_started, runner_pid}
 
       # Invocations 2 and 3: queued (max_pending = 2).
       # Invocation 4: dropped.
@@ -263,9 +263,9 @@ defmodule Minga.Config.HooksTest do
 
       send(runner_pid, {gate, :release})
 
-      assert_receive {^gate, :completed, "/path/1"}, 500
-      assert_receive {^gate, :completed, "/path/2"}, 500
-      assert_receive {^gate, :completed, "/path/3"}, 500
+      assert_receive {^gate, :completed, "/path/1"}
+      assert_receive {^gate, :completed, "/path/2"}
+      assert_receive {^gate, :completed, "/path/3"}
       refute_receive {^gate, :completed, "/path/4"}, 200
     end
   end
@@ -299,15 +299,15 @@ defmodule Minga.Config.HooksTest do
       Hooks.run(hooks, :after_open, [:buf, "/path"])
 
       # Both event types start their runners concurrently.
-      assert_receive {^gate, :save_started, save_pid}, 500
-      assert_receive {^gate, :open_started, open_pid}, 500
+      assert_receive {^gate, :save_started, save_pid}
+      assert_receive {^gate, :open_started, open_pid}
       assert save_pid != open_pid
 
       send(open_pid, {gate, :release_open})
-      assert_receive {^gate, :open_done}, 500
+      assert_receive {^gate, :open_done}
 
       send(save_pid, {gate, :release_save})
-      assert_receive {^gate, :save_done}, 500
+      assert_receive {^gate, :save_done}
     end
   end
 
@@ -350,7 +350,7 @@ defmodule Minga.Config.HooksTest do
       end)
 
       Hooks.run(hooks, :after_save, [:buf, "/before-reload"])
-      assert_receive {^gate, :old_started, "/before-reload", old_runner}, 500
+      assert_receive {^gate, :old_started, "/before-reload", old_runner}
       Hooks.run(hooks, :after_save, [:buf, "/discarded"])
 
       Hooks.reset(hooks)
@@ -375,7 +375,7 @@ defmodule Minga.Config.HooksTest do
 
       effects =
         for _ <- 1..6 do
-          assert_receive {^gate, :effect, effect}, 500
+          assert_receive {^gate, :effect, effect}
           effect
         end
 
@@ -402,7 +402,7 @@ defmodule Minga.Config.HooksTest do
       end)
 
       Hooks.run(hooks, :after_save, [:buf, "/running"])
-      assert_receive {^gate, :old_started, "/running", old_runner}, 500
+      assert_receive {^gate, :old_started, "/running", old_runner}
       Hooks.run(hooks, :after_save, [:buf, "/queued-before-reset"])
 
       Hooks.reset(hooks)
@@ -415,7 +415,7 @@ defmodule Minga.Config.HooksTest do
       :sys.get_state(hooks)
 
       send(old_runner, {gate, :release})
-      assert_receive {^gate, :new_started, "/after-reload"}, 500
+      assert_receive {^gate, :new_started, "/after-reload"}
       :sys.get_state(hooks)
       refute_received {^gate, :new_started, "/queued-before-reset"}
     end
@@ -438,7 +438,7 @@ defmodule Minga.Config.HooksTest do
         registry: registry
       )
 
-      assert_receive {^ref, :hook_via_bus, ^buf, "/via/bus.ex"}, 500
+      assert_receive {^ref, :hook_via_bus, ^buf, "/via/bus.ex"}
     end
 
     test "a write Minga made through the buffer does not run after_save hooks", %{
@@ -465,7 +465,7 @@ defmodule Minga.Config.HooksTest do
       )
 
       # Hooks run in arrival order, so once your save's hook ran, a hook for Minga's writes would have run first.
-      assert_receive {^ref, :after_save, "/yours.ex"}, 500
+      assert_receive {^ref, :after_save, "/yours.ex"}
       refute_received {^ref, :after_save, "/minga/" <> _}
     end
 
@@ -485,7 +485,7 @@ defmodule Minga.Config.HooksTest do
         registry: registry
       )
 
-      assert_receive {^ref, :open_hook, ^buf, "/opened.ex"}, 500
+      assert_receive {^ref, :open_hook, ^buf, "/opened.ex"}
     end
 
     test "a buffer opened only for Minga's edits runs no after_open hook", %{
@@ -510,7 +510,7 @@ defmodule Minga.Config.HooksTest do
       )
 
       # Hooks run in arrival order, so once your open's hook ran, a hook for Minga's open would have run first.
-      assert_receive {^ref, :after_open, "/yours.ex"}, 500
+      assert_receive {^ref, :after_open, "/yours.ex"}
       refute_received {^ref, :after_open, "/minga.ex"}
     end
 
@@ -529,7 +529,7 @@ defmodule Minga.Config.HooksTest do
         registry: registry
       )
 
-      assert_receive {^ref, :mode_hook, :normal, :visual}, 500
+      assert_receive {^ref, :mode_hook, :normal, :visual}
     end
   end
 end

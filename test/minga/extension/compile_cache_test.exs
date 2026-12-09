@@ -583,7 +583,7 @@ defmodule Minga.Extension.CompileCacheTest do
     assert {:error, "isolated compiler output exceeded limit"} =
              load(context, [file], :compiler_output_limit,
                snapshot_root: snapshot_root,
-               subprocess_timeout: 15_000
+               subprocess_timeout: wait_timeout()
              )
 
     assert ProcessTreeSignal.await_closed(signal) == ""
@@ -1211,4 +1211,6 @@ defmodule Minga.Extension.CompileCacheTest do
     end)
     """
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

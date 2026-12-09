@@ -73,8 +73,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
   defp arrive(state, _slot, session) do
     state = switch_conversation(state, session)
 
-    assert_receive {:agent_event, ^session, {:editor_arrival_ready, _token, _capture}} = fence,
-                   1000
+    assert_receive {:agent_event, ^session, {:editor_arrival_ready, _token, _capture}} = fence
 
     {:noreply, state} = MingaEditor.handle_info(fence, state)
     state
@@ -295,9 +294,9 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
                {:user, "retained conversation B"}
              ]
 
-      assert_receive {_, %{status: :idle}} = snapshot_reply, 1000
+      assert_receive {_, %{status: :idle}} = snapshot_reply
       pending = handle(arrived, snapshot_reply)
-      assert_receive {:agent_event, ^b, {:editor_arrival_ready, _, _}} = fence, 1000
+      assert_receive {:agent_event, ^b, {:editor_arrival_ready, _, _}} = fence
       recovered = handle(pending, fence)
 
       assert_receive {:switch_calls, :unchanged, 2}
@@ -339,11 +338,10 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
 
       assert waiting.workspace.windows.active == 2
 
-      assert_receive {_, %{status: :idle}} = snapshot_reply, 1_000
+      assert_receive {_, %{status: :idle}} = snapshot_reply
       pending = handle(waiting, snapshot_reply)
 
-      assert_receive {:agent_event, ^incoming, {:editor_arrival_ready, token, {snapshot, text}}},
-                     1_000
+      assert_receive {:agent_event, ^incoming, {:editor_arrival_ready, token, {snapshot, text}}}
 
       connection = %ConnectionSnapshot{
         target: ConnectionTarget.new(incoming, record, nil, make_ref()),
@@ -382,8 +380,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
         {state, child, session, connection} = drawer_with_inactive_parent()
         pending = TasksDrawerWorkflow.click(state, child, "i")
 
-        assert_receive {:agent_event, ^session, {:editor_arrival_ready, token, {snapshot, text}}},
-                       1_000
+        assert_receive {:agent_event, ^session, {:editor_arrival_ready, token, {snapshot, text}}}
 
         state =
           case unquote(interruption) do
@@ -426,8 +423,8 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
 
       observe_sync()
       pending = switch_conversation(state, 2)
-      assert_receive {:agent_event, ^b, {:editor_arrival_ready, token, _}} = capture, 1_000
-      assert_receive {:agent_arrival_deadline, ^token} = deadline, 1_000
+      assert_receive {:agent_event, ^b, {:editor_arrival_ready, token, _}} = capture
+      assert_receive {:agent_arrival_deadline, ^token} = deadline
 
       waiting = handle(pending, deadline)
       assert_receive {:switch_calls, :unavailable, 2}
@@ -463,7 +460,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       away = arrive(first_visit, 1, a)
       assert_receive {:switch_calls, :changed, 2}
       :ok = GenServer.call(b, {:release_capture, %{pending_approval: p, error: "old error"}, []})
-      assert_receive {:agent_event, ^b, {:editor_arrival_ready, ^old_token, _}} = old, 1000
+      assert_receive {:agent_event, ^b, {:editor_arrival_ready, ^old_token, _}} = old
       assert handle(away, old) === away
 
       returning = switch_conversation(away, 2)
@@ -481,13 +478,13 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       :ok = GenServer.call(b, {:release_capture, snapshot, pre_fence})
 
       for event <- pre_fence do
-        assert_receive {:agent_event, ^b, ^event} = message, 1000
+        assert_receive {:agent_event, ^b, ^event} = message
 
         assert %{pending_approval: nil, error: nil} =
                  TraditionalState.agent(handle(returning, message).shell_runtime.state)
       end
 
-      assert_receive {:agent_event, ^b, {:editor_arrival_ready, ^new_token, _}} = current, 1000
+      assert_receive {:agent_event, ^b, {:editor_arrival_ready, ^new_token, _}} = current
       recovered = handle(returning, current)
       displayed = TraditionalState.agent(recovered.shell_runtime.state)
       assert displayed.pending_approval.approval == q
@@ -686,7 +683,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
           assert :ok = :sys.resume(b)
         end
 
-      assert_receive {:volatile_queue_recalled, ^b, _, _, ["next turn"]} = recall, 1_000
+      assert_receive {:volatile_queue_recalled, ^b, _, _, ["next turn"]} = recall
       updated = handle(away, recall)
       assert MingaEditor.Agent.PromptBuffer.prompt_text(updated.workspace.agent_ui) == ""
       returned = arrive(updated, 2, b)
@@ -743,7 +740,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       assert url == offer.url
 
       :ok = GenServer.call(b, {:release_capture, %{connection: connection}, []})
-      assert_receive {:agent_event, ^b, {:editor_arrival_ready, ^token, _}} = fence, 1_000
+      assert_receive {:agent_event, ^b, {:editor_arrival_ready, ^token, _}} = fence
       recovered = handle(state, fence)
 
       assert %{lifecycle: :conversation} = Minga.Test.AgentWorkflowDriver.chat_model(recovered)

@@ -10,7 +10,6 @@ defmodule MingaEditor.Commands.StructuralNavigationTest do
   alias MingaEditor.HighlightSync
 
   @moduletag timeout: 15_000
-  @sync_timeout 15_000
   @alt 0x04
 
   setup do
@@ -156,7 +155,7 @@ defmodule MingaEditor.Commands.StructuralNavigationTest do
       )
 
     {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
-    editor_state = :sys.get_state(editor, @sync_timeout)
+    editor_state = :sys.get_state(editor, wait_timeout())
     _state_with_presentation = HighlightSync.setup_for_buffer(editor_state)
     await_settled(buffer)
     {editor, buffer}
@@ -165,8 +164,7 @@ defmodule MingaEditor.Commands.StructuralNavigationTest do
   # The parser sends the buffer every result of its parse and then its completion, which the buffer publishes.
   defp await_settled(buffer) do
     assert_receive {:minga_event, :buffer_syntax_changed,
-                    %Minga.Events.BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}},
-                   @sync_timeout
+                    %Minga.Events.BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}}
 
     unless Minga.Buffer.Syntax.parse_settled?(syntax), do: await_settled(buffer)
   end
@@ -179,15 +177,17 @@ defmodule MingaEditor.Commands.StructuralNavigationTest do
 
   defp send_key(editor, codepoint, mods \\ 0) do
     send(editor, {:minga_input, {:key_press, codepoint, mods}})
-    :sys.get_state(editor, @sync_timeout)
+    :sys.get_state(editor, wait_timeout())
   end
 
   defp run_command(editor, name) do
     send(editor, {:minga_input, {:gui_action, {:execute_command, name}}})
-    :sys.get_state(editor, @sync_timeout)
+    :sys.get_state(editor, wait_timeout())
   end
 
   defp parser_path do
     Application.app_dir(:minga, "priv/minga-parser")
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

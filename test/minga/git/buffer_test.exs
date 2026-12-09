@@ -46,10 +46,12 @@ defmodule Minga.Git.BufferTest do
     refute Task.yield(sync, 50)
 
     :ok = :sys.resume(git_pid)
-    assert Task.await(sync) == :ok
+    assert Task.await(sync, wait_timeout()) == :ok
   end
 
   defp conflict_content do
     "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch"
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

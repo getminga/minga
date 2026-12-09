@@ -31,8 +31,6 @@ defmodule MingaEditor.PickerAsyncStaleTest do
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.TodoSearchSource
 
-  @sync_timeout 15_000
-
   defmodule SuccessfulSource do
     @behaviour MingaEditor.UI.Picker.Source
 
@@ -85,7 +83,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
   end
 
   defp picker_payload(ctx) do
-    state = :sys.get_state(ctx.editor, @sync_timeout)
+    state = :sys.get_state(ctx.editor, wait_timeout())
 
     case MingaEditor.Shell.Runtime.state(state.shell_runtime).modal do
       {:picker, payload} -> payload
@@ -98,7 +96,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
   test "opens with a revision-tagged async fetch", %{project_root: root} do
     ctx = start_editor("scratch", project_root: root)
 
-    :ok = GenServer.call(ctx.editor, {:api_execute_command, :search_todos}, @sync_timeout)
+    :ok = GenServer.call(ctx.editor, {:api_execute_command, :search_todos}, wait_timeout())
 
     payload = picker_payload(ctx)
     assert payload != nil
@@ -133,7 +131,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
   test "drops a stale (non-live-revision) result and never lets it overwrite the picker",
        %{project_root: root} do
     ctx = start_editor("scratch", project_root: root)
-    :ok = GenServer.call(ctx.editor, {:api_execute_command, :search_todos}, @sync_timeout)
+    :ok = GenServer.call(ctx.editor, {:api_execute_command, :search_todos}, wait_timeout())
 
     # A result tagged with a revision that is not the picker's live one is stale
     # and must be ignored. This is latest-wins: a superseded fetch loses even if
@@ -141,7 +139,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
     stale_revision = make_ref()
     stale_items = [item("stale-sentinel")]
 
-    state = :sys.get_state(ctx.editor, @sync_timeout)
+    state = :sys.get_state(ctx.editor, wait_timeout())
 
     request = TodoSearch.request(Project.snapshot(), stale_revision)
 
@@ -179,10 +177,10 @@ defmodule MingaEditor.PickerAsyncStaleTest do
   test "rejects a live-revision result captured before workspace rerooting",
        %{project_root: root_path, reroot: reroot_path} do
     ctx = start_editor("scratch", project_root: root_path)
-    :ok = GenServer.call(ctx.editor, {:api_execute_command, :search_todos}, @sync_timeout)
+    :ok = GenServer.call(ctx.editor, {:api_execute_command, :search_todos}, wait_timeout())
 
     revision = picker_payload(ctx).picker_ui.fetch_revision
-    state = :sys.get_state(ctx.editor, @sync_timeout)
+    state = :sys.get_state(ctx.editor, wait_timeout())
     {:ok, captured_root} = Root.directory(root_path)
     {:ok, reroot} = Root.directory(reroot_path)
     captured_snapshot = Project.snapshot()
@@ -205,7 +203,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
   test "applies a live-revision result carrying candidates pre-built off the editor",
        %{project_root: root} do
     ctx = start_editor("scratch", project_root: root)
-    :ok = GenServer.call(ctx.editor, {:api_execute_command, :search_todos}, @sync_timeout)
+    :ok = GenServer.call(ctx.editor, {:api_execute_command, :search_todos}, wait_timeout())
 
     # Grab the picker's live fetch revision so the result passes the stale guard.
     live_revision = picker_payload(ctx).picker_ui.fetch_revision
@@ -219,7 +217,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
     candidates = Candidate.from_items(items)
     assert [%Candidate{}] = candidates
 
-    state = :sys.get_state(ctx.editor, @sync_timeout)
+    state = :sys.get_state(ctx.editor, wait_timeout())
 
     request = TodoSearch.request(Project.snapshot(), live_revision)
 
@@ -244,7 +242,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
   test "named file results and destination choices do not publish after a project switch",
        %{project_root: root_path, reroot: reroot_path} do
     ctx = start_editor("scratch", project_root: root_path)
-    state = :sys.get_state(ctx.editor, @sync_timeout)
+    state = :sys.get_state(ctx.editor, wait_timeout())
     %{root: root, activation_id: id} = workspace = Project.snapshot()
     session = FindFileSession.new(root_path, root_path, workspace)
     list_context = Map.put(FindFileSession.project_context(session), :origin, nil)
@@ -302,7 +300,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
   test "only the matching project rebuild refreshes a named-file inventory",
        %{project_root: root_path, reroot: reroot_path} do
     ctx = start_editor("scratch", project_root: root_path)
-    state = :sys.get_state(ctx.editor, @sync_timeout)
+    state = :sys.get_state(ctx.editor, wait_timeout())
     %{root: root, activation_id: id} = workspace = Project.snapshot()
     session = FindFileSession.new(root_path, root_path, workspace)
     list_context = Map.put(FindFileSession.project_context(session), :origin, nil)
@@ -352,8 +350,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
 
     if snapshot.rebuilding? do
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^path}},
-                     @sync_timeout
+                      %Minga.Events.ProjectRebuiltEvent{root: ^path}}
     end
 
     :ok
@@ -372,4 +369,6 @@ defmodule MingaEditor.PickerAsyncStaleTest do
     _ = Project.activate(root)
     :ok
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

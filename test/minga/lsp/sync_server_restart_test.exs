@@ -16,7 +16,6 @@ defmodule Minga.LSP.SyncServerRestartTest do
   alias Minga.Test.HandledObserver
   alias Minga.Test.MockLSPServer
 
-  @response_timeout 10_000
   @filetype :sync_restart_mock
   @root_marker "sync-restart-root"
 
@@ -199,8 +198,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
 
   defp receive_change(buffer) do
     assert_receive {:minga_event, :buffer_changed,
-                    %Events.BufferChangedEvent{buffer: ^buffer} = event},
-                   @response_timeout
+                    %Events.BufferChangedEvent{buffer: ^buffer} = event}
 
     event
   end
@@ -281,7 +279,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
 
   defp transcript(client) do
     ref = Client.request(client, "mock/transcript", %{})
-    assert_receive {:lsp_response, ^ref, {:ok, transcript}}, @response_timeout
+    assert_receive {:lsp_response, ^ref, {:ok, transcript}}
     transcript
   end
 
@@ -302,8 +300,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
       _request = Client.request(client, "mock/oversized_frame", %{})
 
       assert_receive {:DOWN, ^ref, :process, ^client,
-                      {:framing_error, {:body_too_large, 60_000_000}}},
-                     @response_timeout
+                      {:framing_error, {:body_too_large, 60_000_000}}}
 
       await_ready()
       assert {:ok, replacement} = LSPSupervisor.find_client(sync.lsp_supervisor, key)
@@ -316,14 +313,12 @@ defmodule Minga.LSP.SyncServerRestartTest do
 
   defp assert_reopened(sync, buffer, replacement) do
     assert_receive {:minga_event, :lsp_document_synced,
-                    %{context: %{client: ^replacement, buffer: ^buffer, lsp_version: 1}}},
-                   @response_timeout
+                    %{context: %{client: ^replacement, buffer: ^buffer, lsp_version: 1}}}
 
     assert SyncServer.clients_for_buffer(buffer, sync.table) == [replacement]
   end
 
   defp await_ready do
-    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}},
-                   @response_timeout
+    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}}
   end
 end

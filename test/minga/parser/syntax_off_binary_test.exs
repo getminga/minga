@@ -184,8 +184,7 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
   # The buffer's next publication with highlight records.
   defp await_records(buffer, after_sequence \\ -1) do
     assert_receive {:minga_event, :buffer_syntax_changed,
-                    %Events.BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}},
-                   5_000
+                    %Events.BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}}
 
     if Syntax.has_records?(syntax) and elem(Syntax.parse(syntax), 2) > after_sequence,
       do: syntax,
@@ -195,8 +194,7 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
   # The buffer's publication of the syntax the parser turned off: settled, with no records.
   defp await_withdrawn(buffer) do
     assert_receive {:minga_event, :buffer_syntax_changed,
-                    %Events.BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}},
-                   5_000
+                    %Events.BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}}
 
     unless Syntax.parse_settled?(syntax) and not Syntax.has_records?(syntax),
       do: await_withdrawn(buffer)

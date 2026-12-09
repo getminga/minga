@@ -146,6 +146,7 @@ mix test                                  # Full suite, default ExUnit output. U
 - **Avoid `Process.alive?/1` in assertions.** It's a race condition. Monitor the process instead.
 - **For timer-triggered callbacks** (e.g., `Process.send_after(self(), :timeout, 200)`), send the timer message directly in tests (`send(pid, :timeout)`) followed by `:sys.get_state/1`, instead of sleeping for the timer duration.
 - **For async events** the test needs to wait for, use `Minga.Events.subscribe(topic)` in setup and `assert_receive {:minga_event, topic, payload}` after the action. Pin unique fields (e.g., `^dir`, `^buf`) to avoid matching events from concurrent tests.
+- **Never shorten a wait below the suite default.** `test/test_helper.exs` sets `assert_receive_timeout: 30_000` as a pure failure detector: a passing test returns as soon as its message arrives, and a shorter deadline only fails a correct test on a busy machine. Leave `assert_receive` without a timeout (EX9017 rejects a shorter one), and give every other wait that must succeed (`receive ... after` helpers and fixture gates, `Task.await`, `:gen_tcp.recv`, `GenServer.call`, polling deadlines) `Application.fetch_env!(:ex_unit, :assert_receive_timeout)`. A short bound belongs only where absence is the assertion (`refute_receive`, `Task.yield(task, 50) == nil`) or where the timeout is the behaviour under test.
 
 **Test concurrency (`async: true` by default):**
 

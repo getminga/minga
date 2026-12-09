@@ -298,8 +298,8 @@ defmodule MingaAgent.SessionJobOwnerTest do
       owner_ref = Process.monitor(owner)
 
       GenServer.stop(session, :normal)
-      assert_receive {:DOWN, ^session_ref, :process, ^session, :normal}, 5_000
-      assert_receive {:DOWN, ^owner_ref, :process, ^owner, _reason}, 5_000
+      assert_receive {:DOWN, ^session_ref, :process, ^session, :normal}
+      assert_receive {:DOWN, ^owner_ref, :process, ^owner, _reason}
     end
 
     test "session terminates cleanly without a JobOwner" do
@@ -307,7 +307,7 @@ defmodule MingaAgent.SessionJobOwnerTest do
       ref = Process.monitor(session)
 
       GenServer.stop(session, :normal)
-      assert_receive {:DOWN, ^ref, :process, ^session, :normal}, 5_000
+      assert_receive {:DOWN, ^ref, :process, ^session, :normal}
     end
   end
 

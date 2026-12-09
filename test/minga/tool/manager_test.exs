@@ -34,12 +34,12 @@ defmodule Minga.Tool.ManagerTest do
 
   # Waits for the Manager's async install task to finish by receiving
   # the completion or failure event. No sleeping, no polling.
-  defp await_install(tool_name, timeout \\ 2000) do
+  defp await_install(tool_name) do
     receive do
       {:minga_event, :tool_install_complete, %{name: ^tool_name}} -> :ok
       {:minga_event, :tool_install_failed, %{name: ^tool_name}} -> :ok
     after
-      timeout -> flunk("Install of #{tool_name} timed out after #{timeout}ms")
+      wait_timeout() -> flunk("Install of #{tool_name} timed out")
     end
   end
 
@@ -83,7 +83,7 @@ defmodule Minga.Tool.ManagerTest do
     test "returns error when already installing" do
       gate_ref = Stub.block_next_install()
       assert :ok = Manager.install(:black)
-      assert_receive {:install_blocked, ^gate_ref, install_pid, :black}, 1_000
+      assert_receive {:install_blocked, ^gate_ref, install_pid, :black}
 
       assert {:error, :already_installing} = Manager.install(:black)
 
@@ -161,7 +161,7 @@ defmodule Minga.Tool.ManagerTest do
       Stub.set_install_result({:ok, "1.0.0"})
       gate_ref = Stub.block_next_install()
       assert :ok = Manager.install(:black)
-      assert_receive {:install_blocked, ^gate_ref, install_pid, :black}, 1_000
+      assert_receive {:install_blocked, ^gate_ref, install_pid, :black}
 
       rows =
         try do
@@ -185,4 +185,6 @@ defmodule Minga.Tool.ManagerTest do
              ]
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

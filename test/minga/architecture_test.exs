@@ -12,8 +12,6 @@ defmodule Minga.ArchitectureTest do
 
   alias Minga.Test.HandledObserver
 
-  @supervision_timeout 5_000
-
   test "Shell.Registry is a top-level serialized publisher" do
     top_children = Supervisor.which_children(Minga.Supervisor)
     top_ids = Enum.map(top_children, &elem(&1, 0))
@@ -36,13 +34,11 @@ defmodule Minga.ArchitectureTest do
     # Minga.Supervisor restarts the registry and the supervisors after it while it handles the exit.
     :ok = HandledObserver.kill_and_await_restart(registry)
 
-    assert_receive {:DOWN, ^registry_ref, :process, ^registry, :killed}, @supervision_timeout
+    assert_receive {:DOWN, ^registry_ref, :process, ^registry, :killed}
 
-    assert_receive {:DOWN, ^foundation_ref, :process, ^foundation, _foundation_reason},
-                   @supervision_timeout
+    assert_receive {:DOWN, ^foundation_ref, :process, ^foundation, _foundation_reason}
 
-    assert_receive {:DOWN, ^services_ref, :process, ^services, _services_reason},
-                   @supervision_timeout
+    assert_receive {:DOWN, ^services_ref, :process, ^services, _services_reason}
 
     children =
       Minga.Supervisor

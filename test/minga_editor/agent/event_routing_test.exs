@@ -162,8 +162,7 @@ defmodule MingaEditor.Agent.EventRoutingTest do
 
       assert_receive {:agent_event, ^session,
                       {:tool_started,
-                       %Event.ToolStart{tool_call_id: "tc1", name: "alpha", args: %{}}} = started},
-                     5_000
+                       %Event.ToolStart{tool_call_id: "tc1", name: "alpha", args: %{}}} = started}
 
       state = Events.dispatch(state, session, started)
 
@@ -176,8 +175,8 @@ defmodule MingaEditor.Agent.EventRoutingTest do
         %Event.Error{kind: :tool_error, message: "A recoverable provider error"}
       )
 
-      assert_receive {:agent_event, ^session, {:status_changed, :error} = status}, 5_000
-      assert_receive {:agent_event, ^session, {:error, _message} = error}, 5_000
+      assert_receive {:agent_event, ^session, {:status_changed, :error} = status}
+      assert_receive {:agent_event, ^session, {:error, _message} = error}
 
       state = state |> Events.dispatch(session, status) |> Events.dispatch(session, error)
       assert state.workspace.agent_ui.activity.active_action == "Running alpha"
@@ -189,8 +188,7 @@ defmodule MingaEditor.Agent.EventRoutingTest do
 
       assert_receive {:agent_event, ^session,
                       {:tool_started,
-                       %Event.ToolStart{tool_call_id: "tc2", name: "beta", args: %{}}} = started},
-                     5_000
+                       %Event.ToolStart{tool_call_id: "tc2", name: "beta", args: %{}}} = started}
 
       state = Events.dispatch(state, session, started)
 
@@ -207,8 +205,7 @@ defmodule MingaEditor.Agent.EventRoutingTest do
       Minga.Test.SessionCase.send_provider_event(session, beta_end)
 
       assert_receive {:agent_event, ^session,
-                      {:tool_ended, %Event.ToolEnd{tool_call_id: "tc2"}} = ended},
-                     5_000
+                      {:tool_ended, %Event.ToolEnd{tool_call_id: "tc2"}} = ended}
 
       state = Events.dispatch(state, session, ended)
 
@@ -227,8 +224,7 @@ defmodule MingaEditor.Agent.EventRoutingTest do
       Minga.Test.SessionCase.send_provider_event(session, alpha_end)
 
       assert_receive {:agent_event, ^session,
-                      {:tool_ended, %Event.ToolEnd{tool_call_id: "tc1"}} = ended},
-                     5_000
+                      {:tool_ended, %Event.ToolEnd{tool_call_id: "tc1"}} = ended}
 
       state = Events.dispatch(state, session, ended)
       assert AgentState.active_tool_name(TraditionalState.agent(state.shell_runtime.state)) == nil
@@ -253,8 +249,7 @@ defmodule MingaEditor.Agent.EventRoutingTest do
       assert_receive {:agent_event, ^session,
                       {:tool_started,
                        %Event.ToolStart{tool_call_id: "crashed-tool", name: "alpha", args: %{}}} =
-                        started},
-                     5_000
+                        started}
 
       state = Events.dispatch(tool_event_state(session), session, started)
       assert state.workspace.agent_ui.activity.active_action == "Running alpha"
@@ -263,12 +258,11 @@ defmodule MingaEditor.Agent.EventRoutingTest do
 
       assert_receive {:agent_event, ^session, {event, payload}}
                      when event == :tool_interrupted or
-                            (event == :status_changed and payload == :error),
-                     5_000
+                            (event == :status_changed and payload == :error)
 
       assert {event, payload} == {:tool_interrupted, "crashed-tool"}
       interrupted = {event, payload}
-      assert_receive {:agent_event, ^session, {:status_changed, :error} = status}, 5_000
+      assert_receive {:agent_event, ^session, {:status_changed, :error} = status}
       state = state |> Events.dispatch(session, interrupted) |> Events.dispatch(session, status)
       assert state.workspace.agent_ui.activity.active_action == ""
       assert AgentState.active_tool_name(TraditionalState.agent(state.shell_runtime.state)) == nil

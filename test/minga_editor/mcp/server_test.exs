@@ -168,7 +168,7 @@ defmodule MingaEditor.MCP.ServerTest do
       {:local, String.to_charlist(socket_path)},
       0,
       [:binary, {:packet, 4}, {:packet_size, @max_frame}, {:active, false}],
-      5_000
+      wait_timeout()
     )
   end
 
@@ -177,7 +177,7 @@ defmodule MingaEditor.MCP.ServerTest do
   end
 
   defp recv_frame(sock) do
-    {:ok, bin} = :gen_tcp.recv(sock, 0, 5_000)
+    {:ok, bin} = :gen_tcp.recv(sock, 0, wait_timeout())
     JSON.decode!(bin)
   end
 
@@ -248,8 +248,8 @@ defmodule MingaEditor.MCP.ServerTest do
 
       Process.exit(old_editor, :kill)
 
-      assert_receive {:DOWN, ^editor_ref, :process, ^old_editor, :killed}, 2_000
-      assert_receive {:DOWN, ^mcp_ref, :process, ^old_mcp, _reason}, 2_000
+      assert_receive {:DOWN, ^editor_ref, :process, ^old_editor, :killed}
+      assert_receive {:DOWN, ^mcp_ref, :process, ^old_mcp, _reason}
 
       {:ok, new_editor} = GenerationSupervisor.editor_owner(generation)
       new_mcp_sup = child_pid!(generation, MingaEditor.MCP.Supervisor)
@@ -322,7 +322,7 @@ defmodule MingaEditor.MCP.ServerTest do
           :ok
 
         :ok ->
-          case :gen_tcp.recv(sock, 0, 1_000) do
+          case :gen_tcp.recv(sock, 0, wait_timeout()) do
             {:error, :closed} -> :ok
             {:ok, bin} -> assert %{"ok" => false, "code" => "server_stopped"} = JSON.decode!(bin)
           end
@@ -394,14 +394,14 @@ defmodule MingaEditor.MCP.ServerTest do
           {:local, String.to_charlist(info.socket_path)},
           0,
           [:binary, {:packet, 4}, {:active, false}],
-          5_000
+          wait_timeout()
         )
 
       oversized = String.duplicate("a", Connection.max_frame() + 64)
       :ok = :gen_tcp.send(big_sock, oversized)
 
       # Server closes or replies frame_too_large because {:packet_size, 131_072} rejects oversized packets
-      case :gen_tcp.recv(big_sock, 0, 1_000) do
+      case :gen_tcp.recv(big_sock, 0, wait_timeout()) do
         {:error, :closed} -> :ok
         {:ok, bin} -> assert %{"code" => "frame_too_large"} = JSON.decode!(bin)
       end
@@ -1078,4 +1078,6 @@ defmodule MingaEditor.MCP.ServerTest do
       refute File.exists?(new_info.descriptor_path)
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

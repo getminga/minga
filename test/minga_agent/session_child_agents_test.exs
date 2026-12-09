@@ -18,7 +18,6 @@ defmodule MingaAgent.SessionChildAgentsTest do
   alias ReqLLM.StreamChunk
   alias ReqLLM.StreamResponse.MetadataHandle
 
-  @timeout 10_000
   @model "openai:gpt-6.1-sol"
 
   setup_all do
@@ -132,20 +131,20 @@ defmodule MingaAgent.SessionChildAgentsTest do
     turns = await_children(["left", "right"])
 
     # The spawn returned at once: the parent's next model call sees the ids while both children still work.
-    assert_receive {:parent_request, after_spawn}, @timeout
+    assert_receive {:parent_request, after_spawn}
     assert tool_result_text(after_spawn) =~ "agent-1 (task, running): left"
     assert tool_result_text(after_spawn) =~ "agent-2 (task, running): right"
     await_idle(parent)
 
     send(turns["left"], {:answer, "left result"})
-    assert_receive {:parent_request, first_notice}, @timeout
+    assert_receive {:parent_request, first_notice}
     assert [notice] = Enum.filter(first_notice, &JobNotice.notice?/1)
     assert notice_text(notice) =~ "Agent agent-1 (task: left) finished."
     assert notice_text(notice) =~ "left result"
     await_idle(parent)
 
     send(turns["right"], {:answer, "right result"})
-    assert_receive {:parent_request, second_notice}, @timeout
+    assert_receive {:parent_request, second_notice}
     assert [_, latest] = Enum.filter(second_notice, &JobNotice.notice?/1)
     assert notice_text(latest) =~ "Agent agent-2 (task: right) finished."
     assert notice_text(latest) =~ "right result"
@@ -180,17 +179,17 @@ defmodule MingaAgent.SessionChildAgentsTest do
     parent = start_parent(ctx, spawn_call([{"review the diff", "reviewer"}]))
     assert :ok = Session.send_prompt(parent, "delegate")
     %{"review the diff" => first} = await_children(["review the diff"])
-    assert_receive {:parent_request, _after_spawn}, @timeout
+    assert_receive {:parent_request, _after_spawn}
     await_idle(parent)
     send(first, {:answer, "Looks fine to me."})
 
     for _reminder <- 1..3 do
-      assert_receive {:child_request, turn, prompt}, @timeout
+      assert_receive {:child_request, turn, prompt}
       assert prompt =~ "not a valid review result"
       send(turn, {:answer, "Still just prose."})
     end
 
-    assert_receive {:parent_request, messages}, @timeout
+    assert_receive {:parent_request, messages}
     assert [notice] = Enum.filter(messages, &JobNotice.notice?/1)
     assert notice_text(notice) =~ "Agent agent-1 (reviewer: review the diff) failed."
     assert notice_text(notice) =~ "did not return a valid result after 3 reminders"
@@ -202,7 +201,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     parent = start_parent(ctx, spawn_call([{"review the diff", "reviewer"}]))
     assert :ok = Session.send_prompt(parent, "delegate")
     %{"review the diff" => turn} = await_children(["review the diff"])
-    assert_receive {:parent_request, _after_spawn}, @timeout
+    assert_receive {:parent_request, _after_spawn}
     await_idle(parent)
 
     send(
@@ -211,7 +210,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
        ~s(```json\n{"overall_correctness": "incorrect", "explanation": "The loop never ends.", "confidence": 0.8, "findings": [{"title": "Stop the loop", "body": "It spins forever.", "priority": 1}]}\n```)}
     )
 
-    assert_receive {:parent_request, messages}, @timeout
+    assert_receive {:parent_request, messages}
     assert [notice] = Enum.filter(messages, &JobNotice.notice?/1)
     assert notice_text(notice) =~ ~s("overall_correctness":"incorrect")
     assert notice_text(notice) =~ ~s("priority":"P1")
@@ -222,21 +221,21 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert :ok = Session.send_prompt(parent, "delegate")
     %{"slow work" => _turn} = await_children(["slow work"])
     {:ok, %Record{session_id: session_id}} = Session.child(parent, "agent-1")
-    assert_receive {:parent_request, _after_spawn}, @timeout
+    assert_receive {:parent_request, _after_spawn}
     await_idle(parent)
 
     assert :ok = Session.stop_child(parent, "agent-1")
-    assert_receive {:parent_request, messages}, @timeout
+    assert_receive {:parent_request, messages}
     assert [notice] = Enum.filter(messages, &JobNotice.notice?/1)
     assert notice_text(notice) =~ "Agent agent-1 (task: slow work) was stopped."
     assert {:ok, %Record{status: {:ended, :cancelled}}} = Session.child(parent, "agent-1")
     await_idle(parent)
 
     assert :ok = Session.message_child(parent, "agent-1", "please finish now")
-    assert_receive {:child_request, turn, "please finish now"}, @timeout
+    assert_receive {:child_request, turn, "please finish now"}
     send(turn, {:answer, "finished after the follow-up"})
 
-    assert_receive {:parent_request, messages}, @timeout
+    assert_receive {:parent_request, messages}
 
     assert [_stopped, followed_up] = Enum.filter(messages, &JobNotice.notice?/1)
     assert notice_text(followed_up) =~ "finished after the follow-up"
@@ -249,7 +248,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     parent = start_parent(ctx, spawn_call([{"quick", nil}]))
     assert :ok = Session.send_prompt(parent, "delegate")
     %{"quick" => turn} = await_children(["quick"])
-    assert_receive {:parent_request, _after_spawn}, @timeout
+    assert_receive {:parent_request, _after_spawn}
     await_idle(parent)
     waiter = Task.async(fn -> Session.await_children(parent, [], 5_000) end)
 
@@ -258,7 +257,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     send(turn, {:answer, "quick result"})
 
     assert {:ok, %{timed_out?: false, records: [%Record{id: "agent-1", output: "quick result"}]}} =
-             Task.await(waiter, @timeout)
+             Task.await(waiter, wait_timeout())
 
     assert {:ok, %Record{notice: :delivered}} = Session.child(parent, "agent-1")
   end
@@ -268,7 +267,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     parent = start_parent(ctx, spawn_call([{"abandoned", nil}]))
     assert :ok = Session.send_prompt(parent, "delegate")
     %{"abandoned" => turn} = await_children(["abandoned"])
-    assert_receive {:parent_request, _after_spawn}, @timeout
+    assert_receive {:parent_request, _after_spawn}
     await_idle(parent)
 
     # An aborted turn kills the tool worker that is blocked in the wait.
@@ -276,10 +275,10 @@ defmodule MingaAgent.SessionChildAgentsTest do
     await_waiter(parent)
     ref = Process.monitor(caller)
     Process.exit(caller, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^caller, :killed}, @timeout
+    assert_receive {:DOWN, ^ref, :process, ^caller, :killed}
 
     send(turn, {:answer, "result nobody waited for"})
-    assert_receive {:parent_request, messages}, @timeout
+    assert_receive {:parent_request, messages}
     assert [notice] = Enum.filter(messages, &JobNotice.notice?/1)
     assert notice_text(notice) =~ "result nobody waited for"
   end
@@ -342,14 +341,14 @@ defmodule MingaAgent.SessionChildAgentsTest do
     receive do
       {:answer, answer} -> stream(model, [StreamChunk.text(answer)], :stop)
     after
-      @timeout * 3 -> raise "test did not release child transport"
+      wait_timeout() -> raise "test did not release child transport"
     end
   end
 
   # Collects each child's first request, keyed by the task it was given.
   defp await_children(tasks) do
     Map.new(tasks, fn _ ->
-      assert_receive {:child_request, turn, prompt}, @timeout
+      assert_receive {:child_request, turn, prompt}
       task = Enum.find(tasks, &String.contains?(prompt, "## Task\n\n" <> &1))
       assert task, "unexpected child prompt: #{prompt}"
       assert prompt =~ "## Context\n\nshared background"
@@ -358,7 +357,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
   end
 
   defp await_idle(session) do
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, @timeout
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
   end
 
   defp tool_result_text(messages) do
@@ -382,4 +381,6 @@ defmodule MingaAgent.SessionChildAgentsTest do
        context: ReqLLM.Context.new()
      }}
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

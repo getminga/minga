@@ -423,7 +423,7 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       {^port, {:exit_status, status}} ->
         flunk("minga-mcp exited unexpectedly with status #{status}")
     after
-      10_000 ->
+      wait_timeout() ->
         flunk("timed out waiting for minga-mcp JSON-RPC response")
     end
   end
@@ -442,4 +442,6 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       _ -> Path.expand(path)
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -15,8 +15,6 @@ defmodule MingaEditor.ConfigReloadInstanceDeadlockTest do
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
 
-  @timeout 15_000
-
   defmodule ReloadAckExtension do
     use Minga.Extension
 
@@ -121,7 +119,7 @@ defmodule MingaEditor.ConfigReloadInstanceDeadlockTest do
       &BufferManagement.reload_config(&1, Loader, [loader])
     )
 
-    assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}, @timeout
+    assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}
 
     wait_until(ctx, &(NoticeWorkflow.message(&1) == "Config reloaded"),
       message: "config did not finish reloading after the editor's acknowledgement"

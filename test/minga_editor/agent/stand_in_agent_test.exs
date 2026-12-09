@@ -15,7 +15,6 @@ defmodule MingaEditor.Agent.StandInAgentTest do
   alias MingaAgent.Session
 
   @moduletag :tmp_dir
-  @event_timeout 10_000
 
   setup_all do
     # A Native session waits for the model catalog before it starts; load it up front.
@@ -100,21 +99,19 @@ defmodule MingaEditor.Agent.StandInAgentTest do
 
     send_keys_sync(ctx, "Title the notes<Esc><CR>")
 
-    assert_receive {:agent_event, ^session, {:approval_pending, %{name: "edit_file"} = approval}},
-                   @event_timeout
+    assert_receive {:agent_event, ^session, {:approval_pending, %{name: "edit_file"} = approval}}
 
     wait_for_agent_approval(ctx, session, approval)
 
     send_keys_sync(ctx, "<Esc>y")
 
-    assert_receive {:agent_event, ^session, {:tool_waiting_for_save, _, "notes.md"}},
-                   @event_timeout
+    assert_receive {:agent_event, ^session, {:tool_waiting_for_save, _, "notes.md"}}
 
     assert File.read!(path) == "TODO: fill in the title\n"
     assert Minga.Buffer.content(ctx.buffer) == "TODO: fill in the title\nMy own edits\n"
     assert :ok = Minga.Buffer.save(ctx.buffer)
 
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
 
     texts = for {:assistant, text} <- Session.messages(session), do: text
     assert "Giving the notes a title." in texts
@@ -142,13 +139,12 @@ defmodule MingaEditor.Agent.StandInAgentTest do
     Session.subscribe(session)
     send_keys_sync(ctx, "Title the notes<Esc><CR>")
 
-    assert_receive {:agent_event, ^session, {:approval_pending, %{name: "edit_file"} = approval}},
-                   @event_timeout
+    assert_receive {:agent_event, ^session, {:approval_pending, %{name: "edit_file"} = approval}}
 
     wait_for_agent_approval(ctx, session, approval)
 
     send_keys_sync(ctx, "<Esc>n")
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
 
     assert File.read!(path) == "TODO: fill in the title\n"
     assert Minga.Buffer.content(ctx.buffer) == "TODO: fill in the title\nMy draft\n"

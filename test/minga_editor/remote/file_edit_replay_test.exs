@@ -91,7 +91,7 @@ defmodule MingaEditor.Remote.FileEditReplayTest do
         after_content: after_content
       })
 
-      assert_receive {:agent_event, ^session, {:file_changed, _, ^path, _, _, _, _}}, 2_000
+      assert_receive {:agent_event, ^session, {:file_changed, _, ^path, _, _, _, _}}
     end)
 
     assert :ok = EventLog.await_idle(event_log)

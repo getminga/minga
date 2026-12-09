@@ -2219,7 +2219,7 @@ defmodule Minga.Buffer.ProcessTest do
       task_a = Task.async(fn -> BufferProcess.find_and_replace(pid, "aaa", "AAA", @minga) end)
       task_b = Task.async(fn -> BufferProcess.find_and_replace(pid, "eee", "EEE", @minga) end)
 
-      results = Task.await_many([task_a, task_b])
+      results = Task.await_many([task_a, task_b], wait_timeout())
       assert Enum.all?(results, &match?({:ok, _}, &1))
 
       final = BufferProcess.content(pid)
@@ -2432,4 +2432,6 @@ defmodule Minga.Buffer.ProcessTest do
     expected = Minga.Buffer.FileMutation.revision(content, version, identity)
     BufferProcess.conditional_mutate(pid, expected, {:edit, edits}, identity, source)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

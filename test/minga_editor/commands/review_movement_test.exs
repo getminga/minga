@@ -146,14 +146,14 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
 
     :ok = Buffer.move_to(buffer, {0, 0})
     assert :ok = send_keys_async(ctx, "2<SPC>ayj1.")
-    assert_receive {:reading_keep, first}, 1_000
+    assert_receive {:reading_keep, first}
     assert buffer_cursor(ctx) == {1, 0}
     assert {:ok, _, _, 2} = Buffer.prepare_review(buffer, {:cursor, 2})
     assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:at_byte, 0})
 
     send(first, :publish)
     assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}}
-    assert_receive {:reading_keep, second}, 1_000
+    assert_receive {:reading_keep, second}
     assert :empty = Buffer.prepare_review(buffer, {:at_byte, 0})
     assert :empty = Buffer.prepare_review(buffer, {:at_byte, 3})
     assert {:ok, _, _, 2} = Buffer.prepare_review(buffer, {:cursor, 2})
@@ -174,7 +174,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     Events.subscribe(:buffer_review_changed, registry: ctx.events_registry)
 
     send_keys_sync(ctx, "<SPC>ay<SPC>ad")
-    assert_receive {:reading_keep, observer}, 1_000
+    assert_receive {:reading_keep, observer}
     assert Buffer.content(buffer) == "AB\n"
     assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, :latest)
 
@@ -192,7 +192,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     :ok = Buffer.move_to(reviewed, {0, 0})
     Events.subscribe(:buffer_review_changed, registry: ctx.events_registry)
     assert :ok = send_keys_async(ctx, "<SPC>ay")
-    assert_receive {:reading_keep, observer}, 1_000
+    assert_receive {:reading_keep, observer}
 
     path = Path.expand("other.txt", root)
     File.write!(path, "other\n")
@@ -228,7 +228,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
 
     :ok = Buffer.move_to(reviewed, {0, 0})
     send_keys_sync(ctx, "<SPC>ayj.")
-    assert_receive {:reading_keep, first}, 1_000
+    assert_receive {:reading_keep, first}
 
     other = Path.join(root, "other.txt")
     File.write!(other, "other\n")
@@ -241,7 +241,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     # Reopening the file shows it in the same window; the held dot runs before the next key does.
     assert :ok = MingaEditor.open_file(ctx.editor, Path.join(root, "review.txt"))
     send_keys_sync(ctx, "j")
-    assert_receive {:reading_keep, second}, 1_000
+    assert_receive {:reading_keep, second}
     send(second, :publish)
     assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^reviewed}}
     assert :empty = Buffer.prepare_review(reviewed, {:at_byte, 3})
@@ -256,7 +256,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     :ok = Buffer.move_to(buffer, {0, 0})
 
     send_keys_sync(ctx, "v<SPC>ay")
-    assert_receive {:reading_keep, observer}, 1_000
+    assert_receive {:reading_keep, observer}
     assert editor_mode(ctx) == :visual
     :ok = Buffer.move_to(buffer, {0, 4})
     send(observer, :publish)
@@ -286,13 +286,12 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     :ok = Buffer.save(buffer)
     :ok = Buffer.move_to(buffer, {0, 0})
     send_keys_sync(ctx, "<SPC>ayjV<SPC>ad")
-    assert_receive {:reading_keep, observer}, 1_000
+    assert_receive {:reading_keep, observer}
     :ok = Buffer.move_to(buffer, {3, 0})
     send(observer, :publish)
 
     assert_receive {:minga_event, :buffer_changed,
-                    %Events.BufferChangedEvent{buffer: ^buffer, source: {:agent, ^buffer, _}}},
-                   1_000
+                    %Events.BufferChangedEvent{buffer: ^buffer, source: {:agent, ^buffer, _}}}
 
     assert buffer_content(ctx) == "AB\ncd\nEF\n"
     assert editor_mode(ctx) == :visual
@@ -325,13 +324,13 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
 
     :ok = Buffer.move_to(buffer, {0, 0})
     send_keys_sync(ctx, "<SPC>ayjV:Minga keep<CR>")
-    assert_receive {:reading_keep, first}, 1_000
+    assert_receive {:reading_keep, first}
     assert editor_mode(ctx) == :normal
     :ok = Buffer.move_to(buffer, {2, 0})
     send(first, :publish)
 
     assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}}
-    assert_receive {:reading_keep, second}, 1_000
+    assert_receive {:reading_keep, second}
     send(second, :publish)
     assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}}
     assert :empty = Buffer.prepare_review(buffer, {:at_byte, 3})
@@ -492,7 +491,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
       "next_minga_change_at:#{active_window_id(ctx)}:#{owner}:#{version}:#{revision}:#{point}"
 
     send_keys_sync(ctx, "<SPC>ay.")
-    assert_receive {:reading_keep, observer}, 1_000
+    assert_receive {:reading_keep, observer}
     send_gui_action(ctx, {:execute_command, target})
     assert buffer_cursor(ctx) == {0, 0}
     send(observer, :publish)
@@ -513,7 +512,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     assert buffer_cursor(ctx) == {1, 0}
 
     assert :ok = send_keys_async(ctx, "<SPC>ayj.")
-    assert_receive {:reading_keep, observer}, 1_000
+    assert_receive {:reading_keep, observer}
     assert buffer_cursor(ctx) == {2, 0}
     assert buffer_content(ctx) == "ero\nABC\ntrail\n"
 
@@ -523,8 +522,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
     send(observer, :publish)
 
     assert_receive {:minga_event, :buffer_changed,
-                    %Events.BufferChangedEvent{buffer: ^buffer, source: :user}},
-                   1_000
+                    %Events.BufferChangedEvent{buffer: ^buffer, source: :user}}
 
     assert buffer_content(ctx) == "Ero\nABC\nrail\n"
     assert {:ok, _, {:minga, "task"}, 1} = Buffer.prepare_review(buffer, {:at_byte, 4})
@@ -541,7 +539,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
       receive do
         :publish -> :unproven
       after
-        5_000 -> exit(:test_gate_not_released)
+        wait_timeout() -> exit(:test_gate_not_released)
       end
     end
 
@@ -559,4 +557,6 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
                source
              )
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -595,6 +595,6 @@ defmodule MingaAgent.RemoteAPITest do
     refute_receive :drain_stopped, 100
 
     :ok = Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(busy_pid))
-    assert_receive :drain_stopped, 10_000
+    assert_receive :drain_stopped
   end
 end

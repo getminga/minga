@@ -9,7 +9,7 @@ defmodule Minga.Test.TurnRequestDriver do
 
   @doc "Handles the answers to every outstanding send and stop until none is out."
   @spec settle(MingaEditor.State.t(), timeout()) :: MingaEditor.State.t()
-  def settle(state, timeout \\ 1_000)
+  def settle(state, timeout \\ Application.fetch_env!(:ex_unit, :assert_receive_timeout))
 
   def settle(%{agent_connection: %{turn_requests: requests}} = state, _timeout)
       when map_size(requests) == 0,

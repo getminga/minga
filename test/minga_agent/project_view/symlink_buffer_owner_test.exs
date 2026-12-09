@@ -61,7 +61,7 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
       assert File.read!(ctx.real_path) == "saved\n"
 
       assert :ok = Buffer.save(buffer)
-      assert {:ok, _} = Task.await(write)
+      assert {:ok, _} = Task.await(write, wait_timeout())
       assert Buffer.content(buffer) == "agent\n"
       assert File.read!(ctx.real_path) == "agent\n"
     end
@@ -74,7 +74,7 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
       assert File.read!(ctx.real_path) == "saved\n"
 
       assert :ok = Buffer.save(buffer)
-      assert {:ok, _} = Task.await(edit)
+      assert {:ok, _} = Task.await(edit, wait_timeout())
       assert Buffer.content(buffer) == "saved\nedited\n"
       assert File.read!(ctx.real_path) == "saved\nedited\n"
     end
@@ -111,7 +111,7 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
     assert_receive {:waiting, ^path, ^by_link}
     assert File.read!(ctx.real_path) == "saved\n"
     assert :ok = Buffer.save(by_link)
-    assert {:ok, _} = Task.await(task)
+    assert {:ok, _} = Task.await(task, wait_timeout())
     assert File.read!(ctx.real_path) == "saved\nedited\nextra user text\n"
     assert {:ok, "real.ex"} = File.read_link(Path.join(ctx.root, "lib/link.ex"))
   end
@@ -123,7 +123,7 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
 
     start_supervised!({Buffer.Process, file_path: ctx.real_path}, id: :competing_real)
     assert :ok = Buffer.save(by_link)
-    assert {:error, message} = Task.await(task)
+    assert {:error, message} = Task.await(task, wait_timeout())
     assert message =~ "Close the duplicate buffer and retry."
     assert File.read!(ctx.real_path) == "saved\nunsaved\n"
     assert Buffer.content(by_link) == "saved\nunsaved\n"
@@ -151,7 +151,7 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
 
     # Once saved, the edit goes through the buffer to the real file, and the link stays a link.
     assert :ok = Buffer.save(buffer)
-    assert {:ok, _} = Task.await(edit)
+    assert {:ok, _} = Task.await(edit, wait_timeout())
     assert Buffer.content(buffer) == "saved\nvia buffer\n"
     assert File.read!(ctx.real_path) == "saved\nvia buffer\n"
     assert {:ok, _target} = File.read_link(Path.join(ctx.root, "lib/link.ex"))
@@ -191,4 +191,6 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
     scoped = Context.for_tool_call(context, context.artifact_store, "symlink-owner", call_id)
     Spec.build_callback(spec, scoped).(args)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

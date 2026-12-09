@@ -31,7 +31,7 @@ defmodule MingaEditor.FileWatcherRestartTest do
         id: FileWatcher
       )
 
-    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: ^watcher}}, 500
+    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: ^watcher}}
 
     ctx = start_editor("open", file_path: file, events_registry: registry)
     initial_state = :sys.get_state(watcher)
@@ -40,9 +40,9 @@ defmodule MingaEditor.FileWatcherRestartTest do
 
     ref = Process.monitor(watcher)
     Process.exit(watcher, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^watcher, :killed}, 500
+    assert_receive {:DOWN, ^ref, :process, ^watcher, :killed}
 
-    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: replacement}}, 1_000
+    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: replacement}}
 
     replacement_state = await_authority(replacement, ctx.editor, file)
     assert replacement_state.subscriber == ctx.editor
@@ -100,7 +100,7 @@ defmodule MingaEditor.FileWatcherRestartTest do
         id: FileWatcher
       )
 
-    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: ^old_watcher}}, 500
+    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: ^old_watcher}}
 
     scheduler = start_scheduler()
     file_tree = FileTreeState.open(%FileTreeState{}, FileTree.new(old_root), nil)
@@ -116,14 +116,14 @@ defmodule MingaEditor.FileWatcherRestartTest do
         watcher_context: {self(), :stale}
       )
 
-    assert_receive {:restart_race_watcher_blocked, :stale, ^old_root, stale_worker}, 500
+    assert_receive {:restart_race_watcher_blocked, :stale, ^old_root, stale_worker}
     stale_ref = Process.monitor(stale_worker)
 
     watcher_ref = Process.monitor(old_watcher)
     Process.exit(old_watcher, :kill)
-    assert_receive {:DOWN, ^watcher_ref, :process, ^old_watcher, :killed}, 500
+    assert_receive {:DOWN, ^watcher_ref, :process, ^old_watcher, :killed}
 
-    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: replacement}}, 1_000
+    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: replacement}}
 
     current_file_tree =
       FileTreeState.begin_root_scan(state.workspace.file_tree, FileTree.new(new_root), :reroot)
@@ -134,7 +134,7 @@ defmodule MingaEditor.FileWatcherRestartTest do
     }
 
     assert ^current_state = FileWatcherHelpers.restore_authority(current_state, replacement)
-    assert_receive {:DOWN, ^stale_ref, :process, ^stale_worker, :killed}, 500
+    assert_receive {:DOWN, ^stale_ref, :process, ^stale_worker, :killed}
 
     send(stale_worker, {:release_restart_race_watcher, :stale})
     replacement_state = :sys.get_state(replacement)
@@ -147,7 +147,7 @@ defmodule MingaEditor.FileWatcherRestartTest do
     send(replacement, {:file_event, nil, {new_event, [:created]}})
     :sys.get_state(replacement)
 
-    assert_receive {:file_changed_on_disk, ^new_event}, 500
+    assert_receive {:file_changed_on_disk, ^new_event}
     refute_receive {:file_changed_on_disk, ^old_event}, 50
   end
 

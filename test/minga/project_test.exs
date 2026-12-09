@@ -56,8 +56,7 @@ defmodule Minga.ProjectTest do
       root = Project.root(name)
 
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^root}},
-                     5_000
+                      %Minga.Events.ProjectRebuiltEvent{root: ^root}}
     end
 
     _ = :sys.get_state(name)
@@ -150,10 +149,9 @@ defmodule Minga.ProjectTest do
       :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["lib/app.ex", "README.md"]})
 
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^project}},
-                     1_000
+                      %Minga.Events.ProjectRebuiltEvent{root: ^project}}
 
-      assert_receive {:DOWN, ^worker_ref, :process, ^worker, :normal}, 1_000
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker, :normal}
 
       assert %WorkspaceSnapshot{
                root: ^root,
@@ -180,8 +178,7 @@ defmodule Minga.ProjectTest do
                       %Minga.Events.ProjectRebuildFailedEvent{
                         root: ^project,
                         reason: "permission denied"
-                      }},
-                     1_000
+                      }}
 
       refute_receive {:minga_event, :project_rebuilt, %{root: ^project}}, 100
 
@@ -211,7 +208,7 @@ defmodule Minga.ProjectTest do
                Project.activate(name, second_root)
 
       second_worker = flush(name).rebuild_pid
-      assert_receive {:DOWN, ^first_ref, :process, ^first_worker, :normal}, 1_000
+      assert_receive {:DOWN, ^first_ref, :process, ^first_worker, :normal}
 
       send(name, {:file_find_done, first_worker, {:ok, ["stale-first.txt"]}})
       _ = flush(name)
@@ -223,8 +220,7 @@ defmodule Minga.ProjectTest do
       :ok = Minga.Project.SlowFileFind.complete(second_worker, {:ok, ["second.txt"]})
 
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^second}},
-                     1_000
+                      %Minga.Events.ProjectRebuiltEvent{root: ^second}}
 
       assert %WorkspaceSnapshot{root: ^second_root, files: ["second.txt"], rebuilding?: false} =
                Project.snapshot(name)
@@ -354,13 +350,13 @@ defmodule Minga.ProjectTest do
       second_worker = flush(name).rebuild_pid
       second_ref = Process.monitor(second_worker)
 
-      assert_receive {:DOWN, ^first_ref, :process, ^first_worker, :normal}, 1_000
+      assert_receive {:DOWN, ^first_ref, :process, ^first_worker, :normal}
       assert first_worker != second_worker
 
       Project.close(name)
       state = flush(name)
 
-      assert_receive {:DOWN, ^second_ref, :process, ^second_worker, :normal}, 1_000
+      assert_receive {:DOWN, ^second_ref, :process, ^second_worker, :normal}
       assert state.workspace == nil
       assert Project.snapshot(name) == nil
     end
@@ -381,15 +377,14 @@ defmodule Minga.ProjectTest do
       worker = flush(name).rebuild_pid
       ref = Process.monitor(worker)
 
-      assert_receive {:DOWN, ^ref, :process, ^worker, :normal}, 1_000
+      assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
       _ = flush(name)
 
       assert_receive {:minga_event, :project_rebuild_failed,
                       %Minga.Events.ProjectRebuildFailedEvent{
                         root: ^root,
                         reason: "Project file cache rebuild timed out"
-                      }},
-                     1_000
+                      }}
 
       refute_receive {:minga_event, :project_rebuilt, %{root: ^root}}, 100
 
@@ -418,8 +413,7 @@ defmodule Minga.ProjectTest do
 
       # The Project broadcasts the failure when it handles the worker's DOWN.
       assert_receive {:minga_event, :project_rebuild_failed,
-                      %Minga.Events.ProjectRebuildFailedEvent{root: ^root}},
-                     1_000
+                      %Minga.Events.ProjectRebuildFailedEvent{root: ^root}}
 
       refute_receive {:minga_event, :project_rebuilt, %{root: ^root}}, 100
     end
@@ -439,8 +433,7 @@ defmodule Minga.ProjectTest do
       :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["lib/app.ex"]})
 
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^project}},
-                     1_000
+                      %Minga.Events.ProjectRebuiltEvent{root: ^project}}
 
       refute_receive {:minga_event, :project_rebuild_failed, %{root: ^project}}, 100
 
@@ -461,7 +454,7 @@ defmodule Minga.ProjectTest do
       worker = flush(name).rebuild_pid
       :ok = Minga.Project.SlowFileFind.complete(worker, {:error, "disk error"})
 
-      assert_receive {:minga_event, :project_rebuild_failed, _}, 1_000
+      assert_receive {:minga_event, :project_rebuild_failed, _}
 
       assert %WorkspaceSnapshot{files: [], inventory_error: "disk error"} =
                Project.snapshot(name)
@@ -472,8 +465,7 @@ defmodule Minga.ProjectTest do
       :ok = Minga.Project.SlowFileFind.complete(worker2, {:ok, ["src/main.ex"]})
 
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^project}},
-                     1_000
+                      %Minga.Events.ProjectRebuiltEvent{root: ^project}}
 
       assert %WorkspaceSnapshot{
                files: ["src/main.ex"],
@@ -493,7 +485,7 @@ defmodule Minga.ProjectTest do
 
       GenServer.stop(project_pid)
 
-      assert_receive {:DOWN, ^ref, :process, ^worker, :normal}, 1_000
+      assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
     end
 
     test "a rebuild that refuses to start after a cancelled rebuild broadcasts :project_rebuild_failed",
@@ -517,11 +509,10 @@ defmodule Minga.ProjectTest do
       state = flush(name)
       reason = Minga.Project.RefusableFileFind.reason()
 
-      assert_receive {:DOWN, ^first_ref, :process, ^first_worker, :normal}, 1_000
+      assert_receive {:DOWN, ^first_ref, :process, ^first_worker, :normal}
 
       assert_receive {:minga_event, :project_rebuild_failed,
-                      %Minga.Events.ProjectRebuildFailedEvent{root: ^project, reason: ^reason}},
-                     1_000
+                      %Minga.Events.ProjectRebuildFailedEvent{root: ^project, reason: ^reason}}
 
       refute_receive {:minga_event, :project_rebuilt, _}, 100
       assert state.rebuild_pid == nil
@@ -548,8 +539,7 @@ defmodule Minga.ProjectTest do
                Project.activate(name, root)
 
       assert_receive {:minga_event, :project_rebuild_failed,
-                      %Minga.Events.ProjectRebuildFailedEvent{root: ^project, reason: ^reason}},
-                     1_000
+                      %Minga.Events.ProjectRebuildFailedEvent{root: ^project, reason: ^reason}}
     end
   end
 

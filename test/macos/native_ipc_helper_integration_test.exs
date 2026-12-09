@@ -11,8 +11,6 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
   @moduletag :macos_ipc_helper
   @moduletag timeout: 30_000
 
-  @helper_timeout 10_000
-
   alias MingaEditor.NativeIPC.Supervisor, as: IPCSupervisor
   alias MingaEditor.NativeIPC.OperationNativeResult
   alias MingaEditor.NativeIPC.OperationReceipt.Evidence
@@ -50,7 +48,7 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
         receive do
           {:continue_open, ^request_id} -> :ok
         after
-          5_000 -> raise "timed out waiting to release pre-acceptance IPC test"
+          wait_timeout() -> raise "timed out waiting to release pre-acceptance IPC test"
         end
 
         WaitRequests.register(buffer, path, request_id, waiter, wait_tracker)
@@ -219,7 +217,7 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
       "--core-instance-id=#{ctx.descriptor["core_instance_id"]}",
       "--target-token=12345",
       "--tab-id=7",
-      "--deadline-ms=1000"
+      "--deadline-ms=30000"
     ]
 
     assert {output, 0} = run_helper(ctx, args)
@@ -241,21 +239,21 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
     target = Path.join(ctx.runtime_parent, "minga-ipc-helper-completion.txt")
     task = Task.async(fn -> run_helper(ctx, ["wait", target]) end)
 
-    assert_receive {:opened, ^target, false, request_id, _handler}, 2_000
+    assert_receive {:opened, ^target, false, request_id, _handler}
     assert is_binary(request_id)
     assert :ok = WaitRequests.accept(ctx.buffer, target, ctx.tracker)
-    assert {_, 0} = Task.await(task, @helper_timeout)
-    assert :ok = WaitRequests.await_acknowledgements(1_000, ctx.tracker)
+    assert {_, 0} = Task.await(task, wait_timeout())
+    assert :ok = WaitRequests.await_acknowledgements(wait_timeout(), ctx.tracker)
   end
 
   test "packaged wait fails when the BEAM endpoint disconnects", ctx do
     target = Path.join(ctx.runtime_parent, "minga-ipc-helper-disconnect.txt")
     task = Task.async(fn -> run_helper(ctx, ["wait", target]) end)
 
-    assert_receive {:opened, ^target, false, _request_id, _handler}, 2_000
+    assert_receive {:opened, ^target, false, _request_id, _handler}
     assert Task.yield(task, 100) == nil
     assert :ok = stop_supervised(IPCSupervisor)
-    assert {output, 1} = Task.await(task, @helper_timeout)
+    assert {output, 1} = Task.await(task, wait_timeout())
     assert output =~ "disconnected"
   end
 
@@ -263,10 +261,10 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
     target = Path.join(ctx.runtime_parent, "endpoint-before-acceptance.txt")
     task = Task.async(fn -> run_helper(ctx, ["wait", target]) end)
 
-    assert_receive {:opened, ^target, false, _request_id, _handler}, 2_000
+    assert_receive {:opened, ^target, false, _request_id, _handler}
     assert Task.yield(task, 100) == nil
     assert :ok = stop_supervised(IPCSupervisor)
-    assert {output, 5} = Task.await(task, @helper_timeout)
+    assert {output, 5} = Task.await(task, wait_timeout())
     assert output =~ "before accepting"
   end
 
@@ -274,10 +272,10 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
     target = Path.join(ctx.runtime_parent, "before-acceptance.txt")
     task = Task.async(fn -> run_helper(ctx, ["wait", target]) end)
 
-    assert_receive {:opened, ^target, false, request_id, handler}, 2_000
+    assert_receive {:opened, ^target, false, request_id, handler}
     assert Task.yield(task, 100) == nil
     assert {_, 0} = System.cmd("/bin/kill", ["-TERM", Integer.to_string(ctx.app_pid)])
-    assert {output, 5} = Task.await(task, @helper_timeout)
+    assert {output, 5} = Task.await(task, wait_timeout())
     assert output =~ "before accepting"
     send(handler, {:continue_open, request_id})
   end
@@ -286,10 +284,10 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
     target = Path.join(ctx.runtime_parent, "minga-ipc-helper-app-death.txt")
     task = Task.async(fn -> run_helper(ctx, ["wait", target]) end)
 
-    assert_receive {:opened, ^target, false, _request_id, _handler}, 2_000
+    assert_receive {:opened, ^target, false, _request_id, _handler}
     assert Task.yield(task, 100) == nil
     assert {_, 0} = System.cmd("/bin/kill", ["-TERM", Integer.to_string(ctx.app_pid)])
-    assert {output, 1} = Task.await(task, @helper_timeout)
+    assert {output, 1} = Task.await(task, wait_timeout())
     assert output =~ "Minga.app exited"
   end
 
@@ -297,9 +295,9 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
     target = Path.join(ctx.runtime_parent, "minga-ipc-helper-ready.txt")
 
     task =
-      Task.async(fn -> run_helper(ctx, ["open-ready", "--deadline-ms=1000", target]) end)
+      Task.async(fn -> run_helper(ctx, ["open-ready", "--deadline-ms=30000", target]) end)
 
-    assert_receive {:receipt_opened, ^target, false, receipt, server}, 2_000
+    assert_receive {:receipt_opened, ^target, false, receipt, server}
     assert {:ok, applied} = Server.operation_applied(server, receipt.operation_id, 3, 7)
     assert applied.application_revision == 7
 
@@ -309,7 +307,7 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
                native_result(receipt, 3, 2, 11, true)
              )
 
-    assert {output, 0} = Task.await(task, @helper_timeout)
+    assert {output, 0} = Task.await(task, wait_timeout())
     result = JSON.decode!(output)
     assert result["type"] == "completed"
     assert result["receipt"]["outcome"] == "ready"
@@ -323,15 +321,15 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
     target = Path.join(ctx.runtime_parent, "minga-ipc-helper-receipt-disconnect.txt")
 
     task =
-      Task.async(fn -> run_helper(ctx, ["open-ready", "--deadline-ms=1000", target]) end)
+      Task.async(fn -> run_helper(ctx, ["open-ready", "--deadline-ms=30000", target]) end)
 
-    assert_receive {:receipt_opened, ^target, false, receipt, server}, 2_000
+    assert_receive {:receipt_opened, ^target, false, receipt, server}
     assert {:ok, _applied} = Server.operation_applied(server, receipt.operation_id, 3, 7)
     assert :ok = stop_supervised(IPCSupervisor)
 
     refute File.exists?(Path.join(ctx.runtime_parent, "com.minga.editor/current.json"))
 
-    assert {output, 3} = Task.await(task, @helper_timeout)
+    assert {output, 3} = Task.await(task, wait_timeout())
     result = JSON.decode!(output)
     assert result["type"] == "operation_result"
     assert result["result"] == "indeterminate"
@@ -346,10 +344,10 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
     task =
       Task.async(fn -> run_helper(ctx, ["open-ready", "--deadline-ms=100", target]) end)
 
-    assert_receive {:receipt_opened, ^target, false, receipt, server}, 2_000
+    assert_receive {:receipt_opened, ^target, false, receipt, server}
     assert {:ok, _applied} = Server.operation_applied(server, receipt.operation_id, 3, 7)
 
-    assert {output, 1} = Task.await(task, @helper_timeout)
+    assert {output, 1} = Task.await(task, wait_timeout())
 
     assert %{"type" => "operation_result", "result" => "timeout", "receipt" => result_receipt} =
              JSON.decode!(output)
@@ -394,4 +392,6 @@ defmodule Minga.MacOSNativeIPCHelperIntegrationTest do
       stderr_to_stdout: true
     )
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

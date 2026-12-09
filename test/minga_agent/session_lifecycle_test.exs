@@ -143,7 +143,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       await_detached(session, old_driver)
 
       assert :ok = Session.subscribe(session, new_driver, role: :driver)
-      assert_receive {:agent_event, ^session, {:driver_changed, ^new_driver}}, @event_timeout
+      assert_receive {:agent_event, ^session, {:driver_changed, ^new_driver}}
       assert Session.subscriber_role(session, new_driver) == :driver
     end
   end
@@ -173,7 +173,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.unsubscribe(session, client)
       timer_ref = reclaim_timer(session)
       send(session, {:timeout, timer_ref, :idle_gc})
-      assert_receive {:DOWN, ^ref, :process, ^session, :normal}, @event_timeout
+      assert_receive {:DOWN, ^ref, :process, ^session, :normal}
     end
 
     @tag :tmp_dir
@@ -202,7 +202,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.unsubscribe(session, client)
       timer_ref = reclaim_timer(session)
       send(session, {:timeout, timer_ref, :idle_gc})
-      assert_receive {:DOWN, ^ref, :process, ^session, :normal}, @event_timeout
+      assert_receive {:DOWN, ^ref, :process, ^session, :normal}
       assert File.read!(bad_store_dir) == "not a directory"
     end
 
@@ -232,8 +232,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.send_prompt(session, "keep working")
       provider = Session.get_provider(session)
 
-      assert_receive {:deferred_provider_prompt_received, ^provider, "keep working"},
-                     @event_timeout
+      assert_receive {:deferred_provider_prompt_received, ^provider, "keep working"}
 
       send(session, {:timeout, timer_ref, :idle_gc})
       assert Session.status(session) == :idle
@@ -273,7 +272,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert Session.status(session) == :plan
       finished_timer = reclaim_timer(session)
       send(session, {:timeout, finished_timer, :idle_gc})
-      assert_receive {:DOWN, ^ref, :process, ^session, :normal}, @event_timeout
+      assert_receive {:DOWN, ^ref, :process, ^session, :normal}
     end
 
     test "active detached sessions are not reclaimed" do
@@ -288,7 +287,7 @@ defmodule MingaAgent.SessionLifecycleTest do
 
       assert :ok = Session.subscribe(session)
       assert :ok = Session.send_prompt(session, "keep working")
-      assert_receive {:agent_event, _, {:status_changed, :thinking}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :thinking}}
       assert :ok = Session.unsubscribe(session)
 
       send(session, {:timeout, stale_timer, :idle_gc})
@@ -389,7 +388,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       session = start_subscribed_session()
       assert :ok = Session.enter_plan(session)
       assert Session.status(session) == :plan
-      assert_receive {:agent_event, _, {:status_changed, :plan}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :plan}}
 
       assert Enum.any?(Session.messages(session), fn
                {:system, text, :info} -> text =~ "Plan mode" and text =~ "/exec"
@@ -402,8 +401,8 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.enter_plan(session)
       assert :ok = Session.enter_exec(session)
       assert Session.status(session) == :idle
-      assert_receive {:agent_event, _, {:status_changed, :plan}}, @event_timeout
-      assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :plan}}
+      assert_receive {:agent_event, _, {:status_changed, :idle}}
 
       assert Enum.any?(Session.messages(session), fn
                {:system, text, :info} -> text =~ "Execution mode" and text =~ "/plan"
@@ -425,8 +424,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.enter_plan(session)
       assert :ok = Session.send_prompt(session, "write a file")
 
-      assert_receive {:provider_tool_result, {:error, {:plan_mode_refused, message}}},
-                     @event_timeout
+      assert_receive {:provider_tool_result, {:error, {:plan_mode_refused, message}}}
 
       assert message =~ "Plan mode"
       assert message =~ "write_file"
@@ -465,7 +463,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.enter_plan(session)
       assert :ok = Session.send_prompt(session, "hello")
       Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(session))
-      assert_receive {:agent_event, _, :messages_changed}, @event_timeout
+      assert_receive {:agent_event, _, :messages_changed}
       assert Session.status(session) == :plan
     end
 
@@ -500,10 +498,10 @@ defmodule MingaAgent.SessionLifecycleTest do
       session = start_subscribed_session()
       :ok = Session.send_prompt(session, "Hello!")
 
-      assert_receive {:agent_event, _, {:status_changed, :thinking}}, @event_timeout
-      assert_receive {:agent_event, _, {:text_delta, "Hello "}}, @event_timeout
-      assert_receive {:agent_event, _, {:text_delta, "world!"}}, @event_timeout
-      assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :thinking}}
+      assert_receive {:agent_event, _, {:text_delta, "Hello "}}
+      assert_receive {:agent_event, _, {:text_delta, "world!"}}
+      assert_receive {:agent_event, _, {:status_changed, :idle}}
 
       messages = Session.messages(session)
       assert {:system, _, :info} = Enum.at(messages, 0)
@@ -526,7 +524,7 @@ defmodule MingaAgent.SessionLifecycleTest do
     assert :ok = Session.stop_turn(session, first)
     assert %{stop_target: nil} = Session.editor_snapshot(session)
     assert Session.status(session) == :stopped
-    assert_receive {:agent_event, _, {:status_changed, :stopped}}, @event_timeout
+    assert_receive {:agent_event, _, {:status_changed, :stopped}}
     assert Session.get_queued_messages(session) == {[], ["First pending prompt"]}
     assert Enum.any?(Session.messages(session), &match?({:system, "Stopped", :info}, &1))
 
@@ -752,7 +750,7 @@ defmodule MingaAgent.SessionLifecycleTest do
     test "first_prompt returns first user message text" do
       session = start_subscribed_session()
       Session.send_prompt(session, "Hello there")
-      assert_receive {:agent_event, _, :messages_changed}, @event_timeout
+      assert_receive {:agent_event, _, :messages_changed}
 
       assert Session.metadata(session).first_prompt == "Hello there"
     end

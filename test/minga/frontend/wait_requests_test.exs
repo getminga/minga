@@ -154,7 +154,7 @@ defmodule Minga.Frontend.WaitRequestsTest do
     drain = Task.async(fn -> WaitRequests.await_acknowledgements(1_000, ctx.server) end)
     assert Task.yield(drain, 0) == nil
     assert :ok = WaitRequests.acknowledge(request_id, ctx.server)
-    assert Task.await(drain) == :ok
+    assert Task.await(drain, wait_timeout()) == :ok
   end
 
   test "shutdown cancels a dirty matching real buffer", ctx do
@@ -232,4 +232,6 @@ defmodule Minga.Frontend.WaitRequestsTest do
   end
 
   defp request_id, do: "request-#{System.unique_integer([:positive])}"
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -214,7 +214,7 @@ defmodule Minga.Parser.ManagerTest do
         Manager.register_buffer_correlated(first, config, server: server)
 
       first_id = Manager.buffer_id(first, server)
-      assert_receive {:snapshot_requested, ^first, :full, manager, first_token}, 2_000
+      assert_receive {:snapshot_requested, ^first, :full, manager, first_token}
 
       second_id = Manager.register_buffer(second, config, server: server)
       refute_received {:request_sync_snapshot, _, ^manager, _}
@@ -228,25 +228,22 @@ defmodule Minga.Parser.ManagerTest do
 
       # The line spans reach the buffer while the parse is still in flight; only parse_complete admits the next buffer.
       assert_receive {:syntax_delivered, ^first,
-                      {:result, {^generation, 1, _sequence}, {:line_spans, {}}}},
-                     2_000
+                      {:result, {^generation, 1, _sequence}, {:line_spans, {}}}}
 
       :sys.get_state(server)
       refute_received {:request_sync_snapshot, _, ^manager, _}
 
       send_parse_complete(manager, port, first_id, 1)
 
-      assert_receive {:request_sync_snapshot, :full, ^manager, second_token}, 2_000
+      assert_receive {:request_sync_snapshot, :full, ^manager, second_token}
 
       assert_receive {:syntax_delivered, ^first,
-                      {:result, {^generation, 1, _sequence}, :parse_complete}},
-                     2_000
+                      {:result, {^generation, 1, _sequence}, :parse_complete}}
 
       send_snapshot(manager, second, second_token, "defmodule Second do\nend\n")
       send_parse_completion(manager, port, second_id, 2)
 
-      assert_receive {:deliver_syntax, {:result, {_generation, 2, _sequence}, {:line_spans, {}}}},
-                     2_000
+      assert_receive {:deliver_syntax, {:result, {_generation, 2, _sequence}, {:line_spans, {}}}}
     end
 
     test "a parse's injection ranges, conceals and fold ranges reach the buffer with its correlation, before its completion" do
@@ -261,7 +258,7 @@ defmodule Minga.Parser.ManagerTest do
         )
 
       id = Manager.buffer_id(buffer, server)
-      assert_receive {:snapshot_requested, ^buffer, :full, manager, token}, 2_000
+      assert_receive {:snapshot_requested, ^buffer, :full, manager, token}
       send_snapshot(manager, buffer, token, "x = ~H\"<p/>\"\n")
       %{port: %{handle: port}} = :sys.get_state(server)
 
@@ -289,24 +286,21 @@ defmodule Minga.Parser.ManagerTest do
       send_parse_complete(manager, port, id, 1)
 
       parse = {generation, 1, 1}
-      assert_receive {:syntax_delivered, ^buffer, {:result, ^parse, {:line_spans, {}}}}, 2_000
+      assert_receive {:syntax_delivered, ^buffer, {:result, ^parse, {:line_spans, {}}}}
 
       assert_receive {:syntax_delivered, ^buffer,
                       {:result, ^parse,
                        {:injections,
-                        [%InjectionRange{start_byte: 5, end_byte: 11, language: "heex"}]}}},
-                     2_000
+                        [%InjectionRange{start_byte: 5, end_byte: 11, language: "heex"}]}}}
 
       assert_receive {:syntax_delivered, ^buffer,
                       {:result, ^parse,
-                       {:conceals, [%{start_byte: 0, end_byte: 1, replacement: "y"}]}}},
-                     2_000
+                       {:conceals, [%{start_byte: 0, end_byte: 1, replacement: "y"}]}}}
 
       assert_receive {:syntax_delivered, ^buffer,
-                      {:result, ^parse, {:folds, [%FoldRange{start_line: 0, end_line: 2}]}}},
-                     2_000
+                      {:result, ^parse, {:folds, [%FoldRange{start_line: 0, end_line: 2}]}}}
 
-      assert_receive {:syntax_delivered, ^buffer, {:result, ^parse, :parse_complete}}, 2_000
+      assert_receive {:syntax_delivered, ^buffer, {:result, ^parse, :parse_complete}}
       refute_received {:minga_highlight, {:buffer_event, ^buffer, _correlation, _payload}}
     end
 
@@ -369,10 +363,10 @@ defmodule Minga.Parser.ManagerTest do
         Manager.register_buffer_correlated(buffer, config, server: server)
 
       buffer_id = Manager.buffer_id(buffer, server)
-      assert_receive {:request_sync_snapshot, :full, manager, snapshot_token}, 2_000
+      assert_receive {:request_sync_snapshot, :full, manager, snapshot_token}
 
       request = :gen_server.send_request(server, {:request_indent, buffer, 1, 10_000})
-      assert_receive {:request_sync_snapshot, 0, ^manager, _request_token}, 2_000
+      assert_receive {:request_sync_snapshot, 0, ^manager, _request_token}
 
       port = replace_port_with_closed_handle(server)
       send_snapshot(manager, buffer, snapshot_token, content)
@@ -383,7 +377,7 @@ defmodule Minga.Parser.ManagerTest do
       send(manager, {port, {:exit_status, 0}})
 
       assert :gen_server.wait_response(request, 2_000) == {:reply, nil}
-      assert_receive {:minga_highlight, {:parser_restarted, 0, _buffers}}, 2_000
+      assert_receive {:minga_highlight, {:parser_restarted, 0, _buffers}}
       assert_receive {:request_sync_snapshot, :full, ^manager, retry_token}
       refute retry_token == snapshot_token
       refute_received {:minga_highlight, {:parser_crashed, _index, _buffers}}
@@ -393,8 +387,7 @@ defmodule Minga.Parser.ManagerTest do
       send_snapshot(manager, buffer, retry_token, content)
 
       assert_receive {:deliver_syntax,
-                      {:result, {^generation, 1, _sequence}, {:line_spans, _spans}}},
-                     2_000
+                      {:result, {^generation, 1, _sequence}, {:line_spans, _spans}}}
     end
 
     test "a parser killed after a parse's line spans turns that buffer's syntax off and restarts" do
@@ -404,7 +397,7 @@ defmodule Minga.Parser.ManagerTest do
       buffer = start_snapshot_provider()
 
       id = Manager.register_buffer(buffer, %BufferConfig{language: "elixir"}, server: server)
-      assert_receive {:snapshot_requested, ^buffer, :full, manager, token}, 2_000
+      assert_receive {:snapshot_requested, ^buffer, :full, manager, token}
       send_snapshot(manager, buffer, token, "defmodule Killed do\nend\n")
 
       %{port: %{handle: port}, work: %{scheduler: scheduler}} = :sys.get_state(server)
@@ -413,14 +406,14 @@ defmodule Minga.Parser.ManagerTest do
       # The parse's line spans arrive, and the parser dies before its parse_complete.
       send_parse_line_spans(manager, port, id, 1)
 
-      assert_receive {:syntax_delivered, ^buffer, {:result, _parse, {:line_spans, {}}}}, 2_000
+      assert_receive {:syntax_delivered, ^buffer, {:result, _parse, {:line_spans, {}}}}
 
       {:os_pid, os_pid} = Port.info(port, :os_pid)
       {_, 0} = System.cmd("kill", ["-9", Integer.to_string(os_pid)])
 
-      assert_receive {:minga_highlight, {:parser_crashed, 0, _buffers}}, 2_000
+      assert_receive {:minga_highlight, {:parser_crashed, 0, _buffers}}
       send(server, :restart_parser)
-      assert_receive {:minga_highlight, {:parser_restarted, 0, _buffers}}, 2_000
+      assert_receive {:minga_highlight, {:parser_restarted, 0, _buffers}}
 
       # The buffer is told it has no highlights, and it is not parsed again until it is registered again.
       assert_receive {:syntax_delivered, ^buffer, {:unavailable, _generation}}
@@ -446,7 +439,7 @@ defmodule Minga.Parser.ManagerTest do
       assert :ok = Manager.restart(server)
       assert Manager.buffer_id(buffer, server) == buffer_id
       assert Minga.Parser.Worker.resolve_buffer(buffer_id, server) == buffer
-      assert_receive {:minga_highlight, {:parser_restarted, 0, _buffers}}, 2_000
+      assert_receive {:minga_highlight, {:parser_restarted, 0, _buffers}}
       refute :sys.get_state(server).port.os_pid == first_os_pid
 
       # The buffer first counts versions from 0 again, keeping its records, then takes the new program's result.
@@ -473,7 +466,7 @@ defmodule Minga.Parser.ManagerTest do
 
       assert byte_size(large_source) > 65_536
 
-      _large = await_lines(large, 4_000)
+      _large = await_lines(large)
       _healthy = await_lines(healthy)
 
       assert is_integer(Manager.request_indent(healthy, 1, server))
@@ -509,7 +502,6 @@ defmodule Minga.Parser.ManagerTest do
     # Generous timeout: the parser lazily loads each grammar on first use, so a
     # cold-start request can exceed the 50ms default. These tests verify alias
     # resolution, not latency.
-    @highlight_timeout 10_000
 
     test "a short alias label like \"js\" highlights via the real parser" do
       server = start_parser_manager()
@@ -517,7 +509,7 @@ defmodule Minga.Parser.ManagerTest do
 
       # "js" is not a registered grammar name; it must resolve to "javascript".
       assert {:ok, names, lines} =
-               Manager.highlight_source("js", source, server: server, timeout: @highlight_timeout)
+               Manager.highlight_source("js", source, server: server, timeout: wait_timeout())
 
       assert is_list(names)
       assert records?(lines)
@@ -529,7 +521,7 @@ defmodule Minga.Parser.ManagerTest do
       assert {:ok, _names, sh_lines} =
                Manager.highlight_source("sh", "echo hello\n",
                  server: server,
-                 timeout: @highlight_timeout
+                 timeout: wait_timeout()
                )
 
       assert records?(sh_lines)
@@ -537,7 +529,7 @@ defmodule Minga.Parser.ManagerTest do
       assert {:ok, _names, cpp_lines} =
                Manager.highlight_source("c++", "int x = 42;\n",
                  server: server,
-                 timeout: @highlight_timeout
+                 timeout: wait_timeout()
                )
 
       assert records?(cpp_lines)
@@ -549,7 +541,7 @@ defmodule Minga.Parser.ManagerTest do
       assert {:ok, _names, lines} =
                Manager.highlight_source("javascript", "const x = 1;\n",
                  server: server,
-                 timeout: @highlight_timeout
+                 timeout: wait_timeout()
                )
 
       assert records?(lines)
@@ -670,15 +662,14 @@ defmodule Minga.Parser.ManagerTest do
   end
 
   # The buffer's next publication that has a line store, the result of a parse.
-  defp await_lines(buffer, timeout \\ 2_000),
-    do: await_syntax(buffer, &(Syntax.line_store(&1) != nil), timeout)
+  defp await_lines(buffer), do: await_syntax(buffer, &(Syntax.line_store(&1) != nil))
 
-  defp await_syntax(buffer, published?, timeout \\ 2_000) do
+  defp await_syntax(buffer, published?) do
     receive do
       {:minga_event, :buffer_syntax_changed, %BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}} ->
-        if published?.(syntax), do: syntax, else: await_syntax(buffer, published?, timeout)
+        if published?.(syntax), do: syntax, else: await_syntax(buffer, published?)
     after
-      timeout -> flunk("the buffer published no matching syntax within #{timeout} ms")
+      wait_timeout() -> flunk("the buffer published no matching syntax")
     end
   end
 
@@ -770,4 +761,6 @@ defmodule Minga.Parser.ManagerTest do
 
     @parser_path
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

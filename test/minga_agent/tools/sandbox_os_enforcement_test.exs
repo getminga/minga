@@ -273,11 +273,11 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
     test "the same request reaches the server only when the policy allows network", ctx do
       if System.find_executable("curl") do
         policy = %{ctx.policy | allow_network: true}
-        task = Task.async(fn -> :gen_tcp.accept(ctx.listener, 5_000) end)
+        task = Task.async(fn -> :gen_tcp.accept(ctx.listener, wait_timeout()) end)
 
         run("curl -sS -m 5 http://127.0.0.1:#{ctx.port}/", ctx, policy: policy)
 
-        assert {:ok, _socket} = Task.await(task)
+        assert {:ok, _socket} = Task.await(task, wait_timeout())
       end
     end
   end
@@ -436,7 +436,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       record = job("bg", "echo escape > #{target}; cat #{target}", ctx.workspace, true)
 
       assert :ok = JobOwner.start_background(ctx.owner, record, process_backend: RealBackend)
-      assert_receive {:job_settled, "bg", 1, _status, _code, _output}, 20_000
+      assert_receive {:job_settled, "bg", 1, _status, _code, _output}
 
       refute File.exists?(target)
     end
@@ -478,7 +478,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
                )
 
       File.write!(release, "")
-      assert_receive {:job_settled, "auto", 1, _status, _code, _output}, 20_000
+      assert_receive {:job_settled, "auto", 1, _status, _code, _output}
 
       refute File.exists?(target)
       assert File.exists?(Path.join(ctx.workspace, "inside.txt"))
@@ -489,7 +489,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       assert :ok = JobOwner.start_background(ctx.owner, record, process_backend: RealBackend)
 
       assert :ok = JobOwner.send_input(ctx.owner, "input", "hello\n")
-      assert_receive {:job_settled, "input", 1, :completed, 0, %{preview: preview}}, 20_000
+      assert_receive {:job_settled, "input", 1, :completed, 0, %{preview: preview}}
       assert preview =~ "got:hello"
     end
 
@@ -504,4 +504,6 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       assert found =~ "needle.txt"
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -23,8 +23,7 @@ defmodule MingaEditor.Commands.EvalTest do
 
     assert_receive {:minga_event, :log_message, %LogMessageEvent{text: text, level: :info}}
                    when binary_part(text, 0, logger_size) == logger or
-                          binary_part(text, 0, direct_size) == direct,
-                   1_000
+                          binary_part(text, 0, direct_size) == direct
 
     text
   end

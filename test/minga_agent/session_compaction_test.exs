@@ -63,7 +63,7 @@ defmodule MingaAgent.SessionCompactionTest do
     assert continuation_messages(reopened) == compacted
 
     assert :ok = Session.send_prompt(reopened, "after restart")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
     assert request.messages == compacted ++ [Context.user("after restart")]
   end
 
@@ -72,11 +72,11 @@ defmodule MingaAgent.SessionCompactionTest do
     for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
 
     assert :ok = Session.send_prompt(session, "overflowing #{@padding}")
-    assert_receive {:continuation_request, _request}, @event_timeout
+    assert_receive {:continuation_request, _request}
     overflow(session)
 
-    assert_receive {:summary_request, _messages}, @event_timeout
-    assert_receive {:continuation_request, retry}, @event_timeout
+    assert_receive {:summary_request, _messages}
+    assert_receive {:continuation_request, retry}
     assert [summary | _rest] = retry.messages
     assert Compaction.entry(summary)
     assert text(List.last(retry.messages)) =~ "did not fit the context window"
@@ -85,7 +85,7 @@ defmodule MingaAgent.SessionCompactionTest do
     # The retry overflows too: it is reported, and nothing is compacted or retried again.
     flush_summary_requests()
     overflow(session)
-    assert_receive {:agent_event, _, {:status_changed, :error}}, @event_timeout
+    assert_receive {:agent_event, _, {:status_changed, :error}}
     :sys.get_state(session)
     refute_received {:summary_request, _messages}
     refute_received {:continuation_request, _request}
@@ -126,10 +126,10 @@ defmodule MingaAgent.SessionCompactionTest do
     before = continuation_messages(session)
 
     assert :ok = Session.send_prompt(session, "overflowing #{@padding}")
-    assert_receive {:continuation_request, _request}, @event_timeout
+    assert_receive {:continuation_request, _request}
     overflow(session)
 
-    assert_receive {:summary_request, _messages}, @event_timeout
+    assert_receive {:summary_request, _messages}
     :sys.get_state(session)
     refute_received {:continuation_request, _request}
 
@@ -149,7 +149,7 @@ defmodule MingaAgent.SessionCompactionTest do
     assert {:error, "Nothing to compact yet" <> _} = Session.compact(session)
 
     assert :ok = Session.send_prompt(session, "still running")
-    assert_receive {:continuation_request, _request}, @event_timeout
+    assert_receive {:continuation_request, _request}
     assert {:error, "Compaction waits for the current turn" <> _} = Session.compact(session)
   end
 
@@ -168,7 +168,7 @@ defmodule MingaAgent.SessionCompactionTest do
     for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
 
     assert :ok = Session.compact(session, await: false)
-    assert_receive {:summary_held, worker}, @event_timeout
+    assert_receive {:summary_held, worker}
 
     pending = Session.request_composer_send(session, :prompt, "while compacting")
 
@@ -179,8 +179,8 @@ defmodule MingaAgent.SessionCompactionTest do
     refute_received {:continuation_request, _request}
 
     send(worker, {:release_summary, "held summary"})
-    assert {:reply, {:sent, _target}} = :gen_server.receive_response(pending, @event_timeout)
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert {:reply, {:sent, _target}} = :gen_server.receive_response(pending, wait_timeout())
+    assert_receive {:continuation_request, request}
     assert [summary | _rest] = request.messages
     assert %{"summary" => "held summary"} = Compaction.entry(summary)
     assert List.last(request.messages) == Context.user("while compacting")
@@ -193,13 +193,13 @@ defmodule MingaAgent.SessionCompactionTest do
     before = continuation_messages(session)
 
     assert :ok = Session.compact(session, await: false)
-    assert_receive {:summary_held, _worker}, @event_timeout
+    assert_receive {:summary_held, _worker}
     pending = Session.request_composer_send(session, :prompt, "while compacting")
 
     assert :ok = Session.abort(session)
 
     assert {:reply, {:error, "Stopped before the message was sent" <> _}} =
-             :gen_server.receive_response(pending, @event_timeout)
+             :gen_server.receive_response(pending, wait_timeout())
 
     assert continuation_messages(session) == before
     refute_received {:continuation_request, _request}
@@ -215,14 +215,14 @@ defmodule MingaAgent.SessionCompactionTest do
     for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
 
     assert :ok = Session.compact(session, await: false)
-    assert_receive {:summary_held, worker}, @event_timeout
+    assert_receive {:summary_held, worker}
     assert :ok = Session.new_session(session)
     fresh = continuation_messages(session)
 
     # The worker answers the Session before it exits, so the answer is queued once it is gone.
     monitor = Process.monitor(worker)
     send(worker, {:release_summary, "late summary"})
-    assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}, @event_timeout
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
     :sys.get_state(session)
     assert continuation_messages(session) == fresh
     refute Enum.any?(continuation_messages(session), &Compaction.entry/1)
@@ -315,7 +315,7 @@ defmodule MingaAgent.SessionCompactionTest do
 
   defp run_turn(session, prompt, answer) do
     assert :ok = Session.send_prompt(session, prompt)
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
     outcome = Outcome.new(request, request.messages ++ [Context.assistant(answer)])
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})
     await_turn_complete()
@@ -361,4 +361,6 @@ defmodule MingaAgent.SessionCompactionTest do
 
   defp text(%ReqLLM.Message{content: parts}),
     do: Enum.map_join(parts, "", fn part -> part.text || "" end)
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

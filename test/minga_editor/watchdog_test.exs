@@ -39,7 +39,7 @@ defmodule MingaEditor.WatchdogTest do
       ref = Process.monitor(editor)
       kill = System.find_executable("kill") || raise "kill executable not found"
       assert {_output, 0} = System.cmd(kill, ["-USR2", System.pid()], stderr_to_stdout: true)
-      assert_receive {:DOWN, ^ref, :process, ^editor, :killed}, 1000
+      assert_receive {:DOWN, ^ref, :process, ^editor, :killed}
       assert Process.alive?(watchdog)
 
       GenServer.stop(watchdog)

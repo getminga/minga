@@ -289,7 +289,7 @@ defmodule Minga.Test.HeadlessPort do
   Returns `:ok` or `{:error, :timeout}`.
   """
   @spec await_frame(GenServer.server(), timeout()) :: :ok | {:error, :timeout}
-  def await_frame(server, timeout \\ 1000) do
+  def await_frame(server, timeout \\ Application.fetch_env!(:ex_unit, :assert_receive_timeout)) do
     case server |> prepare_await() |> collect_frame(timeout) do
       {:ok, _snapshot} -> :ok
       {:error, :timeout} = error -> error
@@ -317,7 +317,7 @@ defmodule Minga.Test.HeadlessPort do
   process's mailbox, not in the HeadlessPort's mutable grid.
   """
   @spec collect_frame(reference(), timeout()) :: {:ok, screen()} | {:error, :timeout}
-  def collect_frame(ref, timeout \\ 5_000) do
+  def collect_frame(ref, timeout \\ Application.fetch_env!(:ex_unit, :assert_receive_timeout)) do
     receive do
       {:frame_ready, ^ref, snapshot} -> {:ok, snapshot}
     after

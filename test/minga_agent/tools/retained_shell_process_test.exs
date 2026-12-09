@@ -77,7 +77,7 @@ defmodule MingaAgent.Tools.RetainedShellProcessTest do
     assert ProcessTreeSignal.await_closed(signal) == ""
     FifoGate.release(gate)
 
-    assert {:ok, %Output{capture: :complete} = output} = Task.await(task)
+    assert {:ok, %Output{capture: :complete} = output} = Task.await(task, wait_timeout())
     assert fetch_all(ctx, output.reference, :ok) == "headtail"
   end
 
@@ -193,7 +193,7 @@ defmodule MingaAgent.Tools.RetainedShellProcessTest do
     send(store, :release_append)
 
     assert {:error, %Output{capture: {:incomplete, :capture_byte_limit}} = output} =
-             Task.await(task)
+             Task.await(task, wait_timeout())
 
     assert output.reference.bytes > 0
 
@@ -226,7 +226,7 @@ defmodule MingaAgent.Tools.RetainedShellProcessTest do
     # The producer is held at the gate, so this output arrived while it was still running.
     assert_receive {:chunk, "early\n"}
     FifoGate.release(gate)
-    assert {:ok, output} = Task.await(task)
+    assert {:ok, output} = Task.await(task, wait_timeout())
     assert output.view == "early\nlate\n"
     assert fetch_all(ctx, output.reference) == "early\nlate\n"
   end
@@ -256,7 +256,7 @@ defmodule MingaAgent.Tools.RetainedShellProcessTest do
     # The producer closed its output and is held at the gate, so the capture cannot have ended.
     assert Task.yield(task, 0) == nil
     FifoGate.release(gate)
-    assert {:ok, output} = Task.await(task)
+    assert {:ok, output} = Task.await(task, wait_timeout())
     assert output.view == "before eof\n\n[exit code: 42]"
     assert fetch_all(ctx, output.reference) == "before eof\n"
   end
@@ -336,7 +336,7 @@ defmodule MingaAgent.Tools.RetainedShellProcessTest do
     send(store, :release_append)
 
     assert {:error, %Output{capture: {:incomplete, :capture_failed}} = output} =
-             Task.await(task)
+             Task.await(task, wait_timeout())
 
     assert output.reference.bytes > 0
     assert output.view =~ "output_reader"
@@ -415,4 +415,6 @@ defmodule MingaAgent.Tools.RetainedShellProcessTest do
       0 -> acc |> Enum.reverse() |> IO.iodata_to_binary()
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

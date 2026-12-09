@@ -12,28 +12,26 @@ defmodule MingaAgent.Session.TaskTurnTest do
     {session, launch} = start_session(path, [first, next])
     request = Session.request_task_prompt(session, "First goal for note.txt", "handle", launch)
     assert {:reply, :ok} = :gen_server.receive_response(request, 5_000)
-    assert_receive {:task_turn_accepted, ^session, "handle", id}, 5_000
-    assert_receive {:scripted_provider_prompt, provider, "First goal for note.txt"}, 5_000
+    assert_receive {:task_turn_accepted, ^session, "handle", id}
+    assert_receive {:scripted_provider_prompt, provider, "First goal for note.txt"}
     assert {:queued, :follow_up} = Session.queue_follow_up(session, "Other goal for note.txt")
     ScriptedProvider.continue(provider)
 
     assert_receive {:task_turn_completed, ^session, "handle", ^id,
-                    {:done, "Original turn", [], %{passed: 0, failed: 0, observations: []}, false}},
-                   5_000
+                    {:done, "Original turn", [], %{passed: 0, failed: 0, observations: []}, false}}
 
-    assert_receive {:scripted_provider_prompt, ^provider, "Other goal for note.txt"}, 5_000
+    assert_receive {:scripted_provider_prompt, ^provider, "Other goal for note.txt"}
   end
 
   test "stopping the exact admitted turn keeps its receipt stopped", %{tmp_dir: path} do
     {session, launch} = start_session(path, [[start(), :wait_for_abort]])
     request = Session.request_task_prompt(session, "Edit note.txt", "handle", launch)
     assert {:reply, :ok} = :gen_server.receive_response(request, 5_000)
-    assert_receive {:task_turn_accepted, ^session, "handle", id}, 5_000
+    assert_receive {:task_turn_accepted, ^session, "handle", id}
     assert :ok = Session.stop_turn(session, {Session.session_id(session), id})
 
     assert_receive {:task_turn_completed, ^session, "handle", ^id,
-                    {:stopped, "The task was stopped.", false}},
-                   5_000
+                    {:stopped, "The task was stopped.", false}}
   end
 
   @tag capture_log: true
@@ -43,13 +41,12 @@ defmodule MingaAgent.Session.TaskTurnTest do
     {session, launch} = start_session(path, [[start(), :wait_for_continue, :crash]])
     request = Session.request_task_prompt(session, "Edit note.txt", "handle", launch)
     assert {:reply, :ok} = :gen_server.receive_response(request, 5_000)
-    assert_receive {:task_turn_accepted, ^session, "handle", id}, 5_000
-    assert_receive {:scripted_provider_prompt, provider, "Edit note.txt"}, 5_000
+    assert_receive {:task_turn_accepted, ^session, "handle", id}
+    assert_receive {:scripted_provider_prompt, provider, "Edit note.txt"}
     ScriptedProvider.continue(provider)
 
     assert_receive {:task_turn_completed, ^session, "handle", ^id,
-                    {:failed, "Agent provider crashed", false}},
-                   5_000
+                    {:failed, "Agent provider crashed", false}}
   end
 
   test "replacing the conversation retires its admitted receipt without waiting for another turn",
@@ -57,13 +54,12 @@ defmodule MingaAgent.Session.TaskTurnTest do
     {session, launch} = start_session(path, [[start(), :wait_for_continue]])
     request = Session.request_task_prompt(session, "Read note.txt", "handle", launch)
     assert {:reply, :ok} = :gen_server.receive_response(request, 5_000)
-    assert_receive {:task_turn_accepted, ^session, "handle", id}, 5_000
+    assert_receive {:task_turn_accepted, ^session, "handle", id}
 
     assert :ok = Session.new_session(session)
 
     assert_receive {:task_turn_completed, ^session, "handle", ^id,
-                    {:stopped, "The conversation was replaced.", false}},
-                   5_000
+                    {:stopped, "The conversation was replaced.", false}}
   end
 
   test "a different checkout cannot send to an otherwise ready session", %{tmp_dir: path} do

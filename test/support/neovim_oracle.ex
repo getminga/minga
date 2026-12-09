@@ -63,12 +63,10 @@ defmodule Minga.Test.NeovimOracle do
 
   @oracle_path Path.expand("../conformance/oracle.lua", __DIR__)
 
-  @default_timeout 15_000
-
   @doc "Runs all scenarios in one Neovim invocation and returns results keyed by scenario name."
   @spec run([scenario()]) :: {:ok, %{String.t() => result()}} | {:error, error()}
   def run(scenarios) when is_list(scenarios) do
-    run(scenarios, @default_timeout)
+    run(scenarios, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
   end
 
   @doc false

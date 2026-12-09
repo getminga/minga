@@ -91,8 +91,8 @@ defmodule MingaEditor.Renderer.CompositionTest do
       first_task = Task.async(fn -> build.("Task First") end)
       second_task = Task.async(fn -> build.("Task Second") end)
 
-      {_, [%Span{font_id: 1}], task_first_registry} = Task.await(first_task)
-      {_, [%Span{font_id: 1}], task_second_registry} = Task.await(second_task)
+      {_, [%Span{font_id: 1}], task_first_registry} = Task.await(first_task, wait_timeout())
+      {_, [%Span{font_id: 1}], task_second_registry} = Task.await(second_task, wait_timeout())
 
       assert FontRegistry.pending_registrations(first_registry) == [{1, "First"}]
       assert FontRegistry.pending_registrations(second_registry) == [{1, "Second"}]
@@ -274,4 +274,6 @@ defmodule MingaEditor.Renderer.CompositionTest do
       end
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -23,7 +23,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   alias MingaAgent.ToolApproval.Target
   alias ReqLLM.StreamChunk
 
-  @timeout 5_000
   @source {:extension, :prefix_authority_fixture}
 
   setup do
@@ -51,11 +50,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert {:ok, %{role: :driver}} =
              RemoteAPI.attach(id, token, self(), role: :driver, questions?: true)
 
-    assert_receive {:agent_question_attachment, ^session, original_receipt}, @timeout
+    assert_receive {:agent_question_attachment, ^session, original_receipt}
 
     assert :ok = RemoteAPI.send_prompt(id, token, self(), "Clarify remotely")
-    assert_receive {:transport_request, 1, _, _}, @timeout
-    assert_receive {:agent_event, ^session, {:question_requested, target, question}}, @timeout
+    assert_receive {:transport_request, 1, _, _}
+    assert_receive {:agent_event, ^session, {:question_requested, target, question}}
 
     driver = self()
 
@@ -88,7 +87,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
         :ok
       end)
 
-    assert :ok = Task.await(viewer)
+    assert :ok = Task.await(viewer, wait_timeout())
     assert {:ok, {^target, ^question}} = RemoteAPI.pending_question(id, token)
 
     assert {:error, :not_driver} =
@@ -112,7 +111,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert {:ok, %{role: :driver, snapshot: %{pending_question: {^target, ^question}}}} =
              RemoteAPI.attach(id, token, self(), role: :driver, questions?: true)
 
-    assert_receive {:agent_question_attachment, ^session, current_receipt}, @timeout
+    assert_receive {:agent_question_attachment, ^session, current_receipt}
 
     assert {:error, :not_driver} =
              RemoteAPI.respond_to_question(id, token, {driver, original_receipt}, target, :cancel)
@@ -120,7 +119,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok =
              RemoteAPI.respond_to_question(id, token, {driver, current_receipt}, target, :cancel)
 
-    assert_receive {:transport_request, 2, messages, _}, @timeout
+    assert_receive {:transport_request, 2, messages, _}
 
     assert [%{tool_call_id: "remote-question"} = result] =
              Enum.filter(messages, &(&1.role == :tool))
@@ -143,8 +142,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.send_prompt(session, "write once")
 
     assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{target: %Target{} = approval_target}}},
-                   @timeout
+                    {:approval_pending, %Public{target: %Target{} = approval_target}}}
 
     assert {:ok, _} =
              Options.set(context.options_name, :agent_tool_permissions, %{"prefix_write" => :deny})
@@ -203,7 +201,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       )
 
     assert :ok = Session.send_prompt(session, "write once")
-    assert_receive {:before_start, worker}, @timeout
+    assert_receive {:before_start, worker}
     record = Session.session_id(session)
 
     assert {:ok, checkpoint} =
@@ -221,12 +219,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = ToolRegistry.unregister_source(context.registry, @source)
     send(worker, :continue_start)
 
-    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}}
 
     await_idle(session)
     assert Session.editor_snapshot(session).error == nil
-    assert_receive {:transport_request, 2, continued, _options}, @timeout
+    assert_receive {:transport_request, 2, continued, _options}
     assert Enum.take(continued, length(frozen)) == frozen
     assert Session.session_id(session) == record
 
@@ -235,7 +232,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert saved.continuation.prefixes == checkpoint.continuation.prefixes
     assert Enum.take(saved.continuation.messages, length(frozen)) == frozen
-    assert_receive {:transport_request, 1, _messages, _options}, @timeout
+    assert_receive {:transport_request, 1, _messages, _options}
     assert saved_tool_result(context, session).metadata.is_error == true
     refute_received :callback_built
     refute File.exists?(target(context))
@@ -262,8 +259,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.send_prompt(session, "write once")
 
     assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{target: %Target{} = approval_target}}},
-                   @timeout
+                    {:approval_pending, %Public{target: %Target{} = approval_target}}}
 
     install_write_tool(context, "replacement\n")
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
@@ -279,7 +275,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     before_start_barrier()
     session = start_session(context)
     assert :ok = Session.send_prompt(session, "write once")
-    assert_receive {:before_start, worker}, @timeout
+    assert_receive {:before_start, worker}
 
     assert {:ok, _} =
              Options.set(context.options_name, :agent_tool_permissions, %{"prefix_write" => :deny})
@@ -331,7 +327,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     session = start_session(context)
     assert :ok = Session.send_prompt(session, "write once")
-    assert_receive {:callback_started, worker}, @timeout
+    assert_receive {:callback_started, worker}
     assert :ok = ToolRegistry.unregister_source(context.registry, @source)
 
     assert {:ok, _} =
@@ -359,8 +355,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     await_done(session)
     assert File.read!(target(context)) == "written\n"
 
-    assert_receive {:second_start, {:returned, _state, {:error, {:tool_refused, _reason}}}},
-                   @timeout
+    assert_receive {:second_start, {:returned, _state, {:error, {:tool_refused, _reason}}}}
 
     assert saved_tool_result(context, session).metadata.is_error == false
   end
@@ -371,7 +366,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     before_start_barrier()
     session = start_session(context)
     assert :ok = Session.send_prompt(session, "write once")
-    assert_receive {:before_start, worker}, @timeout
+    assert_receive {:before_start, worker}
     assert {:error, :request_active} = Session.activate_skill(session, "selected")
     # A model switch while busy is accepted and queued (see ModelSwitchSessionTest).
     selection = Session.editor_snapshot(session).model_selection
@@ -394,14 +389,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     replace_advice_result()
     session = start_session(context)
     assert :ok = Session.send_prompt(session, "write")
-    assert_receive {:before_start, worker}, @timeout
+    assert_receive {:before_start, worker}
     directory = SessionStore.sessions_dir(context.store_dir)
     backup = directory <> ".saved"
     assert :ok = File.rename(directory, backup)
     File.write!(directory, "blocked fixture directory")
     send(worker, :continue_start)
-    assert_receive {:inner_result, {:returned, _state, {:storage_error, _reason}}}, @timeout
-    assert_receive {:agent_event, ^session, {:error, _message}}, @timeout
+    assert_receive {:inner_result, {:returned, _state, {:storage_error, _reason}}}
+    assert_receive {:agent_event, ^session, {:error, _message}}
     assert :ok = File.rm(directory)
     assert :ok = File.rename(backup, directory)
     refute_received :callback_built
@@ -435,12 +430,12 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     replace_advice_result()
     session = start_session(context)
     assert :ok = Session.send_prompt(session, "write")
-    assert_receive {:callback_started, worker}, @timeout
+    assert_receive {:callback_started, worker}
     assert {:ok, store} = Session.artifact_store(session)
     assert :ok = GenServer.stop(store, :normal)
     send(worker, :settle)
-    assert_receive {:inner_result, {:returned, _state, {:storage_error, _reason}}}, @timeout
-    assert_receive {:agent_event, ^session, {:error, _message}}, @timeout
+    assert_receive {:inner_result, {:returned, _state, {:storage_error, _reason}}}
+    assert_receive {:agent_event, ^session, {:error, _message}}
     assert File.read!(target(context)) == "admitted\n"
     assert is_binary(Session.editor_snapshot(session).error)
     assert saved_tool_result(context, session) == nil
@@ -495,8 +490,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.send_prompt(session, "write")
 
     assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{target: %Target{} = approval_target}}},
-                   @timeout
+                    {:approval_pending, %Public{target: %Target{} = approval_target}}}
 
     refute File.exists?(target(context))
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
@@ -518,8 +512,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.send_prompt(session, "read")
 
     assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{target: %Target{} = approval_target}}},
-                   @timeout
+                    {:approval_pending, %Public{target: %Target{} = approval_target}}}
 
     assert :ok = Session.respond_to_approval(session, approval_target, :reject)
     await_done(session, "read_file")
@@ -570,7 +563,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
                authored
              )
 
-    assert_receive {:transport_request, 1, messages, _}, @timeout
+    assert_receive {:transport_request, 1, messages, _}
     appended = "\n\nFile snapshot: output.txt\n" <> captured
 
     assert Enum.any?(messages, fn
@@ -643,7 +636,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       )
 
     request = Session.request_composer_send(session, :prompt, "Prepared prompt of unknown origin")
-    assert {:reply, {:sent, _queue_target}} = :gen_server.wait_response(request, @timeout)
+    assert {:reply, {:sent, _queue_target}} = :gen_server.wait_response(request, wait_timeout())
 
     await_done(session, "read_file")
 
@@ -753,19 +746,17 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     request =
       Session.request_task_prompt(session, "Run the disposable note.txt check", "mcp", launch)
 
-    assert {:reply, :ok} = :gen_server.receive_response(request, @timeout)
-    assert_receive {:task_turn_accepted, ^session, "mcp", id}, @timeout
+    assert {:reply, :ok} = :gen_server.receive_response(request, wait_timeout())
+    assert_receive {:task_turn_accepted, ^session, "mcp", id}
 
-    assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: target}}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: target}}}
 
     assert :ok = Session.respond_to_approval(session, target, :approve)
 
     assert_receive {:task_turn_completed, ^session, "mcp", ^id,
                     {:done, _model_text, [%{name: "shell", result: preview}],
                      %{passed: 0, failed: 1, observations: [%{outcome: :failed, exit_code: 42}]},
-                     true}},
-                   @timeout
+                     true}}
 
     refute preview =~ "[exit code: 42]"
   end
@@ -789,9 +780,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
         request = Session.request_task_prompt(session, "Read only note.txt", "mcp", launch)
 
         assert_receive {:trace, ^session, :send,
-                        {:"$gen_call", _, {:admit_payload, :critical, _, :user_message, _, _}},
-                        _},
-                       @timeout
+                        {:"$gen_call", _, {:admit_payload, :critical, _, :user_message, _, _}}, _}
 
         File.rename!(context.project, context.project <> "-original")
         File.mkdir!(context.project)
@@ -802,9 +791,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
         :ok = :sys.resume(journal)
       end
 
-    assert {:reply, {:error, :project_mismatch}} = :gen_server.receive_response(request, @timeout)
-    assert_receive {:task_turn_accepted, ^session, "mcp", id}, @timeout
-    assert_receive {:task_turn_completed, ^session, "mcp", ^id, {:failed, _, _}}, @timeout
+    assert {:reply, {:error, :project_mismatch}} =
+             :gen_server.receive_response(request, wait_timeout())
+
+    assert_receive {:task_turn_accepted, ^session, "mcp", id}
+    assert_receive {:task_turn_completed, ^session, "mcp", ^id, {:failed, _, _}}
     refute_received {:transport_request, _, _, _}
   end
 
@@ -847,7 +838,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       assert Session.get_provider(session) == before
       refute read_only_line?(session)
       # The Editor learns that this conversation continues, so it stops showing a read-only card.
-      assert_receive {:agent_event, ^session, :conversation_continues}, @timeout
+      assert_receive {:agent_event, ^session, :conversation_continues}
 
       assert :ok = Session.send_prompt(session, "read lib/other.ex")
       await_done(session, "read_file")
@@ -891,7 +882,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
           "#{Minga.Project.collapse_home(context.folder)}."
 
       assert Enum.count(system_lines(session), &(&1 == line)) == 1
-      assert_receive {:agent_event, ^session, {:conversation_read_only, ^line}}, @timeout
+      assert_receive {:agent_event, ^session, {:conversation_read_only, ^line}}
 
       # The session's provider is the one it had, in the place it had, with the view it had.
       assert Session.get_provider(session) == provider
@@ -963,13 +954,13 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
         "This conversation can only be read here. Start a new conversation, or restore it in " <>
           "#{Minga.Project.collapse_home(context.folder)}."
 
-      assert_receive {:agent_event, ^session, {:conversation_read_only, ^line}}, @timeout
+      assert_receive {:agent_event, ^session, {:conversation_read_only, ^line}}
       state = editor_state_showing(session)
 
       for command <- ["/compact", "/continue"] do
         # The command is handled: the Editor has no error to publish, and the conversation shows its card again.
         assert {:ok, ^state} = MingaEditor.Agent.SlashCommand.execute(state, command)
-        assert_receive {:agent_event, ^session, {:conversation_read_only, ^line}}, @timeout
+        assert_receive {:agent_event, ^session, {:conversation_read_only, ^line}}
       end
 
       # The line is in the transcript once, nothing was compacted or continued, and no request reached the model.
@@ -1178,7 +1169,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       line = MingaAgent.WorkingFolder.refusal({:unavailable, {:gone, :folder, context.folder}})
       assert line =~ "can only be read: its folder is gone."
       assert Enum.count(system_lines(session), &(&1 == line)) == 1
-      assert_receive {:agent_event, ^session, {:conversation_read_only, ^line}}, @timeout
+      assert_receive {:agent_event, ^session, {:conversation_read_only, ^line}}
       assert {:error, {:conversation_read_only, ^line}} = Session.send_prompt(session, "continue")
 
       send(session, :save_session)
@@ -1244,8 +1235,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert_receive {:agent_event, ^session,
                     {:approval_pending,
-                     %Public{target: %Target{} = approval_target, preview: preview}}},
-                   @timeout
+                     %Public{target: %Target{} = approval_target, preview: preview}}}
 
     assert "cwd: #{context.project}" in preview.lines
     refute Enum.any?(preview.lines, &(&1 =~ elsewhere))
@@ -1313,15 +1303,13 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert_receive {:agent_event, ^session,
                     {:approval_pending,
-                     %Public{target: %Target{tool_call_id: "first-call"} = first_target}}},
-                   @timeout
+                     %Public{target: %Target{tool_call_id: "first-call"} = first_target}}}
 
     assert :ok = Session.respond_to_approval(session, first_target, :approve)
 
     assert_receive {:agent_event, ^session,
                     {:approval_pending,
-                     %Public{target: %Target{tool_call_id: "prefix-call"} = second_target}}},
-                   @timeout
+                     %Public{target: %Target{tool_call_id: "prefix-call"} = second_target}}}
 
     assert second_target.session_id == first_target.session_id
     assert second_target.request_id == first_target.request_id
@@ -1378,36 +1366,32 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert_receive {:agent_event, ^session,
                     {:tool_started,
-                     %Event.ToolStart{name: "prefix_write", args: %{"path" => "effect.txt"}}}},
-                   @timeout
+                     %Event.ToolStart{name: "prefix_write", args: %{"path" => "effect.txt"}}}}
 
     assert_receive {:agent_event, ^session,
                     {:approval_pending,
                      %Public{
                        target: %Target{tool_call_id: "prefix-call"} = approval_target,
                        args: %{"path" => "effect.txt"}
-                     }}},
-                   @timeout
+                     }}}
 
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
 
-    assert_receive {:agent_event, ^session, {:approval_resolved, ^approval_target, :approve}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:approval_resolved, ^approval_target, :approve}}
 
-    assert_receive :callback_built, @timeout
+    assert_receive :callback_built
 
-    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}}
 
     assert File.read!(target(context)) == "written\n"
-    assert_receive {:reuse_group_request, 2, second_group_messages}, @timeout
+    assert_receive {:reuse_group_request, 2, second_group_messages}
 
     assert Enum.any?(second_group_messages, fn
              %{role: :tool, tool_call_id: "prefix-call", metadata: %{is_error: false}} -> true
              _ -> false
            end)
 
-    assert_receive {:agent_event, ^session, {:error, message}}, @timeout
+    assert_receive {:agent_event, ^session, {:error, message}}
     assert Session.editor_snapshot(session).error == message
     assert Session.editor_snapshot(session).status == :error
     assert Session.editor_snapshot(session).pending_approval == nil
@@ -1476,7 +1460,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
         provider_opts: [
           config:
             approval_config(context,
-              approval_timeout_ms: @timeout,
+              approval_timeout_ms: wait_timeout(),
               tool_call_timeout_ms: tool_timeout
             )
         ],
@@ -1489,8 +1473,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.send_prompt(session, "write")
 
     assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{target: %Target{} = approval_target}}},
-                   @timeout
+                    {:approval_pending, %Public{target: %Target{} = approval_target}}}
 
     Process.send_after(self(), :approval_held_past_tool_deadline, tool_timeout + 1)
     assert_receive :approval_held_past_tool_deadline
@@ -1500,11 +1483,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     refute_received {:allowed_started, _worker, _prior_result}
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
 
-    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}}
 
     assert File.read!(target(context)) == "written\n"
-    assert_receive {:allowed_started, worker, {:ok, "written\n"}}, @timeout
+    assert_receive {:allowed_started, worker, {:ok, "written\n"}}
     refute File.exists?(Path.join(context.project, "allowed.txt"))
     send(worker, :settle)
     await_done(session, "allowed_write")
@@ -1547,7 +1529,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       )
 
     assert :ok = Session.send_prompt(session, "write")
-    assert_receive {:allowed_started, worker}, @timeout
+    assert_receive {:allowed_started, worker}
 
     assert_receive {:agent_event, ^session,
                     {:tool_ended,
@@ -1556,8 +1538,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
                        result: result,
                        outcome: :error,
                        reason: :approval_timeout
-                     }}},
-                   @timeout
+                     }}}
 
     assert result =~ "approval timed out"
 
@@ -1658,13 +1639,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = :sys.install(session, {debug, 0})
     assert :ok = Session.send_prompt(session, "write")
 
-    assert_receive {:completion_attempt, 1, request_id, checkpoint_id, "prefix-call", result},
-                   @timeout
+    assert_receive {:completion_attempt, 1, request_id, checkpoint_id, "prefix-call", result}
 
-    assert_receive {:completion_attempt, 2, ^request_id, ^checkpoint_id, "prefix-call", ^result},
-                   @timeout
+    assert_receive {:completion_attempt, 2, ^request_id, ^checkpoint_id, "prefix-call", ^result}
 
-    assert_receive {:after_timeout, continuation_worker}, @timeout
+    assert_receive {:after_timeout, continuation_worker}
     target = Target.new(Session.session_id(session), request_id, "prefix-call")
     assert Session.editor_snapshot(session).pending_approval == nil
     assert result.metadata.tool_outcome == :error
@@ -1681,8 +1660,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
                        reason: :approval_timeout,
                        output: ^output,
                        is_error: true
-                     }}},
-                   @timeout
+                     }}}
 
     refute_received {:agent_event, ^session, {:approval_resolved, ^target, :reject}}
 
@@ -1706,11 +1684,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     session = start_session(context)
     assert :ok = Session.send_prompt(session, "write")
 
-    assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: target}}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: target}}}
 
     assert :ok = Session.abort(session)
-    assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :interrupted}}, @timeout
+    assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :interrupted}}
     assert Session.editor_snapshot(session).pending_approval == nil
     assert {:error, _stale} = Session.respond_to_approval(session, target, :approve)
 
@@ -1757,14 +1734,13 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert :ok = Session.send_prompt(session, "write three files")
 
-    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}}
 
-    assert_receive {:blocked_started, worker}, @timeout
+    assert_receive {:blocked_started, worker}
     worker_ref = Process.monitor(worker)
 
     assert :ok = Session.abort(session)
-    assert_receive {:DOWN, ^worker_ref, :process, ^worker, _reason}, @timeout
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker, _reason}
 
     assert {:ok, saved} =
              SessionStore.load(Session.session_id(session), context.store_dir,
@@ -1801,7 +1777,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       )
 
     assert :ok = Session.send_prompt(session, "write")
-    assert_receive {:agent_event, ^session, {:approval_pending, %Public{}}}, @timeout
+    assert_receive {:agent_event, ^session, {:approval_pending, %Public{}}}
 
     assert_receive {:agent_event, ^session,
                     {:tool_ended,
@@ -1809,8 +1785,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
                        name: "prefix_write",
                        outcome: :error,
                        reason: :approval_timeout
-                     }}},
-                   @timeout
+                     }}}
 
     refute File.exists?(target(context))
   end
@@ -1848,9 +1823,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert :ok = Session.send_prompt(session, "read")
 
-    assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{target: approval_target}}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: approval_target}}}
 
     refute_received :gated_read_ran
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
@@ -1882,8 +1855,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.send_prompt(session, "write")
 
     assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{target: %Target{} = approval_target}}},
-                   @timeout
+                    {:approval_pending, %Public{target: %Target{} = approval_target}}}
 
     # Model order: the later write has neither run nor ended while approval is pending.
     refute_received {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "allowed_write"}}}
@@ -1892,8 +1864,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     refute File.exists?(target(context))
     assert :ok = Session.respond_to_approval(session, approval_target, :reject)
 
-    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: first_finished}}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: first_finished}}}
 
     assert first_finished == "prefix_write"
     await_done(session, "allowed_write")
@@ -1938,7 +1909,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     session = start_session(context, provider_opts: [tools: [tool]])
     assert :ok = Session.send_prompt(session, "write")
     await_done(session)
-    assert_receive {:normalized_arguments, %{path: "effect.txt", label: "normalized"}}, @timeout
+    assert_receive {:normalized_arguments, %{path: "effect.txt", label: "normalized"}}
     assert File.read!(target(context)) == "normalized"
     assert saved_tool_result(context, session).metadata.is_error == false
   end
@@ -2014,8 +1985,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert :ok = Session.send_prompt(session, "Rename all three files")
 
-    assert_receive {:agent_event, ^session, {:tool_waiting_for_save, "rename", "b-wait.txt"}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:tool_waiting_for_save, "rename", "b-wait.txt"}}
 
     assert File.read!(first) == "new\n"
     assert File.read!(waiting) == "old\n"
@@ -2062,7 +2032,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     session = start_session(context, tool_calls: [{"write_file", args, "file-in-flight"}])
     assert :ok = Session.send_prompt(session, "Write the file")
-    assert_receive {:local_save_before_commit, ^buffer, _temporary, _destination}, @timeout
+    assert_receive {:local_save_before_commit, ^buffer, _temporary, _destination}
     assert File.read!(file) == "before\n"
 
     trace = {MingaAgent.Session.LiveEffects, :settle_claimed, 1}
@@ -2074,12 +2044,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       stop = Session.request_stop_turn(session, target)
 
       assert_receive {:trace, ^session, :call,
-                      {MingaAgent.Session.LiveEffects, :settle_claimed, [_]}},
-                     @timeout
+                      {MingaAgent.Session.LiveEffects, :settle_claimed, [_]}}
 
       assert :timeout = :gen_server.wait_response(stop, 0)
       send(buffer, :continue_local_save_commit)
-      assert {:reply, :ok} = :gen_server.wait_response(stop, @timeout)
+      assert {:reply, :ok} = :gen_server.wait_response(stop, wait_timeout())
       assert File.read!(file) == "after\n"
       result = saved_tool_result(context, session, "file-in-flight")
       assert result.metadata.minga_effect_status == :partially_executed
@@ -2112,7 +2081,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     session = start_session(context, tool_calls: [{"write_file", args, "lost-owner"}])
     assert :ok = Session.send_prompt(session, "Write the file")
-    assert_receive {:local_save_before_commit, ^buffer, _, _}, @timeout
+    assert_receive {:local_save_before_commit, ^buffer, _, _}
     assert %{stop_target: target} = Session.editor_snapshot(session)
     trace = {MingaAgent.Session.LiveEffects, :settle_claimed, 1}
     :erlang.trace(session, true, [:call])
@@ -2122,11 +2091,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       stop = Session.request_stop_turn(session, target)
 
       assert_receive {:trace, ^session, :call,
-                      {MingaAgent.Session.LiveEffects, :settle_claimed, [_]}},
-                     @timeout
+                      {MingaAgent.Session.LiveEffects, :settle_claimed, [_]}}
 
       Process.exit(buffer, :kill)
-      assert {:reply, :ok} = :gen_server.wait_response(stop, @timeout)
+      assert {:reply, :ok} = :gen_server.wait_response(stop, wait_timeout())
 
       result = saved_tool_result(context, session, "lost-owner")
       assert result.metadata.minga_effect_status == :indeterminate
@@ -2160,7 +2128,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     session = start_session(context, tool_calls: [{"write_file", args, "vanished-owner"}])
     assert :ok = Session.send_prompt(session, "Write the file")
-    assert_receive {:local_save_before_commit, ^buffer, _, _}, @timeout
+    assert_receive {:local_save_before_commit, ^buffer, _, _}
     Process.exit(buffer, :kill)
     await_idle(session)
 
@@ -2212,10 +2180,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       )
 
     assert :ok = Session.send_prompt(session, "Write this file")
-    assert_receive {:written_before_exit, worker}, @timeout
+    assert_receive {:written_before_exit, worker}
     assert File.read!(file) == "committed\n"
     Process.exit(worker, :kill)
-    assert_receive {:agent_event, ^session, {:error, _message}}, @timeout
+    assert_receive {:agent_event, ^session, {:error, _message}}
 
     _snapshot = Session.editor_snapshot(session)
 
@@ -2268,11 +2236,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.send_prompt(session, "draft\n")
 
     assert_receive {:agent_event, ^session,
-                    {:tool_ended, %Event.ToolEnd{name: "write_file", is_error: false}}},
-                   15_000
+                    {:tool_ended, %Event.ToolEnd{name: "write_file", is_error: false}}}
 
-    assert_receive :file_written_round_waiting, @timeout
-    assert_receive {:mutation_completion, completion}, @timeout
+    assert_receive :file_written_round_waiting
+    assert_receive {:mutation_completion, completion}
     backup = context.store_dir <> ".replay-backup"
     File.rename!(context.store_dir, backup)
 
@@ -2321,7 +2288,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       {:agent_event, ^reopened, :messages_changed} ->
         flunk("restored transcript was published before its connection target")
     after
-      @timeout -> flunk("restored connection target was not published")
+      wait_timeout() -> flunk("restored connection target was not published")
     end
 
     assert {:tool_call, %ToolCall{status: :complete, source: ^expected_source}} =
@@ -2396,13 +2363,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
                            name: "write_file",
                            tool_call_id: "reused",
                            invocation_key: {request, checkpoint, "reused"} = key
-                         }}},
-                       @timeout
+                         }}}
 
         assert is_binary(request) and is_binary(checkpoint)
 
-        assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: approval}}},
-                       @timeout
+        assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: approval}}}
 
         assert {:snapshot, snapshot} = Session.transcript_since(session, :snapshot)
 
@@ -2424,8 +2389,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
                            outcome: :complete,
                            result: result,
                            output: output
-                         }}},
-                       @timeout
+                         }}}
 
         await_idle(session)
         source = %{identity: key, path: path}
@@ -2522,10 +2486,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     before_start_barrier()
     session = start_session(context)
     assert :ok = Session.send_prompt(session, "write once")
-    assert_receive {:before_start, worker}, @timeout
+    assert_receive {:before_start, worker}
     gate = install_registry_barrier(context.registry, 2)
     send(worker, :continue_start)
-    assert_receive {:registry_gate, registry_pid, ^gate}, @timeout
+    assert_receive {:registry_gate, registry_pid, ^gate}
     publication.()
     send(registry_pid, {:release_gate, gate})
     await_done(session)
@@ -2582,7 +2546,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     session = start_session(context, tool_call?: false, provider_opts: provider_opts)
     assert :ok = Session.send_prompt(session, prompt)
-    assert_receive {:transport_request, 1, _messages, _options}, @timeout
+    assert_receive {:transport_request, 1, _messages, _options}
     await_idle(session)
     record = Session.session_id(session)
     assert :ok = stop_supervised!({:session, context.suffix})
@@ -2715,4 +2679,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       fields
     )
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

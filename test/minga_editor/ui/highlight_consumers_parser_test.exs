@@ -19,8 +19,6 @@ defmodule MingaEditor.UI.HighlightConsumersParserTest do
   @moduletag :parser_binary
   @moduletag timeout: 60_000
 
-  @timeout 10_000
-
   setup do
     server = Module.concat(__MODULE__, "Parser#{System.unique_integer([:positive])}")
     start_supervised!({Minga.Parser.Pool, name: server})
@@ -33,14 +31,14 @@ defmodule MingaEditor.UI.HighlightConsumersParserTest do
       Manager.highlight_source(
         language,
         source,
-        Keyword.merge(opts, server: server, timeout: @timeout)
+        Keyword.merge(opts, server: server, timeout: wait_timeout())
       )
     end
   end
 
   defp parsed(server, language, source) do
     {:ok, names, result} =
-      Manager.highlight_source(language, source, server: server, timeout: @timeout)
+      Manager.highlight_source(language, source, server: server, timeout: wait_timeout())
 
     Highlight.new() |> Highlight.put_names(names) |> Highlight.put_snippet_lines(result)
   end
@@ -54,7 +52,7 @@ defmodule MingaEditor.UI.HighlightConsumersParserTest do
     lines =
       markdown
       |> Markdown.parse()
-      |> SyntaxHighlight.enhance(theme, highlighter: highlighter, timeout: @timeout)
+      |> SyntaxHighlight.enhance(theme, highlighter: highlighter, timeout: wait_timeout())
 
     colored =
       for {segments, :code} <- lines,
@@ -118,7 +116,7 @@ defmodule MingaEditor.UI.HighlightConsumersParserTest do
     """
 
     {:ok, names, result} =
-      Manager.highlight_source("elixir", source, server: server, timeout: @timeout)
+      Manager.highlight_source("elixir", source, server: server, timeout: wait_timeout())
 
     hl =
       theme
@@ -169,4 +167,6 @@ defmodule MingaEditor.UI.HighlightConsumersParserTest do
       if index < tuple_size(lines), do: elem(lines, index)
     end)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

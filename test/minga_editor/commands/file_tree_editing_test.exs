@@ -627,7 +627,7 @@ defmodule MingaEditor.Commands.FileTreeEditingTest do
         |> select_entry("original")
 
       pending = Commands.FileTree.duplicate(state)
-      assert_receive {:copy_started, worker}, 2_000
+      assert_receive {:copy_started, worker}
       refute File.exists?(Path.join(destination, "alpha.txt"))
 
       busy = Commands.FileTree.duplicate(pending)

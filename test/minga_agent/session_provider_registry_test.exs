@@ -137,9 +137,7 @@ defmodule MingaAgent.SessionProviderRegistryTest do
     GenServer.stop(provider, :normal)
     assert_receive {:DOWN, ^provider_ref, :process, ^provider, :normal}
 
-    assert_receive {:agent_event, ^session,
-                    {:error, "Agent provider crashed. Retrying in " <> _}},
-                   1_000
+    assert_receive {:agent_event, ^session, {:error, "Agent provider crashed. Retrying in " <> _}}
 
     {_timer_ref, token} = ProviderLifecycle.retry_timer(:sys.get_state(session).provider)
     assert :ok = ProviderRegistry.unregister_source(source)

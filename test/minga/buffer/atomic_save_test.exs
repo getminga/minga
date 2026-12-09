@@ -9,7 +9,6 @@ defmodule Minga.Buffer.AtomicSaveTest do
   alias Minga.Buffer.Process, as: BufferProcess
 
   @moduletag :tmp_dir
-  @acknowledgement_timeout 2_000
   @original <<0, 1, 2, "previous bytes">>
 
   for stage <- [:open, :write, :flush, :metadata, :rename] do
@@ -53,12 +52,12 @@ defmodule Minga.Buffer.AtomicSaveTest do
     assert :ok = BufferProcess.replace_content(buffer, "private replacement", :user)
     save = Task.async(fn -> BufferProcess.save(buffer) end)
 
-    assert_receive {:local_save_temp_opened, ^buffer, temporary}, @acknowledgement_timeout
+    assert_receive {:local_save_temp_opened, ^buffer, temporary}
     assert band(File.stat!(temporary).mode, 0o7777) == 0o600
     assert File.read!(temporary) == ""
 
     send(buffer, :continue_local_save_write)
-    assert Task.await(save) == :ok
+    assert Task.await(save, wait_timeout()) == :ok
     assert File.read!(path) == "private replacement"
     refute File.exists?(temporary)
   end
@@ -130,11 +129,9 @@ defmodule Minga.Buffer.AtomicSaveTest do
         )
       end)
 
-    assert_receive {:local_save_before_commit, first_writer, first_temp, ^path},
-                   @acknowledgement_timeout
+    assert_receive {:local_save_before_commit, first_writer, first_temp, ^path}
 
-    assert_receive {:local_save_before_commit, second_writer, second_temp, ^path},
-                   @acknowledgement_timeout
+    assert_receive {:local_save_before_commit, second_writer, second_temp, ^path}
 
     assert first_writer != second_writer
     assert first_temp != second_temp
@@ -144,7 +141,9 @@ defmodule Minga.Buffer.AtomicSaveTest do
     send(first_writer, :continue_local_save_commit)
     send(second_writer, :continue_local_save_commit)
 
-    assert [first_result, second_result] = Enum.sort([Task.await(first), Task.await(second)])
+    assert [first_result, second_result] =
+             Enum.sort([Task.await(first, wait_timeout()), Task.await(second, wait_timeout())])
+
     assert first_result == :ok
     assert second_result == {:error, :eexist}
     assert File.read!(path) in ["first", "second"]
@@ -172,13 +171,12 @@ defmodule Minga.Buffer.AtomicSaveTest do
         BufferProcess.save_as_if_version(buffer, version, intent, [])
       end)
 
-    assert_receive {:local_save_before_commit, ^buffer, temporary, ^path},
-                   @acknowledgement_timeout
+    assert_receive {:local_save_before_commit, ^buffer, temporary, ^path}
 
     File.write!(path, "external")
     send(buffer, :continue_local_save_commit)
 
-    assert Task.await(save) == {:error, :file_exists}
+    assert Task.await(save, wait_timeout()) == {:error, :file_exists}
     assert File.read!(path) == "external"
     assert BufferProcess.file_path(buffer) == nil
     assert BufferProcess.dirty?(buffer)
@@ -213,8 +211,7 @@ defmodule Minga.Buffer.AtomicSaveTest do
         BufferProcess.save_as_if_version(first, BufferProcess.version(first), first_intent)
       end)
 
-    assert_receive {:local_save_before_commit, ^first, temporary, ^target},
-                   @acknowledgement_timeout
+    assert_receive {:local_save_before_commit, ^first, temporary, ^target}
 
     assert {:error, :destination_open} =
              BufferProcess.save_as_if_version(second, version, second_intent)
@@ -232,7 +229,7 @@ defmodule Minga.Buffer.AtomicSaveTest do
 
     refute File.exists?(target)
     send(first, :continue_local_save_commit)
-    assert :ok = Task.await(saving)
+    assert :ok = Task.await(saving, wait_timeout())
     assert File.read!(target) == "first"
     refute File.exists?(temporary)
     assert BufferProcess.file_path(first) == link
@@ -266,14 +263,13 @@ defmodule Minga.Buffer.AtomicSaveTest do
         BufferProcess.save_as_if_version(first, first_version, first_intent)
       end)
 
-    assert_receive {:local_save_before_commit, ^first, temporary, ^target},
-                   @acknowledgement_timeout
+    assert_receive {:local_save_before_commit, ^first, temporary, ^target}
 
     assert {:error, :destination_open} =
              BufferProcess.save_as_if_version(second, second_version, second_intent)
 
     send(first, :continue_local_save_commit)
-    assert {:error, {:injected, :rename}} = Task.await(saving)
+    assert {:error, {:injected, :rename}} = Task.await(saving, wait_timeout())
     assert File.read!(target) == "original"
     assert BufferProcess.file_path(first) == nil
     assert BufferProcess.content(first) == "first"
@@ -325,4 +321,6 @@ defmodule Minga.Buffer.AtomicSaveTest do
     |> File.ls!()
     |> Enum.sort()
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

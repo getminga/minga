@@ -12,8 +12,6 @@ defmodule Minga.LSP.ClientTest do
   alias Minga.LSP.Client
   alias Minga.Test.MockLSPServer
 
-  @ready_timeout 10_000
-  @event_timeout 5_000
   @uri "file:///tmp/test.ex"
 
   setup [:start_diagnostics, :start_default_client]
@@ -73,7 +71,7 @@ defmodule Minga.LSP.ClientTest do
 
     assert :not_claimed = EffectAdmission.seal(admission)
     :sys.resume(client)
-    assert {:error, :stopped} = Task.await(task)
+    assert {:error, :stopped} = Task.await(task, wait_timeout())
     refute_received {:live_effect_settled, _, _, :dispatched}
   end
 
@@ -96,8 +94,7 @@ defmodule Minga.LSP.ClientTest do
       Client.did_open(client, uri, "elixir", "content")
 
       assert_receive {:minga_event, :diagnostics_updated,
-                      %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri}},
-                     @event_timeout
+                      %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri}}
 
       assert [_diagnostic] = Diagnostics.for_uri(uri)
       Client.did_close(client, uri)
@@ -143,8 +140,7 @@ defmodule Minga.LSP.ClientTest do
       Client.did_open(client, @uri, "elixir", "\"héllo wörld\" <> undefined_var\n")
 
       assert_receive {:minga_event, :diagnostics_updated,
-                      %Minga.Events.DiagnosticsUpdatedEvent{uri: @uri}},
-                     @event_timeout
+                      %Minga.Events.DiagnosticsUpdatedEvent{uri: @uri}}
 
       assert Client.encoding(client) == :utf16
       assert [diag] = Diagnostics.for_uri(diag_server, @uri)
@@ -160,8 +156,7 @@ defmodule Minga.LSP.ClientTest do
       Client.did_close(client, @uri)
 
       assert_receive {:minga_event, :diagnostics_updated,
-                      %Minga.Events.DiagnosticsUpdatedEvent{uri: @uri}},
-                     @event_timeout
+                      %Minga.Events.DiagnosticsUpdatedEvent{uri: @uri}}
 
       assert Diagnostics.for_uri(diag_server, @uri) == []
     end
@@ -174,24 +169,24 @@ defmodule Minga.LSP.ClientTest do
       Minga.Events.subscribe(:diagnostics_updated)
       assert Diagnostics.snapshot(diag_server, @uri) == {0, []}
       Client.did_open(client, @uri, "elixir", "no findings")
-      assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}, @event_timeout
+      assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}
       assert {revision, [], [{:mock_lsp, ^client}]} = Diagnostics.report(diag_server, @uri)
       assert revision > 0
 
       Client.did_close(client, @uri)
 
       for _ <- 1..2 do
-        assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}, @event_timeout
+        assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}
       end
 
       assert Diagnostics.report(diag_server, @uri) == {0, [], []}
 
       Client.did_open(client, @uri, "elixir", "no findings")
-      assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}, @event_timeout
+      assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}
       assert {next, [], [{:mock_lsp, ^client}]} = Diagnostics.report(diag_server, @uri)
       assert next > revision
       Client.shutdown(client)
-      assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}, @event_timeout
+      assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}
       assert Diagnostics.report(diag_server, @uri) == {0, [], []}
     end
 
@@ -224,8 +219,7 @@ defmodule Minga.LSP.ClientTest do
       wait_until_ready(client)
 
       assert_receive {:minga_event, :diagnostics_updated,
-                      %Minga.Events.DiagnosticsUpdatedEvent{uri: ^unbound_uri}},
-                     @event_timeout
+                      %Minga.Events.DiagnosticsUpdatedEvent{uri: ^unbound_uri}}
 
       assert [_diag] = Diagnostics.for_uri(diag_server, unbound_uri)
       transcript = transcript(client)
@@ -310,12 +304,10 @@ defmodule Minga.LSP.ClientTest do
       Client.did_open(second_client, uri, "elixir", "second")
 
       assert_receive {:minga_event, :diagnostics_updated,
-                      %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri}},
-                     @event_timeout
+                      %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri}}
 
       assert_receive {:minga_event, :diagnostics_updated,
-                      %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri}},
-                     @event_timeout
+                      %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri}}
 
       assert [_diagnostic] = Diagnostics.for_uri(first_diagnostics, uri)
       assert [_diagnostic] = Diagnostics.for_uri(second_diagnostics, uri)
@@ -420,7 +412,7 @@ defmodule Minga.LSP.ClientTest do
                )
 
       assert {held.buffer_revision, held.buffer_sequence, held.lsp_version} == {8, 3, 1}
-      assert_receive {:lsp_response, ^ref, {:ok, "one"}}, @event_timeout
+      assert_receive {:lsp_response, ^ref, {:ok, "one"}}
 
       assert {:ok, ref, context} =
                Client.request_document(
@@ -439,7 +431,7 @@ defmodule Minga.LSP.ClientTest do
       assert context.lsp_version == 2
       assert context.encoding == :utf8
       assert Client.context_current?(context)
-      assert_receive {:lsp_response, ^ref, {:ok, "eleven"}}, @event_timeout
+      assert_receive {:lsp_response, ^ref, {:ok, "eleven"}}
     end
 
     test "document request keeps the producing client's secondary snapshots at dispatch", %{
@@ -476,7 +468,7 @@ defmodule Minga.LSP.ClientTest do
                  newer.sequence
                )
 
-      assert_receive {:lsp_response, ^ref, {:ok, "one"}}, @event_timeout
+      assert_receive {:lsp_response, ^ref, {:ok, "one"}}
 
       baseline = Map.fetch!(context.workspace_baselines, secondary_uri)
 
@@ -589,8 +581,7 @@ defmodule Minga.LSP.ClientTest do
 
       if Client.status(client) != :ready do
         assert_receive {:minga_event, :lsp_status_changed,
-                        %Minga.Events.LspStatusEvent{status: :ready, uri: ^root_uri}},
-                       @ready_timeout
+                        %Minga.Events.LspStatusEvent{status: :ready, uri: ^root_uri}}
       end
 
       stalled_ref = Client.request(client, "mock/stall", %{})
@@ -598,7 +589,7 @@ defmodule Minga.LSP.ClientTest do
       trigger_ref = Client.request(client, "mock/oversized_frame", %{})
       reason = {:framing_error, {:body_too_large, 60_000_000}}
 
-      assert_receive {:DOWN, ^monitor, :process, ^client, ^reason}, @event_timeout
+      assert_receive {:DOWN, ^monitor, :process, ^client, ^reason}
       assert_receive {:lsp_response, ^stalled_ref, {:error, {:client_exited, ^reason}}}
       assert_receive {:lsp_response, ^trigger_ref, {:error, {:client_exited, ^reason}}}
     end
@@ -616,8 +607,7 @@ defmodule Minga.LSP.ClientTest do
       assert_receive {:minga_event, :diagnostics_updated,
                       %Minga.Events.DiagnosticsUpdatedEvent{
                         uri: "file:///tmp/configuration-test.ex"
-                      }},
-                     @event_timeout
+                      }}
 
       [diag] = Diagnostics.for_uri(diag_server, "file:///tmp/configuration-test.ex")
 
@@ -630,8 +620,7 @@ defmodule Minga.LSP.ClientTest do
       assert_receive {:minga_event, :diagnostics_updated,
                       %Minga.Events.DiagnosticsUpdatedEvent{
                         uri: "file:///tmp/unknown-request-test.ex"
-                      }},
-                     @event_timeout
+                      }}
 
       [diag] = Diagnostics.for_uri(diag_server, "file:///tmp/unknown-request-test.ex")
 
@@ -641,8 +630,7 @@ defmodule Minga.LSP.ClientTest do
       assert_receive {:minga_event, :diagnostics_updated,
                       %Minga.Events.DiagnosticsUpdatedEvent{
                         uri: "file:///tmp/show-message-request-test.ex"
-                      }},
-                     @event_timeout
+                      }}
 
       [diag] = Diagnostics.for_uri(diag_server, "file:///tmp/show-message-request-test.ex")
       assert diag.code == "SHOWMSG"
@@ -654,8 +642,7 @@ defmodule Minga.LSP.ClientTest do
     @tag show_message: true
     test "routes the message to the :log_message pipeline with severity prefix" do
       assert_receive {:minga_event, :log_message,
-                      %Minga.Events.LogMessageEvent{text: text, level: :error, subsystem: :lsp}},
-                     @event_timeout
+                      %Minga.Events.LogMessageEvent{text: text, level: :error, subsystem: :lsp}}
 
       assert String.ends_with?(text, "[LSP/error] mock_lsp: mock show message")
     end
@@ -668,8 +655,7 @@ defmodule Minga.LSP.ClientTest do
       Client.shutdown(client)
 
       assert_receive {:minga_event, :lsp_status_changed,
-                      %Minga.Events.LspStatusEvent{name: :mock_lsp, status: :stopped}},
-                     @event_timeout
+                      %Minga.Events.LspStatusEvent{name: :mock_lsp, status: :stopped}}
 
       # shutdown/1 returns after the client has terminated and sent its final status.
       refute_received {:minga_event, :lsp_status_changed,
@@ -701,7 +687,7 @@ defmodule Minga.LSP.ClientTest do
         assert {:ok, nil} =
                  Client.request_sync(client, "mock/finish", %{"requestId" => completed_id})
 
-        assert_receive {:lsp_response, ^completed, {:ok, "finished"}}, @event_timeout
+        assert_receive {:lsp_response, ^completed, {:ok, "finished"}}
 
         unless cancel_before_submission?,
           do: assert(:ok = Client.cancel_request(client, canceled))
@@ -757,7 +743,7 @@ defmodule Minga.LSP.ClientTest do
       assert %{"events" => [%{"method" => "mock/stall", "id" => id}]} = transcript(client)
 
       send(client, {:request_timeout, id})
-      assert_receive {:lsp_response, ^ref, {:error, :timeout}}, @event_timeout
+      assert_receive {:lsp_response, ^ref, {:error, :timeout}}
       assert_cancel_diagnostic(diag_server)
 
       send(client, {:request_timeout, id})
@@ -777,8 +763,7 @@ defmodule Minga.LSP.ClientTest do
     assert_receive {:minga_event, :diagnostics_updated,
                     %Minga.Events.DiagnosticsUpdatedEvent{
                       uri: "file:///tmp/cancel-request-test.ex"
-                    }},
-                   @event_timeout
+                    }}
 
     assert [%{code: "CANCEL"}] =
              Diagnostics.for_uri(diag_server, "file:///tmp/cancel-request-test.ex")
@@ -789,7 +774,7 @@ defmodule Minga.LSP.ClientTest do
 
   defp transcript(client) do
     ref = Client.request(client, "mock/transcript", %{})
-    assert_receive {:lsp_response, ^ref, {:ok, transcript}}, @event_timeout
+    assert_receive {:lsp_response, ^ref, {:ok, transcript}}
     transcript
   end
 
@@ -814,8 +799,9 @@ defmodule Minga.LSP.ClientTest do
         uri = "file://#{root}"
 
         assert_receive {:minga_event, :lsp_status_changed,
-                        %Minga.Events.LspStatusEvent{name: ^name, uri: ^uri, status: :ready}},
-                       @ready_timeout
+                        %Minga.Events.LspStatusEvent{name: ^name, uri: ^uri, status: :ready}}
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

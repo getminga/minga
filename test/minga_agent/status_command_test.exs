@@ -94,14 +94,14 @@ defmodule MingaAgent.StatusCommandTest do
 
     :ok = :sys.install(ctx.command, {:command_failure, &observe_failure/3, self()})
     assert StatusCommand.content(context, ctx.command) == nil
-    assert_receive {:minga_event, :log_message, %{text: text}}, 500
+    assert_receive {:minga_event, :log_message, %{text: text}}
     assert String.contains?(text, "Agent status command failed")
 
-    assert_receive {:command_failed, first}, 500
+    assert_receive {:command_failed, first}
     # Make the same command eligible again without waiting for the production interval.
     :sys.replace_state(ctx.command, &%{&1 | next_run_at_ms: nil})
     assert StatusCommand.content(context, ctx.command) == nil
-    assert_receive {:command_failed, second}, 500
+    assert_receive {:command_failed, second}
     refute first == second
 
     # The task result is handled before this call, including any log publication.

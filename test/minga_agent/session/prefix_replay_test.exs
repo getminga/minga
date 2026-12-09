@@ -17,8 +17,6 @@ defmodule MingaAgent.Session.PrefixReplayTest do
   alias MingaAgent.ToolApproval.Target
   alias ReqLLM.StreamChunk
 
-  @timeout 5_000
-
   for model_id <- ["gpt-6.1-sol", "gpt-5.6-luna", "gpt-5.6-terra"] do
     test "#{model_id} preserves its actual wire prefix and opaque reasoning through restart",
          context do
@@ -39,8 +37,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
       session = start_session(context, opts)
       assert :ok = Session.send_prompt(session, "first")
-      assert_receive {:transport_request, 1, _messages, _options}, @timeout
-      assert_receive {:wire_request, 1, first_wire}, @timeout
+      assert_receive {:transport_request, 1, _messages, _options}
+      assert_receive {:wire_request, 1, first_wire}
       await_idle(session)
       record = Session.session_id(session)
 
@@ -99,8 +97,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       restarted = start_session(context, opts)
       assert :ok = Session.load_session(restarted, record)
       assert :ok = Session.send_prompt(restarted, "second")
-      assert_receive {:transport_request, 1, second_messages, _options}, @timeout
-      assert_receive {:wire_request, 1, second_wire}, @timeout
+      assert_receive {:transport_request, 1, second_messages, _options}
+      assert_receive {:wire_request, 1, second_wire}
       await_idle(restarted)
 
       assert Enum.take(second_messages, length(restored.continuation.messages)) ==
@@ -156,8 +154,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert :ok = Session.send_prompt(session, "write once")
 
     assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{target: %Target{} = approval_target}}},
-                   @timeout
+                    {:approval_pending, %Public{target: %Target{} = approval_target}}}
 
     assert {:queued, :steering} = Session.send_prompt(session, "steer now")
     record = Session.session_id(session)
@@ -197,12 +194,12 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     refute_received {:agent_event, ^session, :queues_recalled}
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
 
-    assert_receive {:transport_request, 2, messages, _options}, @timeout
+    assert_receive {:transport_request, 2, messages, _options}
 
     assert %ReqLLM.Message{role: :user, content: [%{text: "steer now"}]} = List.last(messages)
 
     # The steering message left the queue in the middle of the turn: its viewers are told.
-    assert_receive {:agent_event, ^session, :queues_recalled}, @timeout
+    assert_receive {:agent_event, ^session, :queues_recalled}
 
     refute Enum.any?(messages, fn message ->
              Enum.any?(message.content || [], &match?(%{text: "after this turn"}, &1))
@@ -242,8 +239,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
              )
 
     assert_receive {:composer_draft_result, ^restored, ^record, ^stale_recall,
-                    {:error, {:stale_draft_revision, 3}}},
-                   @timeout
+                    {:error, {:stale_draft_revision, 3}}}
 
     current = %DraftSnapshot{newer | text: "not yet autosaved"}
     recall = make_ref()
@@ -256,8 +252,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
                {:recall, 3, current, :keep_running}
              )
 
-    assert_receive {:composer_draft_result, ^restored, ^record, ^recall, {:ok, 4, recalled}},
-                   @timeout
+    assert_receive {:composer_draft_result, ^restored, ^record, ^recall, {:ok, 4, recalled}}
 
     assert recalled.text == "after this turn\n\nnot yet autosaved"
     assert recalled.cursor == {2, 4}
@@ -313,11 +308,11 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     assert :ok = Session.send_prompt(session, "first")
     await_done(session)
-    assert_receive {:transport_request, 1, _messages, _options}, @timeout
-    assert_receive {:transport_request, 2, _messages, _options}, @timeout
+    assert_receive {:transport_request, 1, _messages, _options}
+    assert_receive {:transport_request, 2, _messages, _options}
     assert :ok = Session.send_prompt(session, "second")
     await_idle(session)
-    assert_receive {:transport_request, 3, messages, _options}, @timeout
+    assert_receive {:transport_request, 3, messages, _options}
     assert Enum.any?(messages, &(&1.role == :tool and &1.tool_call_id == "prefix-call"))
     assert Enum.all?(messages, &(&1.reasoning_details == nil))
 
@@ -351,14 +346,14 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     session = start_session(context, provider_opts: [llm_client: client])
     assert :ok = Session.send_prompt(session, "first rejected prompt")
-    assert_receive {:agent_event, ^session, {:error, _message}}, @timeout
-    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}, @timeout
+    assert_receive {:agent_event, ^session, {:error, _message}}
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
     record = Session.session_id(session)
     assert :ok = Session.set_model(session, "openai:other-model")
     assert Session.editor_snapshot(session).model_selection.route.model_id == "other-model"
     assert :ok = Session.send_prompt(session, "try again")
     await_idle(session)
-    assert_receive {:recovered_request, model, messages}, @timeout
+    assert_receive {:recovered_request, model, messages}
     assert model.id == "other-model"
 
     assert Enum.filter(messages, &(&1.role == :user)) == [
@@ -484,7 +479,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
              ])
 
     await_idle(session)
-    assert_receive {:transport_request, 1, _messages, _options}, @timeout
+    assert_receive {:transport_request, 1, _messages, _options}
     record = Session.session_id(session)
     before_selection = Session.editor_snapshot(session).model_selection
     before_messages = Session.messages(session)
@@ -506,7 +501,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert :ok = Session.set_model(session, compatible.selection)
     assert :ok = Session.send_prompt(session, "continue on the compatible model")
     await_idle(session)
-    assert_receive {:transport_request, 2, messages, _options}, @timeout
+    assert_receive {:transport_request, 2, messages, _options}
     assert Enum.any?(messages, &(file in &1.content))
 
     assert {:ok, saved} =
@@ -519,7 +514,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     for prompt <- ["continue with OpenRouter", "keep the document on the next turn"] do
       assert :ok = Session.send_prompt(session, prompt)
       await_idle(session)
-      assert_receive {:openrouter_request, wire}, @timeout
+      assert_receive {:openrouter_request, wire}
 
       content =
         Enum.flat_map(wire["messages"], fn message ->
@@ -569,8 +564,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     await_idle(session)
     assert :ok = Session.send_prompt(session, "second")
     await_idle(session)
-    assert_receive {:transport_request, 1, _messages, _options}, @timeout
-    assert_receive {:transport_request, 2, _messages, _options}, @timeout
+    assert_receive {:transport_request, 1, _messages, _options}
+    assert_receive {:transport_request, 2, _messages, _options}
 
     first_answer =
       Enum.find_index(Session.messages(session), &match?({:assistant, "finished"}, &1))
@@ -586,7 +581,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert :ok = Session.switch_branch(session, 0)
     assert :ok = Session.send_prompt(session, "third")
     await_idle(session)
-    assert_receive {:transport_request, 3, messages, _options}, @timeout
+    assert_receive {:transport_request, 3, messages, _options}
 
     assert Enum.any?(messages, fn message ->
              Enum.any?(message.reasoning_details || [], &(&1.signature == "fixture-opaque-2"))
@@ -666,8 +661,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     provider = Session.get_provider(session)
     monitor = Process.monitor(provider)
     Process.exit(provider, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^provider, :killed}, @timeout
-    assert_receive {:agent_event, ^session, {:error, _message}}, @timeout
+    assert_receive {:DOWN, ^monitor, :process, ^provider, :killed}
+    assert_receive {:agent_event, ^session, {:error, _message}}
     # This assertion checks the provider lifecycle's owned timer, not editor presentation state.
     {timer, token} =
       :sys.get_state(session).provider |> MingaAgent.Session.ProviderLifecycle.retry_timer()
@@ -760,7 +755,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert Session.editor_snapshot(session).model_selection.route.request_provider == :anthropic
     assert :ok = Session.send_prompt(session, "continue with Anthropic")
     await_idle(session)
-    assert_receive {:anthropic_request, wire}, @timeout
+    assert_receive {:anthropic_request, wire}
     assert wire["model"] == "target-model"
 
     content =
@@ -787,8 +782,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     session = start_session(context, opaque?: true)
     assert :ok = Session.send_prompt(session, "first turn")
     await_done(session)
-    assert_receive {:transport_request, 1, _messages, _options}, @timeout
-    assert_receive {:transport_request, 2, _messages, _options}, @timeout
+    assert_receive {:transport_request, 1, _messages, _options}
+    assert_receive {:transport_request, 2, _messages, _options}
     record = Session.session_id(session)
 
     assert {:ok, saved} =
@@ -815,7 +810,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert :ok = Session.load_session(session, record)
     assert :ok = Session.send_prompt(session, "continue on the selected model")
     await_idle(session)
-    assert_receive {:transport_request, 1, messages, _options}, @timeout
+    assert_receive {:transport_request, 1, messages, _options}
 
     assert Enum.any?(messages, &(&1.role == :tool and &1.tool_call_id == "prefix-call"))
     assert Enum.all?(messages, &(&1.reasoning_details == nil))
@@ -853,7 +848,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     install_write_tool(context)
     session = start_session(context, wire?: true)
     assert :ok = Session.send_prompt(session, "write once")
-    assert_receive {:transport_request, 1, messages, options}, @timeout
+    assert_receive {:transport_request, 1, messages, options}
     names = Enum.map(options[:tools], & &1.name)
     assert names == Enum.sort(names)
     assert "todo_read" in names
@@ -875,12 +870,12 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert Enum.map_join(hd(messages).content, "", &(&1.text || "")) =~
              "Selected project instructions for this fixture."
 
-    assert_receive {:transport_request, 2, next_messages, next_options}, @timeout
+    assert_receive {:transport_request, 2, next_messages, next_options}
     assert next_options[:tools] == options[:tools]
     assert Enum.take(next_messages, length(messages)) == messages
     await_done(session)
-    assert_receive {:wire_request, 1, first_wire}, @timeout
-    assert_receive {:wire_request, 2, next_wire}, @timeout
+    assert_receive {:wire_request, 1, first_wire}
+    assert_receive {:wire_request, 2, next_wire}
     assert Enum.map(first_wire["tools"], & &1["name"]) == names
     assert next_wire["tools"] == first_wire["tools"]
     assert next_wire["instructions"] == first_wire["instructions"]
@@ -915,7 +910,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     assert :ok = Session.send_prompt(session, "Save the task state")
     await_done(session, "todo_write")
-    assert_receive {:transport_request, 2, written, _options}, @timeout
+    assert_receive {:transport_request, 2, written, _options}
 
     assert %{"revision" => 1, "durable" => true, "task_count" => 2} =
              tool_json(written, "checklist-first")
@@ -946,7 +941,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert :ok = Session.load_session(session, record)
     assert :ok = Session.send_prompt(session, "Continue the restored task list")
     await_done(session, "todo_read")
-    assert_receive {:transport_request, 2, restored, _options}, @timeout
+    assert_receive {:transport_request, 2, restored, _options}
     refute Enum.any?(restored, &(&1.role == :tool and &1.tool_call_id == "checklist-first"))
 
     assert %{"revision" => 1, "durable" => true, "tasks" => restored_tasks, "next_offset" => nil} =
@@ -1001,8 +996,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert :ok = Session.send_prompt(session, "Save a task while storage is unavailable")
 
     assert_receive {:agent_event, ^session,
-                    {:error, "Tool state could not be saved." <> _recovery}},
-                   @timeout
+                    {:error, "Tool state could not be saved." <> _recovery}}
 
     restore_store.()
 
@@ -1108,7 +1102,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
                draft.text
              )
 
-    assert_receive {:transport_request, 1, messages, _options}, @timeout
+    assert_receive {:transport_request, 1, messages, _options}
 
     assert [
              %{type: :text, text: "Explain this"},
@@ -1140,11 +1134,11 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     ]
 
     request = Session.request_start_attached_task(session, id, goal, snapshots)
-    assert {:reply, {:ok, 1, shown}} = :gen_server.wait_response(request, @timeout)
+    assert {:reply, {:ok, 1, shown}} = :gen_server.wait_response(request, wait_timeout())
     refute_received {:transport_request, _, _, _}
     request = Session.request_admit_attached_task(session, id, 1, shown)
-    assert {:reply, {:ok, 2}} = :gen_server.wait_response(request, @timeout)
-    assert_receive {:transport_request, 1, messages, _}, @timeout
+    assert {:reply, {:ok, 2}} = :gen_server.wait_response(request, wait_timeout())
+    assert_receive {:transport_request, 1, messages, _}
 
     expected = [
       goal,
@@ -1153,7 +1147,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     ]
 
     assert Enum.map(List.last(messages).content, & &1.text) == expected
-    assert_receive {:wire_request, 1, wire}, @timeout
+    assert_receive {:wire_request, 1, wire}
     user = Enum.find(wire["input"], &(&1["role"] == "user"))
     assert Enum.map(user["content"], & &1["text"]) == expected
     await_idle(session)
@@ -1161,12 +1155,12 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     retry = Session.request_start_attached_task(session, id, goal, snapshots)
 
     assert {:reply, {:error, {:stale_draft_revision, 2}}} =
-             :gen_server.wait_response(retry, @timeout)
+             :gen_server.wait_response(retry, wait_timeout())
 
     replay = Session.request_admit_attached_task(session, id, 1, shown)
 
     assert {:reply, {:error, :draft_attachments_changed}} =
-             :gen_server.wait_response(replay, @timeout)
+             :gen_server.wait_response(replay, wait_timeout())
 
     refute_received {:transport_request, _, _, _}
   end
@@ -1178,7 +1172,9 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     request =
       Session.request_start_attached_task(session, id, "goal", [{:selection, "a", "a", "unsaved"}])
 
-    assert {:reply, {:error, :not_persistent}} = :gen_server.wait_response(request, @timeout)
+    assert {:reply, {:error, :not_persistent}} =
+             :gen_server.wait_response(request, wait_timeout())
+
     refute_received {:transport_request, _, _, _}
 
     assert {:ok, 0, nil} =
@@ -1198,7 +1194,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       ])
 
     assert {:reply, {:error, :invalid_attachment_text}} =
-             :gen_server.wait_response(request, @timeout)
+             :gen_server.wait_response(request, wait_timeout())
 
     refute_received {:transport_request, _, _, _}
 
@@ -1218,11 +1214,11 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     request =
       Session.request_start_attached_task(session, id, "goal", [{:selection, "a", "a", "unsaved"}])
 
-    assert {:reply, {:ok, 1, shown}} = :gen_server.wait_response(request, @timeout)
+    assert {:reply, {:ok, 1, shown}} = :gen_server.wait_response(request, wait_timeout())
     request = Session.request_admit_attached_task(session, id, 1, shown)
 
     assert {:reply, {:error, :attachment_route_unsupported}} =
-             :gen_server.wait_response(request, @timeout)
+             :gen_server.wait_response(request, wait_timeout())
 
     refute_received {:transport_request, _, _, _}
 
@@ -1324,7 +1320,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, %{ui: settled}} = Conversations.fetch(final, id)
     assert PromptBuffer.input_empty?(settled)
     assert settled.draft_save.attachments == []
-    assert_receive {:transport_request, 1, messages, _}, @timeout
+    assert_receive {:transport_request, 1, messages, _}
 
     expected = [
       goal,
@@ -1333,7 +1329,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     ]
 
     assert Enum.map(List.last(messages).content, & &1.text) == expected
-    assert_receive {:wire_request, 1, wire}, @timeout
+    assert_receive {:wire_request, 1, wire}
     user = Enum.find(wire["input"], &(&1["role"] == "user"))
     assert Enum.map(user["content"], & &1["text"]) == expected
     await_idle(session)
@@ -1503,7 +1499,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
           assert {:handled, next} = TurnRequest.response(sending, reply)
           next
       after
-        @timeout -> flunk("expected canonical composer admission")
+        wait_timeout() -> flunk("expected canonical composer admission")
       end
 
     assert settled.agent_connection.session_follow_ups == %{}
@@ -1512,8 +1508,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert settled.last_conversation == "other"
     assert {:ok, consumed, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
     assert consumed == revision + 1
-    assert_receive {:transport_request, 1, _messages, _}, @timeout
-    assert_receive {:wire_request, 1, first_wire}, @timeout
+    assert_receive {:transport_request, 1, _messages, _}
+    assert_receive {:wire_request, 1, first_wire}
 
     expected = [
       revised_goal,
@@ -1527,13 +1523,13 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     # The first actual transport failed after admission. Retry must continue that history,
     # not adopt or submit the now-consumed saved draft as another user message.
-    assert_receive {:agent_event, ^session, {:error, message}}, @timeout
-    assert_receive {:agent_event, ^session, {:resumable_boundary, _}}, @timeout
+    assert_receive {:agent_event, ^session, {:error, message}}
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _}}
     failed = TaskWorkflow.observe(settled, session, {:error, message})
     retried = TasksDrawerWorkflow.run(failed, :tasks_retry)
     assert retried.agent_connection.session_follow_ups == %{}
-    assert_receive {:transport_request, 2, _messages, _}, @timeout
-    assert_receive {:wire_request, 2, retry_wire}, @timeout
+    assert_receive {:transport_request, 2, _messages, _}
+    assert_receive {:wire_request, 2, retry_wire}
 
     assert [^user, %{"content" => [%{"text" => continuation}]}] =
              Enum.filter(retry_wire["input"], &(&1["role"] == "user"))
@@ -1666,18 +1662,18 @@ defmodule MingaAgent.Session.PrefixReplayTest do
                 assert {:handled, next} = TurnRequest.response(sending, reply)
                 next
             after
-              @timeout -> flunk("expected plain first task admission")
+              wait_timeout() -> flunk("expected plain first task admission")
             end
         end
 
       assert settled.agent_connection.session_follow_ups == %{}
       assert PromptBuffer.input_empty?(settled.workspace.agent_ui)
-      assert_receive {:wire_request, 1, wire}, @timeout
+      assert_receive {:wire_request, 1, wire}
 
       assert [%{"content" => [%{"text" => ^goal}]}] =
                Enum.filter(wire["input"], &(&1["role"] == "user"))
 
-      assert_receive {:transport_request, 1, _, _}, @timeout
+      assert_receive {:transport_request, 1, _, _}
       await_idle(session)
       assert {:ok, consumed, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
       assert consumed == revision + 1
@@ -1690,7 +1686,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       {:composer_draft_result, ^session, ^id, {^id, ref}, result} ->
         MingaEditor.Agent.DraftWorkflow.handle_result(state, session, id, id, ref, result)
     after
-      @timeout -> flunk("expected saved composer revision")
+      wait_timeout() -> flunk("expected saved composer revision")
     end
   end
 
@@ -1716,7 +1712,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
         assert {:handled, state} = MingaEditor.Agent.SessionFollowUp.response(state, reply)
         state
     after
-      @timeout -> flunk("expected first task reply")
+      wait_timeout() -> flunk("expected first task reply")
     end
   end
 
@@ -1742,7 +1738,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
              }
            ] = assistant.reasoning_details
 
-    assert_receive {:wire_request, 1, first_wire}, @timeout
+    assert_receive {:wire_request, 1, first_wire}
 
     for _reload <- 1..3, spec <- ToolRegistry.all(context.registry) do
       assert :ok = ToolRegistry.register(context.registry, spec)
@@ -1750,7 +1746,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     assert :ok = Session.send_prompt(session, "after identical reloads")
     await_idle(session)
-    assert_receive {:wire_request, 2, reloaded_wire}, @timeout
+    assert_receive {:wire_request, 2, reloaded_wire}
     assert reloaded_wire["instructions"] == first_wire["instructions"]
     assert reloaded_wire["tools"] == first_wire["tools"]
 
@@ -1764,7 +1760,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, _available, ["selected"]} = Session.list_skills(restored)
     assert :ok = Session.send_prompt(restored, "after restart")
     await_idle(restored)
-    assert_receive {:wire_request, 1, restarted_wire}, @timeout
+    assert_receive {:wire_request, 1, restarted_wire}
     assert restarted_wire["instructions"] == first_wire["instructions"]
     assert Enum.any?(restarted_wire["input"], &(&1["encrypted_content"] == "fixture-opaque-1"))
 
@@ -1792,7 +1788,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, _available, []} = Session.list_skills(session)
     assert :ok = Session.send_prompt(session, "first")
     await_idle(session)
-    assert_receive {:wire_request, 1, wire}, @timeout
+    assert_receive {:wire_request, 1, wire}
     refute wire["instructions"] =~ "Apply the selected fixture instructions."
 
     assert {:ok, saved} =
@@ -1823,4 +1819,6 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, _available, ["selected"]} = Session.list_skills(session)
     refute_receive {:transport_request, 2, _messages, _options}, 0
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

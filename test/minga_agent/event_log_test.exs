@@ -8,7 +8,6 @@ defmodule MingaAgent.EventLogTest do
   alias MingaAgent.EventLog.TouchedFiles
 
   @moduletag :tmp_dir
-  @event_timeout 2_000
 
   test "record acknowledges queue admission before committed persistence and redacts secrets", %{
     tmp_dir: tmp_dir
@@ -30,8 +29,7 @@ defmodule MingaAgent.EventLogTest do
                name
              )
 
-    assert_receive {:event_log_commit, ^receipt, :tool_call_started, {:persisted, event_id}},
-                   @event_timeout
+    assert_receive {:event_log_commit, ^receipt, :tool_call_started, {:persisted, event_id}}
 
     assert is_integer(event_id)
 
@@ -253,7 +251,7 @@ defmodule MingaAgent.EventLogTest do
     name = unique_name("open-failure-log")
     start_controlled_event_log(name, writer_restart_delay_ms: 60_000)
 
-    assert_receive {:event_log_store_open, first_writer, _path}, @event_timeout
+    assert_receive {:event_log_store_open, first_writer, _path}
 
     assert {:queued, receipt} =
              EventLog.record("session", :session_started, %{sequence: 1}, name)
@@ -261,8 +259,7 @@ defmodule MingaAgent.EventLogTest do
     send(first_writer, {:event_log_store_open_result, {:error, :permission_denied}})
 
     assert_receive {:event_log_commit, ^receipt, :session_started,
-                    {:error, {:persistence_failed, {:writer_start_failed, :permission_denied}}}},
-                   @event_timeout
+                    {:error, {:persistence_failed, {:writer_start_failed, :permission_denied}}}}
 
     assert {:error, :unavailable} =
              EventLog.record("session", :session_started, %{sequence: 2}, name)
@@ -288,7 +285,7 @@ defmodule MingaAgent.EventLogTest do
     assert_receive {:event_log_store_delete_before, ^first_writer, _cutoff}
     Process.exit(first_writer, :kill)
 
-    assert_receive {:event_log_store_open, second_writer, _path}, @event_timeout
+    assert_receive {:event_log_store_open, second_writer, _path}
     second_ref = Process.monitor(second_writer)
     send(second_writer, {:event_log_store_open_result, {:error, :permission_denied}})
     assert_receive {:DOWN, ^second_ref, :process, ^second_writer, _reason}
@@ -323,7 +320,7 @@ defmodule MingaAgent.EventLogTest do
     first_writer = EventLog.writer_pid(first_name)
     first_writer_ref = Process.monitor(first_writer)
     stop_supervised(first_id)
-    assert_receive {:DOWN, ^first_writer_ref, :process, ^first_writer, _reason}, @event_timeout
+    assert_receive {:DOWN, ^first_writer_ref, :process, ^first_writer, _reason}
 
     second_name = unique_name("durable-log")
     start_event_log(second_name, db_dir: tmp_dir)
@@ -358,7 +355,7 @@ defmodule MingaAgent.EventLogTest do
   test "blocked writer dies when its EventLog owner is killed" do
     name = unique_name("killed-owner-log")
     log = start_controlled_event_log(name)
-    assert_receive {:event_log_store_open, writer, _path}, @event_timeout
+    assert_receive {:event_log_store_open, writer, _path}
     writer_ref = Process.monitor(writer)
     # The reply follows the monitor signal to this writer, before any insert can block.
     send(writer, {:event_log_store_open_result, :ok})
@@ -511,13 +508,12 @@ defmodule MingaAgent.EventLogTest do
 
       send(writer, {:event_log_store_load_touched_files_result, {:error, load_failure}})
 
-      assert_receive {:event_log_store_closed, ^writer}, @event_timeout
+      assert_receive {:event_log_store_closed, ^writer}
 
       failure = {:writer_start_failed, {:reconstruction_failed, reason}}
 
       assert_receive {:event_log_commit, ^receipt, :session_started,
-                      {:error, {:persistence_failed, ^failure}}},
-                     @event_timeout
+                      {:error, {:persistence_failed, ^failure}}}
 
       assert EventLog.touched_files("session", name) == {:error, :unavailable}
     end
@@ -532,9 +528,9 @@ defmodule MingaAgent.EventLogTest do
       send(writer, {:event_log_store_load_touched_files_result, {:ok, TouchedFiles.new()}})
 
       send(name, :retention_sweep)
-      assert_receive {:event_log_store_delete_before, ^writer, _cutoff}, @event_timeout
+      assert_receive {:event_log_store_delete_before, ^writer, _cutoff}
       send(writer, {:event_log_store_delete_before_result, {:ok, 0}})
-      assert_receive {:event_log_store_load_touched_files, ^writer}, @event_timeout
+      assert_receive {:event_log_store_load_touched_files, ^writer}
 
       assert EventLog.touched_files("session", name) == {:ok, []}
       assert {:queued, receipt} = EventLog.record("session", :session_started, %{}, name)
@@ -544,8 +540,7 @@ defmodule MingaAgent.EventLogTest do
       failure = {:writer_start_failed, {:retention_projection_failed, retention_failure}}
 
       assert_receive {:event_log_commit, ^receipt, :session_started,
-                      {:error, {:persistence_failed, ^failure}}},
-                     @event_timeout
+                      {:error, {:persistence_failed, ^failure}}}
 
       assert EventLog.touched_files("session", name) == {:error, :unavailable}
     end
@@ -557,17 +552,17 @@ defmodule MingaAgent.EventLogTest do
     send(writer, {:event_log_store_load_touched_files_result, {:ok, TouchedFiles.new()}})
 
     edit_receipt = record_file_edit(name, "session", "lib/a.ex", "", "created")
-    assert_receive {:event_log_store_insert, ^writer, _record}, @event_timeout
+    assert_receive {:event_log_store_insert, ^writer, _record}
     send(writer, {:event_log_store_insert_result, {:ok, 1}})
     assert {:persisted, 1} = EventLog.await(edit_receipt)
     assert {:ok, [%{path: "lib/a.ex"}] = installed} = EventLog.touched_files("session", name)
 
     send(name, :retention_sweep)
-    assert_receive {:event_log_store_delete_before, ^writer, _cutoff}, @event_timeout
+    assert_receive {:event_log_store_delete_before, ^writer, _cutoff}
     assert {:queued, receipt} = EventLog.record("session", :session_started, %{}, name)
     send(writer, {:event_log_store_delete_before_result, {:error, :delete_blocked}})
 
-    assert_receive {:event_log_store_insert, ^writer, _record}, @event_timeout
+    assert_receive {:event_log_store_insert, ^writer, _record}
     assert EventLog.touched_files("session", name) == {:ok, installed}
     send(writer, {:event_log_store_insert_result, {:ok, 2}})
     assert {:persisted, 2} = EventLog.await(receipt)
@@ -631,13 +626,13 @@ defmodule MingaAgent.EventLogTest do
     )
 
     writer = open_controlled_writer()
-    assert_receive {:event_log_store_load_touched_files, ^writer}, @event_timeout
+    assert_receive {:event_log_store_load_touched_files, ^writer}
     writer
   end
 
   @spec open_controlled_writer() :: pid()
   defp open_controlled_writer do
-    assert_receive {:event_log_store_open, writer, _path}, @event_timeout
+    assert_receive {:event_log_store_open, writer, _path}
     send(writer, {:event_log_store_open_result, :ok})
     writer
   end

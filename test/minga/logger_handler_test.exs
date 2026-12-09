@@ -95,8 +95,7 @@ defmodule Minga.LoggerHandlerTest do
 
         LoggerHandler.log(%{level: level, msg: {:string, tag}, meta: %{}}, %{})
 
-        assert_receive {:minga_event, :log_message, %LogMessageEvent{text: text, level: :error}},
-                       500
+        assert_receive {:minga_event, :log_message, %LogMessageEvent{text: text, level: :error}}
 
         assert text =~ tag
       end

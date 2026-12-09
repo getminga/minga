@@ -5,8 +5,6 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
   alias Minga.Extension.ArtifactGenerationState
   alias Minga.Test.HandledObserver
 
-  @event_timeout 5_000
-
   setup do
     {_owner, owner_name, _persistence_key} = start_isolated_owner(:admission_owner)
 
@@ -220,7 +218,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
 
     monitor = Process.monitor(admission)
     GenServer.stop(admission, :normal)
-    assert_receive {:DOWN, ^monitor, :process, ^admission, :normal}, 1_000
+    assert_receive {:DOWN, ^monitor, :process, ^admission, :normal}
 
     assert {:error, {:artifact_admission_unavailable, ^admission}} =
              ArtifactAdmission.commit_attempt(acquired, server: admission)
@@ -270,7 +268,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     assert Task.yield(waiter, 20) == nil
 
     assert :ok = ArtifactAdmission.commit_attempt(owner, server: admission)
-    assert {:ok, {:ok, shared}} = Task.yield(waiter, 1_000)
+    assert {:ok, {:ok, shared}} = Task.yield(waiter, wait_timeout())
     refute shared.acquired?
     assert :ok = ArtifactAdmission.abort_attempt(shared, server: admission)
     assert {:ok, [^module]} = ArtifactAdmission.source_modules(source, server: admission)
@@ -286,7 +284,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     waiter = Task.async(fn -> claim(admission, source, [module], "transfer") end)
     assert Task.yield(waiter, 20) == nil
     assert :ok = ArtifactAdmission.abort_attempt(first, server: admission)
-    assert {:ok, {:ok, second}} = Task.yield(waiter, 1_000)
+    assert {:ok, {:ok, second}} = Task.yield(waiter, wait_timeout())
     assert second.acquired?
     refute second.attempt_token == first.attempt_token
     assert :ok = ArtifactAdmission.commit_attempt(second, server: admission)
@@ -306,7 +304,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
         receive do: (:stop -> :ok)
       end)
 
-    assert_receive {:owner_claim, ^owner, {:ok, first}}, 1_000
+    assert_receive {:owner_claim, ^owner, {:ok, first}}
 
     waiter =
       spawn(fn ->
@@ -327,12 +325,12 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
 
     owner_monitor = Process.monitor(owner)
     Process.exit(owner, :kill)
-    assert_receive {:DOWN, ^owner_monitor, :process, ^owner, :killed}, @event_timeout
-    assert_receive {:transferred_claim, ^waiter, {:ok, transferred}}, @event_timeout
+    assert_receive {:DOWN, ^owner_monitor, :process, ^owner, :killed}
+    assert_receive {:transferred_claim, ^waiter, {:ok, transferred}}
     assert transferred.acquired?
     assert transferred.attempt_token != first.attempt_token
     send(waiter, {:commit, transferred})
-    assert_receive {:transferred_commit, :ok}, @event_timeout
+    assert_receive {:transferred_commit, :ok}
     assert {:ok, [^module]} = ArtifactAdmission.source_modules(source, server: admission)
   end
 
@@ -349,10 +347,10 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
         receive do: (:stop -> :ok)
       end)
 
-    assert_receive {:owner_claim, ^owner, {:ok, abandoned}}, 1_000
+    assert_receive {:owner_claim, ^owner, {:ok, abandoned}}
     owner_monitor = Process.monitor(owner)
     Process.exit(owner, :kill)
-    assert_receive {:DOWN, ^owner_monitor, :process, ^owner, :killed}, @event_timeout
+    assert_receive {:DOWN, ^owner_monitor, :process, ^owner, :killed}
     _ = :sys.get_state(admission)
 
     assert :ok = ArtifactAdmission.abort_attempt(abandoned, server: admission)
@@ -374,11 +372,11 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
         _ = claim(admission, source, [module], "dead-waiter")
       end)
 
-    assert_receive {:waiter_started, ^waiter}, @event_timeout
+    assert_receive {:waiter_started, ^waiter}
     assert await_waiter_count(admission, source, 1)
     waiter_monitor = Process.monitor(waiter)
     Process.exit(waiter, :kill)
-    assert_receive {:DOWN, ^waiter_monitor, :process, ^waiter, :killed}, @event_timeout
+    assert_receive {:DOWN, ^waiter_monitor, :process, ^waiter, :killed}
     _ = :sys.get_state(admission)
 
     assert :ok = ArtifactAdmission.abort_attempt(owner, server: admission)
@@ -419,7 +417,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
         receive do: (:stop -> :ok)
       end)
 
-    assert_receive {:loading_claim, ^loading_owner, loading_claim}, 1_000
+    assert_receive {:loading_claim, ^loading_owner, loading_claim}
 
     pending_owner =
       spawn(fn ->
@@ -428,7 +426,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
         receive do: (:stop -> :ok)
       end)
 
-    assert_receive {:pending_claim, ^pending_owner, pending_claim}, @event_timeout
+    assert_receive {:pending_claim, ^pending_owner, pending_claim}
 
     loading_waiter =
       Task.async(fn ->
@@ -444,14 +442,13 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     loading_owner_monitor = Process.monitor(loading_owner)
     Process.exit(loading_owner, :kill)
 
-    assert_receive {:DOWN, ^loading_owner_monitor, :process, ^loading_owner, :killed},
-                   @event_timeout
+    assert_receive {:DOWN, ^loading_owner_monitor, :process, ^loading_owner, :killed}
 
     assert {:ok, {:error, {:generation_failed, ^loading_source}}} =
-             Task.yield(loading_waiter, 1_000)
+             Task.yield(loading_waiter, wait_timeout())
 
     assert {:ok, {:error, {:generation_failed, ^pending_source}}} =
-             Task.yield(pending_waiter, 1_000)
+             Task.yield(pending_waiter, wait_timeout())
 
     Enum.each(
       [committed_claim, shared_committed_claim, loading_claim, pending_claim],
@@ -496,8 +493,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     pending_owner_monitor = Process.monitor(pending_owner)
     send(pending_owner, :stop)
 
-    assert_receive {:DOWN, ^pending_owner_monitor, :process, ^pending_owner, :normal},
-                   @event_timeout
+    assert_receive {:DOWN, ^pending_owner_monitor, :process, ^pending_owner, :normal}
   end
 
   test "admission restart rehydrates a fresh generation" do
@@ -566,8 +562,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     assert await_waiter_count(admission, source, 1)
     restarted = restart_admission(admission, name)
 
-    assert_receive {:old_pending_result, {:error, {:artifact_admission_unavailable, ^admission}}},
-                   1_000
+    assert_receive {:old_pending_result, {:error, {:artifact_admission_unavailable, ^admission}}}
 
     assert {:error, {:generation_failed, ^source}} =
              ArtifactAdmission.commit_attempt(stale_claim, server: restarted)
@@ -576,7 +571,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
              claim(restarted, source, [module], "pending-restart")
 
     assert {:ok, [^module]} = ArtifactAdmission.source_modules(source, server: restarted)
-    assert_receive {:DOWN, ^waiter_ref, :process, ^waiter, :normal}, 1_000
+    assert_receive {:DOWN, ^waiter_ref, :process, ^waiter, :normal}
 
     state = :sys.get_state(restarted)
     assert state.failed?
@@ -600,8 +595,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     assert await_waiter_count(admission, source, 1)
     restarted = restart_admission(admission, name)
 
-    assert_receive {:old_loading_result, {:error, {:artifact_admission_unavailable, ^admission}}},
-                   1_000
+    assert_receive {:old_loading_result, {:error, {:artifact_admission_unavailable, ^admission}}}
 
     assert {:error, {:generation_failed, ^source}} =
              ArtifactAdmission.commit_attempt(claim, server: restarted)
@@ -716,4 +710,6 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
 
   defp unique_module(suffix),
     do: Module.concat(["Admission#{suffix}#{System.unique_integer([:positive])}"])
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

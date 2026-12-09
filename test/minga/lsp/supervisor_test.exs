@@ -10,8 +10,6 @@ defmodule Minga.LSP.SupervisorTest do
   alias Minga.LSP.Supervisor, as: LSPSupervisor
   alias Minga.Test.MockLSPServer
 
-  @ready_timeout 15_000
-
   setup do
     diag_name = :"diag_sup_#{System.unique_integer()}"
     sup_name = :"lsp_sup_#{System.unique_integer()}"
@@ -37,8 +35,7 @@ defmodule Minga.LSP.SupervisorTest do
         uri = "file://#{root}"
 
         assert_receive {:minga_event, :lsp_status_changed,
-                        %Minga.Events.LspStatusEvent{name: ^name, uri: ^uri, status: :ready}},
-                       @ready_timeout
+                        %Minga.Events.LspStatusEvent{name: ^name, uri: ^uri, status: :ready}}
     end
   end
 
@@ -97,11 +94,10 @@ defmodule Minga.LSP.SupervisorTest do
                         uri: ^uri,
                         status: :crashed,
                         failure: failure
-                      }},
-                     @ready_timeout
+                      }}
 
       assert failure != nil
-      assert_receive {:DOWN, ^doomed_ref, :process, ^doomed, _reason}, @ready_timeout
+      assert_receive {:DOWN, ^doomed_ref, :process, ^doomed, _reason}
       assert LSPSupervisor.find_client(sup, {:mock_lsp, root}) == :not_found
       assert Client.status(peer) == :ready
     end
@@ -131,8 +127,7 @@ defmodule Minga.LSP.SupervisorTest do
 
       if mode == :stall do
         assert_receive {:minga_event, :lsp_status_changed,
-                        %Minga.Events.LspStatusEvent{uri: ^uri, status: :initializing}},
-                       @ready_timeout
+                        %Minga.Events.LspStatusEvent{uri: ^uri, status: :initializing}}
 
         send(client, {:request_timeout, 1})
       end
@@ -142,8 +137,7 @@ defmodule Minga.LSP.SupervisorTest do
                         uri: ^uri,
                         status: :crashed,
                         failure: {:initialize_failed, reason}
-                      }},
-                     @ready_timeout
+                      }}
 
       case mode do
         :reject -> assert %{"message" => "Initialization rejected"} = reason
@@ -151,7 +145,7 @@ defmodule Minga.LSP.SupervisorTest do
         :stall -> assert reason == :timeout
       end
 
-      assert_receive {:DOWN, ^monitor, :process, ^client, _reason}, @ready_timeout
+      assert_receive {:DOWN, ^monitor, :process, ^client, _reason}
 
       assert LSPSupervisor.find_client(sup, {:mock_lsp, root}) == :not_found
     end
@@ -207,8 +201,7 @@ defmodule Minga.LSP.SupervisorTest do
     :ok = Minga.LSP.SyncServer.retry_client({:mock_lsp, root}, sync)
 
     assert_receive {:minga_event, :lsp_document_synced,
-                    %{context: %{buffer: ^wanted, client: client}}},
-                   @ready_timeout
+                    %{context: %{buffer: ^wanted, client: client}}}
 
     assert Client.server_key(client) == {:mock_lsp, root}
     assert Minga.LSP.SyncServer.clients_for_buffer(wanted, table) == [client]
@@ -226,8 +219,7 @@ defmodule Minga.LSP.SupervisorTest do
                       uri: ^uri,
                       status: :ready,
                       reconciliation_ref: ^ref
-                    }},
-                   @ready_timeout
+                    }}
 
     assert Minga.LSP.SyncServer.clients_for_buffer(wanted, table) == [client]
     assert Minga.LSP.SyncServer.clients_for_buffer(peer, table) == []

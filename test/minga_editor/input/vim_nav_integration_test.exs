@@ -119,7 +119,7 @@ defmodule MingaEditor.Input.VimNavIntegrationTest do
       {:handled, _state} = FileTreeHandler.handle_key(state, ?y, 0)
 
       assert BufferProcess.content(buf) == content_before
-      assert_receive {:clipboard_written, ^selected_path}, 200
+      assert_receive {:clipboard_written, ^selected_path}
     end
   end
 

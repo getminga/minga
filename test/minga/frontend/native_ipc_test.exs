@@ -296,7 +296,7 @@ defmodule Minga.Frontend.NativeIPCTest do
     bad_socket = connect(ctx.descriptor)
     send_json(bad_socket, %{hello(ctx.descriptor) | "token" => String.duplicate("x", 43)})
     assert %{"type" => "error", "message" => "authentication failed"} = recv_json(bad_socket)
-    assert {:error, :closed} = :gen_tcp.recv(bad_socket, 0, 1_000)
+    assert {:error, :closed} = :gen_tcp.recv(bad_socket, 0, wait_timeout())
   end
 
   test "reports finite semantic capabilities and bounded inspection", ctx do
@@ -354,7 +354,7 @@ defmodule Minga.Frontend.NativeIPCTest do
                "stale_target" => false
              } = recv_json(socket)
 
-      assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1_000)
+      assert {:error, :closed} = :gen_tcp.recv(socket, 0, wait_timeout())
     end
 
     refute_receive {:inspect_request, _, _}
@@ -448,7 +448,7 @@ defmodule Minga.Frontend.NativeIPCTest do
       "core_instance_id" => ctx.descriptor["core_instance_id"],
       "tab_id" => 4,
       "target_token" => "9223372036854775811",
-      "deadline_ms" => 1_000
+      "deadline_ms" => 30_000
     })
 
     assert %{"type" => "accepted", "receipt" => accepted} = recv_json(socket)
@@ -498,7 +498,7 @@ defmodule Minga.Frontend.NativeIPCTest do
             "core_instance_id" => ctx.descriptor["core_instance_id"],
             "tab_id" => tab_id,
             "target_token" => Integer.to_string(10_000 + tab_id),
-            "deadline_ms" => 1_000
+            "deadline_ms" => 30_000
           })
 
           %{"type" => "accepted", "receipt" => accepted} = recv_json(socket)
@@ -509,7 +509,7 @@ defmodule Minga.Frontend.NativeIPCTest do
         end,
         max_concurrency: 8,
         ordered: false,
-        timeout: 5_000
+        timeout: wait_timeout()
       )
       |> Enum.map(fn {:ok, result} -> result end)
 
@@ -675,7 +675,7 @@ defmodule Minga.Frontend.NativeIPCTest do
     send_json(socket, hello(ctx.descriptor))
     send_json(socket, %{"version" => 1, "type" => "open_wait", "path" => target})
 
-    assert_receive {:opened, ^target, false, request_id}, 1_000
+    assert_receive {:opened, ^target, false, request_id}
 
     assert %{
              "type" => "accepted",
@@ -722,7 +722,7 @@ defmodule Minga.Frontend.NativeIPCTest do
     assert %{"type" => "accepted"} = recv_json(socket)
 
     assert :ok = Supervisor.stop(ctx.supervisor)
-    assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1_000)
+    assert {:error, :closed} = :gen_tcp.recv(socket, 0, wait_timeout())
   end
 
   test "cancelling an operation wait reports cancellation and preserves the applied action",
@@ -735,11 +735,11 @@ defmodule Minga.Frontend.NativeIPCTest do
       "version" => 1,
       "type" => "open_ready",
       "path" => target,
-      "deadline_ms" => 5_000
+      "deadline_ms" => 30_000
     })
 
     assert %{"type" => "accepted", "receipt" => accepted} = recv_json(socket)
-    assert_receive {:receipt_opened, ^target, false, receipt, server}, 1_000
+    assert_receive {:receipt_opened, ^target, false, receipt, server}
     assert accepted["operation_id"] == Integer.to_string(receipt.operation_id)
     assert %{"type" => "progress", "receipt" => %{"phase" => "applied"}} = recv_json(socket)
 
@@ -875,7 +875,9 @@ defmodule Minga.Frontend.NativeIPCTest do
   defp send_json(socket, value), do: :ok = :gen_tcp.send(socket, JSON.encode!(value))
 
   defp recv_json(socket) do
-    {:ok, payload} = :gen_tcp.recv(socket, 0, 1_000)
+    {:ok, payload} = :gen_tcp.recv(socket, 0, wait_timeout())
     JSON.decode!(payload)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

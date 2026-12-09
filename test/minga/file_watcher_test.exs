@@ -10,7 +10,6 @@ defmodule Minga.FileWatcherTest do
   alias Minga.FileWatcher.ReadyEvent
 
   @moduletag :tmp_dir
-  @sync_timeout 15_000
 
   defp start_watcher(opts \\ []) do
     opts =
@@ -49,7 +48,7 @@ defmodule Minga.FileWatcherTest do
 
     sync_watcher(watcher)
 
-    assert_receive {:file_changed_on_disk, ^path}, 500
+    assert_receive {:file_changed_on_disk, ^path}
     refute_receive {:file_changed_on_disk, ^path}, 100
   end
 
@@ -62,7 +61,7 @@ defmodule Minga.FileWatcherTest do
     send(watcher, {:file_event, nil, {path, [:created]}})
     sync_watcher(watcher)
 
-    assert_receive {:file_changed_on_disk, ^path}, 500
+    assert_receive {:file_changed_on_disk, ^path}
   end
 
   test "unwatch_directory_tree stops nested project directory events", %{tmp_dir: dir} do
@@ -134,19 +133,19 @@ defmodule Minga.FileWatcherTest do
     FileWatcher.watch_path(watcher, second)
     FileWatcher.unwatch_path(watcher, first)
 
-    state = :sys.get_state(watcher, @sync_timeout)
+    state = :sys.get_state(watcher, wait_timeout())
     assert state.intent.files == MapSet.new([second])
     assert state.watched_dirs == MapSet.new([dir])
 
     send(watcher, {:file_event, nil, {second, [:modified]}})
     sync_watcher(watcher)
-    assert_receive {:file_changed_on_disk, ^second}, 500
+    assert_receive {:file_changed_on_disk, ^second}
 
     send(watcher, {:file_event, nil, {second, [:modified]}})
     sync_watcher(watcher)
     FileWatcher.unwatch_path(watcher, second)
 
-    state = :sys.get_state(watcher, @sync_timeout)
+    state = :sys.get_state(watcher, wait_timeout())
     assert state.intent.files == MapSet.new()
     assert state.watched_dirs == MapSet.new()
     assert state.watcher == nil
@@ -166,7 +165,7 @@ defmodule Minga.FileWatcherTest do
     sync_watcher(watcher)
 
     FileWatcher.restore_authority(watcher, self(), [file, file], [project, project])
-    state = :sys.get_state(watcher, @sync_timeout)
+    state = :sys.get_state(watcher, wait_timeout())
 
     assert state.subscriber == self()
     assert is_reference(state.subscriber_monitor)
@@ -179,8 +178,8 @@ defmodule Minga.FileWatcherTest do
     send(watcher, {:file_event, nil, {project_file, [:created]}})
     sync_watcher(watcher)
 
-    assert_receive {:file_changed_on_disk, ^file}, 500
-    assert_receive {:file_changed_on_disk, ^project_file}, 500
+    assert_receive {:file_changed_on_disk, ^file}
+    assert_receive {:file_changed_on_disk, ^project_file}
   end
 
   test "replacement watcher announces readiness and accepts reconstructed authority", %{
@@ -199,14 +198,14 @@ defmodule Minga.FileWatcherTest do
         id: name
       )
 
-    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: ^watcher}}, 500
+    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: ^watcher}}
     FileWatcher.restore_authority(watcher, self(), [file], [project])
 
     ref = Process.monitor(watcher)
     Process.exit(watcher, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^watcher, :killed}, 500
+    assert_receive {:DOWN, ^ref, :process, ^watcher, :killed}
 
-    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: replacement}}, 1_000
+    assert_receive {:minga_event, :file_watcher_ready, %ReadyEvent{watcher: replacement}}
     refute replacement == watcher
 
     FileWatcher.restore_authority(replacement, self(), [file], [project])
@@ -214,8 +213,8 @@ defmodule Minga.FileWatcherTest do
     send(replacement, {:file_event, nil, {project_file, [:created]}})
     sync_watcher(replacement)
 
-    assert_receive {:file_changed_on_disk, ^file}, 500
-    assert_receive {:file_changed_on_disk, ^project_file}, 500
+    assert_receive {:file_changed_on_disk, ^file}
+    assert_receive {:file_changed_on_disk, ^project_file}
   end
 
   defp start_events_registry do
@@ -225,7 +224,9 @@ defmodule Minga.FileWatcherTest do
   end
 
   defp sync_watcher(watcher) do
-    :sys.get_state(watcher, @sync_timeout)
+    :sys.get_state(watcher, wait_timeout())
     :ok
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -113,7 +113,7 @@ defmodule Minga.LocalEndpointTest do
         endpoint,
         task_supervisor,
         fn socket ->
-          {:ok, payload} = :gen_tcp.recv(socket, 0, 5_000)
+          {:ok, payload} = :gen_tcp.recv(socket, 0, wait_timeout())
 
           case payload do
             "hold:" <> id ->
@@ -141,16 +141,16 @@ defmodule Minga.LocalEndpointTest do
     # Hold 2 slow connections open inside their handler tasks.
     slow1 = connect_unix(endpoint.socket_path)
     :ok = :gen_tcp.send(slow1, "hold:1")
-    assert_receive {:held, "1", handler1}, 1_000
+    assert_receive {:held, "1", handler1}
 
     slow2 = connect_unix(endpoint.socket_path)
     :ok = :gen_tcp.send(slow2, "hold:2")
-    assert_receive {:held, "2", handler2}, 1_000
+    assert_receive {:held, "2", handler2}
 
     # A 3rd client completes immediately without stalling behind the 2 slow clients.
     fast = connect_unix(endpoint.socket_path)
     :ok = :gen_tcp.send(fast, "fast:3")
-    assert {:ok, "ok:3"} = :gen_tcp.recv(fast, 0, 1_000)
+    assert {:ok, "ok:3"} = :gen_tcp.recv(fast, 0, wait_timeout())
     :gen_tcp.close(fast)
     assert_receive {:serving, "3", fast_handler}
     assert_receive {:trace, ^acceptor, :receive, {:DOWN, _, :process, ^fast_handler, _}}
@@ -158,32 +158,32 @@ defmodule Minga.LocalEndpointTest do
     # Fill the 3rd slot with a slow client to reach the max_connections=3 cap.
     slow3 = connect_unix(endpoint.socket_path)
     :ok = :gen_tcp.send(slow3, "hold:3")
-    assert_receive {:held, "3", handler3}, 1_000
+    assert_receive {:held, "3", handler3}
 
     # A 4th concurrent connection above the cap fails cleanly instead of hanging or stalling.
     shed = connect_unix(endpoint.socket_path)
-    assert {:error, :closed} = :gen_tcp.recv(shed, 0, 1_000)
+    assert {:error, :closed} = :gen_tcp.recv(shed, 0, wait_timeout())
     :gen_tcp.close(shed)
 
     # Release one held client; once its task exits, a new client is admitted.
     send(handler1, :release)
-    assert {:ok, "released:1"} = :gen_tcp.recv(slow1, 0, 1_000)
+    assert {:ok, "released:1"} = :gen_tcp.recv(slow1, 0, wait_timeout())
     :gen_tcp.close(slow1)
 
     assert_receive {:trace, ^acceptor, :receive, {:DOWN, _, :process, ^handler1, _}}
 
     recovered = connect_unix(endpoint.socket_path)
     :ok = :gen_tcp.send(recovered, "fast:recovered")
-    assert {:ok, "ok:recovered"} = :gen_tcp.recv(recovered, 0, 1_000)
+    assert {:ok, "ok:recovered"} = :gen_tcp.recv(recovered, 0, wait_timeout())
     :gen_tcp.close(recovered)
 
     # Clean up remaining held connections.
     send(handler2, :release)
-    assert {:ok, "released:2"} = :gen_tcp.recv(slow2, 0, 1_000)
+    assert {:ok, "released:2"} = :gen_tcp.recv(slow2, 0, wait_timeout())
     :gen_tcp.close(slow2)
 
     send(handler3, :release)
-    assert {:ok, "released:3"} = :gen_tcp.recv(slow3, 0, 1_000)
+    assert {:ok, "released:3"} = :gen_tcp.recv(slow3, 0, wait_timeout())
     :gen_tcp.close(slow3)
   end
 
@@ -220,18 +220,18 @@ defmodule Minga.LocalEndpointTest do
     held =
       for _ <- 1..16 do
         sock = connect_unix(endpoint.socket_path)
-        assert_receive {:connected, handler}, 1_000
+        assert_receive {:connected, handler}
         {sock, handler}
       end
 
     # 17th connection exceeds default cap of 16 and is closed immediately.
     overflow = connect_unix(endpoint.socket_path)
-    assert {:error, :closed} = :gen_tcp.recv(overflow, 0, 1_000)
+    assert {:error, :closed} = :gen_tcp.recv(overflow, 0, wait_timeout())
     :gen_tcp.close(overflow)
 
     Enum.each(held, fn {sock, handler} ->
       send(handler, :release)
-      assert {:ok, "done"} = :gen_tcp.recv(sock, 0, 1_000)
+      assert {:ok, "done"} = :gen_tcp.recv(sock, 0, wait_timeout())
       :gen_tcp.close(sock)
     end)
   end
@@ -242,4 +242,6 @@ defmodule Minga.LocalEndpointTest do
 
     socket
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

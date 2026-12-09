@@ -658,8 +658,7 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
       status = @worker_status
 
       assert_receive {:effect_result, ^scheduler,
-                      %Outcome{request: %{id: id}, value: {^status, _}}} = result,
-                     1_000
+                      %Outcome{request: %{id: id}, value: {^status, _}}} = result
 
       assert {:ok, %{phase: :admitted, applied_at_ms: nil}} = lookup.()
 

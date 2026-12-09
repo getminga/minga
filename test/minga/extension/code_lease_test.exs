@@ -12,8 +12,6 @@ defmodule Minga.Extension.CodeLeaseTest do
 
   @moduletag timeout: 30_000
 
-  @event_timeout 5_000
-
   setup do
     lease_name = :"ext_code_lease_#{System.unique_integer([:positive])}"
     {:ok, _lease} = CodeLease.start_link(name: lease_name)
@@ -85,7 +83,7 @@ defmodule Minga.Extension.CodeLeaseTest do
     source = {:extension, :owner_released}
     :ok = CodeLease.notify_when_drained(source, self(), drained, server: ctx.code_lease)
     Process.exit(owner, :kill)
-    assert_receive {CodeLease, :drained, ^source, ^drained}, @event_timeout
+    assert_receive {CodeLease, :drained, ^source, ^drained}
     assert CodeLease.active_leases(module: module, server: ctx.code_lease) == []
   end
 
@@ -143,7 +141,7 @@ defmodule Minga.Extension.CodeLeaseTest do
     state = %{test_pid: self()}
     task = Task.async(fn -> command.execute.(state) end)
     # The invoker admits the callback lease synchronously before it enters the callback.
-    assert_receive {:callback_entered, callback_pid}, 5_000
+    assert_receive {:callback_entered, callback_pid}
 
     assert [_lease] =
              CodeLease.active_leases(module: running_entry.module, server: ctx.code_lease)
@@ -167,9 +165,9 @@ defmodule Minga.Extension.CodeLeaseTest do
     callback_module = running_entry.module
 
     assert {:extension_callback, {:extension, :leased_command}, ^callback_module, :run,
-            {:ok, ^state}} = Task.await(task)
+            {:ok, ^state}} = Task.await(task, wait_timeout())
 
-    assert :ok = Task.await(stop_task)
+    assert :ok = Task.await(stop_task, wait_timeout())
     assert Code.ensure_loaded?(running_entry.module)
     {:ok, stopped_entry} = ExtRegistry.get(ext_ctx.registry, :leased_command)
     assert stopped_entry.status == :stopped
@@ -249,7 +247,7 @@ defmodule Minga.Extension.CodeLeaseTest do
              CodeLease.active_leases(module: running_entry.module, server: ctx.code_lease)
 
     assert :ok = CodeLease.release(lease)
-    assert :ok = Task.await(stop_task)
+    assert :ok = Task.await(stop_task, wait_timeout())
 
     {:ok, stopped} = ExtRegistry.get(ext_ctx.registry, :leased_stop)
     assert stopped.status == :stopped
@@ -288,4 +286,6 @@ defmodule Minga.Extension.CodeLeaseTest do
     File.write!(Path.join(dir, "extension.ex"), source)
     {dir, fn -> File.rm_rf!(dir) end}
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

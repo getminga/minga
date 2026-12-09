@@ -639,10 +639,10 @@ defmodule Minga.Extension.LifecycleContractTest do
       end)
 
     Enum.each(caller_pids, &send(&1, :start_now))
-    assert_receive {:init_entered, workflow}, 5_000
+    assert_receive {:init_entered, workflow}
     send(workflow, :continue_init)
 
-    results = Enum.map(callers, &Task.await(&1, 5_000))
+    results = Enum.map(callers, &Task.await(&1, wait_timeout()))
     assert [{:ok, runtime}] = Enum.uniq(results)
     assert is_pid(runtime)
     refute Enum.any?(results, &match?({:error, {:instance_not_started, _}}, &1))
@@ -655,7 +655,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     entry = register_module(ctx, name, config)
 
     first = Task.async(fn -> start_extension(ctx, name, entry) end)
-    assert_receive {:init_entered, workflow}, 5_000
+    assert_receive {:init_entered, workflow}
 
     second = Task.async(fn -> start_extension(ctx, name, entry) end)
 
@@ -666,8 +666,8 @@ defmodule Minga.Extension.LifecycleContractTest do
              end)
 
     send(workflow, :continue_init)
-    assert {:ok, pid} = Task.await(first)
-    assert {:ok, ^pid} = Task.await(second)
+    assert {:ok, pid} = Task.await(first, wait_timeout())
+    assert {:ok, ^pid} = Task.await(second, wait_timeout())
     assert {:running, %{pid: ^pid}} = Instance.phase(instance(ctx, name))
   end
 
@@ -677,7 +677,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     entry = register_module(ctx, name, config)
 
     first = Task.async(fn -> start_extension(ctx, name, entry) end)
-    assert_receive {:init_entered, workflow}, 5_000
+    assert_receive {:init_entered, workflow}
     second = Task.async(fn -> start_extension(ctx, name, entry) end)
 
     assert {:starting, %{waiters: [_, _]}} =
@@ -688,8 +688,8 @@ defmodule Minga.Extension.LifecycleContractTest do
 
     send(workflow, :continue_init)
 
-    assert {:error, reason} = Task.await(first)
-    assert {:error, ^reason} = Task.await(second)
+    assert {:error, reason} = Task.await(first, wait_timeout())
+    assert {:error, ^reason} = Task.await(second, wait_timeout())
     assert {:load_error, %{reason: ^reason}} = Instance.phase(instance(ctx, name))
     assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty
   end
@@ -849,16 +849,16 @@ defmodule Minga.Extension.LifecycleContractTest do
 
     entry = register_module(ctx, name, init_gate: {self(), init_result})
     first = Task.async(fn -> start_extension(ctx, name, entry) end)
-    assert_receive {:init_entered, first_workflow}, 5_000
+    assert_receive {:init_entered, first_workflow}
     send(first_workflow, :continue_init)
-    assert {:error, _reason} = Task.await(first)
+    assert {:error, _reason} = Task.await(first, wait_timeout())
     assert {:load_error, _context} = Instance.phase(instance(ctx, name))
     assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty
 
     second = Task.async(fn -> start_extension(ctx, name, entry) end)
-    assert_receive {:init_entered, second_workflow}, 5_000
+    assert_receive {:init_entered, second_workflow}
     send(second_workflow, :continue_init)
-    assert {:ok, replacement} = Task.await(second)
+    assert {:ok, replacement} = Task.await(second, wait_timeout())
     assert {:running, %{pid: ^replacement}} = Instance.phase(instance(ctx, name))
   end
 
@@ -874,16 +874,16 @@ defmodule Minga.Extension.LifecycleContractTest do
 
     opts = Keyword.put(ctx.opts, :callbacks, %{cleanup_probe: cleanup})
     start_task = Task.async(fn -> start_extension(ctx, name, entry, opts) end)
-    assert_receive {:init_entered, workflow}, 5_000
+    assert_receive {:init_entered, workflow}
     stop_task = Task.async(fn -> stop_extension(ctx, name, opts) end)
 
     assert await_phase(ctx, name, &match?({:starting, %{stop_waiters: [_]}}, &1))
 
     send(workflow, :continue_init)
 
-    assert {:ok, runtime} = Task.await(start_task)
+    assert {:ok, runtime} = Task.await(start_task, wait_timeout())
     runtime_ref = Process.monitor(runtime)
-    assert :ok = Task.await(stop_task)
+    assert :ok = Task.await(stop_task, wait_timeout())
     assert_receive {:stop_during_start_cleanup, {:extension, ^name}}
     refute_receive {:stop_during_start_cleanup, {:extension, ^name}}
     assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}
@@ -896,7 +896,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     cleanup = fn _source -> {:error, :rollback_cleanup_failed} end
     opts = Keyword.put(ctx.opts, :callbacks, %{cleanup_failure: cleanup})
     start_task = Task.async(fn -> start_extension(ctx, name, entry, opts) end)
-    assert_receive {:init_entered, workflow}, 5_000
+    assert_receive {:init_entered, workflow}
     stop_task = Task.async(fn -> stop_extension(ctx, name, opts) end)
 
     assert await_phase(ctx, name, &match?({:starting, %{stop_waiters: [_]}}, &1))
@@ -904,12 +904,12 @@ defmodule Minga.Extension.LifecycleContractTest do
     send(workflow, :continue_init)
 
     assert {:error, {:cleanup_failed, "init failed: :start_failed", failures}} =
-             Task.await(start_task)
+             Task.await(start_task, wait_timeout())
 
     assert Enum.any?(failures, &match?(%{family: :cleanup_failure}, &1))
 
     assert {:error, {:cleanup_failed, "init failed: :start_failed", ^failures}} =
-             Task.await(stop_task)
+             Task.await(stop_task, wait_timeout())
 
     assert {:cleanup_failed, _context} = Instance.phase(instance(ctx, name))
   end
@@ -935,8 +935,8 @@ defmodule Minga.Extension.LifecycleContractTest do
     refute Task.yield(second, 50)
     send(finalizer_pid, :finish_finalizer)
 
-    assert :ok = Task.await(first)
-    assert :ok = Task.await(second)
+    assert :ok = Task.await(first, wait_timeout())
+    assert :ok = Task.await(second, wait_timeout())
     refute_receive {:finalizer_entered, _, _}
     assert :stopped = Instance.phase(instance(ctx, name))
   end
@@ -959,8 +959,8 @@ defmodule Minga.Extension.LifecycleContractTest do
     refute Task.yield(start_task, 50)
     send(barrier, :release)
 
-    assert :ok = Task.await(stop_task)
-    assert {:ok, replacement} = Task.await(start_task)
+    assert :ok = Task.await(stop_task, wait_timeout())
+    assert {:ok, replacement} = Task.await(start_task, wait_timeout())
     refute replacement == first_pid
     assert {:running, %{pid: ^replacement}} = Instance.phase(instance(ctx, name))
   end
@@ -1042,12 +1042,12 @@ defmodule Minga.Extension.LifecycleContractTest do
     authority = instance(ctx, name)
 
     first = Task.async(fn -> Instance.start(authority) end)
-    assert_receive {:init_entered, workflow}, 5_000
+    assert_receive {:init_entered, workflow}
     second = Task.async(fn -> Instance.start(authority) end)
     send(workflow, :continue_init)
 
-    assert {:ok, pid} = Task.await(first)
-    assert {:ok, ^pid} = Task.await(second)
+    assert {:ok, pid} = Task.await(first, wait_timeout())
+    assert {:ok, ^pid} = Task.await(second, wait_timeout())
   end
 
   test "deferred batch logs one authority exit and continues later declarations", ctx do
@@ -1064,7 +1064,7 @@ defmodule Minga.Extension.LifecycleContractTest do
                    {instance(ctx, name), name, entry}
                  ])
 
-        assert_receive {:runtime_child_started, _runtime}, 5_000
+        assert_receive {:runtime_child_started, _runtime}
 
         assert_receive {:minga_event, :extension_deferred_batch_complete,
                         %DeferredBatchCompleteEvent{count: 2}}
@@ -1223,7 +1223,7 @@ defmodule Minga.Extension.LifecycleContractTest do
       end)
 
     caller_ref = Process.monitor(caller)
-    assert_receive {:init_entered, worker}, 5_000
+    assert_receive {:init_entered, worker}
     worker_ref = Process.monitor(worker)
     authority = instance_pid(ctx, name)
     Process.exit(authority, :kill)
@@ -1251,7 +1251,7 @@ defmodule Minga.Extension.LifecycleContractTest do
           send(parent, {:child_started_caller, crash_target, result})
         end)
 
-      assert_receive {:runtime_child_started, runtime}, 5_000
+      assert_receive {:runtime_child_started, runtime}
       runtime_ref = Process.monitor(runtime)
 
       target =
@@ -1265,7 +1265,7 @@ defmodule Minga.Extension.LifecycleContractTest do
       assert_receive {:child_started_caller, ^crash_target,
                       {:error, {:authority_unavailable, ^name, _reason}}}
 
-      assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}, 5_000
+      assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}
       refute_receive {:runtime_child_started, _duplicate}
 
       :ok = :sys.resume(callback_registry)
@@ -1318,7 +1318,7 @@ defmodule Minga.Extension.LifecycleContractTest do
                       {:error, {:authority_unavailable, ^name, _reason}}}
 
       assert_receive {:DOWN, ^caller_ref, :process, ^caller, :normal}
-      assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}, 5_000
+      assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}
       assert :ok = stop_extension(ctx, name, ctx.opts)
       assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty
     end
@@ -1340,7 +1340,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     opts = Keyword.put(ctx.opts, :callbacks, %{runtime_down_cleanup: cleanup})
 
     first_start = Task.async(fn -> start_extension(ctx, name, entry, opts) end)
-    assert_receive {:runtime_child_started, runtime}, 5_000
+    assert_receive {:runtime_child_started, runtime}
     authority = instance(ctx, name)
 
     assert {:starting, %{runtime: %{pid: ^runtime}, worker: %Worker{pid: start_worker}}} =
@@ -1376,9 +1376,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert {:stopping, _context} = Instance.phase(authority)
     :ok = :sys.resume(callback_registry)
 
-    assert {:error, :killed} = Task.await(first_start)
-    assert {:error, :killed} = Task.await(second_start)
-    assert :ok = Task.await(stop)
+    assert {:error, :killed} = Task.await(first_start, wait_timeout())
+    assert {:error, :killed} = Task.await(second_start, wait_timeout())
+    assert :ok = Task.await(stop, wait_timeout())
     assert_receive {:runtime_down_start_cleanup, ^source}
     refute_receive {:runtime_down_start_cleanup, ^source}
 
@@ -1412,7 +1412,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     timeout_ms = 5_000
     opts = Keyword.put(ctx.opts, :transition_timeout_ms, timeout_ms)
     start_task = Task.async(fn -> start_extension(ctx, name, entry, opts) end)
-    assert_receive {:runtime_child_started, runtime}, 10_000
+    assert_receive {:runtime_child_started, runtime}
     runtime_ref = Process.monitor(runtime)
     authority = instance_pid(ctx, name)
 
@@ -1427,9 +1427,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     :ok = :sys.resume(callback_registry)
 
     assert {:error, {:transition_timeout, :start, ^timeout_ms}} =
-             Task.await(start_task, timeout_ms + 1_000)
+             Task.await(start_task, wait_timeout())
 
-    assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}, 5_000
+    assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}
     assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty
     assert :error = CommandRegistry.lookup(ctx.commands, :crash_contribution_command)
     assert {:ok, projection} = ExtRegistry.get(ctx.registry, name)
@@ -1464,7 +1464,7 @@ defmodule Minga.Extension.LifecycleContractTest do
       |> Keyword.put(:runtime_query_timeout_ms, 10)
 
     start_task = Task.async(fn -> start_extension(ctx, name, entry, opts) end)
-    assert_receive {:blocked_child_start_mfa, old_runtime_supervisor}, 1_000
+    assert_receive {:blocked_child_start_mfa, old_runtime_supervisor}
     old_instance = instance_pid(ctx, name)
     supervisor_ref = Process.monitor(old_runtime_supervisor)
 
@@ -1477,7 +1477,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     send(old_instance, {Worker, :timeout, worker_id, :start})
     _barrier = :sys.get_state(old_instance)
 
-    assert {:error, {:transition_timeout, :start, ^timeout_ms}} = Task.await(start_task, 1_000)
+    assert {:error, {:transition_timeout, :start, ^timeout_ms}} =
+             Task.await(start_task, wait_timeout())
+
     assert_receive {:DOWN, ^supervisor_ref, :process, ^old_runtime_supervisor, :killed}
     _new_instance = await_new_instance(ctx, name, old_instance)
 
@@ -1492,12 +1494,12 @@ defmodule Minga.Extension.LifecycleContractTest do
 
     assert {:ok, retry_entry} = ExtRegistry.get(ctx.registry, name)
     retry_task = Task.async(fn -> start_extension(ctx, name, retry_entry) end)
-    assert_receive {:retry_child_start_mfa, retry_runtime_supervisor}, 10_000
+    assert_receive {:retry_child_start_mfa, retry_runtime_supervisor}
     assert Agent.get(attempts, & &1) == 2
     refute Task.yield(retry_task, 50)
 
     send(retry_runtime_supervisor, :release_retry_child_start)
-    assert {:ok, runtime} = Task.await(retry_task)
+    assert {:ok, runtime} = Task.await(retry_task, wait_timeout())
     assert_receive {:runtime_child_started, ^runtime}
     refute_receive {:retry_child_start_mfa, _duplicate_retry}
     refute_receive {:runtime_child_started, _duplicate_runtime}
@@ -1540,7 +1542,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     send(old_instance, {Worker, :timeout, worker_id, :terminate})
 
     assert {:error, {:runtime_termination_failed, {:transition_timeout, :terminate, ^timeout_ms}}} =
-             Task.await(stop_task, 1_000)
+             Task.await(stop_task, wait_timeout())
 
     assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, :killed}
     assert_receive {:DOWN, ^supervisor_ref, :process, ^old_runtime_supervisor, :killed}
@@ -1581,7 +1583,7 @@ defmodule Minga.Extension.LifecycleContractTest do
       |> Keyword.put(:callbacks, %{editor_effects: blocked_finalizer})
 
     finalizer_stop = Task.async(fn -> stop_extension(ctx, finalizer_name, finalizer_opts) end)
-    assert_receive {:timeout_worker, :finalizer, finalizer_worker}, finalizer_timeout_ms
+    assert_receive {:timeout_worker, :finalizer, finalizer_worker}
     finalizer_ref = Process.monitor(finalizer_worker)
     authority = instance_pid(ctx, finalizer_name)
 
@@ -1600,7 +1602,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert {:error,
             {:source_quiesce_failed,
              {:transition_timeout, {:finalizer, :editor_effects}, ^finalizer_timeout_ms}}} =
-             Task.await(finalizer_stop)
+             Task.await(finalizer_stop, wait_timeout())
 
     assert_receive {:DOWN, ^finalizer_ref, :process, ^finalizer_worker, :killed}
 
@@ -1628,7 +1630,7 @@ defmodule Minga.Extension.LifecycleContractTest do
       |> Keyword.put(:callbacks, %{blocked_cleanup: blocked_cleanup})
 
     cleanup_stop = Task.async(fn -> stop_extension(ctx, cleanup_name, cleanup_opts) end)
-    assert_receive {:timeout_worker, :cleanup, cleanup_worker}, cleanup_timeout_ms
+    assert_receive {:timeout_worker, :cleanup, cleanup_worker}
     cleanup_ref = Process.monitor(cleanup_worker)
     authority = instance_pid(ctx, cleanup_name)
 
@@ -1647,7 +1649,7 @@ defmodule Minga.Extension.LifecycleContractTest do
                  family: :cleanup_worker,
                  reason: {:transition_timeout, :cleanup, ^cleanup_timeout_ms}
                }
-             ]}} = Task.await(cleanup_stop, cleanup_timeout_ms + 1_000)
+             ]}} = Task.await(cleanup_stop, wait_timeout())
 
     assert_receive {:DOWN, ^cleanup_ref, :process, ^cleanup_worker, :killed}
     assert :ok = stop_extension(ctx, cleanup_name, Keyword.put(ctx.opts, :callbacks, %{}))
@@ -1659,13 +1661,13 @@ defmodule Minga.Extension.LifecycleContractTest do
     callback_registry = Process.whereis(ctx.callback_registry)
     :ok = :sys.suspend(callback_registry)
     start_task = Task.async(fn -> start_extension(ctx, name, entry) end)
-    assert_receive {:runtime_child_started, runtime}, 5_000
+    assert_receive {:runtime_child_started, runtime}
     runtime_ref = Process.monitor(runtime)
     :ok = ExtRegistry.unregister(ctx.registry, name)
     :ok = :sys.resume(callback_registry)
 
-    assert {:error, {:extension_not_declared, ^name}} = Task.await(start_task)
-    assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}, 5_000
+    assert {:error, {:extension_not_declared, ^name}} = Task.await(start_task, wait_timeout())
+    assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, _reason}
     assert :error = ExtRegistry.get(ctx.registry, name)
     assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty
   end
@@ -1804,8 +1806,8 @@ defmodule Minga.Extension.LifecycleContractTest do
          }
        ]}
 
-    assert {:error, ^expected} = Task.await(start_task)
-    assert {:error, ^expected} = Task.await(stop_task)
+    assert {:error, ^expected} = Task.await(start_task, wait_timeout())
+    assert {:error, ^expected} = Task.await(stop_task, wait_timeout())
     assert {:load_error, %{reason: ^expected}} = Instance.phase(instance(ctx, name))
     refute_receive {:terminal_finalizer_blocked, _duplicate}
   end
@@ -1870,8 +1872,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert {:ok, initial_pid} = start_extension(ctx, name, entry)
 
     assert_receive {:policy_telemetry, [:minga, :extension, :lifecycle, :crash_restart_count],
-                    %{count: 0}, %{extension: ^name}},
-                   5_000
+                    %{count: 0}, %{extension: ^name}}
 
     final_pid =
       Enum.reduce([:normal, :shutdown, {:shutdown, :policy}, :abnormal], initial_pid, fn reason,
@@ -1903,8 +1904,7 @@ defmodule Minga.Extension.LifecycleContractTest do
         ) :: pid()
   defp assert_policy_transition(ctx, name, _entry, _reason, pid, true) do
     assert_receive {:policy_telemetry, [:minga, :extension, :lifecycle, :crash_restart_count],
-                    %{count: _count}, %{extension: ^name}},
-                   5_000
+                    %{count: _count}, %{extension: ^name}}
 
     assert {:ok, replacement} = Instance.start(instance(ctx, name))
     refute replacement == pid
@@ -1913,20 +1913,17 @@ defmodule Minga.Extension.LifecycleContractTest do
 
   defp assert_policy_transition(ctx, name, entry, reason, _pid, false) do
     assert_receive {:policy_telemetry, [:minga, :extension, :lifecycle, :stop],
-                    %{duration: _duration}, %{extension: ^name, phase: :cleanup, outcome: :ok}},
-                   5_000
+                    %{duration: _duration}, %{extension: ^name, phase: :cleanup, outcome: :ok}}
 
     expected_phase = terminal_policy_phase(reason)
 
     assert_receive {:policy_telemetry, [:minga, :extension, :lifecycle, :terminal], %{count: 1},
-                    %{extension: ^name, phase: ^expected_phase}},
-                   5_000
+                    %{extension: ^name, phase: ^expected_phase}}
 
     assert {:ok, replacement} = start_extension(ctx, name, entry)
 
     assert_receive {:policy_telemetry, [:minga, :extension, :lifecycle, :crash_restart_count],
-                    %{count: _count}, %{extension: ^name}},
-                   5_000
+                    %{count: _count}, %{extension: ^name}}
 
     replacement
   end
@@ -2040,4 +2037,6 @@ defmodule Minga.Extension.LifecycleContractTest do
 
   @spec unique_name(atom()) :: atom()
   defp unique_name(prefix), do: :"#{prefix}_#{System.unique_integer([:positive])}"
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

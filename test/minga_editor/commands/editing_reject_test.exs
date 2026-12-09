@@ -154,8 +154,7 @@ defmodule MingaEditor.Commands.EditingRejectTest do
 
     assert_receive {:effect_result, ^scheduler,
                     %Outcome{request: %{handler: RejectWorkflow}, value: {:completed, _}} =
-                      outcome},
-                   2_000
+                      outcome}
 
     assert :ok = EffectScheduler.claim(scheduler, outcome)
     {state, applied} = RejectWorkflow.apply(state, outcome)

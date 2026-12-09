@@ -11,8 +11,6 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
-  @timeout 15_000
-  # The editor retires a dead buffer when its own `:DOWN` arrives, which a busy machine can delay.
 
   test "the crashed buffer is retired and the file comes back with its unsaved text", %{
     tmp_dir: dir
@@ -36,12 +34,11 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
 
     monitor = Process.monitor(crashed)
     send(crashed, :message_no_callback_handles)
-    assert_receive {:DOWN, ^monitor, :process, ^crashed, _reason}, @timeout
+    assert_receive {:DOWN, ^monitor, :process, ^crashed, _reason}
 
     # The editor reads the swap off its own process, then opens a new buffer for the file.
     assert_receive {:minga_event, :buffer_opened,
-                    %Events.BufferEvent{buffer: reopened, path: ^path}},
-                   @timeout
+                    %Events.BufferEvent{buffer: reopened, path: ^path}}
 
     on_exit(fn -> stop_buffer(reopened) end)
 
@@ -87,7 +84,7 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
 
     monitor = Process.monitor(crashed)
     send(crashed, :message_no_callback_handles)
-    assert_receive {:DOWN, ^monitor, :process, ^crashed, _reason}, @timeout
+    assert_receive {:DOWN, ^monitor, :process, ^crashed, _reason}
 
     # The runtime delivers the editor's own `:DOWN` separately, so wait for the retirement itself.
     wait_until(ctx, fn state -> crashed not in state.workspace.buffers.list end)

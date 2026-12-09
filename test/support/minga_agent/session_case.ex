@@ -25,17 +25,12 @@ defmodule Minga.Test.SessionCase do
       alias MingaAgent.Providers.Native
       alias MingaAgent.Session
       alias MingaAgent.SessionStore
-
-      @event_timeout 5_000
     end
   end
 
   @spec await_turn_complete() :: :ok
   def await_turn_complete do
-    ExUnit.Assertions.assert_receive(
-      {:agent_event, _, {:status_changed, :idle}},
-      5_000
-    )
+    ExUnit.Assertions.assert_receive({:agent_event, _, {:status_changed, :idle}})
 
     :ok
   end
@@ -116,7 +111,7 @@ defmodule Minga.Test.SessionCase do
     }
 
     send_provider_event(session, approval)
-    ExUnit.Assertions.assert_receive({:agent_event, _, {:approval_pending, _}}, 5_000)
+    ExUnit.Assertions.assert_receive({:agent_event, _, {:approval_pending, _}})
     :ok
   end
 
@@ -135,19 +130,16 @@ defmodule Minga.Test.SessionCase do
     ExUnit.Assertions.assert(is_pid(MingaAgent.Session.get_provider(session)))
     ExUnit.Assertions.assert(:ok = MingaAgent.Session.send_prompt(session, prompt))
 
-    ExUnit.Assertions.assert_receive(
-      {:agent_event, ^session, {:status_changed, :thinking}},
-      5_000
-    )
+    ExUnit.Assertions.assert_receive({:agent_event, ^session, {:status_changed, :thinking}})
 
-    ExUnit.Assertions.assert_receive({:agent_event, ^session, {:text_delta, ^prompt}}, 5_000)
+    ExUnit.Assertions.assert_receive({:agent_event, ^session, {:text_delta, ^prompt}})
     session
   end
 
   @spec finish_slow_turn(GenServer.server()) :: :ok
   def finish_slow_turn(session) do
     Minga.Test.SessionSlowMockProvider.proceed(MingaAgent.Session.get_provider(session))
-    ExUnit.Assertions.assert_receive({:agent_event, _, {:status_changed, :idle}}, 5_000)
+    ExUnit.Assertions.assert_receive({:agent_event, _, {:status_changed, :idle}})
     :ok
   end
 
