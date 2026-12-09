@@ -1,74 +1,41 @@
 defmodule MingaEditor.Effects.TodoSearch.PortTest do
-  # These tests serialize because real OS Port processes can trigger erl_child_setup EPIPE races.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
+  alias Minga.Test.FakeCommand
   alias MingaEditor.Effects.TodoSearch.Port, as: TodoSearchPort
 
-  @moduletag :heavy
-  @moduletag :tmp_dir
+  # The command never starts: a fake backend reports only what each test sends it.
+  # `TodoSearch.PortProcessTest` proves the real child dies.
+  defp run(events) do
+    id = make_ref()
+    FakeCommand.script(id, events)
 
-  test "kills the direct child when the command deadline expires", %{tmp_dir: dir} do
-    timeout_ms = 1_000
-    started_at = System.monotonic_time(:millisecond)
-
-    {task, os_pid} =
-      start_process_probe(dir, "exec sleep 60", &TodoSearchPort.run(&1, &2, timeout_ms))
-
-    assert Task.await(task, 3_000) == {"command timed out", 124}
-
-    elapsed_ms = System.monotonic_time(:millisecond) - started_at
-    assert elapsed_ms >= timeout_ms
-    assert elapsed_ms < 5_000
-    refute process_alive?(os_pid)
+    {TodoSearchPort.run("sh", ["-c", "search"], 5_000, command_backend: FakeCommand.backend(id)),
+     id}
   end
 
-  test "kills an infinite producer after crossing the total byte ceiling", %{tmp_dir: dir} do
-    {task, os_pid} = start_process_probe(dir, "exec yes x")
-
-    assert Task.await(task, 8_000) ==
-             {"command output exceeded 8388608 bytes", 125}
-
-    refute process_alive?(os_pid)
+  test "a command that exits returns its output and status" do
+    assert {{"one\ntwo\n", 1}, id} = run([{:data, "one\n"}, {:data, "two\n"}, {:exit_status, 1}])
+    assert_received {:fake_command, ^id, :started, %{opts: opts}}
+    assert opts[:stderr_to_stdout] == true
+    refute_received {:fake_command, ^id, :stopped}
   end
 
-  @spec start_process_probe(
-          String.t(),
-          String.t(),
-          (String.t(), [String.t()] -> TodoSearchPort.result())
-        ) ::
-          {Task.t(), String.t()}
-  defp start_process_probe(dir, mode, run \\ &TodoSearchPort.run/2) do
-    pid_file = Path.join(dir, "todo-port-pid")
-    command = "printf '%s\\n' \"$$\" > \"$1\"; #{mode}"
-
-    task =
-      Task.async(fn ->
-        run.("sh", ["-c", command, "todo-search-port-probe", pid_file])
-      end)
-
-    {task, await_pid(pid_file, 200)}
+  test "at the command deadline the child is stopped and the search reports a timeout" do
+    assert {{"command timed out", 124}, id} = run([{:data, "partial\n"}, :timeout])
+    assert_received {:fake_command, ^id, :stopped}
   end
 
-  @spec await_pid(String.t(), non_neg_integer()) :: String.t()
-  defp await_pid(_path, 0), do: flunk("TODO search child did not publish its PID")
+  test "output past the total byte ceiling stops the child, while output at the ceiling does not" do
+    ceiling = 8 * 1_024 * 1_024
+    at_ceiling = :binary.copy("x", ceiling)
 
-  defp await_pid(path, attempts) do
-    case File.read(path) do
-      {:ok, <<first, _rest::binary>> = pid} when first in ?0..?9 ->
-        String.trim(pid)
+    assert {{^at_ceiling, 0}, id} = run([{:data, at_ceiling}, {:exit_status, 0}])
+    refute_received {:fake_command, ^id, :stopped}
 
-      _ ->
-        receive do
-        after
-          10 -> await_pid(path, attempts - 1)
-        end
-    end
-  end
+    assert {{"command output exceeded 8388608 bytes", 125}, id} =
+             run([{:data, at_ceiling}, {:data, "x"}, {:exit_status, 0}])
 
-  @spec process_alive?(String.t()) :: boolean()
-  defp process_alive?(os_pid) do
-    kill = System.find_executable("kill") || raise "kill executable not found"
-    {_output, status} = System.cmd(kill, ["-0", os_pid], stderr_to_stdout: true)
-    status == 0
+    assert_received {:fake_command, ^id, :stopped}
   end
 end

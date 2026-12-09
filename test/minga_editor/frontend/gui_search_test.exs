@@ -15,9 +15,6 @@ defmodule MingaEditor.Frontend.GUISearchTest do
   alias MingaEditor.State.Search, as: SearchData
   alias Minga.Protocol.Opcodes
 
-  # GuiSearchBuild requests are bounded by the scheduler's 10s timeout; wait slightly longer.
-  @search_build_wait [max_attempts: 1_100, interval_ms: 10]
-
   @gui_action_search_query Opcodes.gui_action_search_query()
   @gui_action_search_next Opcodes.gui_action_search_next()
   @gui_action_search_prev Opcodes.gui_action_search_prev()
@@ -850,7 +847,7 @@ defmodule MingaEditor.Frontend.GUISearchTest do
 
     if is_pid(state.workspace.buffers.active) and
          state.workspace.search.gui_search.acknowledged_edit_seq == edit_seq do
-      wait_until(ctx, &search_build_finished?/1, @search_build_wait)
+      wait_until(ctx, &search_build_finished?/1)
       search = editor_state(ctx).workspace.search.gui_search
 
       assert search_edit_ready?(search, edit_seq),

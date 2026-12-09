@@ -7,6 +7,7 @@ defmodule MingaEditor.FileWatcherRestartTest do
   alias Minga.FileWatcher.ReadyEvent
   alias Minga.Project.FileTree
   alias Minga.Test.FileTreeWatcherRestartRaceBackend
+  alias Minga.Test.HandledObserver
   alias MingaEditor.EffectScheduler
   alias MingaEditor.FileTree.Freshness
   alias MingaEditor.FileTree.WatcherSync
@@ -169,37 +170,13 @@ defmodule MingaEditor.FileWatcherRestartTest do
     scheduler
   end
 
-  defp await_authority(watcher, editor, file, attempts \\ 100)
-
-  defp await_authority(watcher, editor, file, attempts) when attempts > 0 do
-    state = :sys.get_state(watcher)
-
-    if state.subscriber == editor and state.intent.files == MapSet.new([file]) do
-      state
-    else
-      receive do
-      after
-        10 -> await_authority(watcher, editor, file, attempts - 1)
-      end
-    end
+  defp await_authority(watcher, editor, file) do
+    HandledObserver.await(watcher, fn state ->
+      state.subscriber == editor and state.intent.files == MapSet.new([file]) and state
+    end)
   end
 
-  defp await_authority(_watcher, _editor, _file, 0), do: flunk("watch authority was not restored")
-
-  defp await_watched_files(watcher, expected, attempts \\ 100)
-
-  defp await_watched_files(watcher, expected, attempts) when attempts > 0 do
-    state = :sys.get_state(watcher)
-
-    if state.intent.files == expected do
-      state
-    else
-      receive do
-      after
-        10 -> await_watched_files(watcher, expected, attempts - 1)
-      end
-    end
+  defp await_watched_files(watcher, expected) do
+    HandledObserver.await(watcher, fn state -> state.intent.files == expected and state end)
   end
-
-  defp await_watched_files(_watcher, _expected, 0), do: flunk("watch intent did not converge")
 end

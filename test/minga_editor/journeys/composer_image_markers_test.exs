@@ -185,6 +185,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
       send_keys_sync(ctx, "0llvd")
 
       wait_until(ctx, fn _state -> Minga.Clipboard.read(clipboard) == "[Image 1]" end,
+        observe: [clipboard],
         message: "expected the clipboard to hold the label"
       )
 
@@ -297,8 +298,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     send_key_sync(ctx, 13, 0)
 
     wait_until(ctx, fn _state -> match?({[], [_]}, Session.get_queued_messages(session)) end,
-      max_attempts: 500,
-      interval_ms: 20,
+      observe: [session],
       message: "expected the follow-up to be queued"
     )
 
@@ -313,8 +313,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
       fn _state ->
         Enum.any?(Session.messages(session), &match?({:user, "later [Image 1] ", [_]}, &1))
       end,
-      max_attempts: 500,
-      interval_ms: 20,
+      observe: [session],
       message: "expected the queued message to be sent with its image"
     )
   end
@@ -355,8 +354,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
       send_key_sync(ctx, 13, 0x08)
 
       wait_until(ctx, fn _state -> prompt(ctx) == "" end,
-        max_attempts: 500,
-        interval_ms: 20,
         message: "expected the message to be sent"
       )
 
@@ -402,8 +399,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     wait_until(
       ctx,
       fn _state -> length(DraftImages.live_ids(draft_images(ctx), prompt(ctx))) == count end,
-      max_attempts: 500,
-      interval_ms: 20,
       message: "expected #{count} image markers in the composer"
     )
   end
@@ -434,8 +429,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
               state.workspace.agent_ui
             )
         end,
-        max_attempts: 500,
-        interval_ms: 20,
         message: "expected SPC a v to attach a running session with its draft loaded"
       )
 
@@ -451,7 +444,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
         agent.runtime.status in [:thinking, :tool_executing] and agent.queue_target != nil and
           match?(%{request: {:ready, _, _}}, state.workspace.agent_ui.draft_save)
       end,
-      max_attempts: 200,
       message: "expected Minga to be working with a saved composer"
     )
   end

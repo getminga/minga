@@ -3,6 +3,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
 
   alias Minga.Extension.ArtifactAdmission
   alias Minga.Extension.ArtifactGenerationState
+  alias Minga.Test.HandledObserver
 
   @event_timeout 5_000
 
@@ -322,7 +323,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
       end)
 
     refute_receive {:transferred_claim, ^waiter, _result}, 20
-    assert await_waiter_count(admission, source, 1, 1_000)
+    assert await_waiter_count(admission, source, 1)
 
     owner_monitor = Process.monitor(owner)
     Process.exit(owner, :kill)
@@ -374,7 +375,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
       end)
 
     assert_receive {:waiter_started, ^waiter}, @event_timeout
-    assert await_waiter_count(admission, source, 1, 1_000)
+    assert await_waiter_count(admission, source, 1)
     waiter_monitor = Process.monitor(waiter)
     Process.exit(waiter, :kill)
     assert_receive {:DOWN, ^waiter_monitor, :process, ^waiter, :killed}, @event_timeout
@@ -437,8 +438,8 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     pending_waiter =
       Task.async(fn -> claim(admission, pending_source, [pending_module], "pending") end)
 
-    assert await_waiter_count(admission, loading_source, 1, 1_000)
-    assert await_waiter_count(admission, pending_source, 1, 1_000)
+    assert await_waiter_count(admission, loading_source, 1)
+    assert await_waiter_count(admission, pending_source, 1)
 
     loading_owner_monitor = Process.monitor(loading_owner)
     Process.exit(loading_owner, :kill)
@@ -562,7 +563,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
       end)
 
     waiter_ref = Process.monitor(waiter)
-    assert await_waiter_count(admission, source, 1, 1_000)
+    assert await_waiter_count(admission, source, 1)
     restarted = restart_admission(admission, name)
 
     assert_receive {:old_pending_result, {:error, {:artifact_admission_unavailable, ^admission}}},
@@ -596,7 +597,7 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
         send(parent, {:old_loading_result, claim(admission, source, [module], "loading-restart")})
       end)
 
-    assert await_waiter_count(admission, source, 1, 1_000)
+    assert await_waiter_count(admission, source, 1)
     restarted = restart_admission(admission, name)
 
     assert_receive {:old_loading_result, {:error, {:artifact_admission_unavailable, ^admission}}},
@@ -683,57 +684,22 @@ defmodule Minga.Extension.ArtifactAdmissionTest do
     {admission, name}
   end
 
+  # The test supervisor restarts the admission under its name before it finishes handling the exit.
   defp restart_admission(admission, name) do
-    monitor = Process.monitor(admission)
-    Process.exit(admission, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^admission, :killed}, 1_000
-    await_registered_restart(name, admission, 1_000)
+    :ok = HandledObserver.kill_and_await_restart(admission)
+    restarted = Process.whereis(name)
+    assert is_pid(restarted)
+    refute restarted == admission
+    restarted
   end
 
-  defp await_waiter_count(admission, source, expected, remaining) when remaining > 0 do
-    state = :sys.get_state(admission)
-
-    case get_in(state, [:sources, source, :status]) do
-      {:pending, %{waiters: waiters}} ->
-        continue_waiter_count(
-          Enum.count_until(waiters, expected + 1) == expected,
-          admission,
-          source,
-          expected,
-          remaining
-        )
-
-      _other ->
-        continue_waiter_count(false, admission, source, expected, remaining)
-    end
-  end
-
-  defp await_waiter_count(_admission, _source, _expected, 0), do: false
-
-  defp continue_waiter_count(true, _admission, _source, _expected, _remaining), do: true
-
-  defp continue_waiter_count(false, admission, source, expected, remaining) do
-    receive do
-    after
-      1 -> await_waiter_count(admission, source, expected, remaining - 1)
-    end
-  end
-
-  defp await_registered_restart(name, old_pid, remaining) when remaining > 0 do
-    case Process.whereis(name) do
-      pid when is_pid(pid) and pid != old_pid ->
-        pid
-
-      _other ->
-        receive do
-        after
-          10 -> await_registered_restart(name, old_pid, remaining - 10)
-        end
-    end
-  end
-
-  defp await_registered_restart(name, _old_pid, 0) do
-    flunk("#{inspect(name)} did not restart")
+  defp await_waiter_count(admission, source, expected) do
+    HandledObserver.await(admission, fn state ->
+      case get_in(state, [:sources, source, :status]) do
+        {:pending, %{waiters: waiters}} -> Enum.count_until(waiters, expected + 1) == expected
+        _other -> false
+      end
+    end)
   end
 
   defp claim(server, source, modules, fingerprint) do

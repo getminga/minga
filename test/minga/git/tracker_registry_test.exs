@@ -20,21 +20,6 @@ defmodule Minga.Git.TrackerRegistryTest do
     name
   end
 
-  defp assert_eventually(fun, attempts \\ 200)
-
-  defp assert_eventually(fun, attempts) when attempts > 0 do
-    if fun.() do
-      :ok
-    else
-      receive do
-      after
-        50 -> assert_eventually(fun, attempts - 1)
-      end
-    end
-  end
-
-  defp assert_eventually(_fun, 0), do: flunk("condition did not become true")
-
   test "tracker starts tracking only for events from its configured registry", %{root: dir} do
     registry_a = start_registry(:tracker_events_a)
     registry_b = start_registry(:tracker_events_b)
@@ -54,7 +39,9 @@ defmodule Minga.Git.TrackerRegistryTest do
     Events.broadcast(:buffer_opened, %Events.BufferEvent{buffer: buf, path: path}, registry_b)
     refute Tracker.tracked?(buf, table)
 
+    # The test dispatches the event to the tracker itself, so a call after it is handled after it.
     Events.broadcast(:buffer_opened, %Events.BufferEvent{buffer: buf, path: path}, registry_a)
-    assert_eventually(fn -> Tracker.tracked?(buf, table) end)
+    :sys.get_state(tracker_name)
+    assert Tracker.tracked?(buf, table)
   end
 end

@@ -105,27 +105,10 @@ defmodule Minga.Extension.ArtifactGenerationStateTest do
   end
 
   defp restart_owner(owner, name) do
-    monitor = Process.monitor(owner)
-    Process.exit(owner, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^owner, :killed}, 1_000
-    await_registered_restart(name, owner, 1_000)
-  end
-
-  defp await_registered_restart(name, old_pid, remaining) when remaining > 0 do
-    case Process.whereis(name) do
-      pid when is_pid(pid) and pid != old_pid ->
-        pid
-
-      _other ->
-        receive do
-        after
-          10 -> await_registered_restart(name, old_pid, remaining - 10)
-        end
-    end
-  end
-
-  defp await_registered_restart(name, _old_pid, 0) do
-    flunk("#{inspect(name)} did not restart")
+    :ok = Minga.Test.HandledObserver.kill_and_await_restart(owner)
+    restarted = Process.whereis(name)
+    refute restarted in [nil, owner]
+    restarted
   end
 
   defp pending_snapshot(source, module, phase) do

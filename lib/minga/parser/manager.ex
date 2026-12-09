@@ -8,7 +8,7 @@ defmodule Minga.Parser.Manager do
 
   A call about one buffer goes to the worker `worker_for/2` picks, a hash of the buffer pid, so a buffer reaches the same worker for its whole life, across registrations, with no lookup table: registration, unregistration, activity, parse requests, every synchronous request and `buffer_id/2`. A snippet highlight goes to the worker its canonical grammar name hashes to.
 
-  Calls about the parser as a whole go to every worker: `subscribe/1`, `load_grammar/3`, `configure_dynamic_grammar/4`, `set_visible/2`, `restart/1`, `available?/1` and `evict_inactive/3`. The synchronous ones ask every worker at once and wait for the answers together, against one deadline.
+  Calls about the parser as a whole go to every worker: `subscribe/1`, `load_grammar/3`, `configure_dynamic_grammar/4`, `set_visible/2`, `restart/1`, `available?/1` and `evict_inactive/4`. The synchronous ones ask every worker at once and wait for the answers together, against one deadline.
 
   ## Events
 
@@ -330,13 +330,15 @@ defmodule Minga.Parser.Manager do
   Evicts stale parser trees on every worker, except for explicitly protected buffers.
 
   Returns the buffers every answering worker evicted. A worker that does not answer within a second keeps its trees until the next sweep; only when no worker answers is the result `{:error, :unavailable}`.
+
+  `opts` takes `:now`, the monotonic millisecond time the TTL is measured to; it defaults to each worker's clock when it handles the call.
   """
-  @spec evict_inactive([pid()], non_neg_integer(), GenServer.server()) ::
+  @spec evict_inactive([pid()], non_neg_integer(), GenServer.server(), keyword()) ::
           {:ok, [pid()]} | {:error, :unavailable}
-  def evict_inactive(protected_pids, ttl_ms, server \\ __MODULE__)
+  def evict_inactive(protected_pids, ttl_ms, server \\ __MODULE__, opts \\ [])
       when is_list(protected_pids) and is_integer(ttl_ms) and ttl_ms >= 0 do
-    answers =
-      call_all(server, {:evict_inactive, protected_pids, ttl_ms}, @editor_fanout_timeout_ms)
+    request = {:evict_inactive, protected_pids, ttl_ms, Keyword.get(opts, :now)}
+    answers = call_all(server, request, @editor_fanout_timeout_ms)
 
     evicted = for {:reply, pids} <- answers, do: pids
 

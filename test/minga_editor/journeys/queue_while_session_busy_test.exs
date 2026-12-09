@@ -100,8 +100,7 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
           match?({:ok, [_, _, _, _, _]}, Session.queued_input_summaries(session, record)) and
             prompt(ctx) == ""
         end,
-        max_attempts: 500,
-        interval_ms: 20,
+        observe: [session],
         message: "expected five queued follow-ups and an empty composer"
       )
 
@@ -151,8 +150,7 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
         match?({:ok, [_, _, _]}, Session.queued_input_summaries(session, record)) and
           prompt(ctx) == ""
       end,
-      max_attempts: 500,
-      interval_ms: 20,
+      observe: [session],
       message: "expected three queued follow-ups and an empty composer"
     )
 
@@ -208,8 +206,7 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
         TranscriptFixture.messages(state.workspace.agent_ui.panel.transcript) ==
           Session.messages(session)
       end,
-      max_attempts: 500,
-      interval_ms: 20,
+      observe: [session],
       message: "expected the Editor's transcript to match the Session's"
     )
   end
@@ -225,8 +222,6 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
     send_key_sync(ctx, 13, 0)
 
     wait_until(ctx, fn _state -> minibuffer(ctx) =~ "not sent" end,
-      max_attempts: 500,
-      interval_ms: 20,
       message: "expected one line saying the message was not sent"
     )
 
@@ -240,8 +235,6 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
     send_key_sync(ctx, 13, 0)
 
     wait_until(ctx, fn state -> state.workspace.agent_ui.draft_save.held_presses == [] end,
-      max_attempts: 500,
-      interval_ms: 20,
       message: "expected the second read to answer"
     )
 
@@ -266,8 +259,6 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
     {_session, record} = editor_state(ctx).workspace.agent_ui.draft_save.target
 
     wait_until(ctx, fn _state -> prompt(ctx) == "second" end,
-      max_attempts: 500,
-      interval_ms: 20,
       message: "expected only the text typed after the press to stay"
     )
 
@@ -278,8 +269,6 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
     send_key_sync(ctx, 13, 0)
 
     wait_until(ctx, fn _state -> prompt(ctx) == "" end,
-      max_attempts: 500,
-      interval_ms: 20,
       message: "expected the second press to clear the composer"
     )
 
@@ -303,8 +292,6 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
               state.workspace.agent_ui
             )
         end,
-        max_attempts: 500,
-        interval_ms: 20,
         message: "expected SPC a v to attach a running session with its draft loaded"
       )
 
@@ -320,7 +307,6 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
         agent.runtime.status in [:thinking, :tool_executing] and agent.queue_target != nil and
           match?(%{request: {:ready, _, _}}, state.workspace.agent_ui.draft_save)
       end,
-      max_attempts: 200,
       message: "expected Minga to be working with a saved composer"
     )
   end

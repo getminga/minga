@@ -399,10 +399,11 @@ defmodule MingaEditor.HighlightSync do
   close_buffer to the parser (frees tree + source on the Zig side).
   Parser registration is removed; activating the buffer again registers it and requests a fresh full parse.
 
-  The active buffer and any PIDs in `protected_pids` are never evicted.
+  The active buffer and any PIDs in `protected_pids` are never evicted. `:now` sets the monotonic millisecond time the TTL is measured to; it defaults to each parser worker's clock.
   """
   @typedoc "Options for `evict_inactive/2`."
-  @type evict_opt :: {:protected_pids, [pid()]} | {:ttl_ms, non_neg_integer()}
+  @type evict_opt ::
+          {:protected_pids, [pid()]} | {:ttl_ms, non_neg_integer()} | {:now, integer()}
 
   @spec evict_inactive(EditorState.t(), [evict_opt()]) :: EditorState.t()
   def evict_inactive(%EditorState{} = state, opts \\ []) do
@@ -411,7 +412,9 @@ defmodule MingaEditor.HighlightSync do
     active = state.workspace.buffers.active
     protected = [active | protected_pids] |> Enum.reject(&is_nil/1) |> Enum.uniq()
 
-    case ParserManager.evict_inactive(protected, ttl_ms, state.parser.parser_manager) do
+    manager = state.parser.parser_manager
+
+    case ParserManager.evict_inactive(protected, ttl_ms, manager, Keyword.take(opts, [:now])) do
       {:ok, []} ->
         state
 

@@ -562,8 +562,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
 
     # The first observed probe may have been superseded. Keep answering requests while discovery settles.
     waiter = Task.async(fn -> ModelDiscovery.await(parent, nil, opts) end)
-    deadline = System.monotonic_time(:millisecond) + 10_000
-    {{:ok, rows, nil, _}, workers} = await_fixture_workers(waiter, deadline, [])
+    {{:ok, rows, nil, _}, workers} = await_fixture_workers(waiter, [])
 
     assert Enum.any?(rows, fn candidate ->
              candidate.selection.route.request_provider == :contributed and
@@ -573,14 +572,12 @@ defmodule MingaAgent.ModelDiscoveryTest do
     workers
   end
 
-  defp await_fixture_workers(%Task{ref: ref, pid: pid} = waiter, deadline, workers) do
-    remaining = deadline - System.monotonic_time(:millisecond)
-    assert remaining > 0, "discovery did not settle before the test deadline"
-
+  # Answers each probe worker as it announces itself until the discovery waiter replies.
+  defp await_fixture_workers(%Task{ref: ref, pid: pid} = waiter, workers) do
     receive do
       {:fixture_availability_worker, "fixture", worker} ->
         send(worker, :never)
-        await_fixture_workers(waiter, deadline, [worker | workers])
+        await_fixture_workers(waiter, [worker | workers])
 
       {^ref, result} ->
         Process.demonitor(ref, [:flush])
@@ -589,7 +586,8 @@ defmodule MingaAgent.ModelDiscoveryTest do
       {:DOWN, ^ref, :process, ^pid, reason} ->
         flunk("discovery waiter exited: #{inspect(reason)}")
     after
-      remaining -> flunk("discovery did not settle before the test deadline")
+      Application.fetch_env!(:ex_unit, :assert_receive_timeout) ->
+        flunk("discovery neither probed again nor settled")
     end
   end
 

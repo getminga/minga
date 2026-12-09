@@ -10,6 +10,8 @@ defmodule Minga.Buffer.MingaWaitTest do
   alias Minga.Buffer.FileMutation.Receipt
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Buffer.State.MingaWaits
+  alias Minga.Test.HandledObserver
+  alias Minga.Test.ReceiveTrace
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -309,27 +311,17 @@ defmodule Minga.Buffer.MingaWaitTest do
 
   defp await_mutation(task), do: Task.await(task, :infinity)
 
-  # A suspended buffer holds its mailbox, so these wait until a message is queued in a known order.
-  defp await_queued(buffer, caller) do
-    {:messages, messages} = Process.info(buffer, :messages)
+  # A suspended buffer holds its mailbox, so these wait until a message is queued in a known order, through a trace
+  # of what it receives.
+  defp await_queued(buffer, caller),
+    do: ReceiveTrace.await_queued(buffer, &match?({:"$gen_call", {^caller, _tag}, _request}, &1))
 
-    if Enum.any?(messages, &match?({:"$gen_call", {^caller, _tag}, _request}, &1)),
-      do: :ok,
-      else: await_queued(buffer, caller)
-  end
-
-  defp await_queued_down(buffer, caller) do
-    {:messages, messages} = Process.info(buffer, :messages)
-
-    if Enum.any?(messages, &match?({:DOWN, _ref, :process, ^caller, _reason}, &1)),
-      do: :ok,
-      else: await_queued_down(buffer, caller)
-  end
+  defp await_queued_down(buffer, caller),
+    do: ReceiveTrace.await_queued(buffer, &match?({:DOWN, _ref, :process, ^caller, _reason}, &1))
 
   defp await_no_waits(buffer) do
-    if MingaWaits.empty?(:sys.get_state(buffer).minga_waits),
-      do: :ok,
-      else: await_no_waits(buffer)
+    HandledObserver.await(buffer, &MingaWaits.empty?(&1.minga_waits))
+    :ok
   end
 
   defp revision(buffer, path) do

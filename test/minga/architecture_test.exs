@@ -10,6 +10,8 @@ defmodule Minga.ArchitectureTest do
   # Serial because this inspects the process-global application supervision tree.
   use ExUnit.Case, async: false
 
+  alias Minga.Test.HandledObserver
+
   @supervision_timeout 5_000
 
   test "Shell.Registry is a top-level serialized publisher" do
@@ -31,7 +33,8 @@ defmodule Minga.ArchitectureTest do
     foundation_ref = Process.monitor(foundation)
     services_ref = Process.monitor(services)
 
-    Process.exit(registry, :kill)
+    # Minga.Supervisor restarts the registry and the supervisors after it while it handles the exit.
+    :ok = HandledObserver.kill_and_await_restart(registry)
 
     assert_receive {:DOWN, ^registry_ref, :process, ^registry, :killed}, @supervision_timeout
 
@@ -42,11 +45,9 @@ defmodule Minga.ArchitectureTest do
                    @supervision_timeout
 
     children =
-      await_restarted_children([
-        MingaEditor.Shell.Registry,
-        Minga.Foundation.Supervisor,
-        Minga.Services.Supervisor
-      ])
+      Minga.Supervisor
+      |> Supervisor.which_children()
+      |> Map.new(fn {id, pid, _type, _modules} -> {id, pid} end)
 
     new_registry = children[MingaEditor.Shell.Registry]
     new_foundation = children[Minga.Foundation.Supervisor]
@@ -102,39 +103,5 @@ defmodule Minga.ArchitectureTest do
     services_children = Supervisor.which_children(Minga.Services.Supervisor)
     services_ids = Enum.map(services_children, &elem(&1, 0))
     refute MingaAgent.Supervisor in services_ids
-  end
-
-  @spec await_restarted_children([term()], non_neg_integer()) :: %{term() => pid()}
-  defp await_restarted_children(ids, attempts \\ 500)
-
-  defp await_restarted_children(ids, attempts) when attempts > 0 do
-    case Process.whereis(Minga.Supervisor) do
-      supervisor when is_pid(supervisor) ->
-        children =
-          supervisor
-          |> Supervisor.which_children()
-          |> Map.new(fn {id, pid, _type, _modules} -> {id, pid} end)
-
-        if Enum.all?(ids, &is_pid(children[&1])) do
-          children
-        else
-          await_restarted_children_after(ids, attempts)
-        end
-
-      nil ->
-        await_restarted_children_after(ids, attempts)
-    end
-  end
-
-  defp await_restarted_children(ids, 0) do
-    flunk("supervision children did not restart: #{inspect(ids)}")
-  end
-
-  @spec await_restarted_children_after([term()], pos_integer()) :: %{term() => pid()}
-  defp await_restarted_children_after(ids, attempts) do
-    receive do
-    after
-      10 -> await_restarted_children(ids, attempts - 1)
-    end
   end
 end

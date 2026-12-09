@@ -131,18 +131,29 @@ defmodule Minga.Editing.FormatterTest do
 
     test "removes its temporary workspace when the caller is brutally canceled" do
       before = formatter_workspaces()
+      command = System.find_executable("sleep") <> " 30"
 
-      task =
-        Task.async(fn ->
-          Formatter.format("original\n", System.find_executable("sleep") <> " 30")
+      caller =
+        spawn(fn ->
+          receive do
+            :format -> Formatter.format("original\n", command)
+          end
         end)
 
-      assert {:ok, workspaces} = eventually(fn -> new_workspaces(before) end)
-      assert workspaces != []
+      # Tracing the caller shows the cleanup owner it spawns and the moment its workspace is ready.
+      :erlang.trace(caller, true, [:procs, :receive])
+      send(caller, :format)
 
-      Task.shutdown(task, :brutal_kill)
+      assert_receive {:trace, ^caller, :spawn, cleanup_owner, _initial_call}
+      assert_receive {:trace, ^caller, :receive, {:formatter_workspace_ready, _ref}}
+      assert [_workspace] = new_workspaces(before)
 
-      assert {:ok, []} = eventually(fn -> removed_workspaces(before) end)
+      owner_monitor = Process.monitor(cleanup_owner)
+      Process.exit(caller, :kill)
+
+      # The cleanup owner removes the workspace before it exits.
+      assert_receive {:DOWN, ^owner_monitor, :process, ^cleanup_owner, :normal}
+      assert new_workspaces(before) == []
     end
   end
 
@@ -217,34 +228,8 @@ defmodule Minga.Editing.FormatterTest do
     |> MapSet.new()
   end
 
-  @spec new_workspaces(MapSet.t(String.t())) :: {:ok, [String.t()]} | :retry
+  @spec new_workspaces(MapSet.t(String.t())) :: [String.t()]
   defp new_workspaces(before) do
-    workspaces = formatter_workspaces() |> MapSet.difference(before) |> MapSet.to_list()
-    if workspaces == [], do: :retry, else: {:ok, workspaces}
-  end
-
-  @spec removed_workspaces(MapSet.t(String.t())) :: {:ok, []} | :retry
-  defp removed_workspaces(before) do
-    case formatter_workspaces() |> MapSet.difference(before) |> MapSet.to_list() do
-      [] -> {:ok, []}
-      _workspaces -> :retry
-    end
-  end
-
-  @spec eventually((-> {:ok, term()} | :retry), non_neg_integer()) :: {:ok, term()} | :timeout
-  defp eventually(fun, attempts \\ 100)
-  defp eventually(_fun, 0), do: :timeout
-
-  defp eventually(fun, attempts) do
-    case fun.() do
-      {:ok, result} ->
-        {:ok, result}
-
-      :retry ->
-        receive do
-        after
-          10 -> eventually(fun, attempts - 1)
-        end
-    end
+    formatter_workspaces() |> MapSet.difference(before) |> MapSet.to_list()
   end
 end

@@ -1602,7 +1602,8 @@ defmodule MingaAgent.SessionManager do
   @spec next_restart_attempt(session_entry(), pid(), term()) ::
           {:ok, session_entry(), non_neg_integer()} | :exhausted
   defp next_restart_attempt(%{restart_opts: opts} = entry, old_pid, reason) do
-    now_ms = System.monotonic_time(:millisecond)
+    # `:restart_clock` replaces the monotonic clock the restart window is measured on, so a test can move time.
+    now_ms = Keyword.get(opts, :restart_clock, &default_restart_clock/0).()
     policy = restart_policy(opts)
     current = entry.restart_state
 
@@ -1631,6 +1632,9 @@ defmodule MingaAgent.SessionManager do
       {:ok, %{entry | restart_state: restart_state}, restart_delay_ms(policy, attempts)}
     end
   end
+
+  @spec default_restart_clock() :: integer()
+  defp default_restart_clock, do: System.monotonic_time(:millisecond)
 
   @spec put_restart_timer(session_entry(), reference(), reference()) :: session_entry()
   defp put_restart_timer(entry, timer_ref, timer_token) do

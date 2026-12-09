@@ -9,6 +9,7 @@ defmodule Minga.Buffer.AuthorshipTest do
   alias Minga.Buffer.Provenance
   alias Minga.Buffer.UndoHistory
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Test.HandledObserver
 
   @minga EditSource.minga("task-1", "call-1")
   @task {:minga, "task-1"}
@@ -33,15 +34,10 @@ defmodule Minga.Buffer.AuthorshipTest do
 
   defp step(task, step), do: EditSource.minga(task, step)
 
-  # Compaction runs in slices the buffer sends itself; wait until none is left.
-  defp settle_compaction(buffer, attempts \\ 10_000)
-  defp settle_compaction(_buffer, 0), do: flunk("compaction never settled")
-
-  defp settle_compaction(buffer, attempts) do
-    case :sys.get_state(buffer) do
-      %{compaction_scheduled: true} -> settle_compaction(buffer, attempts - 1)
-      _idle -> buffer
-    end
+  # Compaction runs in slices the buffer sends itself; wait until it has handled the last one.
+  defp settle_compaction(buffer) do
+    HandledObserver.await(buffer, &match?(%{compaction_scheduled: false}, &1))
+    buffer
   end
 
   defp minga_replace(buffer, content, source \\ @minga) do

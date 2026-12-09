@@ -89,7 +89,6 @@ defmodule MingaEditor.Agent.StandInAgentTest do
 
     state =
       wait_until(ctx, &is_pid(MingaEditor.State.Conversations.session(&1)),
-        max_attempts: 500,
         message: "the Agent session did not start"
       )
 
@@ -134,7 +133,7 @@ defmodule MingaEditor.Agent.StandInAgentTest do
     send_keys_sync(ctx, "<SPC>av")
 
     state =
-      wait_until(ctx, &is_pid(MingaEditor.State.Conversations.session(&1)), max_attempts: 500)
+      wait_until(ctx, &is_pid(MingaEditor.State.Conversations.session(&1)))
 
     session = MingaEditor.State.Conversations.session(state)
     Session.subscribe(session)

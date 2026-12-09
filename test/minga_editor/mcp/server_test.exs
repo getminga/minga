@@ -13,6 +13,7 @@ defmodule MingaEditor.MCP.ServerTest do
   alias MingaEditor.MCP.Connection
   alias MingaEditor.MCP.Server
   alias MingaEditor.MCP.Tools
+  alias Minga.Test.HandledObserver
   alias MingaEditor.NativeIPC.NativePresentationObservation
   alias MingaEditor.StatusBar.Data, as: StatusBarData
   alias MingaEditor.Shell.Traditional.Modeline
@@ -844,9 +845,13 @@ defmodule MingaEditor.MCP.ServerTest do
       })
 
       # Wait until editor has registered the presentation waiter, then simulate native observation
-      wait_for_waiter(editor)
-      state = :sys.get_state(editor)
-      [{_ref, _pid, token, window_id, revision} | _] = state.frontend.presentation_waiters
+      [{_ref, _pid, token, window_id, revision} | _] =
+        HandledObserver.await(editor, fn state ->
+          case state.frontend.presentation_waiters do
+            [_ | _] = waiters -> waiters
+            [] -> nil
+          end
+        end)
 
       send(
         editor,
@@ -1071,24 +1076,6 @@ defmodule MingaEditor.MCP.ServerTest do
       assert {:ok, ^editor} = GenerationSupervisor.editor_owner(gen)
       assert List.keyfind(Supervisor.which_children(gen), MingaEditor.MCP.Supervisor, 0) == nil
       refute File.exists?(new_info.descriptor_path)
-    end
-  end
-
-  defp wait_for_waiter(editor, attempts \\ 200)
-
-  defp wait_for_waiter(_editor, 0),
-    do: flunk("Timed out waiting for presentation waiter registration")
-
-  defp wait_for_waiter(editor, attempts) do
-    case :sys.get_state(editor).frontend.presentation_waiters do
-      [_ | _] ->
-        :ok
-
-      [] ->
-        receive do
-        after
-          5 -> wait_for_waiter(editor, attempts - 1)
-        end
     end
   end
 end

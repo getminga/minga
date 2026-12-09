@@ -5,6 +5,8 @@ defmodule MingaEditor.MingaOnlyBufferTest do
   use Minga.Test.EditorCase, async: true
 
   alias Minga.Buffer
+  alias Minga.Test.HandledObserver
+  alias Minga.Test.ReceiveTrace
 
   @moduletag :tmp_dir
 
@@ -78,15 +80,11 @@ defmodule MingaEditor.MingaOnlyBufferTest do
 
   # The buffer hears a holder's end from the runtime, so no call to it is a barrier for that message.
   defp await_lease_count(buffer, count) do
-    case map_size(:sys.get_state(buffer).leases.holders) do
-      ^count -> :ok
-      _other -> await_lease_count(buffer, count)
-    end
+    HandledObserver.await(buffer, &(map_size(&1.leases.holders) == count))
+    :ok
   end
 
-  # A suspended buffer holds its mailbox, so this waits until a matching message is queued.
-  defp await_queued(buffer, match?) do
-    {:messages, messages} = Process.info(buffer, :messages)
-    if Enum.any?(messages, match?), do: :ok, else: await_queued(buffer, match?)
-  end
+  # A suspended buffer holds its mailbox, so this waits until a matching message is queued, through a trace of what
+  # it receives.
+  defp await_queued(buffer, match?), do: ReceiveTrace.await_queued(buffer, match?)
 end

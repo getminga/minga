@@ -6,7 +6,14 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
   producer Port keeps its PID, cwd, environment and exit-status ownership. While
   ArtifactStore admits an append, no further read is requested, so a fast
   producer is backpressured by the finite FIFO rather than the BEAM mailbox.
+
+  It is the `Minga.ExternalCommand` backend `MingaAgent.Tools.Shell` uses by
+  default: `start("/bin/sh", ["-c", command], opts)` takes `:cd`, `:env`,
+  `:deadline` (the absolute monotonic time startup must finish by), `:input?`
+  and `:helper_path`.
   """
+
+  @behaviour Minga.ExternalCommand
 
   alias MingaAgent.Tools.Shell.Operation
 
@@ -25,12 +32,24 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
   @type next_result ::
           {:data, binary(), t()}
           | {:exit_status, non_neg_integer(), t()}
-          | {:wait, t()}
+          | {:timeout, t()}
           | {:error, term(), t()}
   @type env :: [{charlist(), charlist()}]
 
   @enforce_keys [:helper, :producer]
   defstruct [:helper, :producer, :exit_status, outstanding?: false, eof?: false]
+
+  @impl Minga.ExternalCommand
+  @spec start(String.t(), [String.t()], keyword()) :: {:ok, t()} | {:error, term()}
+  def start("/bin/sh", ["-c", command], opts) do
+    open(
+      command,
+      Keyword.fetch!(opts, :cd),
+      Keyword.get(opts, :env, []),
+      Keyword.fetch!(opts, :deadline),
+      opts
+    )
+  end
 
   @doc "Starts the companion and validates bootstrap within the existing absolute deadline."
   @spec open(String.t(), String.t(), env(), integer(), keyword()) ::
@@ -69,14 +88,24 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
   end
 
   @doc """
-  The port that takes the command's standard input through `MingaAgent.Tools.Shell.Operation.send_input/2`.
+  Writes the command's standard input through `MingaAgent.Tools.Shell.Operation.send_input/2`.
 
   Only a reader opened with `input?: true` has a command that reads it; any other command reads `/dev/null`.
   """
-  @spec input_port(t()) :: port()
-  def input_port(%__MODULE__{producer: producer}), do: producer
+  @impl Minga.ExternalCommand
+  @spec input_writer(t()) :: Minga.ExternalCommand.input_writer()
+  def input_writer(%__MODULE__{producer: producer}) do
+    fn data, close? ->
+      with :ok <- Operation.send_input(producer, data), do: close_input(producer, close?)
+    end
+  end
+
+  @spec close_input(port(), boolean()) :: :ok | {:error, :closed}
+  defp close_input(producer, true), do: Operation.close_input(producer)
+  defp close_input(_producer, false), do: :ok
 
   @doc "Requests at most one bounded chunk, preserving an outstanding demand across idle waits."
+  @impl Minga.ExternalCommand
   @spec next(t(), non_neg_integer()) :: next_result()
   def next(%__MODULE__{eof?: true, exit_status: status} = reader, _wait_ms)
       when is_integer(status) do
@@ -92,8 +121,12 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
   end
 
   @doc "Cancels an unfinished producer before closing the FIFO reader."
+  @impl Minga.ExternalCommand
+  @spec stop(t()) :: :ok
+  def stop(%__MODULE__{} = reader), do: close(reader)
+
   @spec close(t()) :: :ok
-  def close(%__MODULE__{producer: producer, helper: helper, exit_status: status}) do
+  defp close(%__MODULE__{producer: producer, helper: helper, exit_status: status}) do
     close_producer(producer, status)
     close_port(helper)
   end
@@ -258,7 +291,7 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
       {:EXIT, ^producer, reason} ->
         {:error, {:producer_closed, reason}, reader}
     after
-      remaining(deadline) -> {:wait, reader}
+      remaining(deadline) -> {:timeout, reader}
     end
   end
 

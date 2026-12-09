@@ -75,13 +75,10 @@ defmodule Minga.Parser.PoolTest do
       for buffer <- [first, second, protected],
           do: Manager.register_buffer(buffer, %BufferConfig{language: "elixir"}, server: pool)
 
-      # Eviction compares millisecond timestamps, so the registrations must be at least a millisecond old.
-      receive do
-      after
-        2 -> :ok
-      end
+      # Eviction compares millisecond timestamps, so measure the TTL to a millisecond past the registrations.
+      assert {:ok, evicted} =
+               Manager.evict_inactive([protected], 0, pool, now: after_registrations())
 
-      assert {:ok, evicted} = Manager.evict_inactive([protected], 0, pool)
       assert Enum.sort(evicted) == Enum.sort([first, second])
       assert Manager.buffer_id(first, pool) == nil
       assert Manager.buffer_id(second, pool) == nil
@@ -359,4 +356,7 @@ defmodule Minga.Parser.PoolTest do
 
   defp symbols(buffer, pool),
     do: buffer |> Manager.request_document_symbols(pool) |> Enum.map(&{&1.kind, &1.name})
+
+  # A time one millisecond past every registration so far, so a zero TTL makes each of them stale.
+  defp after_registrations, do: System.monotonic_time(:millisecond) + 1
 end

@@ -134,7 +134,6 @@ defmodule Minga.Storyboard.SubagentPeekTest do
           _ -> false
         end
       end,
-      max_attempts: 250,
       message: "expected the exact child to receive its follow-up"
     )
 
@@ -215,7 +214,6 @@ defmodule Minga.Storyboard.SubagentPeekTest do
       fn _state ->
         match?(%{pane: %{focused?: true}}, Session.model(session).ui.subagent_peek)
       end,
-      max_attempts: 250,
       message: "expected drawer Inspect to focus a child beside its parent"
     )
 

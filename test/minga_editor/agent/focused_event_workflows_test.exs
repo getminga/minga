@@ -462,19 +462,19 @@ defmodule MingaEditor.Agent.FocusedEventWorkflowsTest do
     approval
   end
 
-  @spec assert_agent_error_logged(integer()) :: :ok
-  defp assert_agent_error_logged(deadline \\ System.monotonic_time(:millisecond) + 500) do
-    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
-
+  # Minga.Log dispatches the event from the calling process, so it is already in the mailbox.
+  # Other tests' log events may sit ahead of it; skip those without waiting for more.
+  @spec assert_agent_error_logged() :: :ok
+  defp assert_agent_error_logged do
     receive do
       {:minga_event, :log_message, %Minga.Events.LogMessageEvent{text: text}} ->
         if String.contains?(text, "Agent: error") do
           :ok
         else
-          assert_agent_error_logged(deadline)
+          assert_agent_error_logged()
         end
     after
-      remaining -> flunk("Agent: error was not routed to the messages log")
+      0 -> flunk("Agent: error was not routed to the messages log")
     end
   end
 

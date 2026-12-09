@@ -209,7 +209,7 @@ defmodule MingaEditor.Frontend.NativeMenuUndoRedoTest do
     send_keys_sync(ctx, "A!<Esc> av")
 
     state =
-      wait_until(ctx, &is_pid(MingaEditor.State.Conversations.session(&1)), max_attempts: 100)
+      wait_until(ctx, &is_pid(MingaEditor.State.Conversations.session(&1)))
 
     id = MingaEditor.State.Conversations.focused_id(state)
     on_exit(fn -> MingaAgent.SessionManager.stop_session(id) end)
@@ -271,7 +271,7 @@ defmodule MingaEditor.Frontend.NativeMenuUndoRedoTest do
     send_keys_sync(ctx, "A!<Esc> av")
 
     state =
-      wait_until(ctx, &is_pid(MingaEditor.State.Conversations.session(&1)), max_attempts: 100)
+      wait_until(ctx, &is_pid(MingaEditor.State.Conversations.session(&1)))
 
     id = MingaEditor.State.Conversations.focused_id(state)
     on_exit(fn -> MingaAgent.SessionManager.stop_session(id) end)
@@ -319,7 +319,7 @@ defmodule MingaEditor.Frontend.NativeMenuUndoRedoTest do
     assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :output
 
     send_key_sync(ctx, ?s, 2)
-    wait_until(ctx, fn _ -> File.read!(path) == "original!" end)
+    wait_until(ctx, fn _ -> File.read!(path) == "original!" end, observe: [ctx.buffer])
     assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :output
   end
 

@@ -2,6 +2,7 @@ defmodule MingaAgent.SessionJobOwnerTest do
   # Starts real Session and JobOwner GenServers that share process state.
   use Minga.Test.SessionCase, async: false
 
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Session.JobLedger.Record
   alias MingaAgent.Tools.JobOwner
 
@@ -87,12 +88,11 @@ defmodule MingaAgent.SessionJobOwnerTest do
       assert_receive {:admitted, {:ok, %Record{id: id}, _owner}}
       assert_receive {:DOWN, ^ref, :process, ^caller, :normal}
 
-      assert eventually(fn ->
-               match?(
-                 {:ok, %Record{status: {:terminal, :cancelled, nil}}},
-                 Session.job(session, id)
-               )
-             end)
+      assert await_job(
+               session,
+               id,
+               &match?({:ok, %Record{status: {:terminal, :cancelled, nil}}}, &1)
+             )
     end
   end
 
@@ -113,12 +113,11 @@ defmodule MingaAgent.SessionJobOwnerTest do
 
       Process.exit(caller, :kill)
 
-      assert eventually(fn ->
-               match?(
-                 {:ok, %Record{status: {:terminal, :cancelled, nil}}},
-                 Session.job(session, id)
-               )
-             end)
+      assert await_job(
+               session,
+               id,
+               &match?({:ok, %Record{status: {:terminal, :cancelled, nil}}}, &1)
+             )
 
       assert {:ok, _record, _owner} = Session.admit_job(session, spec("x"))
     end
@@ -142,9 +141,7 @@ defmodule MingaAgent.SessionJobOwnerTest do
       {:ok, record, owner} = Session.admit_job(session, spec("make build", true))
       assert :ok = JobOwner.start_background(owner, record, @backend)
 
-      assert eventually(fn ->
-               match?({:ok, %Record{notice: :delivered}}, Session.job(session, record.id))
-             end)
+      assert await_job(session, record.id, &match?({:ok, %Record{notice: :delivered}}, &1))
 
       notice =
         ~s|Background job job-1 (`make build`) finished: failed, exit 3. Use job_output("job-1") to read its output.|
@@ -180,19 +177,16 @@ defmodule MingaAgent.SessionJobOwnerTest do
 
       assert_receive {:waiting, task}
 
-      assert eventually(fn ->
-               match?({:ok, %Record{background?: true}}, Session.job(session, "job-1"))
-             end)
+      assert await_job(session, "job-1", &match?({:ok, %Record{background?: true}}, &1))
 
       assert {:ok, "waiting\n", _summary} = Session.job_live_output(session, "job-1")
       send(task, :release)
 
-      assert eventually(fn ->
-               match?(
-                 {:ok, %Record{status: {:terminal, :completed, 0}, notice: :delivered}},
-                 Session.job(session, "job-1")
-               )
-             end)
+      assert await_job(
+               session,
+               "job-1",
+               &match?({:ok, %Record{status: {:terminal, :completed, 0}, notice: :delivered}}, &1)
+             )
     end
   end
 
@@ -207,12 +201,11 @@ defmodule MingaAgent.SessionJobOwnerTest do
       {:ok, second, ^owner} = Session.admit_job(session, service)
       assert {:running, :none} = JobOwner.start_service(owner, second, @backend)
 
-      assert eventually(fn ->
-               match?(
-                 {:ok, %Record{status: {:terminal, :cancelled, nil}}},
-                 Session.job(session, first.id)
-               )
-             end)
+      assert await_job(
+               session,
+               first.id,
+               &match?({:ok, %Record{status: {:terminal, :cancelled, nil}}}, &1)
+             )
 
       assert {:ok, %Record{status: :running, name: "web", timeout_secs: :infinity}} =
                Session.job(session, second.id)
@@ -271,12 +264,11 @@ defmodule MingaAgent.SessionJobOwnerTest do
 
       Process.exit(owner, :kill)
 
-      assert eventually(fn ->
-               match?(
-                 {:ok, %Record{status: {:interrupted, :owner_down}}},
-                 Session.job(session, background.id)
-               )
-             end)
+      assert await_job(
+               session,
+               background.id,
+               &match?({:ok, %Record{status: {:interrupted, :owner_down}}}, &1)
+             )
 
       assert {:ok, %Record{notice: :delivered}} = Session.job(session, background.id)
 
@@ -319,17 +311,11 @@ defmodule MingaAgent.SessionJobOwnerTest do
     end
   end
 
-  # Runtime-sent DOWN messages are not ordered behind a call, so poll the public query.
-  @spec eventually((-> boolean()), non_neg_integer()) :: boolean()
-  defp eventually(fun, attempts \\ 100)
-  defp eventually(_fun, 0), do: false
-
-  defp eventually(fun, attempts) do
-    if fun.() do
-      true
-    else
-      Process.sleep(10)
-      eventually(fun, attempts - 1)
-    end
+  # Waits on the Session's handled messages until its public view of job `id` matches, including after a runtime-sent
+  # DOWN.
+  @spec await_job(pid(), String.t(), ({:ok, Record.t()} | {:error, term()} -> boolean())) ::
+          boolean()
+  defp await_job(session, id, fun) do
+    HandledObserver.await_any([session], fn -> fun.(Session.job(session, id)) end)
   end
 end

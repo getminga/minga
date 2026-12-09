@@ -19,6 +19,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   alias Minga.Parser.InFlight
   alias Minga.Parser.Manager
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.HandledObserver
 
   @elixir %BufferConfig{language: "elixir"}
 
@@ -1008,23 +1009,16 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     assert is_reference(generation)
   end
 
-  defp wait_for_head(server, matches?, attempts \\ 200) do
-    case InFlight.head(in_flight(server)) do
-      {_barrier, owner} ->
-        if matches?.(owner), do: :ok, else: retry_head(server, matches?, attempts)
+  # Waits on the manager's handled messages until the parser is working on a matching unit.
+  defp wait_for_head(server, matches?) do
+    HandledObserver.await(server, fn state ->
+      case InFlight.head(state.work.in_flight) do
+        {_barrier, owner} -> matches?.(owner)
+        :idle -> false
+      end
+    end)
 
-      :idle ->
-        retry_head(server, matches?, attempts)
-    end
-  end
-
-  defp retry_head(_server, _matches?, 0), do: flunk("the expected unit never reached the parser")
-
-  defp retry_head(server, matches?, attempts) do
-    receive do
-    after
-      10 -> wait_for_head(server, matches?, attempts - 1)
-    end
+    :ok
   end
 
   defp in_flight(server), do: :sys.get_state(server).work.in_flight

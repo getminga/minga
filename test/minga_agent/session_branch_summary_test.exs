@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
 
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Compaction.BranchSummary
   alias MingaAgent.Session.Outcome
   alias ReqLLM.Context
@@ -133,20 +134,9 @@ defmodule MingaAgent.SessionBranchSummaryTest do
     do: Enum.find_index(Session.messages(session), &match?({:user, ^prompt}, &1))
 
   # The summary task answers the Session once it has replied to the provider's summarizer.
-  defp await_settled(session, attempts \\ 200) do
-    case :sys.get_state(session) do
-      %{compaction: nil} ->
-        :ok
-
-      _running when attempts > 0 ->
-        receive do
-        after
-          10 -> await_settled(session, attempts - 1)
-        end
-
-      _running ->
-        flunk("the branch summary did not settle")
-    end
+  defp await_settled(session) do
+    HandledObserver.await(session, &match?(%{compaction: nil}, &1))
+    :ok
   end
 
   defp continuation_messages(session), do: :sys.get_state(session).continuation.messages

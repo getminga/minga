@@ -8,6 +8,7 @@ defmodule MingaAgent.StatusCommandTest do
 
   alias Minga.Config.Options
   alias Minga.Events
+  alias Minga.Test.HandledObserver
   alias MingaAgent.StatusCommand
 
   setup do
@@ -36,11 +37,12 @@ defmodule MingaAgent.StatusCommandTest do
     )
 
     context = %{session_id: "s1", model: "sonnet", status: :thinking, workdir: dir}
+    expected = "s1|sonnet|thinking|#{dir}"
+    HandledObserver.observe(ctx.command)
 
     assert StatusCommand.content(context, ctx.command) == nil
-
-    assert wait_until(fn -> StatusCommand.content(context, ctx.command) end) ==
-             "s1|sonnet|thinking|#{dir}"
+    await_output(ctx.command, expected)
+    assert StatusCommand.content(context, ctx.command) == expected
   end
 
   test "render reads do not rerun before the interval", ctx do
@@ -56,8 +58,10 @@ defmodule MingaAgent.StatusCommandTest do
     )
 
     context = %{session_id: "s1", model: "sonnet", status: :idle, workdir: File.cwd!()}
+    HandledObserver.observe(ctx.command)
 
-    assert wait_until(fn -> StatusCommand.content(context, ctx.command) end) == "1"
+    assert StatusCommand.content(context, ctx.command) == nil
+    await_output(ctx.command, "1")
 
     for _ <- 1..5 do
       assert StatusCommand.content(context, ctx.command) == "1"
@@ -69,12 +73,18 @@ defmodule MingaAgent.StatusCommandTest do
   test "config changes replace the cached value without restart", ctx do
     Options.set(ctx.options, :agent_status_command, "printf first")
     context = %{session_id: "s1", model: "sonnet", status: :idle, workdir: File.cwd!()}
+    HandledObserver.observe(ctx.command)
 
-    assert wait_until(fn -> StatusCommand.content(context, ctx.command) end) == "first"
+    assert StatusCommand.content(context, ctx.command) == nil
+    await_output(ctx.command, "first")
+    assert StatusCommand.content(context, ctx.command) == "first"
 
     Options.set(ctx.options, :agent_status_command, "printf second")
 
-    assert wait_until(fn -> StatusCommand.content(context, ctx.command) end) == "second"
+    # The changed command drops the cached value and starts again.
+    assert StatusCommand.content(context, ctx.command) == nil
+    await_output(ctx.command, "second")
+    assert StatusCommand.content(context, ctx.command) == "second"
   end
 
   test "failures fall back to nil and log once per command", ctx do
@@ -108,21 +118,12 @@ defmodule MingaAgent.StatusCommandTest do
 
   defp observe_failure(owner, _event, _process), do: owner
 
-  @spec wait_until((-> term()), non_neg_integer()) :: term()
-  defp wait_until(fun, attempts \\ 50)
+  # Waits until the command server has cached `output` from its task.
+  @spec await_output(pid(), String.t()) :: :ok
+  defp await_output(command, output) do
+    assert_receive {:handled, ^command, {ref, {:ok, ^output}}, %{value: ^output}}
+                   when is_reference(ref)
 
-  defp wait_until(fun, attempts) when attempts > 0 do
-    case fun.() do
-      nil ->
-        receive do
-        after
-          10 -> wait_until(fun, attempts - 1)
-        end
-
-      value ->
-        value
-    end
+    :ok
   end
-
-  defp wait_until(fun, 0), do: flunk("condition was not met, last result: #{inspect(fun.())}")
 end

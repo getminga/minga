@@ -1,6 +1,6 @@
 /*
  * An external scanner for the vendored TOML grammar that kills or hangs the parser when the text it scans contains '!' (#4476).
- * Built twice: with HOSTILE_HANG_MARKER it signals entry at that path and never returns, without it it aborts. Nothing else in the text matters, so one buffer's content decides whether parsing it is fatal, and an edit that removes the '!' makes it safe again.
+ * Built twice: with HOSTILE_HANG_MARKER it writes "entered" to that path, keeps it open and never returns, so the reader sees end-of-file only when the parser process dies; without it it aborts. Nothing else in the text matters, so one buffer's content decides whether parsing it is fatal, and an edit that removes the '!' makes it safe again.
  * Compile with -Dtree_sitter_toml=tree_sitter_<name> and the scanner renames in syntax_off_binary_test.exs, so the library's symbols never collide with the TOML grammar built into the parser.
  */
 #include <stdbool.h>
@@ -32,7 +32,7 @@ bool tree_sitter_toml_external_scanner_scan(void *payload, TSLexer *lexer, const
     if (lexer->lookahead == '!') {
 #ifdef HOSTILE_HANG_MARKER
       FILE *marker = fopen(HOSTILE_HANG_MARKER, "w");
-      if (marker == NULL || fclose(marker) != 0) abort();
+      if (marker == NULL || fputs("entered\n", marker) < 0 || fflush(marker) != 0) abort();
       for (;;) pause();
 #else
       abort();

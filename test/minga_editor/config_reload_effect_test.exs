@@ -3,6 +3,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
 
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
+  alias Minga.Test.HandledObserver
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.ConfigReloadEffect
   alias MingaEditor.Effect.Outcome
@@ -11,7 +12,6 @@ defmodule MingaEditor.ConfigReloadEffectTest do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
 
-  @timeout 15_000
   @marker_feature :config_reload_marker
 
   defmodule ReloadProbe do
@@ -132,29 +132,9 @@ defmodule MingaEditor.ConfigReloadEffectTest do
     assert replacement_after.shell_runtime.state.notice.message == nil
   end
 
+  # Waits on the Editor's handled messages until it shows `expected`.
   @spec await_notice(pid(), String.t()) :: MingaEditor.State.t()
   defp await_notice(editor, expected) do
-    deadline = System.monotonic_time(:millisecond) + @timeout
-    do_await_notice(editor, expected, deadline)
-  end
-
-  @spec do_await_notice(pid(), String.t(), integer()) :: MingaEditor.State.t()
-  defp do_await_notice(editor, expected, deadline) do
-    state = :sys.get_state(editor)
-
-    if state.shell_runtime.state.notice.message == expected do
-      state
-    else
-      if System.monotonic_time(:millisecond) < deadline do
-        receive do
-        after
-          1 -> do_await_notice(editor, expected, deadline)
-        end
-      else
-        flunk(
-          "notice did not become #{inspect(expected)}: current=#{inspect(state.shell_runtime.state.notice.message)} stats=#{inspect(EffectScheduler.stats(state.effect_scheduler))}"
-        )
-      end
-    end
+    HandledObserver.await(editor, &(&1.shell_runtime.state.notice.message == expected and &1))
   end
 end

@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
   use ExUnit.Case, async: false
 
   alias Minga.Config.Options
+  alias Minga.Test.HandledObserver
   alias MingaAgent.ArtifactSupervisor
   alias MingaAgent.Credentials
   alias MingaAgent.OAuth
@@ -330,10 +331,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
   end
 
   defp await_waiter(parent) do
-    if :sys.get_state(parent).children.waiters == [] do
-      Process.sleep(10)
-      await_waiter(parent)
-    end
+    HandledObserver.await(parent, &(&1.children.waiters != []))
   end
 
   defp child_turn(owner, model, messages) do

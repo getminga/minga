@@ -13,6 +13,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
   alias Minga.LSP.RootDetector
   alias Minga.LSP.Supervisor, as: LSPSupervisor
   alias Minga.LSP.SyncServer
+  alias Minga.Test.HandledObserver
   alias Minga.Test.MockLSPServer
 
   @response_timeout 10_000
@@ -113,8 +114,7 @@ defmodule Minga.LSP.SyncServerRestartTest do
       assert current["documents"][other_uri]["text"] == BufferProcess.content(other)
 
       :ok = DynamicSupervisor.terminate_child(sync.lsp_supervisor, client)
-      assert_detached(sync, buffer)
-      assert_detached(sync, other)
+      assert_detached(sync, [buffer, other])
     end
   end
 
@@ -256,20 +256,12 @@ defmodule Minga.LSP.SyncServerRestartTest do
     )
   end
 
-  defp assert_detached(sync, buffer, attempts \\ 200) do
-    case SyncServer.clients_for_buffer(buffer, sync.table) do
-      [] ->
-        :ok
-
-      _clients when attempts > 0 ->
-        receive do
-        after
-          10 -> assert_detached(sync, buffer, attempts - 1)
-        end
-
-      clients ->
-        flunk("buffer remained attached to #{inspect(clients)} after stopping the LSP client")
-    end
+  # SyncServer detaches buffers when it handles the client's DOWN, which the runtime sends. The answer is in its
+  # attachment table rather than its state, so the table is read again after each message the server handles.
+  defp assert_detached(sync, buffers) do
+    HandledObserver.await_any([sync.name], fn ->
+      Enum.all?(buffers, &(SyncServer.clients_for_buffer(&1, sync.table) == []))
+    end)
   end
 
   defp sync_server(sync) do

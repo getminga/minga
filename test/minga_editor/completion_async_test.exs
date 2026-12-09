@@ -770,8 +770,6 @@ defmodule MingaEditor.CompletionAsyncTest do
           fn state ->
             match?(%Completion{}, MingaEditor.Shell.Traditional.ModalWorkflow.completion(state))
           end,
-          max_attempts: 200,
-          interval_ms: 10,
           message: "completion never became visible via the live Editor handle_info"
         )
 
@@ -796,8 +794,6 @@ defmodule MingaEditor.CompletionAsyncTest do
               :completion
             )
           end,
-          max_attempts: 200,
-          interval_ms: 10,
           message: "pending completion modal was left stuck after a Task crash"
         )
 

@@ -1,11 +1,12 @@
 defmodule MingaAgent.SessionStoreTest do
   use ExUnit.Case, async: true
 
+  import MingaAgent.ArtifactRuntimeCase, only: [start_artifact_runtime: 1]
+
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
   alias MingaAgent.ArtifactStore.CaptureSpec
   alias MingaAgent.ArtifactStores
-  alias MingaAgent.ArtifactSupervisor
   alias MingaAgent.Branch
   alias MingaAgent.DraftAttachment
   alias MingaAgent.DraftImages
@@ -3058,29 +3059,6 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, "stable-token"} =
                SessionStore.establish_remote_token(session_id, "replacement-token", dir)
     end
-  end
-
-  @spec start_artifact_runtime(String.t()) :: MingaAgent.ArtifactStores.Runtime.t()
-  defp start_artifact_runtime(root) do
-    suffix = System.unique_integer([:positive])
-
-    opts = [
-      name: Module.concat(__MODULE__, "ArtifactSupervisor#{suffix}"),
-      root: root,
-      quota: Module.concat(__MODULE__, "ArtifactQuota#{suffix}"),
-      registry: Module.concat(__MODULE__, "ArtifactRegistry#{suffix}"),
-      store_supervisor: Module.concat(__MODULE__, "ArtifactStores#{suffix}")
-    ]
-
-    child =
-      Supervisor.child_spec({ArtifactSupervisor, opts},
-        id: {:session_store_artifacts, suffix},
-        restart: :temporary
-      )
-
-    _supervisor = start_supervised!(child)
-    {:ok, runtime} = ArtifactSupervisor.runtime(opts)
-    runtime
   end
 
   @spec start_faulted_store(

@@ -157,7 +157,7 @@ defmodule MingaEditor.Commands.AgentSplitToggleTest do
   end
 
   defp attached_conversation(editor) do
-    state = wait_until(editor, &is_pid(Conversations.session(&1)), max_attempts: 100)
+    state = wait_until(editor, &is_pid(Conversations.session(&1)))
     id = Conversations.focused_id(state)
     session = Conversations.session(state)
     assert MingaAgent.Session.session_id(session) == id

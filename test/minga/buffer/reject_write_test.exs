@@ -11,6 +11,7 @@ defmodule Minga.Buffer.RejectWriteTest do
   alias Minga.Buffer.TaskReject
   alias Minga.Events
   alias Minga.Session.Swap
+  alias Minga.Test.HandledObserver
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -427,10 +428,8 @@ defmodule Minga.Buffer.RejectWriteTest do
   end
 
   defp await_lease_count(buffer, count) do
-    case map_size(:sys.get_state(buffer).leases.holders) do
-      ^count -> :ok
-      _other -> await_lease_count(buffer, count)
-    end
+    HandledObserver.await(buffer, &(map_size(&1.leases.holders) == count))
+    :ok
   end
 
   # The buffer TaskReject started is leased by the run's own process, so it closes once that process is gone.

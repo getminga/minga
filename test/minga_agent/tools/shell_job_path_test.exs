@@ -2,6 +2,7 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
   # The canonical shell callback saves dirty buffers through the global Buffer.Registry.
   use ExUnit.Case, async: false
 
+  alias Minga.Test.FakeCommand
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
   alias MingaAgent.Session
@@ -134,57 +135,61 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
 
   test "a port the sandbox hides from Minga is refused before the service starts", ctx do
     Minga.Test.SandboxEnabled.use!()
-
-    shell =
-      tool_callback(ctx, "shell", JobSessionStub.metadata(ctx.session), nil, SystemProcessBackend)
+    id = make_ref()
+    metadata = JobSessionStub.metadata(ctx.session, %{command_backend: FakeCommand.backend(id)})
+    shell = tool_callback(ctx, "shell", metadata, nil, SystemProcessBackend)
 
     assert {:error, message} =
-             shell.(%{"command" => "sleep 30", "name" => "web", "ready" => %{"port" => 4000}})
+             shell.(%{"command" => "serve", "name" => "web", "ready" => %{"port" => 4000}})
 
     assert message =~ "ready.port cannot be observed"
     assert Session.jobs(ctx.session) == []
+    refute_received {:fake_command, ^id, :started, _info}
   end
 
+  # The command is a fake that the test drives; the real shell tool, job tools, Session stub and JobOwner run.
   test "a service runs until stopped, reports readiness, and can be read and written while it runs",
        ctx do
-    metadata = JobSessionStub.metadata(ctx.session)
+    id = make_ref()
+    metadata = JobSessionStub.metadata(ctx.session, %{command_backend: FakeCommand.backend(id)})
     shell = tool_callback(ctx, "shell", metadata, nil, SystemProcessBackend)
 
-    assert {:ok, started} =
-             shell.(%{
-               "command" => "echo ready-now; read line; echo got:$line; sleep 30",
-               "name" => "web",
-               "ready" => %{"pattern" => "ready-\\w+"}
-             })
+    starting =
+      Task.async(fn ->
+        shell.(%{"command" => "serve", "name" => "web", "ready" => %{"pattern" => "ready-\\w+"}})
+      end)
 
-    assert [%Record{id: id, name: "web", timeout_secs: :infinity}] = Session.jobs(ctx.session)
-    assert started =~ "Service web started as #{id}: running and ready."
+    assert_receive {:fake_command, ^id, :started, %{pid: pid}}
+    assert_receive {:fake_command, ^id, :waiting}
+    FakeCommand.emit(pid, id, {:data, "ready-now\n"})
 
-    assert {:ok, status} = tool_callback(ctx, "job_status", metadata).(%{"job_id" => id})
+    assert {:ok, started} = Task.await(starting)
+    assert [%Record{id: job_id, name: "web", timeout_secs: :infinity}] = Session.jobs(ctx.session)
+    assert started =~ "Service web started as #{job_id}: running and ready."
+
+    assert {:ok, status} = tool_callback(ctx, "job_status", metadata).(%{"job_id" => job_id})
     assert status =~ "Service: web"
     assert status =~ "Status: running, ready"
     assert status =~ "Input: open"
 
     assert {:ok, written} =
-             tool_callback(ctx, "job_input", metadata).(%{"job_id" => id, "input" => "hi\n"})
+             tool_callback(ctx, "job_input", metadata).(%{"job_id" => job_id, "input" => "hi\n"})
 
     assert written =~ "Wrote 3 bytes"
+    assert_received {:fake_command, ^id, :input, "hi\n", false}
 
-    job_output = tool_callback(ctx, "job_output", metadata)
+    FakeCommand.emit(pid, id, {:data, "got:hi\n"})
+    assert_receive {:fake_command, ^id, :waiting}
 
-    assert eventually(fn ->
-             match?({:ok, text} when is_binary(text), job_output.(%{"job_id" => id})) and
-               elem(job_output.(%{"job_id" => id}), 1) =~ "got:hi"
-           end)
-
-    assert {:ok, live} = job_output.(%{"job_id" => id})
+    assert {:ok, live} = tool_callback(ctx, "job_output", metadata).(%{"job_id" => job_id})
+    assert live =~ "got:hi"
     assert live =~ "still running; output so far"
 
-    assert {:ok, _stopped} = tool_callback(ctx, "job_cancel", metadata).(%{"job_id" => id})
-    assert_receive {:job_settled, _stub, ^id}, 5_000
+    assert {:ok, _stopped} = tool_callback(ctx, "job_cancel", metadata).(%{"job_id" => job_id})
+    assert_receive {:job_settled, _stub, ^job_id}, 5_000
 
     assert {:error, message} =
-             tool_callback(ctx, "job_input", metadata).(%{"job_id" => id, "input" => "late"})
+             tool_callback(ctx, "job_input", metadata).(%{"job_id" => job_id, "input" => "late"})
 
     assert message =~ "already finished"
   end
@@ -200,18 +205,6 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
 
     assert backend_runs(ctx) == []
     refute_received {:"$gen_call", _from, _request}
-  end
-
-  defp eventually(fun, attempts \\ 200)
-  defp eventually(_fun, 0), do: false
-
-  defp eventually(fun, attempts) do
-    if fun.() do
-      true
-    else
-      Process.sleep(20)
-      eventually(fun, attempts - 1)
-    end
   end
 
   defp backend_runs(ctx) do

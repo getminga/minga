@@ -2,6 +2,7 @@ defmodule MingaEditor.MCP.SessionsTest do
   use ExUnit.Case, async: false
 
   alias Minga.Config.Options
+  alias Minga.Test.HandledObserver
   alias Minga.Test.ScriptedProvider
   alias MingaAgent.Event
   alias MingaAgent.InferenceRouteRegistry
@@ -1097,37 +1098,15 @@ defmodule MingaEditor.MCP.SessionsTest do
     end
   end
 
-  defp wait_until_waiters(editor, count, attempts \\ 200)
-  defp wait_until_waiters(_editor, count, 0), do: flunk("Timed out waiting for #{count} waiters")
-
-  defp wait_until_waiters(editor, count, attempts) do
-    state = :sys.get_state(editor)
-
-    if MCPSessions.waiter_count(state.agent_connection.mcp_sessions) >= count do
-      :ok
-    else
-      receive do
-      after
-        5 -> wait_until_waiters(editor, count, attempts - 1)
-      end
-    end
+  defp wait_until_waiters(editor, count) do
+    HandledObserver.await(editor, fn state ->
+      MCPSessions.waiter_count(state.agent_connection.mcp_sessions) >= count
+    end)
   end
 
-  defp wait_until_exact_waiters(editor, count, attempts \\ 200)
-
-  defp wait_until_exact_waiters(_editor, count, 0),
-    do: flunk("Timed out waiting for exact #{count} waiters")
-
-  defp wait_until_exact_waiters(editor, count, attempts) do
-    state = :sys.get_state(editor)
-
-    if MCPSessions.waiter_count(state.agent_connection.mcp_sessions) == count do
-      :ok
-    else
-      receive do
-      after
-        5 -> wait_until_exact_waiters(editor, count, attempts - 1)
-      end
-    end
+  defp wait_until_exact_waiters(editor, count) do
+    HandledObserver.await(editor, fn state ->
+      MCPSessions.waiter_count(state.agent_connection.mcp_sessions) == count
+    end)
   end
 end

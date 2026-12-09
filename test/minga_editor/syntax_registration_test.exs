@@ -11,6 +11,7 @@ defmodule MingaEditor.SyntaxRegistrationTest do
 
   alias Minga.Buffer.Syntax
   alias Minga.Core.Decorations
+  alias Minga.Test.HandledObserver
   alias Minga.Test.HeadlessPort
   alias Minga.Session.BufferEntry
   alias Minga.Session.Pane
@@ -222,12 +223,7 @@ defmodule MingaEditor.SyntaxRegistrationTest do
     test "colors its shown buffer again without user action" do
       ctx = open_file("sample.ex", @source)
       old_editor = ctx.editor
-      ref = Process.monitor(old_editor)
-
-      Process.exit(old_editor, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^old_editor, :killed}
-
-      editor = await_restarted_editor(ctx.generation, old_editor)
+      editor = restart_editor(ctx.generation, old_editor)
       restarted = %{ctx | editor: editor}
 
       # The frontend replays its ready event to the restarted Editor, as `MingaEditor.Frontend.Manager` does.
@@ -257,11 +253,7 @@ defmodule MingaEditor.SyntaxRegistrationTest do
       File.write!(second_path, "defmodule Second do\n  def second, do: :ok\nend\n")
 
       old_editor = ctx.editor
-      ref = Process.monitor(old_editor)
-      Process.exit(old_editor, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^old_editor, :killed}
-
-      editor = await_restarted_editor(ctx.generation, old_editor)
+      editor = restart_editor(ctx.generation, old_editor)
       restarted = %{ctx | editor: editor}
       before = registrations(restarted, manager)
 
@@ -411,16 +403,11 @@ defmodule MingaEditor.SyntaxRegistrationTest do
     GenServer.call(manager, :registrations)
   end
 
-  defp await_restarted_editor(generation, old_editor) do
-    case GenerationSupervisor.editor_owner(generation) do
-      {:ok, editor} when editor != old_editor ->
-        editor
-
-      _restarting ->
-        receive do
-        after
-          10 -> await_restarted_editor(generation, old_editor)
-        end
-    end
+  # The generation supervisor starts the replacement while it handles the old Editor's exit.
+  defp restart_editor(generation, old_editor) do
+    :ok = HandledObserver.kill_and_await_restart(old_editor)
+    assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+    refute editor == old_editor
+    editor
   end
 end

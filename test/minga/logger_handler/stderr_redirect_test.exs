@@ -2,6 +2,7 @@ defmodule Minga.LoggerHandler.StderrRedirectTest do
   use ExUnit.Case, async: true
 
   alias Minga.LoggerHandler.StderrRedirect
+  alias Minga.Test.HandledObserver
 
   @moduletag :tmp_dir
 
@@ -102,11 +103,10 @@ defmodule Minga.LoggerHandler.StderrRedirectTest do
       :ok = StderrRedirect.redirect(ctx.holder, ctx.log_path)
       first_device = Process.whereis(ctx.device_name)
 
-      ref = Process.monitor(holder)
-      Process.exit(holder, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^holder, :killed}
+      :ok = HandledObserver.kill_and_await_restart(holder)
 
-      second_device = wait_for_new_device(ctx.device_name, [first_device, ctx.original])
+      second_device = Process.whereis(ctx.device_name)
+      refute second_device in [nil, ctx.original]
       IO.puts(ctx.device_name, "after the holder was killed")
 
       assert second_device != first_device
@@ -120,14 +120,13 @@ defmodule Minga.LoggerHandler.StderrRedirectTest do
       :ok = StderrRedirect.redirect(ctx.holder, ctx.log_path)
       first_device = Process.whereis(ctx.device_name)
 
-      ref = Process.monitor(holder)
-
       # The holder traps exits, so a plain exit signal does not stop it. Stopping it with a reason does.
-      :ok = GenServer.stop(holder, :failure)
-      assert_receive {:DOWN, ^ref, :process, ^holder, :failure}
+      :ok =
+        HandledObserver.await_restart(holder, fn -> :ok = GenServer.stop(holder, :failure) end)
 
       # The name is never free here: the failing holder hands it to the original, the new holder takes it back.
-      second_device = wait_for_new_device(ctx.device_name, [first_device, ctx.original])
+      second_device = Process.whereis(ctx.device_name)
+      refute second_device in [nil, ctx.original]
       IO.puts(ctx.device_name, "after the holder failed")
 
       assert second_device != first_device
@@ -135,13 +134,18 @@ defmodule Minga.LoggerHandler.StderrRedirectTest do
     end
 
     test "when the log-file process dies the holder opens the file again", ctx do
-      start_holder(ctx)
+      holder = start_holder(ctx)
       :ok = StderrRedirect.redirect(ctx.holder, ctx.log_path)
       first_device = Process.whereis(ctx.device_name)
 
+      # The holder monitors its device and opens the file again when it handles the device's DOWN.
+      hook = HandledObserver.observe(holder)
       Process.exit(first_device, :kill)
+      assert_receive {:handled, ^holder, {:DOWN, _ref, :process, ^first_device, :killed}, _state}
+      HandledObserver.unobserve(holder, hook)
 
-      second_device = wait_for_new_device(ctx.device_name, [first_device])
+      second_device = Process.whereis(ctx.device_name)
+      refute second_device in [nil, first_device]
       IO.puts(ctx.device_name, "after the device died")
 
       assert second_device != ctx.original
@@ -209,27 +213,5 @@ defmodule Minga.LoggerHandler.StderrRedirectTest do
 
   defp start_holder(ctx) do
     start_supervised!({StderrRedirect, name: ctx.holder, device_name: ctx.device_name})
-  end
-
-  # The test receives no message for the supervisor's restart or for the holder's reaction to a dead device.
-  # So it polls the registered name: a bounded wait, not a fixed delay.
-  defp wait_for_new_device(device_name, excluded, attempts \\ 500) do
-    case Process.whereis(device_name) do
-      pid when is_pid(pid) ->
-        if pid in excluded, do: retry_new_device(device_name, excluded, attempts), else: pid
-
-      nil ->
-        retry_new_device(device_name, excluded, attempts)
-    end
-  end
-
-  defp retry_new_device(device_name, _excluded, 0),
-    do: flunk("no new device was registered as #{inspect(device_name)}")
-
-  defp retry_new_device(device_name, excluded, attempts) do
-    receive do
-    after
-      10 -> wait_for_new_device(device_name, excluded, attempts - 1)
-    end
   end
 end

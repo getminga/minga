@@ -2,7 +2,7 @@ defmodule MingaAgent.Hooks.CommandRunnerGuardTest do
   use ExUnit.Case, async: true
 
   alias MingaAgent.Hooks.CommandRunner
-  alias MingaAgent.Hooks.FakeHelperBackend
+  alias Minga.Test.FakeCommand
   alias MingaAgent.Hooks.Hook
   alias MingaAgent.Hooks.PreToolUsePayload
   alias MingaAgent.Hooks.Result
@@ -11,21 +11,21 @@ defmodule MingaAgent.Hooks.CommandRunnerGuardTest do
     clock = advancing_clock(250)
     hook = %Hook{event: :pre_tool_use, tool_pattern: "*", command: "exit 0", timeout_ms: 10}
     payload = PreToolUsePayload.new("tc_1", "shell", %{})
+    id = make_ref()
+
+    # More output than the guard lets the runner read: each read advances the clock past more of the deadline.
+    FakeCommand.script(id, List.duplicate({:data, "x"}, 10))
 
     assert %Result{status: :veto, reason: {:failed_to_start, :helper_timeout}, stderr: stderr} =
              CommandRunner.run_pre_tool_use(hook, payload,
                helper_path: "fake-helper",
-               helper_backend: FakeHelperBackend,
-               helper_backend_opts: [observer: self(), events: :repeat_data],
+               command_backend: FakeCommand.backend(id),
                clock: clock
              )
 
     assert stderr =~ "hook runner timed out after 1010ms"
-
-    assert_receive {:fake_helper, helper_id, :started, ["10", _payload_size, "exit 0"],
-                    _payload_json}
-
-    assert_receive {:fake_helper, ^helper_id, :stopped}
+    assert_receive {:fake_command, ^id, :started, %{args: ["10", _payload_size, "exit 0"]}}
+    assert_receive {:fake_command, ^id, :stopped}
   end
 
   test "a hook that was given a directory is started there" do
@@ -38,16 +38,18 @@ defmodule MingaAgent.Hooks.CommandRunnerGuardTest do
 
     payload = PreToolUsePayload.new("tc_1", "shell", %{})
 
+    id = make_ref()
     # What the helper answers does not matter here, only where it is started.
+    FakeCommand.script(id, [{:exit_status, 0}])
+
     %Result{} =
       CommandRunner.run_pre_tool_use(hook, payload,
         helper_path: "fake-helper",
-        helper_backend: FakeHelperBackend,
-        helper_backend_opts: [observer: self(), events: [{:exit_status, 0}]]
+        command_backend: FakeCommand.backend(id)
       )
 
-    assert_receive {:fake_helper, helper_id, :started, _args, _payload_json}
-    assert_receive {:fake_helper, ^helper_id, :directory, "/work/app"}
+    assert_receive {:fake_command, ^id, :started, %{opts: opts}}
+    assert opts[:cd] == "/work/app"
   end
 
   test "a hook without a directory runs in the project whose config is in effect, and nowhere special without one" do
@@ -55,21 +57,22 @@ defmodule MingaAgent.Hooks.CommandRunnerGuardTest do
     payload = PreToolUsePayload.new("tc_1", "shell", %{})
 
     run = fn project_directory ->
-      CommandRunner.run_pre_tool_use(hook, payload,
-        helper_path: "fake-helper",
-        helper_backend: FakeHelperBackend,
-        helper_backend_opts: [observer: self(), events: [{:exit_status, 0}]],
-        project_directory: project_directory
-      )
+      id = make_ref()
+      FakeCommand.script(id, [{:exit_status, 0}])
+
+      %Result{} =
+        CommandRunner.run_pre_tool_use(hook, payload,
+          helper_path: "fake-helper",
+          command_backend: FakeCommand.backend(id),
+          project_directory: project_directory
+        )
+
+      assert_receive {:fake_command, ^id, :started, %{opts: opts}}
+      opts
     end
 
-    %Result{} = run.("/work/app")
-    assert_receive {:fake_helper, helper_id, :started, _args, _payload_json}
-    assert_receive {:fake_helper, ^helper_id, :directory, "/work/app"}
-
-    %Result{} = run.(nil)
-    assert_receive {:fake_helper, other_id, :started, _args, _payload_json}
-    refute_receive {:fake_helper, ^other_id, :directory, _directory}, 50
+    assert run.("/work/app")[:cd] == "/work/app"
+    refute Keyword.has_key?(run.(nil), :cd)
   end
 
   test "a hook declaration carries its directory, and an extension's hook cannot choose one" do

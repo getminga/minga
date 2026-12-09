@@ -43,12 +43,7 @@ defmodule MingaEditor.HighlightSyncEvictionTest do
           }
         end)
 
-      receive do
-      after
-        2 -> :ok
-      end
-
-      new_state = HighlightSync.evict_inactive(state, ttl_ms: 0)
+      new_state = HighlightSync.evict_inactive(state, ttl_ms: 0, now: after_registrations())
 
       assert Manager.buffer_id(stale, manager()) == nil
       assert Minga.Parser.Worker.resolve_buffer(id, Manager.worker_for(stale, manager())) == nil
@@ -62,12 +57,12 @@ defmodule MingaEditor.HighlightSyncEvictionTest do
       protected_id = register(protected)
       state = base_state() |> put_active(active)
 
-      receive do
-      after
-        2 -> :ok
-      end
-
-      _state = HighlightSync.evict_inactive(state, ttl_ms: 0, protected_pids: [protected])
+      _state =
+        HighlightSync.evict_inactive(state,
+          ttl_ms: 0,
+          protected_pids: [protected],
+          now: after_registrations()
+        )
 
       assert Manager.buffer_id(active, manager()) == active_id
       assert Manager.buffer_id(protected, manager()) == protected_id
@@ -84,12 +79,7 @@ defmodule MingaEditor.HighlightSyncEvictionTest do
         |> with_windows(window)
         |> HighlightSync.put_highlight(stale, copy_with_folds([{0, 2}]))
 
-      receive do
-      after
-        2 -> :ok
-      end
-
-      state = HighlightSync.evict_inactive(state, ttl_ms: 0)
+      state = HighlightSync.evict_inactive(state, ttl_ms: 0, now: after_registrations())
       refute Map.has_key?(state.parser.highlighting.highlights, stale)
       assert closed_folds(state) == [{0, 2}]
 
@@ -224,4 +214,7 @@ defmodule MingaEditor.HighlightSyncEvictionTest do
             Buffers.set_active_override(state.workspace.buffers, pid)
           )
     }
+
+  # A time one millisecond past every registration so far, so a zero TTL makes each of them stale.
+  defp after_registrations, do: System.monotonic_time(:millisecond) + 1
 end

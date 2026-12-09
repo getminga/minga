@@ -14,6 +14,7 @@ defmodule MingaEditor.Renderer.ServerTest do
   alias Minga.RenderModel.Window.LineIdentity
   alias Minga.RenderModel.Window.Gutter.Authorship
   alias Minga.Buffer.EditSource
+  alias Minga.Test.HandledObserver
   alias MingaEditor.Frontend.ResourcePolicy
   alias MingaEditor.Frontend.Manager
   alias MingaEditor.Frontend.Protocol
@@ -212,7 +213,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
     RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 42)
 
-    refute renderer_busy?(renderer)
+    await_idle(renderer)
     assert Process.alive?(renderer)
   end
 
@@ -233,7 +234,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     assert_receive {:failed_font_registry, failed_registry}, @async_render_timeout
     assert FontRegistry.lookup(failed_registry, "Failed Fallback") == 1
 
-    refute renderer_busy?(renderer)
+    await_idle(renderer)
     assert :sys.get_state(renderer).font_registry == FontRegistry.new()
   end
 
@@ -289,7 +290,7 @@ defmodule MingaEditor.Renderer.ServerTest do
              RendererServer.render_sync(renderer, Submission.full(stub_intent()), 42)
 
     assert Agent.get(attempts, & &1) == 4
-    refute renderer_busy?(renderer)
+    await_idle(renderer)
   end
 
   test "stale search rejects atomically without retrying and advances to the latest intent" do
@@ -333,7 +334,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     assert_receive {:render_done, %RenderReceipt{frame_seq: ^latest_seq, intent_revision: 2}},
                    @async_render_timeout
 
-    refute renderer_busy?(renderer)
+    await_idle(renderer)
   end
 
   test "exhausted async stale retries advance to the latest pending intent" do
@@ -363,7 +364,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
     assert_receive {:stale_retry_attempt, 11}, @async_render_timeout
     assert_receive {:render_done, %RenderReceipt{frame_seq: 11}}, @async_render_timeout
-    refute renderer_busy?(renderer)
+    await_idle(renderer)
   end
 
   test "successful async render sends writeback and emits a frame" do
@@ -380,7 +381,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     assert_receive {:render_done, %RenderReceipt{frame_seq: 123}},
                    @async_render_timeout
 
-    refute renderer_busy?(renderer)
+    await_idle(renderer)
   end
 
   test "pending snapshots inherit the latest emitted caches before rendering" do
@@ -2356,15 +2357,9 @@ defmodule MingaEditor.Renderer.ServerTest do
     coalesced
   end
 
-  defp renderer_busy?(renderer, attempts \\ 8)
-  defp renderer_busy?(renderer, 0), do: RendererServer.rendering?(renderer)
-
-  defp renderer_busy?(renderer, attempts) do
-    if RendererServer.rendering?(renderer) do
-      renderer_busy?(renderer, attempts - 1)
-    else
-      false
-    end
+  # The pipeline runs off the server, so the renderer goes idle when it handles the pipeline's result.
+  defp await_idle(renderer) do
+    HandledObserver.await(renderer, &(not RendererState.rendering?(&1)))
   end
 
   defp pending_lease_window_ids(renderer) do

@@ -13,7 +13,6 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
   @moduletag capture_log: true
   @timeout 15_000
   # The editor retires a dead buffer when its own `:DOWN` arrives, which a busy machine can delay.
-  @retire_attempts 1_500
 
   test "the crashed buffer is retired and the file comes back with its unsaved text", %{
     tmp_dir: dir
@@ -55,9 +54,7 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
     assert active_buffer(ctx) == reopened
     assert notice_message(ctx) =~ "notes.txt was reopened with its unsaved text"
 
-    wait_until(ctx, fn state -> crashed not in state.workspace.buffers.list end,
-      max_attempts: @retire_attempts
-    )
+    wait_until(ctx, fn state -> crashed not in state.workspace.buffers.list end)
 
     # The read does not consume the swap: the text is still unsaved, so it must survive a second failure.
     swap_path = Swap.swap_path(path, swap_dir: swap_dir)
@@ -93,9 +90,7 @@ defmodule MingaEditor.Session.CrashRecoveryEditorTest do
     assert_receive {:DOWN, ^monitor, :process, ^crashed, _reason}, @timeout
 
     # The runtime delivers the editor's own `:DOWN` separately, so wait for the retirement itself.
-    wait_until(ctx, fn state -> crashed not in state.workspace.buffers.list end,
-      max_attempts: @retire_attempts
-    )
+    wait_until(ctx, fn state -> crashed not in state.workspace.buffers.list end)
 
     :sys.get_state(ctx.editor)
     refute_receive {:minga_event, :buffer_opened, %Events.BufferEvent{path: ^path}}, 0

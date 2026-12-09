@@ -328,8 +328,10 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
     refute_received {:agent_event, ^session, {:todo_plan_updated, _}}
     assert {0, []} = MingaAgent.Checklist.snapshot(Session.editor_snapshot(session).checklist)
 
+    # The provider's status call returned after the Session handled AgentEnd and recorded the idle turn end.
     db = open_read_connection!(tmp_dir, log_pid)
-    events = wait_for_event(db, "todo-session", :agent_end, session, log_pid)
+    assert {:ok, events} = EventLog.events_after(db, "todo-session", 0, 50)
+    assert Enum.any?(events, &(&1.event_type == :waiting_for_input))
     refute Enum.any?(events, &(&1.event_type == :todo_plan_updated))
     :ok = Store.close(db)
   end
@@ -491,11 +493,12 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
     on_exit(fn -> Process.exit(client, :kill) end)
 
     assert :ok = Session.subscribe(session, client, role: :driver)
+
+    # Unsubscribe admits user_disconnected before it replies; the read connection awaits the commit.
     assert :ok = Session.unsubscribe(session, client)
-    :sys.get_state(log_pid)
 
     db = open_read_connection!(tmp_dir, log_pid)
-    events = wait_for_event(db, "disconnect-session", :user_disconnected, session, log_pid)
+    assert {:ok, events} = EventLog.events_after(db, "disconnect-session", 0, 50)
     disconnected = Enum.find(events, &(&1.event_type == :user_disconnected))
 
     assert disconnected.payload["role"] == "driver"
@@ -523,15 +526,19 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
          provider_opts: [prompt_observer: self()]}
       )
 
-    :sys.get_state(session)
+    assert :ok = Session.subscribe(session)
     assert :ok = Session.send_prompt(session, "first")
     assert_receive {:steering_provider_prompt, "first", request}
-    wait_for_status(session, :thinking)
+    assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
     assert {:queued, :steering} = Session.send_prompt(session, "while busy")
     Minga.Test.ProviderRequest.complete(session, request, "first response")
     assert_receive {:steering_provider_prompt, "while busy", _request}
+    # The Session admits each user_message before it hands that prompt to the provider.
     db = open_read_connection!(tmp_dir, log_pid)
-    user_texts = wait_for_user_texts(db, "steering-session", session, log_pid)
+    assert {:ok, events} = EventLog.events_after(db, "steering-session", 0, 50)
+
+    user_texts =
+      events |> Enum.filter(&(&1.event_type == :user_message)) |> Enum.map(& &1.payload["text"])
 
     assert "first" in user_texts
     assert "while busy" in user_texts
@@ -571,79 +578,11 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
     :ok = Store.close(db)
   end
 
-  @spec wait_for_status(pid(), Session.status(), non_neg_integer()) :: Session.status()
-  defp wait_for_status(session, status, attempts \\ 20)
-
-  defp wait_for_status(session, status, attempts) when attempts > 0 do
-    current = Session.status(session)
-
-    if current == status do
-      current
-    else
-      wait_for_status(session, status, attempts - 1)
-    end
-  end
-
-  defp wait_for_status(session, _status, 0), do: Session.status(session)
-
-  @spec wait_for_user_texts(Store.db(), String.t(), pid(), pid(), non_neg_integer()) :: [
-          String.t()
-        ]
-  defp wait_for_user_texts(db, session_id, session_pid, log_pid, attempts \\ 20)
-
-  defp wait_for_user_texts(db, session_id, session_pid, log_pid, attempts) when attempts > 0 do
-    :sys.get_state(session_pid)
-    assert :ok = EventLog.await_idle(log_pid)
-    {:ok, events} = EventLog.events_after(db, session_id, 0, 50)
-
-    user_texts =
-      events |> Enum.filter(&(&1.event_type == :user_message)) |> Enum.map(& &1.payload["text"])
-
-    if "first" in user_texts and "while busy" in user_texts do
-      user_texts
-    else
-      wait_for_user_texts(db, session_id, session_pid, log_pid, attempts - 1)
-    end
-  end
-
-  defp wait_for_user_texts(db, session_id, _session_pid, _log_pid, 0) do
-    {:ok, events} = EventLog.events_after(db, session_id, 0, 50)
-    events |> Enum.filter(&(&1.event_type == :user_message)) |> Enum.map(& &1.payload["text"])
-  end
-
   @spec open_read_connection!(String.t(), pid()) :: Store.db()
   defp open_read_connection!(tmp_dir, log_pid) do
     assert :ok = EventLog.await_idle(log_pid)
     assert {:ok, db} = EventLog.open_read_connection(db_dir: tmp_dir)
     db
-  end
-
-  @spec wait_for_event(
-          Store.db(),
-          String.t(),
-          MingaAgent.EventLog.EventRecord.event_type(),
-          pid(),
-          pid(),
-          non_neg_integer()
-        ) :: [MingaAgent.EventLog.EventRecord.t()]
-  defp wait_for_event(db, session_id, event_type, session_pid, log_pid, attempts \\ 20)
-
-  defp wait_for_event(db, session_id, event_type, session_pid, log_pid, attempts)
-       when attempts > 0 do
-    :sys.get_state(session_pid)
-    assert :ok = EventLog.await_idle(log_pid)
-    {:ok, events} = EventLog.events_after(db, session_id, 0, 50)
-
-    if Enum.any?(events, &(&1.event_type == event_type)) do
-      events
-    else
-      wait_for_event(db, session_id, event_type, session_pid, log_pid, attempts - 1)
-    end
-  end
-
-  defp wait_for_event(db, session_id, _event_type, _session_pid, _log_pid, 0) do
-    {:ok, events} = EventLog.events_after(db, session_id, 0, 50)
-    events
   end
 
   @spec unique_name(String.t()) :: atom()

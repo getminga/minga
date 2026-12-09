@@ -72,7 +72,6 @@ defmodule MingaEditor.Input.ScopedFileTreeTest do
 
       initial =
         EditorCase.wait_until(ctx, &(FileTreeState.status(ft(&1)) == :ready),
-          max_attempts: 250,
           message: "expected the project tree to load"
         )
 
@@ -85,7 +84,6 @@ defmodule MingaEditor.Input.ScopedFileTreeTest do
           fn state ->
             FileTreeState.status(ft(state)) == :ready and ft_tree(state).show_hidden
           end,
-          max_attempts: 250,
           message: "expected H to publish the refreshed listing with hidden files"
         )
 

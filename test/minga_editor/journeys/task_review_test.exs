@@ -217,10 +217,14 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     change(ctx.buffer, "FIRST\nsecond\nthird", "a")
     change(ctx.buffer, "FIRST\nsecond\nTHIRD", "b")
 
-    wait_until(ctx, fn state ->
-      match?({_, {^review, _, _}}, TaskReviewWorkflow.focused(state)) and
-        Buffer.content(review) =~ "L3:1 replaced"
-    end)
+    wait_until(
+      ctx,
+      fn state ->
+        match?({_, {^review, _, _}}, TaskReviewWorkflow.focused(state)) and
+          Buffer.content(review) =~ "L3:1 replaced"
+      end,
+      observe: [review]
+    )
 
     assert Buffer.content(review) =~ "L1:1 replaced"
     assert Buffer.content(review) =~ "Unreviewed · 2 changes / 1 file"
@@ -636,7 +640,9 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     send(ctx.editor, {:agent_event, owner, {:title_changed, "Renamed goal"}})
 
     completed =
-      wait_until(ctx, fn _state -> Buffer.content(review) =~ "Renamed goal" end)
+      wait_until(ctx, fn _state -> Buffer.content(review) =~ "Renamed goal" end,
+        observe: [review]
+      )
 
     assert completed.workspace.agent_ui.connection.target == connection
     assert {settled, _} = TaskReviewWorkflow.focused(completed)
@@ -732,9 +738,13 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     %{task: id, session: previous} = open_task(before, draft)
     on_exit(fn -> SessionManager.stop_session(id) end)
 
-    wait_until(before, fn _ ->
-      match?({:ok, _, %{text: ^draft}}, SessionStore.read_presentation(id))
-    end)
+    wait_until(
+      before,
+      fn _ ->
+        match?({:ok, _, %{text: ^draft}}, SessionStore.read_presentation(id))
+      end,
+      observe: [previous]
+    )
 
     # Both tasks have undecided edits in the same file, and both source panes show it.
     change(source, "FIRST\nsecond\nthird", "foreign edit", "other-task")

@@ -1,3 +1,9 @@
+# Extension suites load this file on its own with `Code.require_file/1`, so it brings its support dependency with it.
+# `ensure_compiled` waits for the parallel compiler in this repository, which avoids defining the module twice.
+unless match?({:module, _}, Code.ensure_compiled(Minga.Test.HandledObserver)) do
+  Code.require_file("handled_observer.ex", __DIR__)
+end
+
 defmodule Minga.Test.EditorCase do
   @moduledoc """
   ExUnit case template for headless editor tests.
@@ -15,6 +21,7 @@ defmodule Minga.Test.EditorCase do
   use ExUnit.CaseTemplate
   alias Minga.Buffer.Process, as: BufferProcess
   alias MingaEditor
+  alias Minga.Test.HandledObserver
   alias Minga.Test.HeadlessPort
   alias Minga.Test.Snapshot
   alias MingaEditor.Extension.Sidebar
@@ -1024,16 +1031,29 @@ defmodule Minga.Test.EditorCase do
   end
 
   @doc """
-  Waits until the given function returns a truthy value for the editor state.
-  Returns that state, or raises with the given message when the wait's failure deadline passes.
+  Waits until the given function returns a truthy value for the editor state, and returns that state.
+
+  The condition is checked again each time the editor finishes handling a message, so it must depend only on the editor's state unless `:observe` lists the other processes it reads; their handled messages wake the wait too.
   Prefer a direct barrier (`sync_editor/1`, an awaited frame, an event) where one exists.
-  Useful for waiting on async state transitions (file opens, picker
-  selection, highlight clears) that may not settle within a single frame.
+
+  Options:
+
+    * `:message` - the failure message when no handled message ever satisfies the condition
+    * `:observe` - other servers whose handled messages can change the condition's answer
   """
   @spec wait_until(editor_ctx(), (map() -> boolean()), keyword()) :: map()
   def wait_until(%{editor: editor} = _ctx, condition, opts \\ []) do
     message = Keyword.get(opts, :message, "Condition not met")
-    do_wait_until(editor, condition, wait_deadline(), message)
+    servers = [editor | Keyword.get(opts, :observe, [])]
+
+    HandledObserver.await_any(
+      servers,
+      fn ->
+        state = get_editor_state(editor)
+        if condition.(state), do: state
+      end,
+      message: message
+    )
   end
 
   @doc "Waits for an approval received from a Session to reach the editor's agent view before sending its decision keys."
@@ -1051,37 +1071,8 @@ defmodule Minga.Test.EditorCase do
     )
   end
 
-  # How long a wait may last before the test fails. It is a failure bound, not a budget the condition must fit in:
-  # a wait returns as soon as its condition holds, and a short bound fails a correct test on a busy machine.
-  @wait_deadline_ms 30_000
-  # How long one check waits before it looks again when nothing signals a change.
-  @recheck_ms 20
-
-  defp wait_deadline, do: System.monotonic_time(:millisecond) + @wait_deadline_ms
-  defp past?(deadline), do: System.monotonic_time(:millisecond) >= deadline
-
-  defp do_wait_until(editor, condition, deadline, message) do
-    state = get_editor_state(editor)
-
-    cond do
-      condition.(state) ->
-        state
-
-      past?(deadline) ->
-        raise ExUnit.AssertionError,
-          message:
-            "#{message} within #{@wait_deadline_ms} ms\nFinal state mode: #{Minga.Editing.mode(state)}"
-
-      true ->
-        receive do
-        after
-          @recheck_ms -> do_wait_until(editor, condition, deadline, message)
-        end
-    end
-  end
-
   @doc """
-  Waits until a screen-based condition is true, checking again after every frame the port commits.
+  Waits until a screen-based condition is true, checking again each time the editor or the port finishes handling a message.
 
   Unlike `wait_until`, this syncs both the editor GenServer AND the
   HeadlessPort before each check. This ensures render commands have been
@@ -1089,43 +1080,25 @@ defmodule Minga.Test.EditorCase do
 
   The condition function takes no arguments; use screen query helpers
   (`screen_row`, `screen_text`) inside it to inspect rendered output.
-
-  Uses a larger default polling budget (50×20ms = 1s) than `wait_until`
-  because layout-settling operations (file tree + agent panel) may need
-  multiple render cycles on loaded CI runners.
+  `:observe` lists other servers whose handled messages can change the answer.
   """
   @spec wait_until_screen(editor_ctx(), (-> boolean()), keyword()) :: :ok
   def wait_until_screen(%{editor: editor, port: port} = ctx, condition, opts \\ []) do
     assert_rendering_enabled!(ctx, "wait_until_screen/3")
     message = Keyword.get(opts, :message, "Screen condition not met")
-    do_wait_screen(editor, port, condition, wait_deadline(), message)
-  end
+    servers = [editor, port | Keyword.get(opts, :observe, [])]
 
-  # The waiter is registered before the check, so a frame committed between the check and the wait is not missed.
-  # A condition can also depend on editor state that changes with no new frame, so the wait looks again after a
-  # short interval when no frame arrives.
-  defp do_wait_screen(editor, port, condition, deadline, message) do
-    ref = HeadlessPort.prepare_await(port)
-    sync_editor(editor)
-    sync_port(port)
+    HandledObserver.await_any(
+      servers,
+      fn ->
+        sync_editor(editor)
+        sync_port(port)
+        condition.()
+      end,
+      message: message
+    )
 
-    cond do
-      condition.() ->
-        HeadlessPort.cancel_await(port, ref)
-
-      past?(deadline) ->
-        HeadlessPort.cancel_await(port, ref)
-        state = get_editor_state(editor)
-
-        raise ExUnit.AssertionError,
-          message:
-            "#{message} within #{@wait_deadline_ms} ms\nFinal state mode: #{Minga.Editing.mode(state)}"
-
-      true ->
-        _frame_or_timeout = HeadlessPort.collect_frame(ref, @recheck_ms)
-        HeadlessPort.cancel_await(port, ref)
-        do_wait_screen(editor, port, condition, deadline, message)
-    end
+    :ok
   end
 
   # ── Mouse and resize helpers ─────────────────────────────────────────────────

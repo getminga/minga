@@ -11,6 +11,8 @@ defmodule Minga.Buffer.MingaLeaseTest do
   alias Minga.Buffer.State.Swap, as: SwapState
   alias Minga.Events
   alias Minga.Session.Swap
+  alias Minga.Test.HandledObserver
+  alias Minga.Test.ReceiveTrace
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -333,22 +335,12 @@ defmodule Minga.Buffer.MingaLeaseTest do
     waiting
   end
 
-  # A suspended buffer holds its mailbox, so these wait until a message is queued.
-  defp await_queued_down(buffer) do
-    {:messages, messages} = Process.info(buffer, :messages)
+  # A suspended buffer holds its mailbox, so these wait until a message is queued, through a trace of what it receives.
+  defp await_queued_down(buffer),
+    do: ReceiveTrace.await_queued(buffer, &match?({:DOWN, _, :process, _, _}, &1))
 
-    if Enum.any?(messages, &match?({:DOWN, _, :process, _, _}, &1)),
-      do: :ok,
-      else: await_queued_down(buffer)
-  end
-
-  defp await_queued_call(buffer) do
-    {:messages, messages} = Process.info(buffer, :messages)
-
-    if Enum.any?(messages, &match?({:"$gen_call", _from, _request}, &1)),
-      do: :ok,
-      else: await_queued_call(buffer)
-  end
+  defp await_queued_call(buffer),
+    do: ReceiveTrace.await_queued(buffer, &match?({:"$gen_call", _from, _request}, &1))
 
   defp mutate(buffer, path, operation) do
     {content, version} = Buffer.content_with_version(buffer)
@@ -372,9 +364,7 @@ defmodule Minga.Buffer.MingaLeaseTest do
   # The buffer hears a holder's end from the runtime, not from the test, so no call to it is a barrier for that
   # message. Its lease count is the observable state the release changes.
   defp await_lease_count(buffer, count) do
-    case map_size(:sys.get_state(buffer).leases.holders) do
-      ^count -> :ok
-      _other -> await_lease_count(buffer, count)
-    end
+    HandledObserver.await(buffer, &(map_size(&1.leases.holders) == count))
+    :ok
   end
 end

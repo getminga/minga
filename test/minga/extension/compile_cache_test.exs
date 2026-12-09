@@ -12,6 +12,7 @@ defmodule Minga.Extension.CompileCacheTest do
   alias Minga.Extension.ArtifactGenerationState
   alias Minga.Extension.ArtifactInventory
   alias Minga.Extension.CompileCache
+  alias Minga.Test.ProcessTreeSignal
 
   setup do
     suffix = System.unique_integer([:positive])
@@ -536,14 +537,14 @@ defmodule Minga.Extension.CompileCacheTest do
   test "compiler timeout stops the standalone BEAM and its OS descendants", context do
     module = unique_module("CompilerTimeoutDescendants")
     file = Path.join(context.root, "timeout_descendants.ex")
-    compiler_pid_file = Path.join(context.root, "compiler.pid")
-    pid_file = Path.join(context.root, "descendants.pids")
+    signal = ProcessTreeSignal.open!(context.root)
 
-    # The compile-time shell runs as a port program in its own session, and its
-    # background sleep is a grandchild of that shell.
+    # The compiler BEAM, its compile-time shell and the shell's background sleep (a grandchild of the shell) all hold
+    # the signal open, so it closes only when every one of them is dead.
     File.write!(file, """
-    File.write!(#{inspect(compiler_pid_file)}, System.pid())
-    System.cmd("sh", ["-c", "sleep 300 & echo $$ $! > #{pid_file}; wait"])
+    signal = File.open!(#{inspect(signal.path)}, [:write, :binary])
+    IO.binwrite(signal, "compiler \#{System.pid()}\\n")
+    System.cmd("sh", ["-c", #{inspect(ProcessTreeSignal.shell_open(signal) <> "; sleep 300 & echo ready >&9; wait")}])
     defmodule #{inspect(module)}, do: def(marker, do: :never_loaded)
     """)
 
@@ -553,18 +554,10 @@ defmodule Minga.Extension.CompileCacheTest do
                subprocess_timeout: 2_500
              )
 
-    compiler_pid = File.read!(compiler_pid_file)
+    assert ["compiler " <> compiler_pid, "ready", ""] =
+             signal |> ProcessTreeSignal.await_closed() |> String.split("\n")
+
     refute compiler_pid == System.pid()
-
-    [shell_pid, sleep_pid] = pid_file |> File.read!() |> String.split()
-
-    survivors = Enum.reject([compiler_pid, shell_pid, sleep_pid], &await_os_pid_dead(&1, 2_000))
-
-    # Only signal survivors; a confirmed-dead PID may already belong to another process.
-    if survivors != [],
-      do: System.cmd("kill", ["-KILL" | survivors], stderr_to_stdout: true)
-
-    assert survivors == []
     refute Code.ensure_loaded?(module)
   end
 
@@ -572,12 +565,13 @@ defmodule Minga.Extension.CompileCacheTest do
        context do
     module = unique_module("CompilerOutputLimit")
     file = Path.join(context.root, "output_limit.ex")
-    pid_file = Path.join(context.root, "output-limit.pid")
+    signal = ProcessTreeSignal.open!(context.root)
     snapshot_root = Path.join(context.root, "output-limit-snapshots")
     File.mkdir_p!(snapshot_root)
 
+    # The compiler BEAM holds the signal open, so it closes only when that BEAM is dead.
     File.write!(file, """
-    File.write!(#{inspect(pid_file)}, System.pid())
+    _signal = File.open!(#{inspect(signal.path)}, [:write, :binary])
     IO.write(:stdio, String.duplicate("x", 80 * 1024))
     receive do
     after
@@ -586,18 +580,13 @@ defmodule Minga.Extension.CompileCacheTest do
     defmodule #{inspect(module)}, do: def(marker, do: :never_loaded)
     """)
 
-    started_at = System.monotonic_time(:millisecond)
-
     assert {:error, "isolated compiler output exceeded limit"} =
              load(context, [file], :compiler_output_limit,
                snapshot_root: snapshot_root,
                subprocess_timeout: 15_000
              )
 
-    elapsed = System.monotonic_time(:millisecond) - started_at
-    assert elapsed < 5_000
-    pid = File.read!(pid_file)
-    assert await_os_pid_dead(pid, 1_000)
+    assert ProcessTreeSignal.await_closed(signal) == ""
     refute Code.ensure_loaded?(module)
     assert File.ls!(snapshot_root) == []
     assert Path.wildcard(Path.join(context.cache, "**/*.beam")) == []
@@ -971,10 +960,8 @@ defmodule Minga.Extension.CompileCacheTest do
 
   defp force_commit_failure(context, :generation_failed) do
     admission = Process.whereis(context.admission)
-    monitor = Process.monitor(admission)
-    Process.exit(admission, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^admission, :killed}, 1_000
-    _restarted = await_admission_restart(context.admission, admission, 1_000)
+    :ok = Minga.Test.HandledObserver.kill_and_await_restart(admission)
+    refute Process.whereis(context.admission) in [nil, admission]
     :ok
   end
 
@@ -993,37 +980,6 @@ defmodule Minga.Extension.CompileCacheTest do
 
   defp assert_explicit_commit_failure(message, :generation_failed),
     do: assert(message =~ "generation_failed")
-
-  defp await_admission_restart(name, old_pid, remaining) when remaining > 0 do
-    case Process.whereis(name) do
-      pid when is_pid(pid) and pid != old_pid ->
-        pid
-
-      _other ->
-        receive do
-        after
-          10 -> await_admission_restart(name, old_pid, remaining - 10)
-        end
-    end
-  end
-
-  defp await_admission_restart(name, _old_pid, 0),
-    do: flunk("#{inspect(name)} did not restart")
-
-  defp await_os_pid_dead(pid, remaining) when remaining > 0 do
-    case System.cmd("kill", ["-0", pid], stderr_to_stdout: true) do
-      {_output, status} when status != 0 ->
-        true
-
-      {_output, 0} ->
-        receive do
-        after
-          5 -> await_os_pid_dead(pid, remaining - 5)
-        end
-    end
-  end
-
-  defp await_os_pid_dead(_pid, 0), do: false
 
   defp load(context, files, source_suffix, extra \\ []) do
     CompileCache.load_or_compile(

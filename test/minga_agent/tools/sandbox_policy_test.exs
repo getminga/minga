@@ -109,8 +109,12 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
 
   alias MingaAgent.Tools.SandboxPolicy
 
+  # Policies built without explicit settings read `Minga.Config`, which routes to the server in
+  # the caller's `:minga_config_options` process key; a private server keeps each test's settings its own.
   setup do
-    %{dir: Minga.Test.TempDir.create!()}
+    options = start_supervised!({Minga.Config.Options, name: nil})
+    Process.put(:minga_config_options, options)
+    %{dir: Minga.Test.TempDir.create!(), options: options}
   end
 
   defp no_settings do
@@ -256,13 +260,14 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       assert policy.deny_write == [Path.join(policy.workspace, "vendor")]
     end
 
-    test "settings are read from the configured options when not given", %{dir: dir} do
-      {:ok, true} = Minga.Config.Options.set(:agent_sandbox_enabled, true)
+    test "settings are read from the configured options when not given", %{
+      dir: dir,
+      options: options
+    } do
+      {:ok, true} = Minga.Config.Options.set(options, :agent_sandbox_enabled, true)
 
       {:ok, ["/etc/minga-test-denied"]} =
-        Minga.Config.Options.set(:agent_sandbox_deny_read, ["/etc/minga-test-denied"])
-
-      on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_deny_read, []) end)
+        Minga.Config.Options.set(options, :agent_sandbox_deny_read, ["/etc/minga-test-denied"])
 
       {:ok, policy} = SandboxPolicy.for_workspace(dir)
       denied = SandboxPolicy.canonical_path("/etc/minga-test-denied")

@@ -101,7 +101,6 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
 
     state =
       wait_until(ctx, &is_pid(MingaEditor.State.Conversations.session(&1)),
-        max_attempts: 500,
         message: "the Agent session did not start"
       )
 

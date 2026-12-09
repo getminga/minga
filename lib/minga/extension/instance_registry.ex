@@ -9,6 +9,7 @@ defmodule Minga.Extension.InstanceRegistry do
 
   @type role :: :root | :runtime | :instance
   @type registry :: atom()
+  @opaque watch :: {:registration_waiter, role(), atom(), reference()}
 
   @default_await_timeout_ms 5_000
 
@@ -56,9 +57,7 @@ defmodule Minga.Extension.InstanceRegistry do
   @spec await(registry(), role(), atom(), timeout()) :: {:ok, pid()} | {:error, term()}
   def await(registry, role, name, timeout \\ @default_await_timeout_ms)
       when is_atom(registry) and role in [:root, :runtime, :instance] and is_atom(name) do
-    ref = make_ref()
-    key = {:registration_waiter, role, name, ref}
-    {:ok, _owner} = Registry.register(registry, key, nil)
+    watch = watch(registry, role, name)
 
     result =
       case whereis(registry, role, name) do
@@ -73,8 +72,27 @@ defmodule Minga.Extension.InstanceRegistry do
           end
       end
 
-    Registry.unregister(registry, key)
+    unwatch(registry, watch)
     result
+  end
+
+  @doc """
+  Subscribes the caller to later registrations of `role` for `name`.
+
+  Each registration sends `{InstanceRegistry, :registered, role, name, pid}` to the caller until `unwatch/2`.
+  """
+  @spec watch(registry(), role(), atom()) :: watch()
+  def watch(registry, role, name)
+      when is_atom(registry) and role in [:root, :runtime, :instance] and is_atom(name) do
+    key = {:registration_waiter, role, name, make_ref()}
+    {:ok, _owner} = Registry.register(registry, key, nil)
+    key
+  end
+
+  @doc "Cancels a subscription made by `watch/3`."
+  @spec unwatch(registry(), watch()) :: :ok
+  def unwatch(registry, {:registration_waiter, _role, _name, _ref} = watch) do
+    Registry.unregister(registry, watch)
   end
 
   @doc "Notifies processes waiting for a newly registered lifecycle authority."

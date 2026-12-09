@@ -1,6 +1,7 @@
 defmodule MingaAgent.SessionLifecycleTest do
   use Minga.Test.SessionCase, async: true
 
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Session.SubscriberLifecycle
 
   @tag :tmp_dir
@@ -120,10 +121,9 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.subscribe(session, driver, role: :driver)
       assert :ok = Session.subscribe(session, viewer, role: :viewer)
 
-      ref = Process.monitor(driver)
       Process.exit(driver, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^driver, :killed}, @event_timeout
-      wait_until_subscriber_role(session, driver, nil)
+      await_detached(session, driver)
+      assert Session.subscriber_role(session, driver) == nil
 
       assert :ok = Session.claim_driver(session, viewer)
       assert Session.subscriber_role(session, viewer) == :driver
@@ -139,10 +139,8 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.subscribe(session, old_driver, role: :driver)
       assert :ok = Session.subscribe(session, self(), role: :viewer)
 
-      ref = Process.monitor(old_driver)
       Process.exit(old_driver, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^old_driver, :killed}, @event_timeout
-      wait_until_subscriber_role(session, old_driver, nil)
+      await_detached(session, old_driver)
 
       assert :ok = Session.subscribe(session, new_driver, role: :driver)
       assert_receive {:agent_event, ^session, {:driver_changed, ^new_driver}}, @event_timeout
@@ -766,5 +764,13 @@ defmodule MingaAgent.SessionLifecycleTest do
     |> :sys.get_state()
     |> Map.fetch!(:subscriber_lifecycle)
     |> SubscriberLifecycle.reclaim_timer()
+  end
+
+  # The Session detaches a subscriber when it handles the runtime's DOWN, which no call can order
+  # behind, so wait on the Session's handled messages instead.
+  defp await_detached(session, subscriber) do
+    HandledObserver.await(session, fn state ->
+      SubscriberLifecycle.role(state.subscriber_lifecycle, subscriber) == nil
+    end)
   end
 end

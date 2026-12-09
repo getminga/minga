@@ -69,7 +69,6 @@ defmodule MingaEditor.Journeys.QueueRestoreTest do
             state.workspace.agent_ui.queue
           )
         end,
-        max_attempts: 500,
         message: "expected the saved queue to appear before focusing it"
       )
 

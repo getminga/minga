@@ -15,6 +15,8 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
   alias Minga.Parser.BufferRegistry
   alias Minga.Parser.InFlight
   alias Minga.Parser.Manager
+  alias Minga.Test.HandledObserver
+  alias Minga.Test.ProcessTreeSignal
 
   @moduletag :parser_binary
   @moduletag :c_compiler
@@ -117,6 +119,9 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
     %{port: %{handle: port, os_pid: os_pid}} = :sys.get_state(server)
     port_ref = :erlang.monitor(:port, port)
 
+    # The hung scanner writes a line to this signal and holds it open, so it closes only when the parser process dies.
+    signal = ProcessTreeSignal.open_at!(marker)
+
     bad = start_buffer(events, @fatal_toml)
     good = start_buffer(events, @healthy_json)
 
@@ -128,13 +133,13 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
 
     _ = Manager.register_buffer(good, %BufferConfig{language: "json"}, server: server)
 
-    barrier = await_stalled_parse(server, bad, marker)
+    barrier = await_stalled_parse(server, bad, signal)
     send(server, {:parser_stalled, barrier})
 
     assert_receive {:DOWN, ^port_ref, :port, ^port, _reason}
     assert_receive {:minga_event, :log_message, %Events.LogMessageEvent{text: text}}
     assert text =~ "Parser stopped answering while parsing hang.toml"
-    assert_gone(os_pid)
+    assert ProcessTreeSignal.await_closed(signal) == ""
 
     assert_receive {:minga_highlight, {:parser_restarted, 0, _buffers}}
     await_withdrawn(bad)
@@ -214,43 +219,23 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
     BufferRegistration.syntax_off?(registration)
   end
 
-  defp await_stalled_parse(server, buffer, marker, attempts \\ 500)
+  # The parser server puts the parse at the head of its work and arms its watchdog in handled messages. The signal
+  # line comes from the hung parser subprocess once it is inside the parse, an OS fact no message reports.
+  defp await_stalled_parse(server, buffer, signal) do
+    barrier =
+      HandledObserver.await(server, fn state ->
+        in_flight = state.work.in_flight
 
-  defp await_stalled_parse(_server, _buffer, _marker, 0),
-    do: flunk("the hung parse never became the parser's active work")
-
-  defp await_stalled_parse(server, buffer, marker, attempts) do
-    in_flight = :sys.get_state(server).work.in_flight
-
-    with {barrier, {:parse, ^buffer, _, _, _}} <- InFlight.head(in_flight),
-         {^barrier, _timer} <- InFlight.watchdog(in_flight),
-         {:ok, _stat} <- File.stat(marker) do
-      barrier
-    else
-      _ ->
-        receive do
-        after
-          10 -> await_stalled_parse(server, buffer, marker, attempts - 1)
+        with {barrier, {:parse, ^buffer, _, _, _}} <- InFlight.head(in_flight),
+             {^barrier, _timer} <- InFlight.watchdog(in_flight) do
+          barrier
+        else
+          _ -> nil
         end
-    end
-  end
+      end)
 
-  # A killed process is a zombie until its parent reaps it, and `kill -0` still finds a zombie.
-  # No event reports the reaping, so this waits a bounded time for the pid to disappear.
-  defp assert_gone(os_pid, attempts \\ 100) do
-    case System.cmd("kill", ["-0", Integer.to_string(os_pid)], stderr_to_stdout: true) do
-      {_output, 0} when attempts > 0 ->
-        receive do
-        after
-          50 -> assert_gone(os_pid, attempts - 1)
-        end
-
-      {_output, 0} ->
-        flunk("parser process #{os_pid} is still running")
-
-      {_output, _status} ->
-        :ok
-    end
+    _signal = ProcessTreeSignal.await_line(signal, "entered")
+    barrier
   end
 
   defp build_hostile_toml(dir, name, flags) do

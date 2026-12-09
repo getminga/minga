@@ -984,7 +984,10 @@ defmodule MingaAgent.Tools do
               sandbox_access: access
             ]
 
-            shell_opts = put_pinned_shell_check(shell_opts, context)
+            shell_opts =
+              shell_opts
+              |> put_pinned_shell_check(context)
+              |> put_command_backend(context)
 
             with :ok <- check_port_observable(spec, process_backend) do
               run_shell_job(job_session, spec,
@@ -1001,6 +1004,15 @@ defmodule MingaAgent.Tools do
         end
       end
     )
+  end
+
+  # A test runs the real shell path against a fake command by naming the `Minga.ExternalCommand` backend in metadata.
+  @spec put_command_backend(keyword(), Context.t()) :: keyword()
+  defp put_command_backend(opts, context) do
+    case Map.get(context.metadata, :command_backend) do
+      nil -> opts
+      backend -> Keyword.put(opts, :command_backend, backend)
+    end
   end
 
   @service_name ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,47}\z/

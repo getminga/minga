@@ -8,6 +8,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
   use Minga.Test.EditorCase, async: true
 
   alias Minga.Config.Options
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Session
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.UIState
@@ -91,8 +92,6 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
       answer_load(ctx, load, :ok)
 
       wait_until(ctx, fn _state -> prompt(ctx) == "" end,
-        max_attempts: 500,
-        interval_ms: 20,
         message: "expected the held send to be delivered once the draft loaded"
       )
 
@@ -115,8 +114,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
       answer_load(ctx, load, :ok)
 
       wait_until(ctx, fn _state -> Session.get_queued_messages(session) == {[], ["later"]} end,
-        max_attempts: 500,
-        interval_ms: 20,
+        observe: [session],
         message: "expected the held follow-up to be queued once the draft loaded"
       )
 
@@ -134,8 +132,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
       answer_load(ctx, load, :ok)
 
       wait_until(ctx, fn _state -> {:user, "hello"} in Session.messages(session) end,
-        max_attempts: 500,
-        interval_ms: 20,
+        observe: [session],
         message: "expected the held send to go with the text it pressed"
       )
 
@@ -172,8 +169,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
       answer_load(ctx, load, :ok)
 
       wait_until(ctx, fn _state -> {:user, "hello"} in Session.messages(session) end,
-        max_attempts: 500,
-        interval_ms: 20,
+        observe: [session],
         message: "expected the held send to go after a cursor move"
       )
     end
@@ -274,48 +270,39 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
     :ok = :sys.resume(ctx.editor)
 
     wait_until(ctx, fn _state -> Session.get_queued_messages(session) != {[], []} end,
-      max_attempts: 500,
-      interval_ms: 20,
+      observe: [session],
       message: "expected the held input to be queued once the save answered"
     )
   end
 
-  # Typing arms the autosave through an asynchronous buffer event and a 350 ms
-  # timer, which a loaded machine can fire at any moment. Hold the Editor while its
-  # draft is ready but has unsaved edits, and arm the timer with a known token if
-  # typing has not armed it yet. A real timer message already queued starts the
-  # same save first, and the duplicate is ignored. If the real save got there
-  # first, edit once more (net unchanged) and try again.
-  defp start_autosave_while_held(ctx, owner, attempts \\ 10)
-
-  defp start_autosave_while_held(_ctx, _owner, 0),
-    do: flunk("never held the composer with unsaved edits")
-
-  defp start_autosave_while_held(ctx, owner, attempts) do
-    wait_until(
-      ctx,
-      fn state -> match?({:ready, _, _}, state.workspace.agent_ui.draft_save.request) end,
-      max_attempts: 500,
-      interval_ms: 20,
-      message: "expected the composer draft to settle"
-    )
-
+  # Holds the Editor with its composer draft ready and newer than its saved marker, and queues the save's due message
+  # behind anything already in its mailbox. While the Editor is suspended its state cannot change, so the check and the
+  # arming below see one state. A known timer token takes the empty timer slot; if typing already armed a real timer,
+  # its token is used instead, and whichever due message comes first starts the save while the other is stale. A save
+  # still in flight is waited out on the Editor's handled messages, and once it answers no edit is left to arm another.
+  defp start_autosave_while_held(ctx, owner) do
     :ok = :sys.suspend(ctx.editor)
     %{workspace: %{agent_ui: %{draft_save: save}}} = :sys.get_state(ctx.editor)
 
     case save do
       %{request: {:ready, _, saved}, buffer: buffer} when is_pid(buffer) ->
+        # A net-unchanged edit, made on the composer's buffer directly, leaves it newer than the saved marker.
         if Minga.Buffer.inspection_marker(buffer) == saved do
-          :ok = :sys.resume(ctx.editor)
-          send_keys_sync(ctx, "x<BS>")
-          start_autosave_while_held(ctx, owner, attempts - 1)
-        else
-          send(ctx.editor, {:composer_draft_due, owner, arm_known_timer(ctx.editor)})
+          :ok = Minga.Buffer.insert_text(buffer, "x")
+          :ok = Minga.Buffer.delete_before(buffer)
         end
+
+        send(ctx.editor, {:composer_draft_due, owner, arm_known_timer(ctx.editor)})
 
       _settling ->
         :ok = :sys.resume(ctx.editor)
-        start_autosave_while_held(ctx, owner, attempts - 1)
+
+        HandledObserver.await(
+          ctx.editor,
+          &match?({:ready, _, _}, &1.workspace.agent_ui.draft_save.request)
+        )
+
+        start_autosave_while_held(ctx, owner)
     end
   end
 
@@ -352,8 +339,6 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
               state.workspace.agent_ui
             )
         end,
-        max_attempts: 500,
-        interval_ms: 20,
         message: "expected SPC a v to attach a running session with its draft loaded"
       )
 
@@ -369,7 +354,6 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
         agent.runtime.status in [:thinking, :tool_executing] and agent.queue_target != nil and
           match?(%{request: {:ready, _, _}}, state.workspace.agent_ui.draft_save)
       end,
-      max_attempts: 200,
       message: "expected Minga to be working with a saved composer"
     )
   end

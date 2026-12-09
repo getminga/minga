@@ -210,11 +210,12 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
       :ok = Manager.check_updates(ctx.server)
       refs = for name <- names, do: name |> await_blocked() |> Process.monitor()
 
-      Process.exit(manager, :kill)
+      # The test supervisor restarts the killed Manager under its name.
+      :ok = Minga.Test.HandledObserver.kill_and_await_restart(manager)
 
       for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _})
 
-      await_restart(ctx.server, manager)
+      refute GenServer.whereis(ctx.server) in [nil, manager]
       refute Manager.update_check_active?(ctx.server)
       assert Manager.cached_updates(ctx.table) == []
 
@@ -384,22 +385,5 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
   defp status_of(ctx, name) do
     row = ctx.server |> Manager.tool_status_list() |> Enum.find(&(&1.recipe.name == name))
     {row.status, row.installed_version}
-  end
-
-  # The test supervisor restarts the killed Manager; wait until the new process owns the name.
-  defp await_restart(name, old_pid, attempts \\ 500) do
-    case GenServer.whereis(name) do
-      pid when is_pid(pid) and pid != old_pid ->
-        pid
-
-      _ when attempts > 0 ->
-        receive do
-        after
-          5 -> await_restart(name, old_pid, attempts - 1)
-        end
-
-      _ ->
-        flunk("Manager #{inspect(name)} did not restart")
-    end
   end
 end

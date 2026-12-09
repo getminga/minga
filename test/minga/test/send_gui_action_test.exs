@@ -9,35 +9,32 @@ defmodule Minga.Test.SendGuiActionTest do
 
   @delete_first_line {:execute_command, "delete_line"}
 
-  # Waits for a fact about another process's mailbox.
-  # The helper under test is blocked inside a call at that moment, so it cannot report the fact itself.
-  # This spins on the scheduler and does not sleep.
-  defp spin_until(fun, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
-    cond do
-      fun.() ->
-        :ok
+  # Reports each message `pid` receives to the test, as soon as it is queued; the trace ends with the test process.
+  # The helper under test is blocked inside a call while the test waits, so it cannot report the order itself.
+  defp trace_received(pid) do
+    1 = :erlang.trace(pid, true, [:receive])
+    :ok
+  end
 
-      System.monotonic_time(:millisecond) > deadline ->
-        flunk("the expected mailbox order was never reached")
+  # Waits until `pid` has received a message of each kind, in any order, through its receive trace.
+  defp await_received(_pid, []), do: :ok
 
-      true ->
-        :erlang.yield()
-        spin_until(fun, deadline)
-    end
+  defp await_received(pid, kinds) do
+    assert_receive {:trace, ^pid, :receive, message}
+    await_received(pid, List.delete(kinds, kind(message)))
   end
 
   defp queued(pid) do
     {:messages, messages} = Process.info(pid, :messages)
-
-    Enum.flat_map(messages, fn
-      {:"$gen_call", _from, :api_mode} -> [:barrier]
-      {:"$gen_cast", :render} -> [:render]
-      {:minga_input, {:gui_action, _action}} -> [:action]
-      {:"$gen_call", _from, {:wait_for_frame, _pid, _ref, _seq}} -> [:waiter]
-      {:"$gen_call", _from, {:send_render_commands, _commands, _sent_at}} -> [:frame]
-      _other -> []
-    end)
+    messages |> Enum.map(&kind/1) |> Enum.reject(&is_nil/1)
   end
+
+  defp kind({:"$gen_call", _from, :api_mode}), do: :barrier
+  defp kind({:"$gen_cast", :render}), do: :render
+  defp kind({:minga_input, {:gui_action, _action}}), do: :action
+  defp kind({:"$gen_call", _from, {:wait_for_frame, _pid, _ref, _seq}}), do: :waiter
+  defp kind({:"$gen_call", _from, {:send_render_commands, _commands, _sent_at}}), do: :frame
+  defp kind(_other), do: nil
 
   # Runs the helper in a task, because it blocks while the editor is suspended.
   # The frame it stored is read in that same process, and the buffer is read right after it returns.
@@ -62,9 +59,11 @@ defmodule Minga.Test.SendGuiActionTest do
 
   test "a render queued ahead of the action does not stand in for the action's frame", %{ctx: ctx} do
     :ok = :sys.suspend(ctx.editor)
+    trace_received(ctx.editor)
     :ok = MingaEditor.render(ctx.editor)
     task = act_in_task(ctx)
-    spin_until(fn -> queued(ctx.editor) == [:render, :action, :barrier] end)
+    await_received(ctx.editor, [:render, :action, :barrier])
+    assert queued(ctx.editor) == [:render, :action, :barrier]
     :ok = :sys.resume(ctx.editor)
 
     assert_after_the_action(Task.await(task))
@@ -77,12 +76,14 @@ defmodule Minga.Test.SendGuiActionTest do
     # It was committed while the helper was already waiting for a frame, and it was taken for the action's.
     # The frontend is suspended so that the frame cannot be committed before the helper's next step is queued.
     :ok = :sys.suspend(ctx.editor)
+    trace_received(ctx.editor)
     task = act_in_task(ctx)
-    spin_until(fn -> :barrier in queued(ctx.editor) end)
+    await_received(ctx.editor, [:barrier])
     :ok = MingaEditor.render(ctx.editor)
     :ok = :sys.suspend(ctx.port)
+    trace_received(ctx.port)
     :ok = :sys.resume(ctx.editor)
-    spin_until(fn -> :frame in queued(ctx.port) end)
+    await_received(ctx.port, [:frame])
     :ok = :sys.resume(ctx.port)
 
     assert_after_the_action(Task.await(task))
@@ -94,15 +95,18 @@ defmodule Minga.Test.SendGuiActionTest do
        } do
     # The frontend is suspended too, so the order in which it receives things can be read off its mailbox.
     :ok = :sys.suspend(ctx.editor)
+    trace_received(ctx.editor)
     :ok = MingaEditor.render(ctx.editor)
     task = act_in_task(ctx)
-    spin_until(fn -> queued(ctx.editor) == [:render, :action, :barrier] end)
+    await_received(ctx.editor, [:render, :action, :barrier])
+    assert queued(ctx.editor) == [:render, :action, :barrier]
     :ok = :sys.suspend(ctx.port)
+    trace_received(ctx.port)
     :ok = :sys.resume(ctx.editor)
 
     # The editor is now inside the call that commits the frame from before the action.
     # The helper is still waiting for its own call to the editor, so it has not asked for a frame yet.
-    spin_until(fn -> :frame in queued(ctx.port) end)
+    await_received(ctx.port, [:frame])
     assert queued(ctx.port) == [:frame]
     :ok = :sys.resume(ctx.port)
 

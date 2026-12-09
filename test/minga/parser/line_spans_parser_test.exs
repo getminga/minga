@@ -171,31 +171,27 @@ defmodule Minga.Parser.LineSpansParserTest do
   defp send_commands(port, commands), do: Enum.each(commands, &Port.command(port, &1))
 
   # The capture names and the one line spans message of a parse, up to its parse_complete.
-  defp await_parse(port, buffer, version) do
-    deadline = System.monotonic_time(:millisecond) + @answer_timeout
-    collect_parse(port, buffer, version, deadline, {nil, []})
-  end
+  defp await_parse(port, buffer, version), do: collect_parse(port, buffer, version, {nil, []})
 
-  defp collect_parse(port, buffer, version, deadline, {names, results} = acc) do
-    case next_event(port, deadline) do
+  defp collect_parse(port, buffer, version, {names, results} = acc) do
+    case next_event(port) do
       {:highlight_names, ^buffer, names} ->
-        collect_parse(port, buffer, version, deadline, {names, results})
+        collect_parse(port, buffer, version, {names, results})
 
       {:highlight_line_spans, ^buffer, ^version, lines} ->
-        collect_parse(port, buffer, version, deadline, {names, [lines | results]})
+        collect_parse(port, buffer, version, {names, [lines | results]})
 
       {:parse_complete, ^buffer, ^version} ->
         assert [lines] = results
         {names, lines}
 
       _other ->
-        collect_parse(port, buffer, version, deadline, acc)
+        collect_parse(port, buffer, version, acc)
     end
   end
 
-  defp next_event(port, deadline) do
-    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
-
+  # Each event is a message from the parser's Port; the timeout only bounds a parser that stopped answering.
+  defp next_event(port) do
     receive do
       {^port, {:data, data}} ->
         assert {:ok, event} = Protocol.decode_event(data)
@@ -204,7 +200,7 @@ defmodule Minga.Parser.LineSpansParserTest do
       {^port, {:exit_status, status}} ->
         flunk("the parser exited with status #{status}")
     after
-      remaining -> flunk("the parser did not finish the parse")
+      @answer_timeout -> flunk("the parser did not finish the parse")
     end
   end
 

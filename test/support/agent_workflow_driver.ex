@@ -109,8 +109,6 @@ defmodule Minga.Test.AgentWorkflowDriver do
       EditorCase.wait_until(
         ctx,
         fn state -> state |> chat_model() |> predicate.() end,
-        max_attempts: 50,
-        interval_ms: 10,
         message: message
       )
 
