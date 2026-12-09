@@ -811,7 +811,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.reportPickerFit()
 	m.viewport.SetWidth(max(m.width, 1))
 	m.viewport.SetHeight(m.layout.body.Height)
-	m.viewport.SetContent(m.composeBody())
+	body := m.composeBody()
+	if _, fitted := m.viewportFittedBody(); fitted {
+		// View paints the fitted rows and never the viewport, so skip measuring every line of the body again.
+		body = ""
+	}
+	m.viewport.SetContent(body)
 	// The transcript render resolves any queued local scroll and records a pin
 	// edge (#2654). Report it to the BEAM so its authoritative follow-bottom state
 	// tracks the frontend; rendering already happened without waiting for it.
