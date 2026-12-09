@@ -256,10 +256,10 @@ defmodule Minga.LSP.SyncServerRestartTest do
     )
   end
 
-  # SyncServer detaches buffers when it handles the client's DOWN, which the runtime sends, so
-  # wait on its handled messages until the attachment table shows every buffer detached.
+  # SyncServer detaches buffers when it handles the client's DOWN, which the runtime sends. The answer is in its
+  # attachment table rather than its state, so the table is read again after each message the server handles.
   defp assert_detached(sync, buffers) do
-    HandledObserver.await(sync.name, fn _state ->
+    HandledObserver.await_any([sync.name], fn ->
       Enum.all?(buffers, &(SyncServer.clients_for_buffer(&1, sync.table) == []))
     end)
   end

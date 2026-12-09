@@ -53,7 +53,7 @@ defmodule Minga.Test.HandledObserver do
   @doc """
   Returns the first truthy result of `fun` applied to the server's state, waiting on handled messages until one leaves a matching state.
 
-  The hook is installed before the current state is read, so a change that lands between the two is still seen. Reports of messages handled before that read describe older states, so they are discarded. `fun` returns `nil` or `false` for a state that does not match yet, and must not depend on anything but the state.
+  The hook is installed before the current state is read, so a change that lands between the two is still seen. The read sends a marker from inside the server: reports that arrive before it describe states the read already covers and are discarded, and reports after it are kept, so a message handled just after the read still wakes the wait. `fun` returns `nil` or `false` for a state that does not match yet, and must not depend on anything but the state.
 
   Requests the calling process makes itself are not reported, so `fun` may call the server without waking the wait.
   """
@@ -63,9 +63,7 @@ defmodule Minga.Test.HandledObserver do
     id = install(server, {__MODULE__, ref})
 
     try do
-      state = :sys.get_state(server)
-      # The server sent every earlier report before it replied, so they are all queued now.
-      flush(__MODULE__, ref)
+      state = read_state(server, ref)
 
       case fun.(state) do
         empty when empty in [nil, false] -> await_handled(ref, fun)
@@ -96,6 +94,31 @@ defmodule Minga.Test.HandledObserver do
     after
       Enum.each(hooks, fn {server, id} -> remove(server, id) end)
       flush(__MODULE__, ref)
+    end
+  end
+
+  # Reads the state inside the server, which also sends a marker from there. A server's messages arrive in the order
+  # it sent them, so reports before the marker describe states this read already covers and are discarded, while
+  # reports after it, of messages handled once the read returned, are kept for the wait.
+  @spec read_state(GenServer.server(), reference()) :: term()
+  defp read_state(server, ref) do
+    test = self()
+
+    state =
+      :sys.replace_state(server, fn state ->
+        send(test, {__MODULE__, ref, :read})
+        state
+      end)
+
+    discard_until_read(ref)
+    state
+  end
+
+  @spec discard_until_read(reference()) :: :ok
+  defp discard_until_read(ref) do
+    receive do
+      {__MODULE__, ^ref, :read} -> :ok
+      {__MODULE__, ^ref, _message, _state} -> discard_until_read(ref)
     end
   end
 
