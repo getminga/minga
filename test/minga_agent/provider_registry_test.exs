@@ -171,6 +171,53 @@ defmodule MingaAgent.ProviderRegistryTest do
              ProviderRegistry.report_status(name, reporter2, {:ready, "after remove"})
   end
 
+  test "report_models stores dynamic models, broadcasts status change, and rejects invalid/stale inputs" do
+    events = Module.concat(__MODULE__, "ModelEvents#{System.unique_integer([:positive])}")
+    name = Module.concat(__MODULE__, "ModelReporter#{System.unique_integer([:positive])}")
+
+    start_supervised!({Registry, keys: :duplicate, name: events})
+    start_supervised!({ProviderRegistry, name: name, events: events})
+
+    Minga.Events.subscribe(:agent_provider_status_changed, events)
+
+    assert {:ok, reporter1} =
+             ProviderRegistry.register_with_reporter(name, spec(id: "acp", display_name: "ACP"))
+
+    assert_receive {:minga_event, :agent_provider_status_changed, _event}
+
+    models = [
+      %{id: "claude-sonnet-4", name: "Claude Sonnet 4", description: "Fast coding"},
+      %{id: "claude-opus-4", name: "Claude Opus 4"}
+    ]
+
+    assert :ok = ProviderRegistry.report_models(name, reporter1, models)
+    assert {:ok, entry} = ProviderRegistry.lookup(name, "acp")
+
+    assert entry.models == [
+             %{id: "claude-sonnet-4", name: "Claude Sonnet 4", description: "Fast coding"},
+             %{id: "claude-opus-4", name: "Claude Opus 4", description: nil}
+           ]
+
+    assert_receive {:minga_event, :agent_provider_status_changed,
+                    %MingaAgent.Provider.StatusChangedEvent{provider_id: "acp"}}
+
+    assert {:error, :invalid_models} =
+             ProviderRegistry.report_models(name, reporter1, [%{id: "", name: "Bad"}])
+
+    assert {:error, :invalid_models} =
+             ProviderRegistry.report_models(name, reporter1, :not_a_list)
+
+    assert :ok = ProviderRegistry.report_models(name, reporter1, [])
+    assert {:ok, cleared} = ProviderRegistry.lookup(name, "acp")
+    assert cleared.models == []
+
+    assert {:ok, _reporter2} =
+             ProviderRegistry.register_with_reporter(name, spec(id: "acp", display_name: "ACP"))
+
+    assert {:error, :stale_reporter} =
+             ProviderRegistry.report_models(name, reporter1, models)
+  end
+
   test "reserves the native provider id for the bundled native pack", %{registry: registry} do
     assert {:error, {:reserved_provider_id, "native"}} =
              ProviderRegistry.register(

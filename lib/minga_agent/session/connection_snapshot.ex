@@ -33,6 +33,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
           model_selection: ModelSelection.t() | nil,
           provider_id: String.t() | nil,
           provider_display_name: String.t() | nil,
+          provider_model_name: String.t() | nil,
           provider_phase: :stopped | :starting | :running | :retrying | :terminal_failure,
           operation: operation(),
           problem: problem() | nil,
@@ -55,6 +56,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
     :model_selection,
     :provider_id,
     :provider_display_name,
+    :provider_model_name,
     :provider_phase,
     :operation,
     :problem,
@@ -83,6 +85,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
       model_selection: selection,
       provider_id: provider.id,
       provider_display_name: if(provider.id != "native", do: provider.provider_name, else: nil),
+      provider_model_name: if(provider.id != "native", do: provider.model_name, else: nil),
       provider_phase: ProviderLifecycle.phase(provider),
       operation: operation,
       problem: problem

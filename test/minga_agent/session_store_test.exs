@@ -1285,6 +1285,16 @@ defmodule MingaAgent.SessionStoreTest do
       assert loaded.message_ids == [10, 20, 30, 40, 50, 60]
       assert loaded.pinned_ids == MapSet.new([20, 50])
       assert loaded.memory =~ "Use concise answers"
+      assert loaded.provider_id == nil
+    end
+
+    test "round-trips optional provider_id while keeping legacy records without it compatible",
+         %{tmp_dir: dir} do
+      data = Map.put(sample_data("ext-provider-id"), :provider_id, "agy_acp")
+      assert :ok = SessionStore.save(data, dir)
+
+      assert {:ok, loaded} = SessionStore.load(data.id, dir)
+      assert loaded.provider_id == "agy_acp"
     end
 
     test "a save keeps the sessions folder private, even after something opened it up",

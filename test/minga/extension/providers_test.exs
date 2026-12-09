@@ -45,8 +45,19 @@ defmodule Minga.Extension.ProvidersTest do
     assert :ok =
              Providers.report_status(reporter, {:ready, "user@example.com"}, registry: registry)
 
+    assert :ok =
+             Providers.report_models(
+               reporter,
+               [%{id: "claude-sonnet-4", name: "Claude Sonnet 4", description: "Fast"}],
+               registry: registry
+             )
+
     assert {:ok, updated} = ProviderRegistry.lookup(registry, "agy_acp")
     assert updated.status.availability == {:ready, "user@example.com"}
+
+    assert updated.models == [
+             %{id: "claude-sonnet-4", name: "Claude Sonnet 4", description: "Fast"}
+           ]
 
     assert :ok = ProviderRegistry.unregister_source(registry, {:extension, :agy_acp})
     assert {:error, :not_found} = ProviderRegistry.lookup(registry, "agy_acp")

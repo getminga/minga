@@ -12,9 +12,14 @@ defmodule MingaAgent.ProviderRegistry do
   defmodule Entry do
     @moduledoc "Runtime registry entry for one provider."
     @enforce_keys [:spec, :enabled?]
-    defstruct [:spec, :enabled?, status: %Status{availability: :unknown}]
+    defstruct [:spec, :enabled?, status: %Status{availability: :unknown}, models: []]
 
-    @type t :: %__MODULE__{spec: Spec.t(), enabled?: boolean(), status: Status.t()}
+    @type t :: %__MODULE__{
+            spec: Spec.t(),
+            enabled?: boolean(),
+            status: Status.t(),
+            models: [MingaAgent.ProviderRegistry.model_entry()]
+          }
   end
 
   @typedoc "Provider registry server."
@@ -30,8 +35,15 @@ defmodule MingaAgent.ProviderRegistry do
           | {:reserved_provider_id, String.t()}
           | {:invalid_spec, term()}
 
-  @typedoc "Status report failure reason."
-  @type report_error :: :unknown_provider | :stale_reporter | :invalid_status
+  @typedoc "Dynamic model entry reported by an external provider."
+  @type model_entry :: %{
+          required(:id) => String.t(),
+          required(:name) => String.t(),
+          optional(:description) => String.t() | nil
+        }
+
+  @typedoc "Status or model report failure reason."
+  @type report_error :: :unknown_provider | :stale_reporter | :invalid_status | :invalid_models
 
   @type state :: %{
           entries: %{String.t() => Entry.t()},
@@ -84,6 +96,19 @@ defmodule MingaAgent.ProviderRegistry do
     case Status.new(availability) do
       {:ok, status} -> GenServer.call(server, {:report_status, reporter, status})
       {:error, :invalid_status} -> {:error, :invalid_status}
+    end
+  end
+
+  @doc "Records available models reported through the provider's current reporter, from any process."
+  @spec report_models(Reporter.t(), [model_entry()]) :: :ok | {:error, report_error()}
+  @spec report_models(server(), Reporter.t(), [model_entry()]) :: :ok | {:error, report_error()}
+  def report_models(%Reporter{} = reporter, models),
+    do: report_models(__MODULE__, reporter, models)
+
+  def report_models(server, %Reporter{} = reporter, models) do
+    case normalize_models(models) do
+      {:ok, normalized} -> GenServer.call(server, {:report_models, reporter, normalized})
+      {:error, :invalid_models} -> {:error, :invalid_models}
     end
   end
 
@@ -175,6 +200,22 @@ defmodule MingaAgent.ProviderRegistry do
         updated = %{entry | status: status}
         next = %{state | entries: Map.put(state.entries, id, updated)}
         publish_status(next.events, id, entry.spec.display_name, status)
+        {:reply, :ok, next}
+
+      {{:ok, _entry}, _other} ->
+        {:reply, {:error, :stale_reporter}, state}
+
+      {:error, _other} ->
+        {:reply, {:error, :unknown_provider}, state}
+    end
+  end
+
+  def handle_call({:report_models, %Reporter{provider_id: id} = reporter, models}, _from, state) do
+    case {Map.fetch(state.entries, id), Map.fetch(state.reporters, id)} do
+      {{:ok, entry}, {:ok, ^reporter}} ->
+        updated = %{entry | models: models}
+        next = %{state | entries: Map.put(state.entries, id, updated)}
+        publish_status(next.events, id, entry.spec.display_name, entry.status)
         {:reply, :ok, next}
 
       {{:ok, _entry}, _other} ->
@@ -284,4 +325,35 @@ defmodule MingaAgent.ProviderRegistry do
         :ok
     end
   end
+
+  @spec normalize_models(term()) :: {:ok, [model_entry()]} | {:error, :invalid_models}
+  defp normalize_models(models) when is_list(models) do
+    models
+    |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
+      case normalize_model_entry(item) do
+        {:ok, entry} -> {:cont, {:ok, [entry | acc]}}
+        :error -> {:halt, {:error, :invalid_models}}
+      end
+    end)
+    |> case do
+      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      {:error, :invalid_models} -> {:error, :invalid_models}
+    end
+  end
+
+  defp normalize_models(_other), do: {:error, :invalid_models}
+
+  @spec normalize_model_entry(term()) :: {:ok, model_entry()} | :error
+  defp normalize_model_entry(%{id: id, name: name} = entry)
+       when is_binary(id) and id != "" and is_binary(name) and name != "" do
+    description = Map.get(entry, :description)
+
+    if is_nil(description) or is_binary(description) do
+      {:ok, %{id: id, name: name, description: description}}
+    else
+      :error
+    end
+  end
+
+  defp normalize_model_entry(_other), do: :error
 end

@@ -441,6 +441,14 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       ),
       do: ConnectionAction.schedule(state, target, intent)
 
+  def on_select(
+        %Item{
+          meta: %{target: target, intent: {:provider_model, _provider_id, _model_id} = intent}
+        },
+        state
+      ),
+      do: ConnectionAction.schedule(state, target, intent)
+
   def on_select(%Item{} = item, state), do: AgentConnectionSource.on_select(item, state)
 
   # Until a listed model can be used, the connection actions stay in this list as first-run setup.
@@ -485,15 +493,41 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   defp external_provider_items(%{target: %{session: session}} = origin)
        when node(session) == node() do
     active_provider_id = origin.connection.provider_id
+    active_model_id = origin.connection.provider_model_name
 
     registered_external_providers()
-    |> Enum.map(fn entry ->
-      item = format_provider_entry(entry, active_provider_id)
-      with_origin(item, origin, {:provider, entry.spec.id})
-    end)
+    |> Enum.flat_map(&format_provider_items(&1, origin, active_provider_id, active_model_id))
   end
 
   defp external_provider_items(_origin), do: []
+
+  @spec format_provider_items(
+          ProviderRegistry.Entry.t(),
+          map(),
+          String.t() | nil,
+          String.t() | nil
+        ) :: [Item.t()]
+  defp format_provider_items(
+         %ProviderRegistry.Entry{models: []} = entry,
+         origin,
+         active_provider_id,
+         _active_model_id
+       ) do
+    item = format_provider_entry(entry, active_provider_id)
+    [with_origin(item, origin, {:provider, entry.spec.id})]
+  end
+
+  defp format_provider_items(
+         %ProviderRegistry.Entry{models: models} = entry,
+         origin,
+         active_provider_id,
+         active_model_id
+       ) do
+    Enum.map(models, fn model ->
+      item = format_provider_model_entry(entry, model, active_provider_id, active_model_id)
+      with_origin(item, origin, {:provider_model, entry.spec.id, model.id})
+    end)
+  end
 
   @spec registered_external_providers() :: [ProviderRegistry.Entry.t()]
   defp registered_external_providers do
@@ -516,6 +550,34 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       group: spec.display_name,
       search_text: "#{spec.display_name} #{spec.id} provider agent",
       active: active_provider_id == spec.id
+    }
+  end
+
+  @spec format_provider_model_entry(
+          ProviderRegistry.Entry.t(),
+          ProviderRegistry.model_entry(),
+          String.t() | nil,
+          String.t() | nil
+        ) :: Item.t()
+  defp format_provider_model_entry(entry, model, active_provider_id, active_model_id) do
+    spec = entry.spec
+    status = entry.status
+    status_desc = provider_description(status)
+
+    description =
+      case Map.get(model, :description) do
+        desc when is_binary(desc) and desc != "" -> "#{status_desc} · #{desc}"
+        _absent -> status_desc
+      end
+
+    %Item{
+      id: {:provider_model, spec.id, model.id},
+      label: model.name,
+      description: description,
+      status: provider_item_status(status),
+      group: spec.display_name,
+      search_text: "#{spec.display_name} #{spec.id} #{model.name} #{model.id}",
+      active: active_provider_id == spec.id and active_model_id == model.id
     }
   end
 

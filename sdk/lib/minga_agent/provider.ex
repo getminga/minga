@@ -81,6 +81,9 @@ defmodule MingaAgent.Provider do
   @doc "Installs an already-resolved model selection without resetting conversation context."
   @callback set_model(provider(), term()) :: :ok | {:error, term()}
 
+  @doc "Forks the provider's conversation state when branching at a turn."
+  @callback fork_session(provider()) :: {:ok, String.t()} | {:error, term()}
+
   @doc "Returns the folder the provider decided to work in when it started."
   @callback working_folder(provider()) :: working_folder()
 
@@ -92,6 +95,7 @@ defmodule MingaAgent.Provider do
     cycle_thinking_level: 1,
     cycle_model: 1,
     set_model: 2,
+    fork_session: 1,
     continue: 2,
     compaction_summarizer: 1,
     server_compactor: 1

@@ -591,6 +591,45 @@ defmodule MingaAgent.Session.Continuation do
 
   def interrupt_request(%__MODULE__{} = continuation), do: continuation
 
+  @doc "Completes an external provider turn at the assistant message boundary so branching can target it."
+  @spec complete_external(t(), pos_integer()) :: t()
+  def complete_external(
+        %__MODULE__{active_request: %Request{messages: messages, epoch_id: epoch_id}} =
+          continuation,
+        transcript_id
+      )
+      when is_integer(transcript_id) and transcript_id > 0 do
+    revision = continuation.revision + 1
+
+    boundary = %{
+      transcript_id: transcript_id,
+      message_count: length(messages),
+      revision: revision,
+      epoch_id: epoch_id
+    }
+
+    boundaries =
+      case Enum.reverse(continuation.boundaries) do
+        [%{transcript_id: previous} | _rest] when transcript_id <= previous ->
+          continuation.boundaries
+
+        _other ->
+          Enum.concat(continuation.boundaries, [boundary])
+      end
+
+    %{
+      continuation
+      | messages: messages,
+        revision: revision,
+        active_request: nil,
+        tool_checkpoint: nil,
+        dispatch: nil,
+        boundaries: boundaries
+    }
+  end
+
+  def complete_external(%__MODULE__{} = continuation, _transcript_id), do: continuation
+
   @doc "Marks the current completed boundary as durably committed."
   @spec mark_durable(t()) :: t()
   def mark_durable(%__MODULE__{} = continuation) do

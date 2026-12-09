@@ -88,6 +88,7 @@ defmodule MingaAgent.SessionStore do
           optional(:custom_title) => String.t() | nil,
           optional(:archived?) => boolean(),
           optional(:provider_name) => String.t(),
+          optional(:provider_id) => String.t() | nil,
           optional(:branches) => [MingaAgent.Branch.t()],
           optional(:message_ids) => [pos_integer()],
           optional(:pinned_ids) => MapSet.t(pos_integer()),
@@ -113,6 +114,7 @@ defmodule MingaAgent.SessionStore do
            required(:archived?) => boolean(),
            required(:model_name) => String.t(),
            required(:provider_name) => String.t(),
+           optional(:provider_id) => String.t() | nil,
            optional(:model_selection) => ModelSelection.Stored.t() | nil,
            optional(:selection_intent) => map(),
            required(:messages) => [MingaAgent.Message.t()],
@@ -2451,7 +2453,14 @@ defmodule MingaAgent.SessionStore do
     |> put_jobs(Map.get(data, :job_ledger))
     |> put_pending_inputs(Map.get(data, :pending_inputs))
     |> put_working_folder(Map.get(data, :working_folder), Map.get(data, :stored_working_folder))
+    |> put_provider_id(Map.get(data, :provider_id))
   end
+
+  @spec put_provider_id(map(), String.t() | nil) :: map()
+  defp put_provider_id(data, provider_id) when is_binary(provider_id) and provider_id != "",
+    do: Map.put(data, "provider_id", provider_id)
+
+  defp put_provider_id(data, _provider_id), do: data
 
   # A session writes the folder it works in.
   # Data that was loaded and is saved again without a session, such as an import, keeps the entry its record had.
@@ -2770,6 +2779,7 @@ defmodule MingaAgent.SessionStore do
       archived?: data["archived"] == true,
       model_name: string_or_default(data["model_name"], "unknown"),
       provider_name: string_or_default(data["provider_name"], "unknown"),
+      provider_id: optional_non_empty_string(data["provider_id"]),
       messages: messages,
       message_ids: message_ids,
       pinned_ids: Transcript.pinned_ids(transcript),
@@ -2786,6 +2796,10 @@ defmodule MingaAgent.SessionStore do
   @spec string_or_default(term(), String.t()) :: String.t()
   defp string_or_default(value, _default) when is_binary(value), do: value
   defp string_or_default(_value, default), do: default
+
+  @spec optional_non_empty_string(term()) :: String.t() | nil
+  defp optional_non_empty_string(value) when is_binary(value) and value != "", do: value
+  defp optional_non_empty_string(_value), do: nil
 
   @spec deserialize_pinned_ids(term()) :: MapSet.t()
   defp deserialize_pinned_ids(ids) when is_list(ids), do: MapSet.new(ids)

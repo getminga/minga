@@ -65,6 +65,17 @@ defmodule Minga.Extension.Providers do
     ProviderRegistry.report_status(registry(opts), reporter, availability)
   end
 
+  @doc """
+  Reports available models through a reporter returned by `register/2`. Works from any process.
+
+  Each model entry is a map with required `:id` and `:name` strings and an optional `:description` string. Reporting `[]` clears the dynamic model list and reverts to a single provider entry in `/model`.
+  """
+  @spec report_models(Reporter.t(), [ProviderRegistry.model_entry()], keyword()) ::
+          :ok | {:error, ProviderRegistry.report_error()}
+  def report_models(%Reporter{} = reporter, models, opts \\ []) do
+    ProviderRegistry.report_models(registry(opts), reporter, models)
+  end
+
   @spec extension_source() :: {:ok, {:extension, atom()}} | {:error, :no_extension_context}
   defp extension_source do
     case InvocationContext.current_source() do
