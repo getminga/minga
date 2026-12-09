@@ -157,7 +157,7 @@ func (m *Model) commitFrame(candidate *renderframe.Candidate) {
 	m.queueCommittedTextPresentations(nextTextPresentations, unusedTextPresentations)
 	m.resyncPending = false
 	m.lastFrameOutcome = renderframe.Applied
-	m.latency.Resolve(candidate.InputSeq)
+	m.build.awaitInput(candidate.InputSeq)
 	m.send(ack)
 }
 
