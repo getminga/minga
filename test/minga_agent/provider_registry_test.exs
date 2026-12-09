@@ -107,6 +107,80 @@ defmodule MingaAgent.ProviderRegistryTest do
     assert entry.spec.module == Native
   end
 
+  test "register_with_reporter tracks status updates and rejects stale reporters" do
+    events = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
+    name = Module.concat(__MODULE__, "StatusReg#{System.unique_integer([:positive])}")
+
+    start_supervised!({Registry, keys: :duplicate, name: events})
+
+    start_supervised!(%{
+      id: name,
+      start: {ProviderRegistry, :start_link, [[name: name, events: events]]}
+    })
+
+    Minga.Events.subscribe(:agent_provider_status_changed, events)
+
+    assert {:ok, reporter1} =
+             ProviderRegistry.register_with_reporter(name, spec(id: "acp", display_name: "ACP"))
+
+    assert_receive {:minga_event, :agent_provider_status_changed,
+                    %MingaAgent.Provider.StatusChangedEvent{
+                      provider_id: "acp",
+                      display_name: "ACP",
+                      status: %MingaAgent.Provider.Status{availability: :unknown}
+                    }}
+
+    assert :ok = ProviderRegistry.report_status(name, reporter1, {:ready, "signed in"})
+    assert {:ok, entry} = ProviderRegistry.lookup(name, "acp")
+    assert entry.status.availability == {:ready, "signed in"}
+
+    assert_receive {:minga_event, :agent_provider_status_changed,
+                    %MingaAgent.Provider.StatusChangedEvent{
+                      provider_id: "acp",
+                      status: %MingaAgent.Provider.Status{availability: {:ready, "signed in"}}
+                    }}
+
+    assert {:error, :invalid_status} =
+             ProviderRegistry.report_status(name, reporter1, {:ready, ""})
+
+    # Re-registering rotates the reporter so the earlier one becomes stale.
+    assert {:ok, reporter2} =
+             ProviderRegistry.register_with_reporter(name, spec(id: "acp", display_name: "ACP"))
+
+    assert {:error, :stale_reporter} =
+             ProviderRegistry.report_status(name, reporter1, {:ready, "old"})
+
+    assert :ok =
+             ProviderRegistry.report_status(
+               name,
+               reporter2,
+               {:unavailable, :not_signed_in, "Run: agy"}
+             )
+
+    assert :ok = ProviderRegistry.unregister_source(name, {:extension, :demo})
+
+    assert_receive {:minga_event, :agent_provider_status_changed,
+                    %MingaAgent.Provider.StatusChangedEvent{
+                      provider_id: "acp",
+                      status: %MingaAgent.Provider.Status{
+                        availability: {:unavailable, :unregistered, _}
+                      }
+                    }}
+
+    assert {:error, :unknown_provider} =
+             ProviderRegistry.report_status(name, reporter2, {:ready, "after remove"})
+  end
+
+  test "reserves the native provider id for the bundled native pack", %{registry: registry} do
+    assert {:error, {:reserved_provider_id, "native"}} =
+             ProviderRegistry.register(
+               registry,
+               spec(id: "native", source: {:extension, :hijacker})
+             )
+
+    assert :ok = NativeProviderPack.register(registry)
+  end
+
   defp spec(attrs) do
     attrs
     |> Keyword.put_new(:id, "custom")

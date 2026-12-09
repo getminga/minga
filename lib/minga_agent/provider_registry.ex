@@ -7,14 +7,14 @@ defmodule MingaAgent.ProviderRegistry do
 
   use GenServer
 
-  alias MingaAgent.Provider.Spec
+  alias MingaAgent.Provider.{Reporter, Spec, Status, StatusChangedEvent}
 
   defmodule Entry do
     @moduledoc "Runtime registry entry for one provider."
     @enforce_keys [:spec, :enabled?]
-    defstruct [:spec, :enabled?]
+    defstruct [:spec, :enabled?, status: %Status{availability: :unknown}]
 
-    @type t :: %__MODULE__{spec: Spec.t(), enabled?: boolean()}
+    @type t :: %__MODULE__{spec: Spec.t(), enabled?: boolean(), status: Status.t()}
   end
 
   @typedoc "Provider registry server."
@@ -27,15 +27,24 @@ defmodule MingaAgent.ProviderRegistry do
   @type register_error ::
           {:duplicate_provider_id, String.t(), existing_source :: source(),
            attempted_source :: source()}
+          | {:reserved_provider_id, String.t()}
           | {:invalid_spec, term()}
 
-  @type state :: %{String.t() => Entry.t()}
+  @typedoc "Status report failure reason."
+  @type report_error :: :unknown_provider | :stale_reporter | :invalid_status
+
+  @type state :: %{
+          entries: %{String.t() => Entry.t()},
+          reporters: %{String.t() => Reporter.t()},
+          events: Minga.Events.registry() | nil
+        }
 
   @doc "Starts the provider registry."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
-    GenServer.start_link(__MODULE__, [name: name], name: name)
+    events = Keyword.get_lazy(opts, :events, fn -> default_events(name) end)
+    GenServer.start_link(__MODULE__, [name: name, events: events], name: name)
   end
 
   @doc "Registers or replaces a provider spec."
@@ -43,15 +52,43 @@ defmodule MingaAgent.ProviderRegistry do
   @spec register(server(), Spec.t() | keyword() | map()) :: :ok | {:error, register_error()}
   def register(spec), do: register(__MODULE__, spec)
 
-  def register(server, %Spec{} = spec) do
+  def register(server, spec_or_attrs) do
+    case register_with_reporter(server, spec_or_attrs) do
+      {:ok, _reporter} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc "Registers or replaces a provider spec and returns a capability reporter for status updates."
+  @spec register_with_reporter(Spec.t() | keyword() | map()) ::
+          {:ok, Reporter.t()} | {:error, register_error()}
+  @spec register_with_reporter(server(), Spec.t() | keyword() | map()) ::
+          {:ok, Reporter.t()} | {:error, register_error()}
+  def register_with_reporter(spec), do: register_with_reporter(__MODULE__, spec)
+
+  def register_with_reporter(server, %Spec{} = spec) do
     register_validated(server, Map.from_struct(spec))
   end
 
-  def register(server, attrs) when is_list(attrs) or is_map(attrs) do
+  def register_with_reporter(server, attrs) when is_list(attrs) or is_map(attrs) do
     register_validated(server, attrs)
   end
 
-  @spec register_validated(server(), keyword() | map()) :: :ok | {:error, register_error()}
+  @doc "Records availability reported through the provider's current reporter, from any process."
+  @spec report_status(Reporter.t(), term()) :: :ok | {:error, report_error()}
+  @spec report_status(server(), Reporter.t(), term()) :: :ok | {:error, report_error()}
+  def report_status(%Reporter{} = reporter, availability),
+    do: report_status(__MODULE__, reporter, availability)
+
+  def report_status(server, %Reporter{} = reporter, availability) do
+    case Status.new(availability) do
+      {:ok, status} -> GenServer.call(server, {:report_status, reporter, status})
+      {:error, :invalid_status} -> {:error, :invalid_status}
+    end
+  end
+
+  @spec register_validated(server(), keyword() | map()) ::
+          {:ok, Reporter.t()} | {:error, register_error()}
   defp register_validated(server, attrs) do
     case Spec.new(attrs) do
       {:ok, spec} -> GenServer.call(server, {:register, spec})
@@ -108,20 +145,49 @@ defmodule MingaAgent.ProviderRegistry do
   @spec init(keyword()) :: {:ok, state()}
   def init(opts) do
     maybe_register_cleanup_callback(Keyword.get(opts, :name, __MODULE__))
-    {:ok, %{}}
+    {:ok, %{entries: %{}, reporters: %{}, events: Keyword.get(opts, :events)}}
   end
 
   @impl true
   def handle_call({:register, %Spec{} = spec}, _from, state) do
-    case can_register?(state, spec) do
-      :ok -> {:reply, :ok, put_entry(state, spec)}
-      {:error, _reason} = error -> {:reply, error, state}
+    case can_register?(state.entries, spec) do
+      :ok ->
+        reporter = Reporter.issue(spec.id)
+        entry = %Entry{spec: spec, enabled?: true, status: Status.unknown()}
+
+        next = %{
+          state
+          | entries: Map.put(state.entries, spec.id, entry),
+            reporters: Map.put(state.reporters, spec.id, reporter)
+        }
+
+        publish_status(next.events, spec.id, spec.display_name, entry.status)
+        {:reply, {:ok, reporter}, next}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  def handle_call({:report_status, %Reporter{provider_id: id} = reporter, status}, _from, state) do
+    case {Map.fetch(state.entries, id), Map.fetch(state.reporters, id)} do
+      {{:ok, entry}, {:ok, ^reporter}} ->
+        updated = %{entry | status: status}
+        next = %{state | entries: Map.put(state.entries, id, updated)}
+        publish_status(next.events, id, entry.spec.display_name, status)
+        {:reply, :ok, next}
+
+      {{:ok, _entry}, _other} ->
+        {:reply, {:error, :stale_reporter}, state}
+
+      {:error, _other} ->
+        {:reply, {:error, :unknown_provider}, state}
     end
   end
 
   def handle_call({:lookup, id}, _from, state) do
     reply =
-      case Map.fetch(state, id) do
+      case Map.fetch(state.entries, id) do
         {:ok, %Entry{enabled?: true} = entry} -> {:ok, entry}
         {:ok, %Entry{enabled?: false}} -> {:error, :disabled}
         :error -> {:error, :not_found}
@@ -132,7 +198,7 @@ defmodule MingaAgent.ProviderRegistry do
 
   def handle_call({:get, id}, _from, state) do
     reply =
-      case Map.fetch(state, id) do
+      case Map.fetch(state.entries, id) do
         {:ok, entry} -> {:ok, entry}
         :error -> {:error, :not_found}
       end
@@ -141,20 +207,56 @@ defmodule MingaAgent.ProviderRegistry do
   end
 
   def handle_call(:all, _from, state) do
-    entries = state |> Map.values() |> Enum.sort_by(& &1.spec.id)
+    entries = state.entries |> Map.values() |> Enum.sort_by(& &1.spec.id)
     {:reply, entries, state}
   end
 
   def handle_call({:set_enabled, id, enabled?}, _from, state) do
-    case Map.fetch(state, id) do
-      {:ok, entry} -> {:reply, :ok, Map.put(state, id, %{entry | enabled?: enabled?})}
-      :error -> {:reply, {:error, :not_found}, state}
+    case Map.fetch(state.entries, id) do
+      {:ok, entry} ->
+        next = %{state | entries: Map.put(state.entries, id, %{entry | enabled?: enabled?})}
+        {:reply, :ok, next}
+
+      :error ->
+        {:reply, {:error, :not_found}, state}
     end
   end
 
   def handle_call({:unregister_source, source}, _from, state) do
-    state = Map.reject(state, fn {_id, entry} -> entry.spec.source == source end)
-    {:reply, :ok, state}
+    {removed, kept} =
+      Enum.split_with(state.entries, fn {_id, entry} -> entry.spec.source == source end)
+
+    removed_ids = Enum.map(removed, fn {id, _entry} -> id end)
+    {:ok, gone} = Status.new({:unavailable, :unregistered, "Provider was removed."})
+
+    Enum.each(removed, fn {id, entry} ->
+      publish_status(state.events, id, entry.spec.display_name, gone)
+    end)
+
+    next = %{
+      state
+      | entries: Map.new(kept),
+        reporters: Map.drop(state.reporters, removed_ids)
+    }
+
+    {:reply, :ok, next}
+  end
+
+  @spec default_events(server()) :: Minga.Events.registry() | nil
+  defp default_events(__MODULE__), do: Minga.Events.default_registry()
+  defp default_events(_other), do: nil
+
+  @spec publish_status(Minga.Events.registry() | nil, String.t(), String.t(), Status.t()) :: :ok
+  defp publish_status(nil, _id, _display_name, _status), do: :ok
+
+  defp publish_status(events, id, display_name, status) do
+    event = %StatusChangedEvent{
+      provider_id: id,
+      display_name: display_name,
+      status: status
+    }
+
+    Minga.Events.broadcast(:agent_provider_status_changed, event, events)
   end
 
   @spec maybe_register_cleanup_callback(server()) :: :ok
@@ -167,19 +269,19 @@ defmodule MingaAgent.ProviderRegistry do
 
   defp maybe_register_cleanup_callback(_name), do: :ok
 
-  @spec can_register?(state(), Spec.t()) :: :ok | {:error, register_error()}
-  defp can_register?(state, %Spec{} = spec) do
-    case Map.fetch(state, spec.id) do
+  @spec can_register?(%{String.t() => Entry.t()}, Spec.t()) :: :ok | {:error, register_error()}
+  defp can_register?(_entries, %Spec{id: "native", source: source})
+       when source != {:bundle, :native_provider} do
+    {:error, {:reserved_provider_id, "native"}}
+  end
+
+  defp can_register?(entries, %Spec{} = spec) do
+    case Map.fetch(entries, spec.id) do
       {:ok, %Entry{spec: %{source: source}}} when source != spec.source ->
         {:error, {:duplicate_provider_id, spec.id, source, spec.source}}
 
       _other ->
         :ok
     end
-  end
-
-  @spec put_entry(state(), Spec.t()) :: state()
-  defp put_entry(state, %Spec{} = spec) do
-    Map.put(state, spec.id, %Entry{spec: spec, enabled?: true})
   end
 end

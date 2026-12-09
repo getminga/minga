@@ -39,6 +39,15 @@ defmodule Minga.Extension.Instance.QuiescenceTransition do
 
     case CodeLease.notify_when_drained(source, self(), drain_ref, server: lease_server) do
       :ok ->
+        # Unregister extension-contributed agent providers before waiting on drain so active
+        # sessions stop their provider processes and release `:provider` CodeLeases cleanly.
+        _ =
+          Minga.Extension.ContributionCleanup.finalize_source(
+            source,
+            :agent_provider_registry,
+            Keyword.take(state.collaborators, [:callbacks])
+          )
+
         timer =
           Process.send_after(
             self(),

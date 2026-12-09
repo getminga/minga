@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
 
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.ModelSelection
+  alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Credentials
   alias Minga.Editing.Scroll
   alias MingaEditor.Agent.UIState.TranscriptProjection
@@ -313,6 +314,35 @@ defmodule MingaEditor.Agent.UIState.Panel do
     if configured_model?(panel) or not String.contains?(label, ":"),
       do: label,
       else: ":" <> label
+  end
+
+  @doc "Projects authoritative model or external-provider display facts from a connection snapshot."
+  @spec project_connection_model(t(), ConnectionSnapshot.t()) :: t()
+  def project_connection_model(%__MODULE__{} = panel, %ConnectionSnapshot{
+        model_selection: %ModelSelection{} = selection
+      }) do
+    project_model_selection(panel, selection)
+  end
+
+  def project_connection_model(%__MODULE__{} = panel, %ConnectionSnapshot{
+        model_selection: nil,
+        provider_phase: :running,
+        provider_id: provider_id,
+        provider_display_name: display_name
+      })
+      when is_binary(provider_id) and provider_id != "native" and is_binary(display_name) and
+             display_name != "" do
+    %{
+      panel
+      | model_name: display_name,
+        provider_name: provider_id,
+        provider_label: nil,
+        thinking_level: nil
+    }
+  end
+
+  def project_connection_model(%__MODULE__{} = panel, %ConnectionSnapshot{}) do
+    project_model_selection(panel, nil)
   end
 
   @doc "Projects authoritative model display facts without discovering models or changing readiness."

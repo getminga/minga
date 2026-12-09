@@ -26,6 +26,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   alias MingaEditor.UI.Picker
   alias MingaAgent.InferenceRoute.PlanWindow
   alias MingaAgent.InferenceRoute.Status, as: InferenceRouteStatus
+  alias MingaAgent.Provider.Status, as: ProviderStatus
+  alias MingaAgent.ProviderRegistry
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.UI.Picker.AgentConnectionSource
@@ -333,11 +335,15 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
             &with_origin(format_candidate(&1, now), origin, {:model, &1.selection})
           )
 
-        {:ok, items ++ connection_items(origin, models),
+        providers = external_provider_items(origin)
+
+        {:ok, items ++ providers ++ connection_items(origin, models),
          discovery_meta(target.session, notice, validity, origin.connection)}
 
       {:error, _reason} ->
-        {:ok, connection_items(origin, []),
+        providers = external_provider_items(origin)
+
+        {:ok, providers ++ connection_items(origin, []),
          %{status: "Model catalog is unavailable. Connection actions are still available."}}
     end
   end
@@ -429,6 +435,12 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       ),
       do: ConnectionAction.schedule(state, target, intent)
 
+  def on_select(
+        %Item{meta: %{target: target, intent: {:provider, _provider_id} = intent}},
+        state
+      ),
+      do: ConnectionAction.schedule(state, target, intent)
+
   def on_select(%Item{} = item, state), do: AgentConnectionSource.on_select(item, state)
 
   # Until a listed model can be used, the connection actions stay in this list as first-run setup.
@@ -468,6 +480,63 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
     CredentialSnapshot.new(api_keys, Enum.find(credentials, &match?(%OAuth{}, &1)))
   end
+
+  @spec external_provider_items(map()) :: [Item.t()]
+  defp external_provider_items(%{target: %{session: session}} = origin)
+       when node(session) == node() do
+    active_provider_id = origin.connection.provider_id
+
+    registered_external_providers()
+    |> Enum.map(fn entry ->
+      item = format_provider_entry(entry, active_provider_id)
+      with_origin(item, origin, {:provider, entry.spec.id})
+    end)
+  end
+
+  defp external_provider_items(_origin), do: []
+
+  @spec registered_external_providers() :: [ProviderRegistry.Entry.t()]
+  defp registered_external_providers do
+    ProviderRegistry.all()
+    |> Enum.filter(fn entry -> entry.enabled? and entry.spec.id != "native" end)
+  catch
+    :exit, _reason -> []
+  end
+
+  @spec format_provider_entry(ProviderRegistry.Entry.t(), String.t() | nil) :: Item.t()
+  defp format_provider_entry(entry, active_provider_id) do
+    spec = entry.spec
+    status = entry.status
+
+    %Item{
+      id: {:provider, spec.id},
+      label: spec.display_name,
+      description: provider_description(status),
+      status: provider_item_status(status),
+      group: spec.display_name,
+      search_text: "#{spec.display_name} #{spec.id} provider agent",
+      active: active_provider_id == spec.id
+    }
+  end
+
+  @spec provider_description(ProviderStatus.t()) :: String.t()
+  defp provider_description(%ProviderStatus{availability: {:ready, label}}), do: label
+
+  defp provider_description(%ProviderStatus{availability: {:unavailable, _reason, remedy}}),
+    do: remedy
+
+  defp provider_description(%ProviderStatus{availability: :unknown}),
+    do: "External agent provider"
+
+  @spec provider_item_status(ProviderStatus.t()) :: Status.t()
+  defp provider_item_status(%ProviderStatus{availability: {:ready, _label}}),
+    do: Status.new(:ready, "Ready")
+
+  defp provider_item_status(%ProviderStatus{availability: {:unavailable, _reason, _remedy}}),
+    do: Status.new(:error, "Unavailable")
+
+  defp provider_item_status(%ProviderStatus{availability: :unknown}),
+    do: Status.new(:checking, "Checking…")
 
   @spec connect_another_item(map(), CredentialSnapshot.t()) :: [Item.t()]
   defp connect_another_item(%{target: %{session: session}} = origin, connected)

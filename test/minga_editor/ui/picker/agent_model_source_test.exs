@@ -1646,6 +1646,48 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
   defp request_provider(%{meta: %{intent: {:model, selection}}}),
     do: selection.route.request_provider
 
+  test "registered external providers appear in /model with their readiness and active state" do
+    session = start_supervised!({ModelPickerSession, []})
+    id = "acp_test_#{System.unique_integer([:positive])}"
+    source = {:extension, :"acp_test_#{System.unique_integer([:positive])}"}
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: id,
+        source: source,
+        module: Native,
+        display_name: "Antigravity (ACP)"
+      )
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(source) end)
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "user@example.com"})
+
+    conn = %{connection(session) | provider_id: id}
+    items = AgentModelSource.candidates(context(conn, 1))
+    item = Enum.find(items, &(&1.id == {:provider, id}))
+
+    assert item
+    assert item.label == "Antigravity (ACP)"
+    assert item.group == "Antigravity (ACP)"
+    assert item.description == "user@example.com"
+    assert item.status == ItemStatus.new(:ready, "Ready")
+    assert item.active
+    assert item.meta.intent == {:provider, id}
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_status(
+        reporter,
+        {:unavailable, :not_signed_in, "Run: agy"}
+      )
+
+    updated_items = AgentModelSource.candidates(context(connection(session), 1))
+    updated = Enum.find(updated_items, &(&1.id == {:provider, id}))
+    assert updated.description == "Run: agy"
+    assert updated.status == ItemStatus.new(:error, "Unavailable")
+    refute updated.active
+  end
+
   defp connection(session, id \\ "fixture-conversation") do
     %ConnectionSnapshot{
       target: ConnectionTarget.new(session, id, nil, make_ref()),

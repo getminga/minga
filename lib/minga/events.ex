@@ -54,6 +54,7 @@ defmodule Minga.Events do
   | `:agent_tools_changed` | `AgentToolsChangedEvent` | `source: term()` |
   | `:agent_model_discovery_changed` | map | `session: pid()`; resident model rows or notice changed |
   | `:inference_route_status_changed` | `MingaAgent.InferenceRoute.StatusChangedEvent` | `route_id: String.t(), short_name: String.t(), status: Status.t()` |
+  | `:agent_provider_status_changed` | `MingaAgent.Provider.StatusChangedEvent` | `provider_id: String.t(), display_name: String.t(), status: Status.t()` |
   | `:face_overrides_changed` | `FaceOverridesChangedEvent` | `buffer: pid(), overrides: map()` |
   | `:frontend_foreground_changed` | `FrontendForegroundChangedEvent` | `status: :foreground \| :background \| :unknown` |
   | `:agent_session_restarted` | `MingaAgent.SessionManager.SessionRestartedEvent` | `session_id, old_pid, new_pid, reason` |
@@ -528,6 +529,7 @@ defmodule Minga.Events do
           | :agent_tools_changed
           | :agent_model_discovery_changed
           | :inference_route_status_changed
+          | :agent_provider_status_changed
           | :background_subagent_started
           | :node_connected
           | :node_disconnected
@@ -742,6 +744,10 @@ defmodule Minga.Events do
   @spec broadcast(
           :inference_route_status_changed,
           MingaAgent.InferenceRoute.StatusChangedEvent.t()
+        ) :: :ok
+  @spec broadcast(
+          :agent_provider_status_changed,
+          MingaAgent.Provider.StatusChangedEvent.t()
         ) :: :ok
   def broadcast(topic, payload) when is_atom(topic) and is_map(payload) do
     broadcast(topic, payload, default_registry())
