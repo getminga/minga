@@ -17,6 +17,7 @@ defmodule MingaEditor.PickerUITest do
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.FetchEffect
+  alias Minga.Test.ProcessTreeSignal
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
@@ -857,26 +858,23 @@ defmodule MingaEditor.PickerUITest do
       bin = Path.join(dir, "bin")
       File.mkdir!(bin)
       executable = Path.join(bin, tool)
+      # Each scan holds its own signal open, so a signal closes only when its scan is dead.
+      old_scan = ProcessTreeSignal.open!(dir)
+      new_scan = ProcessTreeSignal.open!(dir)
 
       File.write!(executable, """
       #!/bin/sh
       for arg do
         case "$arg" in
-          old-scan|new-scan) printf '%s\\n' "$$" > "$arg.pid" ;;
+          old-scan) exec 9>'#{old_scan.path}' ;;
+          new-scan) exec 9>'#{new_scan.path}' ;;
         esac
       done
+      echo ready >&9
       exec /bin/sleep 30
       """)
 
       File.chmod!(executable, 0o755)
-
-      on_exit(fn ->
-        # Reap any fixture left behind if an assertion fails.
-        for marker <- Path.wildcard(Path.join(dir, "*-scan.pid")) do
-          pid = marker |> File.read!() |> String.trim()
-          System.cmd("/bin/kill", ["-KILL", pid], stderr_to_stdout: true)
-        end
-      end)
 
       source = MingaEditor.UI.Picker.ProjectSearchSource
       {:ok, root} = Root.directory(dir)
@@ -886,53 +884,19 @@ defmodule MingaEditor.PickerUITest do
         PickerUI.open(state, source, %{
           project_query: "old-scan",
           project_root: root,
-          search_executable: {String.to_existing_atom(tool), executable}
+          search_executable: {unquote(String.to_atom(tool)), executable}
         })
 
       {:picker, %{picker_ui: first}} = state.shell_runtime.state.modal
-      old_pid = await_scan_pid(Path.join(dir, "old-scan.pid"))
-      assert scan_alive?(old_pid)
+      old_scan = ProcessTreeSignal.await_line(old_scan, "ready")
 
       edited = PickerUI.replace_query(state, first.query_generation, 1, "new-scan")
-      new_pid = await_scan_pid(Path.join(dir, "new-scan.pid"))
-      assert scan_alive?(new_pid)
-      assert await_scan(fn -> not scan_alive?(old_pid) end)
+      new_scan = ProcessTreeSignal.await_line(new_scan, "ready")
+      assert ProcessTreeSignal.await_closed(old_scan) == ""
 
       closed = PickerUI.cancel(edited)
       assert closed.shell_runtime.state.modal == :none
-      assert await_scan(fn -> not scan_alive?(new_pid) end)
-      File.rm!(Path.join(dir, "old-scan.pid"))
-      File.rm!(Path.join(dir, "new-scan.pid"))
-    end
-  end
-
-  defp await_scan_pid(marker) do
-    assert await_scan(fn ->
-             case File.read(marker) do
-               {:ok, text} -> String.trim(text) != ""
-               _ -> false
-             end
-           end)
-
-    marker |> File.read!() |> String.trim()
-  end
-
-  defp scan_alive?(pid) do
-    {_output, status} = System.cmd("/bin/kill", ["-0", pid], stderr_to_stdout: true)
-    status == 0
-  end
-
-  defp await_scan(fun, attempts \\ 200)
-  defp await_scan(_fun, 0), do: false
-
-  defp await_scan(fun, attempts) do
-    if fun.() do
-      true
-    else
-      receive do
-      after
-        10 -> await_scan(fun, attempts - 1)
-      end
+      assert ProcessTreeSignal.await_closed(new_scan) == ""
     end
   end
 

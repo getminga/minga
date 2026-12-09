@@ -1,57 +1,42 @@
 defmodule MingaAgent.Tools.RetainedShellCaptureTest do
-  # Runs real shell producers and the canonical callback uses the global Buffer.Registry.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
+  alias Minga.Test.FakeCommand
+  alias Minga.Test.ShellHarness, as: Shell
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
-  alias MingaAgent.Session.JobLedger.Record
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.Output
-  alias MingaAgent.Tool.Output.Reference
-  alias MingaAgent.Tool.Spec
-  alias MingaAgent.Tools
   alias MingaAgent.Tools.FetchOutput
-  alias MingaAgent.Tools.OutputLimit
-  alias MingaAgent.Tools.ProcessBackend.System, as: SystemBackend
-  alias Minga.Test.HandledObserver
-  alias Minga.Test.ShellHarness, as: Shell
 
-  setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
+  # What the shell tool decides about retained output: what it stores, what the model sees, and when it stops the
+  # producer. The producer is a fake that delivers output, exit and timeouts only when the test sends them, on a clock
+  # the test owns. `RetainedShellProcessTest` covers the real output transport and the real process kill.
 
-  # Gated producers cannot exit until the test writes their release file, so the only other end is this deadline.
-  @gated_producer_secs 30
-  # Bounds the wait for early output only to report a hang. It stays well below the producer deadline, so a received
-  # chunk proves the output became visible while the producer was still running.
-  @early_output_ms 10_000
+  setup do
+    clock = :atomics.new(1, signed: true)
+    id = make_ref()
 
-  test "canonical shell retains all 135168 bytes with bounded previews and one producer", %{
-    tmp_dir: root
-  } do
-    store = start_store(root)
+    # Built here, in the test process, so the fake reports to the test even when the shell runs in a task.
+    %{root: Minga.Test.TempDir.create!(), clock: clock, id: id, backend: FakeCommand.backend(id)}
+  end
+
+  test "the full output is retained while the model and the stream see bounded views", ctx do
+    store = start_store(ctx.root)
     bytes = String.duplicate("0123456789abcdef retained-output\n", 4096)
     assert byte_size(bytes) == 135_168
-    File.write!(Path.join(root, "producer-output"), bytes)
     parent = self()
-
-    context =
-      Context.new(
-        project_root: root,
-        artifact_store: store,
-        capture_key: {:delivery, "checkpoint", "large-output"},
-        metadata:
-          MingaAgent.Test.JobSessionStub.metadata(start_job_session(), %{
-            shell_output_callback: fn chunk ->
-              send(parent, {:chunk, chunk})
-              :ok
-            end
-          })
-      )
-
-    shell = Enum.find(Tools.all(), &(&1.name == "shell"))
-    callback = Spec.build_callback(shell, context)
+    # The output arrives in chunks no larger than the real reader delivers.
+    FakeCommand.script(ctx.id, chunks(bytes, 65_536))
+    FakeCommand.script(ctx.id, [{:exit_status, 0}])
 
     assert {:ok, %Output{} = output} =
-             callback.(%{"command" => "printf x >> producer-count; cat producer-output"})
+             capture(ctx, store, "large-output",
+               on_output: fn chunk ->
+                 send(parent, {:chunk, chunk})
+                 :ok
+               end
+             )
 
     assert output.capture == :complete
     assert output.reference.bytes == 135_168
@@ -69,68 +54,39 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
     assert output.selection.kind == :full
     assert output.selection.count == 135_168
     assert output.selection.total == 135_168
-    streamed = chunks()
-    marker = "\n\n[stream truncated at 51KB]\n"
-    assert streamed == binary_part(bytes, 0, 51_200) <> marker
-
-    File.write!(Path.join(root, "producer-output"), "source changed")
-    assert fetch_all(context, output.reference) == bytes
-    assert File.read!(Path.join(root, "producer-count")) == "x"
+    assert streamed() == binary_part(bytes, 0, 51_200) <> "\n\n[stream truncated at 51KB]\n"
+    assert fetch_all(store, output.reference) == bytes
 
     assert {:ok, %{reference: reference, capture: :complete}} =
-             ArtifactStore.lookup_delivery(store, context.capture_key)
+             ArtifactStore.lookup_delivery(store, delivery_key("large-output"))
 
     assert reference == output.reference
+    # One producer ran, and it was not stopped: it exited.
+    assert_received {:fake_command, id, :started, _info}
+    refute_received {:fake_command, ^id, :started, _info}
+    refute_received {:fake_command, ^id, :stopped}
   end
 
-  # Let ExUnit detect a transport hang before the shell deadline. This test checks byte identity, not speed.
-  @tag timeout: 60_000
-  test "retained raw stdout and stderr preserve whitespace, Unicode and binary identity", %{
-    tmp_dir: root
-  } do
-    store = start_store(root)
+  test "a nonzero exit keeps the full capture and reports the exit code apart from the bytes",
+       ctx do
+    store = start_store(ctx.root)
+    FakeCommand.script(ctx.id, [{:data, "hello λ\t \r\n\n"}, {:exit_status, 42}])
 
-    for {id, bytes} <- [
-          {"whitespace", "hello λ\t \r\n\n"},
-          {"binary", <<0, 255, "💾"::binary, 254, 9, 32, 10>>}
-        ] do
-      File.write!(Path.join(root, id), bytes)
-      ctx = context(root, store, id)
-      parent = self()
-
-      assert {:ok, output} =
-               SystemBackend.shell("cat #{id}; printf 'stderr \\t\\n' >&2; exit 42", root, 120,
-                 artifact_store: store,
-                 capture_key: ctx.capture_key,
-                 on_output: fn chunk ->
-                   send(parent, {:chunk, chunk})
-                   :ok
-                 end
-               )
-
-      expected = bytes <> "stderr \t\n"
-      assert output.capture == :complete
-      assert output.reference.bytes == byte_size(expected)
-      assert String.valid?(output.view)
-      assert output.view =~ "[exit code: 42]"
-      assert byte_size(output.view) <= OutputLimit.default_max_bytes()
-      assert fetch_all(ctx, output.reference) == expected
-      assert chunks() =~ "[exit code: 42]"
-    end
+    assert {:ok, %Output{capture: :complete} = output} = capture(ctx, store, "exit")
+    assert output.view =~ "[exit code: 42]"
+    assert fetch_all(store, output.reference) == "hello λ\t \r\n\n"
   end
 
-  test "quota crossing stops the producer and exposes only its retained prefix", %{tmp_dir: root} do
-    store = start_store(root, limits: [capture_bytes: 65_536, image_bytes: 65_536])
+  test "crossing the capture quota stops the producer and exposes only its retained prefix",
+       ctx do
+    store = start_store(ctx.root, limits: [capture_bytes: 65_536, image_bytes: 65_536])
     bytes = String.duplicate("abcdef \n", 30_000)
-    File.write!(Path.join(root, "quota-output"), bytes)
-    ctx = context(root, store, "quota")
+    FakeCommand.script(ctx.id, chunks(bytes, 65_536))
+    FakeCommand.script(ctx.id, [{:exit_status, 0}])
 
     assert {:error,
             %Output{capture: {:incomplete, :capture_byte_limit}, selection: selection} = output} =
-             Shell.capture("cat quota-output; while :; do :; done", root, 5,
-               artifact_store: store,
-               capture_key: ctx.capture_key
-             )
+             capture(ctx, store, "quota")
 
     assert selection.kind == :captured_prefix
     assert selection.total == :unknown
@@ -140,66 +96,33 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
     assert byte_size(output.view) <= 51_200 + 256
     assert output.view =~ "capture incomplete: :capture_byte_limit"
 
-    assert fetch_all(ctx, output.reference, :error) ==
+    assert fetch_all(store, output.reference, :error) ==
              binary_part(bytes, 0, output.reference.bytes)
+
+    assert_received {:fake_command, _id, :stopped}
   end
 
-  test "retained output includes a background writer after the shell exits", %{tmp_dir: root} do
-    store = start_store(root)
-    ctx = context(root, store, "background")
+  test "at the deadline the producer is stopped and the exact retained prefix is kept, without the notice",
+       ctx do
+    store = start_store(ctx.root)
+    task = Task.async(fn -> capture(ctx, store, "timeout") end)
+    pid = await_command(ctx.id)
+    FakeCommand.emit(pid, ctx.id, {:data, "before timeout \t\n"})
+    assert_receive {:fake_command, _id, :waiting}
 
-    assert {:ok, %Output{capture: :complete} = output} =
-             Shell.capture("printf head; (sleep 0.1; printf tail) & exit 0", root, 5,
-               artifact_store: store,
-               capture_key: ctx.capture_key
-             )
+    # The deadline passes on the shell's clock, and the producer's next wait ends.
+    expire(ctx.clock)
+    FakeCommand.emit(pid, ctx.id, :timeout)
 
-    assert fetch_all(ctx, output.reference, :ok) == "headtail"
-  end
-
-  test "timeout returns exact retained prefix without storing the timeout notice", %{
-    tmp_dir: root
-  } do
-    store = start_store(root)
-    ctx = context(root, store, "timeout")
-    {clock, clock_opts} = capture_clock()
-    on_exit(fn -> File.write(Path.join(root, "release-retained-child"), "") end)
-
-    command = """
-    sh -c '
-      trap "" TERM
-      echo "$$" > retained-child-pid
-      printf ready > retained-child-ready
-      printf "before timeout \\t\\n"
-      while [ ! -f release-retained-child ]; do sleep 0.01; done
-      printf late > retained-late-effect
-    ' &
-    wait
-    """
-
-    assert {:error, %Output{capture: {:incomplete, :timeout}} = output} =
-             Shell.capture(
-               command,
-               root,
-               @gated_producer_secs,
-               Keyword.put(capture_opts(ctx) ++ clock_opts, :on_output, fn _ ->
-                 expire_capture(clock)
-               end)
-             )
-
+    assert {:error, %Output{capture: {:incomplete, :timeout}} = output} = Task.await(task)
     assert output.view == "before timeout \t\n\n[command timed out]"
     assert output.selection.kind == :captured_prefix
-    assert fetch_all(ctx, output.reference, :error) == "before timeout \t\n"
-    assert File.read!(Path.join(root, "retained-child-ready")) == "ready"
-
-    # The child ignores TERM and cannot exit or write the late effect on its own before release.
-    assert_producer_exited(root, "retained-child-pid")
-    refute File.exists?(Path.join(root, "retained-late-effect"))
+    assert fetch_all(store, output.reference, :error) == "before timeout \t\n"
+    assert_received {:fake_command, _id, :stopped}
   end
 
-  test "an append crossing the deadline cannot accept a queued successful exit", %{tmp_dir: root} do
+  test "an append crossing the deadline cannot accept a queued successful exit", ctx do
     parent = self()
-    {clock, clock_opts} = capture_clock()
 
     injector = fn
       :before_blob_write ->
@@ -213,36 +136,24 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
         :ok
     end
 
-    store = start_store(root, fault_injector: injector)
-    ctx = context(root, store, "slow-append")
-    supervisor = start_supervised!(Task.Supervisor)
+    store = start_store(ctx.root, fault_injector: injector)
+    task = Task.async(fn -> capture(ctx, store, "slow-append") end)
+    pid = await_command(ctx.id)
+    FakeCommand.emit(pid, ctx.id, {:data, "slow durable prefix"})
+    assert_receive {:append_waiting, ^store}
 
-    task =
-      Task.Supervisor.async_nolink(supervisor, fn ->
-        Shell.capture(
-          ~S(echo "$$" > producer-pid; printf 'slow durable prefix'),
-          root,
-          @gated_producer_secs,
-          capture_opts(ctx) ++ clock_opts
-        )
-      end)
+    # The producer has exited successfully while the collector is still handling its last append.
+    FakeCommand.emit(pid, ctx.id, {:exit_status, 0})
+    expire(ctx.clock)
+    send(store, :release_append)
 
-    try do
-      assert_receive {:append_waiting, ^store}, @early_output_ms
-      # The shell has finished successfully while the collector is still handling its last append.
-      assert_producer_exited(root, "producer-pid")
-      expire_capture(clock)
-    after
-      send(store, :release_append)
-    end
-
-    assert {:error, %Output{capture: {:incomplete, :timeout}} = output} = Task.await(task, 5_000)
+    assert {:error, %Output{capture: {:incomplete, :timeout}} = output} = Task.await(task)
     assert output.view == "slow durable prefix\n[command timed out]"
     assert output.selection.kind == :captured_prefix
-    assert fetch_all(ctx, output.reference, :error) == "slow durable prefix"
+    assert fetch_all(store, output.reference, :error) == "slow durable prefix"
   end
 
-  test "missing or dead retention refuses before the producer runs", %{tmp_dir: root} do
+  test "missing or dead retention refuses before the producer runs", ctx do
     dead = spawn(fn -> :ok end)
     monitor = Process.monitor(dead)
     assert_receive {:DOWN, ^monitor, :process, ^dead, _}
@@ -253,357 +164,124 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
           [artifact_store: dead, capture_key: {:delivery, "cp", "dead"}]
         ] do
       assert {:error, :retention_unavailable} =
-               Shell.capture("touch producer-ran", root, 5, opts)
+               Shell.capture("touch producer-ran", ctx.root, 5, [
+                 {:command_backend, ctx.backend} | opts
+               ])
     end
 
-    refute File.exists?(Path.join(root, "producer-ran"))
+    refute_received {:fake_command, _id, :started, _info}
   end
 
-  test "quota refusal before startup does not execute the producer", %{tmp_dir: root} do
-    store = start_store(root, limits: [session_artifacts: 1])
-    ctx = context(root, store, "first")
-    assert {:ok, _} = Shell.capture("printf first", root, 5, capture_opts(ctx))
-    ctx = context(root, store, "second")
+  test "quota refusal before startup does not start the producer", ctx do
+    store = start_store(ctx.root, limits: [session_artifacts: 1])
+    FakeCommand.script(ctx.id, [{:data, "first"}, {:exit_status, 0}])
+    assert {:ok, _output} = capture(ctx, store, "first")
+    assert_received {:fake_command, _id, :started, _info}
 
-    assert {:error, :session_artifact_limit} =
-             Shell.capture("touch producer-ran", root, 5, capture_opts(ctx))
-
-    refute File.exists?(Path.join(root, "producer-ran"))
+    assert {:error, :session_artifact_limit} = capture(ctx, store, "second")
+    refute_received {:fake_command, _id, :started, _info}
   end
 
-  test "disk full returns a fetchable incomplete prefix instead of success", %{tmp_dir: root} do
-    store = start_store(root, fault_injector: %{before_blob_write: {:error, :enospc}})
-    ctx = context(root, store, "disk-full")
+  test "disk full returns a fetchable incomplete prefix instead of success", ctx do
+    store = start_store(ctx.root, fault_injector: %{before_blob_write: {:error, :enospc}})
+    FakeCommand.script(ctx.id, [{:data, "not durable"}, {:exit_status, 0}])
 
     assert {:error, %Output{capture: {:incomplete, :disk_full}} = output} =
-             Shell.capture(
-               "printf 'not durable'; while :; do :; done",
-               root,
-               5,
-               capture_opts(ctx)
-             )
+             capture(ctx, store, "disk-full")
 
     assert output.reference.bytes == 0
     assert output.view =~ "capture incomplete: :disk_full"
-    assert fetch_all(ctx, output.reference, :error) == ""
+    assert fetch_all(store, output.reference, :error) == ""
+    assert_received {:fake_command, _id, :stopped}
   end
 
-  test "storage failure after producer startup is not a successful retained output", %{
-    tmp_dir: root
-  } do
-    store = start_store(root, fault_injector: %{before_blob_write: {:error, :eio}})
-    ctx = context(root, store, "io-failure")
+  test "storage failure after producer startup is not a successful retained output", ctx do
+    store = start_store(ctx.root, fault_injector: %{before_blob_write: {:error, :eio}})
+    FakeCommand.script(ctx.id, [{:data, "bytes"}, {:exit_status, 0}])
 
     assert {:error, %Output{capture: {:incomplete, :capture_failed}} = output} =
-             Shell.capture("printf bytes; while :; do :; done", root, 5, capture_opts(ctx))
+             capture(ctx, store, "io-failure")
 
     assert output.reference.bytes == 0
-    assert fetch_all(ctx, output.reference, :error) == ""
+    assert fetch_all(store, output.reference, :error) == ""
+    assert_received {:fake_command, _id, :stopped}
   end
 
-  test "bootstrap failure reports an incomplete empty capture without invented stdout", %{
-    tmp_dir: root
-  } do
-    store = start_store(root)
-    ctx = context(root, store, "bad-cwd")
+  test "a transport failure keeps the exact durable prefix and reports an incomplete capture",
+       ctx do
+    store = start_store(ctx.root)
+    FakeCommand.script(ctx.id, [{:data, "retained prefix λ\n"}, {:error, :reader_died}])
 
     assert {:error, %Output{capture: {:incomplete, :capture_failed}} = output} =
-             Shell.capture(
-               "printf should-not-run",
-               Path.join(root, "missing"),
-               5,
-               capture_opts(ctx)
-             )
+             capture(ctx, store, "reader-death")
 
-    assert output.view =~ "output_bootstrap"
-    assert output.reference.bytes == 0
-    assert fetch_all(ctx, output.reference, :error) == ""
+    assert output.view =~ "output transport failed"
+    assert fetch_all(store, output.reference, :error) == "retained prefix λ\n"
+    assert_received {:fake_command, _id, :stopped}
   end
 
-  test "a blocked store backpressures a fast producer instead of filling the worker mailbox", %{
-    tmp_dir: root
-  } do
+  test "small output is streamed one debounce window after it arrives, before the command exits",
+       ctx do
+    store = start_store(ctx.root)
     parent = self()
 
-    injector = fn
-      :before_blob_write ->
-        unless Process.get(:blocked_first_append, false) do
-          Process.put(:blocked_first_append, true)
-          send(parent, {:append_waiting, self()})
-
-          receive do
-            :release_append -> :ok
+    task =
+      Task.async(fn ->
+        capture(ctx, store, "incremental",
+          on_output: fn chunk ->
+            send(parent, {:chunk, chunk})
+            :ok
           end
-        end
-
-        :ok
-
-      _point ->
-        :ok
-    end
-
-    store =
-      start_store(root,
-        limits: [capture_bytes: 65_536, image_bytes: 65_536],
-        fault_injector: injector
-      )
-
-    bytes = :binary.copy("fast producer output\n", 400_000)
-    File.write!(Path.join(root, "fast-output"), bytes)
-    ctx = context(root, store, "backpressure")
-    supervisor = start_supervised!(Task.Supervisor)
-
-    task =
-      Task.Supervisor.async_nolink(supervisor, fn ->
-        Shell.capture(
-          "cat fast-output; printf done > producer-finished",
-          root,
-          5,
-          capture_opts(ctx)
         )
       end)
 
-    assert_receive {:append_waiting, ^store}, 1_000
-    # The store latch stays closed while the real producer has a scheduling turn.
-    Process.send_after(self(), :sample_blocked_mailbox, 100)
-    assert_receive :sample_blocked_mailbox
-    assert {:messages, messages} = Process.info(task.pid, :messages)
+    pid = await_command(ctx.id)
+    FakeCommand.emit(pid, ctx.id, {:data, "early\n"})
+    assert_receive {:fake_command, _id, :waiting}
+    refute_received {:chunk, _chunk}
 
-    queued_bytes =
-      Enum.reduce(messages, 0, fn
-        {_port, {:data, data}}, count when is_binary(data) -> count + byte_size(data)
-        _message, count -> count
-      end)
+    # One debounce window passes on the shell's clock while the producer is quiet.
+    :atomics.put(ctx.clock, 1, 200)
+    FakeCommand.emit(pid, ctx.id, :timeout)
+    assert_receive {:chunk, "early\n"}
+    assert_receive {:fake_command, _id, :waiting}
 
-    assert queued_bytes <= 65_537
-    assert Enum.count_until(messages, 5) <= 4
-    refute File.exists?(Path.join(root, "producer-finished"))
-    send(store, :release_append)
-
-    assert {:error, %Output{capture: {:incomplete, :capture_byte_limit}} = output} =
-             Task.await(task, 5_000)
-
-    assert output.reference.bytes > 0
-
-    assert fetch_all(ctx, output.reference, :error) ==
-             binary_part(bytes, 0, output.reference.bytes)
-  end
-
-  test "small output is visible before command exit rather than waiting for a full reader chunk",
-       %{
-         tmp_dir: root
-       } do
-    # Release the gated producer even if an assertion fails first, so no shell loop outlives the test.
-    on_exit(fn -> File.write(Path.join(root, "release-output"), "") end)
-    store = start_store(root)
-    ctx = context(root, store, "incremental")
-    parent = self()
-    supervisor = start_supervised!(Task.Supervisor)
-
-    task =
-      Task.Supervisor.async_nolink(supervisor, fn ->
-        Shell.capture(
-          "printf 'early\\n'; while [ ! -f release-output ]; do sleep 0.01; done; printf 'late\\n'",
-          root,
-          @gated_producer_secs,
-          Keyword.merge(capture_opts(ctx),
-            on_output: fn chunk ->
-              send(parent, {:chunk, chunk})
-              :ok
-            end
-          )
-        )
-      end)
-
-    assert_receive {:chunk, "early\n"}, @early_output_ms
-    assert Task.yield(task, 0) == nil
-    File.write!(Path.join(root, "release-output"), "")
-    assert {:ok, output} = Task.await(task, 5_000)
+    FakeCommand.emit(pid, ctx.id, {:data, "late\n"})
+    FakeCommand.emit(pid, ctx.id, {:exit_status, 0})
+    assert {:ok, output} = Task.await(task)
     assert output.view == "early\nlate\n"
-    assert fetch_all(ctx, output.reference) == "early\nlate\n"
+    assert fetch_all(store, output.reference) == "early\nlate\n"
   end
 
-  test "reader EOF alone cannot complete a producer that is still running", %{tmp_dir: root} do
-    on_exit(fn -> File.write(Path.join(root, "release-exit"), "") end)
-    store = start_store(root)
-    ctx = context(root, store, "eof-first")
-    parent = self()
-    supervisor = start_supervised!(Task.Supervisor)
+  defp capture(ctx, store, key, opts \\ []) do
+    opts =
+      [
+        artifact_store: store,
+        capture_key: delivery_key(key),
+        command_backend: ctx.backend,
+        monotonic_ms: fn -> :atomics.get(ctx.clock, 1) end
+      ] ++ opts
 
-    task =
-      Task.Supervisor.async_nolink(supervisor, fn ->
-        Shell.capture(
-          "printf 'before eof\\n'; exec 1>&- 2>&-; while [ ! -f release-exit ]; do sleep 0.01; done; exit 42",
-          root,
-          @gated_producer_secs,
-          Keyword.merge(capture_opts(ctx),
-            on_output: fn chunk ->
-              send(parent, {:chunk, chunk})
-              :ok
-            end
-          )
-        )
-      end)
-
-    assert_receive {:chunk, "before eof\n"}, @early_output_ms
-    assert Task.yield(task, 0) == nil
-    File.write!(Path.join(root, "release-exit"), "")
-    assert {:ok, output} = Task.await(task, 5_000)
-    assert output.view == "before eof\n\n[exit code: 42]"
-    assert fetch_all(ctx, output.reference) == "before eof\n"
+    Shell.capture("producer", ctx.root, 30, opts)
   end
 
-  test "missing or non-speaking companion refuses before the producer starts", %{tmp_dir: root} do
-    store = start_store(root)
+  defp expire(clock), do: :atomics.put(clock, 1, 30_000)
 
-    for {id, helper} <- [
-          {"missing-helper", Path.join(root, "missing-helper")},
-          {"dead-helper", "/bin/true"}
-        ] do
-      ctx = context(root, store, id)
+  defp delivery_key(key), do: {:delivery, "checkpoint", key}
 
-      assert {:error, %Output{capture: {:incomplete, :capture_failed}} = output} =
-               Shell.capture(
-                 "touch producer-ran",
-                 root,
-                 5,
-                 Keyword.put(capture_opts(ctx), :helper_path, helper)
-               )
-
-      assert output.reference.bytes == 0
-      assert output.view =~ "output_reader"
-      refute File.exists?(Path.join(root, "producer-ran"))
-      assert fetch_all(ctx, output.reference, :error) == ""
-    end
+  defp await_command(id) do
+    assert_receive {:fake_command, ^id, :started, %{pid: pid}}
+    assert_receive {:fake_command, ^id, :waiting}
+    pid
   end
 
-  test "reader death after an admitted append preserves the exact durable prefix", %{
-    tmp_dir: root
-  } do
-    parent = self()
+  defp chunks(<<>>, _size), do: []
 
-    injector = fn
-      :before_blob_write ->
-        send(parent, {:append_waiting, self()})
+  defp chunks(bytes, size) when byte_size(bytes) <= size, do: [{:data, bytes}]
 
-        receive do
-          :release_append -> :ok
-        end
-
-      _point ->
-        :ok
-    end
-
-    store = start_store(root, fault_injector: injector)
-    bytes = :binary.copy("retained prefix λ\n", 10_000)
-    File.write!(Path.join(root, "reader-death-output"), bytes)
-    ctx = context(root, store, "reader-death")
-    supervisor = start_supervised!(Task.Supervisor)
-
-    task =
-      Task.Supervisor.async_nolink(supervisor, fn ->
-        Shell.capture("cat reader-death-output", root, 5, capture_opts(ctx))
-      end)
-
-    assert_receive {:append_waiting, ^store}, 1_000
-    assert {:links, links} = Process.info(task.pid, :links)
-
-    helper =
-      Enum.find(links, fn
-        port when is_port(port) ->
-          case Port.info(port, :name) do
-            {:name, name} ->
-              List.to_string(name) |> String.ends_with?("minga-shell-output-reader")
-
-            nil ->
-              false
-          end
-
-        _link ->
-          false
-      end)
-
-    assert is_port(helper)
-    assert Port.close(helper)
-    send(store, :release_append)
-
-    assert {:error, %Output{capture: {:incomplete, :capture_failed}} = output} =
-             Task.await(task, 5_000)
-
-    assert output.reference.bytes > 0
-    assert output.view =~ "output_reader"
-
-    assert fetch_all(ctx, output.reference, :error) ==
-             binary_part(bytes, 0, output.reference.bytes)
-  end
-
-  test "job_output hands back the job's retained reference in the shape fetch_output accepts", %{
-    tmp_dir: root
-  } do
-    store = start_store(root)
-    session = start_job_session()
-    bytes = String.duplicate("job output line\n", 5_000)
-    File.write!(Path.join(root, "job-output"), bytes)
-
-    foreground = job_context(root, store, session, "foreground-job")
-
-    assert {:ok, %Output{} = output} =
-             tool(foreground, "shell").(%{"command" => "cat job-output"})
-
-    assert [%Record{id: fg_id, output_ref: fg_ref}] = MingaAgent.Session.jobs(session)
-    assert fg_ref == output.reference
-    assert fetch_all(foreground, job_output_reference(foreground, fg_id)) == bytes
-
-    background = job_context(root, store, session, "background-job")
-
-    assert {:ok, _handle} =
-             tool(background, "shell").(%{"command" => "cat job-output", "background" => true})
-
-    bg_record = await_job_end(session, "job-2")
-    assert %Record{status: {:terminal, :completed, 0}, output_ref: %Reference{}} = bg_record
-    assert fetch_all(background, job_output_reference(background, "job-2")) == bytes
-  end
-
-  defp job_context(root, store, session, id) do
-    Context.new(
-      project_root: root,
-      artifact_store: store,
-      capture_key: {:delivery, "checkpoint", id},
-      metadata: MingaAgent.Test.JobSessionStub.metadata(session)
-    )
-  end
-
-  defp tool(context, name),
-    do: Spec.build_callback(Enum.find(Tools.all(), &(&1.name == name)), context)
-
-  # Reads the reference the model would copy out of job_output, as fetch_output decodes it.
-  defp job_output_reference(context, job_id) do
-    assert {:ok, text} = tool(context, "job_output").(%{"job_id" => job_id})
-
-    [_before, rest] = String.split(text, "Full output reference for fetch_output: ", parts: 2)
-    [json | _preview] = String.split(rest, "\n", parts: 2)
-    encoded = JSON.decode!(json)
-
-    {:ok, reference} =
-      Reference.new(
-        token: encoded["token"],
-        media_type: encoded["media_type"],
-        bytes: encoded["bytes"],
-        items: encoded["items"],
-        sha256: encoded["sha256"]
-      )
-
-    reference
-  end
-
-  # A background job ends after its start call returned; the session records the end when it handles the settle.
-  defp await_job_end(session, job_id) do
-    HandledObserver.await_any([session], fn ->
-      case MingaAgent.Session.job(session, job_id) do
-        {:ok, %Record{status: :running}} -> nil
-        {:ok, record} -> record
-      end
-    end)
+  defp chunks(bytes, size) do
+    <<chunk::binary-size(^size), rest::binary>> = bytes
+    [{:data, chunk} | chunks(rest, size)]
   end
 
   defp start_store(root, opts \\ []) do
@@ -626,58 +304,9 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
     )
   end
 
-  defp context(root, store, id) do
-    Context.new(
-      project_root: root,
-      artifact_store: store,
-      capture_key: {:delivery, "checkpoint", id},
-      metadata: MingaAgent.Test.JobSessionStub.metadata(start_job_session())
-    )
-  end
+  defp fetch_all(store, reference, tag \\ :ok) do
+    ctx = Context.new(project_root: "/", artifact_store: store)
 
-  defp start_job_session,
-    do: start_supervised!({MingaAgent.Test.JobSessionStub, []}, id: make_ref())
-
-  defp capture_opts(ctx), do: [artifact_store: ctx.artifact_store, capture_key: ctx.capture_key]
-
-  defp capture_clock do
-    offset = :atomics.new(1, signed: false)
-
-    {offset,
-     [monotonic_ms: fn -> System.monotonic_time(:millisecond) + :atomics.get(offset, 1) end]}
-  end
-
-  defp expire_capture(clock), do: :atomics.put(clock, 1, @gated_producer_secs * 1_000)
-
-  defp assert_producer_exited(root, pid_file) do
-    pid = root |> Path.join(pid_file) |> File.read!() |> String.trim()
-    deadline = System.monotonic_time(:millisecond) + 2_500
-    assert producer_exited?(pid, deadline), "shell process #{pid} is still running"
-  end
-
-  # The runner can leave the exited shell waitable until the reader consumes EOF.
-  # A killed descendant can also remain a zombie until its new parent reaps it.
-  defp producer_exited?(pid, deadline) do
-    case System.cmd("ps", ["-p", pid, "-o", "stat="]) do
-      {"", 1} ->
-        true
-
-      {status, 0} ->
-        cond do
-          String.starts_with?(String.trim_leading(status), "Z") ->
-            true
-
-          System.monotonic_time(:millisecond) >= deadline ->
-            false
-
-          true ->
-            Process.sleep(25)
-            producer_exited?(pid, deadline)
-        end
-    end
-  end
-
-  defp fetch_all(ctx, reference, tag \\ :ok) do
     starts =
       if reference.bytes == 0, do: [0], else: Enum.to_list(0..(reference.bytes - 1)//51_200)
 
@@ -703,9 +332,9 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
     end)
   end
 
-  defp chunks(acc \\ []) do
+  defp streamed(acc \\ []) do
     receive do
-      {:chunk, chunk} -> chunks([chunk | acc])
+      {:chunk, chunk} -> streamed([chunk | acc])
     after
       0 -> acc |> Enum.reverse() |> IO.iodata_to_binary()
     end

@@ -1,0 +1,44 @@
+defmodule MingaAgent.Tools.OutputLimitProcessTest do
+  # Spawns a real producer through a Port, and turns the global agent sandbox flag on.
+  use ExUnit.Case, async: false
+
+  @moduletag :heavy
+
+  alias Minga.Test.FakeCommand
+  alias Minga.Test.ProcessTreeSignal
+  alias MingaAgent.Tools.OutputLimit
+  alias MingaAgent.Tools.OutputLimit.Result
+  alias MingaAgent.Tools.SandboxPolicy
+
+  setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  test "with the sandbox on, a command without a sandbox policy is refused and never started" do
+    id = make_ref()
+
+    assert %Result{status: :refused, output: "Command not run" <> _} =
+             OutputLimit.collect_command("/usr/bin/touch", ["never"],
+               command_backend: FakeCommand.backend(id)
+             )
+
+    refute_received {:fake_command, ^id, :started, _info}
+  end
+
+  test "stopping at the byte allowance kills a producer that ignores its closed output" do
+    root = Minga.Test.TempDir.create!()
+    signal = ProcessTreeSignal.open!(root)
+    {:ok, policy} = SandboxPolicy.for_workspace(root)
+
+    # The producer holds the signal open, so the signal closes only once the producer is dead.
+    command = ProcessTreeSignal.shell_open(signal) <> "; printf abcdef; while :; do :; done"
+
+    assert %Result{status: :terminated, capture: {:incomplete, :capture_byte_limit}} =
+             OutputLimit.collect_command("/bin/sh", ["-c", command],
+               max_bytes: 3,
+               sandbox: policy
+             )
+
+    ProcessTreeSignal.await_closed(signal)
+  end
+end
