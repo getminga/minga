@@ -4600,7 +4600,7 @@ extension CoreTextMetalRenderer {
             let span = pass.row.spans.first { $0.startCol <= object.startCol && $0.endCol >= object.endCol && $0.bg != 0 }
             let tint = span.map { colorFromU24($0.bg, default: defaultBg) }
                 ?? defaultBg + (colorFromU24(mutedRGB, default: defaultBg) - defaultBg) * Self.foldCapsuleRestMix
-            let labelRGB = span.map { $0.fg != 0 ? $0.fg : wcr.defaultFgRGB } ?? wcr.defaultFgRGB
+            let labelRGB: UInt32 = span.map { $0.fg != 0 ? $0.fg : wcr.defaultFgRGB } ?? wcr.defaultFgRGB
             let alpha = opacity[object.objectId] ?? 1
             cursorFilled = cursorFilled || onCursor
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The uploader publishes packages before the indexes that name them and keeps the previous version."""
 
+import contextlib
 from datetime import datetime, timedelta, timezone
 import importlib.machinery
 import importlib.util
@@ -59,7 +60,8 @@ class UploadPackageReposTest(unittest.TestCase):
 
     def publish(self, previous):
         with mock.patch.object(uploader, "aws", side_effect=self.fake_aws), \
-                mock.patch.object(uploader, "published_manifest", return_value=previous):
+                mock.patch.object(uploader, "published_manifest", return_value=previous), \
+                contextlib.redirect_stdout(io.StringIO()):
             return uploader.publish(self.tree, NOW)
 
     def test_uploads_packages_then_indexes_then_signed_entry_points(self):

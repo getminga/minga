@@ -787,9 +787,14 @@ jobs:
         id: xcode
         shell: bash
         run: |
+          # Build with the Xcode the release pins, so a compiler difference fails here and not in release preparation.
+          pin=scripts/release_erts_sources.json
+          developer_dir=$(jq -er .macos_build_environment.developer_dir "$pin")
+          printf 'DEVELOPER_DIR=%s\n' "$developer_dir" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$developer_dir"
           version=$(xcodebuild -version)
           printf '%s\n' "$version"
-          grep -Eq '^Xcode 27([.]|[[:space:]]|$)' <<< "$version"
+          test "$version" = "$(jq -er '.macos_build_environment | "Xcode \(.xcode_version)\nBuild version \(.xcode_build)"' "$pin")"
           build=$(awk '/^Build version / {print $3}' <<< "$version")
           test -n "$build"
           printf 'build=%s\n' "$build" >> "$GITHUB_OUTPUT"

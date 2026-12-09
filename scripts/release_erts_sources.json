@@ -24,8 +24,8 @@
   },
   "minimum_macos": "15.0",
   "macos_build_environment": {
-    "developer_dir": "/Applications/Xcode_26.3.app/Contents/Developer",
-    "xcode_version": "26.3",
-    "xcode_build": "17C529"
+    "developer_dir": "/Applications/Xcode_27.1.app/Contents/Developer",
+    "xcode_version": "27.1",
+    "xcode_build": "27A9275"
   }
 }
