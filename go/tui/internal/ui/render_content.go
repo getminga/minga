@@ -1001,7 +1001,16 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 			target: cursor.Target,
 		})
 	}
-	return base.Render(fitStyled(builder.String(), width)), chips
+	return base.Render(fitStyledWithPad(builder.String(), width, cursorlinePad(cursorline, cursorlineBG))), chips
+}
+
+// cursorlinePad styles the blank cells after a row's text. The cursorline band spans the whole text area, so on its
+// row they take the band; elsewhere they stay unstyled and show the editor background the terminal already paints.
+func cursorlinePad(cursorline bool, cursorlineBG uint32) lipgloss.Style {
+	if !cursorline || cursorlineBG == 0 {
+		return lipgloss.NewStyle()
+	}
+	return lipgloss.NewStyle().Background(lipgloss.Color(fmt.Sprintf("#%06X", cursorlineBG)))
 }
 
 func (m Model) reviewEdgeCursor(window protocol.WindowContent, sourceRowIndex, contentRowIndex, edge int) bool {
@@ -1245,7 +1254,7 @@ func (m Model) withLegacyCursorline(lines []string) []string {
 		style = style.Background(lipgloss.Color(fmt.Sprintf("#%06X", m.cursorlineChrome.BG)))
 	}
 	row := int(m.cursorlineChrome.Row)
-	out[row] = style.Render(fitStyled(out[row], m.width))
+	out[row] = style.Render(fitStyledWithPad(out[row], m.width, cursorlinePad(true, m.cursorlineChrome.BG)))
 	return out
 }
 
