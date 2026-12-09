@@ -5,9 +5,11 @@ import importlib.util
 import json
 from pathlib import Path
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -233,6 +235,58 @@ class RecoveryEvidenceTest(unittest.TestCase):
         self.assertEqual(evidence.suite_seconds('✔ Suite "Frontend conformance transcripts" passed after 20.125 seconds.'), 20.125)
         with self.assertRaises(RuntimeError):
             evidence.suite_seconds("xcodebuild exited after 20 seconds without a test suite")
+
+    def test_clone_cache_uses_apfs_cow_on_darwin_and_copytree_elsewhere(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "src" / "_build" / "test"
+            source.mkdir(parents=True)
+            (source / "beam.txt").write_text("ok")
+
+            darwin_dst = root / "darwin" / "_build" / "test"
+            with patch.object(evidence.sys, "platform", "darwin"):
+                with patch.object(evidence.subprocess, "run") as mock_run:
+                    evidence.clone_cache(source, darwin_dst)
+                    self.assertTrue(darwin_dst.parent.is_dir())
+                    mock_run.assert_called_once_with(
+                        ["cp", "-cR", str(source), str(darwin_dst)],
+                        check=True,
+                    )
+
+            linux_dst = root / "linux" / "_build" / "test"
+            with patch.object(evidence.sys, "platform", "linux"):
+                evidence.clone_cache(source, linux_dst)
+                self.assertEqual((linux_dst / "beam.txt").read_text(), "ok")
+
+            if sys.platform == "darwin":
+                real_dst = root / "real_darwin" / "_build" / "test"
+                evidence.clone_cache(source, real_dst)
+                self.assertEqual((real_dst / "beam.txt").read_text(), "ok")
+
+                # Existing destination must be replaced rather than nesting source.name.
+                (real_dst / "stale.txt").write_text("stale")
+                evidence.clone_cache(source, real_dst)
+                self.assertEqual((real_dst / "beam.txt").read_text(), "ok")
+                self.assertFalse((real_dst / "stale.txt").exists())
+                self.assertFalse((real_dst / source.name).exists())
+
+            # Simulate existing destination on Darwin and cp -cR failure falling back to copytree.
+            existing_dst = root / "fallback_darwin" / "_build" / "test"
+            existing_dst.mkdir(parents=True)
+            (existing_dst / "old.txt").write_text("old")
+
+            def failing_cp(*_args, **_kwargs):
+                existing_dst.mkdir(parents=True, exist_ok=True)
+                (existing_dst / "partial.txt").write_text("partial")
+                raise subprocess.CalledProcessError(1, ["cp", "-cR"])
+
+            with patch.object(evidence.sys, "platform", "darwin"):
+                with patch.object(evidence.subprocess, "run", side_effect=failing_cp):
+                    evidence.clone_cache(source, existing_dst)
+                    self.assertEqual((existing_dst / "beam.txt").read_text(), "ok")
+                    self.assertFalse((existing_dst / "old.txt").exists())
+                    self.assertFalse((existing_dst / "partial.txt").exists())
+                    self.assertFalse((existing_dst / source.name).exists())
 
 
 if __name__ == "__main__":
