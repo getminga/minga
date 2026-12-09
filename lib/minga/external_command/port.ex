@@ -98,13 +98,19 @@ defmodule Minga.ExternalCommand.Port do
   defp signal(nil, _signal), do: :ok
 
   defp signal(os_pid, signal) do
-    case System.cmd("/bin/kill", [signal, Integer.to_string(os_pid)], stderr_to_stdout: true) do
-      {_output, 0} -> :ok
-      # The command had already exited.
-      {_output, _status} -> :ok
-    end
+    # A nonzero status is expected when the command has already exited, so only a `kill` that cannot run is reported.
+    kill = System.find_executable("kill") || "/bin/kill"
+
+    {_output, _status} =
+      System.cmd(kill, [signal, Integer.to_string(os_pid)], stderr_to_stdout: true)
+
+    :ok
   rescue
-    _error -> :ok
+    error ->
+      Minga.Log.warning(
+        :editor,
+        "Could not send #{signal} to process #{os_pid}, which may still be running: #{Exception.message(error)}"
+      )
   end
 
   @spec drain(port()) :: :ok
