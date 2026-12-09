@@ -26,10 +26,9 @@ defmodule MingaEditor.Handlers.CommandOutputRedrawTest do
 
     # Output chunks are the only changes that carry an edit delta from an unknown writer.
     assert_receive {:minga_event, :buffer_changed,
-                    %BufferChangedEvent{buffer: ^buffer, source: :unknown, delta: %{}} = chunk},
-                   2000
+                    %BufferChangedEvent{buffer: ^buffer, source: :unknown, delta: %{}} = chunk}
 
-    assert_receive {:minga_event, :command_done, %Events.CommandDoneEvent{name: ^name}}, 2000
+    assert_receive {:minga_event, :command_done, %Events.CommandDoneEvent{name: ^name}}
 
     %{buffer: buffer, chunk: chunk}
   end

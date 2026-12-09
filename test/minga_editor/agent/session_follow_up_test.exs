@@ -209,7 +209,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       session = MingaEditor.State.Conversations.session(bound)
 
       Process.exit(session, :kill)
-      assert_receive {:DOWN, _ref, :process, ^session, :killed} = down, 2_000
+      assert_receive {:DOWN, _ref, :process, ^session, :killed} = down
       {:noreply, reported} = MingaEditor.handle_info(down, bound)
 
       assert reported.shell_runtime.state.notice.message =~ "stopped before Inline Ask history"
@@ -234,7 +234,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       session = Conversations.session(bound)
       id = Conversations.focused_id(bound)
       Process.exit(session, :kill)
-      assert_receive {:DOWN, _, :process, ^session, :killed} = down, 2_000
+      assert_receive {:DOWN, _, :process, ^session, :killed} = down
       assert {:handled, uncertain} = SessionFollowUp.response(bound, down)
 
       assert [%{phase: :uncertain, work: {:attached_task, ^goal, _, ^snapshots}}] =
@@ -332,8 +332,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
   defp await_restore(%{effect_scheduler: scheduler} = state) do
     assert_receive {:effect_result, ^scheduler,
                     %Outcome{request: %{handler: ConversationRestore}}} =
-                     message,
-                   3_000
+                     message
 
     {:noreply, restored} = MingaEditor.handle_info(message, state)
     restored
@@ -369,7 +368,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
   @spec assert_provider_held() :: pid()
   defp assert_provider_held do
-    assert_receive {:provider_start_held, provider}, 5_000
+    assert_receive {:provider_start_held, provider}
     provider
   end
 
@@ -385,7 +384,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
         {:noreply, state} = MingaEditor.handle_info(reply, state)
         settle_through_editor(state)
     after
-      5_000 -> flunk("expected the session's follow-up reply")
+      wait_timeout() -> flunk("expected the session's follow-up reply")
     end
   end
 
@@ -439,4 +438,6 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     File.write!(path, bytes)
     {id, path, bytes}
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

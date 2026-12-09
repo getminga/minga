@@ -66,7 +66,7 @@ defmodule Minga.Test.SendGuiActionTest do
     assert queued(ctx.editor) == [:render, :action, :barrier]
     :ok = :sys.resume(ctx.editor)
 
-    assert_after_the_action(Task.await(task))
+    assert_after_the_action(Task.await(task, wait_timeout()))
   end
 
   test "a render that reaches the editor right behind the helper's call does not stand in for the action's frame",
@@ -86,7 +86,7 @@ defmodule Minga.Test.SendGuiActionTest do
     await_received(ctx.port, [:frame])
     :ok = :sys.resume(ctx.port)
 
-    assert_after_the_action(Task.await(task))
+    assert_after_the_action(Task.await(task, wait_timeout()))
   end
 
   test "the frame waiter is registered only after every frame from before the action is committed",
@@ -110,7 +110,7 @@ defmodule Minga.Test.SendGuiActionTest do
     assert queued(ctx.port) == [:frame]
     :ok = :sys.resume(ctx.port)
 
-    assert_after_the_action(Task.await(task))
+    assert_after_the_action(Task.await(task, wait_timeout()))
   end
 
   test "an action that changes nothing on screen still returns, with the screen as it is", %{
@@ -121,4 +121,6 @@ defmodule Minga.Test.SendGuiActionTest do
     assert Enum.any?(screen_text(ctx), &(&1 =~ "first line"))
     assert buffer_content(ctx) == "first line\nsecond line"
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -105,7 +105,7 @@ defmodule MingaEditor.CompletionTriggerTest do
                  )
 
         assert is_reference(timer)
-        assert_receive {:completion_debounce, 1}, 1_000
+        assert_receive {:completion_debounce, 1}
       after
         Minga.LSP.SyncServer.remove_buffer(buf)
         GenServer.stop(buf)

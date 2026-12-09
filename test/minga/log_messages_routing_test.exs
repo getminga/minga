@@ -36,8 +36,7 @@ defmodule Minga.LogMessagesRoutingTest do
 
       Minga.Log.info(:editor, "Grammar org registered successfully")
 
-      assert_receive {:minga_event, :log_message, %LogMessageEvent{text: text, level: :info}},
-                     500
+      assert_receive {:minga_event, :log_message, %LogMessageEvent{text: text, level: :info}}
 
       assert text =~ "Grammar org registered successfully"
       assert text =~ "[editor/info]"
@@ -59,8 +58,7 @@ defmodule Minga.LogMessagesRoutingTest do
 
       Minga.Log.error(:editor, "startup aborted")
 
-      assert_receive {:minga_event, :log_message, %LogMessageEvent{text: text, level: :error}},
-                     500
+      assert_receive {:minga_event, :log_message, %LogMessageEvent{text: text, level: :error}}
 
       assert text =~ "startup aborted"
       assert text =~ "[editor/error]"

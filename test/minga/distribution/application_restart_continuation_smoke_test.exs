@@ -68,7 +68,7 @@ defmodule Minga.Distribution.ApplicationRestartContinuationSmokeTest do
     ]
 
     assert :ok = Session.send_prompt(session_pid, prompt)
-    assert_receive {:continuation_request, request}, 5_000
+    assert_receive {:continuation_request, request}
 
     assistant_tool_call = %ReqLLM.Message{
       role: :assistant,
@@ -124,7 +124,7 @@ defmodule Minga.Distribution.ApplicationRestartContinuationSmokeTest do
     assert :ok =
              SessionContinuationProvider.complete(provider_pid, request, completed_messages)
 
-    assert_receive {:agent_event, ^session_pid, {:resumable_boundary, _revision}}, 5_000
+    assert_receive {:agent_event, ^session_pid, {:resumable_boundary, _revision}}
     assert :ok = :erpc.call(peer.node, Application, :stop, [:minga])
     {:ok, _restarted} = :erpc.call(peer.node, Application, :ensure_all_started, [:minga])
 
@@ -134,7 +134,7 @@ defmodule Minga.Distribution.ApplicationRestartContinuationSmokeTest do
     assert restored_pid != session_pid
     assert :ok = Session.load_session(restored_pid, session_id)
     assert :ok = Session.send_prompt(restored_pid, "Continue after application restart.")
-    assert_receive {:continuation_request, resumed_request}, 5_000
+    assert_receive {:continuation_request, resumed_request}
 
     assert resumed_request.messages ==
              Enum.concat(completed_messages, [

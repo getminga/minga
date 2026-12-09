@@ -12,7 +12,6 @@ defmodule Minga.Git.TrackerTest do
   alias Minga.Project.Root
 
   @moduletag :tmp_dir
-  @sync_timeout 15_000
 
   setup %{tmp_dir: dir} do
     id = System.unique_integer([:positive])
@@ -49,7 +48,7 @@ defmodule Minga.Git.TrackerTest do
 
   # Flushes the Tracker's mailbox so any pending events (:buffer_opened,
   # :DOWN, etc.) are processed before we check state.
-  defp flush_tracker(tracker), do: :sys.get_state(tracker, @sync_timeout)
+  defp flush_tracker(tracker), do: :sys.get_state(tracker, wait_timeout())
 
   describe "lookup/1" do
     test "returns nil for untracked buffer", %{
@@ -204,7 +203,7 @@ defmodule Minga.Git.TrackerTest do
       flush_tracker(tracker)
 
       # Git.Repo should be terminated when the last buffer closes
-      assert_receive {:DOWN, ^ref, :process, ^repo_pid, _}, 1000
+      assert_receive {:DOWN, ^ref, :process, ^repo_pid, _}
     end
 
     test "no-op for file not in a git repo", %{
@@ -256,7 +255,7 @@ defmodule Minga.Git.TrackerTest do
       previous = Process.monitor(git_pid)
       File.rename!(old_path, new_path)
       assert :ok = BufferProcess.retarget_path(buf, new_path)
-      assert_receive {:DOWN, ^previous, :process, ^git_pid, _}, @sync_timeout
+      assert_receive {:DOWN, ^previous, :process, ^git_pid, _}
 
       assert {:ok, %TrackedFile{path: "after.txt", base: "new HEAD\n", content: "working\n"}} =
                tracked_file(buf, table)
@@ -265,7 +264,7 @@ defmodule Minga.Git.TrackerTest do
 
       repo_monitor = Process.monitor(repo)
       assert :ok = BufferProcess.retarget_path(buf, root <> "-outside.txt")
-      assert_receive {:DOWN, ^repo_monitor, :process, ^repo, _}, @sync_timeout
+      assert_receive {:DOWN, ^repo_monitor, :process, ^repo, _}
       refute Tracker.tracked?(buf, table)
     end
 
@@ -285,8 +284,7 @@ defmodule Minga.Git.TrackerTest do
       assert :ok = BufferProcess.save_as(buf, Path.join(root, "saved.txt"))
 
       assert_receive {:minga_event, :log_message,
-                      %Events.LogMessageEvent{text: "Git: tracking saved.txt"}},
-                     @sync_timeout
+                      %Events.LogMessageEvent{text: "Git: tracking saved.txt"}}
 
       assert {:ok, %TrackedFile{path: "saved.txt", base: nil, content: "new content\n"}} =
                tracked_file(buf, table)
@@ -325,7 +323,7 @@ defmodule Minga.Git.TrackerTest do
       link = Path.join(root, "link.txt")
       File.ln_s!(target, link)
       assert :ok = BufferProcess.open(buf, link)
-      assert_receive {:DOWN, ^previous, :process, ^repo, _}, @sync_timeout
+      assert_receive {:DOWN, ^previous, :process, ^repo, _}
 
       assert {:ok, %TrackedFile{root: ^other_repo, path: "target.txt", base: "target HEAD\n"}} =
                tracked_file(buf, table)
@@ -410,4 +408,6 @@ defmodule Minga.Git.TrackerTest do
     assert is_pid(git_pid)
     GitBuffer.tracked_file(git_pid, BufferProcess.file_observation(buf))
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

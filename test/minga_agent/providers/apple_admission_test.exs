@@ -14,7 +14,7 @@ defmodule MingaAgent.Providers.AppleAdmissionTest do
 
         owner = Process.monitor(caller)
         consumer = Process.monitor(caller)
-        deadline = System.monotonic_time(:millisecond) + 5_000
+        deadline = System.monotonic_time(:millisecond) + wait_timeout()
 
         authorize = fn ->
           send(caller, {:assessing, self()})
@@ -36,12 +36,14 @@ defmodule MingaAgent.Providers.AppleAdmissionTest do
       end)
 
     on_exit(fn -> Process.exit(port_owner, :kill) end)
-    assert_receive {:assessing, authorization}, 1_000
+    assert_receive {:assessing, authorization}
     send(port_owner, :cancel)
     send(authorization, :authorized)
 
-    assert_receive {:release, :canceled}, 1_000
-    assert_receive {:first_port_line, "barrier"}, 1_000
-    assert_receive {:DOWN, ^monitor, :process, ^port_owner, :normal}, 1_000
+    assert_receive {:release, :canceled}
+    assert_receive {:first_port_line, "barrier"}
+    assert_receive {:DOWN, ^monitor, :process, ^port_owner, :normal}
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

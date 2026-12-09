@@ -11,7 +11,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
   alias Minga.Git.Stub, as: GitStub
   alias Minga.Git.System, as: GitSystem
 
-  @moduletag timeout: 15_000
+  @moduletag timeout: 60_000
 
   @git_env [
     {"GIT_CONFIG_NOSYSTEM", "1"},
@@ -127,8 +127,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
 
     reopened = start_buffer(ctx)
 
-    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^reopened}},
-                   4_000
+    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^reopened}}
 
     assert kept(reopened) == [{:kept, {1, 1}, 1}]
     assert Buffer.content(reopened) == "A\nb"
@@ -139,8 +138,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     git!(ctx.root, ["commit", "-qm", "same message"])
     refresh(ctx.repo, ctx.root)
 
-    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^reopened}},
-                   4_000
+    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^reopened}}
 
     assert kept(reopened) == []
     assert Buffer.author_at(reopened, {0, 0}) == {:minga, "review"}
@@ -158,7 +156,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
       receive do
         :publish_keep -> capture
       after
-        5_000 -> exit(:test_gate_not_released)
+        wait_timeout() -> exit(:test_gate_not_released)
       end
     end
 
@@ -167,7 +165,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     assert :ok = Buffer.save(buffer)
     assert {:ok, target, {:minga, "review"}, 1} = Buffer.prepare_review(buffer, :latest)
     request = Buffer.request_keep(buffer, target)
-    assert_receive {:keeping, worker, {{_, "owned.txt", {"refs/heads/main", _, _}}, nil}}, 2_000
+    assert_receive {:keeping, worker, {{_, "owned.txt", {"refs/heads/main", _, _}}, nil}}
 
     git!(ctx.root, ["add", "owned.txt"])
     git!(ctx.root, ["commit", "-qm", "included while observing"])
@@ -177,8 +175,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     assert {:reply, :ok} = :gen_server.receive_response(request, 2_000)
     assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}}
 
-    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}},
-                   4_000
+    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}}
 
     assert kept(buffer) == []
     assert Buffer.content(buffer) == "A\nb\n"
@@ -201,8 +198,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     git!(ctx.root, ["commit", "-qm", "include saved bytes"])
     refresh(ctx.repo, ctx.root)
 
-    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}},
-                   4_000
+    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}}
 
     assert kept(buffer) == []
     assert Buffer.content(buffer) == "aX\nb\n"
@@ -223,8 +219,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     git!(ctx.root, ["commit", "-qm", "include the kept edit"])
     refresh(ctx.repo, ctx.root)
 
-    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}},
-                   4_000
+    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}}
 
     assert kept(buffer) == []
     assert Buffer.content(buffer) == "zX\nb\n"
@@ -244,8 +239,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     git!(ctx.root, ["commit", "-qm", "untasked edits"])
     refresh(ctx.repo, ctx.root)
 
-    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}},
-                   4_000
+    assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}}
 
     assert kept(buffer) == []
     assert Buffer.content(buffer) == "aX\nb"
@@ -262,7 +256,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
           receive do
             :publish_proof -> result
           after
-            5_000 -> exit(:test_gate_not_released)
+            wait_timeout() -> exit(:test_gate_not_released)
           end
 
         result ->
@@ -276,11 +270,11 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     replace(buffer, {0, 1}, 0, "X", "pending")
     assert :ok = Buffer.save(buffer)
     keep_at(buffer, 1)
-    assert_receive {:proof_without_match, _}, 2_000
+    assert_receive {:proof_without_match, _}
     git!(ctx.root, ["add", "owned.txt"])
     git!(ctx.root, ["commit", "-qm", "proves Keep on main"])
     refresh(ctx.repo, ctx.root)
-    assert_receive {:proof_ready, worker}, 3_000
+    assert_receive {:proof_ready, worker}
 
     git!(ctx.root, ["symbolic-ref", "HEAD", "refs/heads/alternate"])
     GitStub.set_branch(ctx.root, "alternate")
@@ -288,7 +282,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     assert %{kept_proof: {^worker, _, _, _, _, true}} = :sys.get_state(buffer)
 
     send(worker, :publish_proof)
-    assert_receive {:proof_without_match, _}, 3_000
+    assert_receive {:proof_without_match, _}
     assert kept(buffer) == [{:kept, {0, 1}, 0}]
     assert Buffer.content(buffer) == "aX\nb\n"
   end
@@ -352,4 +346,6 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     assert status == 0, output
     output
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

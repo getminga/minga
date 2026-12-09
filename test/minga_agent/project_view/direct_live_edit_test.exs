@@ -146,7 +146,7 @@ defmodule MingaAgent.ProjectView.DirectLiveEditTest do
     assert File.read!(path) == "one\ntwo\n"
 
     assert :ok = Buffer.save(buffer)
-    assert {:ok, %Receipt{path: ^canonical, waited?: true}} = Task.await(edit)
+    assert {:ok, %Receipt{path: ^canonical, waited?: true}} = Task.await(edit, wait_timeout())
     assert File.read!(path) == "one\nTWO\nmine\n"
 
     end_holder(task)
@@ -280,4 +280,6 @@ defmodule MingaAgent.ProjectView.DirectLiveEditTest do
     HandledObserver.await(buffer, &(map_size(&1.leases.holders) == count))
     :ok
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

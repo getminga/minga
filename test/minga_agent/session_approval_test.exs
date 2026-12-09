@@ -12,7 +12,7 @@ defmodule MingaAgent.SessionApprovalTest do
         start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
 
       assert :ok = Session.send_prompt(session, "request an approval")
-      assert_receive {:continuation_request, request}, @event_timeout
+      assert_receive {:continuation_request, request}
 
       approval = %Event.ToolApproval{
         tool_call_id: "tc1",
@@ -25,8 +25,7 @@ defmodule MingaAgent.SessionApprovalTest do
 
       # Broadcast should arrive
       assert_receive {:agent_event, ^session,
-                      {:approval_pending, %Public{target: %Target{} = target} = data}},
-                     @event_timeout
+                      {:approval_pending, %Public{target: %Target{} = target} = data}}
 
       assert data.name == "shell"
       assert target.tool_call_id == "tc1"
@@ -48,7 +47,7 @@ defmodule MingaAgent.SessionApprovalTest do
       send_approval(session)
       target = approval_target(session)
       assert :ok = Session.abort(session)
-      assert_receive {:tool_approval_response, "tc1", :reject}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :reject}
 
       send_provider_event(session, %Event.ToolApproval{
         tool_call_id: "tc-stale",
@@ -57,7 +56,7 @@ defmodule MingaAgent.SessionApprovalTest do
         reply_to: self()
       })
 
-      assert_receive {:tool_approval_response, "tc-stale", :reject}, @event_timeout
+      assert_receive {:tool_approval_response, "tc-stale", :reject}
       assert :ok = Session.set_tool_trust(session, "shell", :session)
 
       send_provider_event(session, %Event.ToolApproval{
@@ -67,7 +66,7 @@ defmodule MingaAgent.SessionApprovalTest do
         reply_to: self()
       })
 
-      assert_receive {:tool_approval_response, "tc-trusted-stale", :reject}, @event_timeout
+      assert_receive {:tool_approval_response, "tc-trusted-stale", :reject}
       refute_received {:agent_event, _, {:tool_auto_approved, "tc-trusted-stale", _, _}}
       assert Session.status(session) == :idle
       assert {:error, :stale_request} = Session.respond_to_approval(session, target, :approve)
@@ -86,10 +85,9 @@ defmodule MingaAgent.SessionApprovalTest do
         target = approval_target(session)
 
         assert :ok = Session.respond_to_approval(session, target, decision)
-        assert_receive {:tool_approval_response, "tc1", ^execution_decision}, @event_timeout
+        assert_receive {:tool_approval_response, "tc1", ^execution_decision}
 
-        assert_receive {:agent_event, ^session, {:approval_resolved, ^target, ^decision}},
-                       @event_timeout
+        assert_receive {:agent_event, ^session, {:approval_resolved, ^target, ^decision}}
 
         assert {:error, :no_pending_approval} =
                  Session.respond_to_approval(session, target, :approve)
@@ -187,10 +185,9 @@ defmodule MingaAgent.SessionApprovalTest do
       assert Session.list_tool_trust(session) == %{}
       refute_received {:tool_approval_response, "tc1", _}
       assert :ok = Session.respond_to_approval_as(session, driver, target, :approve)
-      assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :approve}
 
-      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :approve}},
-                     @event_timeout
+      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :approve}}
 
       assert {:error, :no_pending_approval} =
                Session.respond_to_approval_as(session, driver, target, :approve_session)
@@ -205,18 +202,17 @@ defmodule MingaAgent.SessionApprovalTest do
         start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
 
       send_approval(session)
-      assert_receive {:continuation_request, first_request}, @event_timeout
+      assert_receive {:continuation_request, first_request}
       old_target = approval_target(session)
       assert old_target.request_id == first_request.request_id
       assert :ok = Session.respond_to_approval(session, old_target, :approve)
-      assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :approve}
 
-      assert_receive {:agent_event, ^session, {:approval_resolved, ^old_target, :approve}},
-                     @event_timeout
+      assert_receive {:agent_event, ^session, {:approval_resolved, ^old_target, :approve}}
 
       assert :ok = Session.abort(session)
       send_approval(session)
-      assert_receive {:continuation_request, second_request}, @event_timeout
+      assert_receive {:continuation_request, second_request}
       target = approval_target(session)
       pending = Session.editor_snapshot(session).pending_approval
       assert target.session_id == old_target.session_id
@@ -240,10 +236,9 @@ defmodule MingaAgent.SessionApprovalTest do
       end
 
       assert :ok = Session.respond_to_approval(session, target, :reject)
-      assert_receive {:tool_approval_response, "tc1", :reject}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :reject}
 
-      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :reject}},
-                     @event_timeout
+      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :reject}}
 
       assert {:error, :no_pending_approval} =
                Session.respond_to_approval(session, target, :approve_session)
@@ -260,13 +255,13 @@ defmodule MingaAgent.SessionApprovalTest do
       assert :ok =
                Session.respond_to_approval(session, approval_target(session), :approve_session)
 
-      assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :approve}
       assert Session.list_tool_trust(session) == %{"shell:rm -rf /" => :session}
 
       session = start_subscribed_session()
       send_approval(session)
       assert :ok = Session.respond_to_approval(session, approval_target(session), :approve_turn)
-      assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :approve}
       assert Session.list_tool_trust(session) == %{"shell:rm -rf /" => :turn}
     end
 
@@ -277,7 +272,7 @@ defmodule MingaAgent.SessionApprovalTest do
       assert :ok =
                Session.respond_to_approval(session, approval_target(session), :approve_session)
 
-      assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :approve}
 
       send_provider_event(session, %Event.ToolApproval{
         tool_call_id: "tc_same",
@@ -286,10 +281,9 @@ defmodule MingaAgent.SessionApprovalTest do
         reply_to: self()
       })
 
-      assert_receive {:tool_approval_response, "tc_same", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc_same", :approve}
 
-      assert_receive {:agent_event, _, {:tool_auto_approved, "tc_same", "shell", :session}},
-                     @event_timeout
+      assert_receive {:agent_event, _, {:tool_auto_approved, "tc_same", "shell", :session}}
 
       send_provider_event(session, %Event.ToolApproval{
         tool_call_id: "tc_other",
@@ -298,7 +292,7 @@ defmodule MingaAgent.SessionApprovalTest do
         reply_to: self()
       })
 
-      assert_receive {:agent_event, _, {:approval_pending, pending}}, @event_timeout
+      assert_receive {:agent_event, _, {:approval_pending, pending}}
       assert %Public{target: %Target{tool_call_id: "tc_other"}} = pending
       refute_received {:tool_approval_response, "tc_other", :approve}
     end
@@ -314,12 +308,12 @@ defmodule MingaAgent.SessionApprovalTest do
         reply_to: self()
       })
 
-      assert_receive {:agent_event, _, {:approval_pending, _}}, @event_timeout
+      assert_receive {:agent_event, _, {:approval_pending, _}}
 
       assert :ok =
                Session.respond_to_approval(session, approval_target(session), :approve_session)
 
-      assert_receive {:tool_approval_response, "tc_mcp", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc_mcp", :approve}
 
       trust = Session.list_tool_trust(session)
       assert [key] = Map.keys(trust)
@@ -333,11 +327,10 @@ defmodule MingaAgent.SessionApprovalTest do
         reply_to: self()
       })
 
-      assert_receive {:tool_approval_response, "tc_mcp_same", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc_mcp_same", :approve}
 
       assert_receive {:agent_event, _,
-                      {:tool_auto_approved, "tc_mcp_same", "mcp_files__delete", :session}},
-                     @event_timeout
+                      {:tool_auto_approved, "tc_mcp_same", "mcp_files__delete", :session}}
 
       refute_received {:agent_event, _, {:approval_pending, _}}
 
@@ -348,7 +341,7 @@ defmodule MingaAgent.SessionApprovalTest do
         reply_to: self()
       })
 
-      assert_receive {:agent_event, _, {:approval_pending, pending}}, @event_timeout
+      assert_receive {:agent_event, _, {:approval_pending, pending}}
       assert %Public{target: %Target{tool_call_id: "tc_mcp_other"}} = pending
       refute_received {:tool_approval_response, "tc_mcp_other", :approve}
     end
@@ -357,7 +350,7 @@ defmodule MingaAgent.SessionApprovalTest do
       session = start_subscribed_session()
       send_approval(session)
       assert :ok = Session.respond_to_approval(session, approval_target(session), :approve)
-      assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :approve}
       assert Session.list_tool_trust(session) == %{}
     end
 
@@ -366,7 +359,7 @@ defmodule MingaAgent.SessionApprovalTest do
       send_approval(session)
       target = approval_target(session)
       assert :ok = Session.respond_to_approval(session, target, :approve)
-      assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :approve}
       assert :ok = Session.set_tool_trust(session, "shell", :session)
 
       approval = %Event.ToolApproval{
@@ -378,10 +371,9 @@ defmodule MingaAgent.SessionApprovalTest do
 
       send_provider_event(session, approval)
 
-      assert_receive {:tool_approval_response, "tc_auto", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc_auto", :approve}
 
-      assert_receive {:agent_event, _, {:tool_auto_approved, "tc_auto", "shell", :session}},
-                     @event_timeout
+      assert_receive {:agent_event, _, {:tool_auto_approved, "tc_auto", "shell", :session}}
 
       refute_received {:agent_event, _, {:tool_auto_approved, "tc_auto", "shell", :session}}
 
@@ -404,8 +396,7 @@ defmodule MingaAgent.SessionApprovalTest do
       })
 
       assert_receive {:agent_event, ^session,
-                      {:approval_pending, %Public{target: %Target{tool_call_id: "tc_pending"}}}},
-                     @event_timeout
+                      {:approval_pending, %Public{target: %Target{tool_call_id: "tc_pending"}}}}
 
       target = approval_target(session)
 
@@ -416,13 +407,12 @@ defmodule MingaAgent.SessionApprovalTest do
         reply_to: self()
       })
 
-      assert_receive {:tool_approval_response, "tc_auto", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc_auto", :approve}
 
-      assert_receive {:agent_event, _, {:tool_auto_approved, "tc_auto", "shell", :session}},
-                     @event_timeout
+      assert_receive {:agent_event, _, {:tool_auto_approved, "tc_auto", "shell", :session}}
 
       assert :ok = Session.respond_to_approval(session, target, :reject)
-      assert_receive {:tool_approval_response, "tc_pending", :reject}, @event_timeout
+      assert_receive {:tool_approval_response, "tc_pending", :reject}
     end
 
     test "auto-approved scope survives active updates and completion" do
@@ -438,7 +428,7 @@ defmodule MingaAgent.SessionApprovalTest do
       }
 
       send_provider_event(session, approval)
-      assert_receive {:tool_approval_response, "tc_auto", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc_auto", :approve}
 
       send_provider_event(session, %Event.ToolStart{
         tool_call_id: "tc_auto",
@@ -719,7 +709,7 @@ defmodule MingaAgent.SessionApprovalTest do
       send_approval(session)
       target = approval_target(session)
       assert :ok = Session.respond_to_approval(session, target, :approve)
-      assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :approve}
 
       assert {:error, :no_pending_approval} =
                Session.respond_to_approval(session, target, :approve)
@@ -732,10 +722,9 @@ defmodule MingaAgent.SessionApprovalTest do
 
       :ok = Session.abort(session)
 
-      assert_receive {:tool_approval_response, "tc1", :reject}, @event_timeout
+      assert_receive {:tool_approval_response, "tc1", :reject}
 
-      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :interrupted}},
-                     @event_timeout
+      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :interrupted}}
 
       assert {:error, :stale_request} =
                Session.respond_to_approval(session, target, :approve_session)
@@ -774,7 +763,7 @@ defmodule MingaAgent.SessionApprovalTest do
 
           assert :ok = Session.subscribe(session)
           assert :ok = Session.send_prompt(session, "inspect")
-          assert_receive {:continuation_request, request}, @event_timeout
+          assert_receive {:continuation_request, request}
           send_provider_event(session, %Event.AgentStart{})
           original_id = Session.session_id(session)
           target = Target.new(original_id, request.request_id, "interrupted-call")
@@ -805,8 +794,7 @@ defmodule MingaAgent.SessionApprovalTest do
             })
 
             assert_receive {:agent_event, ^session,
-                            {:approval_pending, %Public{target: ^target} = public}},
-                           @event_timeout
+                            {:approval_pending, %Public{target: ^target} = public}}
 
             assert Session.editor_snapshot(session).pending_approval === public
             assert Session.editor_snapshot(session).display_status == :approval_waiting
@@ -815,10 +803,9 @@ defmodule MingaAgent.SessionApprovalTest do
           assert :ok = interrupt_via(operation, session, request, restored_id)
 
           if waiting? do
-            assert_receive {:tool_approval_response, "interrupted-call", :reject}, @event_timeout
+            assert_receive {:tool_approval_response, "interrupted-call", :reject}
 
-            assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :interrupted}},
-                           @event_timeout
+            assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :interrupted}}
 
             assert {:error, ^stale_reason} =
                      Session.respond_to_approval(session, target, :approve_session)
@@ -870,7 +857,7 @@ defmodule MingaAgent.SessionApprovalTest do
 
   defp interrupt_via(:provider_death, session, _request, _record) do
     Process.exit(Session.get_provider(session), :kill)
-    assert_receive {:agent_event, ^session, {:status_changed, :error}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:status_changed, :error}}
     :ok
   end
 

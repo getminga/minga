@@ -64,8 +64,8 @@ defmodule MingaAgent.Providers.NativeTest do
   end
 
   defp assert_streaming_started(pid, stream_ref) do
-    assert_receive {:agent_provider_event, %Event.AgentStart{}}, 500
-    assert_receive {:blocking_stream_waiting, ^stream_ref}, 500
+    assert_receive {:agent_provider_event, %Event.AgentStart{}}
+    assert_receive {:blocking_stream_waiting, ^stream_ref}
     assert {:ok, %{is_streaming: true}} = Native.get_state(pid)
   end
 
@@ -376,13 +376,13 @@ defmodule MingaAgent.Providers.NativeTest do
     do: [StreamChunk.text("done"), StreamChunk.meta(%{finish_reason: :stop})]
 
   defp assert_tool_started(gate_ref, name) do
-    assert_receive {^gate_ref, :started, ^name, worker}, 2_000
+    assert_receive {^gate_ref, :started, ^name, worker}
     worker
   end
 
   defp drain_provider_events(subscriber, provider) do
     send(subscriber, {:drain_provider_events, provider})
-    assert_receive {:provider_events_drained, ^provider}, 1_000
+    assert_receive {:provider_events_drained, ^provider}
   end
 
   defp inline_tool_result(text) do
@@ -470,7 +470,7 @@ defmodule MingaAgent.Providers.NativeTest do
           start_provider(project_root: dir, tools: tools, llm_client: client)
 
         assert :ok = send_prompt(pid, "Inspect the project")
-        assert_receive {^ref, names}, 5_000
+        assert_receive {^ref, names}
         _events = collect_run_events()
         names
       end
@@ -702,7 +702,7 @@ defmodule MingaAgent.Providers.NativeTest do
         )
 
       assert :ok = send_prompt(pid, "test")
-      assert_receive {:reasoning_request, %LLMDB.Model{provider_model_id: ^model_id}, opts}, 2_000
+      assert_receive {:reasoning_request, %LLMDB.Model{provider_model_id: ^model_id}, opts}
       assert opts[:reasoning_effort] == :high
       collect_run_events()
     end
@@ -912,23 +912,22 @@ defmodule MingaAgent.Providers.NativeTest do
       subscriber_ref = Process.monitor(subscriber)
 
       assert :ok = send_prompt(provider, "run one effect")
-      assert_receive {:admission_attempt, _, _, "tc_owner_lifecycle", _, _}, 1_000
-      assert_receive {:owner_effect_started, worker}, 1_000
+      assert_receive {:admission_attempt, _, _, "tc_owner_lifecycle", _, _}
+      assert_receive {:owner_effect_started, worker}
       worker_ref = Process.monitor(worker)
 
       assert_receive {
-                       :session_effect_workers_registered,
-                       ^subscriber,
-                       ^provider,
-                       [^worker]
-                     },
-                     1_000
+        :session_effect_workers_registered,
+        ^subscriber,
+        ^provider,
+        [^worker]
+      }
 
       Process.exit(subscriber, :kill)
 
-      assert_receive {:DOWN, ^subscriber_ref, :process, ^subscriber, :killed}, 1_000
-      assert_receive {:DOWN, ^worker_ref, :process, ^worker, _reason}, 1_000
-      assert_receive {:DOWN, ^provider_ref, :process, ^provider, _reason}, 1_000
+      assert_receive {:DOWN, ^subscriber_ref, :process, ^subscriber, :killed}
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker, _reason}
+      assert_receive {:DOWN, ^provider_ref, :process, ^provider, _reason}
       refute_receive :owner_effect_completed, 50
     end
 
@@ -975,7 +974,7 @@ defmodule MingaAgent.Providers.NativeTest do
       events = collect_run_events()
       refute Enum.any?(events, &match?(%Event.ToolStart{}, &1))
 
-      assert_receive {:checkpoint_attempt, _request_id, messages, [call]}, 1_000
+      assert_receive {:checkpoint_attempt, _request_id, messages, [call]}
       [assistant_message | _rest] = Enum.reverse(messages)
       assert assistant_message.role == :assistant
       assert Enum.map(assistant_message.tool_calls, & &1.id) == ["tc_checkpoint_failure"]
@@ -1033,8 +1032,7 @@ defmodule MingaAgent.Providers.NativeTest do
       events = collect_run_events()
 
       assert_receive {:admission_attempt, _request_id, "checkpoint-admission-failure",
-                      "tc_admission_failure", "admission_barrier_effect", %{}},
-                     1_000
+                      "tc_admission_failure", "admission_barrier_effect", %{}}
 
       refute_received {:terminal_persistence_attempt, _, _, _, _}
       assert Enum.any?(events, &match?(%Event.Error{}, &1))
@@ -1105,19 +1103,16 @@ defmodule MingaAgent.Providers.NativeTest do
       assert Enum.any?(events, &match?(%Event.ToolEnd{outcome: :complete, reason: nil}, &1))
 
       assert_receive {:terminal_persistence_attempt, _, "checkpoint-outcome-retry",
-                      "tc_outcome_retry", result_message},
-                     1_000
+                      "tc_outcome_retry", result_message}
 
       assert result_message.metadata.tool_outcome == :complete
       refute result_message.metadata.is_error
 
       assert_receive {:terminal_persistence_attempt, _, "checkpoint-outcome-retry",
-                      "tc_outcome_retry", _},
-                     1_000
+                      "tc_outcome_retry", _}
 
       assert_receive {:terminal_persistence_attempt, _, "checkpoint-outcome-retry",
-                      "tc_outcome_retry", _},
-                     1_000
+                      "tc_outcome_retry", _}
 
       assert :counters.get(invocation_count, 1) == 1
     end
@@ -1332,7 +1327,7 @@ defmodule MingaAgent.Providers.NativeTest do
       assert :ok = send_prompt(pid, "Read large.png")
       events = collect_run_events()
 
-      assert_receive {:unsupported_image_continuation, messages}, 1_000
+      assert_receive {:unsupported_image_continuation, messages}
       tool_message = Enum.find(messages, &(&1.role == :tool))
       assert tool_message.metadata.is_error == true
 
@@ -1415,7 +1410,7 @@ defmodule MingaAgent.Providers.NativeTest do
       events = collect_run_events()
       assert_received :artifact_store_requested
       refute_received :artifact_store_requested
-      assert_receive {:supported_image_wire, wire}, 1_000
+      assert_receive {:supported_image_wire, wire}
       results = List.last(JSON.decode!(wire)["messages"])["content"]
       assert Enum.map(results, & &1["tool_use_id"]) == ["tc_image_first", "tc_image_second"]
 
@@ -1763,7 +1758,7 @@ defmodule MingaAgent.Providers.NativeTest do
             receive do
               {^release_ref, :release} -> {:ok, "slow result"}
             after
-              2_000 -> {:error, "slow tool timed out"}
+              wait_timeout() -> {:error, "slow tool timed out"}
             end
           end
         )
@@ -1803,9 +1798,9 @@ defmodule MingaAgent.Providers.NativeTest do
         start_provider(tmp_dir: dir, llm_client: client, tools: [slow_tool, failing_tool])
 
       assert :ok = send_prompt(pid, "Run both tools")
-      assert_receive {:agent_provider_event, %Event.AgentStart{}}, 1_000
-      assert_receive {:tool_started, "slow_tool", slow_pid}, 2_000
-      assert_receive {:tool_started, "failing_tool", _failing_pid}, 2_000
+      assert_receive {:agent_provider_event, %Event.AgentStart{}}
+      assert_receive {:tool_started, "slow_tool", slow_pid}
+      assert_receive {:tool_started, "failing_tool", _failing_pid}
 
       send(slow_pid, {release_ref, :release})
       events = collect_run_events()
@@ -1848,7 +1843,7 @@ defmodule MingaAgent.Providers.NativeTest do
             receive do
               {^release_ref, :release} -> {:ok, "sibling result"}
             after
-              1_000 -> {:error, "sibling tool timed out"}
+              wait_timeout() -> {:error, "sibling tool timed out"}
             end
           end
         )
@@ -1878,9 +1873,9 @@ defmodule MingaAgent.Providers.NativeTest do
         start_provider(tmp_dir: dir, llm_client: client, tools: [crashing_tool, sibling_tool])
 
       assert :ok = send_prompt(pid, "Run both tools")
-      assert_receive {:agent_provider_event, %Event.AgentStart{}}, 1_000
-      assert_receive {:tool_started, "crashing_tool"}, 1_000
-      assert_receive {:tool_started, "sibling_tool", sibling_pid}, 1_000
+      assert_receive {:agent_provider_event, %Event.AgentStart{}}
+      assert_receive {:tool_started, "crashing_tool"}
+      assert_receive {:tool_started, "sibling_tool", sibling_pid}
 
       send(sibling_pid, {release_ref, :release})
       events = collect_run_events()
@@ -1926,7 +1921,7 @@ defmodule MingaAgent.Providers.NativeTest do
 
                 {:ok, "stream result"}
             after
-              1_000 -> {:error, "stream update synchronization timed out"}
+              wait_timeout() -> {:error, "stream update synchronization timed out"}
             end
           end
         )
@@ -1941,7 +1936,7 @@ defmodule MingaAgent.Providers.NativeTest do
             receive do
               {^release_ref, :release} -> {:ok, "sibling result"}
             after
-              1_000 -> {:error, "sibling tool timed out"}
+              wait_timeout() -> {:error, "sibling tool timed out"}
             end
           end
         )
@@ -1976,9 +1971,9 @@ defmodule MingaAgent.Providers.NativeTest do
       Agent.update(provider_holder, fn _old_provider -> pid end)
 
       assert :ok = send_prompt(pid, "Run both tools")
-      assert_receive {:agent_provider_event, %Event.AgentStart{}}, 1_000
+      assert_receive {:agent_provider_event, %Event.AgentStart{}}
       request = Process.get({NativeProviderFixture, pid, :active_request})
-      assert_receive {:streaming_tool_waiting, streaming_tool_pid}, 1_000
+      assert_receive {:streaming_tool_waiting, streaming_tool_pid}
       send(streaming_tool_pid, {tool_event_ref, request.request_id})
 
       assert_receive {:agent_provider_event,
@@ -1986,10 +1981,9 @@ defmodule MingaAgent.Providers.NativeTest do
                         tool_call_id: "tc_stream",
                         name: "shell",
                         partial_result: "stream chunk\n"
-                      }},
-                     1_000
+                      }}
 
-      assert_receive {:tool_started, "stream_sibling_tool", sibling_pid}, 1_000
+      assert_receive {:tool_started, "stream_sibling_tool", sibling_pid}
       send(sibling_pid, {release_ref, :release})
       events = collect_run_events()
 
@@ -2039,15 +2033,14 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert :ok = send_prompt(pid, "Run both tools")
 
-      assert_receive {:session_effect_workers_registered, _session, ^pid, [first, second]},
-                     1_000
+      assert_receive {:session_effect_workers_registered, _session, ^pid, [first, second]}
 
       first_ref = Process.monitor(first)
       second_ref = Process.monitor(second)
       send(manager, reject)
 
-      assert_receive {:DOWN, ^first_ref, :process, ^first, _reason}, 7_000
-      assert_receive {:DOWN, ^second_ref, :process, ^second, _reason}, 7_000
+      assert_receive {:DOWN, ^first_ref, :process, ^first, _reason}
+      assert_receive {:DOWN, ^second_ref, :process, ^second, _reason}
 
       for marker <- markers, do: refute(File.exists?(marker))
     end
@@ -2394,13 +2387,12 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert :ok = send_prompt(pid, "Hello")
 
-      assert_receive {:agent_provider_event, %Event.Error{message: msg, kind: :provider_error}},
-                     1_000
+      assert_receive {:agent_provider_event, %Event.Error{message: msg, kind: :provider_error}}
 
       assert msg ==
                "The model provider returned an unexpected error. Open Messages for details, or pick another configured model with /model."
 
-      assert_receive {:agent_provider_event, %Event.AgentEnd{}}, 1_000
+      assert_receive {:agent_provider_event, %Event.AgentEnd{}}
 
       drain_provider_events(subscriber, pid)
       refute_received {:agent_provider_event, %Event.Error{}}
@@ -2424,8 +2416,8 @@ defmodule MingaAgent.Providers.NativeTest do
   end
 
   defp assert_effect_batch(provider, gate, finished) do
-    assert_receive {:session_effect_workers_registered, _session, ^provider, workers}, 10_000
-    assert_receive {^gate, :registered_after, observed}, 2_000
+    assert_receive {:session_effect_workers_registered, _session, ^provider, workers}
+    assert_receive {^gate, :registered_after, observed}
     assert observed == finished
     workers
   end
@@ -2433,7 +2425,7 @@ defmodule MingaAgent.Providers.NativeTest do
   defp advance_tool_clock(turn, clock, now) do
     ack = make_ref()
     send(turn, {clock, :advance_tool_clock, now, ack})
-    assert_receive {^ack, :tool_clock_advanced, next}, 10_000
+    assert_receive {^ack, :tool_clock_advanced, next}
     next
   end
 
@@ -2471,8 +2463,7 @@ defmodule MingaAgent.Providers.NativeTest do
                       %Event.ToolApproval{
                         tool_call_id: "tc_approval_gate",
                         reply_to: ^gate_worker
-                      }},
-                     2_000
+                      }}
 
       send(gate_worker, {:tool_approval_response, "tc_approval_gate", :approve})
       assert ^gate_worker = assert_tool_started(gate, "approval_gate")
@@ -2640,11 +2631,11 @@ defmodule MingaAgent.Providers.NativeTest do
       assert :ok = send_prompt(pid, "Call a known and an unknown tool")
       assert [reader] = assert_effect_batch(pid, gate, 0)
       assert ^reader = assert_tool_started(gate, "known_reader")
-      assert_receive {:effect_admitted, "tc_known_reader"}, 1_000
+      assert_receive {:effect_admitted, "tc_known_reader"}
 
       release_tool(gate, reader)
       assert [_unknown_worker] = assert_effect_batch(pid, gate, 1)
-      assert_receive {:effect_admitted, "tc_unregistered_tool"}, 1_000
+      assert_receive {:effect_admitted, "tc_unregistered_tool"}
       collect_run_events()
     end
 
@@ -2686,7 +2677,7 @@ defmodule MingaAgent.Providers.NativeTest do
       refute Enum.any?(events, &match?(%Event.ToolEnd{}, &1))
 
       for {worker, ref} <- monitors do
-        assert_receive {:DOWN, ^ref, :process, ^worker, _reason}, 1_000
+        assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
       end
     end
   end
@@ -2721,12 +2712,11 @@ defmodule MingaAgent.Providers.NativeTest do
         assert :ok = send_prompt(pid, "Run a hung read beside an approval")
         hung = assert_tool_started(gate, "hung_read")
         hung_ref = Process.monitor(hung)
-        assert_receive {^clock, :tool_clock_ready, turn}, 10_000
-        assert_receive {^clock, :tool_deadline, ^turn, ^hung, 200}, 10_000
+        assert_receive {^clock, :tool_clock_ready, turn}
+        assert_receive {^clock, :tool_deadline, ^turn, ^hung, 200}
 
         assert_receive {:agent_provider_event,
-                        %Event.ToolApproval{tool_call_id: "tc_held_read", reply_to: held}},
-                       2_000
+                        %Event.ToolApproval{tool_call_id: "tc_held_read", reply_to: held}}
 
         approve_sibling(unquote(order), {turn, clock}, {hung, hung_ref}, {held, gate})
 
@@ -2772,15 +2762,14 @@ defmodule MingaAgent.Providers.NativeTest do
       assert :ok = send_prompt(pid, "Read with approval")
 
       assert_receive {:agent_provider_event,
-                      %Event.ToolApproval{tool_call_id: "tc_approved_read", reply_to: worker}},
-                     2_000
+                      %Event.ToolApproval{tool_call_id: "tc_approved_read", reply_to: worker}}
 
-      assert_receive {^approval, :tool_clock_ready, turn}, 10_000
+      assert_receive {^approval, :tool_clock_ready, turn}
       assert advance_tool_clock(turn, approval, 201) == :infinity
       send(worker, {:tool_approval_response, "tc_approved_read", :approve})
 
-      assert_receive {^approval, :executed}, 2_000
-      assert_receive {^approval, :tool_deadline, ^turn, ^worker, 401}, 10_000
+      assert_receive {^approval, :executed}
+      assert_receive {^approval, :tool_deadline, ^turn, ^worker, 401}
       events = collect_run_events()
 
       assert Enum.any?(
@@ -2826,21 +2815,21 @@ defmodule MingaAgent.Providers.NativeTest do
     assert advance_tool_clock(turn, clock, 100) == 100
     send(held, {:tool_approval_response, "tc_held_read", :approve})
     assert ^held = assert_tool_started(gate, "held_read")
-    assert_receive {^clock, :tool_deadline, ^turn, ^held, 300}, 10_000
+    assert_receive {^clock, :tool_deadline, ^turn, ^held, 300}
 
     assert advance_tool_clock(turn, clock, 199) == 1
     assert advance_tool_clock(turn, clock, 200) == 100
-    assert_receive {:DOWN, ^hung_ref, :process, ^hung, :killed}, 10_000
+    assert_receive {:DOWN, ^hung_ref, :process, ^hung, :killed}
   end
 
   defp approve_sibling(:after_timeout, {turn, clock}, {hung, hung_ref}, {held, gate}) do
     assert advance_tool_clock(turn, clock, 199) == 1
     assert advance_tool_clock(turn, clock, 200) == :infinity
-    assert_receive {:DOWN, ^hung_ref, :process, ^hung, :killed}, 10_000
+    assert_receive {:DOWN, ^hung_ref, :process, ^hung, :killed}
 
     send(held, {:tool_approval_response, "tc_held_read", :approve})
     assert ^held = assert_tool_started(gate, "held_read")
-    assert_receive {^clock, :tool_deadline, ^turn, ^held, 400}, 10_000
+    assert_receive {^clock, :tool_deadline, ^turn, ^held, 400}
   end
 
   describe "abort" do
@@ -2876,7 +2865,7 @@ defmodule MingaAgent.Providers.NativeTest do
                 send(test_pid, :abort_blocking_tool_continued)
                 {:ok, "continued"}
             after
-              5_000 ->
+              wait_timeout() ->
                 {:error, "blocking tool timed out"}
             end
           end
@@ -2907,13 +2896,13 @@ defmodule MingaAgent.Providers.NativeTest do
       {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, tools: [blocking_tool])
 
       assert :ok = send_prompt(pid, "Run the blocking tool")
-      assert_receive {:agent_provider_event, %Event.AgentStart{}}, 1_000
-      assert_receive {:abort_blocking_tool_started, worker_pid}, 5_000
+      assert_receive {:agent_provider_event, %Event.AgentStart{}}
+      assert_receive {:abort_blocking_tool_started, worker_pid}
       worker_ref = Process.monitor(worker_pid)
 
       assert :ok = abort_active(pid)
       assert {:ok, %{is_streaming: false}} = Native.get_state(pid)
-      assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, _reason}, 5_000
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, _reason}
 
       send(worker_pid, {release_ref, :release})
       refute_receive :abort_blocking_tool_continued, 50
@@ -3020,7 +3009,7 @@ defmodule MingaAgent.Providers.NativeTest do
                 send(test_pid, :new_session_blocking_tool_continued)
                 {:ok, "continued"}
             after
-              5_000 ->
+              wait_timeout() ->
                 {:error, "blocking tool timed out"}
             end
           end
@@ -3051,13 +3040,13 @@ defmodule MingaAgent.Providers.NativeTest do
       {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, tools: [blocking_tool])
 
       assert :ok = send_prompt(pid, "Run the blocking tool")
-      assert_receive {:agent_provider_event, %Event.AgentStart{}}, 1_000
-      assert_receive {:new_session_blocking_tool_started, worker_pid}, 1_000
+      assert_receive {:agent_provider_event, %Event.AgentStart{}}
+      assert_receive {:new_session_blocking_tool_started, worker_pid}
       worker_ref = Process.monitor(worker_pid)
 
       assert :ok = Native.new_session(pid)
       assert {:ok, %{is_streaming: false}} = Native.get_state(pid)
-      assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, _reason}, 1_000
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, _reason}
 
       send(worker_pid, {release_ref, :release})
       refute_receive :new_session_blocking_tool_continued, 50
@@ -3714,7 +3703,7 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert {:error, :cost_limit_reached} = send_prompt(pid, "blocked by budget")
 
-      assert_receive {:agent_provider_event, %Event.Error{message: message}}, 1_000
+      assert_receive {:agent_provider_event, %Event.Error{message: message}}
       assert message =~ "Session cost limit reached"
       refute_received {:agent_provider_event, %Event.AgentStart{}}
       assert {:ok, %{is_streaming: false}} = Native.get_state(pid)
@@ -3844,4 +3833,6 @@ defmodule MingaAgent.Providers.NativeTest do
       refute log =~ "sk-testsecret123"
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

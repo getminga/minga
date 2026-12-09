@@ -16,7 +16,6 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   alias MingaAgent.Tool.Spec
   alias ReqLLM.StreamChunk
 
-  @timeout 5_000
   @source {:extension, :prefix_authority_fixture}
 
   using do
@@ -244,7 +243,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       receive do
         :release_transport -> :ok
       after
-        @timeout -> raise "test did not release Native transport"
+        wait_timeout() -> raise "test did not release Native transport"
       end
     end
 
@@ -332,13 +331,13 @@ defmodule MingaAgent.Test.PrefixSessionCase do
 
   @spec await_done(pid(), String.t()) :: true
   def await_done(session, name \\ "prefix_write") do
-    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: ^name}}}, @timeout
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: ^name}}}
     await_idle(session)
   end
 
   @spec await_idle(pid()) :: true
   def await_idle(session) do
-    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}, @timeout
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
     assert Session.editor_snapshot(session).status == :idle
   end
 
@@ -370,4 +369,6 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   def target(context), do: Path.join(context.project, "effect.txt")
 
   defp unique_name(label, suffix), do: Module.concat(__MODULE__, "#{label}#{suffix}")
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

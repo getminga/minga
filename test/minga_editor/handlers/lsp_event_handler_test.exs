@@ -750,7 +750,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       state =
         CodeActionSource.on_select(MingaEditor.UI.Picker.selected_item(picker), picker_state)
 
-      assert_receive {:lsp_request, "codeAction/resolve", ^action, worker, resolve_ref}, 2_000
+      assert_receive {:lsp_request, "codeAction/resolve", ^action, worker, resolve_ref}
       :ok = Minga.Buffer.insert_text(target, "# pending review\n")
 
       resolved =
@@ -764,7 +764,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         })
 
       send(worker, {:lsp_response, resolve_ref, {:ok, resolved}})
-      assert_receive {:effect_result, ^scheduler, %MingaEditor.Effect.Outcome{} = outcome}, 2_000
+      assert_receive {:effect_result, ^scheduler, %MingaEditor.Effect.Outcome{} = outcome}
 
       assert {:noreply, result} =
                MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
@@ -2959,7 +2959,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       :ok = :sys.resume(buf)
       assert_receive {^insert_tag, :ok}
-      {new_state, effects} = Task.await(task)
+      {new_state, effects} = Task.await(task, wait_timeout())
 
       assert effects == [:render_now]
       assert Minga.Buffer.content(buf) == "!line one\nline two\nline three"
@@ -3705,4 +3705,6 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -86,7 +86,7 @@ defmodule Minga.SystemObserverTest do
       on_exit(fn -> if Process.alive?(dummy_pid), do: Process.exit(dummy_pid, :kill) end)
       monitor_and_kill_as_supervisor(name, dummy_pid, :dummy_supervisor)
 
-      assert_receive {:minga_event, :supervisor_restarted, payload}, 1_000
+      assert_receive {:minga_event, :supervisor_restarted, payload}
       assert payload.name == :dummy_supervisor
 
       assert [%RestartRecord{} = record] = SystemObserver.restart_history(name)

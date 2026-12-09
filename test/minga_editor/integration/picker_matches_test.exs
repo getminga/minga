@@ -148,7 +148,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     # SPC b B lists buffers (unlike the file switcher), so its menu can close them.
     find(ctx, "<Space>bB", "retry_two", 1)
     send_keys_sync(ctx, "<C-.>X")
-    assert_receive {:DOWN, ^monitor, :process, ^buffer, :normal}, 1_000
+    assert_receive {:DOWN, ^monitor, :process, ^buffer, :normal}
 
     state =
       wait_until(ctx, fn state ->
@@ -484,8 +484,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     path = Project.workspace_root(project).path
 
     assert_receive {:minga_event, :project_rebuilt,
-                    %Minga.Events.ProjectRebuiltEvent{root: ^path}},
-                   1_000
+                    %Minga.Events.ProjectRebuiltEvent{root: ^path}}
 
     start_fixture(dir, files, [project_server: project, events_registry: events] ++ opts)
   end

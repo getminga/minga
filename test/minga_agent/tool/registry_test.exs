@@ -235,7 +235,7 @@ defmodule MingaAgent.Tool.RegistryTest do
       assert_receive {:ready, pid2}
       send(pid1, :go)
       send(pid2, :go)
-      results = Enum.map(tasks, &Task.await/1)
+      results = Enum.map(tasks, &Task.await(&1, wait_timeout()))
 
       assert Enum.count(results, &(&1 == :ok)) == 1
 
@@ -389,4 +389,6 @@ defmodule MingaAgent.Tool.RegistryTest do
       assert spec.category == :lsp
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

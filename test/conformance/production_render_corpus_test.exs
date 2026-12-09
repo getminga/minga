@@ -220,8 +220,7 @@ defmodule Minga.Conformance.ProductionRenderCorpusTest do
     assert_receive {:frontend_commands, ^frontend,
                     [
                       <<begin_frame, ^frame_seq::32, base_frame_seq::32, generation::32>> | _
-                    ] = commands},
-                   @render_timeout
+                    ] = commands}
 
     assert begin_frame == Opcodes.begin_frame()
     assert Enum.at(commands, -1) == <<Opcodes.commit_frame(), frame_seq::32, 0::32>>
@@ -234,7 +233,7 @@ defmodule Minga.Conformance.ProductionRenderCorpusTest do
     assert applied.outcome == :accepted
 
     RendererServer.frame_status(renderer, {:frame_applied, generation, frame_seq})
-    assert_receive {:render_done, %RenderReceipt{frame_seq: ^frame_seq}}, @render_timeout
+    assert_receive {:render_done, %RenderReceipt{frame_seq: ^frame_seq}}
 
     {commands, applied}
   end

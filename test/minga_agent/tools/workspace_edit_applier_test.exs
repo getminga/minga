@@ -86,7 +86,9 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     assert Buffer.content(buffer) == "old_name\nmy unsaved line\n"
     assert :ok = Buffer.save(buffer)
 
-    assert {:ok, %{written: ["lib/real.ex"], errors: [], waits: [note]}} = Task.await(task)
+    assert {:ok, %{written: ["lib/real.ex"], errors: [], waits: [note]}} =
+             Task.await(task, wait_timeout())
+
     assert note == "Waited for the user to save lib/real.ex, then made the edit."
     assert File.read!(real) == "new_name\nmy unsaved line\n"
     assert Buffer.content(buffer) == "new_name\nmy unsaved line\n"
@@ -149,7 +151,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
       assert :ok = Buffer.save(buffer)
 
       assert {:ok, %{written: ["lib/first.ex"], unwritten: ["lib/second.ex"], errors: [error]}} =
-               Task.await(task)
+               Task.await(task, wait_timeout())
 
       assert error =~ "planned destination"
       assert File.read!(first) == "new_name\nhuman text\n"
@@ -172,7 +174,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     assert :ok = Buffer.save(buffer)
 
     assert {:ok, %{written: [], unwritten: ["lib/changed.ex"], errors: [error]}} =
-             Task.await(task)
+             Task.await(task, wait_timeout())
 
     assert error =~ "lib/changed.ex: changed while you waited for the user to save it"
     assert File.read!(path) == "my unsaved line\nold_name\n"
@@ -249,7 +251,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     File.rm!(linked)
     File.ln_s!(other, linked)
     assert :ok = Buffer.save(buffer)
-    assert {:error, :write_target_changed} = Task.await(task)
+    assert {:error, :write_target_changed} = Task.await(task, wait_timeout())
     assert File.read!(original) == dirty
     assert File.read!(other) == "old_name\n"
   end
@@ -382,4 +384,6 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     File.write!(path, "old_name\n")
     path
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -25,7 +25,6 @@ defmodule MingaEditor.MCP.SessionsTest do
   alias MingaEditor.State.Conversations
 
   @max_frame 131_072
-  @wait_timeout 5_000
 
   setup_all do
     assert [_ | _] = LLMDB.models()
@@ -163,7 +162,7 @@ defmodule MingaEditor.MCP.SessionsTest do
         {:local, String.to_charlist(info.socket_path)},
         0,
         [:binary, {:packet, 4}, {:packet_size, @max_frame}, {:active, false}],
-        5_000
+        wait_timeout()
       )
 
     send_frame(sock, %{
@@ -178,8 +177,8 @@ defmodule MingaEditor.MCP.SessionsTest do
 
   defp send_frame(sock, map), do: :ok = :gen_tcp.send(sock, JSON.encode!(map))
 
-  defp recv_frame(sock, timeout \\ @wait_timeout) do
-    {:ok, bin} = :gen_tcp.recv(sock, 0, timeout)
+  defp recv_frame(sock) do
+    {:ok, bin} = :gen_tcp.recv(sock, 0, wait_timeout())
     JSON.decode!(bin)
   end
 
@@ -448,7 +447,7 @@ defmodule MingaEditor.MCP.SessionsTest do
       assert %{"ok" => true, "result" => %{"session_id" => ^session_id, "closed" => true}} =
                call_tool(sock, "s-close", "close_session", %{"session_id" => session_id})
 
-      assert_receive {:DOWN, ^ref, :process, ^session_pid, _reason}, 2_000
+      assert_receive {:DOWN, ^ref, :process, ^session_pid, _reason}
 
       assert %{"ok" => true, "result" => %{"sessions" => []}} =
                call_tool(sock, "s-list", "list_sessions", %{})
@@ -648,7 +647,7 @@ defmodule MingaEditor.MCP.SessionsTest do
                  "wait_ms" => 0
                })
 
-      assert_receive {:scripted_provider_prompt, provider, "Long task"}, @wait_timeout
+      assert_receive {:scripted_provider_prompt, provider, "Long task"}
       turn_handle = t1["turn_handle"]
 
       # Idempotent retry (case-insensitive UUID) returns same turn_handle
@@ -737,7 +736,7 @@ defmodule MingaEditor.MCP.SessionsTest do
       assert cancelled_receipt["state"] == "cancelled"
 
       for task <- waiter_tasks do
-        assert {:ok, %{"state" => "cancelled"}} = Task.await(task, 2_000)
+        assert {:ok, %{"state" => "cancelled"}} = Task.await(task, wait_timeout())
       end
 
       # Continue unused provider cast if needed and confirm next prompt works on the warm session
@@ -900,7 +899,7 @@ defmodule MingaEditor.MCP.SessionsTest do
                  "wait_ms" => 0
                })
 
-      assert_receive {:scripted_provider_prompt, _provider, "Long wait"}, @wait_timeout
+      assert_receive {:scripted_provider_prompt, _provider, "Long wait"}
 
       # Block sock2 inside read_turn(wait_ms: 5_000), confirm waiter registered, then close sock2.
       send_frame(sock2, %{
@@ -997,7 +996,7 @@ defmodule MingaEditor.MCP.SessionsTest do
         }
       })
 
-      assert_receive {:counting, counter_pid}, @wait_timeout
+      assert_receive {:counting, counter_pid}
       send(counter_pid, :count)
 
       assert %{"ok" => true, "id" => "adm-prompt", "result" => receipt} = recv_frame(sock)
@@ -1070,7 +1069,7 @@ defmodule MingaEditor.MCP.SessionsTest do
                  "wait_ms" => 0
                })
 
-      assert_receive {:counting, _counter_pid}, @wait_timeout
+      assert_receive {:counting, _counter_pid}
       assert starting_receipt["state"] == "starting"
       turn_handle = starting_receipt["turn_handle"]
 
@@ -1114,4 +1113,6 @@ defmodule MingaEditor.MCP.SessionsTest do
       MCPSessions.waiter_count(state.agent_connection.mcp_sessions) == count
     end)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

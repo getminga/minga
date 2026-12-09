@@ -236,8 +236,8 @@ defmodule Minga.Extension.LazyTest do
           stale_trigger = Task.async(fn -> stale_stub.execute.(%{untouched: true}) end)
           refute Task.yield(stale_trigger, 25)
           send(finalizer_worker, :release)
-          assert :ok = Task.await(stop_task)
-          assert %{untouched: true} = Task.await(stale_trigger)
+          assert :ok = Task.await(stop_task, wait_timeout())
+          assert %{untouched: true} = Task.await(stale_trigger, wait_timeout())
         end)
 
       assert log =~ "Extension lazy_redeclare_race lazy activation failed"
@@ -519,7 +519,7 @@ defmodule Minga.Extension.LazyTest do
 
       refute Task.yield(task, 25)
       Process.exit(authority, :kill)
-      log = Task.await(task)
+      log = Task.await(task, wait_timeout())
 
       assert_receive {:autoload_exit_result,
                       {:error, {:authority_call_exit, :autoload_authority_exit, _reason}}}
@@ -585,7 +585,7 @@ defmodule Minga.Extension.LazyTest do
 
       refute Task.yield(task, 25)
       Process.exit(authority, :kill)
-      log = Task.await(task)
+      log = Task.await(task, wait_timeout())
 
       assert_receive {:lazy_command_exit_result, %{unchanged: true}}
       assert log =~ "Extension lazy_command_authority_exit lazy activation failed"
@@ -698,8 +698,7 @@ defmodule Minga.Extension.LazyTest do
                         failures: [
                           %{extension: :deferred_registration_failure, reason: _reason}
                         ]
-                      }},
-                     5_000
+                      }}
     end
   end
 
@@ -1001,4 +1000,6 @@ defmodule Minga.Extension.LazyTest do
       {:error, errors, _} -> raise "Compilation failed: #{inspect(errors)}"
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

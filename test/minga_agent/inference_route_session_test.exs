@@ -85,7 +85,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
   defp text(value), do: {:events, [{:text, value}, {:finish, :stop}]}
 
   defp assert_request(model_id) do
-    assert_receive {:fixture_route_request, ^model_id, %Request{} = request}, @event_timeout
+    assert_receive {:fixture_route_request, ^model_id, %Request{} = request}
     request
   end
 
@@ -105,8 +105,8 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     assert :ok = Session.send_prompt(session, "hi")
 
     request = assert_request(ctx.model_id)
-    assert_receive {:agent_event, ^session, {:thinking_delta, "Considering"}}, @event_timeout
-    assert_receive {:agent_event, ^session, {:text_delta, "Hello from the route"}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:thinking_delta, "Considering"}}
+    assert_receive {:agent_event, ^session, {:text_delta, "Hello from the route"}}
     await_turn_complete()
 
     assert %ConversationRef{purpose: :turn} = conversation = request.conversation
@@ -150,7 +150,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
     first_request = assert_request(ctx.model_id)
     second_request = assert_request(ctx.model_id)
-    assert_receive {:agent_event, ^session, {:text_delta, "tool finished"}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:text_delta, "tool finished"}}
 
     assert %Message{role: :assistant, content: assistant} =
              Enum.find(second_request.messages, &(&1.role == :assistant))
@@ -186,8 +186,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     turn_request = assert_request(ctx.model_id)
     await_turn_complete()
     # The Session can announce idle before Native consumes the turn task's result.
-    assert_receive {:trace, ^provider, :receive, {ref, :ok}} when is_reference(ref),
-                   @event_timeout
+    assert_receive {:trace, ^provider, :receive, {ref, :ok}} when is_reference(ref)
 
     :erlang.trace(provider, false, [:receive])
 
@@ -219,12 +218,12 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     session = start_route_session(ctx)
     assert :ok = Session.send_prompt(session, "hi")
 
-    assert_receive {:agent_event, ^session, {:error, message}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:error, message}}
 
     assert message =~
              ~r/\AYour Claude usage limit is reached\. It resets (at|\w{3}, \w{3} \d{1,2} at) \d{1,2}:\d{2} (AM|PM)\. Choose another model with \/model to continue now\.\z/
 
-    assert_receive {:agent_event, ^session, {:model_limit_reached, ^message}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:model_limit_reached, ^message}}
   end
 
   test "a refusing plan window whose reset has passed leaves a rate limit transient", ctx do
@@ -240,7 +239,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     session = start_route_session(ctx)
     assert :ok = Session.send_prompt(session, "hi")
 
-    assert_receive {:agent_event, ^session, {:error, message}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:error, message}}
     assert message == "Fixture route is rate limited."
     refute_receive {:agent_event, ^session, {:model_limit_reached, _message}}, 200
   end
@@ -252,9 +251,9 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     session = start_route_session(ctx)
     assert :ok = Session.send_prompt(session, "hi")
 
-    assert_receive {:agent_event, ^session, {:error, message}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:error, message}}
     assert message == "Fixture plan is out of usage until next week."
-    assert_receive {:agent_event, ^session, {:model_limit_reached, ^message}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:model_limit_reached, ^message}}
   end
 
   test "a route failure is classified by the route", ctx do
@@ -263,7 +262,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     session = start_route_session(ctx)
     assert :ok = Session.send_prompt(session, "hi")
 
-    assert_receive {:agent_event, ^session, {:error, message}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:error, message}}
     assert message == "Fixture route is rate limited."
 
     # Without a refusing window and its reset time there is no plan limit to announce.
@@ -277,7 +276,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     session = start_route_session(ctx)
     assert :ok = Session.send_prompt(session, "hi")
 
-    assert_receive {:agent_event, ^session, {:error, message}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:error, message}}
     assert message =~ "sent an invalid response"
     assert is_binary(Session.session_id(session))
   end
@@ -294,13 +293,12 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     assert :ok = Session.send_prompt(session, "start then stop")
     _request = assert_request(ctx.model_id)
 
-    assert_receive {:agent_event, ^session, {:text_delta, "Partial answer before stop"}},
-                   @event_timeout
+    assert_receive {:agent_event, ^session, {:text_delta, "Partial answer before stop"}}
 
-    assert_receive {:fixture_route_blocked, ^model_id}, @event_timeout
+    assert_receive {:fixture_route_blocked, ^model_id}
     assert :ok = Session.abort(session)
 
-    assert_receive {:fixture_route_cancelled, ^model_id}, @event_timeout
+    assert_receive {:fixture_route_cancelled, ^model_id}
     refute_receive {:fixture_route_cancelled, ^model_id}, 200
 
     assert Enum.any?(Session.messages(session), fn
@@ -315,13 +313,13 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     session = start_route_session(ctx)
     assert :ok = Session.send_prompt(session, "first")
     _first_request = assert_request(ctx.model_id)
-    assert_receive {:agent_event, ^session, {:text_delta, "first"}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:text_delta, "first"}}
     await_turn_complete()
 
     :ok = InferenceRouteRegistry.unregister_source(ctx.registry, @source)
 
     assert :ok = Session.send_prompt(session, "second")
-    assert_receive {:agent_event, ^session, {:error, message}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:error, message}}
     assert message =~ "no extension provides it"
     refute_received {:fixture_route_request, _model, _request}
     assert is_binary(Session.session_id(session))
@@ -339,16 +337,14 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     assert is_pid(provider)
     Process.exit(provider, :kill)
 
-    assert_receive {:agent_event, ^session,
-                    {:error, "Agent provider crashed. Retrying in " <> _}},
-                   @event_timeout
+    assert_receive {:agent_event, ^session, {:error, "Agent provider crashed. Retrying in " <> _}}
 
     {_timer_ref, token} = ProviderLifecycle.retry_timer(:sys.get_state(session).provider)
     :ok = InferenceRouteRegistry.unregister_source(ctx.registry, @source)
     send(session, {:start_provider, token})
 
     explanation = InferenceRouteRegistry.unregistered_message(ctx.route_id)
-    assert_receive {:agent_event, ^session, {:error, ^explanation}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:error, ^explanation}}
 
     snapshot = Session.editor_snapshot(session)
     assert snapshot.error == explanation
@@ -400,8 +396,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
           pending = :gen_server.send_request(session, request)
 
           assert_receive {:trace, ^session, :send, {:"$gen_call", _, {:preview_prefix, _, _}},
-                          ^provider},
-                         @event_timeout
+                          ^provider}
 
           assert {:ok, reporter} =
                    InferenceRouteRegistry.register(ctx.registry, entry.spec, config: entry.config)
@@ -419,7 +414,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
           :ok = :sys.resume(provider)
         end
 
-      assert {:reply, {:error, message}} = :gen_server.receive_response(pending, @event_timeout)
+      assert {:reply, {:error, message}} = :gen_server.receive_response(pending, wait_timeout())
       assert is_binary(message) and message =~ "refresh"
       assert Session.model_selection(session) == selection
       assert {:ok, saved_after} = SessionStore.load(session_id, store_dir)
@@ -430,7 +425,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
       assert {:reply, result} =
                :gen_server.receive_response(
                  :gen_server.send_request(session, request),
-                 @event_timeout
+                 wait_timeout()
                )
 
       assert result == :ok or match?({:ok, _}, result)
@@ -442,4 +437,6 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     do: {:set_model, "#{ctx.route_id}:#{ctx.second_model_id}"}
 
   defp model_change_request(:cycle_model, _ctx), do: :cycle_model
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

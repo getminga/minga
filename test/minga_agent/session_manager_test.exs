@@ -430,8 +430,7 @@ defmodule MingaAgent.SessionManagerTest do
       assert :ok = SessionManager.stop_session_by_pid(manager, pid)
 
       assert_receive {:minga_event, :agent_session_stopped,
-                      %SessionStoppedEvent{session_id: ^session_id, pid: ^pid, reason: :shutdown}},
-                     1_000
+                      %SessionStoppedEvent{session_id: ^session_id, pid: ^pid, reason: :shutdown}}
     end
 
     test "stopping a live session reserves its ID until registered effects exit", %{
@@ -466,13 +465,13 @@ defmodule MingaAgent.SessionManagerTest do
       worker_ref = Process.monitor(worker_pid)
 
       assert :ok = SessionManager.stop_session_by_pid(manager, session_pid)
-      assert_receive {:DOWN, ^provider_ref, :process, ^provider_pid, _reason}, 1_000
+      assert_receive {:DOWN, ^provider_ref, :process, ^provider_pid, _reason}
 
       assert {:error, :restart_pending} =
                SessionManager.start_session(manager, session_id: session_id)
 
       send(worker_pid, :stop)
-      assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :normal}, 1_000
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :normal}
       :sys.get_state(manager)
 
       assert {:error, :not_found} = SessionManager.get_session(manager, session_id)
@@ -552,16 +551,15 @@ defmodule MingaAgent.SessionManagerTest do
       send(worker_pid, :stop)
 
       assert_receive {
-                       :minga_event,
-                       :agent_session_restarted,
-                       %SessionRestartedEvent{
-                         session_id: ^session_id,
-                         old_pid: ^session_pid,
-                         new_pid: new_pid,
-                         reason: :killed
-                       }
-                     },
-                     3_000
+        :minga_event,
+        :agent_session_restarted,
+        %SessionRestartedEvent{
+          session_id: ^session_id,
+          old_pid: ^session_pid,
+          new_pid: new_pid,
+          reason: :killed
+        }
+      }
 
       assert {:ok, ^new_pid} = SessionManager.get_session(manager, session_id)
     end
@@ -624,14 +622,13 @@ defmodule MingaAgent.SessionManagerTest do
       refute_receive {:minga_event, :agent_session_restarted, _event}, 20
 
       send(worker_pid, :stop)
-      assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :normal}, 1_000
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :normal}
 
       assert_receive {
-                       :minga_event,
-                       :agent_session_restarted,
-                       %SessionRestartedEvent{session_id: ^session_id, new_pid: new_pid}
-                     },
-                     3_000
+        :minga_event,
+        :agent_session_restarted,
+        %SessionRestartedEvent{session_id: ^session_id, new_pid: new_pid}
+      }
 
       assert {:ok, ^new_pid} = SessionManager.get_session(manager, session_id)
     end
@@ -677,7 +674,7 @@ defmodule MingaAgent.SessionManagerTest do
 
       provider_ref = Process.monitor(provider_pid)
       send(provider_pid, :stop)
-      assert_receive {:DOWN, ^provider_ref, :process, ^provider_pid, :normal}, 1_000
+      assert_receive {:DOWN, ^provider_ref, :process, ^provider_pid, :normal}
       :sys.get_state(manager)
 
       assert {:error, :not_found} = SessionManager.get_session(manager, session_id)
@@ -798,16 +795,15 @@ defmodule MingaAgent.SessionManagerTest do
       new_pid = crash_and_wait_for_restart(manager, session_id, pid)
 
       assert_receive {
-                       :minga_event,
-                       :agent_session_restarted,
-                       %SessionRestartedEvent{
-                         session_id: ^session_id,
-                         old_pid: ^pid,
-                         new_pid: ^new_pid,
-                         reason: :killed
-                       }
-                     },
-                     1000
+        :minga_event,
+        :agent_session_restarted,
+        %SessionRestartedEvent{
+          session_id: ^session_id,
+          old_pid: ^pid,
+          new_pid: ^new_pid,
+          reason: :killed
+        }
+      }
 
       assert {:ok, ^new_pid} = SessionManager.get_session(manager, session_id)
       assert {:ok, ^session_id} = SessionManager.session_id_for_pid(manager, new_pid)
@@ -859,7 +855,7 @@ defmodule MingaAgent.SessionManagerTest do
       end
 
       unless prompt_recorded?.() do
-        assert_receive {:agent_event, session_pid, :messages_changed}, 1_000
+        assert_receive {:agent_event, session_pid, :messages_changed}
         assert session_pid == handle.pid
       end
 
@@ -870,16 +866,15 @@ defmodule MingaAgent.SessionManagerTest do
       new_pid = crash_and_wait_for_restart(manager, session_id, old_pid)
 
       assert_receive {
-                       :minga_event,
-                       :agent_session_restarted,
-                       %SessionRestartedEvent{
-                         session_id: ^session_id,
-                         old_pid: ^old_pid,
-                         new_pid: ^new_pid,
-                         reason: :killed
-                       }
-                     },
-                     1000
+        :minga_event,
+        :agent_session_restarted,
+        %SessionRestartedEvent{
+          session_id: ^session_id,
+          old_pid: ^old_pid,
+          new_pid: ^new_pid,
+          reason: :killed
+        }
+      }
 
       [updated_handle] = SessionManager.list_background_subagents(manager, nil)
       assert updated_handle.session_id == handle.session_id
@@ -904,11 +899,10 @@ defmodule MingaAgent.SessionManagerTest do
     send(pid, {:timeout, timer_ref, :idle_gc})
 
     assert_receive {
-                     :minga_event,
-                     :agent_session_stopped,
-                     %SessionStoppedEvent{session_id: ^session_id, pid: ^pid, reason: :normal}
-                   },
-                   5_000
+      :minga_event,
+      :agent_session_stopped,
+      %SessionStoppedEvent{session_id: ^session_id, pid: ^pid, reason: :normal}
+    }
 
     assert {:error, :not_found} = SessionManager.get_session(manager, session_id)
 
@@ -935,30 +929,28 @@ defmodule MingaAgent.SessionManagerTest do
     first_restart = crash_and_wait_for_restart(manager, session_id, pid)
 
     assert_receive {
-                     :minga_event,
-                     :agent_session_restarted,
-                     %SessionRestartedEvent{
-                       session_id: ^session_id,
-                       old_pid: ^pid,
-                       new_pid: ^first_restart,
-                       reason: :killed
-                     }
-                   },
-                   1000
+      :minga_event,
+      :agent_session_restarted,
+      %SessionRestartedEvent{
+        session_id: ^session_id,
+        old_pid: ^pid,
+        new_pid: ^first_restart,
+        reason: :killed
+      }
+    }
 
     second_restart = crash_and_wait_for_restart(manager, session_id, first_restart)
 
     assert_receive {
-                     :minga_event,
-                     :agent_session_restarted,
-                     %SessionRestartedEvent{
-                       session_id: ^session_id,
-                       old_pid: ^first_restart,
-                       new_pid: ^second_restart,
-                       reason: :killed
-                     }
-                   },
-                   1000
+      :minga_event,
+      :agent_session_restarted,
+      %SessionRestartedEvent{
+        session_id: ^session_id,
+        old_pid: ^first_restart,
+        new_pid: ^second_restart,
+        reason: :killed
+      }
+    }
 
     provider_pid = Session.get_provider(second_restart)
     provider_ref = Process.monitor(provider_pid)
@@ -983,15 +975,14 @@ defmodule MingaAgent.SessionManagerTest do
     crash_session(manager, second_restart)
 
     assert_receive {
-                     :minga_event,
-                     :agent_session_stopped,
-                     %SessionStoppedEvent{
-                       session_id: ^session_id,
-                       pid: ^second_restart,
-                       reason: {:restart_exhausted, :killed}
-                     }
-                   },
-                   1000
+      :minga_event,
+      :agent_session_stopped,
+      %SessionStoppedEvent{
+        session_id: ^session_id,
+        pid: ^second_restart,
+        reason: {:restart_exhausted, :killed}
+      }
+    }
 
     refute_receive {:minga_event, :agent_session_restarted,
                     %SessionRestartedEvent{session_id: ^session_id}},
@@ -1001,8 +992,8 @@ defmodule MingaAgent.SessionManagerTest do
              SessionManager.start_session(manager, session_id: session_id)
 
     send(worker_pid, :stop)
-    assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :normal}, 1_000
-    assert_receive {:DOWN, ^provider_ref, :process, ^provider_pid, _reason}, 1_000
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :normal}
+    assert_receive {:DOWN, ^provider_ref, :process, ^provider_pid, _reason}
     :sys.get_state(manager)
 
     assert {:error, :not_found} = SessionManager.get_session(manager, session_id)
@@ -1024,16 +1015,15 @@ defmodule MingaAgent.SessionManagerTest do
     first_restart = crash_and_wait_for_restart(manager, session_id, pid)
 
     assert_receive {
-                     :minga_event,
-                     :agent_session_restarted,
-                     %SessionRestartedEvent{
-                       session_id: ^session_id,
-                       old_pid: ^pid,
-                       new_pid: ^first_restart,
-                       reason: :killed
-                     }
-                   },
-                   1000
+      :minga_event,
+      :agent_session_restarted,
+      %SessionRestartedEvent{
+        session_id: ^session_id,
+        old_pid: ^pid,
+        new_pid: ^first_restart,
+        reason: :killed
+      }
+    }
 
     # Move the restart clock past the one-millisecond window.
     :atomics.add(clock, 1, 2)
@@ -1041,16 +1031,15 @@ defmodule MingaAgent.SessionManagerTest do
     second_restart = crash_and_wait_for_restart(manager, session_id, first_restart)
 
     assert_receive {
-                     :minga_event,
-                     :agent_session_restarted,
-                     %SessionRestartedEvent{
-                       session_id: ^session_id,
-                       old_pid: ^first_restart,
-                       new_pid: ^second_restart,
-                       reason: :killed
-                     }
-                   },
-                   1000
+      :minga_event,
+      :agent_session_restarted,
+      %SessionRestartedEvent{
+        session_id: ^session_id,
+        old_pid: ^first_restart,
+        new_pid: ^second_restart,
+        reason: :killed
+      }
+    }
   end
 
   test "managed restarts restore persisted state before broadcasting", %{manager: manager} do
@@ -1105,15 +1094,14 @@ defmodule MingaAgent.SessionManagerTest do
     new_pid = crash_and_wait_for_restart(manager, session_id, pid)
 
     assert_receive {
-                     :minga_event,
-                     :agent_session_restarted,
-                     %SessionRestartedEvent{
-                       session_id: ^session_id,
-                       old_pid: ^pid,
-                       new_pid: ^new_pid
-                     }
-                   },
-                   1000
+      :minga_event,
+      :agent_session_restarted,
+      %SessionRestartedEvent{
+        session_id: ^session_id,
+        old_pid: ^pid,
+        new_pid: ^new_pid
+      }
+    }
 
     assert Enum.any?(MingaAgent.Session.messages(new_pid), fn
              {:user, "restored"} -> true
@@ -1176,15 +1164,14 @@ defmodule MingaAgent.SessionManagerTest do
     new_pid = crash_and_wait_for_restart(manager, loaded_id, old_pid)
 
     assert_receive {
-                     :minga_event,
-                     :agent_session_restarted,
-                     %SessionRestartedEvent{
-                       session_id: ^loaded_id,
-                       old_pid: ^old_pid,
-                       new_pid: ^new_pid
-                     }
-                   },
-                   1_000
+      :minga_event,
+      :agent_session_restarted,
+      %SessionRestartedEvent{
+        session_id: ^loaded_id,
+        old_pid: ^old_pid,
+        new_pid: ^new_pid
+      }
+    }
 
     assert :sys.get_state(new_pid).continuation.messages == messages
   end
@@ -1267,7 +1254,7 @@ defmodule MingaAgent.SessionManagerTest do
         {:error, :provider_not_ready}}}
     )
 
-    assert_receive {:agent_event, ^pid, :messages_changed}, 1_000
+    assert_receive {:agent_event, ^pid, :messages_changed}
     assert Enum.any?(Session.messages(pid), &match?({:user, "retry this startup prompt"}, &1))
 
     refute Enum.any?(Session.messages(pid), fn
@@ -1418,15 +1405,14 @@ defmodule MingaAgent.SessionManagerTest do
         new_pid = crash_and_wait_for_restart(manager, session_id, pid)
 
         assert_receive {
-                         :minga_event,
-                         :agent_session_restarted,
-                         %SessionRestartedEvent{
-                           session_id: ^session_id,
-                           old_pid: ^pid,
-                           new_pid: ^new_pid
-                         }
-                       },
-                       1000
+          :minga_event,
+          :agent_session_restarted,
+          %SessionRestartedEvent{
+            session_id: ^session_id,
+            old_pid: ^pid,
+            new_pid: ^new_pid
+          }
+        }
 
         :sys.get_state(new_pid)
 
@@ -1488,7 +1474,7 @@ defmodule MingaAgent.SessionManagerTest do
 
     ref = Process.monitor(pid)
     Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 1_000
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
     :ok
   end
 

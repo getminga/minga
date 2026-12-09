@@ -197,8 +197,7 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
 
     if snapshot.rebuilding? do
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^path}},
-                     5_000
+                      %Minga.Events.ProjectRebuiltEvent{root: ^path}}
     end
 
     _ = :sys.get_state(Project)

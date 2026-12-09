@@ -41,7 +41,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       feed(pid, id, "hello\n")
       FakeCommand.emit(pid, id, {:exit_status, 0})
 
-      assert {:settled, {:ok, output}, {:completed, 0}} = Task.await(caller)
+      assert {:settled, {:ok, output}, {:completed, 0}} = Task.await(caller, wait_timeout())
       assert output =~ "hello"
       assert_received {:job_started, "job-1", @epoch}
       assert_received {:job_settled, "job-1", @epoch, :completed, 0, %{preview: preview}}
@@ -54,7 +54,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       feed(pid, id, "PASS\n")
       FakeCommand.emit(pid, id, {:exit_status, 42})
 
-      assert {:settled, {:ok, output}, {:failed, 42}} = Task.await(caller)
+      assert {:settled, {:ok, output}, {:failed, 42}} = Task.await(caller, wait_timeout())
       assert output =~ "PASS"
       assert_received {:job_settled, "job-1", @epoch, :failed, 42, _output}
     end
@@ -74,7 +74,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       FakeCommand.emit(pid, id, :timeout)
 
       assert {:settled, {:error, {:incomplete, :timeout, "started"}}, {:timeout, nil}} =
-               Task.await(caller)
+               Task.await(caller, wait_timeout())
 
       assert_received {:fake_command, ^id, :stopped}
       assert_received {:job_settled, "job-1", @epoch, :timeout, nil, _output}
@@ -144,7 +144,9 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       await_command(id)
 
       assert :ok = JobOwner.cancel(owner, "job-1")
-      assert {:settled, {:error, "job cancelled"}, {:cancelled, nil}} = Task.await(caller)
+
+      assert {:settled, {:error, "job cancelled"}, {:cancelled, nil}} =
+               Task.await(caller, wait_timeout())
     end
 
     test "returns not found for an ended or unknown job", %{owner: owner, id: id} do
@@ -182,7 +184,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       # The threshold timer's message, delivered by the test instead of the clock.
       send(owner, {:auto_background, "job-1"})
 
-      assert {:backgrounded, "job-1"} = Task.await(caller)
+      assert {:backgrounded, "job-1"} = Task.await(caller, wait_timeout())
       assert_receive {:job_backgrounded, "job-1", @epoch}
       assert {:ok, view, _summary} = JobOwner.output(owner, "job-1")
       assert view =~ "started"
@@ -196,7 +198,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
     test "a job that ends before the threshold is never moved", %{owner: owner, id: id} do
       caller = start_foreground(owner, record("job-1", "echo quick"), id)
       FakeCommand.emit(await_command(id), id, {:exit_status, 0})
-      assert {:settled, {:ok, _output}, {:completed, 0}} = Task.await(caller)
+      assert {:settled, {:ok, _output}, {:completed, 0}} = Task.await(caller, wait_timeout())
 
       send(owner, {:auto_background, "job-1"})
       :sys.get_state(owner)
@@ -259,7 +261,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
       assert {:error, :no_input} = JobOwner.send_input(owner, "job-1", "x")
       FakeCommand.emit(pid, id, {:exit_status, 0})
-      assert {:settled, {:ok, _output}, {:completed, 0}} = Task.await(caller)
+      assert {:settled, {:ok, _output}, {:completed, 0}} = Task.await(caller, wait_timeout())
       assert {:error, :job_not_found} = JobOwner.send_input(owner, "job-1", "late")
     end
   end
@@ -297,7 +299,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
         :gen_tcp.listen(port, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
 
       # The owner's prober retries until the port accepts a connection.
-      assert {:running, :ready} = Task.await(waiter, 10_000)
+      assert {:running, :ready} = Task.await(waiter, wait_timeout())
       assert_received {:job_readiness, "job-1", @epoch, :ready}
       :gen_tcp.close(listener)
       assert :ok = JobOwner.cancel(owner, "job-1")
@@ -316,7 +318,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert Task.yield(waiter, 0) == nil
       FakeCommand.emit(pid, id, {:data, "4000\n"})
 
-      assert {:running, :ready} = Task.await(waiter)
+      assert {:running, :ready} = Task.await(waiter, wait_timeout())
       assert_received {:job_readiness, "job-1", @epoch, :ready}
       assert :ok = JobOwner.cancel(owner, "job-1")
     end
@@ -329,7 +331,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       # The readiness timer's message, delivered by the test instead of the clock.
       send(owner, {:readiness_timeout, "job-1"})
 
-      assert {:running, :timed_out} = Task.await(waiter)
+      assert {:running, :timed_out} = Task.await(waiter, wait_timeout())
       assert_received {:job_readiness, "job-1", @epoch, :timed_out}
       refute_received {:job_settled, "job-1", @epoch, _outcome, _code, _output}
       assert {:ok, view, _summary} = JobOwner.output(owner, "job-1")
@@ -345,7 +347,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       feed(pid, id, "boom\n")
       FakeCommand.emit(pid, id, {:exit_status, 3})
 
-      assert {:settled, {:ok, output}, {:failed, 3}} = Task.await(waiter)
+      assert {:settled, {:ok, output}, {:failed, 3}} = Task.await(waiter, wait_timeout())
       assert output =~ "boom"
     end
   end
@@ -363,7 +365,7 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       await_command(foreground_id)
 
       assert :ok = JobOwner.reap_all(owner)
-      assert {:error, :session_terminated} = Task.await(caller)
+      assert {:error, :session_terminated} = Task.await(caller, wait_timeout())
       refute_received {:job_settled, _id, _epoch, _outcome, _code, _output}
 
       # Reaped ids no longer occupy the owner.
@@ -425,4 +427,6 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
     Record.admit(id, @epoch, spec, DateTime.utc_now())
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -84,8 +84,7 @@ defmodule MingaEditor.Input.FileTreeEditingInputTest do
 
   defp receive_outcome(scheduler, request_id, status) do
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %{id: ^request_id}, value: {^status, _payload}} = outcome},
-                   2_000
+                    %Outcome{request: %{id: ^request_id}, value: {^status, _payload}} = outcome}
 
     outcome
   end

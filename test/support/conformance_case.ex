@@ -31,7 +31,7 @@ defmodule Minga.Test.ConformanceCase do
       import Minga.Test.EditorCase
 
       @moduletag :conformance
-      @moduletag timeout: 30_000
+      @moduletag timeout: 60_000
 
       if System.find_executable("nvim") == nil do
         @moduletag skip: "nvim not found; install Neovim to run vim conformance tests"

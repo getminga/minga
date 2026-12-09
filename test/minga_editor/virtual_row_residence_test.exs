@@ -74,7 +74,7 @@ defmodule MingaEditor.VirtualRowResidenceTest do
     ref = HeadlessPort.prepare_await(ctx.port)
     :ok = MingaEditor.render(ctx.editor)
     _ = editor_state(ctx)
-    {:ok, _snapshot} = HeadlessPort.collect_frame(ref, 5_000)
+    {:ok, _snapshot} = HeadlessPort.collect_frame(ref)
     Process.delete({:last_frame_snapshot, ctx.port})
     ctx
   end

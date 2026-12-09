@@ -12,8 +12,6 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.Tools.SandboxPolicy.Access
 
-  @timeout 5_000
-
   setup do
     Minga.Test.SandboxEnabled.use!()
   end
@@ -36,7 +34,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
   defp network(reason \\ "fetch it"), do: %{"network" => true, "reason" => reason}
 
   defp await_card(session) do
-    assert_receive {:agent_event, ^session, {:approval_pending, %Public{} = approval}}, @timeout
+    assert_receive {:agent_event, ^session, {:approval_pending, %Public{} = approval}}
     approval
   end
 
@@ -105,8 +103,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       first = await_card(session)
       assert :ok = Session.respond_to_approval(session, first.target, :approve_rule_session)
 
-      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}},
-                     @timeout
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}}
 
       third = await_card(session)
       assert third.target.tool_call_id == "call-3"
@@ -174,8 +171,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       assert "a" in keys(first)
       assert :ok = Session.respond_to_approval(session, first.target, :approve_rule_project)
 
-      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}},
-                     @timeout
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}}
 
       await_done(session, "shell")
 
@@ -194,8 +190,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       assert :ok = Session.send_prompt(session, "fetch")
 
       assert_receive {:agent_event, ^session,
-                      {:tool_auto_approved, "prefix-call", "shell", :session}},
-                     @timeout
+                      {:tool_auto_approved, "prefix-call", "shell", :session}}
 
       await_done(session, "shell")
     end
@@ -303,8 +298,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       first = await_card(session)
       assert :ok = Session.respond_to_approval(session, first.target, :approve_rule_session)
 
-      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}},
-                     @timeout
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}}
 
       # A card holds the turn while a sandbox setting changes; denying it is allowed under any settings.
       hold = await_card(session)
@@ -341,8 +335,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       first = await_card(session)
       assert :ok = Session.respond_to_approval(session, first.target, :approve_session)
 
-      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}},
-                     @timeout
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}}
 
       hold = await_card(session)
 
@@ -401,8 +394,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       assert first.target.tool_call_id == "call-1"
       assert :ok = Session.respond_to_approval(session, first.target, :approve_session)
 
-      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}},
-                     @timeout
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}}
 
       wider = await_card(session)
       assert wider.target.tool_call_id == "call-3"
@@ -463,8 +455,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       assert :ok = Session.set_tool_trust(session, "shell", :session)
       assert :ok = Session.send_prompt(session, "run")
 
-      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-1", "shell", :session}},
-                     @timeout
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-1", "shell", :session}}
 
       for id <- ["call-2", "call-3"] do
         card = await_card(session)
@@ -486,8 +477,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       assert :ok = Session.set_tool_trust(session, "shell", :session)
       assert :ok = Session.send_prompt(session, "run")
 
-      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-1", "shell", :session}},
-                     @timeout
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-1", "shell", :session}}
 
       hold = await_card(session)
 

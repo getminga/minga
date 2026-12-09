@@ -118,3 +118,4 @@ Minga has project-specific Credo checks in `credo/checks/`. Use `make lint` to r
 | `NoLossyGuiEncoderCheck` | EX9014 | GUI encoders must not silently truncate out-of-range values. |
 | `ExplicitTargetCheck` | EX9015 | Targeted clauses cannot rediscover their subject from active state; GUI activations carry identity, not a list position. |
 | `NoTrueWithCheck` | EX9016 | Rejects new literal `true <-` clauses in `with` without flagging generators in `for`. |
+| `NoShortAssertReceiveTimeoutCheck` | EX9017 | Test files do not pass an `assert_receive` timeout below the suite default. |

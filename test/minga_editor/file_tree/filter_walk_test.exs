@@ -17,7 +17,6 @@ defmodule MingaEditor.FileTree.FilterWalkTest do
   import MingaEditor.RenderPipeline.TestHelpers
 
   @moduletag :tmp_dir
-  @timeout 2_000
 
   test "request is latest-wins and keyed by the expanded tree root", %{tmp_dir: root} do
     tree = root |> FileTree.new() |> FileTree.set_filter("needle")
@@ -36,11 +35,11 @@ defmodule MingaEditor.FileTree.FilterWalkTest do
 
     completed = request(tree, :completed, {:return, result})
     assert FilterWalk.run(completed.effect) == {:ok, result}
-    assert_receive {:file_tree_filter_scan_started, :completed, _worker}, @timeout
+    assert_receive {:file_tree_filter_scan_started, :completed, _worker}
 
     failed = request(tree, :failed, {:error, :unreadable})
     assert FilterWalk.run(failed.effect) == {:error, :unreadable}
-    assert_receive {:file_tree_filter_scan_started, :failed, _worker}, @timeout
+    assert_receive {:file_tree_filter_scan_started, :failed, _worker}
   end
 
   test "cache scanner returns sorted final materialized entries", %{tmp_dir: root} do
@@ -76,7 +75,7 @@ defmodule MingaEditor.FileTree.FilterWalkTest do
       )
 
     older_id = file_tree(state).filter_request.token
-    assert_receive {:file_tree_filter_scan_started, :older, older_worker}, @timeout
+    assert_receive {:file_tree_filter_scan_started, :older, older_worker}
     older_monitor = Process.monitor(older_worker)
 
     latest_result = Result.filesystem(root, "newer", [entry(root, "newer.ex")])
@@ -89,14 +88,13 @@ defmodule MingaEditor.FileTree.FilterWalkTest do
 
     newer_id = file_tree(state).filter_request.token
     assert newer_id != older_id
-    assert_receive {:DOWN, ^older_monitor, :process, ^older_worker, _reason}, @timeout
+    assert_receive {:DOWN, ^older_monitor, :process, ^older_worker, _reason}
 
     assert_receive {:effect_lifecycle,
-                    %Outcome{request: %{id: ^older_id}, value: {:canceled, _reason}} = canceled},
-                   @timeout
+                    %Outcome{request: %{id: ^older_id}, value: {:canceled, _reason}} = canceled}
 
     assert {state, %Outcome{value: {:stale, _reason}}} = FilterWalk.apply(state, canceled)
-    assert_receive {:file_tree_filter_scan_started, :newer, newer_worker}, @timeout
+    assert_receive {:file_tree_filter_scan_started, :newer, newer_worker}
 
     send(newer_worker, {:release_file_tree_filter_scan, :newer, {:return, latest_result}})
     outcome = receive_outcome(scheduler, newer_id, :completed)
@@ -123,7 +121,7 @@ defmodule MingaEditor.FileTree.FilterWalkTest do
       )
 
     broken_id = file_tree(state).filter_request.token
-    assert_receive {:file_tree_filter_scan_started, :broken, _worker}, @timeout
+    assert_receive {:file_tree_filter_scan_started, :broken, _worker}
     broken = receive_outcome(scheduler, broken_id, :failed)
     assert broken.value == {:failed, :unreadable}
     assert :ok = EffectScheduler.claim(scheduler, broken)
@@ -141,7 +139,7 @@ defmodule MingaEditor.FileTree.FilterWalkTest do
       )
 
     fixed_id = file_tree(state).filter_request.token
-    assert_receive {:file_tree_filter_scan_started, :fixed, _worker}, @timeout
+    assert_receive {:file_tree_filter_scan_started, :fixed, _worker}
     fixed = receive_outcome(scheduler, fixed_id, :completed)
     assert :ok = EffectScheduler.claim(scheduler, fixed)
 
@@ -192,8 +190,7 @@ defmodule MingaEditor.FileTree.FilterWalkTest do
 
   defp receive_outcome(scheduler, request_id, status) do
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %{id: ^request_id}, value: {^status, _payload}} = outcome},
-                   @timeout
+                    %Outcome{request: %{id: ^request_id}, value: {^status, _payload}} = outcome}
 
     outcome
   end

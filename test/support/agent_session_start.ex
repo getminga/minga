@@ -29,7 +29,10 @@ defmodule Minga.Test.AgentSessionStart do
 
   @doc "Processes follow-up replies until no follow-up request is outstanding."
   @spec settle_follow_ups(EditorState.t(), timeout()) :: EditorState.t()
-  def settle_follow_ups(%EditorState{} = state, timeout \\ 5_000) do
+  def settle_follow_ups(
+        %EditorState{} = state,
+        timeout \\ Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+      ) do
     if map_size(state.agent_connection.session_follow_ups) == 0 do
       state
     else

@@ -10,7 +10,6 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
 
   @source {:extension, :native_mcp_registry_test}
   @moduletag :tmp_dir
-  @receive_timeout 5_000
 
   setup do
     ensure_registry_started()
@@ -120,12 +119,12 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
 
     assert Enum.any?(Native.tools(provider), &(&1.name == "list_mcp_tools"))
     assert {:ok, [_tool]} = GenServer.call(provider, :list_mcp_tools, :infinity)
-    assert_receive {:mcp_transport_started, "ext_tools", transport}, @receive_timeout
+    assert_receive {:mcp_transport_started, "ext_tools", transport}
 
     assert :ok = ServerRegistry.unregister_source(@source)
     :sys.get_state(provider)
 
-    assert_receive {:mcp_transport_stopped, "ext_tools", ^transport}, @receive_timeout
+    assert_receive {:mcp_transport_stopped, "ext_tools", ^transport}
     assert_receive {:agent_provider_event, %Event.SystemMessage{message: message, level: :info}}
     assert message =~ "MCP source extension:native_mcp_registry_test unloaded"
 
@@ -160,14 +159,13 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
     assert {:ok, [_tool]} = GenServer.call(provider, :list_mcp_tools, :infinity)
 
     assert_receive {:mcp_transport_config,
-                    %{name: "early", cwd: ^folder, args: ["scripts/serve.sh"]}},
-                   @receive_timeout
+                    %{name: "early", cwd: ^folder, args: ["scripts/serve.sh"]}}
 
     # A server that arrives while the session runs goes through the same place.
     assert :ok = ServerRegistry.register_many(@source, [early, late])
     :sys.get_state(provider)
     assert {:ok, [_early_tool, _late_tool]} = GenServer.call(provider, :list_mcp_tools, :infinity)
-    assert_receive {:mcp_transport_config, %{name: "late", cwd: ^folder}}, @receive_timeout
+    assert_receive {:mcp_transport_config, %{name: "late", cwd: ^folder}}
   end
 
   defp mcp_tool_def do

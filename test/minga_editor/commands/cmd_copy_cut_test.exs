@@ -63,7 +63,7 @@ defmodule MingaEditor.Commands.CmdCopyCutTest do
 
       assert register_entry(new_state) == {"hello\n", :linewise}
       assert BufferProcess.content(buf) == "hello\nworld\nfoo"
-      assert_receive {:clipboard_written, "hello\n"}, 200
+      assert_receive {:clipboard_written, "hello\n"}
     end
 
     test "copies line at cursor position" do
@@ -75,7 +75,7 @@ defmodule MingaEditor.Commands.CmdCopyCutTest do
 
       assert register_entry(new_state) == {"bbb\n", :linewise}
       assert BufferProcess.content(buf) == "aaa\nbbb\nccc"
-      assert_receive {:clipboard_written, "bbb\n"}, 200
+      assert_receive {:clipboard_written, "bbb\n"}
     end
   end
 
@@ -90,7 +90,7 @@ defmodule MingaEditor.Commands.CmdCopyCutTest do
       assert register_entry(new_state) == {"hello", :charwise}
       assert BufferProcess.content(buf) == "hello world"
       assert new_state.workspace.editing.mode == :normal
-      assert_receive {:clipboard_written, "hello"}, 200
+      assert_receive {:clipboard_written, "hello"}
     end
 
     test "copies linewise selection" do
@@ -124,7 +124,7 @@ defmodule MingaEditor.Commands.CmdCopyCutTest do
 
       assert register_entry(new_state) == {"selected", :charwise}
       assert BufferProcess.content(buf) == "selected text\nsecond line"
-      assert_receive {:clipboard_written, "selected"}, 200
+      assert_receive {:clipboard_written, "selected"}
     end
 
     test "copies linewise selection with cursor above anchor" do
@@ -148,7 +148,7 @@ defmodule MingaEditor.Commands.CmdCopyCutTest do
 
       assert register_entry(new_state) == {"hello\n", :linewise}
       assert BufferProcess.content(buf) == "world\nfoo"
-      assert_receive {:clipboard_written, "hello\n"}, 200
+      assert_receive {:clipboard_written, "hello\n"}
     end
 
     test "cuts line at cursor position" do
@@ -160,7 +160,7 @@ defmodule MingaEditor.Commands.CmdCopyCutTest do
 
       assert register_entry(new_state) == {"bbb\n", :linewise}
       assert BufferProcess.content(buf) == "aaa\nccc"
-      assert_receive {:clipboard_written, "bbb\n"}, 200
+      assert_receive {:clipboard_written, "bbb\n"}
     end
   end
 
@@ -175,7 +175,7 @@ defmodule MingaEditor.Commands.CmdCopyCutTest do
       assert register_entry(new_state) == {"hello", :charwise}
       assert BufferProcess.content(buf) == " world"
       assert new_state.workspace.editing.mode == :normal
-      assert_receive {:clipboard_written, "hello"}, 200
+      assert_receive {:clipboard_written, "hello"}
     end
 
     test "cutting a suffix returns Normal mode to the last surviving grapheme" do
@@ -187,7 +187,7 @@ defmodule MingaEditor.Commands.CmdCopyCutTest do
       assert register_entry(updated) == {"ab", :charwise}
       assert BufferProcess.content(buf) == "猫\r\nnext"
       assert BufferProcess.cursor(buf) == {0, 0}
-      assert_receive {:clipboard_written, "ab"}, 200
+      assert_receive {:clipboard_written, "ab"}
     end
 
     test "deletes linewise selection" do

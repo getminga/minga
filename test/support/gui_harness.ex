@@ -6,8 +6,6 @@ defmodule Minga.Test.GUIHarness do
   @type response :: map()
   @type option :: {:path, String.t()}
 
-  @default_timeout 5_000
-
   @spec start_link([option()]) :: GenServer.on_start()
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts)
@@ -70,7 +68,7 @@ defmodule Minga.Test.GUIHarness do
 
   @spec call!(GenServer.server(), tuple(), String.t()) :: response()
   defp call!(server, request, expected_type) do
-    case GenServer.call(server, request, @default_timeout) do
+    case GenServer.call(server, request, wait_timeout()) do
       {:ok, result} ->
         result
 
@@ -125,7 +123,7 @@ defmodule Minga.Test.GUIHarness do
           other -> raise "GUI harness did not send ready: #{inspect(other)}"
         end
     after
-      @default_timeout -> raise "GUI harness did not become ready"
+      wait_timeout() -> raise "GUI harness did not become ready"
     end
   end
 
@@ -143,4 +141,6 @@ defmodule Minga.Test.GUIHarness do
 
     :ok
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

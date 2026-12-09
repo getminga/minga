@@ -137,8 +137,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
                       operation_ref: ^ref,
                       worker: ^worker,
                       flow_ref: flow_ref
-                    }},
-                   1_000
+                    }}
 
     assert {:error, :invalid_input} =
              Flow.complete_connection(worker, ref, flow_ref, Secret.new(""))
@@ -831,7 +830,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert caller == direct.pid
     assert Session.model_selection(session) == nil
     send(caller, {:finish_apple_probe, {:error, :helper_missing}})
-    assert {:error, message} = Task.await(direct)
+    assert {:error, message} = Task.await(direct, wait_timeout())
     assert message =~ "does not include the Apple Intelligence helper"
     assert target(session) == original
 
@@ -846,7 +845,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert :ok = Session.new_session(session)
     assert target(session) != original
     send(caller, {:finish_apple_probe, {:ok, 4_096}})
-    assert {:error, :stale_target} = Task.await(targeted)
+    assert {:error, :stale_target} = Task.await(targeted, wait_timeout())
     assert Session.model_selection(session) == nil
 
     Process.put(:controlled_apple_selection_probe, true)
@@ -946,7 +945,9 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
       {:agent_event, ^session, {:connection_api_key_saved, _, _, _} = message} ->
         message
     after
-      1_000 -> flunk("timed out waiting for connection event")
+      wait_timeout() -> flunk("timed out waiting for connection event")
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

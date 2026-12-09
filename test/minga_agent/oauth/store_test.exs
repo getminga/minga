@@ -38,7 +38,7 @@ defmodule MingaAgent.OAuth.StoreTest do
         )
       end)
 
-    assert_receive {:refresh_started, worker}, 5_000
+    assert_receive {:refresh_started, worker}
 
     assert {:error, "OAuth credentials are busy. Try again after the current request finishes."} =
              OAuth.write_oauth_file(tokens("new-account-token", nil), target)
@@ -52,7 +52,7 @@ defmodule MingaAgent.OAuth.StoreTest do
     send(worker, :complete_refresh)
 
     assert {:ok, %{source: :oauth_refresh, token: "refreshed-token", oauth_file: ^raw_target}} =
-             Task.await(refresh)
+             Task.await(refresh, wait_timeout())
 
     assert JSON.decode!(File.read!(target))["openai-codex"]["access"] == "refreshed-token"
     assert :ok = OAuth.write_oauth_file(tokens("new-account-token", nil), raw_target)
@@ -152,7 +152,9 @@ defmodule MingaAgent.OAuth.StoreTest do
           "expires_in" => 3600
         })
     after
-      10_000 -> raise "timeout waiting for concurrent credential operation"
+      wait_timeout() -> raise "timeout waiting for concurrent credential operation"
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

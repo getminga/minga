@@ -98,7 +98,7 @@ defmodule Minga.Chaos.EditorFuzzerTest do
     # before we wait for the frame. Without this barrier, collect_frame
     # races against the editor's scheduling on slow CI.
     try do
-      GenServer.call(editor, :api_mode, 5_000)
+      GenServer.call(editor, :api_mode, wait_timeout())
     catch
       :exit, _ -> :ok
     end
@@ -422,4 +422,6 @@ defmodule Minga.Chaos.EditorFuzzerTest do
       0 -> :ok
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -1602,7 +1602,7 @@ defmodule Minga.Test.Storyboard.Session do
     receive do
       {:storyboard_child_relay, ^parent} -> :ok
     after
-      5_000 -> raise ExUnit.AssertionError, message: "the child relay did not subscribe"
+      wait_timeout() -> raise ExUnit.AssertionError, message: "the child relay did not subscribe"
     end
   end
 
@@ -1633,7 +1633,7 @@ defmodule Minga.Test.Storyboard.Session do
         raise ExUnit.AssertionError,
           message: "Fixture subagent #{outcome}: #{inspect(answer)}"
     after
-      15_000 ->
+      wait_timeout() ->
         raise ExUnit.AssertionError,
           message: "No subagent reported: #{inspect(MingaAgent.Session.messages(parent))}"
     end
@@ -3127,4 +3127,6 @@ defmodule Minga.Test.Storyboard.Session do
     do:
       {:gui_action,
        {:agent_queue_action, {queue.workspace_id, queue.record_id}, action, row, removed}}
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -362,7 +362,7 @@ defmodule MingaEditor.Agent.SlashCommandTest do
             SlashCommand.completion_candidates(mock_state(session: session), "model gpt")
           end)
 
-        assert Task.await(task, 1_000) == []
+        assert Task.await(task, wait_timeout()) == []
       after
         :sys.resume(session)
       end
@@ -856,4 +856,6 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       assert {:ok, ^state} = SlashCommand.execute(state, "/continue")
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

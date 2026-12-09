@@ -22,7 +22,7 @@ defmodule Minga.Platform.Stub do
         receive do
           :finish_trash -> result
         after
-          3_000 -> {:error, "test did not release trash worker"}
+          wait_timeout() -> {:error, "test did not release trash worker"}
         end
 
       result ->
@@ -93,4 +93,6 @@ defmodule Minga.Platform.Stub do
     Process.put(@key, result)
     :ok
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

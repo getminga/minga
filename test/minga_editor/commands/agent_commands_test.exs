@@ -461,8 +461,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       assert_receive {:effect_result, ^scheduler,
                       %Outcome{
                         request: %{effect: %MingaEditor.Agent.ConnectionAction{intent: :retry}}
-                      }},
-                     2_000
+                      }}
 
       assert MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui.panel) ==
                "draft prompt"
@@ -503,7 +502,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       |> AgentCommands.input_paste("send me")
       |> AgentCommands.submit_prompt()
 
-      assert_receive {:readiness_session_prompt, _prompt}, 2_000
+      assert_receive {:readiness_session_prompt, _prompt}
     end
 
     test "keeps a draft and reports the published provider error while the route retries" do
@@ -1360,7 +1359,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
       assert :ok = Session.subscribe(session)
       assert :ok = Session.send_prompt(session, "active turn")
-      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}, 1_000
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
       assert_receive {:agent_event, ^session, {:stop_target_changed, {_, _}} = stop_event}
 
       assert {:queued, :steering} = Session.send_prompt(session, "steering note")
@@ -1381,7 +1380,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
       new_state = AgentCommands.scope_ctrl_c(state)
 
-      assert_receive :provider_abort_called, 1_000
+      assert_receive :provider_abort_called
       assert MingaEditor.Agent.PromptBuffer.input_text(new_state.workspace.agent_ui.panel) == ""
       assert Session.get_queued_messages(session) == {["steering note"], ["follow-up note"]}
       assert Session.status(session) == :stopped
@@ -1418,7 +1417,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
         new_state = AgentCommands.scope_ctrl_c(state)
 
-        assert_receive :provider_abort_called, 1_000
+        assert_receive :provider_abort_called
         assert {status, Session.status(session)} == {status, :stopped}
         assert Minga.Editing.mode(new_state) == :normal
       end
@@ -1623,7 +1622,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
         |> Workflow.install_agent_ui(ui)
 
       state = AgentCommands.set_model(state, "missing")
-      assert_receive {:effect_result, ^scheduler, %Outcome{} = outcome}, 1_000
+      assert_receive {:effect_result, ^scheduler, %Outcome{} = outcome}
 
       assert {:noreply, state} =
                MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
@@ -1768,8 +1767,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
       departed = AgentCommands.return_to_editor(pending)
 
-      assert_receive {:effect_result, scheduler, %Outcome{value: {:completed, :ready}} = outcome},
-                     20_000
+      assert_receive {:effect_result, scheduler, %Outcome{value: {:completed, :ready}} = outcome}
 
       assert :ok = EffectScheduler.claim(scheduler, outcome)
 
@@ -1838,8 +1836,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
         )
         |> CatalogStartup.defer({:start, conversation, false, false, nil})
 
-      assert_receive {:effect_result, scheduler, %Outcome{value: {:completed, :ready}} = outcome},
-                     20_000
+      assert_receive {:effect_result, scheduler, %Outcome{value: {:completed, :ready}} = outcome}
 
       assert :ok = EffectScheduler.claim(scheduler, outcome)
       request = outcome.request
@@ -1892,8 +1889,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
         )
         |> CatalogStartup.defer({:start, conversation, false, false, nil})
 
-      assert_receive {:effect_result, scheduler, %Outcome{value: {:completed, :ready}} = outcome},
-                     20_000
+      assert_receive {:effect_result, scheduler, %Outcome{value: {:completed, :ready}} = outcome}
 
       assert :ok = EffectScheduler.claim(scheduler, outcome)
       failure = Outcome.failed(outcome.request, :model_catalog_unavailable)
@@ -2134,7 +2130,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
   end
 
   defp collect_arrival(state, session) do
-    assert_receive {:agent_event, ^session, {:editor_arrival_ready, _, _}} = capture, 5_000
+    assert_receive {:agent_event, ^session, {:editor_arrival_ready, _, _}} = capture
     {:noreply, state} = MingaEditor.handle_info(capture, state)
     state
   end

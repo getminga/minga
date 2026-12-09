@@ -10,8 +10,6 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
 
-  @timeout 5_000
-
   setup do
     Minga.Test.SandboxEnabled.use!()
   end
@@ -53,8 +51,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
       assert :ok = Session.send_prompt(session, "run it")
 
       assert_receive {:agent_event, ^session,
-                      {:approval_pending, %Public{target: %Target{} = target}}},
-                     @timeout
+                      {:approval_pending, %Public{target: %Target{} = target}}}
 
       refute File.exists?(proof)
       assert :ok = Session.respond_to_approval(session, target, :approve)
@@ -82,7 +79,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
 
         assert_receive {:agent_event, ^session,
                         {:approval_pending, %Public{target: %Target{} = target}}},
-                       @timeout,
+                       Application.fetch_env!(:ex_unit, :assert_receive_timeout),
                        "#{name} ran without approval while the sandbox was unavailable"
 
         assert :ok = Session.respond_to_approval(session, target, :reject)
@@ -134,14 +131,14 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
 
       assert :ok = Session.send_prompt(session, "run twice")
 
-      assert_receive {:agent_event, ^session, {:warning, warning}}, @timeout
+      assert_receive {:agent_event, ^session, {:warning, warning}}
       assert warning =~ "running without the sandbox"
       assert warning =~ "agent_sandbox_fail_if_unavailable"
 
-      assert_receive {:minga_event, :log_message, %{text: ^warning}}, @timeout
+      assert_receive {:minga_event, :log_message, %{text: ^warning}}
 
-      assert_receive {:agent_event, ^session, {:tool_ended, %{name: "shell"}}}, @timeout
-      assert_receive {:agent_event, ^session, {:tool_ended, %{name: "shell"}}}, @timeout
+      assert_receive {:agent_event, ^session, {:tool_ended, %{name: "shell"}}}
+      assert_receive {:agent_event, ^session, {:tool_ended, %{name: "shell"}}}
       await_idle(session)
 
       refute_received {:agent_event, ^session, {:warning, _}}
@@ -234,7 +231,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
 
       assert_receive {:agent_event, ^session,
                       {:approval_pending, %Public{target: %Target{} = target}}},
-                     @timeout,
+                     Application.fetch_env!(:ex_unit, :assert_receive_timeout),
                      "an excluded command ran without approval"
 
       refute_received {:agent_event, ^session, {:warning, _}}

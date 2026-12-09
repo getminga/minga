@@ -31,8 +31,7 @@ defmodule MingaEditor.FileTree.ProjectCacheTest do
     :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["lib/app.ex"]})
 
     assert_receive {:minga_event, :project_rebuilt,
-                    %Minga.Events.ProjectRebuiltEvent{root: ^project}},
-                   1_000
+                    %Minga.Events.ProjectRebuiltEvent{root: ^project}}
 
     assert %Snapshot{
              root: ^project,

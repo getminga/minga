@@ -48,8 +48,7 @@ defmodule MingaEditor.Commands.ProjectTest do
     assert canonical_root in Project.known_projects()
 
     assert_receive {:minga_event, :project_rebuilt,
-                    %Minga.Events.ProjectRebuiltEvent{root: ^canonical_root}},
-                   5_000
+                    %Minga.Events.ProjectRebuiltEvent{root: ^canonical_root}}
 
     refute_receive {:minga_event, :project_rebuilt,
                     %Minga.Events.ProjectRebuiltEvent{root: ^canonical_root}},

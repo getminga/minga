@@ -345,7 +345,7 @@ defmodule MingaEditor.FileChangeTest do
 
     send(watcher, {:file_event, nil, {project_file, [:created]}})
     :sys.get_state(watcher)
-    assert_receive {:file_changed_on_disk, ^project_file}, 500
+    assert_receive {:file_changed_on_disk, ^project_file}
   end
 
   defp atomic_replace(path, content) do

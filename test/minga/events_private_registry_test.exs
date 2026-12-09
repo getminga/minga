@@ -14,8 +14,7 @@ defmodule Minga.EventsPrivateRegistryTest do
     )
 
     assert_receive {:minga_event, :buffer_saved,
-                    %Events.BufferEvent{buffer: pid, path: "/private.ex"}},
-                   500
+                    %Events.BufferEvent{buffer: pid, path: "/private.ex"}}
 
     assert pid == self()
   end

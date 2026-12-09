@@ -332,8 +332,8 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     gap = pause_deferred_review(ctx)
     send(ctx.editor, {:minga_input, {:gui_action, review_decision_action(ctx, "y")}})
-    assert_receive {^gap, {:ok, between}}, 2_000
-    assert_receive {:review_before_refresh, ^gap, false}, 2_000
+    assert_receive {^gap, {:ok, between}}
+    assert_receive {:review_before_refresh, ^gap, false}
     assert TaskReviewWorkflow.pending?(between)
 
     send(ctx.editor, {:continue_review_refresh, gap})
@@ -1553,7 +1553,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
         receive do
           {:continue_review_refresh, ^gate} -> :done
         after
-          2_000 -> exit(:missing_review_refresh_release)
+          wait_timeout() -> exit(:missing_review_refresh_release)
         end
 
       step, _event, _name ->
@@ -1602,4 +1602,6 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
         active_window_buffer(ctx)
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

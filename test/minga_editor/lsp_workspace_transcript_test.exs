@@ -18,8 +18,6 @@ defmodule MingaEditor.LspWorkspaceTranscriptTest do
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
-  @ready_timeout 10_000
-
   test "rename preserves synchronization and exact emoji positions in all negotiated encodings" do
     diagnostics =
       start_supervised!(
@@ -77,10 +75,10 @@ defmodule MingaEditor.LspWorkspaceTranscriptTest do
       state = editor_state(buffer)
       state = MingaEditor.LspActions.rename(state, "bar")
 
-      assert_receive {:lsp_response, ref, {:ok, workspace_edit}}, @ready_timeout
+      assert_receive {:lsp_response, ref, {:ok, workspace_edit}}
 
       transcript_ref = Client.request(client, "mock/transcript", %{"includeBytes" => true})
-      assert_receive {:lsp_response, ^transcript_ref, {:ok, transcript}}, @ready_timeout
+      assert_receive {:lsp_response, ^transcript_ref, {:ok, transcript}}
 
       assert Enum.map(transcript["events"], & &1["method"]) == [
                "textDocument/didOpen",
@@ -135,8 +133,7 @@ defmodule MingaEditor.LspWorkspaceTranscriptTest do
         uri = "file://#{root}"
 
         assert_receive {:minga_event, :lsp_status_changed,
-                        %Minga.Events.LspStatusEvent{name: :mock_lsp, uri: ^uri, status: :ready}},
-                       @ready_timeout
+                        %Minga.Events.LspStatusEvent{name: :mock_lsp, uri: ^uri, status: :ready}}
     end
   end
 

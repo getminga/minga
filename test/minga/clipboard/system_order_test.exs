@@ -5,7 +5,7 @@ defmodule Minga.Clipboard.SystemOrderTest do
   alias Minga.Clipboard.System, as: ClipboardSystem
 
   @moduletag :tmp_dir
-  @moduletag timeout: 20_000
+  @moduletag timeout: 60_000
 
   test "a timed-out writer cannot leave a descendant able to overwrite the next copy", %{
     tmp_dir: dir
@@ -47,7 +47,7 @@ defmodule Minga.Clipboard.SystemOrderTest do
       if runnable?(ps, child), do: System.cmd("/bin/kill", ["-KILL", child])
     end)
 
-    assert Task.await(old, 10_000) == {:error, :timeout}
+    assert Task.await(old, wait_timeout()) == {:error, :timeout}
     refute runnable?(ps, child), "the held writer survived timeout and can still commit OLDER"
     assert File.read!(board) == "PREVIOUS"
 
@@ -68,4 +68,6 @@ defmodule Minga.Clipboard.SystemOrderTest do
     File.chmod!(path, 0o755)
     path
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

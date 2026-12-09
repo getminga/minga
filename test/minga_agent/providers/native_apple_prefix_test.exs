@@ -64,7 +64,7 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
 
     case GenServer.call(pid, {:preview_prefix, token, operation}) do
       {:pending, ^token} ->
-        assert_receive {:prefix_preview_ready, ^token, reply}, 2_000
+        assert_receive {:prefix_preview_ready, ^token, reply}
         reply
 
       reply ->

@@ -79,15 +79,13 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
       assert :ok = Session.send_prompt(session, "Read the source in the selected checkout")
 
       assert_receive {:agent_event, ^session,
-                      {:approval_pending, %Public{target: %Target{} = target}}},
-                     5_000
+                      {:approval_pending, %Public{target: %Target{} = target}}}
 
       assert :ok = Session.respond_to_approval(session, target, @decision)
 
       assert_receive {:agent_event, ^session,
                       {:approval_pending,
-                       %Public{name: "shell", target: shell_target, preview: preview}}},
-                     5_000
+                       %Public{name: "shell", target: shell_target, preview: preview}}}
 
       expected_root = if @decision == :approve, do: context.sibling, else: context.project
       assert "cwd: #{expected_root}" in preview.lines
@@ -130,8 +128,7 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
     assert :ok = Session.send_prompt(session, "Refresh the worktree and read it")
 
     assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{target: %Target{} = target}}},
-                   5_000
+                    {:approval_pending, %Public{target: %Target{} = target}}}
 
     GitStub.set_worktrees(context.project, [context.project, context.sibling])
     assert :ok = Session.respond_to_approval(session, target, :approve)
@@ -161,8 +158,7 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
     assert :ok = Session.send_prompt(session, "Select the checkout")
 
     assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{name: "set_worktree", target: target}}},
-                   5_000
+                    {:approval_pending, %Public{name: "set_worktree", target: target}}}
 
     assert :ok = Session.respond_to_approval(session, target, :reject)
     await_done(session, "read_file")
@@ -285,8 +281,7 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
       assert :ok = Session.send_prompt(session, "Select the feature checkout")
 
       assert_receive {:agent_event, ^session,
-                      {:approval_pending, %Public{name: "set_worktree", target: target}}},
-                     5_000
+                      {:approval_pending, %Public{name: "set_worktree", target: target}}}
 
       assert :ok = Session.respond_to_approval(session, target, :approve)
       await_done(session, "set_worktree")
@@ -306,8 +301,7 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
         assert :ok = Session.send_prompt(session, "Return to the original project")
 
         assert_receive {:agent_event, ^session,
-                        {:approval_pending, %Public{name: "set_worktree", target: target}}},
-                       5_000
+                        {:approval_pending, %Public{name: "set_worktree", target: target}}}
 
         assert :ok = Session.respond_to_approval(session, target, :approve)
         await_done(session, "read_file")
@@ -325,7 +319,7 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
   defp restart_session(_context, session, _opts, :provider) do
     old_provider = Session.get_provider(session)
     Process.exit(old_provider, :kill)
-    assert_receive {:agent_event, ^session, {:error, _message}}, 5_000
+    assert_receive {:agent_event, ^session, {:error, _message}}
     assert :ok = Session.restart_provider(session)
     assert Session.get_provider(session) != old_provider
     session

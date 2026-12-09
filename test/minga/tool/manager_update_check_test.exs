@@ -56,7 +56,7 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
       assert Manager.installed?(a, ctx.table)
 
       assert :ok = Manager.install(extra, ctx.server)
-      assert_receive {:minga_event, :tool_install_complete, %{name: ^extra}}, 5_000
+      assert_receive {:minga_event, :tool_install_complete, %{name: ^extra}}
       assert :ok = Manager.uninstall(extra, ctx.server)
 
       Stub.release_scripted(worker_a, {:ok, "2.0.0"})
@@ -262,7 +262,7 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
       :ok = Manager.check_updates(ctx.server)
       worker = await_blocked(a)
       assert :ok = Manager.update(a, ctx.server)
-      assert_receive {:minga_event, :tool_install_complete, %{name: ^a}}, 5_000
+      assert_receive {:minga_event, :tool_install_complete, %{name: ^a}}
       Stub.release_scripted(worker, {:ok, "9.9.9"})
 
       assert %{updates: [], errors: []} = await_complete(1)
@@ -364,20 +364,19 @@ defmodule Minga.Tool.ManagerUpdateCheckTest do
   end
 
   defp await_blocked(name) do
-    assert_receive {:latest_version_blocked, ^name, worker}, 5_000
+    assert_receive {:latest_version_blocked, ^name, worker}
     worker
   end
 
   defp await_any_blocked(names) do
-    assert_receive {:latest_version_blocked, name, worker}, 5_000
+    assert_receive {:latest_version_blocked, name, worker}
     assert name in names
     {name, worker}
   end
 
   defp await_complete(generation) do
     assert_receive {:minga_event, :tool_update_check_complete,
-                    %{generation: ^generation} = payload},
-                   5_000
+                    %{generation: ^generation} = payload}
 
     payload
   end

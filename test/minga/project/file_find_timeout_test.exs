@@ -8,7 +8,7 @@ defmodule Minga.Project.FileFindTimeoutTest do
   alias Minga.Project.FileFind.Worker
 
   @moduletag :tmp_dir
-  @moduletag timeout: 10_000
+  @moduletag timeout: 60_000
 
   test "direct discovery wait times out and cancels its worker", %{tmp_dir: tmp_dir} do
     script = Path.join(tmp_dir, "slow-discovery.sh")

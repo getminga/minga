@@ -668,10 +668,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
       ref = pause_buffer_call(target, {:validate_local_file_navigation, path})
 
       task = Task.async(fn -> keys(ready, "\r") end)
-      assert_receive {:before_focus_commit, ^ref}, 1_000
+      assert_receive {:before_focus_commit, ^ref}
       assert {:ok, _snapshot} = Project.activate(other)
       send(target, {:resume_focus, ref})
-      refused = Task.await(task)
+      refused = Task.await(task, wait_timeout())
 
       assert Conversations.focused_id(refused) == b
       assert refused.workspace.agent_ui.panel.prompt_buffer == draft
@@ -730,14 +730,14 @@ defmodule MingaEditor.FilesystemFindFileTest do
         {proxy, ref} = proxy_project_snapshot(self(), fn -> Buffer.pid_for_path(path) end)
         state = %{ready | interaction: %{ready.interaction | project_server: proxy}}
         task = Task.async(fn -> keys(state, "\r") end)
-        assert_receive {:staged_file, ^ref, buffer}, 1_000
+        assert_receive {:staged_file, ^ref, buffer}
         monitor = Process.monitor(buffer)
         refute_received {:minga_event, :buffer_opened, %Events.BufferEvent{path: ^path}}
 
         prepare_rejected_file(unquote(disposition), buffer)
         assert {:ok, _snapshot} = Project.activate(other)
         send(proxy, {:resume_focus, ref})
-        refused = Task.await(task)
+        refused = Task.await(task, wait_timeout())
 
         assert Conversations.focused_id(refused) == b
         assert refused.workspace.agent_ui.panel.prompt_buffer == draft
@@ -1109,8 +1109,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
                       %Outcome{
                         request:
                           %{effect: %ConversationRestore{key: ^key, last_seen: 41}} = request
-                      } = transport_result},
-                     1_000
+                      } = transport_result}
 
       assert {:ok, driver} = Attachment.start(self(), record, session)
       assert :ok = Attachment.bind(driver, session, nil)
@@ -1974,10 +1973,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
         buffer_ref = pause_buffer_call(target, {:validate_local_file_navigation, path})
         state = %{conversation | interaction: %{conversation.interaction | project_server: proxy}}
         task = Task.async(fn -> BufferRegistry.open_verified_source(state, path, scope, b) end)
-        assert_receive {:before_focus_commit, ^buffer_ref}, 1_000
+        assert_receive {:before_focus_commit, ^buffer_ref}
         :atomics.put(gate, 1, 1)
         send(target, {:resume_focus, buffer_ref})
-        assert_receive {:staged_file, ^snapshot_ref, ^target}, 1_000
+        assert_receive {:staged_file, ^snapshot_ref, ^target}
 
         reason =
           case unquote(change) do
@@ -1993,7 +1992,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
         :atomics.put(gate, 1, 0)
         send(proxy, {:resume_focus, snapshot_ref})
-        assert {:error, ^state, ^reason} = Task.await(task)
+        assert {:error, ^state, ^reason} = Task.await(task, wait_timeout())
         assert Buffer.cursor(target) == {0, 1}
         assert Buffer.content(target) == "dirty target"
       end
@@ -2109,8 +2108,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
     scheduler = state.effect_scheduler
 
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %{effect: %ConversationRestore{}}}} = result,
-                   1_000
+                    %Outcome{request: %{effect: %ConversationRestore{}}}} = result
 
     assert {:noreply, restored} = MingaEditor.handle_info(result, state)
     restored
@@ -2146,15 +2144,15 @@ defmodule MingaEditor.FilesystemFindFileTest do
     buffer_ref = pause_buffer_call(target, {:validate_local_file_navigation, path})
     state = %{ready | interaction: %{ready.interaction | project_server: proxy}}
     task = Task.async(fn -> keys(state, "\r") end)
-    assert_receive {:before_focus_commit, ^buffer_ref}, 1_000
+    assert_receive {:before_focus_commit, ^buffer_ref}
     :atomics.put(gate, 1, 1)
     send(target, {:resume_focus, buffer_ref})
-    assert_receive {:staged_file, ^snapshot_ref, ^target}, 1_000
+    assert_receive {:staged_file, ^snapshot_ref, ^target}
 
     change.()
     :atomics.put(gate, 1, 0)
     send(proxy, {:resume_focus, snapshot_ref})
-    Task.await(task)
+    Task.await(task, wait_timeout())
   end
 
   defp open_project_picker(state), do: state |> keys(" pf") |> finish_project_fetch()
@@ -2226,7 +2224,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
              receive do
                {:resume_focus, ^ref} -> :done
              after
-               2_000 -> state
+               wait_timeout() -> state
              end
 
            state, _event, _process ->
@@ -2496,8 +2494,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
     if snapshot.rebuilding? do
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^path}},
-                     5_000
+                      %Minga.Events.ProjectRebuiltEvent{root: ^path}}
     end
 
     _ = :sys.get_state(Project)
@@ -2517,4 +2514,6 @@ defmodule MingaEditor.FilesystemFindFileTest do
     _ = Project.activate(root)
     :ok
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

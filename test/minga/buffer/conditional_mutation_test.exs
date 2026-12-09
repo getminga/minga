@@ -112,7 +112,7 @@ defmodule Minga.Buffer.ConditionalMutationTest do
       end
 
       for task <- tasks, do: send(task.pid, :commit)
-      results = Enum.map(tasks, &Task.await/1)
+      results = Enum.map(tasks, &Task.await(&1, wait_timeout()))
 
       assert Enum.count(results, &(&1 == :ok)) == 1
       assert Enum.count(results, &(&1 == {:error, :stale_revision})) == 1
@@ -230,7 +230,7 @@ defmodule Minga.Buffer.ConditionalMutationTest do
         :sys.resume(server)
       end
 
-    assert Task.await(pending) == :ok
+    assert Task.await(pending, wait_timeout()) == :ok
     assert Buffer.content_with_version(server) == {"agent", 1}
   end
 
@@ -245,4 +245,6 @@ defmodule Minga.Buffer.ConditionalMutationTest do
       {:error, _reason} = error -> error
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

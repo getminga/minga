@@ -9,7 +9,7 @@ defmodule Minga.Test.TranscriptSyncDriver do
 
   @doc "Handles the outstanding read's replies (and any read a dirty reply sends) until none is out."
   @spec settle(MingaEditor.State.t(), timeout()) :: MingaEditor.State.t()
-  def settle(state, timeout \\ 1_000)
+  def settle(state, timeout \\ Application.fetch_env!(:ex_unit, :assert_receive_timeout))
   def settle(%{agent_connection: %{transcript_sync: nil}} = state, _timeout), do: state
 
   def settle(state, timeout) do

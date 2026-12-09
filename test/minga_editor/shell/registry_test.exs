@@ -165,8 +165,8 @@ defmodule MingaEditor.Shell.RegistryTest do
     send(first_pid, :publish)
     send(second_pid, :publish)
 
-    assert Task.await(first) == :ok
-    assert Task.await(second) == :ok
+    assert Task.await(first, wait_timeout()) == :ok
+    assert Task.await(second, wait_timeout()) == :ok
 
     snapshot = Registry.snapshot()
     assert snapshot.entries.first.source == {:extension, :first}
@@ -199,7 +199,7 @@ defmodule MingaEditor.Shell.RegistryTest do
       end)
 
     Enum.each(pids, &send(&1, :publish))
-    results = Enum.map(tasks, &Task.await/1)
+    results = Enum.map(tasks, &Task.await(&1, wait_timeout()))
 
     assert Enum.count(results, &(&1 == :ok)) == 1
     assert Enum.count(results, &match?({:error, {:duplicate_id, :shared}}, &1)) == 1
@@ -284,8 +284,8 @@ defmodule MingaEditor.Shell.RegistryTest do
       :ok = :sys.resume(registry)
     end
 
-    assert Task.await(cleanup) == :ok
-    assert Task.await(registration) == :ok
+    assert Task.await(cleanup, wait_timeout()) == :ok
+    assert Task.await(registration, wait_timeout()) == :ok
 
     after_calls = Registry.snapshot()
     refute Map.has_key?(after_calls.entries, :remove_me)
@@ -346,7 +346,7 @@ defmodule MingaEditor.Shell.RegistryTest do
       :ok = :sys.resume(registry)
     end
 
-    assert Task.await(unregister) == :ok
+    assert Task.await(unregister, wait_timeout()) == :ok
 
     registration =
       Task.async(fn ->
@@ -376,13 +376,13 @@ defmodule MingaEditor.Shell.RegistryTest do
       :ok = :sys.resume(registry)
     end
 
-    assert Task.await(registration) == :ok
+    assert Task.await(registration, wait_timeout()) == :ok
     new_entry = Registry.get(:reload)
 
     send(reader.pid, {:observe, :new})
     assert_receive {:observation, :new, new_observation}
     assert new_observation == {new_entry, nil, new_entry}
-    assert Task.await(reader) == :ok
+    assert Task.await(reader, wait_timeout()) == :ok
   end
 
   test "readers observe coherent cleanup and reload publication boundaries" do
@@ -429,7 +429,7 @@ defmodule MingaEditor.Shell.RegistryTest do
     assert Enum.find(reload.ordered, &(&1.id == :first)) == reload.entries.first
     send(writer.pid, :reload_observed)
 
-    assert Task.await(writer) == :ok
+    assert Task.await(writer, wait_timeout()) == :ok
   end
 
   test "shell state stash does not restore after shell id is re-registered with a new identity" do
@@ -1326,4 +1326,6 @@ defmodule MingaEditor.Shell.RegistryTest do
       capabilities: [:tui]
     }
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

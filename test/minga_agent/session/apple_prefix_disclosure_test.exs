@@ -110,7 +110,7 @@ defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
         assert is_integer(count_budget) and is_integer(call_timeout) and
                  count_budget < call_timeout
 
-        Task.await(task)
+        Task.await(task, wait_timeout())
       after
         :trace.session_destroy(trace)
       end
@@ -127,4 +127,6 @@ defmodule MingaAgent.Session.ApplePrefixDisclosureTest do
   defp system_messages(session) do
     for {:system, text, _level} <- Session.messages(session), do: text
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

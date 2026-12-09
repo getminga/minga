@@ -43,7 +43,7 @@ defmodule Minga.Extension.AITest do
         hosted_opts |> Keyword.put(:client, client) |> Keyword.put(:reply_to, self())
       )
 
-    assert_receive {:minga_ai, ^ref, {:error, {:provider_error, :boom}}}, 5_000
+    assert_receive {:minga_ai, ^ref, {:error, {:provider_error, :boom}}}
   end
 
   test "stream reports lazy token enumeration errors to reply_to", %{hosted_opts: hosted_opts} do
@@ -55,8 +55,8 @@ defmodule Minga.Extension.AITest do
         hosted_opts |> Keyword.put(:client, client) |> Keyword.put(:reply_to, self())
       )
 
-    assert_receive {:minga_ai, ^ref, {:chunk, "partial"}}, 5_000
-    assert_receive {:minga_ai, ^ref, {:error, {:provider_error, "stream blew up"}}}, 2_000
+    assert_receive {:minga_ai, ^ref, {:chunk, "partial"}}
+    assert_receive {:minga_ai, ^ref, {:error, {:provider_error, "stream blew up"}}}
   end
 
   test "complete maps lazy token enumeration errors to a tagged tuple", %{

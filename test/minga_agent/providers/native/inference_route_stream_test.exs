@@ -167,7 +167,7 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStreamTest do
 
     Process.exit(consumer, :kill)
 
-    assert_receive {:fixture_route_cancelled, ^model_id}, 1_000
+    assert_receive {:fixture_route_cancelled, ^model_id}
     assert_receive {CodeLease, :drained, ^source, ^drain_ref}
     assert leases(source) == []
     refute_receive {:fixture_route_cancelled, ^model_id}, 200
@@ -183,7 +183,7 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStreamTest do
     assert [%StreamChunk{text: "a"}] = Enum.take(response.stream, 1)
     response.cancel.()
 
-    assert_receive {:fixture_route_cancelled, ^model_id}, 1_000
+    assert_receive {:fixture_route_cancelled, ^model_id}
     refute_receive {:fixture_route_cancelled, ^model_id}, 200
     assert leases(ctx.source) == []
   end
@@ -200,7 +200,7 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStreamTest do
             "partial"} =
              ReqLLMAdapter.process_stream(response)
 
-    assert_receive {:fixture_route_cancelled, ^model_id}, 1_000
+    assert_receive {:fixture_route_cancelled, ^model_id}
     assert leases(ctx.source) == []
   end
 end

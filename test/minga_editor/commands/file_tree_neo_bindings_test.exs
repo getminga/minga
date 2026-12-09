@@ -48,7 +48,7 @@ defmodule MingaEditor.Commands.FileTreeNeoBindingsTest do
 
       FileTreeCommands.copy_path(state)
 
-      assert_receive {:clipboard_written, ^path}, 200
+      assert_receive {:clipboard_written, ^path}
     end
   end
 
@@ -131,7 +131,7 @@ defmodule MingaEditor.Commands.FileTreeNeoBindingsTest do
           :ok = :sys.resume(supervisor)
         end
 
-      result = task |> Task.await() |> CopyFixture.complete_copy(:failed)
+      result = task |> Task.await(wait_timeout()) |> CopyFixture.complete_copy(:failed)
 
       assert NoticeWorkflow.message(result) =~ "Mark again to retry"
       assert File.read!(source) == "replacement"
@@ -787,4 +787,6 @@ defmodule MingaEditor.Commands.FileTreeNeoBindingsTest do
       }
     end)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

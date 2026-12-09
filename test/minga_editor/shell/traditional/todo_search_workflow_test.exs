@@ -78,8 +78,7 @@ defmodule MingaEditor.Shell.Traditional.TodoSearchWorkflowTest do
 
     if snapshot.rebuilding? do
       assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^path}},
-                     5_000
+                      %Minga.Events.ProjectRebuiltEvent{root: ^path}}
     end
 
     snapshot

@@ -188,7 +188,7 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
         assert {:reply, _} = :gen_server.check_response(message, request)
         message
     after
-      1_000 -> flunk("the Session did not answer the transcript read")
+      wait_timeout() -> flunk("the Session did not answer the transcript read")
     end
   end
 
@@ -218,4 +218,6 @@ defmodule MingaEditor.Agent.TranscriptSyncTest do
     }
     |> ScopedInputHelpers.mount_conversation(session)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

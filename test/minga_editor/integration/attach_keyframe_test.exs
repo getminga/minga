@@ -105,7 +105,7 @@ defmodule Minga.Integration.AttachKeyframeTest do
     # Headless backend renders synchronously, so a sync barrier guarantees the
     # keyframe batch has been cast to the new client.
     send(ctx.editor, {:minga_input, {:request_keyframe, 0}})
-    _ = GenServer.call(ctx.editor, :api_mode, 15_000)
+    _ = GenServer.call(ctx.editor, :api_mode, wait_timeout())
 
     keyframe_batch = await_keyframe_batch(recorder)
 
@@ -158,7 +158,7 @@ defmodule Minga.Integration.AttachKeyframeTest do
           await_keyframe_batch(recorder)
         end
     after
-      5_000 -> flunk("did not receive a keyframe batch from the attached client")
+      wait_timeout() -> flunk("did not receive a keyframe batch from the attached client")
     end
   end
 
@@ -202,7 +202,7 @@ defmodule Minga.Integration.AttachKeyframeTest do
     {:ok, port} = HeadlessPort.start_link(width: @width, height: @height)
     ref = HeadlessPort.prepare_await(port)
     HeadlessPort.send_commands(port, commands)
-    {:ok, snapshot} = HeadlessPort.collect_frame(ref, 5_000)
+    {:ok, snapshot} = HeadlessPort.collect_frame(ref)
 
     rows =
       Enum.map(snapshot.grid, fn row ->
@@ -236,4 +236,6 @@ defmodule Minga.Integration.AttachKeyframeTest do
     |> Enum.with_index()
     |> Enum.map_join("\n", fn {row, i} -> "  #{i}: #{inspect(row)}" end)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

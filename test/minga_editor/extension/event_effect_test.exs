@@ -21,8 +21,6 @@ defmodule MingaEditor.Extension.EventEffectTest do
   alias MingaEditor.State.Render, as: RenderState
   alias MingaEditor.Test.ExtensionBlockingEventHandler, as: BlockingHandler
 
-  @timeout 2_000
-
   setup do
     registry = unique_name(:callback_registry)
     admission = unique_name(:callback_admission)
@@ -87,10 +85,9 @@ defmodule MingaEditor.Extension.EventEffectTest do
                     %Outcome{
                       value: :running,
                       request: %{id: request_id, effect: %EventEffect{}}
-                    }},
-                   @timeout
+                    }}
 
-    assert_receive {:extension_callback_entered, ^token, worker}, @timeout
+    assert_receive {:extension_callback_entered, ^token, worker}
     refute worker == self()
     send(worker, {:release_extension_callback, token})
 
@@ -119,14 +116,13 @@ defmodule MingaEditor.Extension.EventEffectTest do
     assert {:completed, _} = committed.value
     EffectScheduler.finalize(ctx.scheduler, committed)
 
-    assert_receive {:repository_job_ran, ^root, worker}, @timeout
+    assert_receive {:repository_job_ran, ^root, worker}
     refute worker == self()
 
     scheduler = ctx.scheduler
 
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %{handler: RepositoryJob}} = outcome},
-                   @timeout
+                    %Outcome{request: %{handler: RepositoryJob}} = outcome}
 
     assert :ok = EffectScheduler.claim(scheduler, outcome)
     assert {^state, done} = RepositoryJob.apply(state, outcome)
@@ -163,14 +159,13 @@ defmodule MingaEditor.Extension.EventEffectTest do
              end)
 
     assert ^state = RepositoryJob.submit(state, ctx.source, job)
-    assert_receive {:repository_job_ran, ^root, _worker}, @timeout
+    assert_receive {:repository_job_ran, ^root, _worker}
 
     scheduler = ctx.scheduler
 
     assert_receive {:effect_result, ^scheduler,
                     %Outcome{request: %{handler: RepositoryJob}, value: {:completed, ^root}} =
-                      outcome},
-                   @timeout
+                      outcome}
 
     {changed, _registration} = EditorState.register_buffer(state, replacement, :open)
     assert :ok = EffectScheduler.claim(scheduler, outcome)
@@ -195,8 +190,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
       callback_admission: ctx.code_lease
     )
 
-    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}},
-                   @timeout
+    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}}
 
     outcome = receive_outcome(ctx.scheduler, request_id, :completed)
     assert :ok = EffectScheduler.claim(ctx.scheduler, outcome)
@@ -257,10 +251,9 @@ defmodule MingaEditor.Extension.EventEffectTest do
         callback_admission: ctx.code_lease
       )
 
-    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}},
-                   @timeout
+    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}}
 
-    assert_receive {:extension_callback_entered, ^token, worker}, @timeout
+    assert_receive {:extension_callback_entered, ^token, worker}
 
     rejected =
       EventWorkflow.dispatch(
@@ -289,8 +282,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
         callback_admission: ctx.code_lease
       )
 
-    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}},
-                   @timeout
+    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}}
 
     outcome = receive_outcome(ctx.scheduler, request_id, :completed)
 
@@ -325,8 +317,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
           callback_admission: ctx.code_lease
         )
 
-      assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}},
-                     @timeout
+      assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}}
 
       outcome = receive_outcome(ctx.scheduler, request_id, :completed)
       assert {:completed, %Result{status: :handled, state: ^candidate}} = outcome.value
@@ -355,8 +346,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
           callback_admission: ctx.code_lease
         )
 
-      assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}},
-                     @timeout
+      assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}}
 
       outcome = receive_outcome(ctx.scheduler, request_id, :completed)
 
@@ -394,8 +384,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
                     %Outcome{
                       value: :running,
                       request: %{id: request_id, source: nil, resource: resource}
-                    }},
-                   @timeout
+                    }}
 
     assert resource == {:extension_editor_unload, ctx.source}
     outcome = receive_outcome(ctx.scheduler, request_id, :completed)
@@ -414,7 +403,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
     assert EventEffect.render?(applied)
     EffectScheduler.finalize(ctx.scheduler, applied)
 
-    assert_receive {:extension_source_finalized, ^reply_tag, {:error, [^failure]}}, @timeout
+    assert_receive {:extension_source_finalized, ^reply_tag, {:error, [^failure]}}
   end
 
   test "a callback result cannot overwrite newer Editor state", ctx do
@@ -428,10 +417,9 @@ defmodule MingaEditor.Extension.EventEffectTest do
         callback_admission: ctx.code_lease
       )
 
-    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}},
-                   @timeout
+    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}}
 
-    assert_receive {:extension_callback_entered, ^token, worker}, @timeout
+    assert_receive {:extension_callback_entered, ^token, worker}
     current = EditorState.apply_theme(ctx.state, MingaEditor.UI.Theme.get!(:doom_one))
     refute current == ctx.state
     send(worker, {:release_extension_callback, token})
@@ -457,10 +445,9 @@ defmodule MingaEditor.Extension.EventEffectTest do
         timeout_ms: 500
       )
 
-    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}},
-                   @timeout
+    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}}
 
-    assert_receive {:extension_callback_entered, ^token, _worker}, @timeout
+    assert_receive {:extension_callback_entered, ^token, _worker}
     outcome = receive_outcome(ctx.scheduler, request_id, :failed)
     assert :ok = EffectScheduler.claim(ctx.scheduler, outcome)
 
@@ -490,8 +477,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
       callback_admission: ctx.code_lease
     )
 
-    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}},
-                   @timeout
+    assert_receive {:effect_lifecycle, %Outcome{value: :running, request: %{id: request_id}}}
 
     parent = receive_outcome(ctx.scheduler, request_id, :completed)
     refute EffectScheduler.active?(ctx.scheduler, RepositoryJob)
@@ -527,8 +513,7 @@ defmodule MingaEditor.Extension.EventEffectTest do
 
   defp receive_outcome(scheduler, request_id, status) do
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %{id: ^request_id}, value: {^status, _payload}} = outcome},
-                   @timeout
+                    %Outcome{request: %{id: ^request_id}, value: {^status, _payload}} = outcome}
 
     outcome
   end

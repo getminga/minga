@@ -189,7 +189,7 @@ defmodule Minga.Buffer.MingaWaitTest do
       await_queued(buffer, second.pid)
       :ok = :sys.resume(buffer)
 
-      assert :ok = Task.await(undo)
+      assert :ok = Task.await(undo, wait_timeout())
       assert {:ok, %Receipt{after: "one\nTWO\nthree\n"}} = await_mutation(first)
       assert {:ok, %Receipt{before: "one\nTWO\nthree\n"}} = await_mutation(second)
       assert File.read!(ctx.path) == "one\nTWO\n3\n"
@@ -261,7 +261,7 @@ defmodule Minga.Buffer.MingaWaitTest do
       await_queued_down(buffer, call.pid)
       :ok = :sys.resume(buffer)
 
-      assert :ok = Task.await(save)
+      assert :ok = Task.await(save, wait_timeout())
       assert File.read!(ctx.path) == "ONE\ntwo\nthree\n"
       assert Buffer.content(buffer) == "ONE\ntwo\nthree\n"
     end
@@ -347,4 +347,6 @@ defmodule Minga.Buffer.MingaWaitTest do
     {:ok, 0} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 0)
     buffer
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

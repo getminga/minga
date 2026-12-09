@@ -96,7 +96,7 @@ defmodule MingaEditor.Commands.BufferManagementKillTest do
     send(buffer, {:swap_prepare_result, generation, :ok})
     assert_receive {:swap_prepare, ^buffer, generation, ^path, ""}
     send(buffer, {:swap_prepare_result, generation, :ok})
-    assert :ok = Task.await(save)
+    assert :ok = Task.await(save, wait_timeout())
     assert :ok = Buffer.insert_text(buffer, "unsaved ")
     request_id = request_id()
     assert :ok = WaitRequests.register(buffer, path, request_id, self())
@@ -104,7 +104,7 @@ defmodule MingaEditor.Commands.BufferManagementKillTest do
     close = Task.async(fn -> BufferManagement.execute(state, :force_kill_buffer) end)
     assert_receive {:swap_prepare, ^buffer, generation, ^path, ""}
     send(buffer, {:swap_prepare_result, generation, {:error, :disk_full}})
-    state = Task.await(close)
+    state = Task.await(close, wait_timeout())
 
     assert state.workspace.buffers.active == buffer
     assert NoticeWorkflow.message(state) =~ "Could not discard the buffer's swap: :disk_full"
@@ -115,7 +115,7 @@ defmodule MingaEditor.Commands.BufferManagementKillTest do
     retry = Task.async(fn -> BufferManagement.execute(state, :force_kill_buffer) end)
     assert_receive {:swap_prepare, ^buffer, generation, ^path, ""}
     send(buffer, {:swap_prepare_result, generation, :ok})
-    assert Task.await(retry).workspace.buffers.active == nil
+    assert Task.await(retry, wait_timeout()).workspace.buffers.active == nil
     assert_receive %WaitRequestCompletion{request_id: ^request_id, outcome: {:cancelled, _reason}}
   end
 
@@ -202,4 +202,6 @@ defmodule MingaEditor.Commands.BufferManagementKillTest do
   end
 
   defp request_id, do: "kill-test-#{System.unique_integer([:positive])}"
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

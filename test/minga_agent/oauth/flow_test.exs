@@ -165,12 +165,12 @@ defmodule MingaAgent.OAuth.FlowTest do
       first =
         Task.async(fn -> Flow.run([operation_ref: operation, launch_fun: launch] ++ ports) end)
 
-      assert_receive {:listener_started, socket}, 1_000
+      assert_receive {:listener_started, socket}
       assert {:ok, {{127, 0, 0, 1}, ^port}} = :inet.sockname(socket)
-      assert_receive {:launching, helper, ^port}, 1_000
+      assert_receive {:launching, helper, ^port}
       monitor = Process.monitor(helper)
       send(first.pid, {:connection_cancelled, operation})
-      assert {:error, :cancelled} = Task.await(first, 1_000)
+      assert {:error, :cancelled} = Task.await(first, wait_timeout())
 
       # The test's reservation keeps the port bound, so verify the actual flow socket closed.
       assert {:error, :einval} = :inet.sockname(socket)
@@ -185,11 +185,11 @@ defmodule MingaAgent.OAuth.FlowTest do
       second =
         Task.async(fn -> Flow.run([operation_ref: replacement, launch_fun: launch] ++ ports) end)
 
-      assert_receive {:listener_started, replacement_socket}, 1_000
+      assert_receive {:listener_started, replacement_socket}
       assert {:ok, {{127, 0, 0, 1}, ^port}} = :inet.sockname(replacement_socket)
-      assert_receive {:launching, _helper, ^port}, 1_000
+      assert_receive {:launching, _helper, ^port}
       send(second.pid, {:connection_cancelled, replacement})
-      assert {:error, :cancelled} = Task.await(second, 1_000)
+      assert {:error, :cancelled} = Task.await(second, wait_timeout())
       assert {:error, :einval} = :inet.sockname(replacement_socket)
     end
 
@@ -211,11 +211,11 @@ defmodule MingaAgent.OAuth.FlowTest do
           )
         end)
 
-      assert_receive {:listener_started, socket}, 1_000
+      assert_receive {:listener_started, socket}
       assert {:ok, {{127, 0, 0, 1}, ^fallback_port}} = :inet.sockname(socket)
-      assert_receive {:launching, _helper, ^fallback_port}, 1_000
+      assert_receive {:launching, _helper, ^fallback_port}
       send(flow.pid, {:connection_cancelled, operation})
-      assert {:error, :cancelled} = Task.await(flow, 1_000)
+      assert {:error, :cancelled} = Task.await(flow, wait_timeout())
       assert {:error, :einval} = :inet.sockname(socket)
     end
 
@@ -253,7 +253,7 @@ defmodule MingaAgent.OAuth.FlowTest do
           end
         end)
 
-      assert Task.await(task) == :already_running
+      assert Task.await(task, wait_timeout()) == :already_running
     after
       try do
         Process.unregister(:minga_oauth_flow)
@@ -345,4 +345,6 @@ defmodule MingaAgent.OAuth.FlowTest do
       :ok
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

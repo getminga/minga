@@ -98,8 +98,7 @@ defmodule MingaEditor.Agent.SessionStartTest do
       assert_receive {:effect_result, ^scheduler,
                       %Outcome{
                         request: %{id: ^request, effect: %SlashModelCompletion{session: ^session}}
-                      }},
-                     2_000
+                      }}
     end
   end
 
@@ -231,7 +230,7 @@ defmodule MingaEditor.Agent.SessionStartTest do
       manager = spawn(fn -> receive(do: ({:"$gen_call", _from, _request} -> exit(:crashed))) end)
       opened = state(manager) |> AgentCommands.toggle_agent_split() |> draft("kept")
 
-      assert_receive {:DOWN, _ref, :process, ^manager, :crashed} = down, 1_000
+      assert_receive {:DOWN, _ref, :process, ^manager, :crashed} = down
       assert {:handled, failed} = SessionStart.response(opened, down)
 
       assert {:failed, %StartFailure{message: message, remedy: {:retry, %StartRequest{}}}} =
@@ -252,7 +251,7 @@ defmodule MingaEditor.Agent.SessionStartTest do
       monitor = Process.monitor(session)
       {:handled, settled} = SessionStart.response(failed, late)
 
-      assert_receive {:DOWN, ^monitor, :process, ^session, _reason}, 2_000
+      assert_receive {:DOWN, ^monitor, :process, ^session, _reason}
       refute Conversations.session(settled)
       assert settled.agent_connection.session_starts == %{}
     end
@@ -323,7 +322,7 @@ defmodule MingaEditor.Agent.SessionStartTest do
     receive do
       {[:alias | _ref], _reply} = reply -> reply
     after
-      5_000 -> flunk("expected the session manager's reply")
+      wait_timeout() -> flunk("expected the session manager's reply")
     end
   end
 
@@ -342,7 +341,9 @@ defmodule MingaEditor.Agent.SessionStartTest do
           _starting -> deliver_until_running(state, session)
         end
     after
-      5_000 -> flunk("expected the provider-ready connection broadcast")
+      wait_timeout() -> flunk("expected the provider-ready connection broadcast")
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

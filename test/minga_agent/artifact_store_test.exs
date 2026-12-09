@@ -116,8 +116,8 @@ defmodule MingaAgent.ArtifactStoreTest do
         send(owner, {:captured, FileChange.capture(store, identity, mutation)})
       end)
 
-    assert_receive {:captured, %FileChange{after: %Reference{}}}, 5_000
-    assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}, 5_000
+    assert_receive {:captured, %FileChange{after: %Reference{}}}
+    assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}
     assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
     assert :ok = FileChange.reconcile_delivery(store, identity)
     assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
@@ -885,7 +885,7 @@ defmodule MingaAgent.ArtifactStoreTest do
       assert {:error, :storage_timeout} =
                ArtifactStore.append(store, short_call(capture), "late bytes")
 
-      assert_receive {:stalled, ^quota}, 5_000
+      assert_receive {:stalled, ^quota}
       :atomics.put(stall, 1, 0)
       send(quota, :release)
 
@@ -917,7 +917,7 @@ defmodule MingaAgent.ArtifactStoreTest do
       assert {:error, :storage_timeout} =
                ArtifactStore.finish(store, short_call(capture), :complete)
 
-      assert_receive {:stalled, ^store}, 5_000
+      assert_receive {:stalled, ^store}
       :atomics.put(stall, 1, 0)
       send(store, :release)
       :sys.get_state(store)
@@ -960,15 +960,14 @@ defmodule MingaAgent.ArtifactStoreTest do
     :erlang.trace(caller, true, [:send])
     send(caller, :capture)
 
-    assert_receive {:stalled, ^store}, 5_000
+    assert_receive {:stalled, ^store}
 
     # Cancel is sent after finish has timed out. Let cleanup finish without spending its own bounds.
-    assert_receive {:trace, ^caller, :send, {:"$gen_call", _from, {:cancel, _capture}}, ^store},
-                   5_000
+    assert_receive {:trace, ^caller, :send, {:"$gen_call", _from, {:cancel, _capture}}, ^store}
 
     :atomics.put(stall, 1, 0)
     send(store, :release)
-    assert {:error, :storage_timeout} = Task.await(task)
+    assert {:error, :storage_timeout} = Task.await(task, wait_timeout())
 
     assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
     assert ArtifactQuota.usage(quota) == baseline
@@ -1094,4 +1093,6 @@ defmodule MingaAgent.ArtifactStoreTest do
 
     reference
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

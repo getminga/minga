@@ -35,7 +35,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   defp open_legacy_picker_copy(session, source_id) do
     origin_id = Session.session_id(session)
     request = Session.request_copy_legacy_session(session, source_id, origin_id)
-    assert {:reply, {:ok, copied_id}} = :gen_server.wait_response(request, @event_timeout)
+    assert {:reply, {:ok, copied_id}} = :gen_server.wait_response(request, wait_timeout())
     assert :ok = Session.load_session(session, copied_id, origin_id)
   end
 
@@ -492,7 +492,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                )
 
       assert :ok = Session.send_prompt(session, "keep this wait")
-      assert_receive {:continuation_request, request}, @event_timeout
+      assert_receive {:continuation_request, request}
 
       send_provider_event(session, %Event.ToolApproval{
         tool_call_id: "restore-wait",
@@ -504,8 +504,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       target = Target.new(Session.session_id(session), request.request_id, "restore-wait")
 
       assert_receive {:agent_event, ^session,
-                      {:approval_pending, %Public{target: ^target} = public}},
-                     @event_timeout
+                      {:approval_pending, %Public{target: ^target} = public}}
 
       original_messages = Session.messages(session)
       original_session_id = Session.session_id(session)
@@ -521,10 +520,9 @@ defmodule MingaAgent.SessionPersistenceTest do
       refute_received {:tool_approval_response, "restore-wait", _decision}
       refute_received {:agent_event, ^session, {:approval_resolved, ^target, _resolution}}
       assert :ok = Session.respond_to_approval(session, target, :approve)
-      assert_receive {:tool_approval_response, "restore-wait", :approve}, @event_timeout
+      assert_receive {:tool_approval_response, "restore-wait", :approve}
 
-      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :approve}},
-                     @event_timeout
+      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :approve}}
 
       assert Session.list_tool_trust(session) == %{}
     end
@@ -567,10 +565,10 @@ defmodule MingaAgent.SessionPersistenceTest do
         Session.request_copy_legacy_session(session, "legacy-session", "other-conversation")
 
       assert {:reply, {:error, :stale_session}} =
-               :gen_server.wait_response(request, @event_timeout)
+               :gen_server.wait_response(request, wait_timeout())
 
       request = Session.request_copy_legacy_session(session, "legacy-session", origin)
-      assert {:reply, {:ok, copied_id}} = :gen_server.wait_response(request, @event_timeout)
+      assert {:reply, {:ok, copied_id}} = :gen_server.wait_response(request, wait_timeout())
       assert copied_id not in [origin, "legacy-session"]
       assert {:ok, %{title: "Legacy"}} = SessionStore.load(copied_id, dir)
       assert Session.session_id(session) == origin
@@ -864,10 +862,10 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
       assert :ok = Session.send_prompt(session, "still running")
-      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}, @event_timeout
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
 
       assert :ok = Session.load_session(session, "target-session")
-      assert_receive :provider_abort_called, @event_timeout
+      assert_receive :provider_abort_called
       assert Session.session_id(session) == "target-session"
       assert Session.status(session) == :idle
 
@@ -941,7 +939,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     current_id = Session.session_id(session)
     assert :ok = Session.send_prompt(session, "keep active work")
-    assert_receive {:agent_event, ^session, {:status_changed, :thinking}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
     request_id = :sys.get_state(session).continuation.active_request.request_id
 
     assert {:error, {:checkpoint_reconciliation_failed, :session_persistence_disabled}} =
@@ -1048,7 +1046,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Session.subscribe(session)
     session_id = Session.session_id(session)
     assert :ok = Session.send_prompt(session, "first prompt")
-    assert_receive {:continuation_request, first_request}, @event_timeout
+    assert_receive {:continuation_request, first_request}
 
     assert Enum.any?(Session.messages_with_ids(session), fn
              {id, {:user, "first prompt"}} -> id == first_request.turn_id
@@ -1090,7 +1088,7 @@ defmodule MingaAgent.SessionPersistenceTest do
              Session.send_prompt(restarted, "follow-up")
 
     refute {:user, "follow-up"} in Session.messages(restarted)
-    assert_receive {:agent_event, ^restarted, {:error, message}}, @event_timeout
+    assert_receive {:agent_event, ^restarted, {:error, message}}
     assert Session.editor_snapshot(restarted).error == message
     assert Session.status(restarted) == :error
     assert {:system, message, :error} in Session.messages(restarted)
@@ -1101,7 +1099,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Session.new_session(restarted)
     refute Session.session_id(restarted) == session_id
     assert :ok = Session.send_prompt(restarted, "fresh prompt")
-    assert_receive {:continuation_request, fresh_request}, @event_timeout
+    assert_receive {:continuation_request, fresh_request}
     assert hd(fresh_request.messages) == ReqLLM.Context.system("changed skill prompt")
     assert :ok = Session.abort(restarted)
   end
@@ -1115,13 +1113,13 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert :ok = Session.subscribe(session)
     assert :ok = Session.send_prompt(session, "original task")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
 
     send_provider_event(session, %MingaAgent.Event.AgentEnd{})
     assert Session.status(session) == :error
 
     assert :ok = Session.continue(session)
-    assert_receive {:continuation_request, resumed_request}, @event_timeout
+    assert_receive {:continuation_request, resumed_request}
     assert hd(resumed_request.messages) == hd(request.messages)
 
     assert [continuation_prompt | _rest] = Enum.reverse(resumed_request.messages)
@@ -1149,7 +1147,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert :ok = Session.subscribe(session)
     assert :ok = Session.send_prompt(session, "measure this turn")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
 
     outcome =
       MingaAgent.Session.Outcome.new(
@@ -1196,11 +1194,11 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     assert :ok = Session.send_prompt(session, "abort this request")
-    assert_receive {:continuation_request, first_request}, @event_timeout
+    assert_receive {:continuation_request, first_request}
     assert :ok = Session.abort(session)
 
     assert :ok = Session.send_prompt(session, "keep this newer request")
-    assert_receive {:continuation_request, second_request}, @event_timeout
+    assert_receive {:continuation_request, second_request}
 
     late_outcome =
       MingaAgent.Session.Outcome.new(
@@ -1247,7 +1245,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     session_id = Session.session_id(session)
     assert :ok = Session.send_prompt(session, "first durable prompt")
-    assert_receive {:continuation_request, first_request}, @event_timeout
+    assert_receive {:continuation_request, first_request}
 
     first_messages =
       Enum.concat(first_request.messages, [ReqLLM.Context.assistant("durable answer")])
@@ -1305,7 +1303,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Session.subscribe(session)
     session_id = Session.session_id(session)
     assert :ok = Session.send_prompt(session, "finish before the save retry")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
 
     sessions_dir = SessionStore.sessions_dir(dir)
     blocked_path = sessions_dir <> ".blocked"
@@ -1380,7 +1378,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     assert :ok = Session.send_prompt(session, "keep this request")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
 
     assert {:error, :request_active} = Session.branch_at(session, 1)
     assert {:error, :request_active} = Session.switch_branch(session, 1)
@@ -1462,7 +1460,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     assert :ok = Session.send_prompt(session, "preserve the last boundary")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
 
     missing_attachment = %ReqLLM.Message{
       role: :assistant,
@@ -1510,7 +1508,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     assert :ok = Session.send_prompt(session, "inspect")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
 
     sessions_dir = SessionStore.sessions_dir(dir)
     blocked_path = sessions_dir <> ".blocked"
@@ -1560,13 +1558,11 @@ defmodule MingaAgent.SessionPersistenceTest do
       start_live_expiry(dir)
 
     send(waiter.pid, :expire)
-    assert :ok = Task.await(waiter, @event_timeout)
+    assert :ok = Task.await(waiter, wait_timeout())
 
-    assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :approval_timeout}},
-                   @event_timeout
+    assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :approval_timeout}}
 
-    assert_receive {:agent_event, ^session, {:display_status_changed, ^raw_status}},
-                   @event_timeout
+    assert_receive {:agent_event, ^session, {:display_status_changed, ^raw_status}}
 
     assert Session.editor_snapshot(session).pending_approval == nil
     assert Session.status(session) == raw_status
@@ -1603,8 +1599,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert_receive {:agent_event, ^session,
                     {:tool_ended,
-                     %Event.ToolEnd{outcome: :error, reason: :approval_timeout, output: ^output}}},
-                   @event_timeout
+                     %Event.ToolEnd{outcome: :error, reason: :approval_timeout, output: ^output}}}
 
     refute_received {:agent_event, ^session, {:approval_resolved, ^target, :approval_timeout}}
     refute_received {:agent_event, ^session, {:approval_resolved, ^target, :reject}}
@@ -1631,13 +1626,11 @@ defmodule MingaAgent.SessionPersistenceTest do
       send(waiter.pid, :expire)
 
       assert {:error, {:tool_outcome_persistence_failed, _reason}} =
-               Task.await(waiter, @event_timeout)
+               Task.await(waiter, wait_timeout())
 
-      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :approval_timeout}},
-                     @event_timeout
+      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :approval_timeout}}
 
-      assert_receive {:agent_event, ^session, {:display_status_changed, ^raw_status}},
-                     @event_timeout
+      assert_receive {:agent_event, ^session, {:display_status_changed, ^raw_status}}
 
       snapshot = Session.editor_snapshot(session)
       assert snapshot.pending_approval == nil
@@ -1679,7 +1672,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert Session.editor_snapshot(session).pending_approval == nil
     assert Session.editor_snapshot(session).display_status == :error
-    assert_receive {:agent_event, ^session, {:display_status_changed, :error}}, @event_timeout
+    assert_receive {:agent_event, ^session, {:display_status_changed, :error}}
 
     assert {:tool_call, %ToolCall{terminal_reason: nil, output: ^output}} =
              Enum.find(Session.messages(session), &match?({:tool_call, _}, &1))
@@ -1699,7 +1692,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     assert :ok = Session.send_prompt(session, "mutate files")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
 
     cases = [
       {"failed", :error, :admitted, :unavailable},
@@ -2013,7 +2006,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       record_id = Session.session_id(session)
       assert :ok = Session.send_prompt(session, "inspect")
-      assert_receive {:continuation_request, request}, @event_timeout
+      assert_receive {:continuation_request, request}
       args = %{"command" => "pwd"}
       call_ids = ["retained-stop", "legacy-stop", "unadmitted-stop", "saved-stop"]
       calls = Enum.map(call_ids, &%{tool_call_id: &1, name: "shell", arguments: args})
@@ -2120,8 +2113,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       target = Target.new(record_id, request.request_id, "unadmitted-stop")
 
-      assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: ^target}}},
-                     @event_timeout
+      assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: ^target}}}
 
       assert Session.editor_snapshot(session).display_status == :approval_waiting
 
@@ -2145,15 +2137,14 @@ defmodule MingaAgent.SessionPersistenceTest do
 
           :provider_death ->
             Process.exit(Session.get_provider(session), :kill)
-            assert_receive {:agent_event, ^session, {:status_changed, :error}}, @event_timeout
+            assert_receive {:agent_event, ^session, {:status_changed, :error}}
             :error
         end
 
       assert Session.status(session) == expected_status
-      assert_receive {:tool_approval_response, "unadmitted-stop", :reject}, @event_timeout
+      assert_receive {:tool_approval_response, "unadmitted-stop", :reject}
 
-      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :interrupted}},
-                     @event_timeout
+      assert_receive {:agent_event, ^session, {:approval_resolved, ^target, :interrupted}}
 
       assert Session.editor_snapshot(session).pending_approval == nil
       stopped = Map.new(for {:tool_call, call} <- Session.messages(session), do: {call.id, call})
@@ -2416,7 +2407,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert branch.messages == recovered.continuation.messages
     assert :ok = Session.send_prompt(session, "continue safely")
-    assert_receive {:continuation_request, resumed_request}, @event_timeout
+    assert_receive {:continuation_request, resumed_request}
     assert Enum.at(resumed_request.messages, -4) === assistant
     assert Enum.at(resumed_request.messages, -3).metadata.minga_effect_status == :indeterminate
     assert Enum.at(resumed_request.messages, -2).metadata.minga_effect_status == :not_executed
@@ -2444,7 +2435,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     ]
 
     assert :ok = Session.send_prompt(session, parts)
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
 
     reasoning = %ReqLLM.Message.ReasoningDetails{
       text: "private provider reasoning",
@@ -2507,7 +2498,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     monitor_ref = Process.monitor(session)
     GenServer.stop(session, :normal)
-    assert_receive {:DOWN, ^monitor_ref, :process, ^session, :normal}, @event_timeout
+    assert_receive {:DOWN, ^monitor_ref, :process, ^session, :normal}
 
     resumed =
       start_test_session(
@@ -2519,7 +2510,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert :ok = Session.load_session(resumed, session_id)
     assert :ok = Session.send_prompt(resumed, "Follow-up")
-    assert_receive {:continuation_request, resumed_request}, @event_timeout
+    assert_receive {:continuation_request, resumed_request}
 
     assert resumed_request.messages ==
              Enum.concat(messages, [ReqLLM.Context.user("Follow-up")])
@@ -2545,7 +2536,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     end
 
     send(waiter.pid, :expire)
-    assert :ok = Task.await(waiter, @event_timeout)
+    assert :ok = Task.await(waiter, wait_timeout())
   end
 
   defp start_live_expiry(dir) do
@@ -2559,7 +2550,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert :ok = Session.subscribe(session)
     assert :ok = Session.send_prompt(session, "inspect")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
     args = %{"command" => "pwd"}
 
     assistant =
@@ -2583,8 +2574,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     raw_status = Session.status(session)
     assert raw_status == :tool_executing
 
-    assert_receive {:agent_event, ^session, {:display_status_changed, ^raw_status}},
-                   @event_timeout
+    assert_receive {:agent_event, ^session, {:display_status_changed, ^raw_status}}
 
     text = "Tool approval timed out"
     {:ok, selection} = Range.new(:full, :bytes, 0, byte_size(text), byte_size(text))
@@ -2620,15 +2610,13 @@ defmodule MingaAgent.SessionPersistenceTest do
     })
 
     assert_receive {:agent_event, ^session,
-                    {:approval_pending, %Public{target: target} = approval}},
-                   @event_timeout
+                    {:approval_pending, %Public{target: target} = approval}}
 
     assert target == Target.new(Session.session_id(session), request.request_id, "expiry-call")
     assert Session.editor_snapshot(session).pending_approval == approval
     assert Session.editor_snapshot(session).display_status == :approval_waiting
 
-    assert_receive {:agent_event, ^session, {:display_status_changed, :approval_waiting}},
-                   @event_timeout
+    assert_receive {:agent_event, ^session, {:display_status_changed, :approval_waiting}}
 
     assert Process.alive?(waiter.pid)
 
@@ -2643,4 +2631,6 @@ defmodule MingaAgent.SessionPersistenceTest do
       raw_status: raw_status
     }
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

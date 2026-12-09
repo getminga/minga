@@ -50,8 +50,7 @@ defmodule MingaEditor.NativeOpenTest do
     :ok = SlowFileFind.complete(worker, {:ok, [relative_path]})
 
     assert_receive {:minga_event, :project_rebuilt,
-                    %Minga.Events.ProjectRebuiltEvent{root: ^project}},
-                   1_000
+                    %Minga.Events.ProjectRebuiltEvent{root: ^project}}
 
     wait_until(
       ctx,

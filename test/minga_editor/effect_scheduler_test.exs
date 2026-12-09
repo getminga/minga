@@ -16,8 +16,6 @@ defmodule MingaEditor.EffectSchedulerTest do
   alias MingaEditor.GenerationSupervisor
   alias MingaEditor.State.OperationQueue
 
-  @effect_timeout 15_000
-
   test "TODO requests retain their typed Root through scheduler failure outcomes" do
     root = %Root{kind: :directory, path: "/missing/todo-search-root"}
     snapshot = WorkspaceSnapshot.activate(root)
@@ -116,12 +114,12 @@ defmodule MingaEditor.EffectSchedulerTest do
     }
 
     assert EffectScheduler.schedule(scheduler, request) == {:ok, request.id, :running}
-    assert_receive {:effect_started, :timeout, worker, [:timeout]}, 1_000
+    assert_receive {:effect_started, :timeout, worker, [:timeout]}
     worker_monitor = Process.monitor(worker)
 
     outcome = receive_candidate(scheduler, request.id, :failed)
     assert outcome.value == {:failed, :timeout}
-    assert_receive {:DOWN, ^worker_monitor, :process, ^worker, _reason}, 1_000
+    assert_receive {:DOWN, ^worker_monitor, :process, ^worker, _reason}
 
     finalize_once(scheduler, outcome)
     assert EffectScheduler.stats(scheduler) == stats(0, 0, 0, 0, 0)
@@ -930,20 +928,18 @@ defmodule MingaEditor.EffectSchedulerTest do
     request = EffectProbe.request(self(), :supervised_generation, :resource, Policy.fifo(0))
     assert EffectScheduler.schedule(scheduler, request) == {:ok, request.id, :running}
 
-    assert_receive {:effect_started, :supervised_generation, worker, [:supervised_generation]},
-                   @effect_timeout
+    assert_receive {:effect_started, :supervised_generation, worker, [:supervised_generation]}
 
     worker_monitor = Process.monitor(worker)
 
     assert :ok = stop_supervised(MingaEditor)
-    assert_receive {:DOWN, ^generation_monitor, :process, ^generation, :shutdown}, @effect_timeout
-    assert_receive {:DOWN, ^editor_monitor, :process, ^editor, :shutdown}, @effect_timeout
-    assert_receive {:DOWN, ^scheduler_monitor, :process, ^scheduler, :shutdown}, @effect_timeout
+    assert_receive {:DOWN, ^generation_monitor, :process, ^generation, :shutdown}
+    assert_receive {:DOWN, ^editor_monitor, :process, ^editor, :shutdown}
+    assert_receive {:DOWN, ^scheduler_monitor, :process, ^scheduler, :shutdown}
 
-    assert_receive {:DOWN, ^task_supervisor_monitor, :process, ^task_supervisor, :shutdown},
-                   @effect_timeout
+    assert_receive {:DOWN, ^task_supervisor_monitor, :process, ^task_supervisor, :shutdown}
 
-    assert_receive {:DOWN, ^worker_monitor, :process, ^worker, _reason}, @effect_timeout
+    assert_receive {:DOWN, ^worker_monitor, :process, ^worker, _reason}
     assert GenServer.whereis(editor_name) == nil
   end
 
@@ -1056,8 +1052,7 @@ defmodule MingaEditor.EffectSchedulerTest do
   @spec assert_owner_lifecycle(reference(), atom(), term() | nil) :: :ok
   defp assert_owner_lifecycle(request_id, status, reason \\ nil) do
     assert_receive {:owner_message,
-                    {:effect_lifecycle, %Outcome{request: %{id: ^request_id}} = outcome}},
-                   @effect_timeout
+                    {:effect_lifecycle, %Outcome{request: %{id: ^request_id}} = outcome}}
 
     assert outcome_matches?(outcome, status, reason)
     :ok
@@ -1066,8 +1061,7 @@ defmodule MingaEditor.EffectSchedulerTest do
   @spec receive_owner_candidate(pid(), reference(), atom()) :: Outcome.t()
   defp receive_owner_candidate(scheduler, request_id, status) do
     assert_receive {:owner_message,
-                    {:effect_result, ^scheduler, %Outcome{request: %{id: ^request_id}} = outcome}},
-                   @effect_timeout
+                    {:effect_result, ^scheduler, %Outcome{request: %{id: ^request_id}} = outcome}}
 
     assert outcome_matches?(outcome, status)
     outcome
@@ -1076,8 +1070,7 @@ defmodule MingaEditor.EffectSchedulerTest do
   @spec receive_candidate(pid(), reference(), atom()) :: Outcome.t()
   defp receive_candidate(scheduler, request_id, status) do
     assert_receive {:effect_result, ^scheduler, %Outcome{request: %{id: id}} = outcome}
-                   when id == request_id,
-                   @effect_timeout
+                   when id == request_id
 
     assert outcome_matches?(outcome, status)
     outcome
@@ -1089,8 +1082,7 @@ defmodule MingaEditor.EffectSchedulerTest do
     value = outcome.value
     EffectScheduler.finalize(scheduler, outcome)
 
-    assert_receive {:effect_terminal, %Outcome{request: %{id: ^request_id}, value: ^value}},
-                   @effect_timeout
+    assert_receive {:effect_terminal, %Outcome{request: %{id: ^request_id}, value: ^value}}
 
     _stats = EffectScheduler.stats(scheduler)
     refute_received {:effect_terminal, %Outcome{request: %{id: ^request_id}}}
@@ -1119,8 +1111,7 @@ defmodule MingaEditor.EffectSchedulerTest do
   @spec assert_terminal_direct(reference(), atom(), term()) :: :ok
   defp assert_terminal_direct(request_id, status, reason) do
     assert_receive {:effect_terminal, %Outcome{request: %{id: id}} = outcome}
-                   when id == request_id,
-                   @effect_timeout
+                   when id == request_id
 
     assert outcome_matches?(outcome, status, reason)
     :ok

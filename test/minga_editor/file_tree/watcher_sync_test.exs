@@ -21,7 +21,6 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
   import MingaEditor.RenderPipeline.TestHelpers
 
   @moduletag :tmp_dir
-  @timeout 2_000
 
   test "watcher calls execute in the worker and outcome application is service-free", %{
     tmp_dir: root
@@ -37,7 +36,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
 
     request_id = watcher_request_token(file_tree(state))
 
-    assert_receive {:file_tree_watcher_call, :initial, :watch, ^root, worker}, @timeout
+    assert_receive {:file_tree_watcher_call, :initial, :watch, ^root, worker}
     assert worker != self()
 
     outcome = receive_outcome(scheduler, request_id, :completed)
@@ -71,7 +70,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
       watcher_request([a, b, c], c, [c], :c, :immediate)
 
     assert EffectScheduler.schedule(scheduler, blocker) == {:ok, blocker.id, :running}
-    assert_receive {:file_tree_watcher_call, :blocker, :unwatch, ^a, blocker_worker}, @timeout
+    assert_receive {:file_tree_watcher_call, :blocker, :unwatch, ^a, blocker_worker}
     assert EffectScheduler.schedule(scheduler, b_request) == {:ok, b_request.id, :queued}
     assert EffectScheduler.schedule(scheduler, c_request) == {:ok, c_request.id, :queued}
 
@@ -80,9 +79,9 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
     assert :ok = EffectScheduler.claim(scheduler, blocker_outcome)
     EffectScheduler.finalize(scheduler, blocker_outcome)
 
-    assert_receive {:file_tree_watcher_call, :c, :unwatch, ^a, c_worker}, @timeout
-    assert_receive {:file_tree_watcher_call, :c, :unwatch, ^b, ^c_worker}, @timeout
-    assert_receive {:file_tree_watcher_call, :c, :watch, ^c, ^c_worker}, @timeout
+    assert_receive {:file_tree_watcher_call, :c, :unwatch, ^a, c_worker}
+    assert_receive {:file_tree_watcher_call, :c, :unwatch, ^b, ^c_worker}
+    assert_receive {:file_tree_watcher_call, :c, :watch, ^c, ^c_worker}
 
     c_outcome = receive_outcome(scheduler, c_request.id, :completed)
     assert c_outcome.request.effect.candidates == MapSet.new([a, b, c])
@@ -174,9 +173,9 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
       )
 
     failed_id = watcher_request_token(file_tree(state))
-    assert_receive {:file_tree_watcher_call, :partial, :unwatch, ^a, failed_worker}, @timeout
+    assert_receive {:file_tree_watcher_call, :partial, :unwatch, ^a, failed_worker}
     send(failed_worker, {:release_file_tree_watcher_call, :partial, :unwatch, a, :ok})
-    assert_receive {:file_tree_watcher_call, :partial, :watch, ^b, ^failed_worker}, @timeout
+    assert_receive {:file_tree_watcher_call, :partial, :watch, ^b, ^failed_worker}
 
     send(
       failed_worker,
@@ -195,16 +194,16 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
     assert file_tree(state).watchers.target == b
     {:retry, retry_token, 1} = file_tree(state).watchers.phase
 
-    assert_receive {:file_tree_watcher_retry, ^retry_token, retry_opts}, @timeout
+    assert_receive {:file_tree_watcher_retry, ^retry_token, retry_opts}
 
     assert {:noreply, state} =
              MingaEditor.handle_info({:file_tree_watcher_retry, retry_token, retry_opts}, state)
 
     recovered_id = watcher_request_token(file_tree(state))
 
-    assert_receive {:file_tree_watcher_call, :partial, :unwatch, ^a, recovered_worker}, @timeout
+    assert_receive {:file_tree_watcher_call, :partial, :unwatch, ^a, recovered_worker}
     send(recovered_worker, {:release_file_tree_watcher_call, :partial, :unwatch, a, :ok})
-    assert_receive {:file_tree_watcher_call, :partial, :watch, ^b, ^recovered_worker}, @timeout
+    assert_receive {:file_tree_watcher_call, :partial, :watch, ^b, ^recovered_worker}
     send(recovered_worker, {:release_file_tree_watcher_call, :partial, :watch, b, :ok})
 
     recovered = receive_outcome(scheduler, recovered_id, :completed)
@@ -241,8 +240,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
             {:retry, token, _attempt} = file_tree(current).watchers.phase
 
             assert_receive {:scheduled_watcher_retry,
-                            {:file_tree_watcher_retry, ^token, _opts} = retry},
-                           @timeout
+                            {:file_tree_watcher_retry, ^token, _opts} = retry}
 
             assert {:noreply, retried} = MingaEditor.handle_info(retry, current)
 
@@ -250,7 +248,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
           end
 
         request_id = watcher_request_token(file_tree(current))
-        assert_receive {:file_tree_watcher_call, :exhausted, :unwatch, ^a, worker}, @timeout
+        assert_receive {:file_tree_watcher_call, :exhausted, :unwatch, ^a, worker}
 
         send(
           worker,
@@ -275,9 +273,9 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
 
     # Check scheduling, not whether a timer with an arbitrary delay has fired yet.
     barrier = :trace.delivered(trace, self())
-    assert_receive {:trace_delivered, _, ^barrier}, @timeout
+    assert_receive {:trace_delivered, _, ^barrier}
     send(tracer, {:flush_watcher_retry_traces, self(), barrier})
-    assert_receive {:watcher_retry_traces_flushed, ^barrier}, @timeout
+    assert_receive {:watcher_retry_traces_flushed, ^barrier}
     refute_received {:scheduled_watcher_retry, _retry}
   end
 
@@ -299,7 +297,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
       )
 
     b_refresh_id = refresh_request_token(file_tree(state))
-    assert_receive {:file_tree_scan_started, :b_refresh, b_refresh_worker}, @timeout
+    assert_receive {:file_tree_scan_started, :b_refresh, b_refresh_worker}
 
     b_filter_result = FilterResult.filesystem(b, "needle", [entry(b, "needle.ex")])
 
@@ -312,7 +310,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
       )
 
     b_filter_id = file_tree(state).filter_request.token
-    assert_receive {:file_tree_filter_scan_started, :b_filter, _worker}, @timeout
+    assert_receive {:file_tree_filter_scan_started, :b_filter, _worker}
     b_filter = receive_outcome(scheduler, b_filter_id, :completed)
     assert :ok = EffectScheduler.claim(scheduler, b_filter)
 
@@ -320,7 +318,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
              FilterWalk.apply(state, b_filter)
 
     EffectScheduler.finalize(scheduler, applied_filter)
-    assert_receive {:file_tree_watcher_call, :b_watchers, :unwatch, ^a, b_watcher}, @timeout
+    assert_receive {:file_tree_watcher_call, :b_watchers, :unwatch, ^a, b_watcher}
 
     send(b_refresh_worker, {:release_file_tree_scan, :b_refresh, {:return, tree(b)}})
     stale_refresh = receive_outcome(scheduler, b_refresh_id, :completed)
@@ -341,7 +339,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
 
     c_refresh_id = refresh_request_token(file_tree(state))
     assert file_tree(state).watchers.candidates == MapSet.new([a, b, c])
-    assert_receive {:file_tree_scan_started, :c_refresh, _worker}, @timeout
+    assert_receive {:file_tree_scan_started, :c_refresh, _worker}
     c_refresh = receive_outcome(scheduler, c_refresh_id, :completed)
     assert :ok = EffectScheduler.claim(scheduler, c_refresh)
 
@@ -351,7 +349,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
     EffectScheduler.finalize(scheduler, applied_c_refresh)
 
     send(b_watcher, {:release_file_tree_watcher_call, :b_watchers, :unwatch, a, :ok})
-    assert_receive {:file_tree_watcher_call, :b_watchers, :watch, ^b, ^b_watcher}, @timeout
+    assert_receive {:file_tree_watcher_call, :b_watchers, :watch, ^b, ^b_watcher}
     send(b_watcher, {:release_file_tree_watcher_call, :b_watchers, :watch, b, :ok})
 
     b_watchers = receive_outcome_by_handler(scheduler, WatcherSync, :completed)
@@ -362,9 +360,9 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
 
     EffectScheduler.finalize(scheduler, stale_b_watchers)
 
-    assert_receive {:file_tree_watcher_call, :c_watchers, :unwatch, ^a, c_watcher}, @timeout
-    assert_receive {:file_tree_watcher_call, :c_watchers, :unwatch, ^b, ^c_watcher}, @timeout
-    assert_receive {:file_tree_watcher_call, :c_watchers, :watch, ^c, ^c_watcher}, @timeout
+    assert_receive {:file_tree_watcher_call, :c_watchers, :unwatch, ^a, c_watcher}
+    assert_receive {:file_tree_watcher_call, :c_watchers, :unwatch, ^b, ^c_watcher}
+    assert_receive {:file_tree_watcher_call, :c_watchers, :watch, ^c, ^c_watcher}
 
     c_watchers = receive_outcome_by_handler(scheduler, WatcherSync, :completed)
     assert :ok = EffectScheduler.claim(scheduler, c_watchers)
@@ -396,7 +394,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
       )
 
     refresh_id = refresh_request_token(file_tree(state))
-    assert_receive {:file_tree_scan_started, :missing, _worker}, @timeout
+    assert_receive {:file_tree_scan_started, :missing, _worker}
     failed = receive_outcome(scheduler, refresh_id, :failed)
     assert :ok = EffectScheduler.claim(scheduler, failed)
 
@@ -407,9 +405,9 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
 
     assert {:error, _reason} = FileTreeState.status(file_tree(state))
     assert FileTreeState.tree(file_tree(state)).root == missing
-    assert_receive {:file_tree_watcher_call, :cleanup, :unwatch, ^a, worker}, @timeout
+    assert_receive {:file_tree_watcher_call, :cleanup, :unwatch, ^a, worker}
     assert worker != self()
-    assert_receive {:file_tree_watcher_call, :cleanup, :unwatch, ^missing, ^worker}, @timeout
+    assert_receive {:file_tree_watcher_call, :cleanup, :unwatch, ^missing, ^worker}
 
     cleanup = receive_outcome_by_handler(scheduler, WatcherSync, :completed)
     assert :ok = EffectScheduler.claim(scheduler, cleanup)
@@ -457,8 +455,7 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
 
     request_id = watcher_request_token(file_tree(state))
 
-    assert_receive {:file_tree_watcher_call, {:establish, ^root}, :watch, ^root, _worker},
-                   @timeout
+    assert_receive {:file_tree_watcher_call, {:establish, ^root}, :watch, ^root, _worker}
 
     outcome = receive_outcome(scheduler, request_id, :completed)
     assert :ok = EffectScheduler.claim(scheduler, outcome)
@@ -508,16 +505,14 @@ defmodule MingaEditor.FileTree.WatcherSyncTest do
 
   defp receive_outcome(scheduler, request_id, status) do
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %{id: ^request_id}, value: {^status, _payload}} = outcome},
-                   @timeout
+                    %Outcome{request: %{id: ^request_id}, value: {^status, _payload}} = outcome}
 
     outcome
   end
 
   defp receive_outcome_by_handler(scheduler, handler, status) do
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %{handler: ^handler}, value: {^status, _payload}} = outcome},
-                   @timeout
+                    %Outcome{request: %{handler: ^handler}, value: {^status, _payload}} = outcome}
 
     outcome
   end

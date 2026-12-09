@@ -90,7 +90,7 @@ defmodule MingaAgent.Providers.NativeCwdTest do
       refute File.exists?(Path.join(working_dir, "sample.ex"))
 
       assert :ok = Session.send_prompt(session, "Find Elixir files")
-      assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 10_000
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
       messages = Session.messages(session)
 
       assert {:tool_call,

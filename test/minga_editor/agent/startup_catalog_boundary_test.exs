@@ -201,8 +201,7 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
 
     assert_receive {:effect_result, ^scheduler,
                     %Outcome{request: %{handler: CatalogStartup}, value: {:completed, :ready}}} =
-                     result,
-                   2_000
+                     result
 
     assert {:noreply, started} = MingaEditor.handle_info(result, departed)
 

@@ -448,7 +448,7 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
         output = run("perl #{ctx.connect} #{ctx.socket}", ctx.workspace, policy)
 
         assert output =~ "connected", listed
-        assert {:ok, client} = :gen_tcp.accept(ctx.listener, 2_000)
+        assert {:ok, client} = :gen_tcp.accept(ctx.listener, wait_timeout())
         :gen_tcp.close(client)
       end
     end
@@ -471,7 +471,7 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
       policy = policy!(ctx.workspace, %{allow_all_unix_sockets: true})
 
       assert run("perl #{ctx.connect} #{ctx.socket}", ctx.workspace, policy) =~ "connected"
-      assert {:ok, client} = :gen_tcp.accept(ctx.listener, 2_000)
+      assert {:ok, client} = :gen_tcp.accept(ctx.listener, wait_timeout())
       :gen_tcp.close(client)
     end
 
@@ -586,4 +586,6 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
 
   # A step that printed a nonzero status. The shell picks the number: dash exits 2 for a refused redirect, bash 1.
   defp failed(name), do: ~r/(^|\s)#{name}=[1-9]/
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

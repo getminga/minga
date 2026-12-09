@@ -193,7 +193,7 @@ defmodule Minga.Remote.CLITest do
 
     output = capture_io(fn -> assert :ok = CLI.detach() end)
     assert output =~ "Detached local frontend"
-    assert_receive :detached, 1_000
+    assert_receive :detached
   end
 
   test "detach reports a clear error when no local control endpoint exists" do

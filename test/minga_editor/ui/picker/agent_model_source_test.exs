@@ -156,7 +156,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
          ]}
       )
 
-    assert_receive {:apple_probe, worker}, 1_000
+    assert_receive {:apple_probe, worker}
     assert worker not in [self(), session]
     await_snapshot(session, fn models, _notice -> models == [] end)
     %{connection: connection} = Session.editor_snapshot(session)
@@ -198,17 +198,15 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
                     %Outcome{
                       request: %Request{id: reject_id, resource: {:agent_connection, ^session}},
                       value: :running
-                    }},
-                   1_000
+                    }}
 
-    assert_receive {:apple_probe, rejection_worker}, 1_000
+    assert_receive {:apple_probe, rejection_worker}
     assert rejection_worker not in [owner, session]
     send(rejection_worker, {:finish_apple_probe, {:error, :disabled}})
 
     assert_receive {:effect_result, ^scheduler,
                     %Outcome{request: %Request{id: ^reject_id}, value: {:failed, message}} =
-                      rejected},
-                   1_000
+                      rejected}
 
     assert message =~ "Enable it in System Settings"
     assert Session.model_selection(session) == nil
@@ -627,8 +625,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
       state = AgentModelSource.on_select(offline, state)
 
-      assert_receive {:effect_result, ^scheduler, %Outcome{value: {:failed, message}} = outcome},
-                     1_000
+      assert_receive {:effect_result, ^scheduler, %Outcome{value: {:failed, message}} = outcome}
 
       assert message == FixtureInferenceRoute.remedy()
       assert Session.model_selection(session) == nil
@@ -767,12 +764,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert state.shell_runtime.state.notice.message == "Checking Setup Fixture…"
 
       setup_id = ctx.setup_id
-      assert_receive {:fixture_availability_checked, ^setup_id, caller}, 1_000
+      assert_receive {:fixture_availability_checked, ^setup_id, caller}
       assert caller not in [self(), ctx.session]
 
       assert_receive {:effect_result, ^scheduler,
-                      %Outcome{value: {:completed, {:notice, message}}} = outcome},
-                     1_000
+                      %Outcome{value: {:completed, {:notice, message}}} = outcome}
 
       assert message == "Setup Fixture is ready: fixture@example.com."
 
@@ -985,7 +981,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
       assert {:ok, state} = land_fetch(state, scheduler)
       setup_id = ctx.setup_id
-      assert_receive {:fixture_availability_checked, ^setup_id, _worker}, 1_000
+      assert_receive {:fixture_availability_checked, ^setup_id, _worker}
       refute_received {:fixture_availability_checked, ^setup_id, _other_worker}
       assert row_item(state, "Setup Fixture").status == ItemStatus.new(:checking, "Checking…")
 
@@ -1005,8 +1001,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
         ])
 
       assert_receive {:minga_event, :inference_route_status_changed,
-                      %StatusChangedEvent{status: %Status{plan_usage: [_window]}}} = usage_event,
-                     1_000
+                      %StatusChangedEvent{status: %Status{plan_usage: [_window]}}} = usage_event
 
       await_snapshot(ctx.session, fn models, _notice ->
         Enum.any?(models, fn model ->
@@ -1047,8 +1042,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
   defp land_fetch(state, scheduler) do
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{value: {:completed, {:ok, _items, _candidates, _meta}}} = fetched},
-                   1_000
+                    %Outcome{value: {:completed, {:ok, _items, _candidates, _meta}}} = fetched}
 
     {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, fetched}, state)
     {:ok, state}
@@ -1123,7 +1117,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
         events
       )
 
-    assert_receive {:codex_probe, worker}, 5_000
+    assert_receive {:codex_probe, worker}
 
     await_snapshot(session, fn models, _notice ->
       Enum.any?(models, &(&1.selection.route.request_provider == :openai))
@@ -1155,8 +1149,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     opened = AgentModelSource.route_status_changed(opened)
 
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{value: {:completed, {:ok, _, _, _}}} = obsolete},
-                   1_000
+                    %Outcome{value: {:completed, {:ok, _, _, _}}} = obsolete}
 
     send(worker, :reply)
 
@@ -1316,8 +1309,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     remote = PickerUI.refresh_items(remote)
 
     assert_receive {:effect_result, ^remote_scheduler,
-                    %Outcome{value: {:completed, {:ok, _, _, _}}} = obsolete},
-                   1_000
+                    %Outcome{value: {:completed, {:ok, _, _, _}}} = obsolete}
 
     :atomics.put(configured, 1, 0)
     Session.refresh_credentials(session)
@@ -1348,7 +1340,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
     try do
       assert :ok = mutate.()
-      assert_receive {:rebuild_held, ^gate}, 2_000
+      assert_receive {:rebuild_held, ^gate}
       assert_gap.()
     after
       send(Process.whereis(registry), {:release_rebuild, gate})
@@ -1393,7 +1385,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
   end
 
   defp await_discovery_event(session, predicate) do
-    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^session}}, 5_000
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^session}}
     await_snapshot(session, predicate)
   end
 
@@ -1438,7 +1430,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     [item] = model_items(context(connection, workspace_id))
 
     state = AgentModelSource.on_select(item, state)
-    assert_receive {:effect_result, ^scheduler, %Outcome{} = outcome}, 1_000
+    assert_receive {:effect_result, ^scheduler, %Outcome{} = outcome}
 
     assert {:noreply, state} =
              MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)

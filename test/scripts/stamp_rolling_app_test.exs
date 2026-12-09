@@ -1,7 +1,7 @@
 defmodule Minga.Scripts.StampRollingAppTest do
   # Starts Python, which shares the host Erlang child-process launcher.
   use ExUnit.Case, async: false
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   test "stamps rolling build versions while preserving the app marketing version" do
     script = Path.join(__DIR__, "stamp_rolling_app_test.py")

@@ -22,9 +22,6 @@ defmodule Minga.Test.ProcessTreeSignal do
 
   @type t :: %__MODULE__{path: String.t(), port: port(), buffer: binary()}
 
-  # Bounds a wait only so a broken test fails instead of hanging; no assertion depends on how long anything took.
-  @hang_guard_ms 10_000
-
   @doc "Makes a FIFO in `dir` and starts its reader. Call `close/1` (or let `on_exit` do it) when done."
   @spec open!(String.t()) :: t()
   def open!(dir),
@@ -53,7 +50,7 @@ defmodule Minga.Test.ProcessTreeSignal do
 
   @doc "Waits for a process in the tree to write `line`, and returns the signal with the lines after it."
   @spec await_line(t(), String.t(), timeout()) :: t()
-  def await_line(%__MODULE__{} = signal, line, guard_ms \\ @hang_guard_ms) do
+  def await_line(%__MODULE__{} = signal, line, guard_ms \\ wait_timeout()) do
     case String.split(signal.buffer, "\n", parts: 2) do
       [^line, rest] ->
         %{signal | buffer: rest}
@@ -80,7 +77,7 @@ defmodule Minga.Test.ProcessTreeSignal do
 
   @doc "Asserts every process holding the write end has died. Returns any lines they wrote that were not awaited."
   @spec await_closed(t(), timeout()) :: String.t()
-  def await_closed(%__MODULE__{port: port} = signal, guard_ms \\ @hang_guard_ms) do
+  def await_closed(%__MODULE__{port: port} = signal, guard_ms \\ wait_timeout()) do
     receive do
       {^port, {:data, data}} -> await_closed(%{signal | buffer: signal.buffer <> data}, guard_ms)
       {^port, {:exit_status, 0}} -> signal.buffer
@@ -100,4 +97,7 @@ defmodule Minga.Test.ProcessTreeSignal do
 
   @spec shell_quote(String.t()) :: String.t()
   defp shell_quote(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
+
+  # Bounds a wait only so a broken test fails instead of hanging; no assertion depends on how long anything took.
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

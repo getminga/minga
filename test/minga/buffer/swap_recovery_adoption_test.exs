@@ -78,7 +78,7 @@ defmodule Minga.Buffer.SwapRecoveryAdoptionTest do
 
       # An edit is the user's decision about the text, and auto-save resumes from there.
       :ok = Buffer.insert_text(buffer, "edited: ")
-      assert_receive {:minga_event, :buffer_saved, _event}, 5_000
+      assert_receive {:minga_event, :buffer_saved, _event}
       assert File.read!(ctx.path) == "edited: unsaved text"
     end
 

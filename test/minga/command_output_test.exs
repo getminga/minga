@@ -18,12 +18,12 @@ defmodule Minga.CommandOutputTest do
 
   # Waits for the command to finish by receiving the :command_done event.
   # Returns the exit code.
-  defp await_done(name, timeout \\ 2000) do
+  defp await_done(name) do
     receive do
       {:minga_event, :command_done, %Events.CommandDoneEvent{name: ^name, exit_code: code}} ->
         code
     after
-      timeout -> flunk("Command #{name} did not finish within #{timeout}ms")
+      wait_timeout() -> flunk("Command #{name} did not finish")
     end
   end
 
@@ -143,4 +143,6 @@ defmodule Minga.CommandOutputTest do
       assert is_pid(buf)
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

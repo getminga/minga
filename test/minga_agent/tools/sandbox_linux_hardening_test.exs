@@ -226,7 +226,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
       Process.sleep(300)
       assert run("true", ctx.workspace, policy) == ""
-      assert Task.await(slow, 20_000) =~ failed("slow")
+      assert Task.await(slow, wait_timeout()) =~ failed("slow")
       refute File.exists?(Path.join(ctx.workspace, ".minga.exs"))
     end
   end
@@ -290,11 +290,11 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
         end)
 
       wait_for(started)
-      Task.await(first, 20_000)
+      Task.await(first, wait_timeout())
       assert File.dir?(config), "removed while the second command was still running"
       File.write!(go, "")
 
-      assert Task.await(second, 20_000) =~ failed("rc")
+      assert Task.await(second, wait_timeout()) =~ failed("rc")
       assert SandboxPlaceholders.sweep() == []
       refute File.exists?(config)
     end
@@ -339,12 +339,12 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
       assert config in SandboxPlaceholders.sweep()
       File.write!(Path.join(ctx.workspace, "go"), "")
-      assert_receive {^port, {:data, output}}, 5_000
+      assert_receive {^port, {:data, output}}
 
       assert output =~ "Read-only file system" or output =~ failed("rc") or
                output =~ "Is a directory"
 
-      assert_receive {^port, {:exit_status, 0}}, 5_000
+      assert_receive {^port, {:exit_status, 0}}
 
       wait_until(fn -> not File.exists?(config) end)
     end
@@ -782,7 +782,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
         all = policy!(ctx.workspace, %{allow_all_unix_sockets: true})
 
         assert run(command, ctx.workspace, all) =~ "connected"
-        assert {:ok, _client} = :gen_tcp.accept(ctx.listener, 2_000)
+        assert {:ok, _client} = :gen_tcp.accept(ctx.listener, wait_timeout())
       end
     end
 
@@ -877,4 +877,6 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
   # A step that printed a nonzero status. The shell picks the number: dash exits 2 for a refused redirect, bash 1.
   defp failed(name), do: ~r/(^|\s)#{name}=[1-9]/
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

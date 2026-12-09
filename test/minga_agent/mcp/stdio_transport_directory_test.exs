@@ -5,7 +5,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
   alias MingaAgent.MCP.ServerConfig
   alias MingaAgent.MCP.StdioTransport
 
-  @moduletag timeout: 20_000
+  @moduletag timeout: 60_000
 
   setup do
     project = Path.join(System.tmp_dir!(), "minga_mcp_cwd_#{System.unique_integer([:positive])}")
@@ -33,7 +33,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
     }
 
     assert {:ok, %StdioTransport{port: port}} = StdioTransport.start(config, self(), [])
-    assert_receive {^port, {:exit_status, 0}}, 10_000
+    assert_receive {^port, {:exit_status, 0}}
     assert String.trim(File.read!(out)) == project
   end
 
@@ -49,7 +49,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
     }
 
     assert {:ok, %StdioTransport{port: port}} = StdioTransport.start(config, self(), [])
-    assert_receive {^port, {:exit_status, 0}}, 10_000
+    assert_receive {^port, {:exit_status, 0}}
     assert String.trim(File.read!(out)) == project
   end
 
@@ -65,7 +65,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
              {:error, "MCP server executable not found: serve.sh"}
 
     assert {:ok, %StdioTransport{port: port}} = StdioTransport.start(config, self(), path: folder)
-    assert_receive {^port, {:exit_status, 0}}, 10_000
+    assert_receive {^port, {:exit_status, 0}}
     assert String.trim(File.read!(out)) == project
   end
 
@@ -80,7 +80,7 @@ defmodule MingaAgent.MCP.StdioTransportDirectoryTest do
 
     # The child cannot enter the directory and exits. The server fails to start; nothing runs anywhere else.
     assert {:ok, %StdioTransport{port: port}} = StdioTransport.start(config, self(), [])
-    assert_receive {^port, {:exit_status, status}}, 10_000
+    assert_receive {^port, {:exit_status, status}}
     assert status != 0
     refute File.exists?(out)
   end

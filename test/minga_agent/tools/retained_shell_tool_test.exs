@@ -30,7 +30,7 @@ defmodule MingaAgent.Tools.RetainedShellToolTest do
     running = Task.async(fn -> tool(foreground, "shell").(%{"command" => "cat job-output"}) end)
     produce(id, bytes)
 
-    assert {:ok, %Output{} = output} = Task.await(running)
+    assert {:ok, %Output{} = output} = Task.await(running, wait_timeout())
     assert [%Record{id: fg_id, output_ref: fg_ref}] = MingaAgent.Session.jobs(session)
     assert fg_ref == output.reference
     assert fetch_all(foreground, job_output_reference(foreground, fg_id)) == bytes
@@ -130,4 +130,6 @@ defmodule MingaAgent.Tools.RetainedShellToolTest do
       output.view
     end)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

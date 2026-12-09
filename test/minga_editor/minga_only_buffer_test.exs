@@ -55,7 +55,7 @@ defmodule MingaEditor.MingaOnlyBufferTest do
     opening = Task.async(fn -> send_keys_sync(ctx, "<CR>") end)
     await_queued(closing, &match?({:"$gen_call", _from, _request}, &1))
     :ok = :sys.resume(closing)
-    Task.await(opening)
+    Task.await(opening, wait_timeout())
 
     assert_receive {:DOWN, ^monitor, :process, ^closing, {:shutdown, :lease_ended}}
     opened = active_buffer(ctx)
@@ -87,4 +87,6 @@ defmodule MingaEditor.MingaOnlyBufferTest do
   # A suspended buffer holds its mailbox, so this waits until a matching message is queued, through a trace of what
   # it receives.
   defp await_queued(buffer, match?), do: ReceiveTrace.await_queued(buffer, match?)
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

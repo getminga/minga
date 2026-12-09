@@ -32,7 +32,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
     assert {:ok, :started} =
              Session.switch_branch(session, 1, summarize: true, instructions: "the approach")
 
-    assert_receive {:summary_request, [_system, request]}, @event_timeout
+    assert_receive {:summary_request, [_system, request]}
     prompt = text(request)
     assert prompt =~ "[User]: try another way"
     assert prompt =~ "[Assistant]: tried"
@@ -56,7 +56,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
 
     # The next request reads the summary.
     assert :ok = Session.send_prompt(session, "continue")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
     assert request.messages == model ++ [Context.user("continue")]
   end
 
@@ -66,7 +66,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
     first_answer = turn_index(session, "task 1")
 
     assert {:ok, :started} = Session.branch_at(session, first_answer, summarize: true)
-    assert_receive {:summary_request, [_system, request]}, @event_timeout
+    assert_receive {:summary_request, [_system, request]}
     assert text(request) =~ "[User]: task 3"
     await_settled(session)
 
@@ -86,7 +86,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
     first_answer = turn_index(session, "task 1")
 
     assert {:ok, :started} = Session.branch_at(session, first_answer, summarize: true)
-    assert_receive {:summary_request, _messages}, @event_timeout
+    assert_receive {:summary_request, _messages}
     await_settled(session)
 
     assert continuation_messages(session) == before
@@ -123,7 +123,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
 
   defp run_turn(session, prompt, answer) do
     assert :ok = Session.send_prompt(session, prompt)
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
     outcome = Outcome.new(request, request.messages ++ [Context.assistant(answer)])
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})
     await_turn_complete()

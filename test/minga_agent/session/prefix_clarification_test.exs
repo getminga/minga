@@ -5,8 +5,6 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
 
-  @timeout 5_000
-
   for {response, outcome} <- [
         {{:choice, 1}, %{"status" => "answered", "answer" => "Keep existing output"}},
         {{:text, "Keep café output"}, %{"status" => "answered", "answer" => "Keep café output"}},
@@ -24,10 +22,10 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         )
 
       assert :ok = Session.send_prompt(session, "Clarify the behavior")
-      assert_receive {:transport_request, 1, _, options}, @timeout
+      assert_receive {:transport_request, 1, _, options}
       assert Enum.any?(options[:tools], &(&1.name == "ask_user"))
 
-      assert_receive {:agent_event, ^session, {:question_requested, target, question}}, @timeout
+      assert_receive {:agent_event, ^session, {:question_requested, target, question}}
       assert %{prompt: ^prompt, choices: ^choices} = question
       assert {^target, ^question} = Session.pending_question(session)
       refute_receive {:transport_request, 2, _, _}, 0
@@ -54,7 +52,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       assert {:error, :question_not_found} =
                Session.respond_to_question_as(session, self(), target, :cancel)
 
-      assert_receive {:transport_request, 2, messages, _}, @timeout
+      assert_receive {:transport_request, 2, messages, _}
       assert [%{tool_call_id: "clarify-1"} = result] = Enum.filter(messages, &(&1.role == :tool))
 
       assert JSON.decode!(Enum.map_join(result.content, "", & &1.text)) ==
@@ -88,7 +86,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       )
 
     assert :ok = Session.send_prompt(session, "Clarify")
-    assert_receive {:transport_request, 2, messages, _}, @timeout
+    assert_receive {:transport_request, 2, messages, _}
 
     assert [%{tool_call_id: "invalid-question"} = result] =
              Enum.filter(messages, &(&1.role == :tool))
@@ -144,8 +142,8 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         )
 
       assert :ok = Session.send_prompt(session, "Clarify first")
-      assert_receive {:transport_request, 1, _, _}, @timeout
-      assert_receive {:agent_event, ^session, {:question_requested, target, _}}, @timeout
+      assert_receive {:transport_request, 1, _, _}
+      assert_receive {:agent_event, ^session, {:question_requested, target, _}}
 
       assert {:queued, :steering} = Session.send_prompt(session, "First queued message")
 
@@ -183,8 +181,8 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
                  unquote(Macro.escape(response))
                )
 
-      assert_receive {:agent_event, ^session, {unquote(event), ^target}}, @timeout
-      assert_receive {:transport_request, 2, messages, _}, @timeout
+      assert_receive {:agent_event, ^session, {unquote(event), ^target}}
+      assert_receive {:transport_request, 2, messages, _}
 
       assert [
                %{role: :tool, tool_call_id: "structured-question"} = result,
@@ -216,11 +214,11 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       )
 
     assert :ok = Session.send_prompt(session, "Clarify")
-    assert_receive {:transport_held, 1, transport}, @timeout
+    assert_receive {:transport_held, 1, transport}
     assert {:queued, :follow_up} = Session.queue_follow_up(session, "Before")
     record = Session.session_id(session)
     send(transport, :release_transport)
-    assert_receive {:agent_event, ^session, {:question_requested, target, _}}, @timeout
+    assert_receive {:agent_event, ^session, {:question_requested, target, _}}
 
     assert {:ok, %{pending: [%{preview: "Before"}]} = contents} =
              Session.queue_contents(session, record)
@@ -244,7 +242,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
   test "a session without a capable driver does not advertise clarification", context do
     session = start_session(context, tool_call?: false)
     assert :ok = Session.send_prompt(session, "No clarification surface")
-    assert_receive {:transport_request, 1, _, options}, @timeout
+    assert_receive {:transport_request, 1, _, options}
     refute Enum.any?(options[:tools], &(&1.name == "ask_user"))
     await_idle(session)
   end
@@ -256,7 +254,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       session = start_session(context, questions?: initial, tool_call?: false)
 
       assert :ok = Session.send_prompt(session, "Before capability change")
-      assert_receive {:transport_request, 1, _, before}, @timeout
+      assert_receive {:transport_request, 1, _, before}
       assert Enum.any?(before[:tools], &(&1.name == "ask_user")) == initial
       await_idle(session)
 
@@ -264,7 +262,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       assert :ok = Session.subscribe(session, self(), questions?: not initial)
 
       assert :ok = Session.send_prompt(session, "After capability change")
-      assert_receive {:transport_request, 2, _, current}, @timeout
+      assert_receive {:transport_request, 2, _, current}
       assert Enum.any?(current[:tools], &(&1.name == "ask_user")) == initial
       await_idle(session)
     end
@@ -283,7 +281,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         )
 
       assert :ok = Session.send_prompt(session, "Clarify both settings")
-      assert_receive {:agent_event, ^session, {:question_requested, target, _}}, @timeout
+      assert_receive {:agent_event, ^session, {:question_requested, target, _}}
       assert target.tool_call_id == "first-question"
 
       %{turn_execution: execution} = :sys.get_state(session)
@@ -304,13 +302,13 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
           :sys.resume(session)
         end
 
-        assert_receive {^reply, {:error, :question_not_found}}, @timeout
+        assert_receive {^reply, {:error, :question_not_found}}
       else
         stop_question_worker(worker)
       end
 
-      assert_receive {:agent_event, ^session, {:question_interrupted, ^target}}, @timeout
-      assert_receive {:agent_event, ^session, {:error, _message}}, @timeout
+      assert_receive {:agent_event, ^session, {:question_interrupted, ^target}}
+      assert_receive {:agent_event, ^session, {:error, _message}}
       assert Session.pending_question(session) == nil
 
       assert {:error, :question_not_found} =
@@ -330,9 +328,9 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       )
 
     assert :ok = Session.send_prompt(session, "Clarify first")
-    assert_receive {:agent_event, ^session, {:question_requested, target, _}}, @timeout
+    assert_receive {:agent_event, ^session, {:question_requested, target, _}}
     assert :ok = Session.abort(session)
-    assert_receive {:agent_event, ^session, {:question_interrupted, ^target}}, @timeout
+    assert_receive {:agent_event, ^session, {:question_interrupted, ^target}}
     assert Session.pending_question(session) == nil
 
     assert {:error, :question_not_found} =
@@ -386,10 +384,9 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     assert :ok = Session.continue(session)
 
     assert_receive {:agent_event, ^session,
-                    {:tool_ended, %MingaAgent.Event.ToolEnd{name: "task_stop", is_error: true}}},
-                   @timeout
+                    {:tool_ended, %MingaAgent.Event.ToolEnd{name: "task_stop", is_error: true}}}
 
-    assert_receive {:agent_event, ^session, {:question_requested, _, _}}, @timeout
+    assert_receive {:agent_event, ^session, {:question_requested, _, _}}
     checkpointed = load_continuation(context, record)
     assert checkpointed.tool_checkpoint
 
@@ -443,7 +440,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         assert :ok = Session.send_prompt(session, "Use the existing output")
     end
 
-    assert_receive {:recovery_request, 3, messages}, @timeout
+    assert_receive {:recovery_request, 3, messages}
 
     expected =
       Enum.map(saved.messages, &MingaAgent.Providers.Native.ReqLLMAdapter.request_message/1)
@@ -465,8 +462,8 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
 
     record = Session.session_id(session)
     assert :ok = Session.send_prompt(session, "Clarify before restart")
-    assert_receive {:transport_request, 1, _, _}, @timeout
-    assert_receive {:agent_event, ^session, {:question_requested, target, _}}, @timeout
+    assert_receive {:transport_request, 1, _, _}
+    assert_receive {:agent_event, ^session, {:question_requested, target, _}}
     assert :ok = stop_supervised!({:session, context.suffix})
 
     restored = start_session(context, questions?: true, tool_call?: false)
@@ -497,6 +494,6 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
   defp stop_question_worker(worker) do
     monitor = Process.monitor(worker)
     Process.exit(worker, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}, @timeout
+    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
   end
 end

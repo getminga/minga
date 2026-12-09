@@ -146,23 +146,22 @@ defmodule MingaAgent.SessionProviderErrorTest do
 
       assert_receive {:agent_event, ^session,
                       {:approval_pending,
-                       %Public{target: %Target{} = target, name: "list_mcp_tools"}}},
-                     @event_timeout
+                       %Public{target: %Target{} = target, name: "list_mcp_tools"}}}
 
       assert :ok = Session.respond_to_approval(session, target, :approve)
-      assert_receive {:mcp_transport_started, "Local Tools", transport}, @event_timeout
+      assert_receive {:mcp_transport_started, "Local Tools", transport}
       await_durable_mcp_turn(session, "list_mcp_tools", 1, "MCP discovery")
 
       FakeTransport.crash(transport)
 
-      assert_receive {:agent_event, ^session, {:error, message}}, @event_timeout
+      assert_receive {:agent_event, ^session, {:error, message}}
       assert message =~ "MCP server Local Tools stopped"
       assert Enum.any?(Session.messages(session), &match?({:system, _text, :error}, &1))
-      assert_receive {:agent_event, ^session, {:status_changed, :error}}, @event_timeout
+      assert_receive {:agent_event, ^session, {:status_changed, :error}}
 
       assert :ok = Session.send_prompt(session, "continue", :infinity)
       await_durable_mcp_turn(session, "builtin_echo", 3, "builtin recovery")
-      assert_receive {:session_mcp_tools, 2, tool_names}, @event_timeout
+      assert_receive {:session_mcp_tools, 2, tool_names}
       assert "builtin_echo" in tool_names
       assert "list_mcp_tools" in tool_names
       assert "call_mcp_tool" in tool_names
@@ -637,7 +636,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
         )
 
       assert :ok = Session.send_prompt(session, "start a turn", :infinity)
-      assert_receive {:continuation_request, _request}, @event_timeout
+      assert_receive {:continuation_request, _request}
 
       send_provider_event(session, %Event.Error{
         kind: :provider_error,

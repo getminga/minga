@@ -226,8 +226,7 @@ defmodule Minga.Git.RepoTest do
         send(repo, {:file_event, self(), {Path.join([dir, ".git", file]), []}})
 
         assert_receive {:minga_event, :git_status_changed,
-                        %Events.GitStatusEvent{git_root: ^dir, head_oid: ^oid}},
-                       1_000
+                        %Events.GitStatusEvent{git_root: ^dir, head_oid: ^oid}}
       end
     end
 
@@ -519,7 +518,7 @@ defmodule Minga.Git.RepoTest do
       repo_pid = repo.pid
       assert_receive {:registered, ^repo_pid}
       assert Repo.cached_degraded_for_path(dir) == :not_tracked
-      assert Task.await(repo) == :degraded
+      assert Task.await(repo, wait_timeout()) == :degraded
     end
   end
 
@@ -605,4 +604,6 @@ defmodule Minga.Git.RepoTest do
     opts = Keyword.put(opts, :git_root, git_root)
     start_supervised!({Repo, opts}, id: {Repo, git_root})
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -318,7 +318,7 @@ defmodule MingaEditor.Agent.FocusedEventWorkflowsTest do
              :approval_waiting
 
     assert :ok = Session.respond_to_approval(session, approval.target, :approve)
-    assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+    assert_receive {:tool_approval_response, "tc1", :approve}
 
     for resolution <- [
           :approve,
@@ -359,7 +359,7 @@ defmodule MingaEditor.Agent.FocusedEventWorkflowsTest do
 
     first = admit_approval(session)
     assert :ok = Session.respond_to_approval(session, first.target, :approve)
-    assert_receive {:tool_approval_response, "tc1", :approve}, @event_timeout
+    assert_receive {:tool_approval_response, "tc1", :approve}
     assert :ok = Session.abort(session)
     second = admit_approval(session)
     refute first.target.request_id == second.target.request_id
@@ -446,7 +446,7 @@ defmodule MingaEditor.Agent.FocusedEventWorkflowsTest do
   @spec admit_approval(pid()) :: PublicApproval.t()
   defp admit_approval(session) do
     assert :ok = Session.send_prompt(session, "approval turn")
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
     send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolApproval{

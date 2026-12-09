@@ -293,8 +293,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
     assert Manager.ready?(name)
 
     Agent.update(writable, fn _ -> true end)
-    assert_receive {:desktop_output, true, ^first_clear}, 1_000
-    assert_receive {:desktop_output, true, ^second_clear}, 1_000
+    assert_receive {:desktop_output, true, ^first_clear}
+    assert_receive {:desktop_output, true, ^second_clear}
     refute_received {:desktop_output, true, ^dropped_post}
     refute_received {:desktop_output, _, ^dropped_clear}
   end
@@ -819,13 +819,13 @@ defmodule MingaEditor.Frontend.ManagerTest do
           # The frontend stays unwritable well past the 50 ms frame budget while real retry timers run, then
           # catches up.
           Process.send_after(self(), :frontend_caught_up, 150)
-          assert_receive :frontend_caught_up, 1_000
+          assert_receive :frontend_caught_up
           Agent.update(writable, fn _ -> true end)
 
           # The retained control is delivered, not treated as a dead transport, and the stale frames give way to
           # a keyframe.
-          assert_receive {:stalled_write, ^title}, 2_000
-          assert_receive {:minga_input, {:request_keyframe, 0, 1}}, 1_000
+          assert_receive {:stalled_write, ^title}
+          assert_receive {:minga_input, {:request_keyframe, 0, 1}}
         end)
 
       refute log =~ "Frontend output transport remained unwritable"
@@ -1223,8 +1223,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert pressure.current_bytes == byte_size(frame_batch)
 
       Agent.update(writable, fn _ -> true end)
-      assert_receive {:output_attempt, true, first_admitted}, 1_000
-      assert_receive {:output_attempt, true, second_admitted}, 1_000
+      assert_receive {:output_attempt, true, first_admitted}
+      assert_receive {:output_attempt, true, second_admitted}
       assert first_admitted == font_command
       assert second_admitted == frame_batch
 
@@ -1261,8 +1261,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert Manager.output_pressure(name).control_batches == 2
 
       Agent.update(writable, fn _ -> true end)
-      assert_receive {:clipboard_attempt, true, ^general}, 1_000
-      assert_receive {:clipboard_attempt, true, ^find}, 1_000
+      assert_receive {:clipboard_attempt, true, ^general}
+      assert_receive {:clipboard_attempt, true, ^find}
       assert Manager.output_pressure(name).control_batches == 0
     end
 
@@ -1295,8 +1295,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert Manager.output_pressure(name).control_batches == 2
 
       Agent.update(writable, fn _ -> true end)
-      assert_receive {:clipboard_attempt, true, ^latest_general}, 1_000
-      assert_receive {:clipboard_attempt, true, ^find}, 1_000
+      assert_receive {:clipboard_attempt, true, ^latest_general}
+      assert_receive {:clipboard_attempt, true, ^find}
       refute_receive {:clipboard_attempt, true, ^old_general}, 30
       assert Manager.output_pressure(name).control_batches == 0
     end
@@ -1323,7 +1323,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       mark_ready(name, pid, fake_port)
       assert :unwritable = Manager.send_render_commands(name, frame_commands(10, 9, 1))
       assert :unwritable = Manager.send_render_commands(name, frame_commands(12, 11, 1))
-      assert_receive {:minga_input, {:request_keyframe, 0, 1}}, 1_000
+      assert_receive {:minga_input, {:request_keyframe, 0, 1}}
 
       pressure = Manager.output_pressure(name)
       assert pressure.minimum_ack_generation == 2
@@ -1374,7 +1374,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert pressure.retained_bytes <= frame_bytes * 2
 
       send_port_data(pid, port, <<0x02, 101::16, 51::16>>)
-      assert_receive {:minga_input, {:resize, 101, 51}}, 1_000
+      assert_receive {:minga_input, {:resize, 101, 51}}
       assert Manager.terminal_size(name) == {101, 51}
 
       {:message_queue_len, queue_len} = Process.info(pid, :message_queue_len)
@@ -1517,7 +1517,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       receive do
       after
-        2_000 -> System.halt(99)
+        30_000 -> System.halt(99)
       end
       '''
 
@@ -1713,8 +1713,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
         assert :accepted = Manager.send_commands(name, [command])
 
-        assert_receive {:port_write, %{duration: duration}, %{byte_count: byte_count}},
-                       1_000
+        assert_receive {:port_write, %{duration: duration}, %{byte_count: byte_count}}
 
         assert duration >= 0
         assert byte_count == byte_size(command)

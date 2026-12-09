@@ -13,7 +13,6 @@ defmodule Minga.LSP.ClientNoticeTest do
 
   @moduletag :heavy
   @moduletag timeout: 60_000
-  @event_timeout 10_000
 
   setup do
     previous_lsp = Minga.Config.get(:log_level_lsp)
@@ -40,8 +39,7 @@ defmodule Minga.LSP.ClientNoticeTest do
       client = start_client(config)
 
       assert_receive {:minga_event, :lsp_status_changed,
-                      %LspStatusEvent{name: ^name, status: :ready}},
-                     @event_timeout
+                      %LspStatusEvent{name: ^name, status: :ready}}
 
       notices = [
         {"window/logMessage", 3, "same notice", :info, "info"},
@@ -59,18 +57,17 @@ defmodule Minga.LSP.ClientNoticeTest do
           end
       }
 
-      assert {:ok, nil} = Client.request_sync(client, "mock/notices", params, @event_timeout)
+      assert {:ok, nil} = Client.request_sync(client, "mock/notices", params, wait_timeout())
 
       expected =
         for {_, _, text, level, severity} <- notices,
             do: {level, "[LSP/#{severity}] #{name}: #{text}"}
 
       assert {:error, {:client_exited, {:server_exited, 17}}} =
-               Client.request_sync(client, "mock/exit", %{}, @event_timeout)
+               Client.request_sync(client, "mock/exit", %{}, wait_timeout())
 
       assert_receive {:minga_event, :lsp_status_changed,
-                      %LspStatusEvent{name: ^name, status: :crashed}},
-                     @event_timeout
+                      %LspStatusEvent{name: ^name, status: :crashed}}
 
       expected = expected ++ [{:warning, "LSP server #{name} exited with code 17"}]
 
@@ -78,8 +75,7 @@ defmodule Minga.LSP.ClientNoticeTest do
       start_client(%{config | name: reject_name, args: config.args ++ ["--reject-initialize"]})
 
       assert_receive {:minga_event, :lsp_status_changed,
-                      %LspStatusEvent{name: ^reject_name, status: :crashed}},
-                     @event_timeout
+                      %LspStatusEvent{name: ^reject_name, status: :crashed}}
 
       rejection =
         ~s(LSP #{reject_name} initialization failed: %{"code" => -32603, "message" => "Initialization rejected"})
@@ -145,4 +141,6 @@ defmodule Minga.LSP.ClientNoticeTest do
 
     assert length(Enum.uniq_by(rows, & &1.id)) == length(expected)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

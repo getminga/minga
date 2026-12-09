@@ -34,7 +34,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
       receive do
         :finish_observing -> :unproven
       after
-        3_000 -> exit(:test_gate_not_released)
+        wait_timeout() -> exit(:test_gate_not_released)
       end
     end
 
@@ -42,7 +42,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
     replace(buffer, {0, 0}, 6, "AFTER", @first)
     assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
     request = Buffer.request_keep(buffer, target)
-    assert_receive {:capturing_keep, worker, path, true}, 1_000
+    assert_receive {:capturing_keep, worker, path, true}
     assert path == ctx.path
 
     assert {:ok, ^target, @task, 1} = Buffer.prepare_review(buffer, :latest)
@@ -178,7 +178,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
       save = Task.async(fn -> Buffer.save(buffer) end)
       release_prepare(buffer, ctx.path, "AFTER\nother\n", :ok)
       release_prepare(buffer, ctx.path, "", {:ok, [publish: {:error, :disk_full}]})
-      assert :ok = Task.await(save)
+      assert :ok = Task.await(save, wait_timeout())
       assert File.read!(ctx.path) == "AFTER\nother\n"
 
       assert {:ok,
@@ -204,7 +204,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
       save = Task.async(fn -> Buffer.save(buffer) end)
       release_prepare(buffer, ctx.path, "AFTER\nother\n", :ok)
       release_prepare(buffer, ctx.path, "", :ok)
-      assert :ok = Task.await(save)
+      assert :ok = Task.await(save, wait_timeout())
 
       # Nothing is unreviewed after the reject, but the committed checkpoint still is, so the reject's write stages
       # the new checkpoint first, then writes the file, then promotes it.
@@ -212,7 +212,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
       decision = Task.async(fn -> Buffer.decide_review(buffer, target, :reject) end)
       release_prepare(buffer, ctx.path, "", :ok)
       release_prepare(buffer, ctx.path, "", :ok)
-      assert {:ok, [_]} = Task.await(decision)
+      assert {:ok, [_]} = Task.await(decision, wait_timeout())
       assert File.read!(ctx.path) == "before\nother\n"
 
       assert {:ok, %{kind: :clean, review: %{text: nil, unreviewed: false}}, ""} =
@@ -235,7 +235,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
 
       save = Task.async(fn -> Buffer.save(buffer) end)
       release_prepare(buffer, ctx.path, "AFTER\nother\n", :ok)
-      assert {:error, {:injected, :open_permissions}} = Task.await(save)
+      assert {:error, {:injected, :open_permissions}} = Task.await(save, wait_timeout())
       assert {:ok, %{review: %{pending: %{}}}, _} = Swap.read(swap_path(ctx))
 
       assert File.read!(ctx.path) == "before\nother\n"
@@ -418,7 +418,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
       )
 
     replace(buffer, {0, 0}, 6, "AFTER", @first)
-    assert_receive {:minga_event, :buffer_saved, _save}, 2_000
+    assert_receive {:minga_event, :buffer_saved, _save}
     assert :ok = GenServer.stop(buffer)
 
     reopened = start_buffer(ctx)
@@ -542,7 +542,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
     send(buffer, {:swap_prepare_result, generation, {:ok, [publish: {:error, :disk_full}]}})
     assert_receive {:swap_prepare, ^buffer, generation, ^path, ""}
     send(buffer, {:swap_prepare_result, generation, {:ok, [publish: {:error, :disk_full}]}})
-    assert :ok = Task.await(save)
+    assert :ok = Task.await(save, wait_timeout())
     assert File.read!(path) == "NEWER\nother\n"
     assert :ok = GenServer.stop(buffer)
 
@@ -674,7 +674,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
     target = controlled_buffer(ctx)
     adoption = Task.async(fn -> Buffer.adopt_recovered_text(target, bytes, receipt) end)
     release_prepare(target, ctx.path, bytes, {:error, :disk_full})
-    assert :ok = Task.await(adoption)
+    assert :ok = Task.await(adoption, wait_timeout())
     assert Buffer.content(target) == bytes
     assert File.exists?(old_swap)
 
@@ -683,7 +683,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
     # The save writes its pending checkpoint with the unsaved text first, then promotes it after the file write.
     release_prepare(target, ctx.path, bytes, :ok)
     release_prepare(target, ctx.path, "", :ok)
-    assert :ok = Task.await(save)
+    assert :ok = Task.await(save, wait_timeout())
     refute File.exists?(old_swap)
     assert {:ok, %{kind: :clean}, ""} = Swap.read(swap_path(ctx))
   end
@@ -694,7 +694,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
     save = Task.async(fn -> Buffer.save(buffer) end)
     release_prepare(buffer, ctx.path, "AFTER\nother\n", :ok)
     release_prepare(buffer, ctx.path, "", :ok)
-    assert :ok = Task.await(save)
+    assert :ok = Task.await(save, wait_timeout())
 
     replace(buffer, {1, 0}, 5, "OTHER", @second)
     path = ctx.path
@@ -705,12 +705,12 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
 
     release = Task.async(fn -> BufferProcess.release_swap(buffer, ctx.swap_dir) end)
     release_prepare(buffer, path, "", {:error, :disk_full})
-    assert {:error, :disk_full} = Task.await(release)
+    assert {:error, :disk_full} = Task.await(release, wait_timeout())
     assert {:ok, %{kind: :dirty}, "AFTER\nOTHER\n"} = Swap.read(swap_path(ctx))
 
     release = Task.async(fn -> BufferProcess.release_swap(buffer, ctx.swap_dir) end)
     release_prepare(buffer, path, "", :ok)
-    assert :ok = Task.await(release)
+    assert :ok = Task.await(release, wait_timeout())
     assert {:ok, %{kind: :clean}, ""} = Swap.read(swap_path(ctx))
     assert :ok = GenServer.stop(buffer)
 
@@ -817,4 +817,6 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
   end
 
   defp swap_path(ctx), do: Swap.swap_path(ctx.path, swap_dir: ctx.swap_dir)
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -5,7 +5,7 @@ defmodule Minga.Conformance.NeovimOracleTest do
   alias Minga.Test.NeovimOracle
 
   @moduletag :conformance
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   describe "with real nvim" do
     if System.find_executable("nvim") == nil do
@@ -13,7 +13,7 @@ defmodule Minga.Conformance.NeovimOracleTest do
     end
 
     test "runs scenarios through Neovim and returns results keyed by name" do
-      assert {:ok, results} = NeovimOracle.run(fake_scenarios(), 2_000)
+      assert {:ok, results} = NeovimOracle.run(fake_scenarios())
       assert results["oracle h"].line == 0
       assert results["oracle h"].col == 1
       assert results["oracle dw"].content == "two"
@@ -31,7 +31,7 @@ defmodule Minga.Conformance.NeovimOracleTest do
         }
       ]
 
-      assert {:ok, results} = NeovimOracle.run(scenarios, 2_000)
+      assert {:ok, results} = NeovimOracle.run(scenarios)
       assert results["oracle cw mode"].mode == "i"
     end
   end
@@ -46,7 +46,7 @@ defmodule Minga.Conformance.NeovimOracleTest do
   test "returns a failure tuple when nvim exits non-zero with output" do
     fake_nvim("#!/usr/bin/env bash\nprintf 'nvim exploded' >&2\nexit 7\n", fn nvim ->
       assert {:error, {:nvim_failed, 7, "nvim exploded"}} =
-               NeovimOracle.run_with_executable(nvim, fake_scenarios(), 2_000)
+               NeovimOracle.run_with_executable(nvim, fake_scenarios(), wait_timeout())
     end)
   end
 
@@ -90,4 +90,6 @@ defmodule Minga.Conformance.NeovimOracleTest do
       File.rm_rf!(dir)
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -39,8 +39,7 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
          events_registry: events}
       )
 
-    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}},
-                   10_000
+    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}}
 
     # Deliver the open snapshot, but hold the normal debounced edit notifications.
     # The document request must synchronize even before those notifications reach SyncServer.
@@ -77,7 +76,7 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
     state = %{state | workspace: workspace}
     assert state.workspace.buffers.active == other
 
-    assert_receive {:lsp_response, ^ref, {:ok, edits}} = response, 5_000
+    assert_receive {:lsp_response, ^ref, {:ok, edits}} = response
 
     assert edits == [
              %{
@@ -114,7 +113,7 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
              Formatting.format_for_save(editor_state(buffer, other), buffer, continuation)
 
     %{ref: ref} = LSP.newest_format(state.lsp)
-    assert_receive {:lsp_response, ^ref, {:ok, [_edit]}} = response, 5_000
+    assert_receive {:lsp_response, ^ref, {:ok, [_edit]}} = response
 
     {_, _effects} = LspEventHandler.handle(state, response)
     assert Buffer.content(buffer) == "new a😀 b\r\n"

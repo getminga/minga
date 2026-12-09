@@ -77,16 +77,16 @@ defmodule MingaAgent.Tools.ShellTest do
         )
       end)
 
-    assert_receive :ready_to_flood, 1_000
+    assert_receive :ready_to_flood
     File.write!(Path.join(dir, "flood"), "")
-    assert poll_file(Path.join(dir, "flood-ready"), 1_000)
+    assert poll_file(Path.join(dir, "flood-ready"))
     # The producer is at the flood step; give it time to fill the stopped reader's pipe.
     Process.sleep(100)
     assert {:message_queue_len, queued} = Process.info(task.pid, :message_queue_len)
     assert queued <= 2
     expire_collector(clock)
     send(task.pid, :resume_output)
-    assert {:error, {:incomplete, :timeout, "ready"}} = Task.await(task)
+    assert {:error, {:incomplete, :timeout, "ready"}} = Task.await(task, wait_timeout())
   end
 
   test "a TERM-resistant background child cannot write after shell timeout", %{tmp_dir: dir} do
@@ -102,10 +102,10 @@ defmodule MingaAgent.Tools.ShellTest do
         Shell.execute(command, dir, @external_command_timeout_seconds, monotonic_ms: monotonic_ms)
       end)
 
-    assert poll_file(Path.join(dir, "child-ready"), 1_000)
+    assert poll_file(Path.join(dir, "child-ready"))
     assert File.read!(Path.join(dir, "child-ready")) == "ready"
     expire_collector(clock)
-    assert {:error, {:incomplete, :timeout, ""}} = Task.await(task)
+    assert {:error, {:incomplete, :timeout, ""}} = Task.await(task, wait_timeout())
 
     assert_child_exited(dir)
     refute File.exists?(Path.join(dir, "late-effect"))
@@ -137,7 +137,7 @@ defmodule MingaAgent.Tools.ShellTest do
         end
       end)
 
-    assert_receive {:shell_child_armed, old_port}, 1_000
+    assert_receive {:shell_child_armed, old_port}
     Process.exit(worker, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
 
@@ -151,8 +151,8 @@ defmodule MingaAgent.Tools.ShellTest do
     assert :ok = MingaAgent.Tools.Shell.Operation.cancel(old_port)
     assert :ok = MingaAgent.Tools.Shell.Operation.cancel(old_port)
     File.write!(Path.join(dir, "release-replacement"), "")
-    assert_receive {^replacement, {:data, "replacement"}}, 1_000
-    assert_receive {^replacement, {:exit_status, 0}}, 1_000
+    assert_receive {^replacement, {:data, "replacement"}}
+    assert_receive {^replacement, {:exit_status, 0}}
 
     assert_child_exited(dir)
     refute File.exists?(Path.join(dir, "owner-exit-effect"))
@@ -192,7 +192,7 @@ defmodule MingaAgent.Tools.ShellTest do
       end)
 
     # Wait for the background child to signal readiness.
-    assert poll_file(ready_path, 3_000), "background child did not start"
+    assert poll_file(ready_path), "background child did not start"
 
     # Abort the task (simulates session cancellation / worker death).
     Task.shutdown(task, :brutal_kill)
@@ -205,7 +205,7 @@ defmodule MingaAgent.Tools.ShellTest do
     pid = dir |> Path.join("child-pid") |> File.read!() |> String.trim()
     assert {number, ""} = Integer.parse(pid)
     assert number > 0
-    deadline = System.monotonic_time(:millisecond) + 2_500
+    deadline = System.monotonic_time(:millisecond) + wait_timeout()
     assert child_exited?(pid, deadline), "shell child #{pid} survived cleanup"
   end
 
@@ -232,8 +232,8 @@ defmodule MingaAgent.Tools.ShellTest do
     end
   end
 
-  defp poll_file(path, timeout_ms) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
+  defp poll_file(path) do
+    deadline = System.monotonic_time(:millisecond) + wait_timeout()
     poll_file_loop(path, deadline)
   end
 
@@ -363,9 +363,9 @@ defmodule MingaAgent.Tools.ShellTest do
           )
         end)
 
-      assert_receive {:shell_chunk, "[running...]\n"}, 2_000
+      assert_receive {:shell_chunk, "[running...]\n"}
       File.write!(fifo, "release\n")
-      assert {:ok, _output} = Task.await(task)
+      assert {:ok, _output} = Task.await(task, wait_timeout())
 
       combined = collect_shell_chunks() |> IO.iodata_to_binary()
       assert combined =~ "done"
@@ -574,4 +574,6 @@ defmodule MingaAgent.Tools.ShellTest do
       assert String.trim(output) == "cat cat dumb"
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

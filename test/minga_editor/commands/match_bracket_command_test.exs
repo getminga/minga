@@ -17,8 +17,7 @@ defmodule MingaEditor.Commands.MatchBracketCommandTest do
   alias MingaEditor.HighlightSync
   alias MingaEditor.RenderPipeline.TestHelpers
 
-  @moduletag timeout: 15_000
-  @sync_timeout 15_000
+  @moduletag timeout: 60_000
 
   setup do
     if Process.whereis(Minga.Parser.Manager) == nil do
@@ -97,8 +96,7 @@ defmodule MingaEditor.Commands.MatchBracketCommandTest do
   # The parser sends the buffer every result of its parse and then its completion, which the buffer publishes.
   defp await_settled(buffer) do
     assert_receive {:minga_event, :buffer_syntax_changed,
-                    %Minga.Events.BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}},
-                   @sync_timeout
+                    %Minga.Events.BufferSyntaxEvent{buffer: ^buffer, syntax: syntax}}
 
     unless Minga.Buffer.Syntax.parse_settled?(syntax), do: await_settled(buffer)
   end

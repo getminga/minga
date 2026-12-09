@@ -5135,7 +5135,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
             %{buffer: buffer, version: 0, reset_required?: false}
           )
         end)
-        |> Task.await()
+        |> Task.await(wait_timeout())
 
         refute_received {:render_measurement, [:minga, :render, :buffer_deltas], _, _}
 
@@ -5323,4 +5323,6 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
                shown_with_spans(fresh_resident_frame(state.editor).rows)
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

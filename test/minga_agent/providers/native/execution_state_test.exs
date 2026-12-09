@@ -42,7 +42,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       assert active.task == task
       assert active.request == request
       assert active.workers == MapSet.new()
-      Task.await(task)
+      Task.await(task, wait_timeout())
     end
 
     test "transitions from interrupted to active with incremented generation" do
@@ -50,7 +50,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       task1 = make_task()
       request1 = make_request()
       active = ExecutionState.start(idle, task1, request1)
-      Task.await(task1)
+      Task.await(task1, wait_timeout())
       interrupted = ExecutionState.interrupt(active)
       assert interrupted.tag == :interrupted
       assert interrupted.generation == 1
@@ -63,7 +63,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       assert restarted.generation == 2
       assert restarted.task == task2
       assert restarted.request == request2
-      Task.await(task2)
+      Task.await(task2, wait_timeout())
     end
   end
 
@@ -71,7 +71,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
     test "transitions from active to idle, preserving generation" do
       task = make_task()
       active = ExecutionState.start(ExecutionState.idle(), task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
 
       completed = ExecutionState.complete(active)
       assert completed.tag == :idle
@@ -85,7 +85,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
     test "transitions from active to interrupted, preserving generation" do
       task = make_task()
       active = ExecutionState.start(ExecutionState.idle(), task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
 
       interrupted = ExecutionState.interrupt(active)
       assert interrupted.tag == :interrupted
@@ -106,7 +106,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
     test "from active returns idle with the task and workers to clean up" do
       task = make_task()
       active = ExecutionState.start(ExecutionState.idle(), task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
       {:ok, active} = ExecutionState.register_workers(active, 1, [self()])
 
       {new_state, cleanup_task, cleanup_workers} = ExecutionState.abort(active)
@@ -120,7 +120,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
     test "from interrupted returns idle with empty cleanup" do
       task = make_task()
       active = ExecutionState.start(ExecutionState.idle(), task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
       interrupted = ExecutionState.interrupt(active)
 
       {new_state, cleanup_task, cleanup_workers} = ExecutionState.abort(interrupted)
@@ -134,10 +134,10 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
     test "start, complete, interrupt and next_generation refuse every invalid source tag" do
       task = make_task()
       active = ExecutionState.start(ExecutionState.idle(), task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
       interrupted = ExecutionState.interrupt(active)
       other_task = make_task()
-      Task.await(other_task)
+      Task.await(other_task, wait_timeout())
 
       rejected = [
         {:start, active, fn state -> ExecutionState.start(state, other_task, make_request()) end},
@@ -165,7 +165,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
     test "names the generation the next start admits from every startable tag" do
       task = make_task()
       active = ExecutionState.start(ExecutionState.idle(), task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
       interrupted = ExecutionState.interrupt(active)
       completed = ExecutionState.complete(active)
 
@@ -173,7 +173,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
         assert ExecutionState.next_generation(source) == expected
         next_task = make_task()
         started = ExecutionState.start(source, next_task, make_request())
-        Task.await(next_task)
+        Task.await(next_task, wait_timeout())
         assert ExecutionState.generation(started) == expected
       end
     end
@@ -184,7 +184,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       task = make_task()
       request = make_request()
       active = ExecutionState.start(ExecutionState.idle(), task, request)
-      Task.await(task)
+      Task.await(task, wait_timeout())
       worker = spawn(fn -> :ok end)
       {:ok, active} = ExecutionState.register_workers(active, 1, [worker])
 
@@ -208,7 +208,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       first_task = make_task()
       first = make_request()
       active = ExecutionState.start(ExecutionState.idle(), first_task, first)
-      Task.await(first_task)
+      Task.await(first_task, wait_timeout())
 
       second_task = make_task()
       second = make_request()
@@ -216,7 +216,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       replacement =
         active |> ExecutionState.complete() |> ExecutionState.start(second_task, second)
 
-      Task.await(second_task)
+      Task.await(second_task, wait_timeout())
 
       assert ExecutionState.cancel(replacement, first.request_id) == :stale
 
@@ -229,7 +229,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
     test "adds PIDs only to the active generation that admitted them" do
       task = make_task()
       active = ExecutionState.start(ExecutionState.idle(), task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
 
       pid1 = spawn(fn -> :ok end)
       pid2 = spawn(fn -> :ok end)
@@ -242,7 +242,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
     test "refuses workers from a stale generation and from every non-active tag" do
       task = make_task()
       active = ExecutionState.start(ExecutionState.idle(), task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
       pid = spawn(fn -> :ok end)
 
       assert ExecutionState.register_workers(active, 0, [pid]) == {:error, :stale_generation}
@@ -262,7 +262,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
     test "removes PIDs from the worker set in active state" do
       task = make_task()
       active = ExecutionState.start(ExecutionState.idle(), task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
 
       pid = spawn(fn -> :ok end)
       {:ok, active} = ExecutionState.register_workers(active, 1, [pid])
@@ -282,7 +282,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
     test "removes a single worker from active state" do
       task = make_task()
       active = ExecutionState.start(ExecutionState.idle(), task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
 
       pid = spawn(fn -> :ok end)
       {:ok, active} = ExecutionState.register_workers(active, 1, [pid])
@@ -303,7 +303,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       idle = ExecutionState.idle()
       task = make_task()
       active = ExecutionState.start(idle, task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
       interrupted = ExecutionState.interrupt(active)
 
       refute ExecutionState.active?(idle)
@@ -315,7 +315,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       idle = ExecutionState.idle()
       task = make_task()
       active = ExecutionState.start(idle, task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
       interrupted = ExecutionState.interrupt(active)
 
       refute ExecutionState.interrupted?(idle)
@@ -327,7 +327,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       idle = ExecutionState.idle()
       task = make_task()
       active = ExecutionState.start(idle, task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
       interrupted = ExecutionState.interrupt(active)
 
       assert ExecutionState.idle?(idle)
@@ -339,7 +339,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       idle = ExecutionState.idle()
       task = make_task()
       active = ExecutionState.start(idle, task, make_request())
-      Task.await(task)
+      Task.await(task, wait_timeout())
 
       refute ExecutionState.request_active?(idle)
       assert ExecutionState.request_active?(active)
@@ -354,7 +354,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
       assert ExecutionState.task_pid(idle) == nil
       assert ExecutionState.task_ref(active) == task.ref
       assert ExecutionState.task_pid(active) == task.pid
-      Task.await(task)
+      Task.await(task, wait_timeout())
     end
 
     test "generation/1 tracks transition count" do
@@ -363,7 +363,7 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
 
       task1 = make_task()
       active1 = ExecutionState.start(idle, task1, make_request())
-      Task.await(task1)
+      Task.await(task1, wait_timeout())
       assert ExecutionState.generation(active1) == 1
 
       completed = ExecutionState.complete(active1)
@@ -371,8 +371,10 @@ defmodule MingaAgent.Providers.Native.ExecutionStateTest do
 
       task2 = make_task()
       active2 = ExecutionState.start(completed, task2, make_request())
-      Task.await(task2)
+      Task.await(task2, wait_timeout())
       assert ExecutionState.generation(active2) == 2
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

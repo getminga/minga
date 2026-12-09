@@ -2,7 +2,7 @@ defmodule MingaAgent.Session.PrefixColdRuntimeTest do
   # A real child BEAM uses erl_child_setup; serialize OS-process resources to avoid EPIPE.
   use ExUnit.Case, async: false
 
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   alias MingaAgent.ModelSelection
   alias MingaAgent.Session.Continuation

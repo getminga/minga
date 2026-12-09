@@ -45,14 +45,14 @@ defmodule MingaAgent.ModelDiscoveryTest do
       end)
 
     ModelDiscovery.register(parent, nil, opts)
-    assert_receive {:apple_probe, probe}, 2_000
-    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}, 2_000
+    assert_receive {:apple_probe, probe}
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}
     assert {:ok, [candidate], _, token} = ModelDiscovery.cached(parent)
     assert candidate.selection.route.request_provider == :openai
     assert ModelDiscovery.current?(parent, token)
 
     ModelDiscovery.register(other, candidate.selection, opts)
-    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^other}}, 2_000
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^other}}
     assert {:ok, [%{current: true}], _, _} = ModelDiscovery.cached(other)
 
     # An abandoned worker and repeated opens do not start another provider probe or cancel it.
@@ -91,8 +91,8 @@ defmodule MingaAgent.ModelDiscoveryTest do
       end)
 
     ModelDiscovery.register(parent, nil, opts)
-    assert_receive {:codex_probe, first, ^oauth}, 2_000
-    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}, 2_000
+    assert_receive {:codex_probe, first, ^oauth}
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}
     assert {:ok, rows, _, old_token} = ModelDiscovery.cached(parent)
     assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai))
     refute Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
@@ -111,7 +111,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     assert {:ok, rows, _, _} = ModelDiscovery.cached(parent)
     assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai))
     refute ModelDiscovery.current?(parent, old_token)
-    assert_receive {:codex_probe, second, ^oauth}, 2_000
+    assert_receive {:codex_probe, second, ^oauth}
     assert first != second
 
     inventory =
@@ -128,7 +128,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     refute Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
 
     ModelDiscovery.retry(parent)
-    assert_receive {:codex_probe, retry, ^oauth}, 2_000
+    assert_receive {:codex_probe, retry, ^oauth}
     send(retry, {:inventory, inventory})
     assert {:ok, rows, nil, _} = ModelDiscovery.await(parent, nil, opts)
     assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
@@ -157,7 +157,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
       end)
 
     ModelDiscovery.register(parent, nil, opts)
-    assert_receive {:codex_probe, first, ^oauth}, 2_000
+    assert_receive {:codex_probe, first, ^oauth}
     replacement = path <> ".replacement"
     File.write!(replacement, "new credential")
     File.rename!(replacement, path)
@@ -168,7 +168,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
       })
 
     send(first, {:inventory, inventory})
-    assert_receive {:codex_probe, second, ^oauth}, 3_000
+    assert_receive {:codex_probe, second, ^oauth}
     refute first == second
     assert {:ok, rows, _, _} = ModelDiscovery.cached(parent)
     refute Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
@@ -202,8 +202,8 @@ defmodule MingaAgent.ModelDiscoveryTest do
       end)
 
     ModelDiscovery.register(parent, nil, opts)
-    assert_receive {:codex_probe, first}, 2_000
-    assert_receive {:apple_probe, apple}, 2_000
+    assert_receive {:codex_probe, first}
+    assert_receive {:apple_probe, apple}
     send(first, :fail)
 
     await_snapshot(parent, fn {:ok, _, notice, _} ->
@@ -211,7 +211,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     end)
 
     ModelDiscovery.retry(parent)
-    assert_receive {:codex_probe, second}, 2_000
+    assert_receive {:codex_probe, second}
     refute first == second
     refute_received {:apple_probe, _duplicate}
     send(second, :fail)
@@ -243,7 +243,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     assert {:ok, [], nil, _} = ModelDiscovery.await(parent, nil, opts)
 
     assert :ok = MingaAgent.Credentials.store("openai", "fixture-key", writer_opts)
-    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}, 2_000
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}
     assert {:ok, [candidate], nil, token} = ModelDiscovery.await(parent, nil, opts)
     assert candidate.selection.route.request_provider == :openai
 
@@ -260,7 +260,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     parent = self()
     ModelDiscovery.register(parent, nil, opts)
     assert {:ok, [_api_key], nil, _} = ModelDiscovery.await(parent, nil, opts)
-    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}, 2_000
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}
 
     spec = [
       source: {:extension, :discovery},
@@ -277,7 +277,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
                Keyword.merge(spec, source: {:extension, :other}, id: "other")
              )
 
-    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}, 2_000
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}
     assert {:ok, rows, nil, token} = ModelDiscovery.await(parent, nil, opts)
 
     assert Enum.any?(
@@ -332,7 +332,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     selection = fixture_selection(opts)
 
     assert {:ok, proof} = ModelDiscovery.route_admission(parent, selection, opts)
-    assert_receive {:snapshot_pending, snapshot_worker}, 2_000
+    assert_receive {:snapshot_pending, snapshot_worker}
     assert {:ok, [], _, _} = ModelDiscovery.cached(parent)
     assert :ok = ModelDiscovery.validate_route_admission(proof)
 
@@ -391,11 +391,11 @@ defmodule MingaAgent.ModelDiscoveryTest do
     # A context that has never read the file cannot rely on the ready report.
     assert {:error, refreshing} = ModelDiscovery.route_admission(parent, selection, opts)
     assert refreshing =~ "refreshing"
-    assert_receive {:fixture_availability_worker, "fixture", old_probe}, 2_000
+    assert_receive {:fixture_availability_worker, "fixture", old_probe}
 
     writer_opts = Keyword.put(credential_opts, :config_dir, alias_dir)
     assert :ok = MingaAgent.Credentials.store("openai", "new-key", writer_opts)
-    assert_receive {:fixture_availability_worker, "fixture", current_probe}, 2_000
+    assert_receive {:fixture_availability_worker, "fixture", current_probe}
     refute old_probe == current_probe
 
     send(old_probe, :never)
@@ -411,7 +411,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     assert {:ok, _, _, _} = ModelDiscovery.await(parent, nil, opts)
     assert {:error, refreshing} = ModelDiscovery.route_admission(other, selection, opts)
     assert refreshing =~ "refreshing"
-    assert_receive {:fixture_availability_worker, "fixture", retry_probe}, 2_000
+    assert_receive {:fixture_availability_worker, "fixture", retry_probe}
     send(retry_probe, :never)
     assert {:ok, _, _, _} = ModelDiscovery.await(other, nil, opts)
     assert {:ok, proof} = ModelDiscovery.route_admission(other, selection, opts)
@@ -424,7 +424,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     assert {:error, _} = ModelDiscovery.validate_route_admission(proof)
     assert {:error, refreshing} = ModelDiscovery.route_admission(other, selection, opts)
     assert refreshing =~ "refreshing"
-    assert_receive {:fixture_availability_worker, "fixture", replacement_probe}, 2_000
+    assert_receive {:fixture_availability_worker, "fixture", replacement_probe}
     send(replacement_probe, :never)
     assert {:ok, _, _, _} = ModelDiscovery.await(other, nil, opts)
     assert {:ok, new_proof} = ModelDiscovery.route_admission(other, selection, opts)
@@ -432,7 +432,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
 
     assert :ok = MingaAgent.Credentials.store("openai", "another-key", writer_opts)
     assert {:error, _} = ModelDiscovery.validate_route_admission(new_proof)
-    assert_receive {:fixture_availability_worker, "fixture", final_probe}, 2_000
+    assert_receive {:fixture_availability_worker, "fixture", final_probe}
     send(final_probe, :never)
     assert {:ok, _, _, _} = ModelDiscovery.await(other, nil, opts)
     assert {:ok, last_proof} = ModelDiscovery.route_admission(other, selection, opts)
@@ -446,7 +446,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
 
     write_route_file(path, "hang", parent)
     assert :ok = MingaAgent.Credentials.store("openai", "new-key", credential_opts)
-    assert_receive {:fixture_availability_worker, "fixture", blocked}, 2_000
+    assert_receive {:fixture_availability_worker, "fixture", blocked}
 
     assert_replacement_inventory(parent, opts, blocked)
   end
@@ -459,7 +459,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
     write_route_file(path, "hang", parent)
 
     # Let the existing scheduled poll observe the first write before the second invalidates its generation.
-    assert_receive {:fixture_availability_worker, "fixture", blocked}, 10_000
+    assert_receive {:fixture_availability_worker, "fixture", blocked}
     assert :ok = MingaAgent.Credentials.store("openai", "new-key", credential_opts)
 
     workers = assert_replacement_inventory(parent, opts, blocked)
@@ -488,16 +488,16 @@ defmodule MingaAgent.ModelDiscoveryTest do
 
     assert {:ok, _} = InferenceRouteRegistry.register(registry, spec)
     waiter = Task.async(fn -> ModelDiscovery.check_route(parent, nil, opts, "fixture") end)
-    assert_receive {:fixture_availability_worker, "fixture", old_probe}, 2_000
+    assert_receive {:fixture_availability_worker, "fixture", old_probe}
 
     assert {:ok, _} =
              InferenceRouteRegistry.register(registry, spec,
                config: [models: [FixtureInferenceRoute.model(id: "replacement")]]
              )
 
-    assert_receive {:fixture_availability_worker, "fixture", new_probe}, 2_000
+    assert_receive {:fixture_availability_worker, "fixture", new_probe}
     send(old_probe, :never)
-    assert Task.await(waiter) == {:error, :not_found}
+    assert Task.await(waiter, wait_timeout()) == {:error, :not_found}
     send(new_probe, :never)
     assert {:ok, rows, nil, _} = ModelDiscovery.await(parent, nil, opts)
 
@@ -544,7 +544,7 @@ defmodule MingaAgent.ModelDiscoveryTest do
              )
 
     ModelDiscovery.register(parent, nil, opts)
-    assert_receive {:fixture_availability_checked, "fixture", _first}, 2_000
+    assert_receive {:fixture_availability_checked, "fixture", _first}
     assert {:ok, rows, nil, _} = ModelDiscovery.await(parent, nil, opts)
     assert Enum.any?(rows, &(&1.selection.route.request_provider == :contributed))
 
@@ -629,11 +629,13 @@ defmodule MingaAgent.ModelDiscoveryTest do
     if snapshot != :unavailable and predicate.(snapshot) do
       snapshot
     else
-      assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^session}}, 3_000
+      assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^session}}
       await_snapshot(session, predicate)
     end
   end
 
   defp put_resolver(opts, key, value),
     do: Keyword.update!(opts, :resolver_opts, &Keyword.put(&1, key, value))
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -138,8 +138,8 @@ defmodule Minga.Core.DiffTest do
             send(parent, {reference, bytes, hunks})
           end)
 
-        assert_receive {^reference, bytes, [hunk]}, 5_000
-        assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}, 5_000
+        assert_receive {^reference, bytes, [hunk]}
+        assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
         assert hunk.type == type
         assert max(hunk.count, hunk.old_count) == 4_000
         assert bytes < 16 * 1_024 * 1_024

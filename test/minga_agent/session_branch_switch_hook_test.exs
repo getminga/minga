@@ -43,7 +43,7 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
     before = continuation_messages(session)
 
     assert {:ok, :started} = Session.branch_at(session, turn_index(session, "task 1"))
-    assert_receive {:hook_payload, payload}, @event_timeout
+    assert_receive {:hook_payload, payload}
 
     assert %{"event" => "PreBranchSwitch", "target" => "turn", "summarize" => false} = payload
     await_settled(session)
@@ -67,8 +67,7 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
     assert {:ok, :started} =
              Session.branch_at(session, turn_index(session, "task 1"), summarize: true)
 
-    assert_receive {:hook_payload, %{"summarize" => true, "messages_to_summarize" => 2}},
-                   @event_timeout
+    assert_receive {:hook_payload, %{"summarize" => true, "messages_to_summarize" => 2}}
 
     await_settled(session)
     refute_received {:summary_request, _messages}
@@ -95,7 +94,7 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
 
   defp run_turn(session, prompt) do
     assert :ok = Session.send_prompt(session, prompt)
-    assert_receive {:continuation_request, request}, @event_timeout
+    assert_receive {:continuation_request, request}
     outcome = Outcome.new(request, request.messages ++ [Context.assistant("done")])
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})
     await_turn_complete()

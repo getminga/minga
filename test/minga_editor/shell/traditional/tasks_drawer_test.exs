@@ -206,7 +206,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
         assert editor_state(ctx).workspace.windows == windows
       end)
 
-      assert_receive {:scripted_provider_prompt, provider, ^goal}, 5_000
+      assert_receive {:scripted_provider_prompt, provider, ^goal}
       ScriptedProvider.continue(provider)
     end
   end
@@ -229,7 +229,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert drawer(ctx).rows == []
 
     assert {:ok, %{state: :starting}} = submit(ctx, launch, "Fresh note.txt", 1)
-    assert_receive {:scripted_provider_prompt, provider, "Fresh note.txt"}, 5_000
+    assert_receive {:scripted_provider_prompt, provider, "Fresh note.txt"}
     ScriptedProvider.continue(provider)
   end
 
@@ -239,7 +239,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     %{ctx: ctx, launch: launch, manager: manager} = task_editor(dir)
     fill_task_slots(ctx.editor)
     assert {:ok, %{handle: handle}} = submit(ctx, launch, "External note.txt", 1)
-    assert_receive {:scripted_provider_prompt, provider, "External note.txt"}, 5_000
+    assert_receive {:scripted_provider_prompt, provider, "External note.txt"}
 
     state = editor_state(ctx)
 
@@ -251,14 +251,14 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert {:ok, %{session: session}} = Conversations.fetch(state, session_id)
     :ok = Session.subscribe(session)
     ScriptedProvider.continue(provider)
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 5_000
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
 
     assert {:ok, %{state: :done, handle: ^handle}} = submit(ctx, launch, "External note.txt", 1)
     assert {:error, :live_capacity} = submit(ctx, launch, "Second note.txt", 2)
 
     send_keys_sync(ctx, "<Space>alcordinary")
     submit_new_task(ctx)
-    assert_receive {:scripted_provider_prompt, ordinary, "ordinary"}, 5_000
+    assert_receive {:scripted_provider_prompt, ordinary, "ordinary"}
     ScriptedProvider.continue(ordinary)
 
     assert :ok = SessionManager.stop_session_by_pid(manager, session)
@@ -268,7 +268,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     end)
 
     assert {:ok, %{state: :starting}} = submit(ctx, launch, "Second note.txt", 2)
-    assert_receive {:scripted_provider_prompt, after_release, "Second note.txt"}, 5_000
+    assert_receive {:scripted_provider_prompt, after_release, "Second note.txt"}
     ScriptedProvider.continue(after_release)
   end
 
@@ -297,7 +297,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
 
     :ok = DynamicSupervisor.terminate_child(children, blocker)
     assert {:ok, %{state: :starting}} = submit(ctx, launch, "Read note.txt", 4)
-    assert_receive {:scripted_provider_prompt, provider, "Read note.txt"}, 5_000
+    assert_receive {:scripted_provider_prompt, provider, "Read note.txt"}
     ScriptedProvider.continue(provider)
   end
 
@@ -367,7 +367,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     wait_until(ctx, &(map_size(&1.agent_connection.session_starts) == 0))
     assert :error = Conversations.fetch(editor_state(ctx), id)
     assert {:ok, %{state: :starting}} = submit(ctx, launch, "Fresh note.txt", 2)
-    assert_receive {:scripted_provider_prompt, provider, "Fresh note.txt"}, 5_000
+    assert_receive {:scripted_provider_prompt, provider, "Fresh note.txt"}
     ScriptedProvider.continue(provider)
   end
 
@@ -1110,7 +1110,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
           send_gui_action(ctx, {:act_menu_key, current, unquote(key), 0, true})
         end
 
-        assert_receive {:fake_task_answered, ^asking, ^second, unquote(decision)}, 500
+        assert_receive {:fake_task_answered, ^asking, ^second, unquote(decision)}
       end
     end
 

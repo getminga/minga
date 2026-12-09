@@ -106,7 +106,7 @@ defmodule MingaEditor.SwapFilesTest do
 
       send_ex_sync(editor, "qa!")
 
-      assert_receive {:shutdown, 0}, 2_000
+      assert_receive {:shutdown, 0}
       assert swap_files(ctx.swap_dir) == []
       assert Recovery.scan(swap_dir: ctx.swap_dir, pid_alive?: fn _pid -> false end) == []
 
@@ -121,7 +121,7 @@ defmodule MingaEditor.SwapFilesTest do
       open_file(editor, ctx.files.a)
       buffer = active_buffer(editor)
       send_keys_async(editor, "idiscarded <Esc>:qa!<CR>")
-      assert_receive {:shutdown, 0}, 2_000
+      assert_receive {:shutdown, 0}
 
       # The debounce timer of the last edit fires while the VM stops.
       write_swap_after_debounce(buffer)
@@ -137,7 +137,7 @@ defmodule MingaEditor.SwapFilesTest do
 
       send_ex_sync(editor, "cq")
 
-      assert_receive {:shutdown, 1}, 2_000
+      assert_receive {:shutdown, 1}
       assert swap_files(ctx.swap_dir) == []
     end
   end
@@ -267,7 +267,7 @@ defmodule MingaEditor.SwapFilesTest do
       wait_until(editor, &match?([_], &1.workspace.buffers.list))
 
       send_ex_sync(editor, "qa!")
-      assert_receive {:shutdown, 0}, 2_000
+      assert_receive {:shutdown, 0}
 
       assert swap_files(ctx.swap_dir) == []
     end
@@ -344,7 +344,7 @@ defmodule MingaEditor.SwapFilesTest do
     case :sys.get_state(buffer).swap.active do
       {_snapshot, worker, _monitor} ->
         monitor = Process.monitor(worker)
-        assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}, 2_000
+        assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
         :sys.get_state(buffer)
 
       nil ->

@@ -33,10 +33,12 @@ defmodule Minga.TestExtensions.ConcurrentDoubleStart do
     receive do
       :release_concurrent_double_start_init -> {:ok, %{}}
     after
-      5_000 -> {:error, :concurrent_double_start_timeout}
+      wait_timeout() -> {:error, :concurrent_double_start_timeout}
     end
   end
 
   @spec noop(map()) :: map()
   def noop(state), do: state
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

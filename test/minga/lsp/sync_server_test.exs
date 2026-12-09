@@ -138,8 +138,7 @@ defmodule Minga.LSP.SyncServerTest do
         changed_event(buf, second, EditSource.user(), 2)
       ])
 
-      assert_receive {:client_cast, ^client, {:did_change_incremental, uri, changes, ^buf, 2}},
-                     1_000
+      assert_receive {:client_cast, ^client, {:did_change_incremental, uri, changes, ^buf, 2}}
 
       assert uri == SyncServer.path_to_uri(path)
       assert changes == [{1, {0, 0, 0, 0, "x"}}, {2, {0, 1, 0, 1, "y"}}]
@@ -288,7 +287,7 @@ defmodule Minga.LSP.SyncServerTest do
         changed_event(buf, delta, EditSource.user(), 3)
       ])
 
-      assert_receive {:client_cast, ^client, message}, 1_000
+      assert_receive {:client_cast, ^client, message}
 
       assert {:did_change, uri, ^buf, %TextSnapshot{content: "hello", version: 0}} = message
       assert uri == SyncServer.path_to_uri(path)
@@ -350,16 +349,14 @@ defmodule Minga.LSP.SyncServerTest do
 
       assert_receive {:client_cast, ^utf8,
                       {:did_change_incremental, uri, [{_, {0, 6, 0, 6, "ß"}}], ^buf,
-                       ^first_revision}},
-                     1_000
+                       ^first_revision}}
 
       assert uri == SyncServer.path_to_uri(path)
 
       for client <- full_sync_clients do
         assert_receive {:client_cast, ^client,
                         {:did_change, ^uri, ^buf,
-                         %TextSnapshot{content: "😀éß!\nz", version: ^first_revision}}},
-                       1_000
+                         %TextSnapshot{content: "😀éß!\nz", version: ^first_revision}}}
       end
 
       refute_receive {:client_cast, _client, _message}, 50
@@ -372,14 +369,12 @@ defmodule Minga.LSP.SyncServerTest do
 
       assert_receive {:client_cast, ^utf8,
                       {:did_change_incremental, ^uri, [{_, {1, 0, 1, 0, "日本"}}], ^buf,
-                       ^second_revision}},
-                     1_000
+                       ^second_revision}}
 
       for client <- full_sync_clients do
         assert_receive {:client_cast, ^client,
                         {:did_change, ^uri, ^buf,
-                         %TextSnapshot{content: "😀éß!\n日本z", version: ^second_revision}}},
-                       1_000
+                         %TextSnapshot{content: "😀éß!\n日本z", version: ^second_revision}}}
       end
 
       refute_receive {:client_cast, _client, _message}, 50
@@ -409,13 +404,11 @@ defmodule Minga.LSP.SyncServerTest do
 
       assert_receive {:client_cast, ^incremental,
                       {:did_change_incremental, _uri, [{_, {0, 0, 0, 0, "¡"}}], ^buf,
-                       ^edit_revision}},
-                     1_000
+                       ^edit_revision}}
 
       assert_receive {:client_cast, ^utf16,
                       {:did_change, _uri, ^buf,
-                       %TextSnapshot{content: "¡naïve 😀", version: ^edit_revision}}},
-                     1_000
+                       %TextSnapshot{content: "¡naïve 😀", version: ^edit_revision}}}
 
       :ok = BufferProcess.replace_content(buf, "fin ✓")
       replace_revision = BufferProcess.version(buf)
@@ -520,8 +513,7 @@ defmodule Minga.LSP.SyncServerTest do
       ])
 
       assert_receive {:client_cast, ^client,
-                      {:did_change_incremental, uri, [{1, {0, 0, 0, 0, "x"}}], ^buf, 1}},
-                     1_000
+                      {:did_change_incremental, uri, [{1, {0, 0, 0, 0, "x"}}], ^buf, 1}}
 
       assert_receive {:client_text, ^client, ^uri, "xhello"}
     end
@@ -589,7 +581,7 @@ defmodule Minga.LSP.SyncServerTest do
     flush_buffer(sync, buf)
 
     # One flush sends this client one change, which the client process applies and reports here.
-    assert_receive {:client_text, ^client, _uri, text}, 1_000
+    assert_receive {:client_text, ^client, _uri, text}
     text
   end
 

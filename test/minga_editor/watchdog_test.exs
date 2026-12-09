@@ -16,7 +16,7 @@ defmodule MingaEditor.WatchdogTest do
   end
 
   describe "SIGUSR2 handling" do
-    @tag timeout: 5_000
+    @tag timeout: 60_000
     test "a real SIGUSR2 kills the editor process without terminating the BEAM" do
       editor_name = :"test_editor_for_watchdog_#{System.unique_integer([:positive])}"
 
@@ -39,7 +39,7 @@ defmodule MingaEditor.WatchdogTest do
       ref = Process.monitor(editor)
       kill = System.find_executable("kill") || raise "kill executable not found"
       assert {_output, 0} = System.cmd(kill, ["-USR2", System.pid()], stderr_to_stdout: true)
-      assert_receive {:DOWN, ^ref, :process, ^editor, :killed}, 1000
+      assert_receive {:DOWN, ^ref, :process, ^editor, :killed}
       assert Process.alive?(watchdog)
 
       GenServer.stop(watchdog)

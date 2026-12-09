@@ -14,8 +14,6 @@ defmodule MingaEditor.UI.Picker.LspCodeActionResolveEffectTest do
   alias MingaEditor.UI.Picker.CodeActionSource
   alias MingaEditor.UI.Picker.Item
 
-  @effect_timeout 2_000
-
   test "resolve runs outside the Editor and suppresses the command when its resolved edit fails" do
     task_supervisor = start_supervised!({Task.Supervisor, []})
 
@@ -80,7 +78,7 @@ defmodule MingaEditor.UI.Picker.LspCodeActionResolveEffectTest do
 
     assert ^state = CodeActionSource.on_select(item, state)
 
-    assert_receive {:resolve_request, worker, ref, ^action}, @effect_timeout
+    assert_receive {:resolve_request, worker, ref, ^action}
 
     resolved = %{
       "title" => "Deferred",
@@ -102,7 +100,7 @@ defmodule MingaEditor.UI.Picker.LspCodeActionResolveEffectTest do
 
     send(worker, {:lsp_response, ref, {:ok, resolved}})
 
-    assert_receive {:effect_result, ^scheduler, %Outcome{} = outcome}, @effect_timeout
+    assert_receive {:effect_result, ^scheduler, %Outcome{} = outcome}
 
     assert {:noreply, result} =
              MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)

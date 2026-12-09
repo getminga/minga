@@ -13,7 +13,6 @@ defmodule Minga.Buffer.AutoSaveTest do
 
   @moduletag :tmp_dir
   @delay_ms 100
-  @event_timeout 5_000
   @no_event_timeout 150
 
   test "a debounced auto-save archives the notice once in both logs", %{tmp_dir: dir} do
@@ -224,7 +223,7 @@ defmodule Minga.Buffer.AutoSaveTest do
           assert_log_contains(text)
         end
     after
-      @event_timeout -> flunk("expected log message containing #{inspect(text)}")
+      wait_timeout() -> flunk("expected log message containing #{inspect(text)}")
     end
   end
 
@@ -235,7 +234,7 @@ defmodule Minga.Buffer.AutoSaveTest do
       when is_pid(buffer) ->
         :ok
     after
-      @event_timeout -> flunk("expected buffer_saved event for #{inspect(path)}")
+      wait_timeout() -> flunk("expected buffer_saved event for #{inspect(path)}")
     end
   end
 
@@ -243,4 +242,6 @@ defmodule Minga.Buffer.AutoSaveTest do
     refute_receive {:minga_event, :buffer_saved, %Events.BufferEvent{path: ^path}},
                    @no_event_timeout
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

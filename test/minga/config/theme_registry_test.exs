@@ -157,6 +157,8 @@ defmodule Minga.Config.ThemeRegistryTest do
 
     Enum.each(tasks, fn %Task{pid: pid} -> assert_receive {:ready, ^pid} end)
     Enum.each(tasks, fn %Task{pid: pid} -> send(pid, :go) end)
-    Enum.each(tasks, &Task.await(&1, 10_000))
+    Enum.each(tasks, &Task.await(&1, wait_timeout()))
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

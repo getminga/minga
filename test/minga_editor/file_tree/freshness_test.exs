@@ -22,7 +22,6 @@ defmodule MingaEditor.FileTree.FreshnessTest do
   import MingaEditor.RenderPipeline.TestHelpers
 
   @moduletag :tmp_dir
-  @timeout 1_000
 
   test "cache refresh starts a Git.Repo owner when no cache exists yet", %{tmp_dir: dir} do
     events_registry = start_events_registry()
@@ -325,7 +324,7 @@ defmodule MingaEditor.FileTree.FreshnessTest do
       )
 
     request_id = refresh_request_token(file_tree(loading))
-    assert_receive {:file_tree_scan_started, :superseded, worker}, @timeout
+    assert_receive {:file_tree_scan_started, :superseded, worker}
 
     rejected = Freshness.update_filter(loading, "needle")
     assert {:error, _reason} = FileTreeState.status(file_tree(rejected))
@@ -365,7 +364,7 @@ defmodule MingaEditor.FileTree.FreshnessTest do
     assert ft_tree(loading).entries == []
     assert FileTreeState.status(file_tree(loading)) == :loading
     assert is_reference(request_id)
-    assert_receive {:file_tree_scan_started, :project_root, worker}, @timeout
+    assert_receive {:file_tree_scan_started, :project_root, worker}
 
     result = tree(new_root, [entry(new_root, "new.ex")])
     send(worker, {:release_file_tree_scan, :project_root, {:return, result}})
@@ -399,7 +398,7 @@ defmodule MingaEditor.FileTree.FreshnessTest do
       )
 
     first_id = refresh_request_token(file_tree(first_state))
-    assert_receive {:file_tree_scan_started, :first_root, first_worker}, @timeout
+    assert_receive {:file_tree_scan_started, :first_root, first_worker}
 
     latest_state =
       Freshness.update_project_root(first_state, latest_root,
@@ -410,7 +409,7 @@ defmodule MingaEditor.FileTree.FreshnessTest do
 
     latest_id = refresh_request_token(file_tree(latest_state))
     assert latest_id != first_id
-    assert_receive {:file_tree_scan_started, :latest_root, latest_worker}, @timeout
+    assert_receive {:file_tree_scan_started, :latest_root, latest_worker}
 
     first_result = tree(first_root, [entry(first_root, "first.ex")])
     send(first_worker, {:release_file_tree_scan, :first_root, {:return, first_result}})
@@ -456,7 +455,7 @@ defmodule MingaEditor.FileTree.FreshnessTest do
       )
 
     failed_id = refresh_request_token(file_tree(failing))
-    assert_receive {:file_tree_scan_started, :failed_root, _worker}, @timeout
+    assert_receive {:file_tree_scan_started, :failed_root, _worker}
     failed_outcome = receive_outcome(scheduler, failed_id, :failed)
     assert :ok = EffectScheduler.claim(scheduler, failed_outcome)
     assert Minga.Buffer.content(buffer) =~ "old.ex"
@@ -473,11 +472,9 @@ defmodule MingaEditor.FileTree.FreshnessTest do
 
     watcher_id = watcher_request_token(file_tree(failed))
 
-    assert_receive {:file_tree_watcher_call, :failed_cleanup, :unwatch, first_root, worker},
-                   @timeout
+    assert_receive {:file_tree_watcher_call, :failed_cleanup, :unwatch, first_root, worker}
 
-    assert_receive {:file_tree_watcher_call, :failed_cleanup, :unwatch, second_root, ^worker},
-                   @timeout
+    assert_receive {:file_tree_watcher_call, :failed_cleanup, :unwatch, second_root, ^worker}
 
     assert MapSet.new([first_root, second_root]) ==
              MapSet.new([Path.expand(old_root), Path.expand(failed_root)])
@@ -501,7 +498,7 @@ defmodule MingaEditor.FileTree.FreshnessTest do
       )
 
     recovered_id = refresh_request_token(file_tree(recovering))
-    assert_receive {:file_tree_scan_started, :recovered_root, _worker}, @timeout
+    assert_receive {:file_tree_scan_started, :recovered_root, _worker}
     recovered_outcome = receive_outcome(scheduler, recovered_id, :completed)
     assert :ok = EffectScheduler.claim(scheduler, recovered_outcome)
 
@@ -680,8 +677,7 @@ defmodule MingaEditor.FileTree.FreshnessTest do
 
   defp receive_outcome(scheduler, request_id, status) do
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %{id: ^request_id}, value: {^status, _payload}} = outcome},
-                   2_000
+                    %Outcome{request: %{id: ^request_id}, value: {^status, _payload}} = outcome}
 
     outcome
   end

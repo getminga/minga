@@ -213,8 +213,7 @@ defmodule MingaAgent.Tools.ReadFileTest do
 
       # The buffer should broadcast a :buffer_changed event that the parser
       # would use for tree-sitter incremental updates
-      assert_receive {:minga_event, :buffer_changed, %{buffer: ^pid, version: version}},
-                     1_000
+      assert_receive {:minga_event, :buffer_changed, %{buffer: ^pid, version: version}}
 
       assert is_integer(version)
 

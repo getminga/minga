@@ -483,7 +483,7 @@ defmodule Minga.Test.MockLSPServer.Script do
         _argument -> nil
       end)
 
-    if gate, do: await_gate(gate, System.monotonic_time(:millisecond) + 10_000)
+    if gate, do: await_gate(gate, System.monotonic_time(:millisecond) + 30_000)
   end
 
   defp await_gate(path, deadline) do

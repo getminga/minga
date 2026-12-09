@@ -80,7 +80,6 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   @original "first\nsecond\nthird"
   @first "FIRST\nsecond\nthird"
   @both "FIRST\nsecond\nTHIRD"
-  @effect_timeout 2_000
 
   setup %{tmp_dir: dir} do
     events = :"review_workflow_events_#{System.unique_integer([:positive])}"
@@ -1365,12 +1364,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
                       value: :running
                     }}
                    when effect_action == action or
-                          (is_tuple(effect_action) and elem(effect_action, 0) == action),
-                   @effect_timeout
+                          (is_tuple(effect_action) and elem(effect_action, 0) == action)
 
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %{id: ^id}, value: {:completed, _}} = outcome},
-                   @effect_timeout
+                    %Outcome{request: %{id: ^id}, value: {:completed, _}} = outcome}
 
     outcome
   end
@@ -1420,8 +1417,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
                     %Outcome{
                       request: %{effect: %TaskReviewWorkflow{action: {:source_projection, _, _}}},
                       value: {:completed, _}
-                    } = outcome},
-                   @effect_timeout
+                    } = outcome}
 
     case EffectScheduler.claim(scheduler, outcome) do
       :ok -> finalize_candidate(state, outcome)

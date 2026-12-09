@@ -11,8 +11,6 @@ defmodule MingaAgent.RecoveryGateTest do
 
   alias Minga.Test.RecoveryCorpusProvider, as: CorpusProvider
 
-  @event_timeout 5_000
-
   describe "compaction after a multi-tool turn" do
     test "the next request is built from the compacted history" do
       provider_opts =
@@ -51,7 +49,7 @@ defmodule MingaAgent.RecoveryGateTest do
 
       # Turn 1: multi-tool turn
       assert :ok = Session.send_prompt(session, "read and write the file", :infinity)
-      assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :idle}}
 
       messages_before = Session.messages(session)
       assert Enum.any?(messages_before, &match?({:user, "read and write the file"}, &1))
@@ -64,10 +62,9 @@ defmodule MingaAgent.RecoveryGateTest do
 
       assert :ok = Session.send_prompt(session, "what happened?", :infinity)
 
-      assert_receive {:recovery_provider_request, _, %{messages: turn_two_messages}},
-                     @event_timeout
+      assert_receive {:recovery_provider_request, _, %{messages: turn_two_messages}}
 
-      assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :idle}}
 
       texts = Enum.map(turn_two_messages, &message_text/1)
       assert Enum.any?(texts, &(&1 =~ "recovery test compaction summary"))
@@ -103,7 +100,7 @@ defmodule MingaAgent.RecoveryGateTest do
       assert :ok = Session.send_prompt(session, "run a long command", :infinity)
 
       # Wait for the provider to hit the barrier (tool_start sent, tool_end pending)
-      assert_receive {:recovery_provider_barrier, provider}, @event_timeout
+      assert_receive {:recovery_provider_barrier, provider}
       assert is_pid(provider)
 
       # Session should be in a tool-executing state
@@ -111,7 +108,7 @@ defmodule MingaAgent.RecoveryGateTest do
       assert snapshot.status in [:thinking, :tool_executing]
 
       assert :ok = Session.abort(session)
-      assert_receive {:recovery_provider_abort, ^provider}, @event_timeout
+      assert_receive {:recovery_provider_abort, ^provider}
       :sys.get_state(session)
       status_after_abort = Session.status(session)
       assert status_after_abort == :idle
@@ -149,7 +146,7 @@ defmodule MingaAgent.RecoveryGateTest do
 
       # Complete a turn so we have messages to persist
       assert :ok = Session.send_prompt(session, "save this conversation", :infinity)
-      assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :idle}}
 
       messages_before = Session.messages(session)
       assert Enum.any?(messages_before, &match?({:user, "save this conversation"}, &1))
@@ -190,7 +187,7 @@ defmodule MingaAgent.RecoveryGateTest do
       original_id = Session.session_id(session)
 
       assert :ok = Session.send_prompt(session, "persist me", :infinity)
-      assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :idle}}
 
       # Start a fresh session and load the saved conversation into it.
       # Using MockProvider so the loaded session gets a working provider.
@@ -240,7 +237,7 @@ defmodule MingaAgent.RecoveryGateTest do
 
       # Start the first turn
       assert :ok = Session.send_prompt(session, "initial task", :infinity)
-      assert_receive {:recovery_provider_barrier, provider}, @event_timeout
+      assert_receive {:recovery_provider_barrier, provider}
 
       # Queue a steering prompt while the turn is active
       assert {:queued, :steering} = Session.queue_steering(session, "also do this")
@@ -248,7 +245,7 @@ defmodule MingaAgent.RecoveryGateTest do
       # Release the first turn. It completes and the queued steering fires turn 2.
       CorpusProvider.release(provider)
 
-      assert_receive {:recovery_provider_prompt, _, "also do this"}, @event_timeout
+      assert_receive {:recovery_provider_prompt, _, "also do this"}
 
       # Wait for both turns to settle. The second turn's idle event is what
       # proves the queued follow-up was drained.
@@ -287,14 +284,14 @@ defmodule MingaAgent.RecoveryGateTest do
       rev_before = state_before.continuation.revision
 
       assert :ok = Session.send_prompt(session, "first", :infinity)
-      assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :idle}}
 
       state_mid = :sys.get_state(session)
       rev_mid = state_mid.continuation.revision
       assert rev_mid > rev_before
 
       assert :ok = Session.send_prompt(session, "second", :infinity)
-      assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
+      assert_receive {:agent_event, _, {:status_changed, :idle}}
 
       state_after = :sys.get_state(session)
       rev_after = state_after.continuation.revision

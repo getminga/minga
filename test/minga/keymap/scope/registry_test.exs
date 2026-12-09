@@ -84,7 +84,7 @@ defmodule Minga.Keymap.Scope.RegistryTest do
     end)
 
     :atomics.put(flag, 1, 1)
-    {read_count, incoherent_count} = Task.await(reader, 10_000)
+    {read_count, incoherent_count} = Task.await(reader, wait_timeout())
 
     assert incoherent_count == 0,
            "#{incoherent_count} incoherent snapshots observed out of #{read_count} reads"
@@ -154,7 +154,7 @@ defmodule Minga.Keymap.Scope.RegistryTest do
     :ok = Scope.register(source, name, Scope.Editor)
     :atomics.put(flag, 1, 1)
 
-    {read_count, invalid_count} = Task.await(reader, 10_000)
+    {read_count, invalid_count} = Task.await(reader, wait_timeout())
 
     assert invalid_count == 0,
            "#{invalid_count} invalid resolution results out of #{read_count} reads"
@@ -220,6 +220,8 @@ defmodule Minga.Keymap.Scope.RegistryTest do
 
     Enum.each(tasks, fn %Task{pid: pid} -> assert_receive {:ready, ^pid} end)
     Enum.each(tasks, fn %Task{pid: pid} -> send(pid, :go) end)
-    Enum.each(tasks, &Task.await(&1, 10_000))
+    Enum.each(tasks, &Task.await(&1, wait_timeout()))
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -368,11 +368,10 @@ defmodule MingaAgent.Test.NativeProviderFixture do
   # loaded CI runner) can never silently truncate the run mid-collection. If
   # AgentEnd never arrives, this fails loudly with the events collected so far
   # instead of returning a partial list that surfaces as a confusing downstream
-  # assertion failure.
-  @full_run_deadline_ms 10_000
+  # assertion failure. The deadline is the suite's receive deadline.
 
   @spec collect_run_events(non_neg_integer()) :: list()
-  def collect_run_events(deadline_ms \\ @full_run_deadline_ms) do
+  def collect_run_events(deadline_ms \\ Application.fetch_env!(:ex_unit, :assert_receive_timeout)) do
     deadline = System.monotonic_time(:millisecond) + deadline_ms
     collect_run_events_acc([], deadline, deadline_ms)
   end

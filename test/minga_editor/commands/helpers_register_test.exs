@@ -249,7 +249,7 @@ defmodule MingaEditor.Commands.HelpersRegisterTest do
 
       state = make_state("+") |> put_reg("clip\n", :yank, :linewise)
 
-      assert_receive {:clipboard_written, "clip\n"}, 200
+      assert_receive {:clipboard_written, "clip\n"}
       assert get_reg(state, "") == {"clip\n", :linewise}
       assert get_reg(state, "0") == {"clip\n", :linewise}
       assert Editing.active_register(state) == ""

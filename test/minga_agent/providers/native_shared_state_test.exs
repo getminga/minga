@@ -10,7 +10,6 @@ defmodule MingaAgent.Providers.NativeSharedStateTest do
   alias ReqLLM.Message.ContentPart
 
   @moduletag :heavy
-  @receive_timeout 10_000
 
   describe "init, context, and thinking level" do
     test "has no folder, and never the process working directory, when no project is active" do
@@ -98,21 +97,17 @@ defmodule MingaAgent.Providers.NativeSharedStateTest do
 
       assert :ok = send_prompt(pid, "Patch the file")
 
-      assert_receive {:agent_provider_event, %Event.ToolStart{name: "edit_file"}},
-                     @receive_timeout
+      assert_receive {:agent_provider_event, %Event.ToolStart{name: "edit_file"}}
 
-      assert_receive {:agent_provider_event, %Event.ToolEnd{name: "edit_file", is_error: false}},
-                     @receive_timeout
+      assert_receive {:agent_provider_event, %Event.ToolEnd{name: "edit_file", is_error: false}}
 
-      assert_receive {:agent_provider_event, %Event.ToolFileChanged{} = file_changed},
-                     @receive_timeout
+      assert_receive {:agent_provider_event, %Event.ToolFileChanged{} = file_changed}
 
       assert file_changed.path == path
       assert file_changed.before_content == "one\ntwo\n"
       assert file_changed.after_content == "one\nTWO\n"
 
-      assert_receive {:edit_round, %ReqLLM.Message{content: [%ContentPart{text: outbound_text}]}},
-                     @receive_timeout
+      assert_receive {:edit_round, %ReqLLM.Message{content: [%ContentPart{text: outbound_text}]}}
 
       assert outbound_text =~ "advised:"
       refute outbound_text =~ "two"

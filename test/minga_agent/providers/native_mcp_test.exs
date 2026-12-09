@@ -14,8 +14,6 @@ defmodule MingaAgent.Providers.NativeMCPTest do
   alias MingaAgent.Test.ModelSelectionFixture
   alias ReqLLM.StreamResponse.MetadataHandle
 
-  @receive_timeout 10_000
-
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 
   defp server_config(name \\ "Local Tools") do
@@ -236,7 +234,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
       {:agent_provider_event, event} -> collect_until_end([event | acc])
       {:agent_provider_lifecycle_event, event} -> collect_until_end([event | acc])
     after
-      @receive_timeout ->
+      wait_timeout() ->
         flunk(
           "provider did not emit AgentEnd; received events: #{inspect(Enum.reverse(acc))}; linked processes: #{inspect(Process.info(self(), :links))}"
         )
@@ -257,7 +255,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
     assert :ok = send_prompt(provider, "hello")
     _events = collect_until_end()
 
-    assert_receive {:llm_tools, tool_names}, @receive_timeout
+    assert_receive {:llm_tools, tool_names}
     assert "builtin_echo" in tool_names
     assert "list_mcp_tools" in tool_names
     assert "call_mcp_tool" in tool_names
@@ -280,7 +278,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
     assert :ok = send_prompt(provider, "hello")
     _events = collect_until_end()
 
-    assert_receive {:llm_tools, tool_names}, @receive_timeout
+    assert_receive {:llm_tools, tool_names}
     refute "list_mcp_tools" in tool_names
     refute "call_mcp_tool" in tool_names
     refute_receive {:mcp_transport_started, "Local Tools", _transport}, 50
@@ -310,7 +308,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
     assert :ok = send_prompt(provider, "discover mcp")
     events = collect_until_end()
 
-    assert_receive {:mcp_transport_started, "Local Tools", _transport}, @receive_timeout
+    assert_receive {:mcp_transport_started, "Local Tools", _transport}
 
     assert {:ok, %{mcp_status: [%{"name" => "Local Tools", "status" => "running"}]}} =
              Native.get_state(provider)
@@ -437,10 +435,9 @@ defmodule MingaAgent.Providers.NativeMCPTest do
     assert :ok = send_prompt(provider, "use mcp")
     events = collect_until_end()
 
-    assert_receive {:mcp_transport_started, "Local Tools", _transport}, @receive_timeout
+    assert_receive {:mcp_transport_started, "Local Tools", _transport}
 
-    assert_receive {:mcp_tool_call, "Local Tools", "echo-text", %{"text" => "hi"}},
-                   @receive_timeout
+    assert_receive {:mcp_tool_call, "Local Tools", "echo-text", %{"text" => "hi"}}
 
     assert Enum.any?(events, &match?(%Event.ToolEnd{name: "call_mcp_tool", is_error: false}, &1))
   end
@@ -485,7 +482,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
              _event -> false
            end)
 
-    assert_receive {:mcp_transport_started, "Healthy", _transport}, @receive_timeout
+    assert_receive {:mcp_transport_started, "Healthy", _transport}
 
     assert Enum.any?(events, fn
              %Event.ToolEnd{name: "list_mcp_tools", result: result, is_error: false} ->
@@ -564,15 +561,13 @@ defmodule MingaAgent.Providers.NativeMCPTest do
 
     assert :ok = send_prompt(provider, "discover mcp")
 
-    assert_receive {:agent_provider_lifecycle_event, %Event.Error{message: message}},
-                   @receive_timeout
+    assert_receive {:agent_provider_lifecycle_event, %Event.Error{message: message}}
 
     refute message =~ secret
     assert message =~ "[REDACTED]"
 
     assert_receive {:agent_provider_event,
-                    %Event.ToolEnd{name: "list_mcp_tools", result: result, is_error: true}},
-                   @receive_timeout
+                    %Event.ToolEnd{name: "list_mcp_tools", result: result, is_error: true}}
 
     refute result =~ secret
     assert result =~ "[REDACTED]"
@@ -666,14 +661,16 @@ defmodule MingaAgent.Providers.NativeMCPTest do
 
     assert :ok = send_prompt(provider, "discover mcp")
     _events = collect_until_end()
-    assert_receive {:mcp_transport_started, "Alpha", alpha_transport}, @receive_timeout
-    assert_receive {:mcp_transport_started, "Beta", beta_transport}, @receive_timeout
+    assert_receive {:mcp_transport_started, "Alpha", alpha_transport}
+    assert_receive {:mcp_transport_started, "Beta", beta_transport}
 
     provider_ref = Process.monitor(provider)
     GenServer.stop(provider)
 
-    assert_receive {:DOWN, ^provider_ref, :process, ^provider, :normal}, @receive_timeout
-    assert_receive {:mcp_transport_stopped, "Alpha", ^alpha_transport}, @receive_timeout
-    assert_receive {:mcp_transport_stopped, "Beta", ^beta_transport}, @receive_timeout
+    assert_receive {:DOWN, ^provider_ref, :process, ^provider, :normal}
+    assert_receive {:mcp_transport_stopped, "Alpha", ^alpha_transport}
+    assert_receive {:mcp_transport_stopped, "Beta", ^beta_transport}
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

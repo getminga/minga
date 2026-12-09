@@ -87,7 +87,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
     test "jobs that end before one boundary arrive as one batched message" do
       session = start_session()
       assert :ok = Session.send_prompt(session, "build it")
-      assert_receive {:continuation_request, request}, @event_timeout
+      assert_receive {:continuation_request, request}
 
       first = run_background(session, "make build")
       second = run_background(session, "make test")
@@ -96,7 +96,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
 
       complete(session, request, Enum.concat(request.messages, [Context.assistant("started")]))
 
-      assert_receive {:continuation_request, host}, @event_timeout
+      assert_receive {:continuation_request, host}
       assert [notice] = Enum.filter(host.messages, &JobNotice.notice?/1)
       assert [^notice | _earlier] = Enum.reverse(host.messages)
       assert notice.metadata.job_ids == [first.id, second.id]
@@ -109,7 +109,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
       session = start_session()
       record = run_background(session, "make build")
 
-      assert_receive {:continuation_request, request}, @event_timeout
+      assert_receive {:continuation_request, request}
 
       assert [%ReqLLM.Message{role: :system}, %ReqLLM.Message{role: :user} = notice] =
                request.messages
@@ -130,7 +130,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
     test "a failed turn holds the notice until the next turn ends" do
       session = start_session()
       assert :ok = Session.send_prompt(session, "build it")
-      assert_receive {:continuation_request, _request}, @event_timeout
+      assert_receive {:continuation_request, _request}
       send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.AgentEnd{})
       assert Session.status(session) == :error
@@ -140,11 +140,11 @@ defmodule MingaAgent.SessionJobNoticeTest do
       refute_received {:continuation_request, _request}
 
       assert :ok = Session.send_prompt(session, "try again")
-      assert_receive {:continuation_request, retry}, @event_timeout
+      assert_receive {:continuation_request, retry}
       refute Enum.any?(retry.messages, &JobNotice.notice?/1)
       complete(session, retry, Enum.concat(retry.messages, [Context.assistant("retried")]))
 
-      assert_receive {:continuation_request, host}, @event_timeout
+      assert_receive {:continuation_request, host}
 
       assert [%{metadata: %{job_ids: [job_id]}}] =
                Enum.filter(host.messages, &JobNotice.notice?/1)
@@ -155,7 +155,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
     test "after Stop a job that ends holds its notice and the queue waits for the next prompt" do
       session = start_session()
       assert :ok = Session.send_prompt(session, "build it")
-      assert_receive {:continuation_request, _request}, @event_timeout
+      assert_receive {:continuation_request, _request}
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "then test it")
       assert %{stop_target: {_, _} = target} = Session.editor_snapshot(session)
       assert :ok = Session.stop_turn(session, target)
@@ -176,7 +176,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
       id = Session.session_id(first)
       record = run_background(first, "make build")
 
-      assert_receive {:continuation_request, request}, @event_timeout
+      assert_receive {:continuation_request, request}
       complete(first, request, Enum.concat(request.messages, [Context.assistant("noted")]))
       await_turn_complete()
       stop_session(first)
@@ -187,7 +187,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
       refute_received {:continuation_request, _request}
 
       assert :ok = Session.send_prompt(second, "what happened?")
-      assert_receive {:continuation_request, next}, @event_timeout
+      assert_receive {:continuation_request, next}
       assert Enum.count(next.messages, &JobNotice.notice?/1) == 1
     end
 
@@ -199,7 +199,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
       record = run_background(first, "make build")
 
       # Stopping does not save, so only the admission's own write can record the delivery.
-      assert_receive {:continuation_request, _request}, @event_timeout
+      assert_receive {:continuation_request, _request}
       stop_session(first)
 
       second = start_persistent_session(dir, runtime)
@@ -208,7 +208,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
       refute_received {:continuation_request, _request}
 
       assert :ok = Session.send_prompt(second, "what happened?")
-      assert_receive {:continuation_request, next}, @event_timeout
+      assert_receive {:continuation_request, next}
       assert Enum.count(next.messages, &JobNotice.notice?/1) == 1
     end
 
@@ -228,7 +228,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
       second = start_persistent_session(dir, runtime)
       assert :ok = Session.load_session(second, id)
 
-      assert_receive {:continuation_request, request}, @event_timeout
+      assert_receive {:continuation_request, request}
       assert [notice] = Enum.filter(request.messages, &JobNotice.notice?/1)
       assert notice.metadata.job_ids == [record.id]
       assert [%{text: text}] = notice.content
@@ -249,7 +249,7 @@ defmodule MingaAgent.SessionJobNoticeTest do
       expected =
         "Could not deliver background job results to the agent: :offline. They will be retried at the next turn boundary."
 
-      assert_receive {:agent_event, ^session, {:error, ^expected}}, @event_timeout
+      assert_receive {:agent_event, ^session, {:error, ^expected}}
       assert {:system, expected, :error} in Session.messages(session)
       assert Session.status(session) == :error
       assert {:ok, %Record{notice: :pending}} = Session.job(session, record.id)
@@ -257,11 +257,11 @@ defmodule MingaAgent.SessionJobNoticeTest do
 
       # The next turn boundary delivers the notices, and the history holds them once.
       assert :ok = Session.send_prompt(session, "try again")
-      assert_receive {:continuation_request, retry}, @event_timeout
+      assert_receive {:continuation_request, retry}
       refute Enum.any?(retry.messages, &JobNotice.notice?/1)
       complete(session, retry, Enum.concat(retry.messages, [Context.assistant("retried")]))
 
-      assert_receive {:continuation_request, host}, @event_timeout
+      assert_receive {:continuation_request, host}
 
       assert [%{metadata: %{job_ids: [job_id]}}] =
                Enum.filter(host.messages, &JobNotice.notice?/1)
@@ -424,14 +424,14 @@ defmodule MingaAgent.SessionJobNoticeTest do
   end
 
   defp await_notice(session, job_id, expected) do
-    assert_receive {:job_settling, ^session, ^job_id}, @event_timeout
+    assert_receive {:job_settling, ^session, ^job_id}
     assert {:ok, %Record{notice: ^expected}} = Session.job(session, job_id)
   end
 
   defp stop_session(session) do
     ref = Process.monitor(session)
     GenServer.stop(session, :normal)
-    assert_receive {:DOWN, ^ref, :process, ^session, :normal}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^session, :normal}
   end
 
   defp start_artifact_runtime(root) do

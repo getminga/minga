@@ -111,6 +111,6 @@ defmodule Minga.Distribution.RemoteDrainE2ETest do
 
     # Once active work settles, the peer calls System.stop(0) and disconnects cleanly.
     peer_node = peer.node
-    assert_receive {:nodedown, ^peer_node}, 10_000
+    assert_receive {:nodedown, ^peer_node}
   end
 end

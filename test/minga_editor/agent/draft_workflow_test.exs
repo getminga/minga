@@ -53,7 +53,7 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
 
     confirmed =
       Enum.reduce(entries, with_pending_saves, fn {id, _, session, _}, acc ->
-        assert_receive {:composer_draft_result, ^session, ^id, {^id, _}, {:ok, 1}} = ack, 1000
+        assert_receive {:composer_draft_result, ^session, ^id, {^id, _}, {:ok, 1}} = ack
         assert {:noreply, confirmed} = MingaEditor.handle_info(ack, acc)
         confirmed
       end)

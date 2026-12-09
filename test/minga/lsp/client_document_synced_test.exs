@@ -19,7 +19,6 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
   alias Minga.LSP.DocumentSyncedEvent
   alias Minga.Test.MockLSPServer
 
-  @response_timeout 10_000
   @uri "file:///tmp/document-synced.ex"
   @legend {["variable"], []}
 
@@ -71,7 +70,7 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
                )
 
       assert_synced(client, 6, 4, 10)
-      assert_receive {:lsp_response, ^ref, {:ok, nil}}, @response_timeout
+      assert_receive {:lsp_response, ^ref, {:ok, nil}}
 
       # Text the server already holds is not sent, and nothing is published for it.
       Client.did_change(client, @uri, buffer, snapshot("two\n", 8, 4))
@@ -145,11 +144,10 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
       Client.did_open(client, @uri, "elixir", self(), snapshot("one\n", 7, 3))
 
       assert_receive {:minga_event, :lsp_document_synced,
-                      %DocumentSyncedEvent{semantic_token_legend: nil, context: context}},
-                     @response_timeout
+                      %DocumentSyncedEvent{semantic_token_legend: nil, context: context}}
 
       ref = Client.request_semantic_tokens(context)
-      assert_receive {:lsp_response, ^ref, {:error, :unsupported}}, @response_timeout
+      assert_receive {:lsp_response, ^ref, {:error, :unsupported}}
     end
   end
 
@@ -163,8 +161,7 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
       first = assert_synced(client, 3, 1, 7)
       ref = Client.request_semantic_tokens(first)
 
-      assert_receive {:lsp_response, ^ref, {:ok, %{"data" => [0, 0, 1, 0, 0, 2, 0, 1, 0, 0]}}},
-                     @response_timeout
+      assert_receive {:lsp_response, ^ref, {:ok, %{"data" => [0, 0, 1, 0, 0, 2, 0, 1, 0, 0]}}}
 
       assert semantic_requests(client) == [1]
 
@@ -173,22 +170,20 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
 
       # The same buffer version names both texts; the change sequence tells them apart.
       stale = Client.request_semantic_tokens(first)
-      assert_receive {:lsp_response, ^stale, {:error, :stale_document}}, @response_timeout
+      assert_receive {:lsp_response, ^stale, {:error, :stale_document}}
 
       # Another buffer, and a document the server never opened, are not held either.
       other = Client.request_semantic_tokens(%{second | buffer: spawn(fn -> :ok end)})
-      assert_receive {:lsp_response, ^other, {:error, :stale_document}}, @response_timeout
+      assert_receive {:lsp_response, ^other, {:error, :stale_document}}
 
       unknown = Client.request_semantic_tokens(%{second | uri: "file:///tmp/never-opened.ex"})
-      assert_receive {:lsp_response, ^unknown, {:error, :stale_document}}, @response_timeout
+      assert_receive {:lsp_response, ^unknown, {:error, :stale_document}}
 
       assert semantic_requests(client) == [1]
 
       current = Client.request_semantic_tokens(second)
 
-      assert_receive {:lsp_response, ^current,
-                      {:ok, %{"data" => [0, 0, 1, 0, 0, 1, 0, 1, 0, 0]}}},
-                     @response_timeout
+      assert_receive {:lsp_response, ^current, {:ok, %{"data" => [0, 0, 1, 0, 0, 1, 0, 1, 0, 0]}}}
 
       assert semantic_requests(client) == [1, 2]
     end
@@ -213,7 +208,7 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
       }
 
       ref = Client.request_semantic_tokens(context)
-      assert_receive {:lsp_response, ^ref, {:error, :client_not_ready}}, @response_timeout
+      assert_receive {:lsp_response, ^ref, {:error, :client_not_ready}}
     end
   end
 
@@ -238,8 +233,7 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
     buffer = self()
 
     assert_receive {:minga_event, :lsp_document_synced,
-                    %DocumentSyncedEvent{context: context, semantic_token_legend: legend}},
-                   @response_timeout
+                    %DocumentSyncedEvent{context: context, semantic_token_legend: legend}}
 
     assert %DocumentContext{
              client: ^client,
@@ -260,7 +254,7 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
 
   defp transcript(client) do
     ref = Client.request(client, "mock/transcript", %{})
-    assert_receive {:lsp_response, ^ref, {:ok, transcript}}, @response_timeout
+    assert_receive {:lsp_response, ^ref, {:ok, transcript}}
     transcript
   end
 
@@ -276,7 +270,6 @@ defmodule Minga.LSP.ClientDocumentSyncedTest do
   end
 
   defp await_ready do
-    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}},
-                   @response_timeout
+    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}}
   end
 end

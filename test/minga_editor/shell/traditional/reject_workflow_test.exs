@@ -78,7 +78,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
       Editing.execute(command_state(buffer), :reject_minga_change) |> confirm()
 
-      assert {:error, :stopped_while_waiting} = Task.await(waiting)
+      assert {:error, :stopped_while_waiting} = Task.await(waiting, wait_timeout())
       assert File.read!(path) == "> one\ntwo\n"
     end
 
@@ -242,11 +242,10 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
         prompt = open_offer(state)
 
         assert_receive {:minga_event, :buffer_opened,
-                        %Events.BufferEvent{buffer: leased, path: ^closed_path, author: :minga}},
-                       2_000
+                        %Events.BufferEvent{buffer: leased, path: ^closed_path, author: :minga}}
 
         watch = Process.monitor(leased)
-        assert_receive {:DOWN, ^watch, :process, ^leased, _reason}, 2_000
+        assert_receive {:DOWN, ^watch, :process, ^leased, _reason}
         assert Buffer.pid_for_file(closed_path) == :not_found
         assert File.read!(first_path) == "A\n"
         assert File.read!(closed_path) == "B\n"
@@ -488,8 +487,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   defp claim_offer(%{effect_scheduler: scheduler}) do
     assert_receive {:effect_result, ^scheduler,
                     %Outcome{request: %{handler: RejectWorkflow}, value: {:completed, _}} =
-                      outcome},
-                   2_000
+                      outcome}
 
     assert :ok = EffectScheduler.claim(scheduler, outcome)
     outcome
@@ -568,4 +566,6 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
                RejectTask.presentation({:minga, :untasked}, nil, %{changes: 1, files: 0}, 0)
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -232,8 +232,8 @@ defmodule MingaEditor.Input.HandlerRegistryTest do
           :writer_done
         end)
 
-      assert Task.await(reader_task, 10_000) == :reader_done
-      assert Task.await(writer_task, 10_000) == :writer_done
+      assert Task.await(reader_task, wait_timeout()) == :reader_done
+      assert Task.await(writer_task, wait_timeout()) == :writer_done
     end
   end
 
@@ -254,6 +254,8 @@ defmodule MingaEditor.Input.HandlerRegistryTest do
 
     Enum.each(tasks, fn %Task{pid: pid} -> assert_receive {:ready, ^pid} end)
     Enum.each(tasks, fn %Task{pid: pid} -> send(pid, :go) end)
-    Enum.each(tasks, &Task.await(&1, 10_000))
+    Enum.each(tasks, &Task.await(&1, wait_timeout()))
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

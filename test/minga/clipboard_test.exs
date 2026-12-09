@@ -68,6 +68,8 @@ defmodule Minga.ClipboardTest do
     assert_receive {:write_started, second, "second"}
     assert Clipboard.read(clipboard) == "second"
     send(second, {:release, {:error, :denied}})
-    assert Task.await(sync) == {:error, :denied}
+    assert Task.await(sync, wait_timeout()) == {:error, :denied}
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

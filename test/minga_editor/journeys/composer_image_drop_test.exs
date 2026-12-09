@@ -295,7 +295,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
       {:ok, image} = DraftImages.fetch(draft_images(ctx), id)
       opened = ImageOpen.path(image)
-      assert_receive {:platform_open_file, ^opened}, 2_000
+      assert_receive {:platform_open_file, ^opened}
       assert Path.basename(opened) == image.sha256 <> ".png"
       assert File.read!(opened) == bytes
       assert {:ok, %{access: :read}} = File.stat(opened)
@@ -317,7 +317,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       )
 
       action(ctx, id, :open)
-      assert_receive {:platform_open_file, _path}, 2_000
+      assert_receive {:platform_open_file, _path}
 
       wait_until(ctx, fn _state -> minibuffer(ctx) =~ "Can't open Image 1" end,
         message: "expected the open failure notice"
@@ -564,7 +564,8 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       {:minga_event, :log_message, %LogMessageEvent{text: text, level: ^level}} ->
         if String.contains?(text, expected), do: text, else: assert_logged(level, expected)
     after
-      2_000 -> flunk("expected a #{level} *Messages* line containing #{inspect(expected)}")
+      wait_timeout() ->
+        flunk("expected a #{level} *Messages* line containing #{inspect(expected)}")
     end
   end
 
@@ -592,4 +593,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
   defp draft_images(ctx), do: editor_state(ctx).workspace.agent_ui.panel.draft_images
   defp prompt(ctx), do: PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui)
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

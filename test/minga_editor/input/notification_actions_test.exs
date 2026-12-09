@@ -69,9 +69,8 @@ defmodule MingaEditor.Input.NotificationActionsTest do
     assert BufferProcess.content(buffer) =~ "rerun"
   end
 
-  defp await_command_done(name, exit_code, timeout \\ 2_000) do
+  defp await_command_done(name, exit_code) do
     assert_receive {:minga_event, :command_done,
-                    %Events.CommandDoneEvent{name: ^name, exit_code: ^exit_code}},
-                   timeout
+                    %Events.CommandDoneEvent{name: ^name, exit_code: ^exit_code}}
   end
 end

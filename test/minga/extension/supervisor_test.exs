@@ -635,8 +635,7 @@ defmodule Minga.Extension.SupervisorTest do
       Process.exit(old_pid, :kill)
 
       assert_receive {:minga_event, :extension_agent_contributions_started,
-                      %{source: {:extension, :stale_stop}, module: ^module}},
-                     1_000
+                      %{source: {:extension, :stale_stop}, module: ^module}}
 
       assert {:ok, %{status: :running, pid: replacement_pid}} =
                ExtRegistry.get(ctx.registry, :stale_stop)

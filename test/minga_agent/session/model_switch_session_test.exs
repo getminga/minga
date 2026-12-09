@@ -11,15 +11,13 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
   alias MingaAgent.SessionStore
   alias MingaAgent.Test.ModelSelectionFixture
 
-  @timeout 5_000
-
   test "a switch mid-stream lets the request in flight finish on its model, then the task continues on the new model with nothing added",
        context do
     install_write_tool(context)
     session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
 
     assert :ok = Session.send_prompt(session, "write the file")
-    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}, @timeout
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
 
     # The switch is accepted while the response streams and waits for the next model request.
     assert :ok = Session.set_model(session, "openai:other-model")
@@ -34,7 +32,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
     # The tool round ran, then the next model request went to the new model, carrying the
     # completed tool result and no new message.
-    assert_receive {:transport_request, 2, "other-model", resumed}, @timeout
+    assert_receive {:transport_request, 2, "other-model", resumed}
     assert [%ReqLLM.Message{role: :tool, tool_call_id: "prefix-call"}] = Enum.take(resumed, -1)
     assert Enum.count(resumed, &(&1.role == :user)) == 1
     await_finished(session)
@@ -63,7 +61,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       start_session(context, provider_opts: [llm_client: client(hold: 1, tool_call?: false)])
 
     assert :ok = Session.send_prompt(session, "answer")
-    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}, @timeout
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
     assert :ok = Session.set_model(session, "openai:other-model")
     assert Session.model_selection(session).route.model_id == "gpt-6.1-sol"
 
@@ -72,7 +70,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert Session.model_selection(session).route.model_id == "other-model"
 
     assert :ok = Session.send_prompt(session, "next")
-    assert_receive {:transport_request, 2, "other-model", _messages}, @timeout
+    assert_receive {:transport_request, 2, "other-model", _messages}
     await_idle(session)
   end
 
@@ -88,20 +86,20 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
     session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
     assert :ok = Session.send_prompt(session, "write the file")
-    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}, @timeout
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
     assert :ok = Session.set_model(session, "anthropic:target-model")
     send_release(session)
 
     # The loop's assistant message came from another model and lost its thinking block, which
     # Anthropic requires when thinking is on, so this one request goes without thinking.
-    assert_receive {:transport_request, 2, "target-model", _messages}, @timeout
-    assert_receive {:transport_options, 2, resumed}, @timeout
+    assert_receive {:transport_request, 2, "target-model", _messages}
+    assert_receive {:transport_options, 2, resumed}
     refute Keyword.has_key?(resumed, :reasoning_effort)
     await_finished(session)
 
     # The next prompt starts a new loop, so thinking is back on.
     assert :ok = Session.send_prompt(session, "and again")
-    assert_receive {:transport_options, 3, next}, @timeout
+    assert_receive {:transport_options, 3, next}
     assert Keyword.has_key?(next, :reasoning_effort)
     await_finished(session)
   end
@@ -131,18 +129,18 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     for {prompt, count} <- [{"first task", 1}, {"second task", 2}] do
       assert :ok = Session.send_prompt(session, prompt)
       await_idle(session)
-      assert_receive {:transport_request, ^count, _messages, _options}, @timeout
+      assert_receive {:transport_request, ^count, _messages, _options}
     end
 
     assert {:ok, _summary} = Session.compact(session)
     assert_received {:server_compaction_request, _messages}
     # The saved compaction is a resumable boundary of its own.
-    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}, @timeout
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
 
     # The same route reads the compaction: the item is replayed in place of the history before it.
     assert :ok = Session.send_prompt(session, "third task")
     await_idle(session)
-    assert_receive {:transport_request, 3, sent, _options}, @timeout
+    assert_receive {:transport_request, 3, sent, _options}
     assert [%{role: :system}, compaction, %{role: :user}] = sent
     assert compaction.metadata.responses_replay.items |> List.last() == item
     refute Enum.any?(sent, &(text_of(&1) == "first task"))
@@ -151,7 +149,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert :ok = Session.set_model(session, "anthropic:target-model")
     assert :ok = Session.send_prompt(session, "fourth task")
     await_idle(session)
-    assert_receive {:transport_request, 4, sent, _options}, @timeout
+    assert_receive {:transport_request, 4, sent, _options}
     refute Enum.any?(sent, &MingaAgent.Session.PortableHistory.native_compaction?/1)
     assert Enum.any?(sent, &(text_of(&1) == "first task"))
     assert Enum.any?(sent, &(text_of(&1) == "second task"))
@@ -174,13 +172,13 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     session = start_session(context, provider_opts: [llm_client: client])
     assert :ok = Session.send_prompt(session, "inspect the project")
     await_done(session)
-    assert_receive {:transport_request, 1, _messages, _options}, @timeout
-    assert_receive {:transport_request, 2, _messages, _options}, @timeout
+    assert_receive {:transport_request, 1, _messages, _options}
+    assert_receive {:transport_request, 2, _messages, _options}
 
     assert :ok = Session.set_model(session, "anthropic:target-model")
     assert :ok = Session.send_prompt(session, "continue with Anthropic")
     await_idle(session)
-    assert_receive {:transport_request, 3, sent, _options}, @timeout
+    assert_receive {:transport_request, 3, sent, _options}
 
     assert Enum.any?(sent, &(&1.role == :tool and &1.tool_call_id == "prefix-call"))
     assert Enum.all?(sent, &(&1.reasoning_details == nil))
@@ -205,24 +203,22 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     session = start_session(context, provider_opts: [llm_client: client(tool_call?: false)])
     assert :ok = Session.send_prompt(session, "first task")
     await_idle(session)
-    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}, @timeout
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
 
     assert :ok = Session.set_model(session, "openai:small-model")
 
-    assert_receive {:agent_event, ^session,
-                    {:context_usage, _tokens, 50_000, _reported, _method}},
-                   @timeout
+    assert_receive {:agent_event, ^session, {:context_usage, _tokens, 50_000, _reported, _method}}
 
     # An editor send, which waits behind the compaction that makes room for it.
     send_request = Session.request_composer_send(session, :prompt, "second task")
 
-    assert_receive {:transport_request, 2, "small-model", summary_request}, @timeout
+    assert_receive {:transport_request, 2, "small-model", summary_request}
     assert hd(hd(summary_request).content).text =~ "context summarization assistant"
 
-    assert_receive {:transport_request, 3, "small-model", next}, @timeout
+    assert_receive {:transport_request, 3, "small-model", next}
     assert Enum.any?(next, &Compaction.entry/1)
     assert Enum.take(next, -1) == [ReqLLM.Context.user("second task")]
-    assert {:reply, {:sent, _target}} = :gen_server.wait_response(send_request, @timeout)
+    assert {:reply, {:sent, _target}} = :gen_server.wait_response(send_request, wait_timeout())
     await_finished(session)
   end
 
@@ -283,7 +279,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
   # A task that resumes after a yielded request saves a boundary for each request.
   defp await_finished(session) do
-    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}, @timeout
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
     if Session.editor_snapshot(session).status != :idle, do: await_finished(session)
   end
 
@@ -315,7 +311,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       receive do
         :release_transport -> :ok
       after
-        @timeout -> raise "test did not release Native transport"
+        wait_timeout() -> raise "test did not release Native transport"
       end
     end
 
@@ -377,4 +373,6 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
     %{context | resolver_opts: resolver_opts, credential_opts: credential_opts}
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

@@ -59,7 +59,7 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
 
     assert {:ok, _output} = shell.(%{"command" => "make test"})
     assert backend_runs(ctx) == ["make test"]
-    assert_receive {:job_settled, ^session, _id}, 5_000
+    assert_receive {:job_settled, ^session, _id}
 
     assert [%Record{background?: false, status: {:terminal, :failed, 7}, notice: :none}] =
              Session.jobs(ctx.session)
@@ -77,7 +77,7 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
     metadata = JobSessionStub.metadata(ctx.session)
     assert {:ok, _output} = shell_callback(ctx, metadata).(%{"command" => "make test"})
     [%Record{id: id}] = Session.jobs(ctx.session)
-    assert_receive {:job_settled, ^session, ^id}, 5_000
+    assert_receive {:job_settled, ^session, ^id}
 
     assert {:ok, status} = tool_callback(ctx, "job_status", metadata).(%{"job_id" => id})
     assert status =~ "Status: failed"
@@ -100,7 +100,7 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
              })
 
     [%Record{id: id}] = Session.jobs(ctx.session)
-    assert_receive {:job_settled, ^session, ^id}, 5_000
+    assert_receive {:job_settled, ^session, ^id}
     assert {:ok, %Record{output_ref: reference}} = Session.job(ctx.session, id)
     assert %MingaAgent.Tool.Output.Reference{} = reference
 
@@ -163,7 +163,7 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
     assert_receive {:fake_command, ^id, :waiting}
     FakeCommand.emit(pid, id, {:data, "ready-now\n"})
 
-    assert {:ok, started} = Task.await(starting)
+    assert {:ok, started} = Task.await(starting, wait_timeout())
     assert [%Record{id: job_id, name: "web", timeout_secs: :infinity}] = Session.jobs(ctx.session)
     assert started =~ "Service web started as #{job_id}: running and ready."
 
@@ -186,7 +186,7 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
     assert live =~ "still running; output so far"
 
     assert {:ok, _stopped} = tool_callback(ctx, "job_cancel", metadata).(%{"job_id" => job_id})
-    assert_receive {:job_settled, _stub, ^job_id}, 5_000
+    assert_receive {:job_settled, _stub, ^job_id}
 
     assert {:error, message} =
              tool_callback(ctx, "job_input", metadata).(%{"job_id" => job_id, "input" => "late"})
@@ -230,4 +230,6 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
     spec = Enum.find(Tools.all(), &(&1.name == name))
     MingaAgent.Tool.Spec.build_callback(spec, context)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

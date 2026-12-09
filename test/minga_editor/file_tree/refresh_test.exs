@@ -16,7 +16,6 @@ defmodule MingaEditor.FileTree.RefreshTest do
   import MingaEditor.RenderPipeline.TestHelpers
 
   @moduletag :tmp_dir
-  @timeout 2_000
 
   test "request uses stable root identity and one bounded coalesced follow-up", %{tmp_dir: root} do
     tree = tree(root)
@@ -82,14 +81,14 @@ defmodule MingaEditor.FileTree.RefreshTest do
 
     assert {:ok, %FileTree{root: refreshed_root}} = Refresh.run(request.effect)
     assert refreshed_root == Path.expand(root)
-    assert_receive {:file_tree_scan_started, :completed, _worker}, @timeout
+    assert_receive {:file_tree_scan_started, :completed, _worker}
   end
 
   test "run preserves scanner failures as domain failures", %{tmp_dir: root} do
     request = request(tree(root), :failed, {:error, :unreadable})
 
     assert Refresh.run(request.effect) == {:error, :unreadable}
-    assert_receive {:file_tree_scan_started, :failed, _worker}, @timeout
+    assert_receive {:file_tree_scan_started, :failed, _worker}
   end
 
   test "filesystem scanner reports an unavailable root instead of an empty tree", %{tmp_dir: root} do
@@ -155,7 +154,7 @@ defmodule MingaEditor.FileTree.RefreshTest do
 
     assert EffectScheduler.schedule(scheduler, first) == {:ok, first.id, :running}
     assert_lifecycle(first.id, :running)
-    assert_receive {:file_tree_scan_started, :first, first_worker}, @timeout
+    assert_receive {:file_tree_scan_started, :first, first_worker}
 
     assert EffectScheduler.schedule(scheduler, second) == {:ok, second.id, :queued}
     assert_lifecycle(second.id, :queued)
@@ -171,7 +170,7 @@ defmodule MingaEditor.FileTree.RefreshTest do
     :ok = EffectScheduler.claim(scheduler, first_outcome)
     EffectScheduler.finalize(scheduler, first_outcome)
 
-    assert_receive {:file_tree_scan_started, :third, third_worker}, @timeout
+    assert_receive {:file_tree_scan_started, :third, third_worker}
     send(third_worker, {:release_file_tree_scan, :third, {:return, tree}})
     third_outcome = receive_outcome(scheduler, third.id, :completed)
     :ok = EffectScheduler.claim(scheduler, third_outcome)
@@ -198,7 +197,7 @@ defmodule MingaEditor.FileTree.RefreshTest do
     {state, %Outcome{value: :running}} =
       Refresh.apply(state, receive_lifecycle(first.id, :running))
 
-    assert_receive {:file_tree_scan_started, :first_composed, first_worker}, @timeout
+    assert_receive {:file_tree_scan_started, :first_composed, first_worker}
     state = track(state, first)
     send(first_worker, {:release_file_tree_scan, :first_composed, {:return, first_tree}})
     first_outcome = receive_outcome(scheduler, first.id, :completed)
@@ -229,7 +228,7 @@ defmodule MingaEditor.FileTree.RefreshTest do
     assert state |> file_tree() |> FileTreeState.tree() == original
     EffectScheduler.finalize(scheduler, stale_first)
 
-    assert_receive {:file_tree_scan_started, :latest_composed, latest_worker}, @timeout
+    assert_receive {:file_tree_scan_started, :latest_composed, latest_worker}
     send(latest_worker, {:release_file_tree_scan, :latest_composed, {:return, latest_tree}})
     latest_outcome = receive_outcome(scheduler, latest.id, :completed)
     assert :ok = EffectScheduler.claim(scheduler, latest_outcome)
@@ -251,7 +250,7 @@ defmodule MingaEditor.FileTree.RefreshTest do
 
     assert EffectScheduler.schedule(scheduler, failed) == {:ok, failed.id, :running}
     assert_lifecycle(failed.id, :running)
-    assert_receive {:file_tree_scan_started, :failed_work, _worker}, @timeout
+    assert_receive {:file_tree_scan_started, :failed_work, _worker}
     outcome = receive_outcome(scheduler, failed.id, :failed)
     assert outcome.value == {:failed, :gone}
     :ok = EffectScheduler.claim(scheduler, outcome)
@@ -261,7 +260,7 @@ defmodule MingaEditor.FileTree.RefreshTest do
     retry = request(tree(root), :retry, {:return, tree(root)})
     assert EffectScheduler.schedule(scheduler, retry) == {:ok, retry.id, :running}
     assert_lifecycle(retry.id, :running)
-    assert_receive {:file_tree_scan_started, :retry, _worker}, @timeout
+    assert_receive {:file_tree_scan_started, :retry, _worker}
     retry_outcome = receive_outcome(scheduler, retry.id, :completed)
     :ok = EffectScheduler.claim(scheduler, retry_outcome)
     EffectScheduler.finalize(scheduler, retry_outcome)
@@ -273,7 +272,7 @@ defmodule MingaEditor.FileTree.RefreshTest do
 
     assert EffectScheduler.schedule(scheduler, canceled) == {:ok, canceled.id, :running}
     assert_lifecycle(canceled.id, :running)
-    assert_receive {:file_tree_scan_started, :canceled, worker}, @timeout
+    assert_receive {:file_tree_scan_started, :canceled, worker}
     monitor = Process.monitor(worker)
 
     assert :ok = EffectScheduler.cancel(scheduler, canceled.id)
@@ -287,7 +286,7 @@ defmodule MingaEditor.FileTree.RefreshTest do
     retry = request(tree(root), :after_cancel, {:return, tree(root)})
     assert EffectScheduler.schedule(scheduler, retry) == {:ok, retry.id, :running}
     assert_lifecycle(retry.id, :running)
-    assert_receive {:file_tree_scan_started, :after_cancel, _worker}, @timeout
+    assert_receive {:file_tree_scan_started, :after_cancel, _worker}
   end
 
   defp tree(root), do: tree(root, [])
@@ -398,21 +397,20 @@ defmodule MingaEditor.FileTree.RefreshTest do
   end
 
   defp receive_lifecycle(request_id, status) do
-    assert_receive {:effect_lifecycle, %Outcome{request: %{id: ^request_id}} = outcome}, @timeout
+    assert_receive {:effect_lifecycle, %Outcome{request: %{id: ^request_id}} = outcome}
     assert outcome_status?(outcome, status)
     outcome
   end
 
   defp receive_outcome(scheduler, request_id, status) do
-    assert_receive {:effect_result, ^scheduler, %Outcome{request: %{id: ^request_id}} = outcome},
-                   @timeout
+    assert_receive {:effect_result, ^scheduler, %Outcome{request: %{id: ^request_id}} = outcome}
 
     assert outcome_status?(outcome, status)
     outcome
   end
 
   defp assert_terminal(request_id, status) do
-    assert_receive {:effect_terminal, %Outcome{request: %{id: ^request_id}} = outcome}, @timeout
+    assert_receive {:effect_terminal, %Outcome{request: %{id: ^request_id}} = outcome}
     assert outcome_status?(outcome, status)
   end
 

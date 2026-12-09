@@ -38,7 +38,7 @@ defmodule MingaEditor.Input.ModelArgumentCompletionTest do
     {:handled, state} = walk_surface_handlers(state, 13, 0)
     state = type(state, "g")
     assert completion(state).candidates == []
-    assert_receive {:model_lookup, ^session, from}, 1_000
+    assert_receive {:model_lookup, ^session, from}
     assert elem(from, 0) != self()
 
     state = type(state, "pt")
@@ -64,7 +64,7 @@ defmodule MingaEditor.Input.ModelArgumentCompletionTest do
     session = start_supervised!({DeferredModels, self()})
     {state, scheduler} = composer(session)
     state = type(state, "/model ")
-    assert_receive {:model_lookup, ^session, from}, 1_000
+    assert_receive {:model_lookup, ^session, from}
 
     candidates =
       for id <- ["gpt-first", "gpt-second"] do
@@ -92,7 +92,7 @@ defmodule MingaEditor.Input.ModelArgumentCompletionTest do
     session = start_supervised!({DeferredModels, self()})
     {state, scheduler} = composer(session)
     state = type(state, "/model gpt")
-    assert_receive {:model_lookup, ^session, from}, 1_000
+    assert_receive {:model_lookup, ^session, from}
     assert completion(state).candidates == []
 
     assert {:passthrough, dismissed} = MentionCompletion.handle_key(state, 13, 0)
@@ -137,7 +137,7 @@ defmodule MingaEditor.Input.ModelArgumentCompletionTest do
       )
 
     _initial = await_provider(session, :openai)
-    assert_receive {:apple_probe, probe}, 1_000
+    assert_receive {:apple_probe, probe}
     {state, _scheduler} = composer(session)
     hidden = type(state, "/model apple")
     assert completion(hidden).prefix == "model apple"
@@ -156,8 +156,7 @@ defmodule MingaEditor.Input.ModelArgumentCompletionTest do
     pending = state |> remote_attachment(session) |> type("/model ")
 
     assert_receive {:effect_result, ^pending_scheduler,
-                    %Outcome{value: {:completed, _}} = obsolete},
-                   1_000
+                    %Outcome{value: {:completed, _}} = obsolete}
 
     send(probe, :ready)
     event = await_provider(session, :apple)
@@ -254,7 +253,7 @@ defmodule MingaEditor.Input.ModelArgumentCompletionTest do
   end
 
   defp land_lookup(state, scheduler) do
-    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _}} = outcome}, 1_000
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _}} = outcome}
     {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
     state
   end
@@ -263,8 +262,7 @@ defmodule MingaEditor.Input.ModelArgumentCompletionTest do
     do: {:minga_event, :agent_model_discovery_changed, %{session: session}}
 
   defp await_provider(session, provider) do
-    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^session}} = event,
-                   5_000
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^session}} = event
 
     case Session.cached_available_models(session) do
       {:ok, models, _notice, _token} ->

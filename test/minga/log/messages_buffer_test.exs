@@ -37,7 +37,7 @@ defmodule Minga.Log.MessagesBufferTest do
           assert_log_message_contains(tag)
         end
     after
-      500 -> flunk("expected log message containing #{inspect(tag)}")
+      wait_timeout() -> flunk("expected log message containing #{inspect(tag)}")
     end
   end
 
@@ -91,9 +91,7 @@ defmodule Minga.Log.MessagesBufferTest do
       try do
         Events.broadcast(:log_message, %LogMessageEvent{text: tag, level: :warning})
 
-        assert_receive {:minga_event, :log_message,
-                        %LogMessageEvent{text: ^tag, level: :warning}},
-                       500
+        assert_receive {:minga_event, :log_message, %LogMessageEvent{text: ^tag, level: :warning}}
 
         assert_messages_buffer_contains(tag)
       after
@@ -282,4 +280,6 @@ defmodule Minga.Log.MessagesBufferTest do
       assert Minga.Log.MessagesBuffer.max_entry_bytes() == 8_192
     end
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

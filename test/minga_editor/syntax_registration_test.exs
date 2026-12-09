@@ -166,14 +166,14 @@ defmodule MingaEditor.SyntaxRegistrationTest do
       lines = List.to_tuple(List.duplicate("", Minga.Buffer.line_count(ctx.buffer)))
       ref = HeadlessPort.prepare_await(ctx.port)
       :ok = Minga.Buffer.deliver_syntax(ctx.buffer, {:result, parse, {:line_spans, lines}})
-      {:ok, _frame} = HeadlessPort.collect_frame(ref, 5_000)
+      {:ok, _frame} = HeadlessPort.collect_frame(ref)
 
       # "first" on line 1, away from the cursor, shows as "F".
       first = byte_size("defmodule Sample do\n  def ")
       conceal = %{start_byte: first, end_byte: first + byte_size("first"), replacement: "F"}
       ref = HeadlessPort.prepare_await(ctx.port)
       :ok = Minga.Buffer.deliver_syntax(ctx.buffer, {:result, parse, {:conceals, [conceal]}})
-      assert {:ok, _frame} = HeadlessPort.collect_frame(ref, 5_000)
+      assert {:ok, _frame} = HeadlessPort.collect_frame(ref)
 
       # A frame for a decoration change alone does not recompose the retained rows yet, before or after #4568, so
       # the next input's frame is the one that shows the conceal.

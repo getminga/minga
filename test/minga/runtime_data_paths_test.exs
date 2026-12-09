@@ -5,7 +5,7 @@ defmodule Minga.RuntimeDataPathsTest do
   alias Minga.Test.ElixirSubprocess
 
   @moduletag :tmp_dir
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
   @runtime_config Path.expand("../../config/runtime.exs", __DIR__)
 
   test "default state paths follow the runtime XDG data home", %{tmp_dir: tmp_dir} do

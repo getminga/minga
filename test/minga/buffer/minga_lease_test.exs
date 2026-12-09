@@ -172,7 +172,7 @@ defmodule Minga.Buffer.MingaLeaseTest do
       assert Buffer.minga_only?(buffer)
 
       assert :ok = Buffer.save(buffer)
-      assert {:ok, _receipt} = Task.await(waiting)
+      assert {:ok, _receipt} = Task.await(waiting, wait_timeout())
       assert_receive {:DOWN, ^monitor, :process, ^buffer, {:shutdown, :lease_ended}}
       assert File.read!(ctx.path) == "ONE\nTWO\n"
     end
@@ -229,7 +229,7 @@ defmodule Minga.Buffer.MingaLeaseTest do
       :ok = :sys.resume(closing)
 
       assert_receive {:DOWN, ^monitor, :process, ^closing, {:shutdown, :lease_ended}}
-      assert {:ok, opened, :started} = opening |> Task.await() |> stop_on_exit()
+      assert {:ok, opened, :started} = opening |> Task.await(wait_timeout()) |> stop_on_exit()
       refute opened == closing
       assert Process.alive?(opened)
       refute Buffer.minga_only?(opened)
@@ -367,4 +367,6 @@ defmodule Minga.Buffer.MingaLeaseTest do
     HandledObserver.await(buffer, &(map_size(&1.leases.holders) == count))
     :ok
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

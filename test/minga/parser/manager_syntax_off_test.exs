@@ -8,7 +8,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   # async: false: every test opens a cat Port, an OS process.
   use ExUnit.Case, async: false
 
-  @moduletag timeout: 30_000
+  @moduletag timeout: 60_000
 
   alias Minga.Buffer.SyncSnapshot
   alias Minga.Buffer.Syntax
@@ -308,7 +308,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
       # A later subscriber, such as the editor at startup, is told too.
       late = Task.async(fn -> Manager.subscribe(server) && receive(do: (message -> message)) end)
-      assert Task.await(late) == {:minga_highlight, {:parser_unavailable, 0}}
+      assert Task.await(late, wait_timeout()) == {:minga_highlight, {:parser_unavailable, 0}}
 
       File.cp!(System.find_executable("cat"), path)
       assert_waits_for_manual_restart(server)
@@ -336,7 +336,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       File.rm!(path)
       die(server, 1)
       assert_receive {:minga_highlight, {:parser_crashed, 0, _buffers}}
-      assert_receive {:minga_highlight, {:parser_unavailable, 0}}, 2_000
+      assert_receive {:minga_highlight, {:parser_unavailable, 0}}
       refute Manager.available?(server)
 
       File.cp!(System.find_executable("cat"), path)
@@ -483,7 +483,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       fenced_request_written(server, a, 1)
 
       die(server, 139)
-      assert Task.await(request) == nil
+      assert Task.await(request, wait_timeout()) == nil
       assert_receive {:minga_highlight, {:parser_crashed, 0, _buffers}}
       refute_received {:minga_event, :log_message, _}
 
@@ -495,7 +495,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       request = Task.async(fn -> Manager.request_indent(a, 0, server, 60_000) end)
       fenced_request_written(server, a, 1)
       answer_indent(server, 2)
-      assert Task.await(request, 1_000) == 2
+      assert Task.await(request, wait_timeout()) == 2
     end
   end
 
@@ -509,7 +509,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
       snippet = snippet_written(server, source)
       die(server, 134)
-      assert Task.await(snippet) == :unavailable
+      assert Task.await(snippet, wait_timeout()) == :unavailable
       refute_received {:minga_event, :log_message, _}
 
       restart(server)
@@ -678,7 +678,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       :sys.get_state(server)
 
       exceed_parse_budget(server, a)
-      assert Task.await(request, 1_000) == nil
+      assert Task.await(request, wait_timeout()) == nil
     end
 
     test "uses the budget the manager was started with in its message", ctx do
@@ -718,7 +718,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       assert_receive {:minga_event, :log_message, %Events.LogMessageEvent{}}
 
       # The barrier never comes: the stall timer, back to its plain timeout, kills the parser.
-      assert_receive {:parser_os_process_killed, ^os_pid}, 2_000
+      assert_receive {:parser_os_process_killed, ^os_pid}
       restart(server)
       assert syntax_off?(server, a)
       refute_received {:minga_event, :log_message, _}
@@ -753,7 +753,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
         request = Task.async(fn -> Manager.request_indent(a, 0, server, 60_000) end)
         fenced_request_written(server, a, 1)
         exceed_request_budget(server)
-        assert Task.await(request, 1_000) == nil
+        assert Task.await(request, wait_timeout()) == nil
         answer_barrier(server)
       end
 
@@ -764,7 +764,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       request = Task.async(fn -> Manager.request_indent(a, 0, server, 60_000) end)
       fenced_request_written(server, a, 1)
       answer_indent(server, 2)
-      assert Task.await(request, 1_000) == 2
+      assert Task.await(request, wait_timeout()) == 2
     end
   end
 
@@ -778,7 +778,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       [buffer_id] = Map.keys(snippets.pending)
       send(server, {port, {:data, <<Opcodes.budget_exceeded(), 0, buffer_id::32, 1::32>>}})
 
-      assert Task.await(snippet, 1_000) == :unavailable
+      assert Task.await(snippet, wait_timeout()) == :unavailable
       # The stopped snippet's barrier, then the barrier of the command that closes its buffer.
       answer_barrier(server)
       answer_barrier(server)
@@ -1036,7 +1036,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   defp snippet_written(server, source) do
     snippet =
       Task.async(fn ->
-        Manager.highlight_source("json", source, server: server, timeout: 10_000)
+        Manager.highlight_source("json", source, server: server, timeout: wait_timeout())
       end)
 
     wait_for_head(server, &match?({:snippet, _key}, &1))
@@ -1048,4 +1048,6 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     text = String.pad_trailing("burst #{n} ", 60_000, "x")
     <<Opcodes.log_message(), 1, byte_size(text)::16, text::binary>>
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

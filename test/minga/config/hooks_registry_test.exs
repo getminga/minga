@@ -54,6 +54,6 @@ defmodule Minga.Config.HooksRegistryTest do
       registry_a
     )
 
-    assert_receive {:hook_fired, ^buf, "/right.ex"}, 500
+    assert_receive {:hook_fired, ^buf, "/right.ex"}
   end
 end

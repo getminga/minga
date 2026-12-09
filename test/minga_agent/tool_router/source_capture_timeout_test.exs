@@ -40,7 +40,7 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTimeoutTest do
     assert {:error, :storage_timeout} =
              SourceCapture.capture(%Context{}, path, store, delivery_key, [])
 
-    assert_receive {:stalled, ^store}, 5_000
+    assert_receive {:stalled, ^store}
     send(store, :release)
 
     # The store completes the stalled append, then cancels the abandoned capture.

@@ -11,8 +11,6 @@ defmodule MingaAgent.Session.ContextReservationTest do
   alias MingaAgent.Session.JobNotice
   alias MingaAgent.Tools.JobOwner
 
-  @timeout 5_000
-
   # Runs background jobs in the BEAM, so these tests start no OS processes.
   defmodule InstantBackend do
     @moduledoc false
@@ -38,17 +36,17 @@ defmodule MingaAgent.Session.ContextReservationTest do
     leave_no_room(context, session)
 
     assert :ok = Session.send_prompt(session, "write the file")
-    assert_receive {:transport_request, 1, _messages, _options}, @timeout
+    assert_receive {:transport_request, 1, _messages, _options}
 
     # The OpenAI route asks for a server compaction first; when the provider fails it, the next
     # model request is the portable summary, not the next turn.
-    assert_receive {:server_compaction_request, _messages}, @timeout
-    assert_receive {:transport_request, 2, summary_request, _options}, @timeout
+    assert_receive {:server_compaction_request, _messages}
+    assert_receive {:transport_request, 2, summary_request, _options}
     assert [%{role: :system} = system | _] = summary_request
     assert hd(system.content).text =~ "context summarization assistant"
 
     # The resumed request carries the summary and the completed tool result, then asks to continue.
-    assert_receive {:transport_request, 3, resumed, _options}, @timeout
+    assert_receive {:transport_request, 3, resumed, _options}
     assert Enum.any?(resumed, &Compaction.entry/1)
     assert Enum.count(resumed, &match?(%{role: :tool, tool_call_id: "prefix-call"}, &1)) == 1
     assert hd(List.last(resumed).content).text =~ "Continue the work from where it stopped"
@@ -75,13 +73,12 @@ defmodule MingaAgent.Session.ContextReservationTest do
     leave_no_room(context, session)
 
     call = Session.request_task_prompt(session, "write the file", "handle", launch)
-    assert {:reply, :ok} = :gen_server.receive_response(call, @timeout)
-    assert_receive {:task_turn_accepted, ^session, "handle", id}, @timeout
-    assert_receive {:transport_request, 3, _resumed, _options}, @timeout
+    assert {:reply, :ok} = :gen_server.receive_response(call, wait_timeout())
+    assert_receive {:task_turn_accepted, ^session, "handle", id}
+    assert_receive {:transport_request, 3, _resumed, _options}
 
     assert_receive {:task_turn_completed, ^session, "handle", ^id,
-                    {:done, text, _tools, _checks, _}},
-                   @timeout
+                    {:done, text, _tools, _checks, _}}
 
     assert text =~ "finished"
 
@@ -100,8 +97,8 @@ defmodule MingaAgent.Session.ContextReservationTest do
     leave_no_room(context, session)
 
     assert :ok = Session.send_prompt(session, "write the file")
-    assert_receive {:transport_request, 2, _summary_request, _options}, @timeout
-    assert_receive {:transport_request, 3, resumed, _options}, @timeout
+    assert_receive {:transport_request, 2, _summary_request, _options}
+    assert_receive {:transport_request, 3, resumed, _options}
     refute Enum.any?(resumed, &Compaction.entry/1)
     assert Enum.count(resumed, &match?(%{role: :tool, tool_call_id: "prefix-call"}, &1)) == 1
 
@@ -121,7 +118,7 @@ defmodule MingaAgent.Session.ContextReservationTest do
     leave_no_room(context, session)
 
     assert :ok = Session.send_prompt(session, "write the file")
-    assert_receive {:transport_request, 2, _summary_request, _options}, @timeout
+    assert_receive {:transport_request, 2, _summary_request, _options}
     assert :ok = Session.abort(session)
 
     assert Enum.any?(Session.messages(session), fn
@@ -143,7 +140,7 @@ defmodule MingaAgent.Session.ContextReservationTest do
     leave_no_room(context, session)
 
     assert :ok = Session.send_prompt(session, "write the file")
-    assert_receive {:transport_request, 2, _summary_request, _options}, @timeout
+    assert_receive {:transport_request, 2, _summary_request, _options}
 
     # The job settles while the turn is held: no host turn may start on it.
     :ok = :sys.install(session, {:job_settlement, &observe_job_settlement/3, self()})
@@ -153,7 +150,7 @@ defmodule MingaAgent.Session.ContextReservationTest do
     assert :ok =
              JobOwner.start_background(owner, record, process_backend: __MODULE__.InstantBackend)
 
-    assert_receive {:job_settling, ^session, _job_id}, @timeout
+    assert_receive {:job_settling, ^session, _job_id}
     :sys.get_state(session)
     refute_received {:transport_request, 3, _messages, _options}
 
@@ -161,11 +158,11 @@ defmodule MingaAgent.Session.ContextReservationTest do
     send(summary_task.pid, :release_transport)
 
     # The compaction is installed and the task resumes; the notice is delivered once afterwards.
-    assert_receive {:transport_request, 3, resumed, _options}, @timeout
+    assert_receive {:transport_request, 3, resumed, _options}
     assert Enum.any?(resumed, &Compaction.entry/1)
     assert hd(List.last(resumed).content).text =~ "Continue the work from where it stopped"
 
-    assert_receive {:transport_request, 4, notified, _options}, @timeout
+    assert_receive {:transport_request, 4, notified, _options}
     assert Enum.count(notified, &JobNotice.notice?/1) == 1
     assert Enum.any?(notified, &Compaction.entry/1)
   end
@@ -175,14 +172,14 @@ defmodule MingaAgent.Session.ContextReservationTest do
     leave_no_room(context, session)
 
     assert :ok = Session.send_prompt(session, "first task")
-    assert_receive {:transport_request, 1, _messages, _options}, @timeout
+    assert_receive {:transport_request, 1, _messages, _options}
     assert {:queued, :follow_up} = Session.queue_follow_up(session, "the queued task")
     send_release(session)
 
-    assert_receive {:transport_request, 2, summary_request, _options}, @timeout
+    assert_receive {:transport_request, 2, summary_request, _options}
     assert hd(hd(summary_request).content).text =~ "context summarization assistant"
 
-    assert_receive {:transport_request, 3, queued, _options}, @timeout
+    assert_receive {:transport_request, 3, queued, _options}
     assert Enum.any?(queued, &Compaction.entry/1)
     assert hd(List.last(queued).content).text == "the queued task"
     await_finished(session)
@@ -213,8 +210,10 @@ defmodule MingaAgent.Session.ContextReservationTest do
 
   # The yielded request and the compaction each save a boundary before the resumed turn finishes.
   defp await_finished(session) do
-    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}, @timeout
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
 
     if Session.editor_snapshot(session).status != :idle, do: await_finished(session)
   end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end
