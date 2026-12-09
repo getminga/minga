@@ -13,7 +13,7 @@ Add `minga_sdk` to your extension's dependencies exactly like this:
 ```elixir
 def deps do
   [
-    {:minga_sdk, "~> 0.1", only: [:dev, :test], runtime: false}
+    {:minga_sdk, "~> 0.2", only: [:dev, :test], runtime: false}
   ]
 end
 ```
@@ -24,6 +24,7 @@ Both options matter. The SDK only defines compile-time stubs of modules the edit
 
 | minga_sdk | Minga |
 |-----------|-------|
+| 0.2.0 | First rolling Minga build after [#5353](https://github.com/getminga/minga/pull/5353), which adds extension agent providers |
 | 0.1.2 | First rolling Minga build after [#3819](https://github.com/getminga/minga/pull/3819), which adds the source-owned picker, prompt, and Git workflow APIs |
 | 0.1.1 | Minga builds with the extension notice API (#3764) |
 | 0.1.0 | `main` from getminga/minga#3756 (model routes with setup rows and plan usage) onward; the first rolling build after that merge and later |
@@ -124,5 +125,6 @@ Report an empty list when you have no usage data; Minga then shows nothing. Unti
 - `Minga.Buffer` public API types
 - `Minga.Buffer.EditSource` and `Minga.Buffer.EditDelta` types for tracking edit origins and positions
 - `Minga.Extension.ModelRoutes` and the `MingaAgent.InferenceRoute` contract for model routes
+- `Minga.Extension.Providers` and the `MingaAgent.Provider` behaviour for agent providers
 
 See the [Extension API guide](https://github.com/getminga/minga/blob/main/docs/EXTENSION_API.md) for callback ordering, source-owned work, artifact ownership, and update behavior.
