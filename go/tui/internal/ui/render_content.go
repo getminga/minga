@@ -955,7 +955,7 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 			caret := int(cursor.Column) - scrollLeft
 			gapCols := caret - xansi.StringWidth(builder.String())
 			if gapCols >= 0 {
-				builder.WriteString(strings.Repeat(" ", gapCols))
+				builder.WriteString(cursorlinePad(cursorline, cursorlineBG).Render(strings.Repeat(" ", gapCols)))
 				builder.WriteString(base.Width(0).Foreground(chipInk).Render("│"))
 			}
 		}
@@ -993,7 +993,7 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 		if label == "" {
 			continue
 		}
-		builder.WriteString(strings.Repeat(" ", start-used))
+		builder.WriteString(cursorlinePad(cursorline, cursorlineBG).Render(strings.Repeat(" ", start-used)))
 		builder.WriteString(lipgloss.NewStyle().Foreground(m.editorBackground()).Background(chipInk).Padding(padding(spaceHairline, spaceSM)).Render(label))
 		chips = append(chips, mingaChipHit{
 			col:    start,

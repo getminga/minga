@@ -7,6 +7,8 @@ import (
 	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
 
+	"github.com/getminga/minga/go/internal/generated"
+
 	"github.com/getminga/minga/go/internal/protocol"
 )
 
@@ -82,13 +84,25 @@ func TestCursorlineBandFillsTheRowPastItsText(t *testing.T) {
 	const band = 0x414559
 	row := protocol.WindowRow{Text: "defm", Spans: []protocol.Span{{StartCol: 0, EndCol: 4, FG: 0xCA9EE6}}}
 
-	rendered := model.renderRow(protocol.WindowContent{}, row, 0, width, true, band)
+	assertBandCells(t, model.renderRow(protocol.WindowContent{}, row, 0, width, true, band), width, band, 0, width)
 
+	// A Minga cursor past the text keeps the band in the gaps before its caret and before its chip.
+	const wide = 24
+	row.ID = 7
+	cursor := generated.PaneMingaCursor{RowID: 7, Column: 6, LabelColumn: 9, Target: "open_minga_cursor:1:<0.1.0>:task"}
+	window := protocol.WindowContent{MingaCursor: cursor, MingaCursorSet: true}
+	rendered := model.renderRow(window, row, 0, wide, true, band)
+	assertBandCells(t, rendered, wide, band, 4, 6)
+	assertBandCells(t, rendered, wide, band, 7, 9)
+}
+
+func assertBandCells(t *testing.T, rendered string, width int, band uint32, from int, to int) {
+	t.Helper()
 	if got := xansi.StringWidth(rendered); got != width {
 		t.Fatalf("row width = %d, want %d", got, width)
 	}
 	cells := lipgloss.NewCanvas(width, 1).Compose(lipgloss.NewLayer(rendered))
-	for col := range width {
+	for col := from; col < to; col++ {
 		cell := cells.CellAt(col, 0)
 		if cell == nil || cell.Style.Bg == nil {
 			t.Fatalf("cell %d has no background, want the cursorline band: %q", col, rendered)
