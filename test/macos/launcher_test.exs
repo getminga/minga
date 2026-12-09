@@ -99,6 +99,39 @@ defmodule Minga.MacOSLauncherTest do
            ]
   end
 
+  describe "minga mcp" do
+    setup ctx do
+      mcp_log = Path.join(ctx.root, "mcp.log")
+
+      mcp_bin =
+        write_script!(ctx.root, "minga-mcp", """
+        : > "$MINGA_TEST_MCP_LOG"
+        for arg in "$@"; do printf '[%s]\\n' "$arg" >> "$MINGA_TEST_MCP_LOG"; done
+        """)
+
+      env =
+        ctx.env
+        |> put_env("MINGA_MCP_BIN", mcp_bin)
+        |> put_env("MINGA_TEST_MCP_LOG", mcp_log)
+
+      {:ok, mcp_log: mcp_log, env: env}
+    end
+
+    test "with no further arguments, starts the bridge with an empty argument list", ctx do
+      # Under macOS bash 3.2 (set -u), expanding an empty "${mcp_args[@]}" aborts the launcher.
+      assert {_, 0} = run_launcher(["mcp"], ctx)
+
+      assert File.exists?(ctx.mcp_log)
+      assert read_args(ctx.mcp_log) == []
+    end
+
+    test "passes the arguments after mcp to the bridge unchanged and in order", ctx do
+      assert {_, 0} = run_launcher(["mcp", "--debug", "a b"], ctx)
+
+      assert read_args(ctx.mcp_log) == ["--debug", "a b"]
+    end
+  end
+
   test "a loose file target is handed to the running app as a file open", ctx do
     assert {_, 0} = run_launcher(["README.md"], ctx)
 
