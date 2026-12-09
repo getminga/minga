@@ -168,7 +168,8 @@ func TestClipboardWriteLeavesWithoutAFrameBuild(t *testing.T) {
 	}
 }
 
-// runsClipboardWrite runs cmd, and any batch it returns, except timers, and reports whether it sets the clipboard.
+// runsClipboardWrite runs cmd and any batch it returns, giving each command 50 ms, and reports whether one sets the
+// clipboard. A longer timer is skipped; the 16 ms build tick finishes and is told apart by its message type.
 func runsClipboardWrite(cmd tea.Cmd, text string) bool {
 	if cmd == nil {
 		return false
@@ -190,4 +191,29 @@ func runsClipboardWrite(cmd tea.Cmd, text string) bool {
 		return false
 	}
 	return fmt.Sprintf("%T", msg) == "tea.setClipboardMsg" && fmt.Sprint(msg) == text
+}
+
+// Steps queued for one frame settle as they would one at a time when the transcript is pinned to the newest message,
+// where a step down does nothing.
+func TestPinnedTranscriptStepsQueuedForOneFrameSettleAsSingleSteps(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		steps []int
+		want  int
+	}{
+		{name: "down at the bottom then up", steps: []int{1, 1, 1, -1, -1, -1}, want: -3},
+		{name: "up then back down", steps: []int{-2, 2}, want: 0},
+		{name: "up, past the bottom, then up", steps: []int{-1, 3, -1}, want: -1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			transcript := newResidentTranscript()
+			transcript.pinned = true
+			for _, step := range test.steps {
+				transcript.scrollBy(step)
+			}
+			if got := transcript.discardPendingScroll(); got != test.want {
+				t.Fatalf("queued steps %v settle to %d rows, want %d", test.steps, got, test.want)
+			}
+		})
+	}
 }

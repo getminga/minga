@@ -893,6 +893,7 @@ func (m *Model) queueAgentWheelScroll(msg tea.MouseMsg, delta int) {
 		return
 	}
 	m.transcript.scrollBy(delta)
+	m.build.wheelAhead = true
 }
 
 // agentTranscriptScrollRows maps a nav key to a signed scroll amount in rendered

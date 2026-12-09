@@ -28,8 +28,9 @@ type frameBuild struct {
 	last        time.Time
 	stale       bool
 	tickPending bool
-	// wheelAhead says the model has scrolled past the last built frame. A press then cannot be resolved against the
-	// model, because the rows under the pointer are the ones the earlier frame painted.
+	// wheelAhead says a wheel tick moved a local scroll offset since the last build. A press then cannot be resolved
+	// against the model, because the rows under the pointer are the ones the earlier frame painted. Wheel ticks that
+	// only go to the BEAM, such as the picker's, leave it unset.
 	wheelAhead bool
 	// count is the number of frames built, for the burst tests.
 	count uint64
@@ -96,9 +97,6 @@ func (m *Model) settleFrame(msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	m.build.stale = true
-	if _, wheel := msg.(tea.MouseWheelMsg); wheel {
-		m.build.wheelAhead = true
-	}
 	if m.build.tickPending {
 		return nil
 	}
