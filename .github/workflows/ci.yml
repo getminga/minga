@@ -35,6 +35,7 @@ jobs:
       tla_models: ${{ steps.classify.outputs.tla_models }}
       rust_proofs: ${{ steps.classify.outputs.rust_proofs }}
       rust: ${{ steps.classify.outputs.rust }}
+      rust_only: ${{ steps.classify.outputs.rust_only }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -203,6 +204,15 @@ jobs:
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
           ]
 
+          # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, and the Elixir suite checks the theme role fixture against the themes.
+          RUST_ONLY = ["rust/**"]
+          RUST_ONLY_EXCEPT = ["rust/*/src/generated/**", "rust/*/fixtures/**"]
+
+          def only_rust(paths):
+              return bool(paths) and all(
+                  affected([path], RUST_ONLY) and not affected([path], RUST_ONLY_EXCEPT) for path in paths
+              )
+
           # A TLA+ model runs when its own directory, the runner or this workflow changes, or when any source file it describes changes. Each model lists those sources in specs/<protocol>/sources.txt (docs/agents/protocol-models.md).
           TLA_ALWAYS = [".github/workflows/ci.yml", "scripts/tlc", "scripts/tla_results.py", "test/scripts/tla_results_test.py"]
 
@@ -257,6 +267,7 @@ jobs:
               "release": event != "schedule" and required(RELEASE),
               "rust_proofs": required(RUST_PROOFS),
               "rust": required(RUST),
+              "rust_only": changed is not None and only_rust(changed),
           }
 
           # Space-separated model names, "all", or empty when no model is affected.
@@ -278,6 +289,9 @@ jobs:
 
   lint:
     name: Lint & Format
+    needs: changes
+    # A Rust-only pull request cannot affect this job. If path detection fails, the job runs.
+    if: &not-rust-only ${{ !cancelled() && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       # Lint does not exercise the Go renderer; skip its build so this job
@@ -335,6 +349,8 @@ jobs:
 
   elixir-conformance:
     name: Elixir conformance and render gates
+    needs: changes
+    if: *not-rust-only
     runs-on: ubuntu-latest
     env:
       # The Elixir suite does not exercise the Go renderer binary; the
@@ -401,6 +417,8 @@ jobs:
 
   elixir-native-support:
     name: Build Linux Elixir test artifacts
+    needs: changes
+    if: *not-rust-only
     runs-on: ubuntu-latest
     env:
       MINGA_SKIP_GO_TUI_BUILD: "1"
@@ -482,14 +500,15 @@ jobs:
     # Keep the protected check and conformance revision contract for downstream jobs.
     name: Test (Elixir)
     needs:
+      - changes
       - elixir-conformance
       - elixir-native-support
       - elixir-partition-1
       - elixir-partition-2
       - elixir-isolated
       - elixir-highlight
-    # Branch protection accepts skipped checks. Report a failure for unfinished lanes, even on cancellation.
-    if: ${{ always() }}
+    # Branch protection accepts skipped checks. Report a failure for unfinished lanes, even on cancellation, unless the pull request is Rust-only.
+    if: ${{ always() && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
@@ -507,6 +526,8 @@ jobs:
           import sys
 
           needs = json.loads(os.environ["NEEDS_JSON"])
+          # Path detection is ci-gate's to enforce; this job reports only the Elixir checks.
+          needs.pop("changes")
           failed = {job: data["result"] for job, data in needs.items() if data["result"] != "success"}
           if failed:
               sys.exit(f"Elixir checks did not pass: {failed}")
@@ -516,6 +537,8 @@ jobs:
 
   test-extensions:
     name: Test (Extension SDK and GitExtended)
+    needs: changes
+    if: *not-rust-only
     runs-on: ubuntu-latest
     steps:
       # Keep the workspace root free of mix.exs while setup-beam installs Hex.
@@ -570,6 +593,8 @@ jobs:
 
   keystroke-latency-baseline:
     name: Keystroke Latency Baseline
+    needs: changes
+    if: *not-rust-only
     runs-on: ubuntu-latest
     # Symmetric same-runner A/B latency gate. The reusable runner alternates
     # base→HEAD and HEAD→base rounds, warms both revisions through the same
@@ -623,6 +648,8 @@ jobs:
 
   conformance:
     name: Neovim Conformance
+    needs: changes
+    if: *not-rust-only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -654,6 +681,8 @@ jobs:
 
   test-zig:
     name: Test (Zig)
+    needs: changes
+    if: *not-rust-only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -675,6 +704,8 @@ jobs:
 
   test-go-tui:
     name: Test (Go TUI)
+    needs: changes
+    if: *not-rust-only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -880,6 +911,8 @@ jobs:
 
   dialyzer:
     name: Dialyzer
+    needs: changes
+    if: *not-rust-only
     runs-on: ubuntu-latest
     # A warm run takes about 5 to 8 minutes; a cold PLT build adds the OTP, Elixir, and dependency PLTs. The bound turns a hang into an explicit timeout.
     timeout-minutes: 40
@@ -1264,6 +1297,10 @@ jobs:
           no_tla = native_valid and decisions.get("tla_models", "") == ""
           no_rust_proofs = native_valid and decisions.get("rust_proofs") == "false"
           no_rust = native_valid and decisions.get("rust") == "false"
+          rust_only = native_valid and decisions.get("rust_only") == "true"
+          rust_only_skips = (
+              "lint", "test", "test-extensions", "keystroke-latency-baseline", "conformance", "test-zig", "test-go-tui", "dialyzer",
+          )
           linux_release_jobs = ("release-prerequisites-linux-x64", "release-prerequisites-linux-arm64")
           skippable = {
               "swift-tests": no_swift,
@@ -1275,6 +1312,7 @@ jobs:
               "rust-proofs-aeneas": no_rust_proofs,
               "rust-proofs-anneal": no_rust_proofs,
               "test-rust": no_rust,
+              **dict.fromkeys(rust_only_skips, rust_only),
           }
           failed = {
               job: details.get("result")
