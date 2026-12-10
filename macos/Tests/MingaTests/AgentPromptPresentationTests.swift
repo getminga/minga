@@ -284,7 +284,9 @@ struct AgentPromptPresentationTests {
         let source = try content(["source"], sourceRow: 0, windowID: 2)
         let gutter = Wire.WindowGutter(
             windowId: 2, contentRow: 0, contentCol: 0, contentHeight: 1, isActive: false,
-            contentWidth: 24, cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 4, signColWidth: 0, entries: []
+            contentWidth: 24, cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 0, signColWidth: 0,
+            // One entry is enough for the editor to add gutter spacing, and the widths still match the fixture pane.
+            entries: [Wire.GutterEntry(bufLine: 0, displayType: .normal, signType: .none)]
         )
         let snapshot = try commit(content([""]), dispatcher: dispatcher, alongside: source, gutter: gutter)
         let waiter = PresentationWaiter()
