@@ -2727,7 +2727,7 @@ empty_state = "files.warnings"
 exits = [
   { key = "q", click = "Close", to = "edit.plain" },
 ]
-notes = "SPC b m opens and focuses one output list while the file stays on screen. Each row reads severity, message, then its source and time dimmed at the right; the warning and the error are tinted and marked at their leading edge, and the error's stack trace sits in its own inset block. The latest row, the error, is selected; Debug is off by default, so the levels filter reads Info and up beside l, the sources filter All sources beside s, and there is no Reset filters. The Warnings scenario shows this same drawer's empty-list treatment. Closing restores the pane or drawer it covered."
+notes = "SPC b m opens and focuses one output list while the file stays on screen, at 40% of the editor column, so every row and the error's whole trace show. Each row reads severity, message, then its source and time dimmed at the right; the warning and the error are tinted and marked at their leading edge, and the error's stack trace sits in its own inset block. The latest row, the error, is selected; Debug is off by default, so the levels filter reads Info and up beside l, the sources filter All sources beside s, and there is no Reset filters. The Warnings scenario shows this same drawer's empty-list treatment. Closing restores the pane or drawer it covered."
 
 [[scenario]]
 id = "files.warnings"

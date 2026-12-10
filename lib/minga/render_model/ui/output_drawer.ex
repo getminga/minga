@@ -50,7 +50,7 @@ defmodule Minga.RenderModel.UI.OutputDrawer do
             anchor_id: 0,
             resume_generation: 0,
             scroll_sequence: 0,
-            height_percent: 30,
+            height_percent: 40,
             first_retained_id: 0,
             last_id: 0,
             rows: :gb_trees.empty()

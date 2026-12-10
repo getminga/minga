@@ -356,7 +356,11 @@ defmodule MingaEditor.Shell.Traditional.State do
   @doc "Shows a fresh preset with keyboard focus, preserving the drawer underneath it."
   @spec open_output(t(), OutputDrawer.offer(), OutputDrawer.preset(), MessageStore.t()) :: t()
   def open_output(%__MODULE__{} = state, offer, preset, store) do
-    height = if state.output, do: state.output.height_percent, else: 30
+    height =
+      if state.output,
+        do: state.output.height_percent,
+        else: OutputDrawer.default_height_percent()
+
     %{open_drawer(state, :output) | output: OutputDrawer.open(offer, preset, height, store)}
   end
 

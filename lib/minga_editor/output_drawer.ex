@@ -40,6 +40,9 @@ defmodule MingaEditor.OutputDrawer do
           height_percent: 10..60
         }
 
+  # Tall enough for six rows, or four rows and a stack trace, in a 900 pt window; the same share Tasks opens at.
+  @default_height_percent 40
+
   @enforce_keys [:offer, :preset, :level_mask, :filter]
   defstruct [
     :offer,
@@ -53,8 +56,12 @@ defmodule MingaEditor.OutputDrawer do
     follow: true,
     resume_generation: 0,
     scroll_sequence: 0,
-    height_percent: 30
+    height_percent: @default_height_percent
   ]
+
+  @doc "Returns the share of the editor column a first open uses, before the user has resized it."
+  @spec default_height_percent() :: 10..60
+  def default_height_percent, do: @default_height_percent
 
   @doc "Starts a fresh offer with the preset defaults and its newest matching row."
   @spec open(offer(), preset(), 10..60, MessageStore.t()) :: t()
