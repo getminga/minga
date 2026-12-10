@@ -2,7 +2,7 @@ defmodule Minga.Protocol.GoldenMessagesTest do
   @moduledoc """
   Guards the whole-message golden fixtures in `test/fixtures/protocol_golden/beam_to_frontend.json` and `frontend_to_beam.json` (#5429).
 
-  Building the fixtures already proves each one: an inbound fixture's description must serialize to the exact bytes the BEAM's encoder wrote, and an outbound fixture's bytes must decode to the term it states. This suite keeps the committed files current and every outbound message and `gui_action` kind covered. The Rust test `every_hand_written_opcode_has_a_fixture` covers the inbound side against the crate's list of hand-written opcodes.
+  Building the fixtures already proves each one: an inbound fixture's description must serialize to the exact bytes the BEAM's encoder wrote, and an outbound fixture's bytes must decode to the term it states. This suite keeps the committed files current and every message in both directions and every `gui_action` kind covered. The Rust test `every_hand_written_opcode_has_a_fixture` also checks the inbound side against the crate's list of hand-written opcodes.
   """
 
   use ExUnit.Case, async: true
@@ -37,6 +37,20 @@ defmodule Minga.Protocol.GoldenMessagesTest do
     for {action, _value} <- Schema.gui_actions() do
       assert MapSet.member?(actions, action), "no fixture for gui_action #{action}"
     end
+  end
+
+  # The BEAM never sends gui_cursorline; the cursorline travels in gui_window_content.
+  @never_sent ["gui_cursorline"]
+
+  test "every beam_to_frontend opcode the BEAM sends has a fixture", %{inbound: inbound} do
+    messages = MapSet.new(inbound, & &1.message)
+
+    for %{"name" => name, "direction" => "beam_to_frontend"} <- Schema.opcodes(),
+        name not in @never_sent do
+      assert MapSet.member?(messages, name), "no fixture for #{name}"
+    end
+
+    refute Enum.any?(@never_sent, &MapSet.member?(messages, &1))
   end
 
   test "fixture names are unique and name their message", %{inbound: inbound, outbound: outbound} do

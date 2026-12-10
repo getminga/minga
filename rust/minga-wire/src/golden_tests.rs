@@ -1,20 +1,86 @@
 //! Holds the crate to the cross-language golden fixtures that `MIX_ENV=test mix protocol.golden` writes from the BEAM's own encoders and decoders.
 //!
 //! - `test/fixtures/protocol_golden/manifest.json` holds schema-generated payload units, which run through the generated decoders, as the Go test does.
-//! - `test/fixtures/protocol_golden/beam_to_frontend.json` holds whole commands for every hand-written `beam_to_frontend` opcode, as the BEAM's encoder wrote them, with the values a decoder must read.
+//! - `test/fixtures/protocol_golden/beam_to_frontend.json` holds whole commands for every `beam_to_frontend` opcode the BEAM sends, hand-written or generated, as the BEAM's encoder wrote them, with the values a decoder must read.
 //! - `test/fixtures/protocol_golden/frontend_to_beam.json` holds whole commands for every `frontend_to_beam` opcode and `gui_action` kind, with the values an encoder is given and the bytes it must write, which the BEAM's decoder reads.
 //!
 //! This file holds only what a decoder or encoder ticket changes: the lists of fixtures that do not pass yet and one dispatch arm per message. The matcher, the fixture loaders and the tests live in `golden_tests/spec.rs`, which "Spec and code stay apart" treats as part of the golden spec: it may change with the fixtures, never with a decoder or encoder.
 
 use crate::generated::command::Command;
-use crate::generated::golden::GoldenValue;
+use crate::generated::golden::{self, GoldenValue};
 use crate::test_support::Json;
 
 mod spec;
 
-/// Fixtures whose decoder is not written yet, by fixture name, from `manifest.json` and `beam_to_frontend.json`. They must fail; the test fails when one starts passing, so the ticket that lands a decoder adds its arm to `hand_golden` and removes its fixtures from this list.
+/// Fixtures whose decoder is not written yet, or does not yet read the whole command, by fixture name, from `manifest.json` and `beam_to_frontend.json`. They must fail; the test fails when one starts passing, so the ticket that lands a decoder adds its arm to `hand_golden` and removes its fixtures from this list.
 const NOT_DECODED_YET: &[&str] = &[
     // BEGIN NOT_DECODED_YET
+    // The schema reads only the visible byte of these custom-framed panels, so a visible command decodes 2 of its bytes (#5508).
+    "gui_which_key.typical",
+    "gui_which_key.empty_lists",
+    "gui_which_key.multibyte_and_invalid_utf8",
+    "gui_which_key.max_counts",
+    "gui_minibuffer.typical",
+    "gui_minibuffer.empty_lists",
+    "gui_minibuffer.no_cursor",
+    "gui_minibuffer.multibyte_and_invalid_utf8",
+    "gui_minibuffer.max_counts",
+    "gui_minibuffer.mode_command",
+    "gui_minibuffer.mode_search_forward",
+    "gui_minibuffer.mode_search_backward",
+    "gui_minibuffer.mode_search_prompt",
+    "gui_minibuffer.mode_eval",
+    "gui_minibuffer.mode_substitute_confirm",
+    "gui_minibuffer.mode_extension_confirm",
+    "gui_minibuffer.mode_describe_key",
+    "gui_minibuffer.mode_delete_confirm",
+    "gui_minibuffer.mode_text_prompt",
+    "gui_minibuffer.mode_review_confirm",
+    "gui_hover_popup.typical",
+    "gui_hover_popup.empty_lists",
+    "gui_hover_popup.every_line_type",
+    "gui_hover_popup.every_segment_style",
+    "gui_hover_popup.multibyte_and_invalid_utf8",
+    "gui_hover_popup.max_counts",
+    "gui_signature_help.typical",
+    "gui_signature_help.empty_lists",
+    "gui_signature_help.multibyte_and_invalid_utf8",
+    "gui_signature_help.max_counts",
+    "gui_float_popup.typical",
+    "gui_float_popup.empty_lists",
+    "gui_float_popup.multibyte_and_invalid_utf8",
+    "gui_float_popup.max_counts",
+    // The schema describes only the start of these len16 payloads: notifications names the version byte `visible` and stops at the count, the edit timeline omits the generation and entry ids a visible timeline appends, and the extension overlay and panel stop at their counts (#5508).
+    "gui_notifications.empty",
+    "gui_notifications.typical",
+    "gui_notifications.every_level",
+    "gui_notifications.multibyte_and_invalid_utf8",
+    "gui_notifications.max_counts",
+    "gui_edit_timeline.typical",
+    "gui_edit_timeline.empty_lists",
+    "gui_edit_timeline.multibyte_and_invalid_utf8",
+    "gui_edit_timeline.max_counts",
+    "gui_extension_overlay.empty",
+    "gui_extension_overlay.typical",
+    "gui_extension_overlay.every_shape",
+    "gui_extension_overlay.multibyte_and_invalid_utf8",
+    "gui_extension_overlay.max_counts",
+    "gui_extension_panel.empty",
+    "gui_extension_panel.typical",
+    "gui_extension_panel.every_block_kind",
+    "gui_extension_panel.every_position_and_size",
+    "gui_extension_panel.multibyte_and_invalid_utf8",
+    "gui_extension_panel.max_counts",
+    // These sectioned commands decode whole, but the generator writes no whole-command golden conversion for a sectioned message yet, so there is no value to compare (#5508).
+    "gui_picker.hidden",
+    "gui_picker.typical",
+    "gui_picker.empty_state_and_error",
+    "gui_picker.switcher_hints",
+    "gui_gutter.windowed_snapshot",
+    "gui_gutter.resident_patch",
+    "gui_gutter.resident_retain",
+    "gui_surface_layout.empty",
+    "gui_surface_layout.typical",
     // END NOT_DECODED_YET
 ];
 
@@ -24,7 +90,7 @@ const NOT_ENCODED_YET: &[&str] = &[
     // END NOT_ENCODED_YET
 ];
 
-/// The golden value of a decoded hand-written command, or `None` while its decoder is not written. The ticket that writes a decoder adds an arm here that calls a conversion it writes beside the decoder, turning its struct into a `GoldenValue` keyed as its fixtures are. The conversion stays out of this file because "Spec and code stay apart" lets this file change together with the fixtures, and a conversion that changed with them could hide a decoder bug.
+/// The golden value of a decoded command, or `None` while its decoder or its golden conversion is not written. A generated command's conversion is the generated `golden_gui_*` function beside its decoder. The ticket that writes a decoder adds an arm here that calls a conversion it writes beside the decoder, turning its struct into a `GoldenValue` keyed as its fixtures are. The conversion stays out of this file because "Spec and code stay apart" lets this file change together with the fixtures, and a conversion that changed with them could hide a decoder bug.
 fn hand_golden(command: &Command) -> Option<GoldenValue> {
     match command {
         Command::BeginFrame(m) => Some(m.golden()),
@@ -80,6 +146,29 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiSplitSeparators(v) => Some(crate::hand::gui_split_separators::golden(v)),
         Command::GuiStatusBar(v) => Some(crate::hand::gui_status_bar::golden(v)),
         Command::GuiWindowOverlayDelta(v) => Some(crate::hand::gui_window_overlay_delta::golden(v)),
+        Command::GuiWhichKey(m) => Some(golden::golden_gui_which_key(m)),
+        Command::GuiCompletion(m) => Some(golden::golden_gui_completion(m)),
+        Command::GuiGutterSep(m) => Some(golden::golden_gui_gutter_sep(m)),
+        Command::GuiCursorline(m) => Some(golden::golden_gui_cursorline(m)),
+        Command::GuiMinibuffer(m) => Some(golden::golden_gui_minibuffer(m)),
+        Command::GuiHoverPopup(m) => Some(golden::golden_gui_hover_popup(m)),
+        Command::GuiSignatureHelp(m) => Some(golden::golden_gui_signature_help(m)),
+        Command::GuiFloatPopup(m) => Some(golden::golden_gui_float_popup(m)),
+        Command::GuiGitStatus(m) => Some(golden::golden_gui_git_status(m)),
+        Command::GuiNotifications(m) => Some(golden::golden_gui_notifications(m)),
+        Command::GuiEditTimeline(m) => Some(golden::golden_gui_edit_timeline(m)),
+        Command::GuiExtensionOverlay(m) => Some(golden::golden_gui_extension_overlay(m)),
+        Command::GuiExtensionPanel(m) => Some(golden::golden_gui_extension_panel(m)),
+        Command::GuiSearchState(m) => Some(golden::golden_gui_search_state(m)),
+        Command::GuiFocusOwner(m) => Some(golden::golden_gui_focus_owner(m)),
+        Command::GuiTasksDrawer(m) => Some(golden::golden_gui_tasks_drawer(m)),
+        Command::GuiAgentQueue(m) => Some(golden::golden_gui_agent_queue(m)),
+        Command::GuiSubagentPeek(m) => Some(golden::golden_gui_subagent_peek(m)),
+        Command::GuiActMenu(m) => Some(golden::golden_gui_act_menu(m)),
+        Command::GuiDiagnosticsDrawer(m) => Some(golden::golden_gui_diagnostics_drawer(m)),
+        Command::GuiOutputDrawer(m) => Some(golden::golden_gui_output_drawer(m)),
+        Command::GuiQuickfixDrawer(m) => Some(golden::golden_gui_quickfix_drawer(m)),
+        Command::GuiTaskReview(m) => Some(golden::golden_gui_task_review(m)),
         _ => None,
     }
 }
