@@ -3,7 +3,7 @@
 //! `section_count(u8)`, then each section's `id(u8) + len(u16) + body` (docs/GUI_PROTOCOL.md, 0x76). The sections the schema describes are read by the generated decoders (`decode_gui_status_bar_*`). This module reads the rest by hand:
 //!
 //! - `0x09` agent, whose layout depends on `identity.content_kind`, so it is read after every other section and decodes to `AgentSection::Buffer` or `AgentSection::Agent`;
-//! - `0x0B` modeline, which the encoder writes as `format(u8) + left_count(u16) + right_count(u16)` and then both lists, a layout the schema cannot describe. Frontends ignore a modeline in a format other than 3, so such a section decodes as absent;
+//! - `0x0B` modeline, which the encoder writes as `format(u8) + left_count(u16) + right_count(u16)` and then both lists, a layout the schema cannot describe. Its segments are read here rather than by the generated `decode_modeline_segment`, because their layout depends on the format: format 4 appends `icon(string8) + detail(string16)` to each format 3 segment. Frontends ignore a modeline in any other format, so such a section decodes as absent;
 //! - `0x11` review conflict, `0x12` review conflict keys and `0x14` needs-you, which the schema does not list.
 //!
 //! Any other section id is skipped. Bytes left inside a known section are `TrailingBytes`.
@@ -16,17 +16,20 @@ use crate::generated::decode::{
     decode_gui_status_bar_language, decode_gui_status_bar_message,
     decode_gui_status_bar_message_actions, decode_gui_status_bar_operation,
     decode_gui_status_bar_pending_keys, decode_gui_status_bar_recording,
-    decode_gui_status_bar_review, decode_gui_status_bar_selection, decode_modeline_segment,
+    decode_gui_status_bar_review, decode_gui_status_bar_selection,
 };
 use crate::generated::messages::{
     EmptyListAction, GuiStatusBarCursor, GuiStatusBarDiagnostics, GuiStatusBarFile,
     GuiStatusBarGit, GuiStatusBarIdentity, GuiStatusBarIndent, GuiStatusBarLanguage,
     GuiStatusBarMessage, GuiStatusBarOperation, GuiStatusBarPendingKeys, GuiStatusBarRecording,
-    GuiStatusBarReview, GuiStatusBarSelection, ModelineSegment,
+    GuiStatusBarReview, GuiStatusBarSelection,
 };
 
-/// The modeline format this decoder reads.
-pub const MODELINE_FORMAT: u8 = 3;
+/// The oldest modeline format this decoder reads: each segment ends with its `label`.
+pub const MODELINE_FORMAT_3: u8 = 3;
+
+/// The newest modeline format this decoder reads: each segment appends `icon` and `detail` to format 3.
+pub const MODELINE_FORMAT_4: u8 = 4;
 
 /// One decoded `gui_status_bar` command. Each field is `Some` when its section was sent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -41,7 +44,7 @@ pub struct GuiStatusBar {
     pub recording: Option<GuiStatusBarRecording>,
     pub agent: Option<AgentSection>,
     pub indent: Option<GuiStatusBarIndent>,
-    /// Absent also when the section is in a format other than `MODELINE_FORMAT`.
+    /// Absent also when the section is in a format other than `MODELINE_FORMAT_3` or `MODELINE_FORMAT_4`.
     pub modeline: Option<Modeline>,
     pub selection: Option<GuiStatusBarSelection>,
     pub pending_keys: Option<GuiStatusBarPendingKeys>,
@@ -142,11 +145,34 @@ pub struct AgentSession {
     pub activity: AgentActivity,
 }
 
-/// Section `0x0B` in format 3: the left cluster, then the right, in drawing order.
+/// Section `0x0B` in format 3 or 4: the left cluster, then the right, in drawing order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Modeline {
+    /// `MODELINE_FORMAT_3` or `MODELINE_FORMAT_4`.
+    pub format: u8,
     pub left_segments: Vec<ModelineSegment>,
     pub right_segments: Vec<ModelineSegment>,
+}
+
+/// One modeline segment (docs/GUI_PROTOCOL.md, 0x76 `ModelineSegments`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelineSegment {
+    pub name: Vec<u8>,
+    pub fg: u32,
+    pub bg: u32,
+    pub attrs: u8,
+    pub text: Vec<u8>,
+    pub target: Vec<u8>,
+    pub drop: u8,
+    pub flags: u8,
+    pub state: u8,
+    pub compact: Vec<u8>,
+    pub key: Vec<u8>,
+    pub label: Vec<u8>,
+    /// Format 4: the name of what the item is (`file`, `branch`), empty for none and always empty in format 3.
+    pub icon: Vec<u8>,
+    /// Format 4: secondary text drawn dimmer after `text`, empty for none and always empty in format 3.
+    pub detail: Vec<u8>,
 }
 
 /// Section `0x11`.
@@ -189,8 +215,11 @@ const REVIEW_CONFLICT_KEYS: u8 = 0x12;
 const MESSAGE_ACTIONS: u8 = 0x13;
 const NEEDS_YOU: u8 = 0x14;
 
-/// A modeline segment is at least `name_len(1) + fg(3) + bg(3) + attrs(1) + text_len(2) + target_len(2) + drop(1) + flags(1) + state(1) + compact_len(2) + key_len(1) + label_len(2)`.
-const MIN_SEGMENT_BYTES: usize = 20;
+/// A format 3 modeline segment is at least `name_len(1) + fg(3) + bg(3) + attrs(1) + text_len(2) + target_len(2) + drop(1) + flags(1) + state(1) + compact_len(2) + key_len(1) + label_len(2)`.
+const MIN_SEGMENT_BYTES_3: usize = 20;
+
+/// A format 4 modeline segment adds `icon_len(1) + detail_len(2)`.
+const MIN_SEGMENT_BYTES_4: usize = 23;
 
 /// Decodes the body of one `gui_status_bar` command. `cursor` starts after the opcode and any length the framing has, and its bytes end where the command ends; a decoder that stops short of that end fails with `ErrorKind::TrailingBytes`.
 pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiStatusBar, ErrorKind> {
@@ -377,10 +406,14 @@ fn decode_modeline(cursor: &mut Cursor<'_>) -> Result<Option<Modeline>, ErrorKin
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    if format != MODELINE_FORMAT {
-        cursor.pos = cursor.bytes.len();
-        return Ok(None);
-    }
+    let min_segment_bytes = match format {
+        MODELINE_FORMAT_3 => MIN_SEGMENT_BYTES_3,
+        MODELINE_FORMAT_4 => MIN_SEGMENT_BYTES_4,
+        _ => {
+            cursor.pos = cursor.bytes.len();
+            return Ok(None);
+        }
+    };
     let left_count = match cursor.read_u16() {
         Ok(v) => v as usize,
         Err(e) => return Err(e),
@@ -389,18 +422,19 @@ fn decode_modeline(cursor: &mut Cursor<'_>) -> Result<Option<Modeline>, ErrorKin
         Ok(v) => v as usize,
         Err(e) => return Err(e),
     };
-    if left_count + right_count > cursor.remaining() / MIN_SEGMENT_BYTES {
+    if left_count + right_count > cursor.remaining() / min_segment_bytes {
         return Err(ErrorKind::CountExceedsWindow);
     }
-    let left_segments = match decode_segments(cursor, left_count) {
+    let left_segments = match decode_segments(cursor, format, left_count) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let right_segments = match decode_segments(cursor, right_count) {
+    let right_segments = match decode_segments(cursor, format, right_count) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
     Ok(Some(Modeline {
+        format,
         left_segments,
         right_segments,
     }))
@@ -408,18 +442,110 @@ fn decode_modeline(cursor: &mut Cursor<'_>) -> Result<Option<Modeline>, ErrorKin
 
 fn decode_segments(
     cursor: &mut Cursor<'_>,
+    format: u8,
     count: usize,
 ) -> Result<Vec<ModelineSegment>, ErrorKind> {
     let mut segments = Vec::with_capacity(count);
     let mut index = 0;
     while index < count {
-        match decode_modeline_segment(cursor) {
+        match decode_segment(cursor, format) {
             Ok(v) => segments.push(v),
             Err(e) => return Err(e),
         }
         index += 1;
     }
     Ok(segments)
+}
+
+// Reads one segment in `format`, which `decode_modeline` has already checked is 3 or 4.
+fn decode_segment(cursor: &mut Cursor<'_>, format: u8) -> Result<ModelineSegment, ErrorKind> {
+    let name = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let fg = match cursor.read_u24() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let bg = match cursor.read_u24() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let attrs = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let target = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let drop = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let state = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let compact = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let (icon, detail) = match decode_icon_and_detail(cursor, format) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(ModelineSegment {
+        name,
+        fg,
+        bg,
+        attrs,
+        text,
+        target,
+        drop,
+        flags,
+        state,
+        compact,
+        key,
+        label,
+        icon,
+        detail,
+    })
+}
+
+// Format 4's `icon(string8) + detail(string16)`; a format 3 segment has neither, so both are empty.
+fn decode_icon_and_detail(
+    cursor: &mut Cursor<'_>,
+    format: u8,
+) -> Result<(Vec<u8>, Vec<u8>), ErrorKind> {
+    if format != MODELINE_FORMAT_4 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let icon = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let detail = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok((icon, detail))
 }
 
 fn decode_review_conflict_keys(cursor: &mut Cursor<'_>) -> Result<ReviewConflictKeys, ErrorKind> {
@@ -542,12 +668,17 @@ pub fn golden(value: &GuiStatusBar) -> crate::generated::golden::GoldenValue {
     }
     if let Some(v) = &value.modeline {
         let list = |segments: &Vec<ModelineSegment>| {
-            GoldenValue::List(segments.iter().map(golden_modeline_segment).collect())
+            GoldenValue::List(
+                segments
+                    .iter()
+                    .map(|segment| golden_segment(v.format, segment))
+                    .collect(),
+            )
         };
         fields.push((
             "Modeline",
             GoldenValue::Map(vec![
-                ("Format", int(u64::from(MODELINE_FORMAT))),
+                ("Format", int(u64::from(v.format))),
                 ("LeftSegments", list(&v.left_segments)),
                 ("RightSegments", list(&v.right_segments)),
             ]),
@@ -624,6 +755,31 @@ pub fn golden(value: &GuiStatusBar) -> crate::generated::golden::GoldenValue {
     GoldenValue::Map(fields)
 }
 
+/// One segment as the golden fixtures key it: format 3 has no `Icon` or `Detail` key.
+#[cfg(test)]
+fn golden_segment(format: u8, value: &ModelineSegment) -> crate::generated::golden::GoldenValue {
+    use crate::generated::golden::GoldenValue;
+    let mut fields = vec![
+        ("Name", GoldenValue::Bytes(value.name.clone())),
+        ("FG", GoldenValue::Int(u64::from(value.fg))),
+        ("BG", GoldenValue::Int(u64::from(value.bg))),
+        ("Attrs", GoldenValue::Int(u64::from(value.attrs))),
+        ("Text", GoldenValue::Bytes(value.text.clone())),
+        ("Target", GoldenValue::Bytes(value.target.clone())),
+        ("Drop", GoldenValue::Int(u64::from(value.drop))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("State", GoldenValue::Int(u64::from(value.state))),
+        ("Compact", GoldenValue::Bytes(value.compact.clone())),
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+    ];
+    if format == MODELINE_FORMAT_4 {
+        fields.push(("Icon", GoldenValue::Bytes(value.icon.clone())));
+        fields.push(("Detail", GoldenValue::Bytes(value.detail.clone())));
+    }
+    GoldenValue::Map(fields)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -649,7 +805,87 @@ mod tests {
         assert_eq!(modeline.left_segments.len(), 1);
         assert_eq!(modeline.left_segments[0].name, b"m".to_vec());
         assert_eq!(modeline.left_segments[0].text, b"N".to_vec());
+        assert_eq!(modeline.format, MODELINE_FORMAT_3);
+        assert!(modeline.left_segments[0].icon.is_empty());
+        assert!(modeline.left_segments[0].detail.is_empty());
         assert!(modeline.right_segments.is_empty());
+    }
+
+    // A format 4 segment named `name` with text `N`, then the given icon and detail.
+    fn format_4_segment(icon: &[u8], detail: &[u8]) -> Vec<u8> {
+        let mut out = vec![
+            4, b'n', b'a', b'm', b'e', 0, 0, 0, 0, 0, 0, 0, 0, 1, b'N', 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0,
+        ];
+        out.push(icon.len() as u8);
+        out.extend_from_slice(icon);
+        out.extend_from_slice(&(detail.len() as u16).to_be_bytes());
+        out.extend_from_slice(detail);
+        out
+    }
+
+    #[test]
+    fn a_format_4_modeline_reads_each_segments_icon_and_detail() {
+        let mut body = vec![4, 0, 1, 0, 1];
+        body.extend(format_4_segment(b"file", b"lib/minga"));
+        body.extend(format_4_segment(b"branch", b""));
+        let mut bytes = vec![1];
+        bytes.extend(section(MODELINE, &body));
+        let value = decode(&mut Cursor::new(&bytes)).expect("decodes");
+        let modeline = value.modeline.expect("a modeline");
+        assert_eq!(modeline.format, MODELINE_FORMAT_4);
+        let left = &modeline.left_segments[0];
+        assert_eq!(left.name, b"name".to_vec());
+        assert_eq!(left.text, b"N".to_vec());
+        assert_eq!(left.icon, b"file".to_vec());
+        assert_eq!(left.detail, b"lib/minga".to_vec());
+        assert_eq!(modeline.right_segments[0].icon, b"branch".to_vec());
+        assert!(modeline.right_segments[0].detail.is_empty());
+    }
+
+    #[test]
+    fn a_format_4_segment_with_no_icon_or_detail_reads_both_empty() {
+        let mut body = vec![4, 0, 1, 0, 0];
+        body.extend(format_4_segment(b"", b""));
+        let mut bytes = vec![1];
+        bytes.extend(section(MODELINE, &body));
+        let value = decode(&mut Cursor::new(&bytes)).expect("decodes");
+        let modeline = value.modeline.expect("a modeline");
+        assert_eq!(modeline.left_segments.len(), 1);
+        assert!(modeline.left_segments[0].icon.is_empty());
+        assert!(modeline.left_segments[0].detail.is_empty());
+        assert_eq!(modeline.left_segments[0].text, b"N".to_vec());
+    }
+
+    #[test]
+    fn a_truncated_format_4_segment_fails_inside_its_section() {
+        // The detail claims 9 bytes but the section ends after 3, and the next section's bytes must not be read as the rest.
+        let mut body = vec![4, 0, 1, 0, 0];
+        body.extend(format_4_segment(b"file", b"lib/minga"));
+        body.truncate(body.len() - 6);
+        let mut bytes = vec![2];
+        bytes.extend(section(MODELINE, &body));
+        let section_end = bytes.len();
+        bytes.extend(section(NEEDS_YOU, &[0, 2]));
+        let mut cursor = Cursor::new(&bytes);
+        assert_eq!(decode(&mut cursor), Err(ErrorKind::UnexpectedEnd));
+        assert!(cursor.pos <= section_end);
+    }
+
+    #[test]
+    fn a_format_4_header_over_format_3_segments_is_refused() {
+        // A format 3 segment is 3 bytes short of the smallest format 4 one, so the count does not fit the section.
+        let segment = [
+            1, b'm', 0, 0, 0, 0, 0, 0, 1, 0, 1, b'N', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let mut body = vec![4, 0, 1, 0, 0];
+        body.extend_from_slice(&segment);
+        let mut bytes = vec![1];
+        bytes.extend(section(MODELINE, &body));
+        assert_eq!(
+            decode(&mut Cursor::new(&bytes)),
+            Err(ErrorKind::CountExceedsWindow)
+        );
     }
 
     #[test]
