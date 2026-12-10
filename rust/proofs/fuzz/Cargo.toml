@@ -1,0 +1,23 @@
+# The fuzz harness for `minga-wire`'s decoders (#5461). `rust/proofs/check fuzz` builds the seed corpus and runs it with cargo-fuzz; see rust/proofs/README.md.
+[package]
+name = "minga-wire-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+minga-wire = { path = "../../minga-wire" }
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the rust/ workspace: it needs a nightly compiler and libFuzzer, which the frontend crates do not.
+[workspace]

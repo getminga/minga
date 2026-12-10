@@ -2,3 +2,7 @@ target/
 .lake/
 # Generated from the Rust by `rust/proofs/check aeneas` on every run.
 aeneas/lean/MingaProofs/Trial/
+# The same for minga-wire. FunsExternal.lean beside them is hand-written and committed.
+aeneas/lean/MingaProofs/Wire/Types.lean
+aeneas/lean/MingaProofs/Wire/Funs.lean
+aeneas/lean/MingaProofs/Wire/*_Template.lean
