@@ -17,6 +17,8 @@ defmodule Minga.Test.ProtocolGolden.Wire do
     * A field the bytes do not carry, because a tag or flag says it is absent, is left out of its object.
     * Inside a section or structure the schema describes, a field the schema marks optional or conditional keeps its place with its zero value when the bytes leave it out, as the generated decoders read it.
     * A float is a JSON number with a fraction or exponent; a signed integer may be negative.
+
+  For a frontend-to-BEAM fixture, `expected` records the wire fields an encoder is given, in this same format. The term the BEAM's real decoder reads from the bytes is checked when the fixtures are written, but it is not written into the fixture, because it is an Elixir term no other language can compare.
   """
 
   import Bitwise

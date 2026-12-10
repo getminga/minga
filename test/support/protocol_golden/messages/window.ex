@@ -819,6 +819,15 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
          active_guide_col: 0,
          guide_cols: [0],
          line_indent_levels: []
+       }},
+      # The guide count is a u8, so 255 guides is the most one message carries.
+      {"max_guides",
+       %IndentGuides{
+         window_id: 3,
+         tab_width: 1,
+         active_guide_col: 254,
+         guide_cols: Enum.to_list(0..254),
+         line_indent_levels: [255]
        }}
     ]
 

@@ -115,6 +115,25 @@ class CheckSpecCodePathsTest(unittest.TestCase):
     def test_a_golden_fixture_with_the_beam_code_that_writes_it_is_fine(self):
         self.assertEqual({}, self.conflicts("test/fixtures/protocol_golden/beam_to_frontend.json", "lib/minga/frontend/adapter/gui/window_encoder.ex", "go/internal/protocol/x.go"))
 
+    def test_a_golden_fixture_with_the_golden_spec_is_fine(self):
+        self.assertEqual(
+            {},
+            self.conflicts("test/fixtures/protocol_golden/beam_to_frontend.json", "rust/minga-wire/src/golden_tests/spec.rs", "rust/minga-wire/src/test_support.rs"),
+        )
+
+    def test_the_golden_spec_with_a_hand_decoder_fails(self):
+        self.assertEqual(
+            {"test/fixtures/protocol_golden": ["rust/minga-wire/src/hand/window.rs"]},
+            self.conflicts("rust/minga-wire/src/golden_tests/spec.rs", "rust/minga-wire/src/hand/window.rs"),
+        )
+        self.assertIn("test/fixtures/protocol_golden", self.conflicts("rust/minga-wire/src/test_support.rs", "rust/minga-wire/src/hand/window.rs"))
+
+    def test_a_golden_fixture_with_rust_documentation_is_fine(self):
+        self.assertEqual({}, self.conflicts("test/fixtures/protocol_golden/manifest.json", "rust/AGENTS.md", "rust/minga-wire/README.md"))
+
+    def test_the_golden_lists_with_a_hand_decoder_are_fine(self):
+        self.assertEqual({}, self.conflicts("rust/minga-wire/src/golden_tests.rs", "rust/minga-wire/src/hand/window.rs"))
+
     def test_a_hand_decoder_without_a_golden_fixture_is_fine(self):
         self.assertEqual({}, self.conflicts("rust/minga-wire/src/hand/window.rs", "rust/minga-wire/src/golden_tests.rs"))
 

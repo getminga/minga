@@ -600,7 +600,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
             {"empty", []},
             {"typical", typical},
             {"every_class", classes},
-            {"repeated_sections", many}
+            {"repeated_sections", many},
+            # The sample count is a u8, so 255 samples is the most one node carries.
+            {"max_sparkline_samples",
+             [node.(root, nil, "Root", :supervisor, 0, for(n <- 0..254, do: n / 254))]}
           ] do
         Messages.inbound(
           "gui_observatory",
@@ -1034,7 +1037,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
          [],
          [{"  λ -> :ok", 0xABB2BF, false}]
        ]},
-      {"invalid_utf8", [[{@invalid_utf8, 0xFFFFFF, false}]]}
+      {"invalid_utf8", [[{@invalid_utf8, 0xFFFFFF, false}]]},
+      # The segment count is a u8, so 255 segments is the most one line carries.
+      {"max_segments_per_line", [for(n <- 1..255, do: {"s#{n}", n, rem(n, 2) == 0})]}
     ]
 
     previews =
@@ -1203,7 +1208,21 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
          data: minimal,
          review: %{review | conflict_index: nil, freshness: :current}
        }},
-      {"agent_variant_empty_modeline", %StatusBar{content_kind: :agent, data: agent}}
+      {"agent_variant_empty_modeline", %StatusBar{content_kind: :agent, data: agent}},
+      # The message action count is a u8, so 255 actions is the most one status bar carries.
+      {"max_message_actions",
+       %StatusBar{
+         content_kind: :buffer,
+         data: %{
+           minimal
+           | message: "Many actions",
+             message_actions:
+               for(
+                 n <- 1..255,
+                 do: %EmptyList.Action{id: "a#{n}", key: "k#{n}", label: "Action #{n}"}
+               )
+         }
+       }}
     ]
 
     for {label, model} <- cases do

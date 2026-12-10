@@ -7,7 +7,7 @@ The spec roots are specs/ (TLA+ models), rust/proofs/ (Lean proofs and their ass
 
 The code a unit checks is the Elixir and Rust files (.ex, .exs, .rs) that match the globs in the unit's sources.txt, taken from both the base revision and HEAD so a PR cannot shrink the list to free the code it covered, one per line, "#" starts a comment, and "*" also matches "/" (Python fnmatch). A rust/proofs or rust/reference unit with no sources.txt checks every Rust file under rust/ outside the proof and reference roots. A specs/ unit with no sources.txt checks nothing.
 
-The cross-language golden fixtures are a spec too (#5429): the BEAM writes them, and the Rust decoders and encoders are checked against them. Their unit is test/fixtures/protocol_golden together with the code that writes them (test/support/protocol_golden.ex, test/support/protocol_golden/ and the protocol.golden Mix task). It checks every file under rust/ outside the spec roots, whatever its type, except the generated sources in rust/minga-wire/src/generated/, which `mix protocol.gen` writes from the schema and CI regenerates, and the golden test harness rust/minga-wire/src/golden_tests.rs, which holds the NOT_DECODED_YET and NOT_ENCODED_YET lists that change with every new fixture and every new decoder. A decoder's conversion to golden values lives beside the decoder, so it counts as checked code.
+The cross-language golden fixtures are a spec too (#5429): the BEAM writes them, and the Rust decoders and encoders are checked against them. Their unit is test/fixtures/protocol_golden together with the code that writes them (test/support/protocol_golden.ex, test/support/protocol_golden/ and the protocol.golden Mix task) and the Rust code that reads and compares them (rust/minga-wire/src/golden_tests/spec.rs and the JSON reader rust/minga-wire/src/test_support.rs). It checks every other file under rust/ outside the spec roots, whatever its type apart from Markdown documentation, except two that may change on either side: the generated sources in rust/minga-wire/src/generated/, which `mix protocol.gen` writes from the schema and CI regenerates, and rust/minga-wire/src/golden_tests.rs, which holds only the NOT_DECODED_YET and NOT_ENCODED_YET lists and one dispatch arm per message. A decoder's conversion to golden values lives beside the decoder, so it counts as checked code.
 
     scripts/check_spec_code_paths.py [--base REF]
         Compares REF (default: the first parent of HEAD, which is the base of a pull request's merge commit) with HEAD and exits 1 when a changed unit and code it checks both changed.
@@ -30,8 +30,10 @@ GOLDEN_PATHS = (
     "test/support/protocol_golden.ex",
     "test/support/protocol_golden/*",
     "test/support/mix/tasks/protocol.golden.ex",
+    "rust/minga-wire/src/golden_tests/*",
+    "rust/minga-wire/src/test_support.rs",
 )
-GOLDEN_EXEMPT = ("rust/minga-wire/src/generated/*", "rust/minga-wire/src/golden_tests.rs")
+GOLDEN_EXEMPT = ("rust/minga-wire/src/generated/*", "rust/minga-wire/src/golden_tests.rs", "rust/*.md")
 
 
 def spec_unit(path):
@@ -77,10 +79,14 @@ def matches_any(path, patterns):
 
 
 def golden_conflicts(changed):
-    """The Rust files a change to the golden fixtures or their generator collides with: every file under rust/ outside the spec roots, the generated sources and the golden test harness."""
+    """The Rust files a change to the golden spec collides with: every file under rust/ outside the spec roots, the golden spec itself, the generated sources and the golden lists."""
     if not any(matches_any(path, GOLDEN_PATHS) for path in changed):
         return []
-    return [p for p in changed if p.startswith("rust/") and spec_unit(p) is None and not matches_any(p, GOLDEN_EXEMPT)]
+    return [
+        p
+        for p in changed
+        if p.startswith("rust/") and spec_unit(p) is None and not matches_any(p, GOLDEN_EXEMPT) and not matches_any(p, GOLDEN_PATHS)
+    ]
 
 
 def conflicts(changed, root=ROOT, base=None):

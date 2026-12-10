@@ -579,7 +579,18 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       {23, {:styled_tool_call, %{done | source_link: {@offer_b, "b.ex"}}, styled}},
       {24,
        {:styled_tool_call,
-        %{done | source_link: {@offer_b, "b.ex"}, retained_output_offer: @offer_a}, []}}
+        %{done | source_link: {@offer_b, "b.ex"}, retained_output_offer: @offer_a}, []}},
+      # The action count is a u8, so 255 actions is the most one approval carries.
+      {25,
+       {:approval_tool_call,
+        %{
+          approval
+          | actions:
+              for(
+                n <- 1..255,
+                do: %{key: "k#{n}", decision: :approve, label: "Action #{n}"}
+              )
+        }}}
     ]
   end
 
@@ -843,10 +854,17 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       {"Empty group", []}
     ]
 
+    max_groups =
+      [{"Many", for(n <- 1..255, do: {"k#{n}", "Binding #{n}"})}] ++
+        for(n <- 2..255, do: {"G#{n}", []})
+
     for {label, model, body} <- [
           {"hidden", %AgentHelp{visible?: false}, record(version: u8(1), visible: u8(0))},
           {"visible_no_groups", %AgentHelp{visible?: true, groups: []}, help_body([])},
-          {"visible_groups", %AgentHelp{visible?: true, groups: groups}, help_body(groups)}
+          {"visible_groups", %AgentHelp{visible?: true, groups: groups}, help_body(groups)},
+          # Group and binding counts are u8, so 255 of each is the most one message carries.
+          {"max_groups_and_bindings", %AgentHelp{visible?: true, groups: max_groups},
+           help_body(max_groups)}
         ] do
       Messages.inbound(
         "gui_agent_help",
