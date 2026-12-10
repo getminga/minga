@@ -129,11 +129,12 @@ defmodule MingaEditor.Layout.GUI do
 
   defp reserve_file_labels(layouts, windows) do
     # Headered drawers are separate surfaces, not leaves in the editor split tree.
+    # A conversation pane is a window like a file pane: beside a file, both carry the same one-row label.
     # Keep at least one document row in a pane squeezed by a very short grid.
     eligible =
       for {id, %{total: {_row, _col, width, height}}} <- layouts,
           width > 0 and height > 1,
-          match?(%{content: {:buffer, pid}} when is_pid(pid), Map.get(windows, id)),
+          labelled_content?(Map.get(windows, id)),
           do: id
 
     case eligible do
@@ -146,6 +147,11 @@ defmodule MingaEditor.Layout.GUI do
         layouts
     end
   end
+
+  @spec labelled_content?(Window.t() | nil) :: boolean()
+  defp labelled_content?(%{content: {:buffer, pid}}) when is_pid(pid), do: true
+  defp labelled_content?(%{content: content}), do: Content.agent_chat?(content)
+  defp labelled_content?(nil), do: false
 
   @spec review_frames(EditorState.t() | RenderInput.t()) ::
           %{optional(Window.id()) => TaskReviewWorkflow.frame_labels()}

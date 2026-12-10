@@ -1446,7 +1446,7 @@ transient = true
 list = true
 empty_state = "minga.tasks.empty"
 exits = [
-  { key = "y", click = "Approve once", to = "minga.tasks.working" },
+  { key = "y", click = "Allow once", to = "minga.tasks.working" },
   { key = "a", click = "Always for this session", to = "minga.tasks.working" },
   { key = "t", click = "This turn", to = "minga.tasks.working" },
   { key = "n", click = "Deny", to = "minga.tasks.working" },
@@ -1543,7 +1543,7 @@ exits = [
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
-notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder or a source filetype and position. The working fixture retains an Insert-mode draft and a queued follow-up beside its source. The conversation header and modeline name its state; the Minga segment opens or closes this exact conversation. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
+notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder or a source filetype and position. The working fixture retains an Insert-mode draft and a queued follow-up beside its source. Beside the file, both panes carry a one-row label of the same height on a soft fill, the focused one tinted, and the conversation's label names Minga and its goal; the modeline names its state, and its Minga segment opens or closes this exact conversation. Each message and reply sits in its own box with a coloured leading edge, with more space between exchanges than within one. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
 
 [[scenario]]
 id = "minga.composer.image.draft"
@@ -1792,7 +1792,7 @@ status = "designed"
 boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
 exits = [
   { key = "↩ (Normal) or ⌘↩", click = "Send", to = "minga.conversation.whole_window" },
-  { key = "esc esc SPC a v", click = "the conversation's close button", to = "start.open_dir.home" },
+  { key = "esc esc SPC a v", click = "Close in the More menu at the composer's foot", to = "start.open_dir.home" },
   { key = "esc esc q", click = "close split", to = "start.open_dir.home" },
   { key = "esc esc SPC SPC, then ↩ on a file", click = "a file row in Find file", to = "minga.conversation", note = "the file opens in a new pane on the left and the conversation stays beside it" },
 ]
@@ -2110,7 +2110,7 @@ status = "designed"
 boards = { macos = "Batch2_minga_approval_diff.dc.html", tui = "Batch2_minga_approval_diff.dc.html" }
 transient = true
 exits = [
-  { key = "y", click = "Approve once", to = "minga.tasks.working" },
+  { key = "y", click = "Allow once", to = "minga.tasks.working" },
   { key = "a", click = "Always for this session", to = "minga.tasks.working" },
   { key = "t", click = "This turn", to = "minga.tasks.working" },
   { key = "n", click = "Deny", to = "minga.tasks.working" },
@@ -2235,13 +2235,13 @@ frontends = ["macos", "tui"]
 status = "existing-only"
 reached_by = "a model or thinking change made while Minga works"
 exits = [
-  { key = "esc esc SPC a S m", click = "header model name", to = "minga.model_picker" },
-  { key = "esc esc SPC a S t", click = "", to = "minga.thinking_picker", note = "On macOS the header's thinking level opens a menu in place rather than this picker; the terminal's thinking label is not a click target." },
+  { key = "esc esc SPC a S m", click = "model name at the composer's foot", to = "minga.model_picker" },
+  { key = "esc esc SPC a S t", click = "", to = "minga.thinking_picker", note = "On macOS the thinking level at the composer's foot opens a menu in place rather than this picker; the terminal's thinking label is not a click target." },
   { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
-notes = "A real Native turn holds its model request, and the thinking level changes to high while it runs. The header still names the model and thinking level in use and adds \"Next request: thinking high\" below its controls (macOS) or after the thinking level on the summary row (terminal). The line goes when the change applies at the next model request. A model switch made during the turn shows the same line with the new model's name. The conversation board does not draw the line yet; it follows the rule in surfaces.md."
+notes = "A real Native turn holds its model request, and the thinking level changes to high while it runs. The controls still name the model and thinking level in use, and \"Next request: thinking high\" appears below them at the composer's foot (macOS) or after the thinking level on the summary row (terminal). The line goes when the change applies at the next model request. A model switch made during the turn shows the same line with the new model's name. The conversation board does not draw the line yet; it follows the rule in surfaces.md."
 
 [[scenario]]
 id = "minga.conversation.folder_recovery"

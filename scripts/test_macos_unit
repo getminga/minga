@@ -48,7 +48,7 @@ POLICY_FUNCTIONS = {
     "pendingPasteWaitsAcrossFocus",
 }
 GEOMETRY_WIDTHS = (220, 320, 760)
-GEOMETRY_LABELS = {"[y] Approve once", "[a] Always for this session", "[t] This turn", "[n] Deny"}
+GEOMETRY_LABELS = {"[y] Allow once", "[a] Always for this session", "[t] This turn", "[n] Deny"}
 XCODEBUILD_SETTINGS = list(xcode_build_settings.BASE_BUILD_SETTINGS)
 
 

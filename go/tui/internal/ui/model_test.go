@@ -1660,7 +1660,7 @@ func TestAgentChatAssistantMixedProseAndInlineCodeOmitsCodeIndicator(t *testing.
 	}
 }
 
-func TestAgentChatThinkingRendersMultipleLinesWhenExpanded(t *testing.T) {
+func TestAgentChatThinkingShowsItsNewestLinesWhileOpen(t *testing.T) {
 	model := New(80, 24, nil)
 	msg := protocol.AgentChatMessage{
 		Kind:      agentKindThinking,
@@ -1669,17 +1669,17 @@ func TestAgentChatThinkingRendersMultipleLinesWhenExpanded(t *testing.T) {
 	}
 
 	view := ansi.Strip(strings.Join(model.renderAgentThinkingMessage(msg, 80), "\n"))
-	for _, want := range []string{"Thinking expanded", "first line", "second line", "third line", "fourth line", "fifth line"} {
+	for _, want := range []string{"Thought", "fourth line", "fifth line", "sixth line"} {
 		if !strings.Contains(view, want) {
-			t.Fatalf("expanded thinking missing %q in %q", want, view)
+			t.Fatalf("open thinking missing %q in %q", want, view)
 		}
 	}
-	if strings.Contains(view, "sixth line") {
-		t.Fatalf("expanded thinking should cap body at five lines: %q", view)
+	if strings.Contains(view, "third line") {
+		t.Fatalf("open thinking should show only its newest three lines: %q", view)
 	}
 }
 
-func TestAgentChatThinkingCollapsedRemainsSingleLine(t *testing.T) {
+func TestAgentChatThinkingFoldsToOneThoughtRow(t *testing.T) {
 	model := New(80, 24, nil)
 	msg := protocol.AgentChatMessage{
 		Kind:      agentKindThinking,
@@ -1687,12 +1687,36 @@ func TestAgentChatThinkingCollapsedRemainsSingleLine(t *testing.T) {
 		Collapsed: true,
 	}
 
-	view := ansi.Strip(strings.Join(model.renderAgentThinkingMessage(msg, 80), "\n"))
-	if !strings.Contains(view, "Thinking collapsed") || !strings.Contains(view, "first line") {
-		t.Fatalf("collapsed thinking should show header and first body line: %q", view)
+	rows := model.renderAgentThinkingMessage(msg, 80)
+	view := ansi.Strip(strings.Join(rows, "\n"))
+	if len(rows) != 1 || !strings.Contains(view, "▸ Thought") || strings.Contains(view, "first line") {
+		t.Fatalf("folded thinking should be one Thought row: %q", view)
 	}
-	if strings.Contains(view, "second line") {
-		t.Fatalf("collapsed thinking should only show one body line: %q", view)
+	if got := agentMessageRowCount(msg); got != 1 {
+		t.Fatalf("folded thinking measures %d rows, want 1", got)
+	}
+}
+
+func TestAgentTranscriptSetsExchangesFurtherApartThanTurnsWithinOne(t *testing.T) {
+	user := protocol.AgentChatMessage{Kind: agentKindUser}
+	reply := protocol.AgentChatMessage{Kind: agentKindAssistant}
+	tool := protocol.AgentChatMessage{Kind: agentKindTool}
+	if within, between := agentTranscriptGapRows(user, reply), agentTranscriptGapRows(reply, user); between <= within {
+		t.Fatalf("a new exchange is %d rows from the last reply, a reply %d rows from its message", between, within)
+	}
+	if got := agentTranscriptGapRows(reply, tool); got != 0 {
+		t.Fatalf("a tool step sits under the reply that ran it, got %d blank rows", got)
+	}
+	if got := agentTranscriptGapRows(tool, user); got != 2 {
+		t.Fatalf("a new exchange after a tool step is %d rows away, want 2", got)
+	}
+}
+
+func TestAgentToolDurationLabelMatchesMacOS(t *testing.T) {
+	for ms, want := range map[uint32]string{0: "", 40: "0.1 s", 3400: "3.4 s", 12300: "12 s", 125000: "2 min 5 s", 120000: "2 min"} {
+		if got := agentToolDurationLabel(ms); got != want {
+			t.Fatalf("agentToolDurationLabel(%d) = %q, want %q", ms, got, want)
+		}
 	}
 }
 
@@ -4327,4 +4351,18 @@ func richLines(lines []protocol.RichLine) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+func TestApprovalCardShadesTheDiffAndSetsDenyApart(t *testing.T) {
+	for row, want := range map[string]bool{"+ added": true, "- removed": true, " context": false, "+++ b/x": false, "--- a/x": false} {
+		if _, shaded := approvalDiffSlot(approvalPreviewKindDiff, row); shaded != want {
+			t.Fatalf("diff row %q shaded = %v, want %v", row, shaded, want)
+		}
+	}
+	if _, shaded := approvalDiffSlot(approvalPreviewKindCommand, "- flag"); shaded {
+		t.Fatal("a command's lines are not a diff")
+	}
+	if approvalActionGap(generated.AgentApprovalDecisionReject).cols() <= approvalActionGap(generated.AgentApprovalDecisionApprove).cols() {
+		t.Fatal("Deny should sit further from its neighbour than the ways to allow sit from each other")
+	}
 }

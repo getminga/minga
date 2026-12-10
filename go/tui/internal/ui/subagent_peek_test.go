@@ -201,7 +201,7 @@ func TestSubagentPeekCompactResultAndMessageAction(t *testing.T) {
 	m = updated.(Model)
 	shown := m.View()
 	screen := ansi.Strip(shown.Content)
-	for _, label := range []string{"Editorial and Jarg…", "i Message subagent", "]] Next", "[[ Prev", "Brief", "za", "q Close", "child goal."} {
+	for _, label := range []string{"Editorial and Jar…", "i Message subagent", "]] Next", "[[ Prev", "Brief", "za", "q Close", "child goal."} {
 		if !strings.Contains(screen, label) {
 			t.Fatalf("compact split lost %q:\n%s", label, screen)
 		}
@@ -514,7 +514,8 @@ func TestSubagentPeekSharedPrefixLinksKeepMeaningfulNamesAndExactTargets(t *test
 			parent := []protocol.AgentChatMessage{{ID: 3, Kind: agentKindTool, Collapsed: true}, {ID: 4, Kind: agentKindTool, Collapsed: true}}
 			updated, _ := m.Update(port.PacketMsg{Commands: []protocol.Command{
 				beginFrame(1, 0), testThemeCommand(), peek,
-				conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: 17, Height: 25}),
+				// 18 columns: the turn edge, then the 17 the steps draw in.
+				conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: 18, Height: 25}),
 				transcriptCommand(replaceFrame(1, parent...)), commitFrame(1),
 			}})
 			m = updated.(Model)

@@ -1095,6 +1095,10 @@ type GuiAgentChatThinkingOptions struct {
 	Options []ThinkingOption
 }
 
+type GuiAgentChatPaneLabel struct {
+	Focused uint8
+}
+
 type GuiThemeFields struct {
 	ColorCount uint8
 }

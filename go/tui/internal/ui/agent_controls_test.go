@@ -22,7 +22,7 @@ func approvalControlTarget(suffix string) protocol.AgentApprovalTarget {
 // standardApprovalActions are the controls the BEAM sends for a standard card.
 func standardApprovalActions() []protocol.AgentApprovalAction {
 	return []protocol.AgentApprovalAction{
-		{Key: "y", Decision: generated.AgentApprovalDecisionApprove, Label: "Approve once"},
+		{Key: "y", Decision: generated.AgentApprovalDecisionApprove, Label: "Allow once"},
 		{Key: "a", Decision: generated.AgentApprovalDecisionApproveSession, Label: "Always for this session"},
 		{Key: "t", Decision: generated.AgentApprovalDecisionApproveTurn, Label: "This turn"},
 		{Key: "n", Decision: generated.AgentApprovalDecisionReject, Label: "Deny"},
@@ -163,7 +163,7 @@ func TestRenderedAgentNamedControlsUseSemanticSGRAcrossResize(t *testing.T) {
 					}{
 						{"model", zoneIDAgentModel, protocol.EncodeGUIExecuteCommand("agent_pick_model")},
 						{"Help", zoneIDAgentHeaderHelp, protocol.EncodeGUIExecuteCommand("agent_toggle_help")},
-						{"[y] Approve", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApprove)},
+						{"[y] Allow", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApprove)},
 						{"[n] Deny", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionReject)},
 						{"[a] Always for this session", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApproveSession)},
 						{"[t] This turn", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApproveTurn)},
@@ -258,13 +258,13 @@ func assertNoAgentNamedOperation(t *testing.T, packets [][]byte) {
 
 func TestApprovalScrollClippingRemovesOldHitTargets(t *testing.T) {
 	model, out := newAgentControlModel(t, true)
-	x, y := renderedComposerControl(t, model, "[y] Approve")
+	x, y := renderedComposerControl(t, model, "[y] Allow")
 	messages := testTranscriptMessages(model.transcript)
 	for index := range 40 {
 		messages = append(messages, protocol.AgentChatMessage{ID: uint32(100 + index), Kind: agentKindSystem, Text: fmt.Sprintf("new transcript row %d", index)})
 	}
 	model = commitAgentControlTranscript(t, model, transcriptCommand(protocol.AgentTranscript{Present: true, Mode: 0, Epoch: 1, Messages: messages}))
-	if strings.Contains(agentControlCanvasText(model), "[y] Approve") {
+	if strings.Contains(agentControlCanvasText(model), "[y] Allow") {
 		t.Fatal("old approval remained on screen after scrolling to newer transcript rows")
 	}
 	drainOutboundPackets(out)
@@ -312,7 +312,7 @@ func TestAgentControlsDoNotClickThroughNoninteractiveOverlay(t *testing.T) {
 func TestAgentControlsDoNotClickThroughModalOverlays(t *testing.T) {
 	for _, opcode := range []byte{generated.OPGuiPicker, generated.OPGuiWhichKey} {
 		model, out := newAgentControlModel(t, true)
-		x, y := renderedComposerControl(t, model, "[y] Approve")
+		x, y := renderedComposerControl(t, model, "[y] Allow")
 		label := "SPC"
 		if opcode == generated.OPGuiPicker {
 			label = "Choose a model"
@@ -343,10 +343,10 @@ func TestApprovalDisabledAndWaitingPresentationsHaveNoActions(t *testing.T) {
 		{0, protocol.AgentApprovalTarget{ToolCallID: "orphan"}, "Approval unavailable"},
 	} {
 		model, out := newAgentControlModel(t, true)
-		x, y := renderedComposerControl(t, model, "[y] Approve")
+		x, y := renderedComposerControl(t, model, "[y] Allow")
 		model = commitAgentControlTranscript(t, model, decodedApprovalControlTranscript(t, test.target, test.status))
 		text := agentControlCanvasText(model)
-		if !strings.Contains(text, test.label) || strings.Contains(text, "[y] Approve") {
+		if !strings.Contains(text, test.label) || strings.Contains(text, "[y] Allow") {
 			t.Fatalf("disabled approval presentation = %q", text)
 		}
 		drainOutboundPackets(out)
@@ -456,7 +456,7 @@ func TestShellRuleCardDrawsTheAccessAndSendsTheRuleDecisions(t *testing.T) {
 	message.ApprovalAccessLines = []string{"Network access", "Why: read the PR"}
 	message.ApprovalRuleText = "`gh pr` with network"
 	message.ApprovalActions = []protocol.AgentApprovalAction{
-		{Key: "y", Decision: generated.AgentApprovalDecisionApprove, Label: "Approve once"},
+		{Key: "y", Decision: generated.AgentApprovalDecisionApprove, Label: "Allow once"},
 		{Key: "l", Decision: generated.AgentApprovalDecisionApproveRuleSession, Label: "Trust `gh pr` with network for this session"},
 		{Key: "a", Decision: generated.AgentApprovalDecisionApproveRuleProject, Label: "Always for this project"},
 		{Key: "n", Decision: generated.AgentApprovalDecisionReject, Label: "Deny"},
@@ -503,7 +503,7 @@ func TestApprovalCardHidesItsKeysWhileTheComposerHoldsThem(t *testing.T) {
 	if !strings.Contains(text, "esc esc answer with keys") {
 		t.Fatalf("card does not say how to reach its keys: %q", text)
 	}
-	x, y := renderedComposerControl(t, model, "Approve once")
+	x, y := renderedComposerControl(t, model, "Allow once")
 	drainOutboundPackets(out)
 	model = driveAgentControlSGR(t, model, x, y, 'M', false)
 	want := protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApprove)

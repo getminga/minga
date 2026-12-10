@@ -132,6 +132,23 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end
   end
 
+  describe "the conversation pane's label" do
+    test "is absent while the conversation fills the window, and follows focus once the layout labels its pane" do
+      ctx = context(fake_session_pid(), synced_panel([]))
+      assert AgentChatBuilder.build(ctx).pane_label == nil
+
+      chat = Map.fetch!(ctx.layout.window_layouts, 1)
+      labelled = Map.put(chat, :file_label, {0, 41, 39, 1})
+      ctx = %{ctx | layout: %{ctx.layout | window_layouts: %{1 => labelled}}}
+
+      assert AgentChatBuilder.build(%{ctx | windows: %{ctx.windows | active: 1}}).pane_label ==
+               :focused
+
+      assert AgentChatBuilder.build(%{ctx | windows: %{ctx.windows | active: 2}}).pane_label ==
+               :unfocused
+    end
+  end
+
   describe "a model change waiting for the next request" do
     test "names the waiting model and level while the header keeps the ones in use" do
       current =

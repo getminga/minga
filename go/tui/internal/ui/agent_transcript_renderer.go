@@ -100,7 +100,7 @@ func (r *agentTranscriptRenderer) messageHeight(m Model, entry *transcriptEntry,
 	if entry.heightRevision == entry.revision && entry.heightWidth == width && entry.height > 0 {
 		return entry.height
 	}
-	entry.height, entry.proseLayout = measureAgentMessage(entry.message, width)
+	entry.height, entry.proseLayout = measureAgentMessage(entry.message, r.bodyWidth(m, width))
 	entry.heightWidth = width
 	entry.heightRevision = entry.revision
 	r.work.MessagesMeasured++
@@ -229,17 +229,25 @@ func (r *agentTranscriptRenderer) endPosition(m Model, transcript *residentTrans
 
 func (r *agentTranscriptRenderer) blockHeight(m Model, transcript *residentTranscript, index int, width int) int {
 	height := r.messageHeight(m, transcript.entry(index), width)
-	if index < transcript.len()-1 && agentTranscriptGapBefore(transcript.entry(index+1).message) {
-		height++
+	if index < transcript.len()-1 {
+		height += agentTranscriptGapRows(transcript.entry(index).message, transcript.entry(index+1).message)
 	}
 	return height
 }
 
-// agentTranscriptGapBefore reports whether a blank row separates a message from
-// the one before it. Tool steps sit directly under the message that ran them, so
-// a run of steps reads as one block; every other message starts a new block.
-func agentTranscriptGapBefore(next protocol.AgentChatMessage) bool {
-	return next.Kind != agentKindTool && next.Kind != agentKindStyledTool
+// agentTranscriptGapRows is how many blank rows separate two messages. Tool steps
+// sit directly under the message that ran them, so a run of steps reads as one
+// block. A new exchange, a message of yours after Minga's reply, is set two rows
+// apart; every other block within an exchange is one row apart.
+func agentTranscriptGapRows(previous, next protocol.AgentChatMessage) int {
+	switch {
+	case next.Kind == agentKindTool || next.Kind == agentKindStyledTool:
+		return 0
+	case next.Kind == agentKindUser && previous.Kind != agentKindUser:
+		return 2
+	default:
+		return 1
+	}
 }
 
 func (r *agentTranscriptRenderer) positionForAnchor(m Model, transcript *residentTranscript, width int) transcriptPosition {
@@ -308,7 +316,10 @@ func (r *agentTranscriptRenderer) renderForward(m Model, transcript *residentTra
 		if position.row < height {
 			count := min(limit-len(lines), height-position.row)
 			if position.row == 0 && r == m.transcriptRenderer {
-				if line, found := m.peekStepLine(entry.message, width); found {
+				if line, found := m.peekStepLine(entry.message, r.bodyWidth(m, width)); found {
+					if r.bodyWidth(m, width) != width {
+						line = m.withAgentTurnEdge(entry.message, []string{line}, width)[0]
+					}
 					lines = append(lines, line)
 					position.row++
 					continue
@@ -318,8 +329,8 @@ func (r *agentTranscriptRenderer) renderForward(m Model, transcript *residentTra
 			position.row += count
 			continue
 		}
-		if position.index < transcript.len()-1 && position.row == height &&
-			agentTranscriptGapBefore(transcript.entry(position.index+1).message) {
+		if position.index < transcript.len()-1 && position.row < height+
+			agentTranscriptGapRows(entry.message, transcript.entry(position.index+1).message) {
 			lines = append(lines, m.renderAgentTranscriptSeparator(width))
 			position.row++
 			continue
@@ -331,6 +342,31 @@ func (r *agentTranscriptRenderer) renderForward(m Model, transcript *residentTra
 }
 
 func (r *agentTranscriptRenderer) messageRows(m Model, entry *transcriptEntry, start int, count int, width int) []string {
+	body := r.bodyWidth(m, width)
+	rows := r.messageBodyRows(m, entry, start, count, body)
+	if body == width {
+		return rows
+	}
+	return m.withAgentTurnEdge(entry.message, rows, width)
+}
+
+// drawsTurnEdges reports whether this renderer draws the conversation, whose turns carry a leading edge. A subagent
+// peek's narrow child transcript keeps its whole width for text.
+func (r *agentTranscriptRenderer) drawsTurnEdges(m Model) bool {
+	return r == m.transcriptRenderer
+}
+
+// agentTurnEdgeMinWidth is the narrowest conversation that draws turn edges; a narrower one keeps every column for text.
+const agentTurnEdgeMinWidth = 8
+
+func (r *agentTranscriptRenderer) bodyWidth(m Model, width int) int {
+	if r.drawsTurnEdges(m) && width >= agentTurnEdgeMinWidth {
+		return agentTurnBodyWidth(width)
+	}
+	return width
+}
+
+func (r *agentTranscriptRenderer) messageBodyRows(m Model, entry *transcriptEntry, start int, count int, width int) []string {
 	if count <= 0 {
 		return nil
 	}

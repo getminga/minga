@@ -6,9 +6,9 @@
 {"action":"text","text":"Change the first file and the other file"}
 {"action":"key","keys":"<Esc><CR>"}
 {"action":"waitFrame","quietMs":1500}
-{"action":"click","target":"window/button:[y] Approve once"}
+{"action":"click","target":"window/button:[y] Allow once"}
 {"action":"waitFrame","quietMs":1500}
-{"action":"click","target":"window/button:[y] Approve once"}
+{"action":"click","target":"window/button:[y] Allow once"}
 {"action":"waitFrame","quietMs":1500}
 {"action":"key","keys":"<Esc>"}
 {"action":"key","keys":"<Space>a"}

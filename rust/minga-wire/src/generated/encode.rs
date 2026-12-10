@@ -2455,6 +2455,12 @@ pub fn encode_gui_agent_chat_thinking_options(value: &GuiAgentChatThinkingOption
     Ok(())
 }
 
+/// Encodes one `GuiAgentChatPaneLabel`.
+pub fn encode_gui_agent_chat_pane_label(value: &GuiAgentChatPaneLabel, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.focused);
+    Ok(())
+}
+
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);

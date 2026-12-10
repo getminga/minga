@@ -996,6 +996,19 @@ public struct ContentView<EditorSurface: View>: View {
                 for: rect, viewport: viewport.size, displayScale: displayScale
             )
             ZStack(alignment: .topLeading) {
+                // Beside another window the BEAM reserves the row above the conversation for its label, the same row
+                // a file pane's label takes, so both labels share one height. Clicks fall through to the editor, which focuses the pane.
+                if input.agentChatState.paneLabel != .none, rect.row > 0 {
+                    let labelFrame = geometry.frame(
+                        for: GUICellRect(row: rect.row - 1, col: rect.col, width: rect.width, height: 1),
+                        viewport: viewport.size, displayScale: displayScale
+                    )
+                    AgentPaneLabelView(state: input.agentChatState)
+                        .frame(width: labelFrame.width, height: labelFrame.height)
+                        .clipped()
+                        .offset(x: labelFrame.minX, y: labelFrame.minY)
+                        .allowsHitTesting(false)
+                }
                 AgentChatView(
                     state: input.agentChatState,
                     queueState: input.agentQueueState,

@@ -183,7 +183,7 @@ The command is then not run, and the agent is told to work within the sandbox. R
 
 ## Trusting a kind of command
 
-When Minga can tell what kind of command it is, the card offers a rule as well as **Approve once** (`y`) and **Deny** (`n`):
+When Minga can tell what kind of command it is, the card offers a rule as well as **Allow once** (`y`) and **Deny** (`n`):
 
 - **Trust like this** (`l`) runs commands of this kind with this access without asking, for the rest of the session. The button shows the rule, for example "Trust `gh pr` with network for this session".
 - **Always for this project** (`a`) saves the same rule for this project.

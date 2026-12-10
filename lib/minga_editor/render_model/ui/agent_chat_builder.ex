@@ -63,6 +63,19 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     end
   end
 
+  # The conversation's pane shows the window label exactly when the layout reserved its row.
+  @spec pane_label(Context.t()) :: AgentChat.pane_label()
+  defp pane_label(%Context{windows: windows, layout: layout}) do
+    Enum.find_value(windows.map, fn {id, window} ->
+      with {:agent_chat, _} <- window.content,
+           %{file_label: _} <- Map.get(layout.window_layouts, id) do
+        if id == windows.active, do: :focused, else: :unfocused
+      else
+        _unlabelled -> nil
+      end
+    end)
+  end
+
   @spec build_visible(Context.t(), UIState.chat_lifecycle(), {:chat, String.t() | nil} | nil) ::
           AgentChat.t()
   defp build_visible(%Context{prompt: nil} = ctx, _lifecycle, _conversation) do
@@ -71,6 +84,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
+      pane_label: pane_label(ctx),
       lifecycle: {:failed, @composer_unavailable, nil},
       lifecycle_headline: "Agent unavailable",
       prompt_visible_rows: 0,
@@ -112,6 +126,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
+      pane_label: pane_label(ctx),
       context_usage: context_usage(panel),
       lifecycle: presentation,
       lifecycle_headline: lifecycle_headline(lifecycle),

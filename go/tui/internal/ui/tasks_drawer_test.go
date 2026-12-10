@@ -28,7 +28,7 @@ func tasksDrawerModel(t *testing.T, focused uint8) Model {
 					ID: "t1", Flags: tasks.Selected, State: 2, Title: "Add tests for the classifier",
 					Words: "Needs you · wants to change a file", Age: "2m",
 					Detail:        []generated.TasksDrawerLine{{Text: "Create test/usage_limit_test.exs +86"}},
-					Actions:       []generated.TasksDrawerHint{{Key: "y", Label: "Approve once"}, {Key: "n", Label: "Deny"}},
+					Actions:       []generated.TasksDrawerHint{{Key: "y", Label: "Allow once"}, {Key: "n", Label: "Deny"}},
 					ApprovalOffer: 51,
 				},
 				{ID: "t2", State: 1, Title: "Show the plan limit", Words: "Running edit_file", Age: "4m"},
@@ -54,7 +54,7 @@ func TestTasksDrawerIsARealSplitWithItsHeaderRowsAndHints(t *testing.T) {
 	lines := model.renderTasksDrawer(model.chrome[generated.OPGuiTasksDrawer].TasksDrawer, 100, 9)
 	text := ansi.Strip(strings.Join(lines, "\n"))
 	for _, want := range []string{"*minga-tasks*", "Agents", "◉ 1", "◐ 2", "◉", "Add tests for the classifier",
-		"Needs you · wants to change a file", "Create test/usage_limit_test.exs +86", "y Approve once", "n Deny",
+		"Needs you · wants to change a file", "Create test/usage_limit_test.exs +86", "y Allow once", "n Deny",
 		"└─", "Fact-check", "j/k move", "q close", "╭", "╰"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("drawer is missing %q:\n%s", want, text)
@@ -247,7 +247,7 @@ func TestTasksApprovalLabelsDistinguishLongTargetsAt80By24(t *testing.T) {
 	drawer := model.chrome[generated.OPGuiTasksDrawer]
 	menu := generated.GuiActMenuFields{
 		Visible: 1, BoundKeys: 1, AnchorRow: actMenuCenter, AnchorColumn: actMenuCenter,
-		Lead: []generated.ActMenuRow{{ID: 1, Key: "y", Label: "Approve once"}},
+		Lead: []generated.ActMenuRow{{ID: 1, Key: "y", Label: "Allow once"}},
 	}
 	prefix := "Edit apps/" + strings.Repeat("the-common-path/", 7)
 	key := tea.KeyPressMsg(tea.Key{Code: 'y', Text: "y"})
@@ -475,7 +475,7 @@ func TestNarrowTasksDrawerRowsCutWithEllipsisAndKeepTheirGaps(t *testing.T) {
 		Words: "Needs you · wants to change a file", Age: "2m",
 		Detail: []generated.TasksDrawerLine{{Text: "Create test/usage_limit_test.exs +86"}},
 		Actions: []generated.TasksDrawerHint{
-			{Key: "y", Label: "Approve once"}, {Key: "a", Label: "Always for this session"},
+			{Key: "y", Label: "Allow once"}, {Key: "a", Label: "Always for this session"},
 			{Key: "t", Label: "This turn"}, {Key: "n", Label: "Deny"}, {Key: "=", Label: "Show diff"},
 		},
 	}
@@ -493,7 +493,7 @@ func TestNarrowTasksDrawerRowsCutWithEllipsisAndKeepTheirGaps(t *testing.T) {
 		}
 	}
 	joined := strings.Join(answers, "\n")
-	for _, want := range []string{"y Approve once", "a Always for this session", "t This turn", "n Deny", "= Show diff"} {
+	for _, want := range []string{"y Allow once", "a Always for this session", "t This turn", "n Deny", "= Show diff"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("every answer stays visible and whole, %q is missing: %q", want, answers)
 		}
@@ -523,7 +523,7 @@ func TestTasksDrawerColumnsAndPresentedActionsAtWideAndCompactWidths(t *testing.
 		rows := drawer.TasksDrawer.Rows
 		rows[0].Title = strings.Repeat("Long goal ", 12)
 		rows[0].Actions = []generated.TasksDrawerHint{
-			{Key: "y", Label: "Approve once"},
+			{Key: "y", Label: "Allow once"},
 			{Key: "a", Label: "Always for this session"},
 			{Key: "t", Label: "This turn"},
 			{Key: "n", Label: "Deny"},

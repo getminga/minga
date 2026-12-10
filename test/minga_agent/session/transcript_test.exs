@@ -68,7 +68,25 @@ defmodule MingaAgent.Session.TranscriptTest do
              changed
   end
 
-  test "streaming replaces the matching tail without changing its identity" do
+  test "live thinking folds when Minga moves on to a tool call, and more thinking keeps it open" do
+    tool = {:tool_call, MingaAgent.ToolCall.new("call", "read_file")}
+
+    folded =
+      Transcript.new([], @now, make_ref())
+      |> Transcript.append_stream_tail(:thinking, "plan")
+      |> Transcript.append(tool)
+
+    assert [{:thinking, "plan", true}, ^tool] = Transcript.messages(folded)
+
+    open =
+      Transcript.new([], @now, make_ref())
+      |> Transcript.append_stream_tail(:thinking, "plan")
+      |> Transcript.append({:thinking, "more", false})
+
+    assert [{:thinking, "plan", false}, {:thinking, "more", false}] = Transcript.messages(open)
+  end
+
+  test "streaming replaces the matching tail without changing its identity, and live thinking folds when the answer starts" do
     transcript =
       Transcript.new([{:system, "started", :info}], @now, make_ref())
       |> Transcript.append_stream_tail(:thinking, ["plan"])
@@ -78,11 +96,12 @@ defmodule MingaAgent.Session.TranscriptTest do
 
     assert Transcript.messages_with_ids(transcript) == [
              {1, {:system, "started", :info}},
-             {2, {:thinking, "plan more", false}},
+             {2, {:thinking, "plan more", true}},
              {3, {:assistant, "answer continued"}}
            ]
 
-    assert Transcript.revision(transcript) == 4
+    # The fold and the answer's first words are one more revision each.
+    assert Transcript.revision(transcript) == 5
   end
 
   test "message transforms preserve identity and advance revisions only when content changes" do

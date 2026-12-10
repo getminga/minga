@@ -107,6 +107,13 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @type context_usage :: {String.t(), String.t()}
 
   @typedoc """
+  The conversation pane's one-row window label (ADR-0009).
+
+  Beside another window the conversation's pane carries the same label row a file pane does, and the label is `:focused` while the conversation is the focused window. `nil` when the conversation fills the window, which then has no header.
+  """
+  @type pane_label :: :focused | :unfocused | nil
+
+  @typedoc """
   Availability of the Agent pane, independent of turn execution.
 
   A failed pane carries one plain sentence about the cause and the action that can fix it, or nil when no action applies.
@@ -120,6 +127,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @type t :: %__MODULE__{
           visible?: boolean(),
           title: String.t() | nil,
+          pane_label: pane_label(),
           context_usage: context_usage() | nil,
           lifecycle: lifecycle(),
           lifecycle_headline: String.t(),
@@ -156,6 +164,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
 
   defstruct visible?: false,
             title: nil,
+            pane_label: nil,
             context_usage: nil,
             lifecycle: :conversation,
             lifecycle_headline: "",

@@ -216,7 +216,7 @@ defmodule MingaAgent.SessionTranscriptTest do
   end
 
   describe "thinking block collapse" do
-    test "thinking blocks stay expanded during streaming and collapse on AgentEnd" do
+    test "live thinking stays open while it streams and folds when the answer starts" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
       send_provider_event(session, %Event.AgentStart{})
@@ -233,7 +233,7 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       assert {:thinking, _, false} = thinking
 
-      # TextDelta arrives: thinking should remain expanded during the turn
+      # TextDelta arrives: the thinking folds to its one row so the answer reads from its first word
       send_provider_event(session, %Event.TextDelta{delta: "Here is my answer"})
 
       messages = Session.messages(session)
@@ -244,7 +244,7 @@ defmodule MingaAgent.SessionTranscriptTest do
           _ -> false
         end)
 
-      assert {:thinking, _, false} = thinking
+      assert {:thinking, _, true} = thinking
 
       # AgentEnd: thinking collapses now that the turn is complete
       send_provider_event(session, %Event.AgentEnd{usage: nil})

@@ -189,6 +189,11 @@ public final class ThemeColors {
         roleRGB[role] ?? editorFgRGB
     }
 
+    /// The role's colour once the theme has sent it, or nil; for fills, where a text fallback would be wrong.
+    public func sentRoleColorRGB(_ role: ColorRole) -> UInt32? {
+        roleRGB[role]
+    }
+
     /// The theme's colour for a state, through the state's colour role.
     public func stateColor(_ state: SpineState) -> Color {
         roleColor(state.role)

@@ -121,6 +121,13 @@ func decodeAgentChat(payload []byte) (AgentChat, string, int) {
 					chat.ThinkingOptions = append(chat.ThinkingOptions, ThinkingOption{Level: option.Level, Label: option.Label})
 				}
 			}
+		case 0x16:
+			if value, end, err := generated.DecodeGuiAgentChatPaneLabel(section, 0, len(section)); err == nil && end == len(section) {
+				chat.PaneLabel = PaneLabelUnfocused
+				if value.Focused != 0 {
+					chat.PaneLabel = PaneLabelFocused
+				}
+			}
 		case 0x0F:
 			if lifecycle, ok := decodeAgentChatLifecycle(section); ok {
 				chat.Lifecycle = lifecycle.kind

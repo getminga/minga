@@ -1022,6 +1022,12 @@ pub struct GuiAgentChatThinkingOptions {
     pub options: Vec<ThinkingOption>,
 }
 
+/// Section 22 (`pane_label`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatPaneLabel {
+    pub focused: u8,
+}
+
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiThemePrefix {

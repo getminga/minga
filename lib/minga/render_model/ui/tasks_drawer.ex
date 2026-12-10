@@ -12,7 +12,7 @@ defmodule Minga.RenderModel.UI.TasksDrawer do
   @typedoc "A state and how many tasks and subagents show it, for the header."
   @type count :: {Minga.Design.Tokens.state_id(), pos_integer()}
 
-  @typedoc ~S(A key and what it does: `{"y", "Approve once"}`.)
+  @typedoc ~S(A key and what it does: `{"y", "Allow once"}`.)
   @type hint :: {key :: String.t(), label :: String.t()}
 
   @type t :: %__MODULE__{

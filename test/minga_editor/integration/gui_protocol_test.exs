@@ -212,7 +212,7 @@ defmodule Minga.Integration.GUIProtocolTest do
       access_lines: ["Network access", "Why: fetch the PR"],
       rule_text: "`gh pr view` with network",
       actions: [
-        %{key: "y", decision: :approve, label: "Approve once"},
+        %{key: "y", decision: :approve, label: "Allow once"},
         %{
           key: "l",
           decision: :approve_rule_session,
@@ -256,7 +256,7 @@ defmodule Minga.Integration.GUIProtocolTest do
                "access_lines" => ["Network access", "Why: fetch the PR"],
                "rule_text" => "`gh pr view` with network",
                "actions" => [
-                 %{"key" => "y", "decision" => "approve", "label" => "Approve once"},
+                 %{"key" => "y", "decision" => "approve", "label" => "Allow once"},
                  %{
                    "key" => "l",
                    "decision" => "approve_rule_session",
@@ -506,6 +506,7 @@ defmodule Minga.Integration.GUIProtocolTest do
             model_name: Map.get(d, :model, ""),
             thinking_level: Map.get(d, :thinking_level, ""),
             pending_model_change: Map.get(d, :pending_model_change),
+            pane_label: Map.get(d, :pane_label),
             prompt: Map.get(d, :prompt, ""),
             input_focused: Map.get(d, :input_focused, false),
             draft_attachment_count: Map.get(d, :draft_attachment_count, 0),
@@ -633,6 +634,28 @@ defmodule Minga.Integration.GUIProtocolTest do
                round_trip(
                  harness,
                  encode_gui_agent_chat(%{chat | pending_model_change: nil}),
+                 "gui_agent_chat"
+               )
+    end
+
+    test "agent chat says whether its pane carries the window label and whether it is focused",
+         %{harness: harness} do
+      chat = %{visible: true, pane_label: :focused}
+
+      assert %{"pane_label" => "focused"} =
+               round_trip(harness, encode_gui_agent_chat(chat), "gui_agent_chat")
+
+      assert %{"pane_label" => "unfocused"} =
+               round_trip(
+                 harness,
+                 encode_gui_agent_chat(%{chat | pane_label: :unfocused}),
+                 "gui_agent_chat"
+               )
+
+      assert %{"pane_label" => "none"} =
+               round_trip(
+                 harness,
+                 encode_gui_agent_chat(%{chat | pane_label: nil}),
                  "gui_agent_chat"
                )
     end
@@ -1033,7 +1056,7 @@ defmodule Minga.Integration.GUIProtocolTest do
             words: "Needs you · wants to change a file",
             age: "2m",
             detail: ["Create test/a_test.exs +86"],
-            actions: [{"y", "Approve once"}, {"n", "Deny"}],
+            actions: [{"y", "Allow once"}, {"n", "Deny"}],
             approval_offer: 0x1020_3040_5060_7080,
             selected?: true
           },
@@ -1074,7 +1097,7 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert working["approval_offer"] == 0
 
       assert asking["actions"] == [
-               %{"key" => "y", "label" => "Approve once"},
+               %{"key" => "y", "label" => "Allow once"},
                %{"key" => "n", "label" => "Deny"}
              ]
 

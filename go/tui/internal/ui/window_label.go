@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"hash/maphash"
+	"image/color"
 	"net/url"
 	"path"
 	"strings"
@@ -32,7 +33,7 @@ func (m Model) windowLabelRect(window protocol.WindowContent) uiRect {
 func (m Model) renderWindowLabel(identity generated.PaneFileIdentity, width int) string {
 	palette := m.palette()
 	muted := palette.slotOr(byte(generated.ColorRoleTextMuted), themeTabInactiveFG)
-	base := textBody.style(palette).Background(m.editorBackground())
+	base := textBody.style(palette).Background(m.windowLabelSurface(identity.Flags&protocol.FileIdentityFocused != 0))
 	secondary := base.Foreground(muted)
 	nameStyle := secondary
 	if identity.Flags&protocol.FileIdentityFocused != 0 {
@@ -112,6 +113,34 @@ func (m Model) renderReviewWindowLabel(identity generated.PaneFileIdentity, sour
 	}
 	return nameStyle.Render(ansi.TruncateWc(name, nameRoom, "…")) +
 		base.Render(separation) + positionStyle.Render(position)
+}
+
+// windowLabelSurface is the soft fill under a pane's one-row label, so panes are told apart by fills rather than a rule under the label.
+// The focused pane's fill is tinted with the focus role.
+func (m Model) windowLabelSurface(focused bool) color.Color {
+	p := m.palette()
+	if focused {
+		if _, ok := p.colors[byte(generated.ColorRoleFocus)]; ok {
+			return p.blendSlots(themeEditorBG, byte(generated.ColorRoleFocus), 0.13)
+		}
+		return p.AccentWash()
+	}
+	if _, ok := p.colors[byte(generated.ColorRoleSurfaceBar)]; ok {
+		return p.Role(generated.ColorRoleSurfaceBar)
+	}
+	return p.ChipSurface()
+}
+
+// paneLabelRow fills a whole reserved label row and starts the label's ink at the committed text column.
+func (m Model) paneLabelRow(window protocol.WindowContent, label uiRect) string {
+	col := max(label.X, m.layout.grid.X+int(window.Geometry.TextRect.Col))
+	inset := min(col-label.X, label.Width)
+	fill := lipgloss.NewStyle().Background(m.windowLabelSurface(window.FileIdentity.Flags&protocol.FileIdentityFocused != 0))
+	line := fill.Render(strings.Repeat(" ", inset))
+	if width := label.Width - inset; width > 0 {
+		line += m.paneLabel(window, width)
+	}
+	return fill.Width(label.Width).Render(fitStyled(line, label.Width))
 }
 
 func (m Model) paneLabel(window protocol.WindowContent, width int) string {

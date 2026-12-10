@@ -9,7 +9,7 @@
 {"action": "key", "keys": "<Esc><CR>"}
 {"action": "waitFrame", "quietMs": 1500}
 {"action": "capture", "name": "approval"}
-{"action": "click", "target": "window/button:[y] Approve once"}
+{"action": "click", "target": "window/button:[y] Allow once"}
 {"action": "waitFrame", "quietMs": 1500}
 {"action": "capture", "name": "reply"}
 {"action": "key", "keys": "<Esc>"}

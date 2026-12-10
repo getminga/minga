@@ -80,34 +80,41 @@ public struct AgentApprovalCard: View {
     // MARK: - Preview lines
 
     private func approvalPreviewLines(_ lines: [String]) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.hairline) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 approvalPreviewLine(line)
             }
         }
-        .padding(Spacing.md)
+        .padding(.vertical, Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(approvalPreviewBackground)
-        .overlay(approvalPreviewBorder)
+        .clipShape(RoundedRectangle(cornerRadius: Radius.md))
     }
 
     /// A preview line wraps to the card and is never cut: a command is the decision itself, and a part of it that is not drawn is a part approved unread.
+    /// A diff is shaded across the card's width, added lines in the done role and removed lines in the failure role, so the change reads at a glance.
     private func approvalPreviewLine(_ line: String) -> some View {
-        Text(line)
+        let role = Self.diffRole(line)
+        return Text(line)
             .font(Typography.font(.caption, design: .monospaced))
-            .foregroundStyle(approvalPreviewLineColor(line))
+            .foregroundStyle(role.map { theme.roleColor($0) } ?? theme.agentTextFg.opacity(0.75))
             .lineLimit(nil)
             .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, Spacing.md)
+            .padding(.vertical, Spacing.pixel)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(role.map { theme.roleColor($0).opacity(Self.diffShade) } ?? Color.clear)
     }
 
-    private func approvalPreviewLineColor(_ line: String) -> Color {
-        if line.hasPrefix("+") {
-            return Color.green.opacity(0.75)
-        }
-        if line.hasPrefix("-") {
-            return Color.red.opacity(0.75)
-        }
-        return theme.agentTextFg.opacity(0.65)
+    /// How strongly an added or removed line's role shades its row.
+    static let diffShade = 0.14
+
+    /// The colour role of a diff line: added, removed, or neither (context and file headers).
+    static func diffRole(_ line: String) -> ColorRole? {
+        if line.hasPrefix("+++") || line.hasPrefix("---") { return nil }
+        if line.hasPrefix("+") { return .done }
+        if line.hasPrefix("-") { return .failure }
+        return nil
     }
 
     // MARK: - Access lines
@@ -129,12 +136,21 @@ public struct AgentApprovalCard: View {
     // MARK: - Buttons
 
     private var approvalButtons: some View {
+        // Deny is set apart from the ways to allow: at the trailing edge of a wide card, after a larger gap in a narrow one.
         ViewThatFits(in: .horizontal) {
             HStack(spacing: Spacing.sm) {
-                approvalButtonContent
+                approvalButtonContent(allowing)
+                if !denying.isEmpty {
+                    Spacer(minLength: Spacing.xl)
+                    approvalButtonContent(denying)
+                }
             }
             VStack(alignment: .leading, spacing: Spacing.sm) {
-                approvalButtonContent
+                approvalButtonContent(allowing)
+                if !denying.isEmpty {
+                    approvalButtonContent(denying)
+                        .padding(.top, Spacing.sm)
+                }
             }
         }
         .controlSize(.small)
@@ -150,11 +166,20 @@ public struct AgentApprovalCard: View {
         }
     }
 
-    /// The offer's controls in the BEAM's order, each sending its own decision. The first is the card's primary control. Each is drawn as `[key] label` while its key answers the card, and as its label alone while the composer holds the keys.
+    /// The offer's controls in the BEAM's order with their place on the card: the first is the primary control (`Allow once`).
+    private var indexedActions: [(index: Int, action: Wire.ApprovalAction)] {
+        offer.actions.enumerated().map { (index: $0.offset, action: $0.element) }
+    }
+
+    private var allowing: [(index: Int, action: Wire.ApprovalAction)] { indexedActions.filter { $0.action.decision != .reject } }
+    private var denying: [(index: Int, action: Wire.ApprovalAction)] { indexedActions.filter { $0.action.decision == .reject } }
+
+    /// Each control sends its own decision, drawn as `[key] label` while its key answers the card and as its label alone
+    /// while the composer holds the keys.
     @ViewBuilder
-    private var approvalButtonContent: some View {
-        ForEach(Array(offer.actions.enumerated()), id: \.offset) { index, action in
-            approvalButton(action, prominent: index == 0)
+    private func approvalButtonContent(_ actions: [(index: Int, action: Wire.ApprovalAction)]) -> some View {
+        ForEach(actions, id: \.index) { entry in
+            approvalButton(entry.action, prominent: entry.index == 0)
         }
     }
 
@@ -195,15 +220,11 @@ public struct AgentApprovalCard: View {
     }
 
     private var approvalCardBorder: some View {
-        RoundedRectangle(cornerRadius: Radius.lg).stroke(Color.orange.opacity(0.5), lineWidth: 1)
+        RoundedRectangle(cornerRadius: Radius.lg).stroke(theme.roleColor(.needsYou).opacity(0.5), lineWidth: 1)
     }
 
     private var approvalPreviewBackground: some View {
         RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg.opacity(0.8))
-    }
-
-    private var approvalPreviewBorder: some View {
-        RoundedRectangle(cornerRadius: Radius.md).stroke(theme.agentCodeBorder.opacity(0.35), lineWidth: 1)
     }
 
     private func approvalPreviewLabel(_ kind: UInt8) -> String {

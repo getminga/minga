@@ -1079,11 +1079,17 @@ extension CoreTextMetalRenderer {
         if metadata.splitBorderColor != 0 {
             let sepColor = colorFromU24(metadata.splitBorderColor, default: SIMD3<Float>(0.3, 0.3, 0.3))
 
-            // Vertical separators: 1px-wide lines spanning startRow..endRow
+            // Vertical separators: 1px-wide lines spanning startRow..endRow. A separator starts below the pane labels
+            // beside it, so the labels' fills meet without a line crossing them.
+            let labelCells = surfaces.compactMap { $0.fileLabel?.cells }
             for vert in metadata.verticalSeparators {
+                let besideLabel = labelCells.contains { label in
+                    label.row == vert.startRow && (label.col &+ label.width == vert.col || label.col == vert.col &+ 1)
+                }
+                let startRow = besideLabel && vert.endRow > vert.startRow ? vert.startRow &+ 1 : vert.startRow
                 let sepX = Float(vert.col) * cellW * scale
-                let sepY = Float(vert.startRow) * displayCellH * scale
-                let sepH = Float(vert.endRow &- vert.startRow &+ 1) * displayCellH * scale
+                let sepY = Float(startRow) * displayCellH * scale
+                let sepH = Float(vert.endRow &- startRow &+ 1) * displayCellH * scale
 
                 var vertQuad = QuadGPU()
                 vertQuad.position = SIMD2<Float>(sepX, sepY)
@@ -1117,7 +1123,32 @@ extension CoreTextMetalRenderer {
             }
         }
 
-        // The label belongs to the pane, not the divider or the scrolled document.
+        // The label belongs to the pane, not the divider or the scrolled document. Its whole row carries a soft fill
+        // with no rule under it: the bar surface, or a tint of the focus role on the focused pane.
+        do {
+            let barFill = themeColors?.sentRoleColorRGB(.surfaceBar)
+            let focusTint = themeColors?.sentRoleColorRGB(.focus)
+            var fills: [QuadGPU] = []
+            for surface in surfaces {
+                guard let label = surface.fileLabel, surface.content.reviewSource == nil else { continue }
+                let rect = label.rect(cellWidth: CGFloat(cellW * scale), rowPitch: CGFloat(displayCellH * scale))
+                    .intersection(CGRect(origin: .zero, size: sourceClipExtentPx))
+                guard !rect.isNull, !rect.isEmpty else { continue }
+                let (rgb, alpha): (UInt32?, Float) = label.identity.isFocused
+                    ? (focusTint, Float(PaneLabelMetrics.focusTint)) : (barFill, 1)
+                guard let rgb else { continue }
+                var quad = QuadGPU()
+                quad.position = SIMD2<Float>(Float(rect.minX), Float(rect.minY))
+                quad.size = SIMD2<Float>(Float(rect.width), Float(rect.height))
+                quad.color = colorFromU24(rgb, default: SIMD3<Float>(0, 0, 0))
+                quad.alpha = alpha
+                fills.append(quad)
+            }
+            if !fills.isEmpty {
+                encoder.setRenderPipelineState(bgPipeline)
+                drawQuadBatches(fills, buffer: candidateQuadBuffer, writeOffset: &quadWriteOffset, encoder: encoder, uniforms: &uniforms)
+            }
+        }
         do {
             let primary = themeColors?.roleColorRGB(.text) ?? candidateWindowRenderer.defaultFgRGB
             let secondary = themeColors?.roleColorRGB(.textMuted) ?? primary

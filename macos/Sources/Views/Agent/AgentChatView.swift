@@ -72,21 +72,14 @@ public struct AgentChatView: View {
     public let sendAction: ViewActionHandler<Action>?
 
     @State private var availableHeight: CGFloat = 0
-    @State private var headerHeight: CGFloat = 0
     @State private var questionHeight: CGFloat = 0
     @State private var composerHeight: CGFloat = 0
 
     public var body: some View {
         let queue = state.lifecycle == .conversation ? queueState?.snapshot : nil
+        // No header: beside another window the conversation's label sits in the row the BEAM reserved above this
+        // view (`AgentPaneLabelView`), and a conversation that fills the window needs none. Its controls are at the composer's foot.
         VStack(spacing: 0) {
-            // Header bar
-            AgentChatHeaderView(state: state, sendAction: childAction { action in
-                switch action {
-                case .executeCommand(let name): .executeCommand(name: name)
-                }
-            })
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-
             if state.lifecycle != .conversation {
                 lifecycleNoticeView
             }
@@ -96,7 +89,7 @@ public struct AgentChatView: View {
 
             if let queue {
                 // Leave the composer its own allocation, then share the rest with the transcript.
-                let spareHeight = max(0, availableHeight - headerHeight - questionHeight - composerHeight)
+                let spareHeight = max(0, availableHeight - questionHeight - composerHeight)
                 AgentQueueView(
                     queue: queue, maximumHeight: min(156, spareHeight * 0.55),
                     sendAction: childAction { .queue($0) }
@@ -125,9 +118,10 @@ public struct AgentChatView: View {
                     case .abort(let target): .stopTurn(target)
                     case .resume(let target): .continueTurn(target)
                     case .attachments: .executeCommand(name: "agent_draft_attachments")
+                    case .executeCommand(let name): .executeCommand(name: name)
                     case .acceptCompletion(let id): .acceptPromptCompletion(id: id)
                     }
-                }, maximumHeight: max(0, availableHeight - headerHeight))
+                }, maximumHeight: max(0, availableHeight))
                 .layoutPriority(state.question != nil ? 3 : (queue == nil ? 0 : 2))
                 .background { Color.clear.anatomyPart("conversation.composer").accessibilityHidden(true).allowsHitTesting(false) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
@@ -257,7 +251,8 @@ struct AgentConversationList: View {
         let _ = evaluationProbe?.record()
         ZStack {
             ScrollView(.vertical) {
-                LazyVStack(spacing: Spacing.lg) {
+                // Rows meet without spacing: each row adds the gap its turn placement asks for, so one reply's rows form one box.
+                LazyVStack(spacing: 0) {
                     if state.transcriptTruncated {
                         olderMessagesOmittedIndicator
                     }
@@ -265,7 +260,7 @@ struct AgentConversationList: View {
                     // One immutable snapshot per body: row identities, contents, and divider predecessors all come from it, so a row SwiftUI evaluates later still describes this snapshot.
                     let rows = AgentTranscriptRows(state.messages)
                     ForEach(rows, id: \.id) { row in
-                        messageViewWithDivider(rows.message(at: row), showsDivider: rows.showsDivider(before: row), index: row.offset)
+                        turnRow(rows.message(at: row), placement: rows.turnPlacement(of: row), index: row.offset)
                     }
 
                 }
@@ -352,20 +347,49 @@ struct AgentConversationList: View {
     }
 
 
-    /// Wraps each message with an optional divider in a single VStack.
-    /// Keeping one view per ForEach iteration prevents LazyVStack from
-    /// miscalculating tap targets due to variable-height implicit Groups.
-    @ViewBuilder
-    private func messageViewWithDivider(_ msg: ChatMessageEntry, showsDivider: Bool, index: Int) -> some View {
-        VStack(spacing: Spacing.md) {
-            if showsDivider {
-                Rectangle()
-                    .fill(theme.agentCodeBorder.opacity(0.15))
-                    .frame(height: 1)
-                    .padding(.horizontal, Spacing.xs)
+    /// One row of a turn box, as one view per ForEach iteration so LazyVStack never miscalculates tap targets from
+    /// variable-height implicit Groups. A box has a coloured leading edge in its speaker's role and a faint fill; the row
+    /// that opens it names the speaker and rounds the top corners, and the row that closes it rounds the bottom ones.
+    private func turnRow(_ msg: ChatMessageEntry, placement: AgentTurnPlacement, index: Int) -> some View {
+        let role: ColorRole = placement.speaker == .you ? .you : .minga
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: placement.opens ? Radius.lg : 0, bottomLeadingRadius: placement.closes ? Radius.lg : 0,
+            bottomTrailingRadius: placement.closes ? Radius.lg : 0, topTrailingRadius: placement.opens ? Radius.lg : 0
+        )
+        return VStack(alignment: .leading, spacing: Spacing.xs) {
+            if placement.opens {
+                turnSpeaker(placement.speaker)
             }
             messageView(msg, index: index)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, Spacing.lg + Self.turnEdgeWidth)
+        .padding(.trailing, Spacing.lg)
+        .padding(.top, placement.opens ? Spacing.md : Spacing.xs)
+        .padding(.bottom, placement.closes ? Spacing.md : Spacing.xs)
+        .background {
+            shape.fill(theme.roleColor(role).opacity(placement.speaker == .you ? Self.youFill : Self.mingaFill))
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(theme.roleColor(role)).frame(width: Self.turnEdgeWidth)
+                }
+                .clipShape(shape)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .padding(.top, placement.gap.height)
+    }
+
+    /// The coloured leading edge that tells you and Minga apart at a glance.
+    static let turnEdgeWidth: CGFloat = Spacing.pixel * 3
+    /// Your message's fill is a faint wash of the you role; Minga's reply is fainter, so the conversation reads as alternating boxes.
+    static let youFill = 0.08
+    static let mingaFill = 0.035
+
+    private func turnSpeaker(_ speaker: AgentTurnPlacement.Speaker) -> some View {
+        Text(speaker == .you ? "You" : "Minga")
+            .font(Typography.font(.small, weight: .semibold))
+            .foregroundStyle(theme.roleColor(speaker == .you ? .you : .minga))
+            .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder
@@ -423,12 +447,13 @@ struct AgentConversationList: View {
             assistantMessage { styledAssistantBlock(lines) }
         case .assistantMarkdown(_, let blocks):
             assistantMessage { assistantMarkdownBlock(blocks) }
-        case .thinking(_, let text, let collapsed):
-            thinkingBlock(text, collapsed: collapsed)
-        case .toolCall(let id, let name, let summary, _, _, let collapsed, let autoApprovedScope, _, let result, _, let previewLines, let offer, let sourceOffer, let step):
-            AgentToolCallCard(messageID: id, name: name, summary: summary, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: result, resultLines: nil, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, sendAction: toolCallAction)
-        case .styledToolCall(let id, let name, let summary, _, _, let collapsed, let autoApprovedScope, _, let resultLines, _, let previewLines, let offer, let sourceOffer, let step):
-            AgentToolCallCard(messageID: id, name: name, summary: summary, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: nil, resultLines: resultLines, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, sendAction: toolCallAction)
+        case .thinking(let id, let text, let collapsed):
+            // Thinking is live while it is the newest row of a running turn and has not folded yet.
+            thinkingBlock(id: id, text: text, collapsed: collapsed, live: !collapsed && state.hasActiveTurn && index == state.messages.count - 1)
+        case .toolCall(let id, let name, let summary, _, _, let collapsed, let autoApprovedScope, let durationMs, let result, _, let previewLines, let offer, let sourceOffer, let step):
+            AgentToolCallCard(messageID: id, name: name, summary: summary, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: result, resultLines: nil, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, sendAction: toolCallAction)
+        case .styledToolCall(let id, let name, let summary, _, _, let collapsed, let autoApprovedScope, let durationMs, let resultLines, _, let previewLines, let offer, let sourceOffer, let step):
+            AgentToolCallCard(messageID: id, name: name, summary: summary, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: nil, resultLines: resultLines, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, sendAction: toolCallAction)
         case .approvalToolCall(_, let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer):
             AgentApprovalCard(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer, sendAction: childAction { .toolApproval($0) })
         case .system(_, let text, let isError):
@@ -438,37 +463,21 @@ struct AgentConversationList: View {
         }
     }
 
-    // Calm messages: the speaker's label in its colour role above plain text, with no bubble (docs/design/surfaces.md, Conversation and composer).
+    // Turn boxes (docs/design/surfaces.md, Conversation and composer): the box around a row names its speaker, so a reply's text is plain text inside it.
     private func assistantMessage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text("Minga")
-                .font(Typography.font(.small, weight: .medium))
-                .foregroundStyle(theme.roleColor(.minga))
-
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Spacing.lg)
-        .padding(.vertical, Spacing.sm)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Minga")
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Minga")
     }
 
-    @ViewBuilder
     private func userMessage(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text("You")
-                .font(Typography.font(.small, weight: .medium))
-                .foregroundStyle(theme.roleColor(.you))
-
-            Text(text)
-                .font(Typography.font(.emphasis))
-                .foregroundStyle(theme.agentTextFg)
-                .textSelection(.enabled)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Spacing.lg)
-        .padding(.vertical, Spacing.sm)
+        Text(text)
+            .font(Typography.font(.emphasis))
+            .foregroundStyle(theme.agentTextFg)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("You: \(text)")
     }
 
     @ViewBuilder
@@ -589,27 +598,55 @@ struct AgentConversationList: View {
         AgentStyledLine(runs: runs, baseFontSize: baseFontSize, monospaced: monospaced, allowHorizontalScroll: allowHorizontalScroll)
     }
 
+    /// Live thinking shows its last few lines under "Thinking…" as they arrive. When the answer starts the BEAM folds it to
+    /// one "Thought" row, and a click opens or folds it again.
     @ViewBuilder
-    private func thinkingBlock(_ text: String, collapsed: Bool) -> some View {
+    private func thinkingBlock(id: Int, text: String, collapsed: Bool, live: Bool) -> some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
-            HStack(spacing: Spacing.xs) {
-                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                    .font(Typography.font(.micro))
-                Text("Thinking...")
-                    .font(Typography.font(.small, weight: .medium))
-                Spacer()
+            Button {
+                if !live, let messageID = UInt32(exactly: id), messageID != 0 {
+                    sendAction?(.agentToolToggle(messageID: messageID))
+                }
+            } label: {
+                HStack(spacing: Spacing.xs) {
+                    if live {
+                        StateMark(state: .working)
+                            .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
+                    } else {
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                            .font(Typography.font(.micro))
+                    }
+                    Text(live ? "Thinking…" : "Thought")
+                        .font(Typography.font(.small, weight: .medium))
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(theme.agentTextFg.opacity(0.4))
+            .buttonStyle(.plain)
+            .disabled(live || sendAction == nil)
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .accessibilityLabel(live ? "Thinking" : (collapsed ? "Thought, folded" : "Thought"))
+            .accessibilityHint(live ? "" : (collapsed ? "Opens what Minga thought" : "Folds what Minga thought"))
 
             if !collapsed && !text.isEmpty {
-                Text(text)
+                Text(live ? Self.lastLines(of: text, count: Self.liveThinkingLines) : text)
                     .font(Typography.font(.body))
-                    .foregroundStyle(theme.agentTextFg.opacity(0.35))
+                    .foregroundStyle(theme.roleColor(.textMuted))
                     .textSelection(.enabled)
-                    .lineSpacing(3)
+                    .lineSpacing(Spacing.hairline)
+                    .lineLimit(live ? Self.liveThinkingLines : nil)
+                    .truncationMode(.head)
                     .padding(.leading, Spacing.lg)
             }
         }
+    }
+
+    /// How many of its newest lines live thinking shows.
+    static let liveThinkingLines = 3
+
+    /// The newest `count` non-empty lines of `text`, so live thinking follows what Minga is thinking now.
+    static func lastLines(of text: String, count: Int) -> String {
+        text.split(whereSeparator: \.isNewline).suffix(count).joined(separator: "\n")
     }
 
     @ViewBuilder
@@ -778,10 +815,56 @@ struct AgentTranscriptRows: @MainActor RandomAccessCollection {
         messages[row.offset]
     }
 
-    /// Whether a divider separates this row from its predecessor in the same snapshot: before a user message that starts a new turn, never between consecutive user messages, and never before the first row.
-    func showsDivider(before row: AgentTranscriptRow) -> Bool {
-        guard row.offset > 0, case .user = messages[row.offset] else { return false }
-        if case .user = messages[row.offset - 1] { return false }
-        return true
+    /// Where this row sits in its turn, read from its neighbours in the same snapshot. Each user message is its own box,
+    /// and a reply is one box made of every row from the end of a user message to the next one. A new exchange (a user
+    /// message after a reply) is set further apart than a reply is from the message it answers.
+    func turnPlacement(of row: AgentTranscriptRow) -> AgentTurnPlacement {
+        let offset = row.offset
+        let isUser = Self.isUser(messages[offset])
+        let afterUser = offset > 0 && Self.isUser(messages[offset - 1])
+        let beforeUser = offset + 1 < messages.count && Self.isUser(messages[offset + 1])
+        let gap: AgentTurnPlacement.Gap
+        if offset == 0 {
+            gap = .none
+        } else if isUser {
+            gap = afterUser ? .withinExchange : .betweenExchanges
+        } else {
+            gap = afterUser ? .withinExchange : .none
+        }
+        if isUser {
+            return AgentTurnPlacement(speaker: .you, opens: true, closes: true, gap: gap)
+        }
+        return AgentTurnPlacement(speaker: .minga, opens: offset == 0 || afterUser, closes: offset + 1 == messages.count || beforeUser, gap: gap)
     }
+
+    private static func isUser(_ message: ChatMessageEntry) -> Bool {
+        if case .user = message { return true }
+        return false
+    }
+}
+
+/// One transcript row's place in the turn boxes: whose box it is, whether it opens or closes that box, and the space above it.
+struct AgentTurnPlacement: Equatable {
+    enum Speaker: Equatable { case you, minga }
+    enum Gap: Equatable {
+        /// Inside a reply box, or the first row.
+        case none
+        /// Between a message and the reply to it, or between two messages in a row.
+        case withinExchange
+        /// Before a message that starts a new exchange.
+        case betweenExchanges
+
+        var height: CGFloat {
+            switch self {
+            case .none: 0
+            case .withinExchange: Spacing.md
+            case .betweenExchanges: Spacing.section
+            }
+        }
+    }
+
+    let speaker: Speaker
+    let opens: Bool
+    let closes: Bool
+    let gap: Gap
 }
