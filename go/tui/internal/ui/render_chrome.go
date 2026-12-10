@@ -464,7 +464,8 @@ func (m Model) renderModelineCluster(segments []fittedSegment) string {
 	return strings.Join(parts, surface.Render(gap(modelineSegmentGap)))
 }
 
-// renderModelineSegment draws one segment: the mode pill as the one saturated block, a state's glyph before its words, E and W as the marks of error and warning counts, and the compact form as the state glyph and its compact text.
+// renderModelineSegment draws one segment: the mode pill as the one saturated block, a state's glyph before its words, E and W as the marks of error and warning counts, the detail (such as the file's folder) faint after the words, and the compact form as the state glyph and its compact text.
+// Other icon names draw nothing here: a terminal font has no reliable picture for them, and the words already say what the item is.
 func (m Model) renderModelineSegment(segment protocol.StatusSegment, compact bool) string {
 	theme := m.palette()
 	style := modelineText.style(theme).Foreground(theme.ChromeText()).Background(theme.ChromeSurface())
@@ -494,19 +495,25 @@ func (m Model) renderModelineSegment(segment protocol.StatusSegment, compact boo
 	mark := ""
 	if state, ok := generated.SpineStateFromWire(segment.State); ok {
 		mark = state.Token().Glyph
-	} else if segment.Name == "errors" {
+	} else if segment.Icon == "error" || segment.Name == "errors" {
 		mark = "E"
-	} else if segment.Name == "warnings" {
+	} else if segment.Icon == "warning" || segment.Name == "warnings" {
 		mark = "W"
 	}
+	var drawn string
 	switch {
 	case mark == "":
-		return style.Render(words)
+		drawn = style.Render(words)
 	case words == "":
-		return style.Render(mark)
+		drawn = style.Render(mark)
 	default:
-		return style.Render(mark + gap(modelineGlyphToWords) + words)
+		drawn = style.Render(mark + gap(modelineGlyphToWords) + words)
 	}
+	if compact || segment.Detail == "" {
+		return drawn
+	}
+	detail := style.Foreground(theme.TextFaint()).Bold(false)
+	return drawn + detail.Render(gap(modelineGlyphToWords)+sanitizeTerminalText(segment.Detail))
 }
 
 func modelineHoverText(segment protocol.StatusSegment) string {

@@ -49,7 +49,7 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
       assert <<0::8, 2::16, 5::16, "tests", 4::8, "grep">> = sections[0x09]
     end
 
-    test "encodes format 3 modeline segments exactly, with drop rank, state, compact form, key and label" do
+    test "encodes format 4 modeline segments exactly, with drop rank, state, compact form, key, label, icon and detail" do
       minga = %Segment{
         id: :minga,
         text: "Minga working 2/3",
@@ -61,7 +61,9 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
         compact: "2/3",
         state: :working,
         key: "SPC a v",
-        label: "Minga is working, step 2 of 3"
+        label: "Minga is working, step 2 of 3",
+        icon: :minga,
+        detail: "lib/café"
       }
 
       data = %{
@@ -83,7 +85,7 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
       entries = decode_section_entries(cmd)
       assert Enum.map(entries, &elem(&1, 0)) == [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 9]
 
-      <<3::8, 1::16, 2::16, segments::binary>> = entries |> Map.new() |> Map.fetch!(0x0B)
+      <<4::8, 1::16, 2::16, segments::binary>> = entries |> Map.new() |> Map.fetch!(0x0B)
       {mode, rest} = take_modeline_segment(segments)
       {minga, rest} = take_modeline_segment(rest)
       {filetype, ""} = take_modeline_segment(rest)
@@ -100,7 +102,9 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
                state: 0,
                compact: "",
                key: "",
-               label: ""
+               label: "",
+               icon: "",
+               detail: ""
              }
 
       assert minga == %{
@@ -115,7 +119,9 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
                state: Tokens.state_wire(:working),
                compact: "2/3",
                key: "SPC a v",
-               label: "Minga is working, step 2 of 3"
+               label: "Minga is working, step 2 of 3",
+               icon: "minga",
+               detail: "lib/café"
              }
 
       # An empty compact form still collapses (to the mark alone); nil means the segment drops.
@@ -322,7 +328,7 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
       assert Bitwise.band(flags, 0x08) == 0x08
     end
 
-    test "nil modeline data is omitted and explicit empty data emits an empty format 3 section" do
+    test "nil modeline data is omitted and explicit empty data emits an empty format 4 section" do
       nil_model = %StatusBar{content_kind: :buffer, data: status_data()}
       empty_data = %{status_data() | modeline_segments: %{left: [], right: []}}
       empty_model = %StatusBar{content_kind: :buffer, data: empty_data}
@@ -331,7 +337,7 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
       {empty_cmd, _caches} = StatusBarEncoder.encode(empty_model, Caches.new())
 
       refute nil_cmd |> decode_sections() |> Map.has_key?(0x0B)
-      assert <<3, 0::16, 0::16>> = empty_cmd |> decode_sections() |> Map.fetch!(0x0B)
+      assert <<4, 0::16, 0::16>> = empty_cmd |> decode_sections() |> Map.fetch!(0x0B)
     end
 
     test "encodes every wire-valid modeline segment instead of taking only 128" do
@@ -347,7 +353,7 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
       {cmd, _caches} = StatusBarEncoder.encode(model, Caches.new())
       sections = decode_sections(cmd)
 
-      assert <<3::8, 129::16, 0::16, _segments::binary>> = sections[0x0B]
+      assert <<4::8, 129::16, 0::16, _segments::binary>> = sections[0x0B]
     end
 
     test "rejects oversized modeline strings and sections instead of truncating or dropping entries" do
@@ -391,7 +397,7 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
       assert %{
                command: :gui_status_bar,
                field: :section_payload,
-               actual: 108_005,
+               actual: 120_005,
                min: 0,
                max: 65_535
              } =
@@ -554,7 +560,9 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
          <<name_len::8, name::binary-size(name_len), fg::24, bg::24, attrs::8, text_len::16,
            text::binary-size(text_len), target_len::16, target::binary-size(target_len), drop::8,
            flags::8, state::8, compact_len::16, compact::binary-size(compact_len), key_len::8,
-           key::binary-size(key_len), label_len::16, label::binary-size(label_len), rest::binary>>
+           key::binary-size(key_len), label_len::16, label::binary-size(label_len), icon_len::8,
+           icon::binary-size(icon_len), detail_len::16, detail::binary-size(detail_len),
+           rest::binary>>
        ) do
     {%{
        name: name,
@@ -568,7 +576,9 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
        state: state,
        compact: compact,
        key: key,
-       label: label
+       label: label,
+       icon: icon,
+       detail: detail
      }, rest}
   end
 

@@ -702,8 +702,8 @@ struct WhichKeyOverlayViewTests {
 @Suite("StatusBarView View Structure")
 struct StatusBarViewViewTests {
 
-    private func segment(_ id: Int, _ text: String, kind: String = "custom", command: String = "", drop: UInt8 = 0, compact: String? = nil, state: SpineState? = nil, key: String = "", label: String = "") -> Wire.StatusBarSegment {
-        Wire.StatusBarSegment(id: id, kind: kind, text: text, fgColor: 0xFFFFFF, bgColor: 0x000000, attrs: 0, command: command, drop: drop, compact: compact, state: state, key: key, label: label)
+    private func segment(_ id: Int, _ text: String, kind: String = "custom", command: String = "", drop: UInt8 = 0, compact: String? = nil, state: SpineState? = nil, key: String = "", label: String = "", icon: String = "", detail: String = "") -> Wire.StatusBarSegment {
+        Wire.StatusBarSegment(id: id, kind: kind, text: text, fgColor: 0xFFFFFF, bgColor: 0x000000, attrs: 0, command: command, drop: drop, compact: compact, state: state, key: key, label: label, icon: icon, detail: detail)
     }
 
     /// The "editing while Minga works" modeline as the BEAM sends it.
@@ -711,19 +711,19 @@ struct StatusBarViewViewTests {
         [
             segment(0, "NORMAL", kind: "mode", label: "Normal mode"),
             segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", state: .needsYou, key: "SPC a l", label: "1 agent needs you"),
-            segment(2, "chrome_state.ex ●", kind: "filename", command: "buffer_list", key: "SPC ,", label: "chrome_state.ex, unsaved"),
-            segment(3, "change 1/2", kind: "change", label: "Minga's change 1 of 2"),
-            segment(4, "main +11", kind: "git", drop: 4, label: "Branch main, 11 changed lines"),
+            segment(2, "chrome_state.ex ●", kind: "filename", command: "buffer_list", key: "SPC ,", label: "lib/minga_editor/chrome_state.ex, unsaved", icon: "file", detail: "lib/minga_editor"),
+            segment(3, "Minga's edit 1 of 2", kind: "change", compact: "edit 1 of 2", label: "Minga's edit 1 of 2", icon: "minga_edit"),
+            segment(4, "main", kind: "git", drop: 4, label: "Branch main, 11 changed lines", icon: "branch"),
             segment(5, "Minga working 2/3", kind: "minga", command: "toggle_agent_split", drop: 5, compact: "2/3", state: .working, key: "SPC a v", label: "Minga is working, step 2 of 3"),
-            segment(6, "1", kind: "errors", command: "diagnostics_list", key: "SPC c x", label: "1 error"),
-            segment(7, "2", kind: "warnings", command: "diagnostics_list", drop: 6, key: "SPC c x", label: "2 warnings")
+            segment(6, "1", kind: "errors", command: "diagnostics_list", key: "SPC c x", label: "1 error", icon: "error"),
+            segment(7, "2", kind: "warnings", command: "diagnostics_list", drop: 6, key: "SPC c x", label: "2 warnings", icon: "warning")
         ]
     }
 
     private var boardRight: [Wire.StatusBarSegment] {
         [
-            segment(0, "Elixir", kind: "filetype", drop: 2, label: "Elixir"),
-            segment(1, "240:31", kind: "position", drop: 3, label: "Line 240, column 31")
+            segment(0, "Elixir", kind: "filetype", drop: 2, label: "Elixir", icon: "filetype"),
+            segment(1, "Ln 240, Col 31", kind: "position", drop: 3, label: "Line 240, column 31")
         ]
     }
 
@@ -765,6 +765,25 @@ struct StatusBarViewViewTests {
         CGFloat((compact ? (segment.compact ?? "") : segment.text).count) * 10
     }
 
+    @Test("The modeline is 32 pt tall, keeps 16 pt clear of each side, and sets the file name at 13 pt and other words at 12 pt")
+    @MainActor func modelineMetrics() {
+        #expect(StatusBarView.height == 32)
+        #expect(StatusBarView.sideInset == 16)
+        #expect(ModelineMetrics.primaryStep.rawValue == 13)
+        #expect(ModelineMetrics.detailStep.rawValue == 12)
+        #expect(ModelineMetrics.isPrimary(boardLeft[2]))
+        #expect(!ModelineMetrics.isPrimary(boardLeft[4]))
+    }
+
+    @Test("Every item but the mode badge and the position draws an icon; the compact form drops the folder")
+    @MainActor func modelineIcons() {
+        for item in boardLeft + boardRight {
+            #expect(ModelineSegmentView.hasMark(item) == !(item.kind == "mode" || item.kind == "position"), "\(item.kind)")
+        }
+        let file = boardLeft[2]
+        #expect(ModelineMetrics.width(file, compact: false) > ModelineMetrics.width(file, compact: true))
+    }
+
     @Test("The modeline keeps the BEAM's order and draws its words")
     @MainActor func modelineOrder() throws {
         let state = statusBarState(leftSegments: boardLeft, rightSegments: boardRight)
@@ -778,7 +797,7 @@ struct StatusBarViewViewTests {
             let view = ModelineSegmentView(segment: kept.segment, compact: kept.compact, mode: .normal, barHeight: 24, sendAction: nil)
             strings += try view.environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         }
-        for words in ["NORMAL", "Needs you", "chrome_state.ex ●", "change 1/2", "main +11", "Minga working 2/3", "Elixir", "240:31"] {
+        for words in ["NORMAL", "Needs you", "chrome_state.ex ●", "lib/minga_editor", "Minga's edit 1 of 2", "main", "Minga working 2/3", "Elixir", "Ln 240, Col 31"] {
             #expect(strings.contains(words), "missing \(words)")
         }
     }
@@ -883,17 +902,18 @@ struct StatusBarViewViewTests {
     @MainActor func richModelineFits() {
         var left = boardLeft
         left[1] = segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a l", label: "1 agent needs you")
-        left[2] = segment(2, "project_search_timeout_and_retry_policy.ex  search ●", kind: "filename", command: "buffer_list", compact: "project…icy.ex  search ●", key: "SPC ,", label: "project_search_timeout_and_retry_policy.ex  search, unsaved")
-        left.append(segment(8, "config: defaults", kind: "problem", command: "open_config"))
+        left[2] = segment(2, "project_search_timeout_and_retry_policy.ex  search ●", kind: "filename", command: "buffer_list", compact: "project…icy.ex  search ●", key: "SPC ,", label: "project_search_timeout_and_retry_policy.ex  search, unsaved", icon: "file", detail: "lib/minga/search")
+        left.append(segment(8, "config: defaults", kind: "problem", command: "open_config", icon: "problem"))
         let state = statusBarState(leftSegments: left, rightSegments: boardRight)
         let view = StatusBarView(state: state, sendAction: nil)
-        let fitted = view.fittedSegments(width: 480)
-        #expect(fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) <= 480 - 2 * Spacing.sm)
+        // 600 pt is the narrow-window width at which the compact forms fit a full editing modeline (docs/design/surfaces.md).
+        let fitted = view.fittedSegments(width: 600)
+        #expect(fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) <= 600 - 2 * StatusBarView.sideInset)
         #expect(fitted.kinds == ["mode", "needs_you", "filename", "change", "minga", "errors", "problem"])
         #expect(fitted.left.first { $0.segment.kind == "filename" }?.segment == left[2])
         #expect(fitted.left.first { $0.segment.kind == "minga" }?.compact == true)
         let tiny = view.fittedSegments(width: 160)
-        let budget = 160 - 2 * Spacing.sm - Spacing.md - ModelineMetrics.textWidth("More ›")
+        let budget = 160 - 2 * StatusBarView.sideInset - Spacing.md - ModelineMetrics.textWidth("More ›")
         let visible = tiny.prefix(width: budget, gap: Spacing.md, measure: ModelineMetrics.width)
         #expect(visible.kinds == Array(tiny.kinds.prefix(visible.kinds.count)))
         #expect(visible.kinds.count < tiny.kinds.count)

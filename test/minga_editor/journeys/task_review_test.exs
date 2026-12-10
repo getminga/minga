@@ -501,24 +501,24 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     first = encoded_modeline_action(ctx, :task_review_next)
 
-    assert %{text: "change 1/2", key: "]h", label: "Next change (Minga's change 1 of 2)"} =
+    assert %{text: "Minga's edit 1 of 2", key: "]h", label: "Next edit (Minga's edit 1 of 2)"} =
              review_modeline_segment(ctx, :change)
 
     click_modeline(ctx, first)
-    assert %{text: "change 2/2"} = review_modeline_segment(ctx, :change)
+    assert %{text: "Minga's edit 2 of 2"} = review_modeline_segment(ctx, :change)
     second = encoded_modeline_action(ctx, :task_review_next)
     click_modeline(ctx, first)
-    assert %{text: "change 2/2"} = review_modeline_segment(ctx, :change)
+    assert %{text: "Minga's edit 2 of 2"} = review_modeline_segment(ctx, :change)
 
     click_modeline(ctx, second)
-    assert %{text: "change 1/2"} = review_modeline_segment(ctx, :change)
+    assert %{text: "Minga's edit 1 of 2"} = review_modeline_segment(ctx, :change)
     click_modeline(ctx, first)
-    assert %{text: "change 1/2"} = review_modeline_segment(ctx, :change)
+    assert %{text: "Minga's edit 1 of 2"} = review_modeline_segment(ctx, :change)
 
     send_keys_sync(ctx, "]h")
-    assert %{text: "change 2/2"} = review_modeline_segment(ctx, :change)
+    assert %{text: "Minga's edit 2 of 2"} = review_modeline_segment(ctx, :change)
     send_keys_sync(ctx, "]h")
-    assert %{text: "change 1/2"} = review_modeline_segment(ctx, :change)
+    assert %{text: "Minga's edit 1 of 2"} = review_modeline_segment(ctx, :change)
     assert active_window_buffer(ctx) == review
 
     current = encoded_modeline_action(ctx, :task_review_next)

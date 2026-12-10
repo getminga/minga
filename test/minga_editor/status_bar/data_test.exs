@@ -621,7 +621,7 @@ defmodule MingaEditor.StatusBar.DataTest do
       refute :filetype in ids
       # Leader keys would type into the goal, so no segment teaches one.
       assert Enum.all?(segments.left ++ segments.right, &(&1.key in [nil, ""]))
-      assert Enum.find(segments.right, &(&1.id == :position)).text == "1:7"
+      assert Enum.find(segments.right, &(&1.id == :position)).text == "Ln 1, Col 7"
     end
   end
 
@@ -1211,30 +1211,30 @@ defmodule MingaEditor.StatusBar.DataTest do
   describe "modeline review position projection" do
     test "editing between pending regions leaves the modeline inactive until reaching a region" do
       {state, buffer} = review_state()
-      assert %{text: "change 1/2"} = segment(state, :change)
+      assert %{text: "Minga's edit 1 of 2"} = segment(state, :change)
       Buffer.move_to(buffer, {1, 0})
       refute segment(state, :change)
       replace_review_text(buffer, {1, 0}, 0, "!", EditSource.user())
       assert Buffer.content(buffer) == "ABC\n!separator\nDEF"
       refute segment(state, :change)
       Buffer.move_to(buffer, {2, 0})
-      assert %{text: "change 2/2"} = segment(state, :change)
+      assert %{text: "Minga's edit 2 of 2"} = segment(state, :change)
     end
 
     test "a human insertion inside a ribbon does not add a head or become a target" do
       {state, buffer} = review_state()
-      assert %{text: "change 1/2"} = segment(state, :change)
+      assert %{text: "Minga's edit 1 of 2"} = segment(state, :change)
       replace_review_text(buffer, {0, 1}, 0, "!", EditSource.user())
       Buffer.move_to(buffer, {0, 0})
-      assert %{text: "change 1/2"} = segment(state, :change)
+      assert %{text: "Minga's edit 1 of 2"} = segment(state, :change)
       Buffer.move_to(buffer, {0, 1})
       refute segment(state, :change)
       Buffer.move_to(buffer, {0, 2})
-      assert %{text: "change 1/2"} = segment(state, :change)
+      assert %{text: "Minga's edit 1 of 2"} = segment(state, :change)
       assert {:ok, first, _, _} = Buffer.prepare_review(buffer, {:cursor, 1})
       assert :ok = Buffer.decide_review(buffer, first, :keep)
       Buffer.move_to(buffer, {2, 0})
-      assert %{text: "change 1/1"} = segment(state, :change)
+      assert %{text: "Minga's edit 1 of 1"} = segment(state, :change)
     end
   end
 

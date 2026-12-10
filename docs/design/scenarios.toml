@@ -3211,7 +3211,7 @@ boards = { macos = "Batch7_hover_minga_and_chrome.dc.html", tui = "Batch7_hover_
 transient = true
 exits = [
   { key = "SPC a l", click = "the needs-you segment", to = "minga.tasks.needs_you" },
-  { key = "]h", click = "the change 1/2 segment", to = "minga.review.in_file" },
+  { key = "]h", click = "the Minga's edit 1 of 2 segment", to = "minga.review.in_file" },
   { key = "SPC a v", click = "the Minga segment", to = "minga.conversation" },
   { key = "esc", click = "move the pointer away", to = "edit.working" },
 ]

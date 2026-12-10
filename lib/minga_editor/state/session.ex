@@ -25,7 +25,12 @@ defmodule MingaEditor.State.Session do
           | {:proceeding, application_quit_request_id()}
   @type last_test_command :: {String.t(), String.t()} | nil
   @type mcp_mode :: :read_only | :sessions
-  @type mcp_server :: %{pid: pid(), monitor: reference(), mode: mcp_mode()}
+  @type mcp_server :: %{
+          pid: pid(),
+          monitor: reference(),
+          mode: mcp_mode(),
+          clients: non_neg_integer()
+        }
 
   @type t :: %__MODULE__{
           timer: reference() | nil,
@@ -343,8 +348,22 @@ defmodule MingaEditor.State.Session do
   @spec accept_mcp_server(t(), pid(), reference(), mcp_mode()) :: t()
   def accept_mcp_server(%__MODULE__{} = session, pid, monitor, mode)
       when is_pid(pid) and is_reference(monitor) and mode in [:read_only, :sessions] do
-    %{session | mcp_server: %{pid: pid, monitor: monitor, mode: mode}}
+    %{session | mcp_server: %{pid: pid, monitor: monitor, mode: mode, clients: 0}}
   end
+
+  @doc "Records how many authenticated clients the active MCP server `pid` reports; a report from another server is ignored."
+  @spec accept_mcp_client_count(t(), pid(), non_neg_integer()) :: t()
+  def accept_mcp_client_count(%__MODULE__{mcp_server: %{pid: pid} = mcp} = session, pid, count)
+      when is_integer(count) and count >= 0 do
+    %{session | mcp_server: %{mcp | clients: count}}
+  end
+
+  def accept_mcp_client_count(%__MODULE__{} = session, _pid, _count), do: session
+
+  @doc "Returns how many clients are connected to the active MCP server, 0 when it is off."
+  @spec mcp_client_count(t()) :: non_neg_integer()
+  def mcp_client_count(%__MODULE__{mcp_server: %{clients: count}}), do: count
+  def mcp_client_count(%__MODULE__{}), do: 0
 
   @doc "Clears the active BEAM MCP server handle when stopped or exited."
   @spec clear_mcp_server(t()) :: t()

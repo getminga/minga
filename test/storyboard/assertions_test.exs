@@ -164,7 +164,7 @@ defmodule Minga.Storyboard.AssertionsTest do
         %Segment{id: :minga, text: "Minga working", fg: 0, bg: 0, drop: 5, compact: ""},
         %Segment{id: :errors, text: "1", fg: 0, bg: 0},
         %Segment{id: :filetype, text: "Elixir", fg: 0, bg: 0, drop: 2},
-        %Segment{id: :position, text: "1:1", fg: 0, bg: 0, drop: 3}
+        %Segment{id: :position, text: "Ln 1, Col 1", fg: 0, bg: 0, drop: 3}
       ]
 
       ok = model(segments: [], colored: segments)

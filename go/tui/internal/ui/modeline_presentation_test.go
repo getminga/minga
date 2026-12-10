@@ -396,6 +396,7 @@ func TestModelineCombinedAndOrdinaryMoreNeverRetargetTheSameCells(t *testing.T) 
 	model := New(20, 24, out)
 	status := richModeline()
 	status.Left[2].Text = strings.Repeat("x", 69)
+	status.Left[2].Detail = ""
 	status.Left[2].HasCompact = false
 	commit := func() tea.View {
 		model.applyMutation(protocol.Command{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{

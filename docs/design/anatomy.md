@@ -204,14 +204,30 @@ Keys use `Typography.monospacedSmall` in the accent colour. Leaves use `body`; g
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Leading and trailing inset | `sm` | 6 pt | 1 column |
+| Height | frame metric | 32 pt | 1 row |
+| Leading and trailing inset | `xl` | 16 pt, clear of the window's rounded corners | 1 column |
 | Gap between segments | `md` | 8 pt | 1 column |
-| Glyph to words | `xs` | 4 pt | 1 column |
+| Icon or state mark | `body` box | 12 pt box; the state mark is 10 pt inside it | the state glyph, or `E` and `W`; other icons are not drawn |
+| Icon to words | `sm` | 6 pt | 1 column |
+| Words to detail | `sm` | 6 pt | 1 column |
 | Mode pill padding | `sm` horizontal, `hairline` vertical | 6 pt, 2 pt | 1 column each side, 0 rows |
 | Mode pill corner | `Radius.sm` | 4 pt | square, reverse video |
-| Hit area | row pitch | the modeline's full height, at least 24 pt | the segment's cells |
+| Hit area | row pitch | the modeline's full height, 32 pt | the segment's cells |
 
-The modeline height is a frame metric owned by the status bar. Text uses `small`; the mode pill uses `small` semibold. The left cluster starts at the leading inset and the right cluster (filetype, position) is right-aligned at the trailing inset. Truncation follows [surfaces.md](surfaces.md#modeline) and never changes the gaps.
+The modeline height is a frame metric owned by the status bar. Primary text, the file name and needs-you, uses `emphasis` (13 pt) semibold. Every other word uses `body` (12 pt): the other items, the file's folder, the echo text and the More control; the mode pill uses `body` semibold. The bar is set apart from the editor by its surface fill, with no rule above it. The left cluster starts at the leading inset and the right cluster (MCP, filetype, position) is right-aligned at the trailing inset. Truncation follows [surfaces.md](surfaces.md#modeline) and never changes the gaps.
+
+Every item except the mode pill and the position has an icon before its words, so it can be told apart at a glance: a state's mark for needs-you and Minga, and otherwise the icon the BEAM names (a document for the file, a pencil for Minga's edit, a branch for git, a cross and a triangle for errors and warnings, a plug for MCP, code brackets for the filetype). Error and warning icons take their role colour; other icons are muted so the words lead. The words say what the item is, without shorthand:
+
+| Item | Reads |
+|---|---|
+| File | `server.ex` then its folder `lib/minga/mcp` in the detail colour, with `●` after the name when unsaved |
+| Minga's edit | `Minga's edit 1 of 2` |
+| Git | the branch, `main`; the count of changed lines is in its tooltip |
+| Diagnostics | the error icon and count, then the warning icon and count |
+| MCP | `MCP on · 1 client`, `MCP on · 2 clients` or `MCP on · no clients`, and `MCP on` when the window narrows; absent while the server is off |
+| Position | `Ln 240, Col 31` |
+
+The terminal uses the same words; it draws the folder in the faint text colour.
 
 ## Prompt and minibuffer
 
@@ -219,7 +235,7 @@ The command line, confirmations, and the query row of a picker.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Leading inset | `sm` | 6 pt, same as the modeline | 1 column |
+| Leading inset | `sm` | 6 pt | 1 column |
 | Prompt label to query | `md` | 8 pt | 1 column |
 | Chip padding | `sm` horizontal, `hairline` vertical | 6 pt, 2 pt | 0 columns; the key is a reverse-video cell |
 | Chip corner | `Radius.sm` | 4 pt | square |
@@ -283,7 +299,7 @@ Routine notices live in the echo line on both frontends. A failure is an [error 
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Leading inset | `sm` | 6 pt, same as the modeline | 1 column |
+| Leading inset | `sm` | 6 pt | 1 column |
 | Message to first action | `md` around a `·` | 8 pt each side | 1 column each side |
 | Echo lane to adjacent modeline cluster | `xl` | 16 pt | 2 columns |
 | Action to action | `md` around a `·` | 8 pt each side | 1 column each side |

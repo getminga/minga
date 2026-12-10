@@ -152,6 +152,19 @@ defmodule MingaEditor.MCP.ServerTest do
     end
   end
 
+  # Waits for the editor to record `count` MCP clients, then returns the MCP segment's words.
+  defp await_mcp_text(editor, count) do
+    state =
+      HandledObserver.await(editor, fn
+        %{session: %{mcp_server: %{clients: ^count}}} = state -> state
+        _other -> nil
+      end)
+
+    modeline = state |> StatusBarData.from_state() |> StatusBarData.to_modeline_data()
+    %{right: right} = Modeline.gui_segments(modeline, state.appearance.theme)
+    Enum.find_value(right, fn segment -> segment.id == :mcp and segment.text end)
+  end
+
   defp connect_and_hello(socket_path, instance_id, token) do
     {:ok, sock} = connect_unix(socket_path)
 
@@ -273,6 +286,32 @@ defmodule MingaEditor.MCP.ServerTest do
       :gen_tcp.close(sock)
     end
 
+    test "the modeline counts authenticated MCP clients as they connect and leave", ctx do
+      %{editor: editor, info: info} = start_mcp_generation!(ctx)
+
+      hello = fn ->
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+      end
+
+      assert "MCP on · no clients" == await_mcp_text(editor, 0)
+
+      {first, %{"type" => "hello_ok"}} = hello.()
+      assert "MCP on · 1 client" == await_mcp_text(editor, 1)
+
+      {second, %{"type" => "hello_ok"}} = hello.()
+      assert "MCP on · 2 clients" == await_mcp_text(editor, 2)
+
+      # A connection that never authenticates is not a client.
+      {:ok, stranger} = connect_unix(info.socket_path)
+
+      :gen_tcp.close(first)
+      assert "MCP on · 1 client" == await_mcp_text(editor, 1)
+
+      :gen_tcp.close(second)
+      :gen_tcp.close(stranger)
+      assert "MCP on · no clients" == await_mcp_text(editor, 0)
+    end
+
     test ":mcp-stop immediately revokes socket, descriptor, active tasks, and status bar", ctx do
       %{editor: editor, mcp_server: mcp_server, info: info} = start_mcp_generation!(ctx)
 
@@ -286,10 +325,10 @@ defmodule MingaEditor.MCP.ServerTest do
       modeline_data = StatusBarData.to_modeline_data(status_data)
       assert modeline_data.mcp_mode == :read_only
 
-      %{left: left_segments} =
+      %{right: right_segments} =
         Modeline.gui_segments(modeline_data, editor_state.appearance.theme)
 
-      assert Enum.any?(left_segments, fn seg -> seg.id == :mcp and seg.text =~ "MCP" end)
+      assert Enum.any?(right_segments, fn seg -> seg.id == :mcp and seg.text =~ "MCP on" end)
 
       # Open an active persistent connection before stopping
       {sock, %{"type" => "hello_ok", "ok" => true}} =
@@ -301,13 +340,13 @@ defmodule MingaEditor.MCP.ServerTest do
       next_status = StatusBarData.from_state(next_editor_state)
       assert next_status.common.mcp_mode == nil
 
-      %{left: next_left} =
+      %{left: next_left, right: next_right} =
         Modeline.gui_segments(
           StatusBarData.to_modeline_data(next_status),
           next_editor_state.appearance.theme
         )
 
-      refute Enum.any?(next_left, fn seg -> seg.id == :mcp end)
+      refute Enum.any?(next_left ++ next_right, fn seg -> seg.id == :mcp end)
 
       # Listener closed, files unlinked, active connection disconnected/rejected
       assert Server.info(mcp_server).status == :stopped

@@ -1138,7 +1138,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         checks: [
           Check.new("the editor owns the keyboard inside Minga's first change", fn model ->
             assert Enum.any?(Model.modeline_segments(model), fn segment ->
-                     segment.id == :change and segment.text == "change 1/1"
+                     segment.id == :change and segment.text == "Minga's edit 1 of 1"
                    end)
 
             facts = Map.new(Model.modeline_segments(model), &{&1.id, &1})
@@ -1651,7 +1651,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         assert filename =~ Path.basename(@review_file)
 
         assert %{
-                 text: "change 1/2",
+                 text: "Minga's edit 1 of 2",
                  target: {:task_review_selection, :task_review_next, _},
                  key: "]h"
                } =

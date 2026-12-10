@@ -47,7 +47,7 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
              web => identity("config.exs", "apps/web/config", "web/config")
            }
 
-    assert file_segment(intent, state).text == "config.exs  web/config"
+    assert shown(intent, state) == {"config.exs", "apps/web/config"}
 
     # Opening the other file again brings it into the same window.
     jumped = BufferRegistry.add_buffer(state, api)
@@ -57,7 +57,7 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
              api => identity("config.exs", "apps/api/config", "api/config")
            }
 
-    assert file_segment(intent, jumped).text == "config.exs  api/config"
+    assert shown(intent, jumped) == {"config.exs", "apps/api/config"}
     assert Buffer.content(api) == Buffer.content(web)
     refute Buffer.dirty?(api)
     refute Buffer.dirty?(web)
@@ -67,8 +67,8 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
 
     reopened = BufferRegistry.add_buffer(closed, start_buffer(closed, file_path: web_path))
 
-    assert file_segment(Intent.from_editor_state(reopened), reopened).text ==
-             "config.exs  web/config"
+    assert shown(Intent.from_editor_state(reopened), reopened) ==
+             {"config.exs", "apps/web/config"}
   end
 
   test "projection follows visible leaves and modeline uses the focused pane, not the buffer pool",
@@ -121,8 +121,12 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
              web => identity("config.exs", "apps/web/config", "web/config")
            }
 
-    assert %{text: "config.exs  web/config ●", target: :buffer_list, key: "SPC ,"} =
-             file_segment(intent, state)
+    assert %{
+             text: "config.exs ●",
+             detail: "apps/web/config",
+             target: :buffer_list,
+             key: "SPC ,"
+           } = file_segment(intent, state)
 
     # Commit normal focus before exercising retirement: the earlier divergent
     # buffer selection is deliberate and tests only the modeline's subject.
@@ -140,7 +144,7 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
              web => identity("config.exs", "apps/web/config", "web/config")
            }
 
-    assert file_segment(intent, state).text == "config.exs  web/config ●"
+    assert shown(intent, state) == {"config.exs ●", "apps/web/config"}
   end
 
   test "outside-project local collisions keep only their suffix; remote and scratch labels stay separate",
@@ -269,7 +273,7 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
                buffer => identity("config.exs", directory, qualifier)
              }
 
-      assert file_segment(intent, focused).text == "config.exs  " <> qualifier
+      assert shown(intent, focused) == {"config.exs", directory}
     end
 
     assert {:ok, state} = BufferRegistry.close_if_clean(state, web)
@@ -310,7 +314,7 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
              api => identity("config.exs", "apps/api/config", "api/config")
            }
 
-    assert file_segment(intent, closed).text == "config.exs  api/config"
+    assert shown(intent, closed) == {"config.exs", "apps/api/config"}
 
     assert {_, %Window{content: {:agent_chat, ^id}}} =
              Windows.find_conversation(closed.workspace.windows, id)
@@ -335,7 +339,7 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
                     %BufferEvent{buffer: ^scratch, path: ^saved_path}} = saved
 
     {state, [{:render, _}]} = FileEventHandler.handle(state, saved)
-    assert file_segment(Intent.from_editor_state(state), state).text == "config.exs  api"
+    assert shown(Intent.from_editor_state(state), state) == {"config.exs", "api"}
 
     :ok = File.rename(saved_path, renamed_path)
     :ok = Buffer.retarget_path(scratch, renamed_path)
@@ -353,7 +357,7 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
                     %BufferEvent{buffer: ^scratch, path: ^saved_path}} = restored
 
     {state, [{:render, _}]} = FileEventHandler.handle(state, restored)
-    assert file_segment(Intent.from_editor_state(state), state).text == "config.exs  api"
+    assert shown(Intent.from_editor_state(state), state) == {"config.exs", "api"}
 
     :ok = GenServer.stop(scratch)
     assert_receive {:DOWN, _ref, :process, ^scratch, :normal}
@@ -383,7 +387,7 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
              first_pid => identity("config.exs", "api", "api")
            }
 
-    assert file_segment(intent, restored).text == "config.exs  api"
+    assert shown(intent, restored) == {"config.exs", "api"}
     assert {:ok, restored} = BufferRegistry.close_if_clean(restored, second_pid)
     assert {:ok, _closed} = BufferRegistry.close_if_clean(restored, first_pid)
   end
@@ -429,6 +433,13 @@ defmodule MingaEditor.RenderPipeline.FileIdentityTest do
   @spec identity(String.t(), String.t(), String.t()) :: map()
   defp identity(basename, directory, qualifier),
     do: %{basename: basename, directory: directory, qualifier: qualifier}
+
+  # The name and the folder drawn after it, which tells same-name files apart.
+  @spec shown(Intent.t(), EditorState.t()) :: {String.t(), String.t() | nil}
+  defp shown(intent, state) do
+    segment = file_segment(intent, state)
+    {segment.text, segment.detail}
+  end
 
   @spec file_segment(Intent.t(), EditorState.t()) :: Minga.RenderModel.UI.StatusBar.Segment.t()
   defp file_segment(intent, state) do

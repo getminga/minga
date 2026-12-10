@@ -345,7 +345,7 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
   end
 
   describe "gui_status_bar modeline encoding" do
-    test "format 3 segments include names, text, targets, drop ranks, states, keys and labels",
+    test "format 4 segments include names, text, targets, drop ranks, states, keys, labels, icons and details",
          _context do
       model = full_status_bar_model()
       binary = StatusBarEncoder.encode_command(model)
@@ -354,10 +354,11 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
       payload = extract_section_payload(sections_binary, section_count, 0x0B)
 
       assert payload ==
-               <<3::8, 1::16, 1::16, 4::8, "mode", 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01::8,
-                 6::16, "NORMAL", 0::16, 0::8, 0::8, 0::8, 0::16, 0::8, 0::16, 4::8, "file", 0xCC,
-                 0xCC, 0xCC, 0x00, 0x00, 0x00, 0::8, 7::16, "test.ex", 11::16, "buffer_list",
-                 2::8, 0x01::8, 1::8, 0::16, 5::8, "SPC ,", 7::16, "test.ex">>
+               <<4::8, 1::16, 1::16, 4::8, "mode", 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01::8,
+                 6::16, "NORMAL", 0::16, 0::8, 0::8, 0::8, 0::16, 0::8, 0::16, 0::8, 0::16, 4::8,
+                 "file", 0xCC, 0xCC, 0xCC, 0x00, 0x00, 0x00, 0::8, 7::16, "test.ex", 11::16,
+                 "buffer_list", 2::8, 0x01::8, 1::8, 0::16, 5::8, "SPC ,", 7::16, "test.ex", 4::8,
+                 "file", 3::16, "lib">>
     end
   end
 
@@ -926,7 +927,9 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
             compact: "",
             state: :working,
             key: "SPC ,",
-            label: "test.ex"
+            label: "test.ex",
+            icon: :file,
+            detail: "lib"
           }
         ]
       },

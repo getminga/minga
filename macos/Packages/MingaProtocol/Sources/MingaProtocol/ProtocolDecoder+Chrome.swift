@@ -555,7 +555,7 @@ func decodeGUIStatusBarCommand(data: Data, offset: Int, rest: Int) throws -> (Re
         case 0x0B: // ModelineSegments: format(1) + left_count(2) + right_count(2) + segments...
             guard sectionLen >= 5 else { throw ProtocolDecodeError.malformed }
             let version = data[sStart]
-            guard version == 3 else { break }
+            guard version == 4 else { break }
             modelineSegmentsPresent = true
             let leftCount = Int(try readU16(data, sStart + 1))
             let rightCount = Int(try readU16(data, sStart + 3))
@@ -1448,7 +1448,7 @@ private func legacyFileTreeState(treeFlags: UInt8) -> UInt8 {
     return 3
 }
 
-/// Decodes format 3 modeline segments: name, colours, attrs, text and target, then drop rank, flags (bit 0: has a compact form), state, compact text, key and label.
+/// Decodes format 4 modeline segments: name, colours, attrs, text and target, then drop rank, flags (bit 0: has a compact form), state, compact text, key and label, then the icon name and detail text.
 private func decodeStatusBarSegments(data: Data, pos: inout Int, count: Int, end: Int, version: UInt8) throws -> [Wire.StatusBarSegment] {
     var segments: [Wire.StatusBarSegment] = []
     try FrameDecodeAccounting.reserve(.arrayEntries, count)
@@ -1487,11 +1487,19 @@ private func decodeStatusBarSegments(data: Data, pos: inout Int, count: Int, end
         guard let key = try decodeUTF8(data[pos..<(pos + keyLen)]) else { throw ProtocolDecodeError.malformed }
         pos += keyLen
         let labelLen = Int(try readU16(data, pos)); pos += 2
-        guard pos + labelLen <= end else { throw ProtocolDecodeError.malformed }
+        guard pos + labelLen + 1 <= end else { throw ProtocolDecodeError.malformed }
         guard let label = try decodeUTF8(data[pos..<(pos + labelLen)]) else { throw ProtocolDecodeError.malformed }
         pos += labelLen
+        let iconLen = Int(data[pos]); pos += 1
+        guard pos + iconLen + 2 <= end else { throw ProtocolDecodeError.malformed }
+        guard let icon = try decodeUTF8(data[pos..<(pos + iconLen)]) else { throw ProtocolDecodeError.malformed }
+        pos += iconLen
+        let detailLen = Int(try readU16(data, pos)); pos += 2
+        guard pos + detailLen <= end else { throw ProtocolDecodeError.malformed }
+        guard let detail = try decodeUTF8(data[pos..<(pos + detailLen)]) else { throw ProtocolDecodeError.malformed }
+        pos += detailLen
         try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-        segments.append(Wire.StatusBarSegment(id: index, kind: kind, text: text, fgColor: fg, bgColor: bg, attrs: attrs, command: command, drop: drop, compact: hasCompact ? compact : nil, state: state, key: key, label: label))
+        segments.append(Wire.StatusBarSegment(id: index, kind: kind, text: text, fgColor: fg, bgColor: bg, attrs: attrs, command: command, drop: drop, compact: hasCompact ? compact : nil, state: state, key: key, label: label, icon: icon, detail: detail))
     }
 
     return segments

@@ -217,6 +217,7 @@ type StatusAgent struct {
 // StatusSegment is one modeline segment in the order the BEAM sends it.
 // Drop is its rank when the window narrows (0 never drops); a segment with HasCompact collapses to its state mark and Compact text at that rank instead of dropping.
 // State is a design-token state byte (0 for none), Key the key that does what a click does, and Label what the segment means, for hover text.
+// Icon names what the item is ("file", "branch", "error"), empty for none; Detail is secondary text drawn dimmer after Text, such as the file's folder.
 type StatusSegment struct {
 	Name       string
 	FG         uint32
@@ -230,6 +231,8 @@ type StatusSegment struct {
 	Compact    string
 	Key        string
 	Label      string
+	Icon       string
+	Detail     string
 }
 
 type Theme struct {

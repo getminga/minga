@@ -1169,7 +1169,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
             compact: "2/3",
             state: :needs_you,
             key: "SPC a l",
-            label: "2 agents need you"
+            label: "2 agents need you",
+            icon: :minga,
+            detail: "lib/café"
           }
         ],
         right: [
@@ -1388,7 +1390,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
               state: 0,
               compact: "",
               key: key,
-              label: ""
+              label: "",
+              icon: "",
+              detail: ""
             }
           ]
       end
@@ -1399,7 +1403,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
     [
       {Schema.section_id("gui_status_bar", "modeline"), "modeline",
        record([
-         {:format, u8(3)},
+         {:format, u8(4)},
          {nil, u16(length(left))},
          {nil, u16(length(right))},
          {:left_segments,
@@ -1438,7 +1442,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
       state: Map.fetch!(states, segment.state),
       compact: segment.compact || "",
       key: segment.key,
-      label: segment.label
+      label: segment.label,
+      icon: if(segment.icon, do: Atom.to_string(segment.icon), else: ""),
+      detail: segment.detail || ""
     }
   end
 

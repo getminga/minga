@@ -1122,6 +1122,14 @@ pub fn encode_modeline_segment(value: &ModelineSegment, out: &mut Vec<u8>) -> Re
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    match write_string8(out, &value.icon) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.detail) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 

@@ -637,7 +637,7 @@ public struct ContentView<EditorSurface: View>: View {
     }
 
     private func notificationCenterBottomInset(_ input: WindowOverlayHostInput) -> CGFloat {
-        let statusBarHeight: CGFloat = 24
+        let statusBarHeight = StatusBarView.height
         let panelHeight: CGFloat
 
         if let drawer = input.outputDrawerState.presentation {

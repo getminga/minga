@@ -16,6 +16,7 @@ defmodule MingaEditor.MCP.Connection do
           required(:identity) => Identity.t(),
           required(:editor) => pid(),
           required(:revoked_flag) => :atomics.atomics_ref(),
+          optional(:server) => pid(),
           optional(:diagnostics_server) => GenServer.server(),
           optional(:messages_buffer) => pid() | nil
         }
@@ -56,6 +57,7 @@ defmodule MingaEditor.MCP.Connection do
       {:ok, instance_id, token} ->
         if authenticate?(ctx.identity, instance_id, token) do
           send_hello_ok(socket, ctx.identity)
+          announce_client(ctx)
           request_loop(socket, ctx)
         else
           send_error(socket, nil, :authentication_failed)
@@ -65,6 +67,15 @@ defmodule MingaEditor.MCP.Connection do
         send_error(socket, nil, code)
     end
   end
+
+  # The server counts authenticated connections for the modeline ("MCP on · 1 client") until this process ends.
+  @spec announce_client(conn_ctx()) :: :ok
+  defp announce_client(%{server: server}) when is_pid(server) do
+    send(server, {:mcp_client_connected, self()})
+    :ok
+  end
+
+  defp announce_client(_ctx), do: :ok
 
   @spec request_loop(port(), conn_ctx()) :: :ok
   defp request_loop(socket, ctx) do

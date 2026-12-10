@@ -1292,8 +1292,12 @@ public enum Wire {
         public let state: SpineState?
         public let key: String
         public let label: String
+        /// The BEAM's name for what the item is ("file", "branch", "mcp"); the view picks the picture. Empty for none.
+        public let icon: String
+        /// Secondary text drawn after `text`, dimmer and smaller, such as the file's folder. Empty for none.
+        public let detail: String
 
-        public init(id: Int, kind: String = "custom", text: String, fgColor: UInt32, bgColor: UInt32, attrs: UInt8, command: String, drop: UInt8 = 0, compact: String? = nil, state: SpineState? = nil, key: String = "", label: String = "") {
+        public init(id: Int, kind: String = "custom", text: String, fgColor: UInt32, bgColor: UInt32, attrs: UInt8, command: String, drop: UInt8 = 0, compact: String? = nil, state: SpineState? = nil, key: String = "", label: String = "", icon: String = "", detail: String = "") {
             self.id = id
             self.kind = kind
             self.text = text
@@ -1306,6 +1310,8 @@ public enum Wire {
             self.state = state
             self.key = key
             self.label = label
+            self.icon = icon
+            self.detail = detail
         }
 
         public var isBold: Bool { attrs & 0x01 != 0 }

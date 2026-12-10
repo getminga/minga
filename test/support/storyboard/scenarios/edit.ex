@@ -126,7 +126,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
             &assert_visual(&1, "VISUAL", :chars, 5, {293, 25})
           ),
           Check.new(
-            "modeline segments in design order, position as line:col",
+            "modeline segments in design order, position as Ln and Col",
             &(&1
               |> assert_modeline_order([:mode, :file, :filetype, :position])
               |> assert_position_line_col())
@@ -241,7 +241,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
 
               assert %{target: :agent_tasks, compact: "1"} = facts.needs_you
 
-              assert %{text: "change 1/2", target: {:next_minga_change, _, _, _, _, _}} =
+              assert %{text: "Minga's edit 1 of 2", target: {:next_minga_change, _, _, _, _, _}} =
                        facts.change
 
               assert %{
@@ -401,12 +401,20 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
     assert %{drop: 0, target: :which_key_open} = facts.mode
     assert %{drop: 0, compact: "1", target: :agent_tasks} = facts.needs_you
     assert %{drop: 0, target: :buffer_list, compact: "project…icy.ex  search ●"} = facts.filename
-    assert facts.filename.label =~ "project_search_retry_timeout_policy.ex  search"
+    assert facts.filename.label =~ "lib/ledger/search/project_search_retry_timeout_policy.ex"
 
-    assert %{drop: 0, target: {:next_minga_change, _, _, _, _, _}, text: "change 1/1"} =
+    # The name first, then its folder as dimmer detail; the folder tells the two policy files apart.
+    assert %{
+             text: "project_search_retry_timeout_policy.ex ●",
+             detail: "lib/ledger/search",
+             icon: :file
+           } =
+             facts.filename
+
+    assert %{drop: 0, target: {:next_minga_change, _, _, _, _, _}, text: "Minga's edit 1 of 1"} =
              facts.change
 
-    assert %{drop: 4, text: "main +" <> _} = facts.git
+    assert %{drop: 4, text: "main", icon: :branch} = facts.git
     assert %{drop: 5, state: :working, compact: "2/3"} = facts.minga
     assert %{drop: 0, text: ^problem} = facts.problem
     assert %{drop: 2} = facts.filetype
@@ -488,7 +496,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
       nil ->
         true
 
-      %{text: "change 1/2"} ->
+      %{text: "Minga's edit 1 of 2"} ->
         Enum.any?(segments, fn segment ->
           match?(
             %{id: :minga, compact: "2/3", target: {:toggle_agent_conversation, "limits"}},

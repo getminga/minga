@@ -474,8 +474,9 @@ defmodule Minga.Config.OptionsTest do
       assert {:error, _msg} = Options.set(s, :mcp_server, :invalid_mode)
     end
 
-    test "default modeline_left_segments includes :mcp" do
-      assert :mcp in Options.default(:modeline_left_segments)
+    test "the MCP segment leads the default right cluster" do
+      assert [:mcp | _] = Options.default(:modeline_right_segments)
+      refute :mcp in Options.default(:modeline_left_segments)
     end
   end
 end

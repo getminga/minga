@@ -883,6 +883,14 @@ func DecodeModelineSegment(data []byte, offset int, windowEnd int) (ModelineSegm
 	if err != nil {
 		return ModelineSegment{}, offset, err
 	}
+	icon, pos, err := decodeString8Window(data, pos, windowEnd)
+	if err != nil {
+		return ModelineSegment{}, offset, err
+	}
+	detail, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return ModelineSegment{}, offset, err
+	}
 	return ModelineSegment{
 		Name:    name,
 		FG:      fg,
@@ -896,6 +904,8 @@ func DecodeModelineSegment(data []byte, offset int, windowEnd int) (ModelineSegm
 		Compact: compact,
 		Key:     key,
 		Label:   label,
+		Icon:    icon,
+		Detail:  detail,
 	}, pos, nil
 }
 

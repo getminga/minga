@@ -147,3 +147,18 @@ func TestModelineSegmentsSitOneModelineGapApart(t *testing.T) {
 		t.Fatalf("modeline segments should sit modelineSegmentGap apart (anatomy.md Modeline segments): %q", footer)
 	}
 }
+
+func TestModelineSegmentDrawsItsDetailAfterTheWordsExceptWhenCompact(t *testing.T) {
+	model := New(80, 24, nil)
+	file := protocol.StatusSegment{Name: "filename", Text: "server.ex", Icon: "file", Detail: "lib/minga/mcp", HasCompact: true, Compact: "server.ex"}
+	if got := ansi.Strip(model.renderModelineSegment(file, false)); got != "server.ex"+gap(modelineGlyphToWords)+"lib/minga/mcp" {
+		t.Fatalf("file segment should read its name, then its folder: %q", got)
+	}
+	if got := ansi.Strip(model.renderModelineSegment(file, true)); got != "server.ex" {
+		t.Fatalf("the compact form drops the folder: %q", got)
+	}
+	errors := protocol.StatusSegment{Name: "errors", Text: "2", Icon: "error"}
+	if got := ansi.Strip(model.renderModelineSegment(errors, false)); got != "E"+gap(modelineGlyphToWords)+"2" {
+		t.Fatalf("an error count reads its mark and count: %q", got)
+	}
+}

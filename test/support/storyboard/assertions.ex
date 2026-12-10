@@ -334,7 +334,7 @@ defmodule Minga.Test.Storyboard.Assertions do
     model
   end
 
-  @doc "Asserts the position segment reads `line:col`, in every mode (`docs/design/surfaces.md`)."
+  @doc "Asserts the position segment reads `Ln 240, Col 31`, in every mode (`docs/design/surfaces.md`)."
   @spec assert_position_line_col(Model.t()) :: Model.t()
   def assert_position_line_col(%Model{} = model) do
     case Enum.find(Model.modeline_segments(model), &(&1.id == :position)) do
@@ -342,8 +342,8 @@ defmodule Minga.Test.Storyboard.Assertions do
         flunk("no position segment in #{inspect(model.modeline)}")
 
       segment ->
-        assert segment.text =~ ~r/^\d+:\d+$/,
-               "position reads #{inspect(segment.text)}, not line:col"
+        assert segment.text =~ ~r/^Ln \d+, Col \d+$/,
+               "position reads #{inspect(segment.text)}, not Ln line, Col col"
     end
 
     model
