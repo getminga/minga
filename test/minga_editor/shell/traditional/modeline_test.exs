@@ -580,7 +580,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
         |> Map.merge(%{mcp_mode: :read_only, mcp_control?: true})
         |> Modeline.gui_segments(@theme)
 
-      assert %Segment{id: :mcp, text: "MCP control", icon: :mcp} = List.last(left)
+      assert [%Segment{id: :mcp, text: "MCP control", icon: :mcp} | _] = Enum.reverse(left)
       refute Enum.any?(right, &(&1.id == :mcp))
     end
 

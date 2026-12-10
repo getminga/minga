@@ -767,7 +767,8 @@ defmodule MingaEditor.StatusBar.Data do
         _unique_or_unresolved -> ""
       end
 
-    # The modeline shows the name, then its folder: the project-relative directory, or the distinguishing suffix outside the project.
+    # The modeline shows the name, then its folder.
+    # The folder is the project-relative directory, or the distinguishing suffix outside the project.
     folder =
       case identity do
         %{directory: directory} when directory != "" -> directory

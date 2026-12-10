@@ -185,7 +185,8 @@ defmodule MingaEditor.MCP.Server do
     {:stop, {:shutdown, {:editor_down, reason}}, next_state}
   end
 
-  # An authenticated connection: the server counts it until its process ends, and tells the editor the count for the modeline.
+  # An authenticated connection: the server counts it until its process ends.
+  # It tells the editor the count for the modeline.
   def handle_info({:mcp_client_connected, pid}, %__MODULE__{status: :active} = state)
       when is_pid(pid) do
     clients = Map.put(state.clients, Process.monitor(pid), pid)
