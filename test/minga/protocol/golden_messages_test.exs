@@ -39,7 +39,7 @@ defmodule Minga.Protocol.GoldenMessagesTest do
     end
   end
 
-  # The BEAM keeps the cursorline in a gui_window_content section and never sends gui_cursorline, so no encoder writes bytes for it.
+  # The BEAM never sends gui_cursorline; the cursorline travels in gui_window_content.
   @never_sent ["gui_cursorline"]
 
   test "every beam_to_frontend opcode the BEAM sends has a fixture", %{inbound: inbound} do
