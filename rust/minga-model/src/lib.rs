@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod connection;
 #[rustfmt::skip]
 #[path = "generated/design_tokens.rs"]
 pub mod design_tokens;
