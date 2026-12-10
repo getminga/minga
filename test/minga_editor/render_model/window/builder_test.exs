@@ -157,7 +157,7 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
   end
 
   # A window fold header ends with its capsule when it has no closer.
-  defp last_span(%Row{spans: spans}), do: List.last(spans)
+  defp last_span(%Row{spans: spans}), do: Enum.at(spans, -1)
 
   defp has_span?(%Row{spans: spans}, start_col, end_col) do
     Enum.any?(spans, fn span ->
@@ -872,13 +872,13 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
         assert short.text == "é"
         assert empty.text == ""
         assert [%{start_col: 0, end_col: ^width, bg: ^bg}] = empty.spans
-        assert %{start_col: 1, end_col: ^width, fg: 0, bg: ^bg} = List.last(short.spans)
+        assert %{start_col: 1, end_col: ^width, fg: 0, bg: ^bg} = Enum.at(short.spans, -1)
 
         assert Enum.all?(Enum.drop(rest, -1), fn row ->
-                 Enum.all?(row.spans, &(&1.bg == bg)) and List.last(row.spans).end_col == width
+                 Enum.all?(row.spans, &(&1.bg == bg)) and Enum.at(row.spans, -1).end_col == width
                end)
 
-        refute Enum.any?(List.last(rest).spans, &(&1.bg == bg))
+        refute Enum.any?(Enum.at(rest, -1).spans, &(&1.bg == bg))
       end
 
       assert Enum.any?(initial.rows, &(&1.row_type == :wrap_continuation))

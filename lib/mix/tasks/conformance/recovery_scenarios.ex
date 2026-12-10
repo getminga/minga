@@ -84,7 +84,7 @@ defmodule Mix.Tasks.Conformance.RecoveryScenarios do
       warm_ack = Driver.acknowledge(driver, warm)
       before = warm["expect"]["window_rows"]
       3 = map_size(before)
-      true = Enum.all?(before, fn {_id, rows} -> length(rows) == 64 end)
+      true = Enum.all?(before, fn {_id, rows} -> Enum.count(rows) == 64 end)
 
       :ok = GenServer.call(driver.editor, {:api_execute_command, :window_close})
       closed = Driver.render(driver, 22)

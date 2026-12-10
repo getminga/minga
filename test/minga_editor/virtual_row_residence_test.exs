@@ -274,7 +274,7 @@ defmodule MingaEditor.VirtualRowResidenceTest do
       ctx = start_decorated([{:fold, 8, 9}], 10)
       buffer = active_buffer(ctx)
       # The store keeps the row of the line the fold hides.
-      assert length(frontend_window(ctx).rows) == 10
+      assert Enum.count(frontend_window(ctx).rows) == 10
 
       # Deleting line 7 leaves the fold on lines 8 and 9 of a 9-line document: `Decorations.adjust_fold_lines/5`
       # treats an edit that ends at the fold's first line as one inside it, so it moves neither end.
@@ -287,7 +287,7 @@ defmodule MingaEditor.VirtualRowResidenceTest do
       # The fold hides no line the document has, so every line has its own row.
       assert frontend_window(ctx).sequential_rows
       assert held_lines(ctx) == 9
-      assert length(frontend_window(ctx).rows) == 9
+      assert Enum.count(frontend_window(ctx).rows) == 9
       assert ctx |> screen_row(8) |> strip_number() == "line 9"
 
       send_keys_sync(ctx, "ggiX<Esc>")
@@ -301,7 +301,7 @@ defmodule MingaEditor.VirtualRowResidenceTest do
       assert frontend_window(ctx).sequential_rows
       assert held_lines(ctx) == 10
       # Every line keeps its row, and the header stands for its own line only.
-      assert length(frontend_window(ctx).rows) == 10
+      assert Enum.count(frontend_window(ctx).rows) == 10
 
       assert [%{source_lines: 1}] =
                Enum.filter(frontend_window(ctx).rows, &(&1.row_type == :fold_start))
@@ -458,7 +458,7 @@ defmodule MingaEditor.VirtualRowResidenceTest do
         top.()
       end
 
-    assert back == tl(Enum.reverse(tops)) ++ ["lens two"]
+    assert back == List.insert_at(tl(Enum.reverse(tops)), -1, "lens two")
     assert screen_rows(ctx) == start
   end
 

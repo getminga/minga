@@ -611,7 +611,7 @@ defmodule Minga.Test.HeadlessPort do
     do: apply_commit_frame(state, input_seq)
 
   defp apply_command(command, %{transaction: tx} = state) when not is_nil(tx) do
-    %{state | transaction: %{tx | commands: tx.commands ++ [command]}}
+    %{state | transaction: %{tx | commands: List.insert_at(tx.commands, -1, command)}}
   end
 
   defp apply_command(<<@op_gui_window_content, _rest::binary>> = binary, state) do

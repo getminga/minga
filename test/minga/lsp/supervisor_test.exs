@@ -117,7 +117,7 @@ defmodule Minga.LSP.SupervisorTest do
       for mode <- [:reject, :malformed, :stall] do
         root = Path.join(dir, Atom.to_string(mode))
         File.mkdir_p!(root)
-        failing = %{config | args: config.args ++ ["--#{mode}-initialize"]}
+        failing = %{config | args: List.insert_at(config.args, -1, "--#{mode}-initialize")}
         {:ok, client} = LSPSupervisor.ensure_client(sup, failing, root, events_registry: events)
         {mode, root, client}
       end

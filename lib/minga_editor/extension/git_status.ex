@@ -29,6 +29,8 @@ defmodule MingaEditor.Extension.GitStatus do
 
   @doc "Opens, focuses, or closes Git Status. Does nothing when the surface is unavailable."
   @spec toggle(EditorAPI.state()) :: EditorAPI.state()
+  # Extension-facing SDK function, called by minga_git_extended and the SDK contract, so it stays public.
+  # credo:disable-for-next-line Minga.Credo.NoDelegateInEditorCheck
   defdelegate toggle(state), to: SidebarWorkflow, as: :toggle_git_status
 
   @doc """
@@ -38,5 +40,7 @@ defmodule MingaEditor.Extension.GitStatus do
   notice in the returned state when Git Status cannot provide a commit target.
   """
   @spec prepare_commit(EditorAPI.state()) :: {EditorAPI.state(), commit_target()}
+  # Extension-facing SDK function, called by minga_git_extended and the SDK contract, so it stays public.
+  # credo:disable-for-next-line Minga.Credo.NoDelegateInEditorCheck
   defdelegate prepare_commit(state), to: SidebarWorkflow, as: :prepare_git_commit
 end

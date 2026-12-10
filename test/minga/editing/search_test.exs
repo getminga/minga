@@ -248,7 +248,7 @@ defmodule Minga.Editing.SearchTest do
       words = [word, "x" <> word, word <> "字", word, word]
 
       {pieces, {_, cols}} =
-        Enum.zip(words, separators ++ [""])
+        Enum.zip(words, List.insert_at(separators, -1, ""))
         |> Enum.map_reduce({0, []}, fn {run, separator}, {col, starts} ->
           starts = if run == word, do: [col | starts], else: starts
           piece = run <> separator

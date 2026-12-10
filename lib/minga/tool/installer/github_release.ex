@@ -330,7 +330,7 @@ defmodule Minga.Tool.Installer.GitHubRelease do
     header_args =
       Enum.flat_map(headers, fn {k, v} -> ["-H", "#{k}: #{v}"] end)
 
-    args = ["-fsSL" | Installer.curl_timeout_args()] ++ header_args ++ [url]
+    args = ["-fsSL" | Installer.curl_timeout_args()] ++ List.insert_at(header_args, -1, url)
 
     case System.cmd("curl", args, stderr_to_stdout: true) do
       {body, 0} ->

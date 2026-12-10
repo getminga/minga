@@ -12,5 +12,5 @@ defmodule MingaEditor.StatusBar.Data.Agent do
         }
 
   @enforce_keys [:model_name, :session_status, :message_count]
-  defstruct @enforce_keys ++ [queue_focused?: false]
+  defstruct List.insert_at(@enforce_keys, -1, {:queue_focused?, false})
 end

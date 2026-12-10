@@ -236,7 +236,7 @@ defmodule MingaEditor.RenderPipeline.ScrollTest do
       assert at_bottom.workspace.windows.map[id].pinned
       {scrolls, input, _layout} = run_through_scroll(at_bottom)
       {[%{models: [model]}], nil, _input} = Content.build_content(input, scrolls)
-      assert %{row_type: :block} = List.last(model.rows)
+      assert %{row_type: :block} = Enum.at(model.rows, -1)
 
       reversed = Mouse.handle_scroll_batch(at_bottom, id, -1, :up)
       {scrolls, input, _layout} = run_through_scroll(reversed)

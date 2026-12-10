@@ -157,7 +157,7 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
 
   defp next_steps(widen, pattern, flags, _query, root) do
     for {flag, label, key} <- widen do
-      query = pattern <> " -- " <> Enum.join(flags ++ [flag], " ")
+      query = pattern <> " -- " <> Enum.join(List.insert_at(flags, -1, flag), " ")
       Empty.row({:search, query, root}, label, key)
     end
   end

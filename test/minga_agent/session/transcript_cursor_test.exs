@@ -530,16 +530,16 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
   end
 
   defp model_transition(source, model, 0, _index, text),
-    do: {Transcript.append(source, {:user, text}), model ++ [{:user, text}]}
+    do: {Transcript.append(source, {:user, text}), List.insert_at(model, -1, {:user, text})}
 
   defp model_transition(source, model, 1, _index, text) do
     expected =
-      case List.last(model) do
+      case Enum.at(model, -1) do
         {:assistant, previous} ->
           List.update_at(model, -1, fn _ -> {:assistant, previous <> text} end)
 
         _ ->
-          model ++ [{:assistant, text}]
+          List.insert_at(model, -1, {:assistant, text})
       end
 
     {Transcript.append_stream_tail(source, :assistant, [text]), expected}

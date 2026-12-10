@@ -45,7 +45,10 @@ defmodule MingaAgent.Session.PrefixTest do
   defp completed(prefix) do
     {:ok, :applied, initial} = Continuation.change_prefix(Continuation.new(), prefix)
     {:ok, request, active} = Continuation.begin_request(initial, "request-1", 1, "first")
-    outcome = Outcome.new(request, request.messages ++ [Context.assistant("answer")])
+
+    outcome =
+      Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant("answer")))
+
     {:ok, continuation} = Continuation.complete(active, outcome, 2)
     {request, continuation}
   end
@@ -127,7 +130,12 @@ defmodule MingaAgent.Session.PrefixTest do
         changed
       )
 
-    wrong = Outcome.new(wrong_request, request.messages ++ [Context.assistant("answer")])
+    wrong =
+      Outcome.new(
+        wrong_request,
+        List.insert_at(request.messages, -1, Context.assistant("answer"))
+      )
+
     assert {:error, :stale_outcome} = Continuation.complete(active, wrong, 2)
     assert active.active_request == request
   end
@@ -142,7 +150,7 @@ defmodule MingaAgent.Session.PrefixTest do
              Continuation.change_prefix(idle, changed)
 
     assert transition.actions == [:cancel_retain, :new_session]
-    assert idle.messages == request.messages ++ [Context.assistant("answer")]
+    assert idle.messages == List.insert_at(request.messages, -1, Context.assistant("answer"))
     assert map_size(idle.prefixes.epochs) == 1
 
     {:ok, next, active} = Continuation.begin_request(idle, "request-2", 3, "inspect again")
@@ -153,9 +161,14 @@ defmodule MingaAgent.Session.PrefixTest do
     }
 
     {:ok, _checkpoint, checkpointed} =
-      Continuation.checkpoint_tool_group(active, next.request_id, next.messages ++ [assistant], [
-        %{tool_call_id: "call", name: "inspect", arguments: %{}}
-      ])
+      Continuation.checkpoint_tool_group(
+        active,
+        next.request_id,
+        List.insert_at(next.messages, -1, assistant),
+        [
+          %{tool_call_id: "call", name: "inspect", arguments: %{}}
+        ]
+      )
 
     assert {:error, :request_active} = Continuation.change_prefix(checkpointed, changed)
     assert {:error, :request_active} = Continuation.change_model_prefix(checkpointed, changed)
@@ -224,7 +237,7 @@ defmodule MingaAgent.Session.PrefixTest do
 
     assert request.epoch_id == captured.epoch_id
     assert request.prefix == captured
-    assert request.messages == history.messages ++ [Context.user("second")]
+    assert request.messages == List.insert_at(history.messages, -1, Context.user("second"))
     assert {:error, :request_active} = Continuation.change_prefix(active, current)
 
     changed_authentication =
@@ -325,7 +338,7 @@ defmodule MingaAgent.Session.PrefixTest do
     {:ok, next, _active} =
       Continuation.begin_request(compacted, "after-compaction", 3, "continue")
 
-    assert next.messages == window ++ [Context.user("continue")]
+    assert next.messages == List.insert_at(window, -1, Context.user("continue"))
     assert next.epoch_id == prefix.epoch_id
     assert next.prefix.instructions == prefix.instructions
     assert hd(compacted.boundaries).epoch_id == prefix.epoch_id
@@ -647,7 +660,9 @@ defmodule MingaAgent.Session.PrefixTest do
         {:ok, request, active} =
           Continuation.begin_request(history, "request-#{turn}", turn * 2, "next")
 
-        outcome = Outcome.new(request, request.messages ++ [Context.assistant("answer")])
+        outcome =
+          Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant("answer")))
+
         {:ok, completed} = Continuation.complete(active, outcome, turn * 2 + 1)
         completed
       end)
@@ -681,7 +696,7 @@ defmodule MingaAgent.Session.PrefixTest do
              Continuation.begin_request(reopened, "after-switch", 3, "continue")
 
     assert next.prefix == target
-    assert next.messages == switched.messages ++ [Context.user("continue")]
+    assert next.messages == List.insert_at(switched.messages, -1, Context.user("continue"))
     assert {:ok, historical} = Continuation.switch_branch(reopened, "original")
     assert historical.messages == history.messages
     assert historical.prefixes.selected == first.epoch_id
@@ -695,7 +710,7 @@ defmodule MingaAgent.Session.PrefixTest do
     {_request, history} = completed(first)
     {:ok, request, active} = Continuation.begin_request(history, "thinking-only", 3, "think")
     thinking = %Message{role: :assistant, content: [ContentPart.thinking("private reasoning")]}
-    outcome = Outcome.new(request, request.messages ++ [thinking])
+    outcome = Outcome.new(request, List.insert_at(request.messages, -1, thinking))
     {:ok, completed} = Continuation.complete(active, outcome, 4)
 
     assert {:ok, :applied, switched} =
@@ -704,7 +719,7 @@ defmodule MingaAgent.Session.PrefixTest do
     assert {:ok, restored} = switched |> ContinuationCodec.encode() |> ContinuationCodec.decode()
     # The stored history is not rewritten; the next request converts it for its model.
     assert {:ok, branch} = Continuation.branch_at(restored, "thinking", 4)
-    assert List.last(branch.messages) == thinking
+    assert Enum.at(branch.messages, -1) == thinking
   end
 
   test "file references cannot inherit a replacement key or account through model selection" do
@@ -716,7 +731,7 @@ defmodule MingaAgent.Session.PrefixTest do
     {:ok, history} =
       Continuation.complete(
         active,
-        Outcome.new(request, request.messages ++ [Context.assistant("read")]),
+        Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant("read"))),
         2
       )
 

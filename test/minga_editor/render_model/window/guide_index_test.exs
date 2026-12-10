@@ -7,7 +7,8 @@ defmodule MingaEditor.RenderModel.Window.GuideIndexTest do
 
   test "blank continuity updates as one compressed range without visiting the blank suffix" do
     entries =
-      [entry(0, "root")] ++ Enum.map(1..10_000, &entry(&1, "")) ++ [entry(10_001, "    leaf")]
+      [entry(0, "root")] ++
+        List.insert_at(Enum.map(1..10_000, &entry(&1, "")), -1, entry(10_001, "    leaf"))
 
     index = GuideIndex.build(entries, 2)
 

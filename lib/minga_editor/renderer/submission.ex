@@ -27,7 +27,7 @@ defmodule MingaEditor.Renderer.Submission do
     :removed_semantic_tokens,
     :transcript
   ]
-  defstruct @enforce_keys ++ [peek_transcript: nil]
+  defstruct List.insert_at(@enforce_keys, -1, {:peek_transcript, nil})
 
   @opaque t :: %__MODULE__{
             intent: Intent.t(),

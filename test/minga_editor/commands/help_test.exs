@@ -126,7 +126,7 @@ defmodule MingaEditor.Commands.HelpTest do
           binding_columns(row)
         end
 
-      assert length(rows) == 2
+      assert Enum.count(rows) == 2
       assert rows == expected
     end
 
@@ -202,7 +202,7 @@ defmodule MingaEditor.Commands.HelpTest do
                "SPC m t t    test_file         Run this test file *user*"
              ]
 
-      assert {"Text objects", [inner_word, around_word | _]} = List.last(sections)
+      assert {"Text objects", [inner_word, around_word | _]} = Enum.at(sections, -1)
       assert binding_columns(inner_word) == ["iw", "text_object_inner_word", "Inner word"]
       assert binding_columns(around_word) == ["aw", "text_object_around_word", "Around word"]
       assert String.ends_with?(content, "\n")

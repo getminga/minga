@@ -81,7 +81,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
                    Continuation.begin_request(initial, "historical-request", user_id, "first")
 
           outcome = Outcome.new(request, saved.continuation.messages)
-          boundary = List.last(saved.continuation.boundaries)
+          boundary = Enum.at(saved.continuation.boundaries, -1)
 
           assert {:ok, historical} =
                    Continuation.complete(active, outcome, boundary.transcript_id)
@@ -197,7 +197,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     assert_receive {:transport_request, 2, messages, _options}
 
-    assert %ReqLLM.Message{role: :user, content: [%{text: "steer now"}]} = List.last(messages)
+    assert %ReqLLM.Message{role: :user, content: [%{text: "steer now"}]} = Enum.at(messages, -1)
 
     # The steering message left the queue in the middle of the turn: its viewers are told.
     assert_receive {:agent_event, ^session, :queues_recalled}
@@ -399,10 +399,13 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     resolver_opts =
       context.resolver_opts
-      |> Keyword.update!(:models, &(&1 ++ [router_model]))
+      |> Keyword.update!(:models, &List.insert_at(&1, -1, router_model))
       |> Keyword.update!(
         :providers,
-        &(&1 ++ [%{id: :openrouter, runtime: %{"base_url" => "https://openrouter.ai/api/v1"}}])
+        &List.insert_at(&1, -1, %{
+          id: :openrouter,
+          runtime: %{"base_url" => "https://openrouter.ai/api/v1"}
+        })
       )
 
     context = %{context | credential_opts: credential_opts, resolver_opts: resolver_opts}
@@ -706,10 +709,13 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     resolver_opts =
       context.resolver_opts
-      |> Keyword.update!(:models, &(&1 ++ [anthropic]))
+      |> Keyword.update!(:models, &List.insert_at(&1, -1, anthropic))
       |> Keyword.update!(
         :providers,
-        &(&1 ++ [%{id: :anthropic, runtime: %{"base_url" => "https://api.anthropic.com"}}])
+        &List.insert_at(&1, -1, %{
+          id: :anthropic,
+          runtime: %{"base_url" => "https://api.anthropic.com"}
+        })
       )
 
     credential_opts =
@@ -820,7 +826,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
              Enum.any?(message.content, &(&1.type == :thinking))
            end)
 
-    assert List.last(messages) == ReqLLM.Context.user("continue on the selected model")
+    assert Enum.at(messages, -1) == ReqLLM.Context.user("continue on the selected model")
     assert File.read!(target(context)) == "written\n"
 
     assert {:error, {:portable_context_transition_required, _}} =
@@ -1112,7 +1118,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
              %{type: :text, text: buffer_snapshot},
              %{type: :text, text: selection_snapshot}
            ] =
-             List.last(messages).content
+             Enum.at(messages, -1).content
 
     assert diagnostic_snapshot == "\n\nDiagnostics snapshot: example.ex\n" <> diagnostic_text
     assert file_snapshot == "\n\nFile snapshot: example.ex\n" <> saved_text
@@ -1147,7 +1153,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       "\n\nFile snapshot: b.ex\ncaptured second\n"
     ]
 
-    assert Enum.map(List.last(messages).content, & &1.text) == expected
+    assert Enum.map(Enum.at(messages, -1).content, & &1.text) == expected
     assert_receive {:wire_request, 1, wire}
     user = Enum.find(wire["input"], &(&1["role"] == "user"))
     assert Enum.map(user["content"], & &1["text"]) == expected
@@ -1329,7 +1335,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       "\n\nBuffer snapshot: b\nsecond snapshot"
     ]
 
-    assert Enum.map(List.last(messages).content, & &1.text) == expected
+    assert Enum.map(Enum.at(messages, -1).content, & &1.text) == expected
     assert_receive {:wire_request, 1, wire}
     user = Enum.find(wire["input"], &(&1["role"] == "user"))
     assert Enum.map(user["content"], & &1["text"]) == expected
@@ -1729,7 +1735,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, original} =
              SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
 
-    assistant = List.last(original.continuation.messages)
+    assistant = Enum.at(original.continuation.messages, -1)
 
     assert [
              %ReqLLM.Message.ReasoningDetails{

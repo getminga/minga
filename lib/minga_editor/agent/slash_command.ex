@@ -1444,7 +1444,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     :exit, _reason -> {:error, "The agent session did not answer."}
   end
 
-  @doc "The breakdown `/context` shows: the total against the window, its reported and estimated parts, and the compaction threshold."
+  @doc "Formats `/context` output: the total against the window, its reported and estimated parts, and the compaction threshold."
   @spec context_report(Session.context_usage()) :: String.t()
   def context_report(usage) do
     total =

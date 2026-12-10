@@ -20,7 +20,7 @@ defmodule MingaEditor.RenderModel.UI.LeaderMenuBuilder do
     node
     |> WhichKeyBuilder.ordered(Enum.join(prefix, " "))
     |> Enum.flat_map(fn {section, %Binding{} = binding} ->
-      path = prefix ++ [binding.key]
+      path = List.insert_at(prefix, -1, binding.key)
       [item(binding, section, path) | children(node, binding, path)]
     end)
   end

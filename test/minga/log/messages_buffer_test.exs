@@ -157,10 +157,10 @@ defmodule Minga.Log.MessagesBufferTest do
 
       content = Buffer.content(buf)
       lines = content |> String.split("\n", trim: true)
-      assert length(lines) == 10
+      assert Enum.count(lines) == 10
       # Oldest lines dropped; newest retained in order
       assert hd(lines) == "line 6"
-      assert List.last(lines) == "line 15"
+      assert Enum.at(lines, -1) == "line 15"
     end
 
     test "newest entries are in exact order", %{buf: buf} do
@@ -183,7 +183,7 @@ defmodule Minga.Log.MessagesBufferTest do
       assert byte_size(content) <= 55
       # At most 5 full lines (5 * 11 = 55 bytes)
       lines = String.split(content, "\n", trim: true)
-      assert length(lines) <= 5
+      assert Enum.count(lines) <= 5
     end
 
     test "byte limit takes precedence when it is more restrictive than line limit", %{buf: buf} do

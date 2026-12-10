@@ -361,7 +361,7 @@ defmodule MingaEditor.NativeIPC.OperationLedger do
     ledger = expire_terminal(ledger, now_ms)
     # The history is bounded to 128 entries and expires oldest-first.
     # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
-    order = ledger.terminal_order ++ [receipt.operation_id]
+    order = List.insert_at(ledger.terminal_order, -1, receipt.operation_id)
     terminal = Map.put(ledger.terminal, receipt.operation_id, receipt)
     trim_terminal(%{ledger | terminal: terminal, terminal_order: order})
   end

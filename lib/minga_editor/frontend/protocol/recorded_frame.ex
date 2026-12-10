@@ -14,7 +14,7 @@ defmodule MingaEditor.Frontend.Protocol.RecordedFrame do
 
     :ok = FrameTransaction.validate(commands)
     [<<0x10, seq::32, base::32, generation::32>> | _] = commands
-    <<0x11, ^seq::32, _input_seq::32>> = List.last(commands)
+    <<0x11, ^seq::32, _input_seq::32>> = Enum.at(commands, -1)
 
     windows =
       Enum.flat_map(commands, fn

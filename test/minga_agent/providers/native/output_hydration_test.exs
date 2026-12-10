@@ -49,7 +49,7 @@ defmodule MingaAgent.Providers.Native.OutputHydrationTest do
 
     wire = request |> Req.Steps.encode_body() |> Map.fetch!(:body) |> IO.iodata_to_binary()
     encoded = JSON.decode!(wire)
-    results = List.last(encoded["messages"])["content"]
+    results = Enum.at(encoded["messages"], -1)["content"]
 
     assert Enum.map(results, & &1["tool_use_id"]) == ["call-first", "call-second"]
 

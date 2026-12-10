@@ -65,7 +65,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     assert Session.session_id(first_session) == first
     assert {:user, "second conversation"} in Session.messages(second_session)
 
-    assert length(
+    assert Enum.count(
              MingaAgent.SessionManager.list_sessions(second_open.agent_connection.session_manager)
            ) == 2
   end

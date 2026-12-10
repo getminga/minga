@@ -747,7 +747,7 @@ defmodule MingaAgent.Session.TurnExecution do
           {:ok, t()} | {:error, queue_place_error()}
   defp insert_placed(execution, kind, entry, :end) do
     field = queue_field(kind)
-    {:ok, %{execution | field => Map.fetch!(execution, field) ++ [entry]}}
+    {:ok, %{execution | field => List.insert_at(Map.fetch!(execution, field), -1, entry)}}
   end
 
   defp insert_placed(execution, kind, entry, {side, {anchor_id, revision}})

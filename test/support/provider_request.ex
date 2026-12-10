@@ -25,7 +25,7 @@ defmodule Minga.Test.ProviderRequest do
 
   @spec complete(pid(), Request.t(), String.t(), Event.token_usage() | nil) :: :ok
   def complete(subscriber, request, text, usage \\ nil) do
-    messages = request.messages ++ [Context.assistant(text)]
+    messages = List.insert_at(request.messages, -1, Context.assistant(text))
 
     emit(subscriber, request, %Event.AgentEnd{
       usage: usage,

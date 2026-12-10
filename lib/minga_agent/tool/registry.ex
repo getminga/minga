@@ -211,7 +211,7 @@ defmodule MingaAgent.Tool.Registry do
   defp req_callback({module, function}), do: fn args -> apply(module, function, [args]) end
 
   defp req_callback({module, function, extra}),
-    do: fn args -> apply(module, function, extra ++ [args]) end
+    do: fn args -> apply(module, function, List.insert_at(extra, -1, args)) end
 
   @spec canonical_metadata(String.t()) :: map()
   defp canonical_metadata(name) do

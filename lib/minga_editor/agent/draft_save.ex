@@ -303,7 +303,7 @@ defmodule MingaEditor.Agent.DraftSave do
   @spec hold_press(t(), held_press()) :: {:ok, t()} | :pending
   def hold_press(%__MODULE__{} = save, press) do
     if holds?(save, elem(press, 0)),
-      do: {:ok, %{save | held_presses: save.held_presses ++ [press]}},
+      do: {:ok, %{save | held_presses: List.insert_at(save.held_presses, -1, press)}},
       else: :pending
   end
 
@@ -321,7 +321,7 @@ defmodule MingaEditor.Agent.DraftSave do
   """
   @spec hold_resolving(t(), held_press()) :: t()
   def hold_resolving(%__MODULE__{held_presses: presses} = save, press),
-    do: %{save | held_presses: presses ++ [press]}
+    do: %{save | held_presses: List.insert_at(presses, -1, press)}
 
   @doc "Gives a press its resolved content, or removes it with `:failed`. `:stale` when no press waits on `ref`."
   @spec resolved(t(), reference(), {:ok, TurnExecution.content()} | :failed) ::

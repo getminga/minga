@@ -30,7 +30,7 @@ defmodule MingaEditor.UI.NotificationCenter do
           |> Notification.with_created_at(existing.created_at)
           |> Notification.with_updated_at(notification.updated_at || notification.created_at)
 
-        %{center | items: prefix ++ [updated] ++ suffix}
+        %{center | items: List.insert_at(prefix, -1, updated) ++ suffix}
 
       {_all, []} ->
         %{center | items: Enum.concat(items, [notification])}

@@ -108,8 +108,13 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
     tasks = start_supervised!(Task.Supervisor)
     hold_catalog_load(tasks)
     previous = Application.get_env(:minga, :agent_catalog_preload)
+
+    # Catalog load reads global Application and persistent-term state; restored on exit.
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     Application.put_env(:minga, :agent_catalog_preload, true)
 
+    # Catalog load reads global Application and persistent-term state; restored on exit.
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     on_exit(fn -> Application.put_env(:minga, :agent_catalog_preload, previous) end)
 
     options = start_supervised!({Minga.Config.Options, name: nil})
@@ -232,6 +237,8 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
         %{state | loader: original.loader, task_supervisor: original.task_supervisor}
       end)
 
+      # Catalog load reads global Application and persistent-term state; restored on exit.
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
       if saved, do: :persistent_term.put(:llm_db_store, saved), else: Catalog.clear!()
     end)
 

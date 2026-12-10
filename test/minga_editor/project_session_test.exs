@@ -340,7 +340,7 @@ defmodule MingaEditor.ProjectSessionTest do
       save_source_and_conversation(ctx, %Pane{session_id: id, server_name: "absent test server"})
 
     editor = open_project(ctx)
-    state = wait_until(editor, &(length(&1.workspace.buffers.list) == 1))
+    state = wait_until(editor, &(Enum.count(&1.workspace.buffers.list) == 1))
 
     assert :error = Conversations.fetch(state, id)
     assert is_nil(Conversations.focused_id(state))

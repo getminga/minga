@@ -132,7 +132,7 @@ defmodule MingaEditor.RenderModel.Window.FoldSummary do
   def append(composed, spans, colors, nil) do
     prefix = composed <> " "
     {capsule_span, _capsule_end} = capsule(prefix, colors)
-    {prefix <> @capsule, spans ++ [capsule_span]}
+    {prefix <> @capsule, List.insert_at(spans, -1, capsule_span)}
   end
 
   def append(composed, spans, colors, {word, word_spans}) do
@@ -200,7 +200,7 @@ defmodule MingaEditor.RenderModel.Window.FoldSummary do
         nil
 
       matches ->
-        {position, _length} = List.last(matches)
+        {position, _length} = Enum.at(matches, -1)
         Unicode.display_width(binary_part(text, 0, position))
     end
   end

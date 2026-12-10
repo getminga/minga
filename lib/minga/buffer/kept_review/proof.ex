@@ -256,7 +256,7 @@ defmodule Minga.Buffer.KeptReview.Proof do
         [] -> size
       end
 
-    left_shift = List.last(reversed).point - start
+    left_shift = Enum.at(reversed, -1).point - start
     last = hd(reversed)
     right_shift = last.point + byte_size(last.new) - stop
     low = max(previous, start - @anchor_context)
@@ -264,8 +264,8 @@ defmodule Minga.Buffer.KeptReview.Proof do
     left = for offset <- (start - 1)..low//-1, do: {offset, left_shift + offset}
     right = for offset <- stop..(high - 1)//1, do: {offset, right_shift + offset}
 
-    {if(low == 0, do: left ++ [:bof], else: left),
-     if(high == size, do: right ++ [:eof], else: right)}
+    {if(low == 0, do: List.insert_at(left, -1, :bof), else: left),
+     if(high == size, do: List.insert_at(right, -1, :eof), else: right)}
   end
 
   @spec replacement_probes([replacement()]) ::

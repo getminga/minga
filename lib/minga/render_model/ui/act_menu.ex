@@ -21,7 +21,7 @@ defmodule Minga.RenderModel.UI.ActMenu do
   @type role :: :neutral | :minga | :failure
   @type anchor :: :caret | {non_neg_integer(), non_neg_integer()}
   @enforce_keys [:id, :title, :role, :anchor, :query, :selected, :lead, :rows]
-  defstruct @enforce_keys ++ [bound_keys?: false]
+  defstruct List.insert_at(@enforce_keys, -1, {:bound_keys?, false})
 
   @type t :: %__MODULE__{
           id: pos_integer(),

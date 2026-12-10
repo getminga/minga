@@ -163,7 +163,7 @@ defmodule Minga.Buffer.ConflictIndexTest do
   test "new index on a marker-free document skips per-line marker classification" do
     plain = Enum.map_join(1..20_000, "\n", &"plain line #{&1}")
     {head, tail} = plain |> String.split("\n") |> Enum.split(10_000)
-    with_orphan = Enum.join(head ++ [">>>>>>> orphan"] ++ tail, "\n")
+    with_orphan = Enum.join(List.insert_at(head, -1, ">>>>>>> orphan") ++ tail, "\n")
 
     plain_cost = new_index_reductions(plain)
     orphan_cost = new_index_reductions(with_orphan)

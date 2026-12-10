@@ -366,10 +366,15 @@ defmodule MingaEditor.Agent.View.PromptProjection do
           WidthOracle.t()
         ) :: WrapMap.wrap_entry()
   defp insertion_row(rows, text, columns, oracle) do
-    last = List.last(rows)
+    last = Enum.at(rows, -1)
 
     if byte_size(text) > 0 and WidthOracle.display_width(oracle, last.text) >= columns do
-      rows ++ [%{text: "", source_text: "", byte_offset: byte_size(text), indent_width: 0}]
+      List.insert_at(rows, -1, %{
+        text: "",
+        source_text: "",
+        byte_offset: byte_size(text),
+        indent_width: 0
+      })
     else
       rows
     end

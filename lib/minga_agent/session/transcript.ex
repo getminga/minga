@@ -577,7 +577,7 @@ defmodule MingaAgent.Session.Transcript do
 
       # Branches are immutable user-created checkpoints in creation order.
       # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
-      branches = transcript.branches ++ [branch]
+      branches = List.insert_at(transcript.branches, -1, branch)
       next = reset_active(transcript, entries)
       {:ok, %{next | branches: branches}, branch}
     end

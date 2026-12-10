@@ -3225,7 +3225,8 @@ defmodule Minga.Buffer.UndoHistory do
         {redo_entries, dropped_redo} = cut_at_blocked(history.redo_entries, blocked)
 
         dropped =
-          Enum.map(dropped_undo, & &1.group) ++ Enum.map(dropped_redo, & &1.group) ++ [group]
+          Enum.map(dropped_undo, & &1.group) ++
+            List.insert_at(Enum.map(dropped_redo, & &1.group), -1, group)
 
         %{
           history

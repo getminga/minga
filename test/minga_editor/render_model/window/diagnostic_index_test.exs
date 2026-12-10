@@ -139,7 +139,10 @@ defmodule MingaEditor.RenderModel.Window.DiagnosticIndexTest do
           }
       }
 
-      rows = [entry(0, "zero"), entry(1, "one"), header] ++ hidden_rows() ++ [entry(6, "six")]
+      rows =
+        [entry(0, "zero"), entry(1, "one"), header] ++
+          List.insert_at(hidden_rows(), -1, entry(6, "six"))
+
       resident_entries(rows, 7, 1)
     end
 

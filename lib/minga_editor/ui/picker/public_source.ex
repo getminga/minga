@@ -35,7 +35,7 @@ defmodule MingaEditor.UI.Picker.PublicSource do
 
       {:ok, {:ok, items, {:more, cursor, presentation}}} ->
         more = to_host_item(presentation, {:extension_more, make_ref()}, %{})
-        {:ok, Enum.map(items, &host_item/1) ++ [more], {:more, cursor}}
+        {:ok, List.insert_at(Enum.map(items, &host_item/1), -1, more), {:more, cursor}}
 
       {:ok, {:error, message}} ->
         {:error, message}

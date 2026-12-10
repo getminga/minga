@@ -65,7 +65,11 @@ defmodule MingaEditor.State.Prompt do
        %{
          prompt
          | generation: next_generation(),
-           context: %{context | offers: offers ++ [{make_ref(), snapshot}], error: nil}
+           context: %{
+             context
+             | offers: List.insert_at(offers, -1, {make_ref(), snapshot}),
+               error: nil
+           }
        }}
     else
       {:error, :context_limit}

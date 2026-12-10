@@ -50,7 +50,7 @@ defmodule MingaAgent.Session.ContextReservationTest do
     assert_receive {:transport_request, 3, resumed, _options}
     assert Enum.any?(resumed, &Compaction.entry/1)
     assert Enum.count(resumed, &match?(%{role: :tool, tool_call_id: "prefix-call"}, &1)) == 1
-    assert hd(List.last(resumed).content).text =~ "Continue the work from where it stopped"
+    assert hd(Enum.at(resumed, -1).content).text =~ "Continue the work from where it stopped"
 
     await_finished(session)
 
@@ -161,7 +161,7 @@ defmodule MingaAgent.Session.ContextReservationTest do
     # The compaction is installed and the task resumes; the notice is delivered once afterwards.
     assert_receive {:transport_request, 3, resumed, _options}
     assert Enum.any?(resumed, &Compaction.entry/1)
-    assert hd(List.last(resumed).content).text =~ "Continue the work from where it stopped"
+    assert hd(Enum.at(resumed, -1).content).text =~ "Continue the work from where it stopped"
 
     assert_receive {:transport_request, 4, notified, _options}
     assert Enum.count(notified, &JobNotice.notice?/1) == 1
@@ -182,7 +182,7 @@ defmodule MingaAgent.Session.ContextReservationTest do
 
     assert_receive {:transport_request, 3, queued, _options}
     assert Enum.any?(queued, &Compaction.entry/1)
-    assert hd(List.last(queued).content).text == "the queued task"
+    assert hd(Enum.at(queued, -1).content).text == "the queued task"
     await_finished(session)
   end
 

@@ -293,7 +293,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
              }
 
       if tool_ids != [] do
-        assert List.last(encoded["messages"]) == %{
+        assert Enum.at(encoded["messages"], -1) == %{
                  "role" => "user",
                  "content" =>
                    Enum.map(tool_ids, fn id ->

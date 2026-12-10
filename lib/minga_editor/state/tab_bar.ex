@@ -87,7 +87,7 @@ defmodule MingaEditor.State.TabBar do
     active_idx = active_index(tb) || length(tb.tabs) - 1
     {before, rest} = Enum.split(tb.tabs, active_idx + 1)
     # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
-    new_tabs = before ++ [tab] ++ rest
+    new_tabs = List.insert_at(before, -1, tab) ++ rest
 
     {%{tb | tabs: new_tabs, next_id: tb.next_id + 1}, tab}
   end

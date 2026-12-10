@@ -1215,7 +1215,7 @@ defmodule MingaAgent.SessionStoreTest do
       Continuation.checkpoint_tool_group(
         continuation,
         request.request_id,
-        request.messages ++ [assistant],
+        List.insert_at(request.messages, -1, assistant),
         [%{tool_call_id: "legacy-call", name: "shell", arguments: %{}}]
       )
 
@@ -2075,7 +2075,7 @@ defmodule MingaAgent.SessionStoreTest do
         Continuation.checkpoint_tool_group(
           continuation,
           request.request_id,
-          request.messages ++ [assistant],
+          List.insert_at(request.messages, -1, assistant),
           [%{tool_call_id: "nested-call", name: "inspect", arguments: %{"captures" => [output]}}]
         )
 
@@ -3209,7 +3209,7 @@ defmodule MingaAgent.SessionStoreTest do
       Continuation.checkpoint_tool_group(
         continuation,
         request.request_id,
-        request.messages ++ [assistant],
+        List.insert_at(request.messages, -1, assistant),
         [
           %{
             tool_call_id: "current-call",

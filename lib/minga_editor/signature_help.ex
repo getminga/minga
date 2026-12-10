@@ -106,9 +106,9 @@ defmodule MingaEditor.SignatureHelp do
   defp visible_index(_index, _items), do: 0
 
   @spec provider_index(term(), [term()]) :: non_neg_integer()
-  defp provider_index(index, items)
-       when is_integer(index) and index >= 0 and index < length(items),
-       do: index
+  defp provider_index(index, items) when is_integer(index) and index >= 0 do
+    if index < length(items), do: index, else: 0
+  end
 
   defp provider_index(_index, _items), do: 0
 

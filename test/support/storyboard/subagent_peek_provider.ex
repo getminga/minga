@@ -124,7 +124,7 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
 
     {:ok,
      %ReqLLM.StreamResponse{
-       stream: chunks ++ [StreamChunk.meta(%{finish_reason: reason})],
+       stream: List.insert_at(chunks, -1, StreamChunk.meta(%{finish_reason: reason})),
        metadata_handle: handle,
        cancel: fn -> :ok end,
        model: model,

@@ -167,7 +167,7 @@ defmodule MingaAgent.CompactionTest do
       ]
 
       {:ok, prep} = Compaction.prepare(kept_with_usage, settings(5))
-      assert List.last(prep.kept).metadata["minga_usage"]
+      assert Enum.at(prep.kept, -1).metadata["minga_usage"]
 
       compacted = Compaction.install(prep, "summary", %{})
       assert Compaction.estimate_context(compacted, epoch: "epoch-1").last_usage_index == nil
@@ -199,10 +199,12 @@ defmodule MingaAgent.CompactionTest do
 
     test "never cuts at a tool result, so a call and its result stay together" do
       messages =
-        [Context.user("start #{@padding}")] ++
-          tool_round("c1", "read_file", %{"path" => "a.ex"}, @padding) ++
-          tool_round("c2", "read_file", %{"path" => "b.ex"}, @padding) ++
+        Enum.concat([
+          [Context.user("start #{@padding}")],
+          tool_round("c1", "read_file", %{"path" => "a.ex"}, @padding),
+          tool_round("c2", "read_file", %{"path" => "b.ex"}, @padding),
           [Context.assistant("done")]
+        ])
 
       for keep <- [1, 50, 120, 180] do
         assert {:ok, prep} = Compaction.prepare(messages, settings(keep))
@@ -217,15 +219,17 @@ defmodule MingaAgent.CompactionTest do
 
     test "a cut inside one user message's span summarizes that span's start separately" do
       messages =
-        [Context.user("old #{@padding}"), Context.assistant("old answer #{@padding}")] ++
-          [Context.user("current request #{@padding}")] ++
-          tool_round("c1", "edit_file", %{"path" => "lib/x.ex"}, @padding) ++
+        Enum.concat([
+          [Context.user("old #{@padding}"), Context.assistant("old answer #{@padding}")],
+          [Context.user("current request #{@padding}")],
+          tool_round("c1", "edit_file", %{"path" => "lib/x.ex"}, @padding),
           [Context.assistant("final #{@padding}")]
+        ])
 
       assert {:ok, prep} = Compaction.prepare(messages, settings(50))
       assert prep.to_summarize == Enum.take(messages, 2)
       assert prep.turn_prefix == Enum.slice(messages, 2, 3)
-      assert prep.kept == [List.last(messages)]
+      assert prep.kept == [Enum.at(messages, -1)]
 
       assert {:ok, summary, usage} = Compaction.summarize(prep, summarizer(self(), ["H", "P"]))
       assert summary =~ "H\n\n---\n\n**Turn Context (split turn):**\n\nP"

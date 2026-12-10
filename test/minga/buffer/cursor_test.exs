@@ -189,7 +189,7 @@ defmodule Minga.Buffer.CursorTest do
             ending <- list_of(member_of(fragments), max_length: 10)
           ) do
       text = Enum.join(prefix) <> separator <> String.duplicate("x", padding) <> Enum.join(ending)
-      last = List.last(String.graphemes(text)) || ""
+      last = Enum.at(String.graphemes(text), -1) || ""
       preceding = binary_part(text, 0, byte_size(text) - byte_size(last))
       expected_width = text |> String.split("\n") |> List.last() |> byte_size()
 

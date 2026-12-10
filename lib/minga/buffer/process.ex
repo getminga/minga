@@ -10226,7 +10226,19 @@ defmodule Minga.Buffer.Process do
          {:since, base, semantic},
          {:ok, deltas}
        )
-       when from <= sequence and sequence - from == length(deltas) do
+       when from <= sequence do
+    if sequence - from == length(deltas),
+      do: review_repair(state, key, base_git, current_git, semantic, deltas),
+      else: review_snapshot(state)
+  end
+
+  defp renderer_review_observation(state, _base, _lease, _sequence, _damage, _changes) do
+    review_snapshot(state)
+  end
+
+  @spec review_repair(state(), term(), term(), term(), [RendererConsume.line_range()], [term()]) ::
+          RendererConsume.review_observation()
+  defp review_repair(state, key, base_git, current_git, semantic, deltas) do
     # A Git range can shrink or split a projected strand without any text edit.
     # Include the neighboring surviving fragments before replacing the old interval.
     semantic =
@@ -10239,7 +10251,8 @@ defmodule Minga.Buffer.Process do
     {:repair, key, covered, regions}
   end
 
-  defp renderer_review_observation(state, _base, _lease, _sequence, _damage, _changes) do
+  @spec review_snapshot(state()) :: RendererConsume.review_observation()
+  defp review_snapshot(state) do
     {:snapshot,
      render_review_region_ranges(state, [{0, Document.line_count(state.document) - 1}])}
   end

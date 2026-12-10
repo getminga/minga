@@ -5,7 +5,7 @@ defmodule MingaEditor.Renderer.SourceAuthorship do
   alias Minga.RenderModel.Window.Gutter.AuthorshipIndex
 
   @enforce_keys [:lease, :sequence, :index]
-  defstruct @enforce_keys ++ [unit_tasks: %{}]
+  defstruct List.insert_at(@enforce_keys, -1, {:unit_tasks, %{}})
 
   @type t :: %__MODULE__{
           lease: RendererConsume.review_lease(),

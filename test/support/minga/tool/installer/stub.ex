@@ -197,7 +197,7 @@ defmodule Minga.Tool.Installer.Stub do
   def install(%Recipe{name: name} = _recipe, dest_dir, progress) do
     # Record the install attempt
     current = installs()
-    :ets.insert(@table, {:installs, current ++ [name]})
+    :ets.insert(@table, {:installs, List.insert_at(current, -1, name)})
 
     # Create the directory structure so Manager can create symlinks
     bin_dir = Path.join(dest_dir, "bin")
@@ -216,7 +216,7 @@ defmodule Minga.Tool.Installer.Stub do
   @spec uninstall(Recipe.t(), String.t()) :: :ok | {:error, term()}
   def uninstall(%Recipe{name: name} = _recipe, _dest_dir) do
     current = uninstalls()
-    :ets.insert(@table, {:uninstalls, current ++ [name]})
+    :ets.insert(@table, {:uninstalls, List.insert_at(current, -1, name)})
 
     get_value(:uninstall_result, :ok)
   end

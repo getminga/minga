@@ -32,7 +32,7 @@ defmodule MingaAgent.SessionCompactionTest do
     assert [summary | kept] = first
     assert %{"summary" => "test summary", "tokens_before" => before} = Compaction.entry(summary)
     assert before > 0
-    assert List.last(kept) == Context.assistant("done 3 #{@padding}")
+    assert Enum.at(kept, -1) == Context.assistant("done 3 #{@padding}")
 
     # The running line became the summary in the transcript, and the originals stay displayed.
     messages = Session.messages(session)
@@ -55,7 +55,7 @@ defmodule MingaAgent.SessionCompactionTest do
     compacted = continuation_messages(session)
     assert [summary | _kept] = compacted
     assert %{"summary" => "test summary"} = Compaction.entry(summary)
-    assert length(Enum.filter(compacted, &Compaction.entry/1)) == 1
+    assert Enum.count(compacted, &Compaction.entry/1) == 1
 
     # A restarted session rebuilds the same context and sends it.
     record = Session.session_id(session)
@@ -65,7 +65,7 @@ defmodule MingaAgent.SessionCompactionTest do
 
     assert :ok = Session.send_prompt(reopened, "after restart")
     assert_receive {:continuation_request, request}
-    assert request.messages == compacted ++ [Context.user("after restart")]
+    assert request.messages == List.insert_at(compacted, -1, Context.user("after restart"))
   end
 
   test "an overflowed request compacts once and retries once", ctx do
@@ -80,7 +80,7 @@ defmodule MingaAgent.SessionCompactionTest do
     assert_receive {:continuation_request, retry}
     assert [summary | _rest] = retry.messages
     assert Compaction.entry(summary)
-    assert text(List.last(retry.messages)) =~ "did not fit the context window"
+    assert text(Enum.at(retry.messages, -1)) =~ "did not fit the context window"
     assert Enum.member?(retry.messages, Context.user("overflowing #{@padding}"))
 
     # The retry overflows too: it is reported, and nothing is compacted or retried again.
@@ -134,7 +134,9 @@ defmodule MingaAgent.SessionCompactionTest do
     Call.state(session)
     refute_received {:continuation_request, _request}
 
-    assert continuation_messages(session) == before ++ [Context.user("overflowing #{@padding}")]
+    assert continuation_messages(session) ==
+             List.insert_at(before, -1, Context.user("overflowing #{@padding}"))
+
     refute Enum.any?(continuation_messages(session), &Compaction.entry/1)
 
     assert Enum.any?(Session.messages(session), fn
@@ -184,7 +186,7 @@ defmodule MingaAgent.SessionCompactionTest do
     assert_receive {:continuation_request, request}
     assert [summary | _rest] = request.messages
     assert %{"summary" => "held summary"} = Compaction.entry(summary)
-    assert List.last(request.messages) == Context.user("while compacting")
+    assert Enum.at(request.messages, -1) == Context.user("while compacting")
   end
 
   test "Stop cancels a running compaction: nothing changes and waiting sends are not sent",
@@ -247,7 +249,7 @@ defmodule MingaAgent.SessionCompactionTest do
     # The raw history stays for models that cannot read the provider's payload.
     assert [_ | _] = after_compaction = continuation_messages(session)
     assert Enum.drop(after_compaction, -1) == before
-    installed = List.last(after_compaction)
+    installed = Enum.at(after_compaction, -1)
     assert installed.content == provider_compaction.content
 
     assert %{"native" => true, "tokens_after" => 25, "kept_messages" => 0} =
@@ -317,7 +319,10 @@ defmodule MingaAgent.SessionCompactionTest do
   defp run_turn(session, prompt, answer) do
     assert :ok = Session.send_prompt(session, prompt)
     assert_receive {:continuation_request, request}
-    outcome = Outcome.new(request, request.messages ++ [Context.assistant(answer)])
+
+    outcome =
+      Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant(answer)))
+
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})
     await_turn_complete()
   end

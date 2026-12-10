@@ -58,7 +58,8 @@ defmodule Mix.Tasks.Conformance.FocusScenarios do
 
     commands =
       [Protocol.encode_begin_frame(seq, base, 1)] ++
-        focus ++ encoded.metal_commands ++ chrome ++ [Protocol.encode_commit_frame(seq)]
+        focus ++
+        encoded.metal_commands ++ List.insert_at(chrome, -1, Protocol.encode_commit_frame(seq))
 
     step = %{
       "kind" => "framed",

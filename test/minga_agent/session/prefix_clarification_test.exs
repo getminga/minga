@@ -425,7 +425,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
              checkpointed.tool_checkpoint.messages
 
     assert Enum.at(saved.messages, -2) == failure
-    result = List.last(saved.messages)
+    result = Enum.at(saved.messages, -1)
     assert result.tool_call_id == "pending-question"
     assert Enum.map_join(result.content, "", & &1.text) =~ "Clarification interrupted"
 
@@ -450,7 +450,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     await_idle(session)
     completed = load_continuation(context, record)
     assert Enum.take(completed.messages, length(saved.messages)) == saved.messages
-    assert %{role: :assistant, content: [%{text: "finished"}]} = List.last(completed.messages)
+    assert %{role: :assistant, content: [%{text: "finished"}]} = Enum.at(completed.messages, -1)
   end
 
   test "reopening a waiting clarification makes the interruption explicit without asking again",

@@ -71,7 +71,8 @@ defmodule MingaAgent.Providers.Native.OutputHydration do
         |> Limitation.message()
       end)
 
-    content = normalize_content(message.content) ++ [ContentPart.text(limitations)]
+    content =
+      List.insert_at(normalize_content(message.content), -1, ContentPart.text(limitations))
 
     metadata =
       message.metadata

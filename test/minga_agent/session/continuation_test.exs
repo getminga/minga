@@ -32,7 +32,7 @@ defmodule MingaAgent.Session.ContinuationTest do
       Continuation.checkpoint_tool_group(
         continuation,
         request.request_id,
-        request.messages ++ [assistant],
+        List.insert_at(request.messages, -1, assistant),
         [
           %{tool_call_id: "first", name: "shell", arguments: %{}},
           %{tool_call_id: "call", name: "shell", arguments: %{}}
@@ -170,7 +170,7 @@ defmodule MingaAgent.Session.ContinuationTest do
       Continuation.checkpoint_tool_group(
         continuation,
         request_id,
-        request.messages ++ [assistant],
+        List.insert_at(request.messages, -1, assistant),
         [%{tool_call_id: "call", name: "shell", arguments: %{}}]
       )
 
@@ -240,7 +240,7 @@ defmodule MingaAgent.Session.ContinuationTest do
       Continuation.begin_request(Continuation.new(), "steered-request", 1, "inspect")
 
     assistant = Context.assistant("", tool_calls: [ToolCall.new("call", "shell", "{}")])
-    source = request.messages ++ [assistant]
+    source = List.insert_at(request.messages, -1, assistant)
     steering = Context.user("Keep the existing output")
     later = Context.user("A later instruction")
     saved = Context.tool_result_message("shell", "call", "saved")
@@ -502,7 +502,7 @@ defmodule MingaAgent.Session.ContinuationTest do
       assert {:error, :invalid_checkpoint_progression} =
                Continuation.complete(
                  frozen,
-                 Outcome.yielded(request, exact ++ [Context.assistant("more")]),
+                 Outcome.yielded(request, List.insert_at(exact, -1, Context.assistant("more"))),
                  2
                )
 
@@ -515,7 +515,11 @@ defmodule MingaAgent.Session.ContinuationTest do
       {request, _checkpoint_id, completed, source, saved} = completed_checkpoint()
 
       assert {:error, :invalid_checkpoint_progression} =
-               Continuation.complete(completed, Outcome.yielded(request, source ++ [saved]), 2)
+               Continuation.complete(
+                 completed,
+                 Outcome.yielded(request, List.insert_at(source, -1, saved)),
+                 2
+               )
     end
 
     test "is refused without any tool round" do
@@ -584,7 +588,10 @@ defmodule MingaAgent.Session.ContinuationTest do
 
   test "interrupting a same-user continuation preserves the previous answer's exact branch" do
     {:ok, request, active} = Continuation.begin_request(Continuation.new(), "first", 1, "hello")
-    outcome = Outcome.new(request, request.messages ++ [Context.assistant("answer")])
+
+    outcome =
+      Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant("answer")))
+
     {:ok, completed} = Continuation.complete(active, outcome, 2)
     {:ok, next, active} = Continuation.begin_request(completed, "continue", 1, "continue")
 
@@ -648,7 +655,9 @@ defmodule MingaAgent.Session.ContinuationTest do
     {:ok, request, active} =
       Continuation.begin_request(continuation, "complete-#{id}", id, "prompt")
 
-    outcome = Outcome.new(request, request.messages ++ [Context.assistant("answer")])
+    outcome =
+      Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant("answer")))
+
     {:ok, updated} = Continuation.complete(active, outcome, id + 1)
     updated
   end
@@ -692,7 +701,7 @@ defmodule MingaAgent.Session.ContinuationTest do
         Continuation.checkpoint_tool_group(
           active,
           request.request_id,
-          request.messages ++ [assistant],
+          List.insert_at(request.messages, -1, assistant),
           [
             %{tool_call_id: "question", name: "ask_user", arguments: %{}}
           ]
@@ -889,7 +898,7 @@ defmodule MingaAgent.Session.ContinuationTest do
       Continuation.checkpoint_tool_group(
         continuation,
         request.request_id,
-        request.messages ++ [assistant],
+        List.insert_at(request.messages, -1, assistant),
         [%{tool_call_id: "legacy-call", name: "shell", arguments: %{}}]
       )
 
@@ -991,7 +1000,7 @@ defmodule MingaAgent.Session.ContinuationTest do
                Continuation.checkpoint_tool_group(
                  continuation,
                  request.request_id,
-                 request.messages ++ [assistant],
+                 List.insert_at(request.messages, -1, assistant),
                  [%{tool_call_id: "current-call", name: "read_file", arguments: %{"path" => "a"}}]
                )
 

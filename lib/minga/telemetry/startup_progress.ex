@@ -1,12 +1,11 @@
 defmodule Minga.Telemetry.StartupProgress do
   @moduledoc "Reports isolated extension compilation while the editor is still starting."
 
-  @compile_event [:minga, :extension, :compile]
   @native_prefix "MINGA_STARTUP_COMPILE\t"
   @hex_trace __MODULE__
   @typep destination :: :native | :terminal
 
-  @doc false
+  @doc "Runs the config load, reporting its extension compile progress when startup reporting is on."
   @spec during_config_load((-> result)) :: result when result: var
   def during_config_load(load) when is_function(load, 0) do
     case destination() do
@@ -15,7 +14,7 @@ defmodule Minga.Telemetry.StartupProgress do
     end
   end
 
-  @doc false
+  @doc "Runs a Hex install, reporting its compile progress when startup reporting is on."
   @spec during_hex_install([atom()], (-> result)) :: result when result: var
   def during_hex_install(applications, install) do
     case Process.get(__MODULE__) do
@@ -24,7 +23,7 @@ defmodule Minga.Telemetry.StartupProgress do
     end
   end
 
-  @doc false
+  @doc "Compiler tracer hook that records the start and end of an extension compile."
   @spec trace(term(), Macro.Env.t()) :: :ok
   def trace(:start, %Macro.Env{}) do
     app = Mix.Project.config()[:app]
@@ -70,10 +69,10 @@ defmodule Minga.Telemetry.StartupProgress do
     end
   end
 
-  @doc false
+  @doc "Telemetry handler that reports extension compile start and stop events to the terminal or native frontend."
   @spec handle_compile([atom()], map(), map(), destination()) :: :ok
   def handle_compile(
-        @compile_event ++ [:start],
+        [:minga, :extension, :compile, :start],
         _measurements,
         %{source: {:extension, name}},
         mode
@@ -81,7 +80,7 @@ defmodule Minga.Telemetry.StartupProgress do
     report_compiling(name, mode)
   end
 
-  def handle_compile(@compile_event ++ [phase], _measurements, _metadata, :native)
+  def handle_compile([:minga, :extension, :compile, phase], _measurements, _metadata, :native)
       when phase in [:stop, :exception],
       do: write_native(nil)
 
@@ -96,7 +95,7 @@ defmodule Minga.Telemetry.StartupProgress do
   @spec report_during((-> result), destination()) :: result when result: var
   defp report_during(load, mode) do
     id = {__MODULE__, self()}
-    events = for phase <- [:start, :stop, :exception], do: @compile_event ++ [phase]
+    events = for phase <- [:start, :stop, :exception], do: [:minga, :extension, :compile, phase]
     :ok = :telemetry.attach_many(id, events, &__MODULE__.handle_compile/4, mode)
     previous = Process.put(__MODULE__, mode)
 

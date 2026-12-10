@@ -194,7 +194,10 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert :ok =
                SessionStore.save(
-                 %{original | messages: original.messages ++ [{:assistant, "Later reply"}]},
+                 %{
+                   original
+                   | messages: List.insert_at(original.messages, -1, {:assistant, "Later reply"})
+                 },
                  dir
                )
 
@@ -304,7 +307,10 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert :ok =
                SessionStore.save(
-                 %{original | messages: original.messages ++ [{:assistant, "Later reply"}]},
+                 %{
+                   original
+                   | messages: List.insert_at(original.messages, -1, {:assistant, "Later reply"})
+                 },
                  dir
                )
 
@@ -734,7 +740,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert :ok = Session.add_system_message(session, "New after import")
 
       assert {new_id, {:system, "New after import", :info}} =
-               List.last(Session.messages_with_ids(session))
+               Enum.at(Session.messages_with_ids(session), -1)
 
       assert new_id > notice_id
     end
@@ -796,7 +802,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert :ok = Session.add_system_message(session, "New after import")
 
       assert {appended_id, <<0x05, 0, _::32, "New after import">>} =
-               List.last(wire_transcript_rows(session))
+               Enum.at(wire_transcript_rows(session), -1)
 
       assert appended_id > notice_id
     end
@@ -1718,8 +1724,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:ok, checkpoint_id} =
              Call.call(
                session,
-               {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
-                calls}
+               {:checkpoint_tool_group, request.request_id,
+                List.insert_at(request.messages, -1, assistant), calls}
              )
 
     for {id, outcome, admission, after_side} <- cases do
@@ -2020,8 +2026,8 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert {:ok, checkpoint_id} =
                Call.call(
                  session,
-                 {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
-                  calls}
+                 {:checkpoint_tool_group, request.request_id,
+                  List.insert_at(request.messages, -1, assistant), calls}
                )
 
       for id <- call_ids do
@@ -2562,7 +2568,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:ok, checkpoint_id} =
              Call.call(
                session,
-               {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
+               {:checkpoint_tool_group, request.request_id,
+                List.insert_at(request.messages, -1, assistant),
                 [%{tool_call_id: "expiry-call", name: "shell", arguments: args}]}
              )
 

@@ -36,7 +36,7 @@ defmodule MingaAgent.ArtifactStore.ActiveCapture do
     :reserved_data,
     :integrity
   ]
-  defstruct @enforce_keys ++ [marked: nil]
+  defstruct List.insert_at(@enforce_keys, -1, {:marked, nil})
 
   @doc "Builds an active capture after both admitted files exist."
   @spec new(keyword()) :: t()

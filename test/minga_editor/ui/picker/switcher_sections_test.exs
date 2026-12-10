@@ -182,11 +182,16 @@ defmodule MingaEditor.UI.Picker.SwitcherSectionsTest do
 
   test "every open buffer is listed, however many closed files were visited more recently" do
     closed = for n <- 1..20, do: {"/p/closed_#{n}.ex", @now - n}
-    items = rows(recent: closed ++ [{"/p/open.ex", @now - 99}], buffers: [buffer("/p/open.ex")])
+
+    items =
+      rows(
+        recent: List.insert_at(closed, -1, {"/p/open.ex", @now - 99}),
+        buffers: [buffer("/p/open.ex")]
+      )
 
     labels = Enum.map(items, & &1.label)
     assert "open.ex" in labels
-    assert length(labels) == 9
+    assert Enum.count(labels) == 9
     assert "closed_8.ex" in labels
     refute "closed_9.ex" in labels
   end

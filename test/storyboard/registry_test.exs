@@ -469,7 +469,7 @@ defmodule Minga.Storyboard.RegistryTest do
         session =
           case activate do
             :keyboard -> Session.press(session, "↩")
-            :pointer -> Session.click(session, List.last(entry.click_reach))
+            :pointer -> Session.click(session, Enum.at(entry.click_reach, -1))
           end
 
         model = Session.model(session)

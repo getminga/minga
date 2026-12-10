@@ -244,7 +244,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentBuildLayoutTest do
         :error -> {:normal, id, {:text, elem(doc.tokens, line)}}
       end
 
-    virtual.(above) ++ [head | virtual.(below)]
+    List.insert_at(virtual.(above), -1, head) ++ virtual.(below)
   end
 
   defp fold_headers(doc) do
@@ -786,14 +786,14 @@ defmodule MingaEditor.RenderModel.Window.ResidentBuildLayoutTest do
 
       {state, result, composed} = counted_frame(hydrate(open), closed, [])
       assert composed == 1
-      assert length(result.payloads) == 1
+      assert Enum.count(result.payloads) == 1
       assert splice_shapes(result) == [{1, 1, 1}]
       assert ResidentStore.size(state.store) == 10_000
       assert shape(state) == shape(hydrate(closed))
 
       {state, result, composed} = counted_frame(state, open, [])
       assert composed == 1
-      assert length(result.payloads) == 1
+      assert Enum.count(result.payloads) == 1
       assert splice_shapes(result) == [{1, 1, 1}]
       assert shape(state) == shape(hydrate(open))
     end
@@ -805,7 +805,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentBuildLayoutTest do
 
       {state, result, composed} = counted_frame(hydrate(closed), edited, deltas(splices))
       assert composed == 1
-      assert length(result.payloads) == 1
+      assert Enum.count(result.payloads) == 1
       assert splice_shapes(result) == [{5_000, 1, 1}]
       assert shape(state) == shape(hydrate(edited))
     end

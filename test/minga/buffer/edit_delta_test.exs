@@ -189,7 +189,7 @@ defmodule Minga.Buffer.EditDeltaTest do
       splices = EditDelta.line_splices(deltas)
 
       assert [{0, 1, 1}, {10, 3, 5}, {14, 1, 1} | _] = splices
-      assert length(splices) == 16
+      assert Enum.count(splices) == 16
     end
   end
 
