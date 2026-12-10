@@ -4,9 +4,10 @@
 #   - generated/elixir/design_tokens.ex                  (Minga.Design.Tokens)
 #   - macos/Sources/Protocol/DesignTokens.generated.swift (MingaProtocol)
 #   - go/internal/generated/design_tokens.go          (package generated)
+#   - rust/minga-model/src/generated/design_tokens.rs (minga_model::design_tokens)
 #
 # Tokens name roles, never colour values. Themes supply the values (see docs/design/themes.md).
-# Spacing, radius and text steps are not here: macOS has ChromeTokens.swift and the TUI scale is its own ticket.
+# Spacing, radius and text steps are not here: macOS has ChromeTokens.swift, which rust/minga-gtk/src/style/metrics.rs carries by hand, and the TUI scale is its own ticket.
 
 # Colour roles.
 #

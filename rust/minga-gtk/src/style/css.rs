@@ -1,0 +1,302 @@
+//! The stylesheet text.
+//!
+//! GTK widgets come styled by the desktop's theme, so the sheet starts with `* { all: unset; }`, which removes every property the theme set, and then gives each widget the chrome its design needs. Colours are never written here. Every one is a CSS named colour, `@minga_<role id>`, defined from a [`RoleColors`] at the top of the sheet, so recolouring is loading the sheet again with another map.
+//!
+//! The sheet is loaded at application priority, above the theme's, so a property the sheet sets always wins. Widgets are styled by their GTK node name; a surface adds its own layout under a `minga-` style class and never sets a value the metrics or roles already name.
+
+use minga_model::design_tokens::ColorRole;
+
+use super::metrics::{self, TypeStep, radius, spacing};
+use super::roles::RoleColors;
+
+/// The name of a role's CSS named colour, without the `@`: `minga_surface`.
+pub fn colour_name(role: ColorRole) -> String {
+    format!("minga_{}", role.id())
+}
+
+/// The `@define-color` lines for a role map.
+pub fn define_colours(roles: &RoleColors) -> String {
+    ColorRole::ALL
+        .iter()
+        .map(|role| {
+            format!(
+                "@define-color {} {};\n",
+                colour_name(*role),
+                roles.get(*role).to_hex()
+            )
+        })
+        .collect()
+}
+
+/// The whole sheet for a role map: the colour definitions, then the rules.
+pub fn stylesheet(roles: &RoleColors) -> String {
+    let mut sheet = define_colours(roles);
+    sheet.push_str(&rules());
+    sheet
+}
+
+/// The rules, which name colours only as `@minga_*`.
+pub fn rules() -> String {
+    let mut css = String::new();
+    css.push_str(&format!("/* Values come from {}. */\n", metrics::SOURCE));
+    css.push_str(&reset_and_base());
+    css.push_str(&type_steps());
+    css.push_str(&controls());
+    css.push_str(&lists());
+    css.push_str(&scrollbars());
+    css.push_str(&popovers());
+    css.push_str(&window_frame());
+    css
+}
+
+fn reset_and_base() -> String {
+    let body = TypeStep::Body.px();
+    format!(
+        "
+* {{ all: unset; }}
+
+window {{
+  background-color: @minga_surface;
+  color: @minga_text;
+  font-size: {body}px;
+}}
+
+/* The window's own background, for a root widget that is not drawn under a `window` node. */
+.minga-surface {{ background-color: @minga_surface; color: @minga_text; font-size: {body}px; }}
+
+label {{ color: inherit; }}
+label:disabled {{ color: alpha(@minga_text, 0.42); }}
+.minga-muted {{ color: @minga_text_muted; }}
+.minga-bold {{ font-weight: 700; }}
+.monospace {{ font-family: monospace; }}
+image {{ -gtk-icon-size: 16px; }}
+box, grid, overlay, scrolledwindow, viewport {{ background-color: transparent; }}
+*:focus-visible {{ outline: 2px solid @minga_focus; outline-offset: -2px; }}
+"
+    )
+}
+
+fn type_steps() -> String {
+    TypeStep::ALL
+        .iter()
+        .map(|step| {
+            format!(
+                ".minga-text-{} {{ font-size: {}px; }}\n",
+                step.name(),
+                step.px()
+            )
+        })
+        .collect()
+}
+
+fn controls() -> String {
+    let pitch = metrics::ROW_PITCH;
+    let (sm, md, lg) = (radius::SM, spacing::MD, spacing::LG);
+    let pad_v = spacing::HAIRLINE;
+    format!(
+        "
+button {{
+  min-height: {pitch}px;
+  padding: {pad_v}px {lg}px;
+  border-radius: {sm}px;
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+button:hover {{ background-color: alpha(@minga_text, 0.14); }}
+button:active {{ background-color: alpha(@minga_text, 0.22); }}
+button:disabled {{ color: alpha(@minga_text, 0.42); background-color: alpha(@minga_text, 0.04); }}
+button.flat {{ background-color: transparent; }}
+button.flat:hover {{ background-color: alpha(@minga_text, 0.10); }}
+
+entry {{
+  min-height: {pitch}px;
+  padding: 0 {md}px;
+  border-radius: {sm}px;
+  border: 1px solid alpha(@minga_border, 0.5);
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  caret-color: @minga_focus;
+}}
+entry:focus-within {{ border-color: @minga_focus; }}
+entry:disabled {{ color: alpha(@minga_text, 0.42); }}
+entry text {{ color: inherit; min-height: {pitch}px; }}
+entry text placeholder {{ color: @minga_text_muted; }}
+entry text selection, label selection {{ background-color: alpha(@minga_focus, 0.35); color: @minga_text; }}
+
+separator {{ background-color: alpha(@minga_border, 0.5); min-width: 1px; min-height: 1px; }}
+"
+    )
+}
+
+fn lists() -> String {
+    let pitch = metrics::ROW_PITCH;
+    let (sm, lg) = (radius::SM, spacing::LG);
+    format!(
+        "
+list, listview {{ background-color: transparent; color: @minga_text; }}
+row {{
+  min-height: {pitch}px;
+  padding: 0 {lg}px;
+  border-radius: {sm}px;
+  color: @minga_text;
+}}
+row:hover {{ background-color: alpha(@minga_text, 0.06); }}
+row:selected {{ background-color: alpha(@minga_focus, 0.28); color: @minga_text; }}
+row:disabled {{ color: alpha(@minga_text, 0.42); }}
+"
+    )
+}
+
+fn scrollbars() -> String {
+    let track = spacing::MD + spacing::HAIRLINE;
+    let thumb = spacing::SM;
+    let gap = spacing::HAIRLINE;
+    let long = spacing::SECTION;
+    let round = radius::SM;
+    format!(
+        "
+scrollbar {{ background-color: transparent; }}
+scrollbar trough {{ background-color: transparent; }}
+scrollbar.vertical {{ min-width: {track}px; }}
+scrollbar.horizontal {{ min-height: {track}px; }}
+scrollbar slider {{
+  background-color: alpha(@minga_text_muted, 0.45);
+  border-radius: {round}px;
+}}
+scrollbar.vertical slider {{ min-width: {thumb}px; min-height: {long}px; margin: 0 {gap}px; }}
+scrollbar.horizontal slider {{ min-height: {thumb}px; min-width: {long}px; margin: {gap}px 0; }}
+scrollbar slider:hover {{ background-color: alpha(@minga_text_muted, 0.7); }}
+scrollbar slider:active {{ background-color: alpha(@minga_text_muted, 0.85); }}
+"
+    )
+}
+
+fn popovers() -> String {
+    let (lg, sm) = (radius::LG, spacing::SM);
+    format!(
+        "
+popover > contents {{
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  border: 1px solid alpha(@minga_border, 0.5);
+  border-radius: {lg}px;
+  padding: {sm}px;
+}}
+popover > arrow {{ background-color: transparent; min-width: 0; min-height: 0; }}
+"
+    )
+}
+
+/// The window frame's look when the window is focused and when it is not (`Linux_FocusLost`). GTK sets the backdrop state on a window that lost focus and passes it to every widget inside, so each rule here is the resting form of a focused one. Nothing moves or closes, and the sheet never draws a focus border of its own: the frame belongs to the desktop.
+fn window_frame() -> String {
+    let (xl, md) = (radius::XL, spacing::MD);
+    let hairline = spacing::HAIRLINE;
+    let tight = spacing::XS + spacing::HAIRLINE + spacing::PIXEL;
+    let close = spacing::PANEL;
+    let bar = spacing::SECTION + spacing::SM;
+    let modeline = spacing::PANEL + spacing::HAIRLINE;
+    let mark = TypeStep::Toolbar.px();
+    let pill = TypeStep::Caption.px();
+    let line = spacing::XL + spacing::HAIRLINE;
+    format!(
+        "
+.minga-frame {{
+  background-color: @minga_surface;
+  border: 1px solid @minga_surface_bar;
+  border-radius: {xl}px;
+}}
+
+.minga-headerbar {{
+  min-height: {bar}px;
+  padding: 0 {tight}px;
+  background-color: @minga_surface_bar;
+  border-bottom: 1px solid alpha(@minga_text, 0.06);
+}}
+.minga-headerbar:backdrop {{ background-color: @minga_surface; }}
+.minga-wordmark {{ font-style: italic; font-size: {mark}px; color: @minga_text_muted; margin-left: {md}px; }}
+.minga-title {{ font-weight: 700; color: @minga_text; }}
+.minga-title:backdrop {{ font-weight: 400; color: @minga_text_muted; }}
+.minga-subtitle {{ color: @minga_text_muted; }}
+.minga-subtitle:backdrop {{ color: alpha(@minga_text_muted, 0.8); }}
+.minga-window-close {{
+  min-width: {close}px;
+  min-height: {close}px;
+  padding: 0;
+  border-radius: {close}px;
+  background-color: alpha(@minga_text, 0.10);
+  color: @minga_text;
+}}
+.minga-window-close:backdrop {{ background-color: alpha(@minga_text, 0.05); color: @minga_text_muted; }}
+
+.minga-content {{ background-color: transparent; padding-top: {hairline}px; }}
+.minga-content:backdrop {{ opacity: 0.78; }}
+.minga-line {{ min-height: {line}px; }}
+.minga-gutter {{ color: @minga_text_muted; }}
+.minga-cursor {{ min-width: {md}px; min-height: {xl}px; background-color: @minga_you; }}
+.minga-cursor:backdrop {{ background-color: transparent; border: 1px solid @minga_you; }}
+
+.minga-modeline {{ min-height: {modeline}px; background-color: @minga_surface_bar; color: @minga_text_muted; }}
+.minga-mode-pill {{
+  font-size: {pill}px;
+  font-weight: 700;
+  padding: 0 {md}px;
+  min-height: {pill_height}px;
+  border-radius: {pill_radius}px;
+  background-color: alpha(@minga_you, 0.22);
+  color: @minga_you;
+}}
+",
+        pill_height = spacing::XL + spacing::HAIRLINE,
+        pill_radius = (spacing::XL + spacing::HAIRLINE) / 2,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::roles::{Rgb, bundled_themes};
+
+    fn any_roles() -> RoleColors {
+        RoleColors::from_fn(|_| Rgb(1, 2, 3))
+    }
+
+    #[test]
+    fn every_role_is_a_named_colour() {
+        let defs = define_colours(&any_roles());
+        for role in ColorRole::ALL {
+            assert!(defs.contains(&format!("@define-color minga_{} #010203;", role.id())));
+        }
+    }
+
+    #[test]
+    fn the_rules_hold_no_colour_literal() {
+        let rules = rules();
+        assert!(!rules.contains('#'), "a hex colour in the rules");
+        assert!(!rules.contains("rgb"), "an rgb() colour in the rules");
+        assert!(!rules.contains("hsl"), "an hsl() colour in the rules");
+    }
+
+    #[test]
+    fn the_rules_name_only_defined_colours() {
+        let rules = rules();
+        let defined: Vec<String> = ColorRole::ALL.iter().map(|r| colour_name(*r)).collect();
+        for word in rules.split('@').skip(1) {
+            let name: String = word
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            assert!(defined.contains(&name), "@{name} is not a role");
+        }
+    }
+
+    #[test]
+    fn a_new_role_map_changes_only_the_definitions() {
+        let themes = bundled_themes().expect("fixture parses");
+        let (a, b) = (stylesheet(&themes[0].roles), stylesheet(&themes[2].roles));
+        assert_ne!(a, b);
+        assert_eq!(
+            a.split_once("/* Values").map(|s| s.1),
+            b.split_once("/* Values").map(|s| s.1)
+        );
+    }
+}

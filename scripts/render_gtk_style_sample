@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Renders the Rust GTK frontend's style sample to PNG files, with no display and no GPU.
+#
+# It starts a private X server (Xvfb) and GTK's software renderer, so it works over ssh, in CI and on a machine whose GPU is busy. Nothing it runs touches a GPU or your desktop session.
+#
+#   scripts/render_gtk_style_sample [--out-dir DIR] [--theme ID]... [--fresh]
+#
+# Pick the desktop GTK theme the sample draws under with GTK_THEME, for example `GTK_THEME=Adwaita:dark`. To use a GTK theme that is not installed, point GTK_SAMPLE_THEME_DIRS at a directory that holds `themes/<name>/gtk-4.0`. Needs `xvfb-run` and the pinned Rust toolchain; other arguments go to `rust/minga-gtk/src/bin/style-sample.rs`.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+command -v xvfb-run >/dev/null || { echo "render_gtk_style_sample: xvfb-run is not installed (Fedora: xorg-x11-server-Xvfb, Debian: xvfb)" >&2; exit 1; }
+
+args=(--out-dir "$PWD" "$@")
+for i in "${!args[@]}"; do
+  if [ "${args[$i]}" = "--out-dir" ] && [ "$((i+1))" -lt "${#args[@]}" ]; then args[$((i+1))]="$(realpath -m "${args[$((i+1))]}")"; fi
+done
+cd "$root/rust"
+cargo build --locked --quiet -p minga-gtk --bin style-sample
+sample="${CARGO_TARGET_DIR:-$root/rust/target}/debug/style-sample"
+
+if [ -n "${GTK_SAMPLE_THEME_DIRS:-}" ]; then
+  export XDG_DATA_DIRS="$GTK_SAMPLE_THEME_DIRS:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+fi
+
+# GDK_BACKEND and GSK_RENDERER keep GTK off Wayland and off every GPU renderer; GDK_DEBUG=gl-disable, LIBGL_ALWAYS_SOFTWARE and GALLIUM_DRIVER cover anything that still asks for GL. The sample refuses to run on any renderer but Cairo.
+exec env -u WAYLAND_DISPLAY \
+  GDK_BACKEND=x11 GDK_DEBUG=gl-disable GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe GTK_A11Y=none GSETTINGS_BACKEND=memory \
+  xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -nolisten tcp" \
+  "$sample" "${args[@]}"
