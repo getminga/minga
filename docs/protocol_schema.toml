@@ -146,7 +146,8 @@ version = "2.0.0"
 # protocol_version 102 (#5414) makes gui_notifications payload version 2: each notification appends repeat_count(u16) after its source, and each action appends key(string16), the leader sequence shown beside its label.
 # protocol_version 103 removes the documentation string from gui_completion and sends the selected item's documentation in gui_completion_selection as styled lines inside its length-prefixed documentation field.
 # protocol_version 104 (#5430) moves the gui_status_bar modeline section to format 4, which appends each modeline_segment's icon name (string8, empty for none) and detail text (string16, drawn dimmer after the text, such as the file's folder).
-protocol_version = 104
+# protocol_version 105 (#5436) appends text_inset(u8) to ready and resize: the columns at the end of every editor pane's text area that the frontend's gutter margins cover. The BEAM wraps and scrolls each pane's text that many columns short of its edge; a frontend that draws no such margin omits it (Go TUI).
+protocol_version = 105
 description = "Minga port protocol opcode registry"
 
 # Directions:

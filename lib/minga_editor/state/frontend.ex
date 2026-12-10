@@ -38,6 +38,7 @@ defmodule MingaEditor.State.Frontend do
           rendering: rendering_policy(),
           port_manager: GenServer.server() | nil,
           terminal_viewport: Viewport.t(),
+          text_inset: non_neg_integer(),
           picker_rows: pos_integer() | nil,
           capabilities: Capabilities.t(),
           foreground: foreground_status(),
@@ -56,6 +57,7 @@ defmodule MingaEditor.State.Frontend do
             rendering: :enabled,
             port_manager: nil,
             terminal_viewport: Viewport.new(24, 80),
+            text_inset: 0,
             picker_rows: nil,
             capabilities: %Capabilities{},
             foreground: :unknown,
@@ -151,10 +153,15 @@ defmodule MingaEditor.State.Frontend do
   def clear_native_presentation(%__MODULE__{} = frontend),
     do: %{frontend | native_presentation: nil}
 
-  @doc "Records the terminal viewport reported by the active frontend."
-  @spec resize_terminal(t(), Viewport.t()) :: t()
-  def resize_terminal(%__MODULE__{} = frontend, %Viewport{} = viewport),
-    do: %{frontend | terminal_viewport: viewport}
+  @doc """
+  Records the grid reported by the active frontend and its text inset.
+
+  The text inset is how many columns at the end of every editor pane's text area the frontend's own gutter margins cover; the frontend measures it (ADR-0001). A frontend that draws no such margin reports 0.
+  """
+  @spec resize_terminal(t(), Viewport.t(), non_neg_integer()) :: t()
+  def resize_terminal(%__MODULE__{} = frontend, %Viewport{} = viewport, text_inset \\ 0)
+      when is_integer(text_inset) and text_inset >= 0,
+      do: %{frontend | terminal_viewport: viewport, text_inset: text_inset}
 
   @doc """
   Records how many result rows the frontend's picker list shows.

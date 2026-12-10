@@ -87,6 +87,8 @@ const NOT_DECODED_YET: &[&str] = &[
 /// Fixtures in `frontend_to_beam.json` whose encoder is not written yet, by fixture name. The ticket that lands an encoder adds its arm to `encode_outbound` and removes its fixtures from this list.
 const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
+    "resize.text_inset",
+    "ready.caps_v2_text_inset",
     // END NOT_ENCODED_YET
 ];
 

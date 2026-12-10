@@ -9,6 +9,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
 
   alias Minga.Distribution.ConnectionManager
   alias Minga.Core.Plural
+  alias Minga.Log.LocalTime
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
@@ -183,30 +184,41 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   end
 
   @doc false
-  @spec remote_session_item(String.t(), MingaAgent.RemoteAPI.session_info()) :: Item.t()
-  def remote_session_item(server_name, %{
-        session_id: session_id,
-        pid: remote_pid,
-        token: token,
-        details: {:available, meta}
-      }) do
+  @spec remote_session_item(String.t(), MingaAgent.RemoteAPI.session_info(), LocalTime.zone()) ::
+          Item.t()
+  def remote_session_item(server_name, info, zone \\ LocalTime.zone())
+
+  def remote_session_item(
+        server_name,
+        %{
+          session_id: session_id,
+          pid: remote_pid,
+          token: token,
+          details: {:available, meta}
+        },
+        zone
+      ) do
     %Item{
       id:
         {{:remote, server_name, session_id},
          {:remote, server_name, session_id, remote_pid, token}},
       label:
         "[#{server_name}] #{truncate_prompt(Map.get(meta, :title) || Map.get(meta, :first_prompt) || session_id)}",
-      description: remote_description(meta),
+      description: remote_description(meta, zone),
       annotation: meta |> Map.fetch!(:status) |> Atom.to_string()
     }
   end
 
-  def remote_session_item(server_name, %{
-        session_id: session_id,
-        pid: remote_pid,
-        token: token,
-        details: {:unavailable, reason}
-      }) do
+  def remote_session_item(
+        server_name,
+        %{
+          session_id: session_id,
+          pid: remote_pid,
+          token: token,
+          details: {:unavailable, reason}
+        },
+        _zone
+      ) do
     %Item{
       id:
         {{:remote, server_name, session_id},
@@ -218,9 +230,10 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     }
   end
 
-  @spec remote_description(MingaAgent.RemoteAPI.SessionInfo.metadata()) :: String.t()
-  defp remote_description(meta) do
-    created = meta |> Map.fetch!(:created_at) |> Calendar.strftime("%b %d %H:%M")
+  @spec remote_description(MingaAgent.RemoteAPI.SessionInfo.metadata(), LocalTime.zone()) ::
+          String.t()
+  defp remote_description(meta, zone) do
+    created = meta |> Map.fetch!(:created_at) |> LocalTime.format("%b %d %H:%M", zone)
     provider = Map.fetch!(meta, :provider_name)
     model = Map.fetch!(meta, :model_name)
     message_count = Map.fetch!(meta, :message_count)
@@ -427,7 +440,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
 
   @spec format_desc(Session.metadata()) :: String.t()
   defp format_desc(meta) do
-    time = Calendar.strftime(meta.last_message_at, "%H:%M")
+    time = LocalTime.format(meta.last_message_at, "%H:%M")
     cost = Float.round(meta.cost, 4)
 
     parts = [
@@ -444,7 +457,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   @spec format_disk_timestamp(String.t()) :: String.t()
   defp format_disk_timestamp(timestamp) do
     case DateTime.from_iso8601(timestamp) do
-      {:ok, dt, _offset} -> Calendar.strftime(dt, "%b %d %H:%M")
+      {:ok, dt, _offset} -> LocalTime.format(dt, "%b %d %H:%M")
       _ -> timestamp
     end
   end

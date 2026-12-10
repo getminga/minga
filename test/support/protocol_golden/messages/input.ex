@@ -81,6 +81,13 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
         "max",
         record(width: u16(0xFFFF), height: u16(0xFFFF)),
         {:resize, 0xFFFF, 0xFFFF}
+      ),
+      # protocol_version 105: the columns each editor pane's text stops short of its edge.
+      fixture(
+        "resize",
+        "text_inset",
+        record(width: u16(120), height: u16(40), text_inset: u8(3)),
+        {:resize, 120, 40, 3}
       )
     ]
   end
@@ -165,6 +172,15 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
           [width: u16(80), height: u16(24)] ++ caps(2, caps_v2()) ++ [protocol_version: u16(98)]
         ),
         {:ready, 80, 24, caps_v2_term(), 98}
+      ),
+      fixture(
+        "ready",
+        "caps_v2_text_inset",
+        record(
+          [width: u16(80), height: u16(24)] ++
+            caps(2, caps_v2()) ++ [protocol_version: u16(105), text_inset: u8(3)]
+        ),
+        {:ready, 80, 24, caps_v2_term(), 105, 3}
       ),
       fixture(
         "ready",

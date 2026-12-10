@@ -1998,7 +1998,7 @@ defmodule MingaAgent.Session do
     initial_thinking_level =
       Keyword.get(opts, :thinking_level, Keyword.get(provider_opts, :thinking_level))
 
-    timestamp = Calendar.strftime(DateTime.utc_now(), "%H:%M:%S UTC")
+    timestamp = Minga.Log.LocalTime.format_hms(DateTime.utc_now())
 
     session_id = Keyword.get(opts, :session_id, generate_session_id())
     raw_model_name = session_model_name(opts, provider_opts)
@@ -5615,7 +5615,7 @@ defmodule MingaAgent.Session do
     })
 
     now = DateTime.utc_now()
-    timestamp = Calendar.strftime(now, "%H:%M:%S UTC")
+    timestamp = Minga.Log.LocalTime.format_hms(now)
 
     state = cancel_save_timer(state)
     execution = TurnExecution.reset(source_execution)
@@ -5672,7 +5672,7 @@ defmodule MingaAgent.Session do
     case clear_provider_session(state) do
       :ok ->
         now = DateTime.utc_now()
-        timestamp = Calendar.strftime(now, "%H:%M:%S UTC")
+        timestamp = Minga.Log.LocalTime.format_hms(now)
 
         state =
           state

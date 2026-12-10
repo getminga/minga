@@ -46,7 +46,7 @@ defmodule Minga.Test.Storyboard.Render do
   @typedoc """
   One render target: a frontend, a theme and a size.
 
-  `size` names the target in file names: `80x24` for a terminal, the window width in points (`1440`) for macOS. `grid_cols` and `grid_rows` are the editor grid the frontend reports (see `fitted_target/2`). On macOS, `cols` and `rows` match that grid, measured in `test/storyboard/macos_geometry.json`. In the TUI, `cols` and `rows` stay at the physical terminal size used to replay the transcript.
+  `size` names the target in file names: `80x24` for a terminal, the window width in points (`1440`) for macOS. `grid_cols` and `grid_rows` are the editor grid the frontend reports (see `fitted_target/2`). On macOS, `cols` and `rows` match that grid, measured in `test/storyboard/macos_geometry.json`. In the TUI, `cols` and `rows` stay at the physical terminal size used to replay the transcript. `text_inset` is the columns the frontend reports each pane's text stops short of its edge, measured with the macOS grid and 0 in the TUI.
   """
   @type target :: %{
           frontend: frontend(),
@@ -58,7 +58,8 @@ defmodule Minga.Test.Storyboard.Render do
           grid_rows: pos_integer(),
           window: {pos_integer(), pos_integer()} | nil,
           chrome_grid: %{optional(String.t()) => chrome_geometry()},
-          prompt_fit: {cols :: pos_integer(), rows :: pos_integer()} | nil
+          prompt_fit: {cols :: pos_integer(), rows :: pos_integer()} | nil,
+          text_inset: non_neg_integer()
         }
 
   @typep chrome_geometry :: %{
@@ -149,7 +150,8 @@ defmodule Minga.Test.Storyboard.Render do
         theme: target.theme,
         capabilities: capabilities(target.frontend),
         width: target.grid_cols,
-        height: target.grid_rows
+        height: target.grid_rows,
+        text_inset: target.text_inset
       ] ++ opts
 
     session = Registry.drive(id_or_entry, start_opts)
@@ -163,7 +165,7 @@ defmodule Minga.Test.Storyboard.Render do
   @spec fit_tui_grid(Session.t(), target()) :: Session.t()
   defp fit_tui_grid(session, %{frontend: :tui} = target) do
     fitted = fitted_target(target, Session.model(session))
-    Session.resize(session, fitted.grid_cols, fitted.grid_rows)
+    Session.resize(session, fitted.grid_cols, fitted.grid_rows, fitted.text_inset)
   end
 
   defp fit_tui_grid(session, _target), do: session
@@ -189,6 +191,7 @@ defmodule Minga.Test.Storyboard.Render do
       "cols" => target.cols,
       "rows" => target.rows,
       "grid_rows" => target.grid_rows,
+      "text_inset" => target.text_inset,
       "prompt" => prompt_fit_json(target.prompt_fit),
       "window" => window(target.window),
       "digest" => digest(packets),
@@ -334,7 +337,7 @@ defmodule Minga.Test.Storyboard.Render do
 
     session =
       session
-      |> Session.resize(target.grid_cols, target.grid_rows)
+      |> Session.resize(target.grid_cols, target.grid_rows, target.text_inset)
       |> relay_prompt_fit(target.prompt_fit)
 
     packets = session |> Session.packets() |> Enum.map(&pin_session_start/1)
@@ -471,14 +474,14 @@ defmodule Minga.Test.Storyboard.Render do
 
   defp tui_left_cols(_ui, _cols), do: 0
 
-  # A conversation opens with "Session started · HH:MM:SS UTC", the wall clock of
+  # A conversation opens with "Session started · HH:MM:SS", the local wall clock of
   # this run. A frame must be the same on every run, so a capture shows one fixed
   # time. It has the same length, so every length in the packet stays true.
-  @session_start ~r/(Session started · )\d\d:\d\d:\d\d( UTC)/
+  @session_start ~r/(Session started · )\d\d:\d\d:\d\d/
 
   @spec pin_session_start(binary()) :: binary()
   defp pin_session_start(packet),
-    do: Regex.replace(@session_start, packet, "\\g{1}09:41:00\\g{2}")
+    do: Regex.replace(@session_start, packet, "\\g{1}09:41:00")
 
   @spec apply_grid(target(), chrome_geometry()) :: target()
   defp apply_grid(target, %{"rows" => rows} = grid) do
@@ -490,7 +493,8 @@ defmodule Minga.Test.Storyboard.Render do
         rows: rows,
         grid_cols: cols,
         grid_rows: rows,
-        prompt_fit: prompt_fit(grid)
+        prompt_fit: prompt_fit(grid),
+        text_inset: Map.get(grid, "text_inset", target.text_inset)
     }
   end
 
@@ -625,13 +629,20 @@ defmodule Minga.Test.Storyboard.Render do
       grid_rows: rows,
       window: nil,
       chrome_grid: %{},
-      prompt_fit: nil
+      prompt_fit: nil,
+      text_inset: 0
     }
   end
 
   @spec macos_target(String.t()) :: target()
   defp macos_target(size) do
-    %{"width" => width, "height" => height, "cols" => cols, "rows" => rows} =
+    %{
+      "width" => width,
+      "height" => height,
+      "cols" => cols,
+      "rows" => rows,
+      "text_inset" => text_inset
+    } =
       window = Enum.find(@macos_geometry["windows"], &(Integer.to_string(&1["width"]) == size))
 
     %{
@@ -644,7 +655,8 @@ defmodule Minga.Test.Storyboard.Render do
       grid_rows: rows,
       window: {width, height},
       chrome_grid: Map.get(window, "chrome_grid", %{}),
-      prompt_fit: nil
+      prompt_fit: nil,
+      text_inset: text_inset
     }
   end
 

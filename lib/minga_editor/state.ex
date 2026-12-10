@@ -513,16 +513,18 @@ defmodule MingaEditor.State do
   @spec accept_frontend_ready(
           t(),
           MingaEditor.Viewport.t(),
-          MingaEditor.Frontend.Capabilities.t()
+          MingaEditor.Frontend.Capabilities.t(),
+          non_neg_integer()
         ) :: t()
   def accept_frontend_ready(
         %__MODULE__{} = state,
         %MingaEditor.Viewport{} = viewport,
-        %MingaEditor.Frontend.Capabilities{} = capabilities
+        %MingaEditor.Frontend.Capabilities{} = capabilities,
+        text_inset \\ 0
       ) do
     frontend =
       state.frontend
-      |> FrontendState.resize_terminal(viewport)
+      |> FrontendState.resize_terminal(viewport, text_inset)
       |> FrontendState.accept_capabilities(capabilities)
       |> FrontendState.clear_native_presentation()
       |> FrontendState.clear_connection_reports()
@@ -565,9 +567,9 @@ defmodule MingaEditor.State do
     do: FrontendState.picker_page_rows(frontend)
 
   @doc "Accepts frontend dimensions and invalidates layout observations."
-  @spec resize_frontend(t(), MingaEditor.Viewport.t()) :: t()
-  def resize_frontend(%__MODULE__{} = state, %MingaEditor.Viewport{} = viewport) do
-    frontend = FrontendState.resize_terminal(state.frontend, viewport)
+  @spec resize_frontend(t(), MingaEditor.Viewport.t(), non_neg_integer()) :: t()
+  def resize_frontend(%__MODULE__{} = state, %MingaEditor.Viewport{} = viewport, text_inset \\ 0) do
+    frontend = FrontendState.resize_terminal(state.frontend, viewport, text_inset)
     render = RenderState.invalidate_layout(state.render)
     %{state | frontend: frontend, render: render}
   end

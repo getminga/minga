@@ -66,7 +66,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
                 quit_prompt: nil,
                 git_clean_tree: nil,
                 chat_enter_sends: true,
-                ctrl_enter: false
+                ctrl_enter: false,
+                text_inset: 0
               ]
 
   @type t :: %__MODULE__{
@@ -96,6 +97,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           semantic_tokens: %{pid() => MingaEditor.State.LSP.semantic_layer()},
           semantic_token_revisions: %{pid() => reference()},
           terminal_viewport: term(),
+          text_inset: non_neg_integer(),
           last_input_seq: non_neg_integer(),
           force_keyframe?: boolean(),
           line_spacing: number() | nil,
@@ -149,6 +151,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       semantic_tokens: state.lsp.semantic_tokens,
       semantic_token_revisions: state.lsp.semantic_token_revisions,
       terminal_viewport: state.frontend.terminal_viewport,
+      text_inset: state.frontend.text_inset,
       last_input_seq: state.frontend.last_input_seq,
       force_keyframe?: false,
       line_spacing: Options.get(state.interaction.options_server, :line_spacing) || 1.0,

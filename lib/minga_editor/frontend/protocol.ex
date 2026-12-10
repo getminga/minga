@@ -202,13 +202,23 @@ defmodule MingaEditor.Frontend.Protocol do
           | :adapted_retry
           | :terminal_frontend_failure
 
+  @typedoc """
+  Columns at the end of every editor pane's text area that the frontend's own gutter margins cover.
+
+  The frontend measures it (ADR-0001); the BEAM wraps and scrolls a pane's text that many columns short of the pane's edge.
+  """
+  @type text_inset :: 0..255
+
   @typedoc "An input event decoded from a frontend."
   @type input_event ::
           {:key_press, codepoint :: non_neg_integer(), modifiers(), input_seq()}
           | {:key_press, codepoint :: non_neg_integer(), modifiers(), input_seq(), pos_integer()}
           | {:resize, width :: pos_integer(), height :: pos_integer()}
+          | {:resize, width :: pos_integer(), height :: pos_integer(), text_inset()}
           | {:ready, width :: pos_integer(), height :: pos_integer(), Capabilities.t(),
              protocol_version :: non_neg_integer()}
+          | {:ready, width :: pos_integer(), height :: pos_integer(), Capabilities.t(),
+             protocol_version :: non_neg_integer(), text_inset()}
           | {:capabilities_updated, Capabilities.t()}
           | {:frontend_foreground, :foreground | :background}
           | {:terminal_report, TerminalReport.t()}
@@ -668,6 +678,10 @@ defmodule MingaEditor.Frontend.Protocol do
     {:ok, {:resize, width, height}}
   end
 
+  def decode_event(<<@op_resize, width::16, height::16, text_inset::8>>) do
+    {:ok, {:resize, width, height, text_inset}}
+  end
+
   # Versioned ready: extended ready followed by a u16 protocol_version tail
   # (protocol_version 2+). The frontend stamps the wire-contract version it was
   # generated against so the BEAM can reject a mismatch before streaming frames.
@@ -677,6 +691,15 @@ defmodule MingaEditor.Frontend.Protocol do
       ) do
     caps = Capabilities.from_binary(caps_data, caps_version)
     {:ok, {:ready, width, height, caps, protocol_version}}
+  end
+
+  # A frontend whose gutter margins cover text appends the text inset after the version (protocol_version 105).
+  def decode_event(
+        <<@op_ready, width::16, height::16, caps_version::8, caps_len::8,
+          caps_data::binary-size(caps_len), protocol_version::16, text_inset::8>>
+      ) do
+    caps = Capabilities.from_binary(caps_data, caps_version)
+    {:ok, {:ready, width, height, caps, protocol_version, text_inset}}
   end
 
   # Extended ready with capabilities, no version tail (legacy frontend): opcode(1)

@@ -99,9 +99,21 @@ defmodule MingaEditor.Frontend.ProtocolTest do
       payload = <<0x02, 400::16, 200::16>>
       assert {:ok, {:resize, 400, 200}} = Protocol.decode_event(payload)
     end
+
+    test "decodes the text inset a frontend's gutter margins cover" do
+      assert {:ok, {:resize, 120, 40, 3}} = Protocol.decode_event(<<0x02, 120::16, 40::16, 3>>)
+    end
   end
 
   describe "decode_event/1 — ready" do
+    test "decodes the text inset after the protocol version" do
+      caps = <<0, 2, 1, 0, 0, 0, 1, 1, 64 * 1024 * 1024::32, 0::32, 0::32>>
+      payload = <<0x03, 120::16, 40::16, 2, 20, caps::binary, 105::16, 3>>
+
+      assert {:ok, {:ready, 120, 40, %MingaEditor.Frontend.Capabilities{}, 105, 3}} =
+               Protocol.decode_event(payload)
+    end
+
     test "decodes a short ready event as unversioned for fatal admission rejection" do
       payload = <<0x03, 80::16, 24::16>>
       assert {:ok, {:ready, 80, 24, _caps, 0}} = Protocol.decode_event(payload)

@@ -40,8 +40,8 @@ struct EncoderDisconnectTests {
         pipe.fileHandleForWriting.closeFile()
         let raw = pipe.fileHandleForReading.readDataToEndOfFile()
 
-        // Only the capability-format-2 ready frame was written (29-byte payload + 4 length).
-        #expect(raw.count == 33)
+        // Only the capability-format-2 ready frame was written (30-byte payload with the text inset + 4 length).
+        #expect(raw.count == 34)
     }
 
     @Test("disconnect() is idempotent")
