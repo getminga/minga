@@ -1,11 +1,12 @@
-//! The model under the reference harness: `FrameModel` for `Model`, and the committed model turned into the reference's neutral form (`rust/reference/src/state.rs`).
+//! The model under the reference harness: `FrameModel` and `ConversationModel` for `Model`, and the committed model and its agent conversation turned into the reference's neutral forms (`rust/reference/src/state.rs`).
 
 use minga_reference::frame::{
     Frame as ReferenceFrame, FrameEnd as ReferenceEnd, Status as ReferenceStatus,
 };
-use minga_reference::harness::FrameModel;
+use minga_reference::harness::{ConversationModel, FrameModel};
 use minga_reference::state as neutral;
 
+use crate::conversation::{Chat, Conversation, HeldTranscript};
 use crate::frame::{Frame, FrameEnd, Status};
 use crate::model::{Committed, Model};
 use crate::pure::rows::StoreMode;
@@ -46,6 +47,78 @@ impl FrameModel for Model {
 
     fn committed(&self) -> neutral::Committed {
         to_neutral(Model::committed(self))
+    }
+}
+
+impl ConversationModel for Model {
+    fn conversation(&self) -> neutral::Conversation {
+        conversation_to_neutral(Model::committed(self).conversation())
+    }
+}
+
+/// The agent conversation in the neutral form.
+pub fn conversation_to_neutral(conversation: &Conversation) -> neutral::Conversation {
+    neutral::Conversation {
+        chat: chat(conversation.chat()),
+        transcript: transcript(conversation.transcript()),
+        peek: conversation.peek().map(|peek| neutral::Peek {
+            token: peek.token().to_vec(),
+            transcript: transcript(peek.transcript()),
+        }),
+    }
+}
+
+fn transcript(transcript: &HeldTranscript) -> neutral::HeldTranscript {
+    neutral::HeldTranscript {
+        seeded: transcript.seeded(),
+        epoch: transcript.epoch(),
+        truncated: transcript.truncated(),
+        messages: transcript
+            .messages()
+            .iter()
+            .map(|message| (**message).clone())
+            .collect(),
+    }
+}
+
+fn chat(chat: &Chat) -> neutral::Chat {
+    let Chat {
+        visible,
+        status,
+        model,
+        thinking_level,
+        prompt,
+        input_focused,
+        completion,
+        draft_attachments,
+        question,
+        stop_target,
+        prompt_presentation,
+        queue_target,
+        lifecycle,
+        composer_hints,
+        continue_target,
+        title,
+        context_usage,
+    } = chat.clone();
+    neutral::Chat {
+        visible,
+        status,
+        model,
+        thinking_level,
+        prompt,
+        input_focused,
+        completion,
+        draft_attachments,
+        question,
+        stop_target,
+        prompt_presentation,
+        queue_target,
+        lifecycle,
+        composer_hints,
+        continue_target,
+        title,
+        context_usage,
     }
 }
 
@@ -190,3 +263,4 @@ fn semantics(semantics: &ResidentSemantics) -> neutral::Semantics {
 }
 
 minga_reference::frame_model_tests!(Model);
+minga_reference::conversation_model_tests!(Model);

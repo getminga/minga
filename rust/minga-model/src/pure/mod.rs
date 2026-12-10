@@ -5,13 +5,18 @@
     clippy::implicit_saturating_sub,
     clippy::manual_range_contains,
     clippy::manual_ok_err,
-    clippy::manual_unwrap_or_default
+    clippy::manual_unwrap_or_default,
+    clippy::redundant_pattern_matching
 )]
 
 pub mod admission;
 pub mod anchor;
+pub mod chat;
+pub mod conversation_text;
+pub mod refusal;
 pub mod rows;
 pub mod semantics;
 pub mod seq;
 pub mod text;
 pub mod theme;
+pub mod transcript;

@@ -1,0 +1,311 @@
+//! The agent conversation as the committed model holds it: what the neutral comparison cannot see, which is whether a rejected frame leaves the very same transcript in place and whether a reader's older `Committed` keeps its own, and the UTF-8 rule the reference leaves undecided (`crate::pure::conversation_text`).
+
+use std::sync::Arc;
+
+use minga_reference::generate_conversation::{
+    append, chat_command, full_replace, question, transcript_command, user, visible_header,
+};
+use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::hand::agent_conversation::{MessageBody, StyledLine, StyledRun, TranscriptMessage};
+use minga_wire::hand::gui_agent_chat::{
+    AgentChatSection, ChatPrompt, CompletionCandidate, CompletionList, CompletionTrigger,
+    PromptCompletion,
+};
+
+use super::{applied, apply, delta, keyframe, rejected};
+use crate::model::Model;
+
+const EPOCH: u32 = 3;
+
+/// A model at frame 1 with a visible chat and a transcript of two messages.
+fn model_with_transcript() -> Model {
+    let mut model = Model::new();
+    applied(apply(
+        &mut model,
+        &keyframe(
+            1,
+            vec![
+                chat_command(vec![visible_header(1)]),
+                transcript_command(full_replace(
+                    EPOCH,
+                    false,
+                    vec![user(1, "hello"), user(2, "hi")],
+                )),
+            ],
+        ),
+    ));
+    model
+}
+
+#[test]
+fn a_desynced_append_leaves_the_conversation_and_the_recovery_keyframe_applies() {
+    let mut model = model_with_transcript();
+    let before = model.committed().clone();
+
+    // The first update fits and the second does not, so the frame keeps neither.
+    let reason = rejected(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![
+                transcript_command(append(EPOCH, false, 0, 1, vec![user(2, "hi there")])),
+                transcript_command(append(EPOCH + 1, false, 0, 2, vec![user(3, "late")])),
+            ],
+        ),
+    ));
+    assert_eq!(reason, FrameRejectionReason::TranscriptDesync);
+    assert_eq!(model.committed().conversation(), before.conversation());
+    assert_eq!(model.committed().identity(), before.identity());
+    let held = before.conversation().transcript().messages();
+    let now = model.committed().conversation().transcript().messages();
+    assert!(
+        held.iter().zip(now.iter()).all(|(a, b)| Arc::ptr_eq(a, b)),
+        "a rejected frame put new messages in place"
+    );
+
+    // The BEAM recovers with a keyframe whose full replace fits whatever is held.
+    applied(apply(
+        &mut model,
+        &keyframe(
+            3,
+            vec![
+                chat_command(vec![visible_header(1)]),
+                transcript_command(full_replace(EPOCH + 1, true, vec![user(5, "again")])),
+            ],
+        ),
+    ));
+    let transcript = model.committed().conversation().transcript();
+    assert!(transcript.seeded());
+    assert_eq!(transcript.epoch(), EPOCH + 1);
+    assert!(transcript.truncated());
+    assert_eq!(transcript.messages().len(), 1);
+    assert_eq!(*transcript.messages()[0], user(5, "again"));
+}
+
+#[test]
+fn a_reader_keeps_the_transcript_it_holds() {
+    let mut model = model_with_transcript();
+    let reader = model.committed().clone();
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![transcript_command(append(
+                EPOCH,
+                false,
+                0,
+                1,
+                vec![user(2, "hi there")],
+            ))],
+        ),
+    ));
+    assert_eq!(
+        *reader.conversation().transcript().messages()[1],
+        user(2, "hi")
+    );
+    assert_eq!(
+        *model.committed().conversation().transcript().messages()[1],
+        user(2, "hi there")
+    );
+    assert!(Arc::ptr_eq(
+        &reader.conversation().transcript().messages()[0],
+        &model.committed().conversation().transcript().messages()[0],
+    ));
+}
+
+/// A message whose text is not UTF-8 refuses the update, wherever in the body the text sits, and the frame is `decode_failure` with nothing changed, as on macOS (`ProtocolDecoder+Agent.swift`, `readRequiredUTF8`).
+#[test]
+fn a_transcript_string_that_is_not_utf8_refuses_the_frame() {
+    let link = TranscriptMessage {
+        id: 9,
+        body: MessageBody::StyledAssistant {
+            lines: vec![StyledLine {
+                runs: vec![StyledRun {
+                    text: b"docs".to_vec(),
+                    fg: 0,
+                    bg: 0,
+                    flags: 0x08,
+                    url: Some(b"https://example.com/".to_vec()),
+                }],
+            }],
+        },
+    };
+    let mut bad_url = link.clone();
+    if let MessageBody::StyledAssistant { lines } = &mut bad_url.body {
+        lines[0].runs[0].url = Some(b"https://example.com/\xFF\xFE".to_vec());
+    }
+    let bad_text = TranscriptMessage {
+        id: 3,
+        body: MessageBody::User {
+            text: b"caf\xE9".to_vec(),
+        },
+    };
+    for (what, message) in [("user text", bad_text), ("a link url", bad_url)] {
+        let mut model = model_with_transcript();
+        let before = model.committed().clone();
+        let reason = rejected(apply(
+            &mut model,
+            &delta(
+                2,
+                vec![transcript_command(append(
+                    EPOCH,
+                    false,
+                    0,
+                    2,
+                    vec![message],
+                ))],
+            ),
+        ));
+        assert_eq!(reason, FrameRejectionReason::DecodeFailure, "{what}");
+        assert_eq!(
+            model.committed().conversation(),
+            before.conversation(),
+            "{what}"
+        );
+        assert_eq!(model.committed().identity(), before.identity(), "{what}");
+    }
+
+    // Valid UTF-8 with a leading byte order mark is held exactly as sent.
+    let mut model = model_with_transcript();
+    let marked = TranscriptMessage {
+        id: 3,
+        body: MessageBody::User {
+            text: b"\xEF\xBB\xBFhello".to_vec(),
+        },
+    };
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![transcript_command(append(
+                EPOCH,
+                false,
+                0,
+                2,
+                vec![marked.clone()],
+            ))],
+        ),
+    ));
+    assert_eq!(
+        *model.committed().conversation().transcript().messages()[2],
+        marked
+    );
+}
+
+/// A chat string macOS requires to be UTF-8 refuses the frame, visible chat or not (`ProtocolDecoder+Agent.swift` lines 144 to 182, `readString16`).
+#[test]
+fn a_required_chat_string_that_is_not_utf8_refuses_the_frame() {
+    let mut card = question(0);
+    card.prompt = b"which one? \xC3".to_vec();
+    for header in [
+        visible_header(1),
+        AgentChatSection::Header(Default::default()),
+    ] {
+        let mut model = model_with_transcript();
+        let before = model.committed().clone();
+        let reason = rejected(apply(
+            &mut model,
+            &delta(
+                2,
+                vec![chat_command(vec![
+                    header,
+                    AgentChatSection::PendingQuestion(card.clone()),
+                ])],
+            ),
+        ));
+        assert_eq!(reason, FrameRejectionReason::DecodeFailure);
+        assert_eq!(model.committed().conversation(), before.conversation());
+    }
+
+    // The same card with valid text applies.
+    let mut model = model_with_transcript();
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::PendingQuestion(question(0)),
+            ])],
+        ),
+    ));
+    assert_eq!(
+        model.committed().conversation().chat().question,
+        Some(question(0))
+    );
+}
+
+/// The model, prompt, thinking level and completion fields macOS reads leniently become empty when they are not UTF-8, and the frame applies (`ProtocolDecoder+Agent.swift` lines 56, 61, 74, 93 and 101).
+#[test]
+fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
+    let mut model = model_with_transcript();
+    let completion = CompletionList {
+        kind: CompletionTrigger::Slash,
+        selected: 0,
+        anchor_line: 0,
+        anchor_col: 0,
+        candidates: vec![CompletionCandidate {
+            name: b"/hel\xFFp".to_vec(),
+            detail: b"show help".to_vec(),
+            id: b"help".to_vec(),
+            tag: Vec::new(),
+        }],
+        note: b"\xFE".to_vec(),
+    };
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::Model {
+                    model: b"claude \xFF".to_vec(),
+                },
+                AgentChatSection::Thinking {
+                    level: b"\xEF\xBB\xBFhigh".to_vec(),
+                },
+                AgentChatSection::Prompt(ChatPrompt {
+                    prompt: b"\x80draft".to_vec(),
+                    line_count: 2,
+                    cursor_line: 1,
+                    cursor_col: 3,
+                    vim_mode: 1,
+                    visible_rows: 2,
+                }),
+                AgentChatSection::Completion(PromptCompletion::Visible(completion)),
+            ])],
+        ),
+    ));
+    let chat = model.committed().conversation().chat();
+    assert!(chat.visible);
+    assert_eq!(chat.model, Vec::<u8>::new());
+    assert_eq!(
+        chat.thinking_level,
+        b"\xEF\xBB\xBFhigh".to_vec(),
+        "valid text is kept as sent"
+    );
+    assert_eq!(chat.prompt.prompt, Vec::<u8>::new());
+    assert_eq!(
+        (
+            chat.prompt.line_count,
+            chat.prompt.cursor_line,
+            chat.prompt.cursor_col
+        ),
+        (2, 1, 3),
+        "the prompt's other fields are kept"
+    );
+    let completion = chat.completion.as_ref().expect("a visible completion");
+    assert_eq!(completion.candidates[0].name, Vec::<u8>::new());
+    assert_eq!(completion.candidates[0].detail, b"show help".to_vec());
+    assert_eq!(completion.note, Vec::<u8>::new());
+    // The transcript is untouched: a visible chat keeps it.
+    assert_eq!(
+        model
+            .committed()
+            .conversation()
+            .transcript()
+            .messages()
+            .len(),
+        2
+    );
+}
