@@ -9,5 +9,9 @@ publish.workspace = true
 [dependencies]
 minga-wire = { path = "../minga-wire" }
 
+# Only the loom run (`RUSTFLAGS="--cfg loom"`) builds loom; it checks the connection's threads under every interleaving.
+[target.'cfg(loom)'.dev-dependencies]
+loom = "=0.7.3"
+
 [lints]
 workspace = true

@@ -1229,6 +1229,13 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
+      # The connection's reader, slot and writer threads under every interleaving loom explores. Its own target directory keeps the `--cfg loom` build from replacing the normal one.
+      - name: Test the connection under loom
+        env:
+          RUSTFLAGS: --cfg loom
+          CARGO_TARGET_DIR: target/loom
+        run: cargo test --locked -p minga-model connection
+
       # Only main writes these caches, so a pull request cannot change what another run restores.
       - name: Save downloaded Rust crates
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-crates.outputs.cache-hit != 'true'
