@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod connection;
+pub mod conversation;
 #[rustfmt::skip]
 #[path = "generated/design_tokens.rs"]
 pub mod design_tokens;
@@ -17,6 +18,7 @@ pub mod semantics;
 pub mod store;
 pub mod window;
 
+pub use conversation::Conversation;
 pub use frame::{Frame, FrameEnd, Status};
 pub use model::{Committed, Model};
 

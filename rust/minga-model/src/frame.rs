@@ -11,8 +11,10 @@ use minga_wire::hand::gui_resident_semantics::{GuiResidentSemantics, ResidentMod
 use minga_wire::hand::gui_theme::GuiTheme;
 use minga_wire::outbound::{FrameApplied, FrameRejected, Outbound, WindowRefMiss};
 
+use crate::conversation::Staged;
 use crate::model::{Committed, Font, Identity, Theme, ThemeColor};
 use crate::pure::admission::{Admission, Ending, admit};
+use crate::pure::refusal::any_refused;
 use crate::pure::rows::StoreMode;
 use crate::pure::text::checked_text;
 use crate::pure::theme::has_required_slots;
@@ -96,14 +98,15 @@ pub enum Decision {
     Publish(Committed),
 }
 
-/// Decides one frame against `committed`, without changing it. The checks run in this order, and the first that fails decides the frame. Checks 1 to 4 are the admission rule, `crate::pure::admission::admit`, which nothing else decides:
+/// Decides one frame against `committed`, without changing it. The checks run in this order, and the first that fails decides the frame. Checks 1 to 4 are the admission rule, `crate::pure::admission::admit`, which nothing else decides, apart from the refused conversation value of check 2: `validate` checks that once `admit` has not dropped the frame, and it outranks any rejection `admit` gives.
 ///
 /// 1. **Generation.** A frame from a generation lower than the committed frame's is dropped with no status.
-/// 2. **The transaction is whole.** A truncated frame is `truncation`, a frame that did not decode is `decode_failure`, and a `commit_frame` for another `frame_seq` is `commit_sequence_mismatch`.
+/// 2. **The transaction is whole.** A frame with an agent conversation value the macOS decoder refuses (`crate::pure::refusal`) did not decode, and is `decode_failure` however it ends. A truncated frame is `truncation`, a frame that did not decode is `decode_failure`, and a `commit_frame` for another `frame_seq` is `commit_sequence_mismatch`.
 /// 3. **The frame is new.** A `frame_seq` not greater than the committed one is `frame_sequence_not_increasing`.
 /// 4. **The base is the committed frame.** A delta on another base, or before any frame is committed, is `base_sequence_mismatch`.
-/// 5. **Every command stages** onto the frame's own model. A keyframe's starts with no windows; the theme and fonts are kept. The first fault stops the frame.
+/// 5. **Every command stages** onto the frame's own model. A keyframe's starts with no windows and no subagent peek; the theme, the fonts, the chat and the main transcript are kept. The first fault stops the frame.
 /// 6. **The finished model is valid** (`finish`).
+/// 7. **A hidden chat drops the main transcript** the frame publishes (`crate::conversation::Staged::finish`).
 ///
 /// A missing reference is `window_ref_miss` in a delta and `missing_window_reference` in a keyframe, which refers to nothing retained.
 pub fn validate(committed: &Committed, frame: &Frame<'_>) -> Decision {
@@ -115,6 +118,10 @@ pub fn validate(committed: &Committed, frame: &Frame<'_>) -> Decision {
         begin.base_frame_seq,
         frame.end.ending(),
     );
+    // A refused conversation value is a frame that did not decode, and only the generation check comes before it, so it outranks every rejection `admit` gives (`rust/reference/src/reference.rs`, `decide_with`, check 2).
+    if admission != Admission::Drop && any_refused(frame.commands) {
+        return Decision::Reject(FrameRejectionReason::DecodeFailure);
+    }
     let keyframe = match admission {
         Admission::Drop => return Decision::Drop,
         Admission::Reject(reason) => return Decision::Reject(reason),
@@ -124,7 +131,9 @@ pub fn validate(committed: &Committed, frame: &Frame<'_>) -> Decision {
     let mut candidate = Candidate::new(committed, keyframe);
     match candidate.build(frame.commands, keyframe) {
         Ok(()) => {
+            let conversation = candidate.conversation.finish();
             let mut state = candidate.state;
+            state.conversation = conversation;
             state.identity = Some(Identity {
                 generation: begin.generation,
                 frame_seq: begin.frame_seq,
@@ -200,6 +209,8 @@ struct Candidate<'c> {
     font_rows: Vec<(u16, u64)>,
     owed_semantics: Vec<u16>,
     owed_wrapped: Vec<(u16, Owed)>,
+    /// The agent conversation the frame is building. `state` keeps the committed one until the frame publishes.
+    conversation: Staged,
 }
 
 impl<'c> Candidate<'c> {
@@ -213,7 +224,9 @@ impl<'c> Candidate<'c> {
         Candidate::starting(committed.clone(), Some(committed))
     }
 
+    /// A keyframe is the candidate with nothing `before` it, and its conversation starts without the peek (`crate::conversation::Staged::new`).
     fn starting(state: Committed, before: Option<&'c Committed>) -> Candidate<'c> {
+        let conversation = Staged::new(&state.conversation, before.is_none());
         Candidate {
             state,
             before,
@@ -223,6 +236,7 @@ impl<'c> Candidate<'c> {
             font_rows: Vec::new(),
             owed_semantics: Vec::new(),
             owed_wrapped: Vec::new(),
+            conversation,
         }
     }
 
@@ -394,7 +408,7 @@ impl<'c> Candidate<'c> {
         Ok(())
     }
 
-    /// Stages one command onto the frame's model. `gui_theme` replaces the theme; `register_font` adds or renames a font; the four window commands do what `crate::window` says and then record what the pairing rule owes; `gui_resident_semantics` does what `stage_semantics` says; `gui_gutter`, `gui_indent_guides` and `gui_text_presentation` name a window the frame must hold. Every other command changes nothing here and cannot fail.
+    /// Stages one command onto the frame's model. `gui_theme` replaces the theme; `register_font` adds or renames a font; the four window commands do what `crate::window` says and then record what the pairing rule owes; `gui_resident_semantics` does what `stage_semantics` says; `gui_gutter`, `gui_indent_guides` and `gui_text_presentation` name a window the frame must hold; the four agent conversation commands do what `crate::conversation::Staged::stage` says. Every other command changes nothing here and cannot fail.
     fn stage(&mut self, command: &Command) -> Result<(), Fault> {
         match command {
             Command::GuiTheme(theme) => {
@@ -469,6 +483,10 @@ impl<'c> Candidate<'c> {
                 self.referenced_windows.push(presentation.window_id);
                 Ok(())
             }
+            Command::GuiAgentTranscript(_)
+            | Command::GuiSubagentPeek(_)
+            | Command::GuiSubagentPeekTranscript(_)
+            | Command::GuiAgentChat(_) => self.conversation.stage(command),
             _ => Ok(()),
         }
     }

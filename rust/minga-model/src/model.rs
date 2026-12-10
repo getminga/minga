@@ -7,6 +7,7 @@ use std::sync::Arc;
 use imbl::OrdMap;
 
 use crate::connection::{Delivery, FailureCause};
+use crate::conversation::Conversation;
 use crate::frame::{Decision, Frame, FrameEnd, Status, status, validate};
 use crate::window::Window;
 use minga_wire::outbound::Outbound;
@@ -69,13 +70,15 @@ pub struct Font {
     pub family: Box<str>,
 }
 
-/// Everything a frame can change and a later frame can depend on. `Committed::default()` is a new process's: no frame, no theme, no fonts, no windows.
+/// Everything a frame can change and a later frame can depend on. `Committed::default()` is a new process's: no frame, no theme, no fonts, no windows, and `Conversation::default()`.
 #[derive(Clone, Debug, Default)]
 pub struct Committed {
     pub(crate) identity: Option<Identity>,
     pub(crate) theme: Theme,
     pub(crate) fonts: OrdMap<u8, Font>,
     pub(crate) windows: OrdMap<u16, Window>,
+    /// Behind an `Arc` so that cloning `Committed` for a frame costs the same whatever the conversation holds, and a frame with no conversation command keeps the same one.
+    pub(crate) conversation: Arc<Conversation>,
 }
 
 impl Committed {
@@ -108,6 +111,11 @@ impl Committed {
 
     pub fn window(&self, window_id: u16) -> Option<&Window> {
         self.windows.get(&window_id)
+    }
+
+    /// The agent conversation: the chat chrome, the main transcript and the subagent peek. A frame changes it together with everything else here, or not at all.
+    pub fn conversation(&self) -> &Conversation {
+        &self.conversation
     }
 }
 

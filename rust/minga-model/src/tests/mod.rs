@@ -1,5 +1,6 @@
 //! The crate's own tests: what the reference harness does not reach (`rust/reference/README.md`, "Not modelled"), and the properties of the committed model that are about how it is stored rather than what it holds.
 
+mod conversation;
 mod layers;
 mod publish;
 mod rows;
