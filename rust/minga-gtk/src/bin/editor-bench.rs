@@ -57,6 +57,7 @@ impl BenchRow {
                     bg: (bg != 0).then(|| rgb24(bg)),
                     attrs,
                     font_weight: 0,
+                    font_id: 0,
                 })
                 .collect(),
         }

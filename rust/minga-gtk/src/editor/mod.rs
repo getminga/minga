@@ -45,6 +45,42 @@ pub enum PointerArea {
     Text,
 }
 
+/// Text the input method is composing, drawn at the caret until it is committed or cancelled. It is a local presentation the BEAM never sees (`docs/agents/rendering-ownership.md`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preedit {
+    pub text: String,
+    /// The input method's cursor, as a byte offset into `text`.
+    pub cursor: usize,
+}
+
+/// A press whose release the BEAM is still owed: its button, and whether it landed on text, which captures the release as a text event even over the gutter, as macOS captures the gesture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwedRelease {
+    pub button: u32,
+    pub on_text: bool,
+}
+
+/// The press the widget is still owed a release for. Two GTK gestures report releases (the click gesture, and the drag gesture, because GTK may stop the click gesture once a drag moves past the double-click distance), and the BEAM must see exactly one release per press.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReleaseLedger {
+    owed: Option<OwedRelease>,
+}
+
+impl ReleaseLedger {
+    /// A press of `next`, or `None` for a click the widget handles itself. Returns a release still owed for an earlier button, which is sent before the new press so no press is left without its release.
+    pub fn press(&mut self, next: Option<OwedRelease>) -> Option<OwedRelease> {
+        std::mem::replace(&mut self.owed, next)
+    }
+
+    /// A gesture reported `button`'s release. Returns the release to send, or `None` when it was already sent or no press of that button is owed.
+    pub fn release(&mut self, button: u32) -> Option<OwedRelease> {
+        match self.owed {
+            Some(owed) if owed.button == button => self.owed.take(),
+            _ => None,
+        }
+    }
+}
+
 /// A pointer position as the user sees it: the presented row (through any local scroll offset) and the display column in that row (counting the BEAM's horizontal scroll).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PointerCell {
@@ -65,9 +101,14 @@ pub enum PointerEvent {
     Release {
         cell: PointerCell,
         button: u32,
+        modifiers: gdk::ModifierType,
     },
+    /// The pointer moved with the primary button held. `cell` is the cell under the pointer clamped into the widget, as macOS clamps the point into the pane, so a drag past an edge keeps naming the nearest drawn cell.
     Drag {
         cell: PointerCell,
+        modifiers: gdk::ModifierType,
+        /// -1, 0 or 1 for each axis: whether the pointer is past the pane's left or top edge (-1) or its right or bottom edge (1), so the BEAM scrolls the selection along (`editor_text_event` `scroll_x` and `scroll_y`).
+        edge: (i8, i8),
     },
     /// A wheel or touchpad scroll, in GTK's units, with the row pitch so the shell can turn pixels into rows.
     Scroll {
@@ -75,9 +116,64 @@ pub enum PointerEvent {
         dy: f64,
         unit: gdk::ScrollUnit,
         pitch: f64,
+        /// One column's width, so the shell can turn horizontal pixels into columns.
+        cell_w: f64,
     },
     /// A click on Minga's caret chip: the opaque `execute_command` action it carries.
-    MingaChip {
-        target: String,
-    },
+    MingaChip { target: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OwedRelease, ReleaseLedger};
+
+    const PRIMARY: u32 = 1;
+    const MIDDLE: u32 = 2;
+
+    fn owed(button: u32) -> Option<OwedRelease> {
+        Some(OwedRelease {
+            button,
+            on_text: true,
+        })
+    }
+
+    #[test]
+    fn a_click_release_then_a_drag_end_send_one_release() {
+        let mut ledger = ReleaseLedger::default();
+        assert_eq!(ledger.press(owed(PRIMARY)), None);
+        // The click gesture reports first; the drag gesture's end finds nothing owed.
+        assert_eq!(ledger.release(PRIMARY), owed(PRIMARY));
+        assert_eq!(ledger.release(PRIMARY), None);
+    }
+
+    #[test]
+    fn a_drag_end_then_a_click_release_send_one_release() {
+        let mut ledger = ReleaseLedger::default();
+        ledger.press(owed(PRIMARY));
+        // The drag gesture ends first; the click gesture's late release finds nothing owed.
+        assert_eq!(ledger.release(PRIMARY), owed(PRIMARY));
+        assert_eq!(ledger.release(PRIMARY), None);
+    }
+
+    #[test]
+    fn a_middle_button_drag_sends_its_one_release() {
+        let mut ledger = ReleaseLedger::default();
+        ledger.press(owed(MIDDLE));
+        assert_eq!(ledger.release(PRIMARY), None);
+        assert_eq!(ledger.release(MIDDLE), owed(MIDDLE));
+        assert_eq!(ledger.release(MIDDLE), None);
+    }
+
+    #[test]
+    fn a_second_press_while_the_first_is_held_releases_the_first() {
+        let mut ledger = ReleaseLedger::default();
+        ledger.press(owed(PRIMARY));
+        assert_eq!(ledger.press(owed(MIDDLE)), owed(PRIMARY));
+        assert_eq!(ledger.release(PRIMARY), None);
+        assert_eq!(ledger.release(MIDDLE), owed(MIDDLE));
+        // A click the widget handles itself owes nothing, but still settles the one before it.
+        ledger.press(owed(PRIMARY));
+        assert_eq!(ledger.press(None), owed(PRIMARY));
+        assert_eq!(ledger.release(PRIMARY), None);
+    }
 }

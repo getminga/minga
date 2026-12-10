@@ -38,7 +38,32 @@ Nothing in this build waits on a person. The order of authority is: the design d
 - In `minga-wire`, shape each function the way the pinned Aeneas can translate it, which is the shape of the generated `read_array_*` functions: at most one loop, the loop is the function's last fallible step (only the final `Ok(..)` follows it), and the loop body returns early at most once, so a loop body with several reads becomes one helper that returns a `Result`. Early returns before the loop are fine. Do not let a run of `if` or `if let` blocks fall through one after another, because each one doubles the translated code; give each optional part its own helper that returns a `Result<Option<_>, _>`. When Aeneas reports "a loan and its corresponding borrow in the same region abstraction" on a `match` whose arms borrow `message` or its fields and join into one `Result`, let each arm return its own error instead. Write arithmetic so it cannot wrap on any input, by comparing before subtracting or adding.
 - The editor is one custom widget drawn in `snapshot()` with Pango, not `GtkTextView` or `GtkSourceView`, which would own the buffer, cursor and selection that the BEAM owns.
 - Chrome is real GTK widgets so Orca can reach it, under a stylesheet that resets GTK's default theme, with every value from `docs/design_tokens.toml`. Plain `gtk4-rs`; no relm4 and no libadwaita.
-- Each surface is one module implementing one small trait: it reads the committed model by shared reference and sends intents through a typed sink. Edit only your surface's module.
+- Each surface is one module implementing one small trait: it reads the committed model by shared reference and sends intents through a typed sink ("The app shell and the surface trait" below). Edit only your surface's module.
+
+## The app shell and the surface trait
+
+`minga-gtk/src/app.rs` is the shell. The BEAM starts the binary as its frontend; `MINGA_GTK_RENDERER` points the BEAM and `bin/minga` at it while the Go frontend is still the default. Once the editor pane knows how many rows and columns fit, the shell sends `ready` and from then on hands each delivery to `Model::handle_checked`, with `Chrome::stage` (`shell/chrome.rs`) as the check, so the model and everything the frame carries beside it (gutters, guides, presentation identities, the focus owner, which surfaces are open) publish together or not at all. Only after the status is queued do the frame's effects run (title, clipboard, fonts, the quit response) and every surface present. `scripts/smoke-rust-gtk` runs a real BEAM with the app under Xvfb with Cairo and no GPU; CI runs it in "GTK4 editor smoke".
+
+Each part of the window is a surface: one module under `minga-gtk/src/surface/` that implements this trait.
+
+```rust
+pub struct Presented<'a> {
+    pub committed: &'a Committed,
+    pub chrome: &'a Chrome,
+}
+
+pub trait Surface {
+    fn kind(&self) -> SurfaceKind;
+    fn widget(&self) -> gtk::Widget;
+    fn present(&self, model: Presented<'_>);
+}
+```
+
+- **Construction.** A surface's constructor takes an `IntentSink` (`shell/intents.rs`) and builds its widget once. The shell places the widget where `SurfaceKind::placement` says and never reparents it.
+- **Reading.** `present` runs on the main loop after every published frame, with the published model by shared reference. A surface keeps only what it needs to draw, never writes the model, and never presents anything the BEAM did not commit. `Chrome::is_open(kind)` says whether the BEAM last said the surface is open.
+- **Writing.** What the user does goes out through the sink, which wraps `minga_wire::Outbound`: `key`, `text_commit`, `paste`, `editor_text`, `mouse`, `scroll`, `pan`, `action` and the rest. The sink stamps the sequence numbers. A surface never sends anything else and never touches the connection.
+- **Not built yet.** A surface without its ticket is a `Placeholder` that shows `Fallback` (`surface/fallback.rs`) while the BEAM says it is open: the empty-state anatomy of `docs/design/anatomy.md`, a title naming the surface ("The diagnostics drawer is open") and one muted line ("The Linux app does not draw it yet. Its keys still work."), never a blank area. The modeline's placeholder is a one-line bar. A surface ticket replaces its module's placeholder with the real surface and keeps the trait; it edits only its own module, plus its payload's state in `Chrome` if `minga_model::Committed` does not hold it.
+- **Payloads.** The model holds window rows, the theme and fonts. A surface whose payload the model does not hold reads it from `Chrome`, which `Chrome::stage` builds from each frame's commands; add the payload there, with the frame's keyframe and retain rules, in the surface's ticket.
 
 ## The wire crate
 

@@ -1,63 +1,769 @@
-//! The GTK application: Minga's identity on the desktop and the window it opens.
+//! The GTK application: Minga's identity on the desktop, the window, and the connection to the BEAM.
+//!
+//! The BEAM starts this binary as its frontend, with its own stdin and stdout as the port (`docs/PROTOCOL.md`). Once the window knows how many rows and columns fit, the shell opens the connection with `ready`, and from then on:
+//!
+//! - **Frames.** The reader thread decodes each transaction and wakes the main loop, which hands it to `Model::handle_checked` with [`Chrome::stage`] as the check, so the model and the chrome publish together or not at all, and queues the status the model returns. Only then do the frame's effects run and the surfaces present the published model (`rust/AGENTS.md`, standing rule 7).
+//! - **Input.** Keys, input method text and pointer input go out through the surfaces' [`IntentSink`]; `ready`, `resize`, frame statuses and the quit handshake are sent here.
+//! - **Ending.** When the BEAM ends the input, or sends `renderer_shutdown`, the app exits, as the macOS app does; the BEAM's frontend manager starts a new frontend if the editor is still running. A `protocol_error` stops decoding and covers the window with the error.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use gtk::glib;
 use gtk::prelude::*;
-use minga_gtk::style::{Stylesheet, bundled_themes};
+use gtk::{gdk, gio, glib};
+use minga_gtk::editor::{EditorTheme, FontSpec, GridSize};
+use minga_gtk::shell::chrome::{Chrome, Effect, effect_of};
+use minga_gtk::shell::composition::Ime;
+use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::shell::keys::{self, Commit, CommitOwner, KeyRoute};
+use minga_gtk::shell::quit::{QuitHandshake, QuitOutcome};
+use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
+use minga_gtk::surface::editor::EditorSurface;
+use minga_gtk::surface::{
+    Placement, Presented, Surface, agent, drawers, file_tree, minibuffer, modeline, panels, picker,
+    popups, which_key,
+};
+use minga_model::Model;
+use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
+use minga_model::design_tokens::ColorRole;
+use minga_model::model::Theme;
+use minga_wire::generated::opcodes::PROTOCOL_VERSION;
+use minga_wire::hand::clipboard_write::ClipboardTarget;
+use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
+use minga_wire::outbound::{
+    ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground, GuiAction,
+    LogMessage, Outbound, Ready, ReadyBody, Resize, TextCommit,
+};
 
+use crate::overlay::{ErrorOverlay, Notice};
 use crate::window::MingaWindow;
 
 /// The app ID. KWin, GNOME Shell and the task switchers match the window to `dev.mingacode.Minga.desktop` and to the icon of the same name by it, and the remapper notes in docs/design/linux.md give it as the window class.
 pub const APP_ID: &str = "dev.mingacode.Minga";
 
-/// The theme the window is coloured with until the BEAM sends one: the editor's default theme (`:theme` in `lib/minga/config/options.ex`). The app shell replaces it with each `gui_theme` through [`Stylesheet::set_roles`].
+/// The theme the window is coloured with until the BEAM sends one: the editor's default theme (`:theme` in `lib/minga/config/options.ex`). Each `gui_theme` then recolours the window through [`Stylesheet::set_roles`].
 const DEFAULT_THEME: &str = "catppuccin_frappe";
 
-/// Runs the application until its window closes.
+/// The editor font family until the BEAM names one; an empty `set_font` name also means this primary font.
+const PRIMARY_FAMILY: &str = "monospace";
+
+/// Runs the application until the BEAM ends it.
 pub fn run() -> glib::ExitCode {
     glib::set_application_name("Minga");
     // The X11 window class is the program name, so the app ID is the window class on X11 too, as it is on Wayland.
     glib::set_prgname(Some(APP_ID));
-    let app = gtk::Application::builder().application_id(APP_ID).build();
-    // The stylesheet stays installed for as long as the application runs.
-    let stylesheet = OnceCell::new();
-    app.connect_startup(move |app| startup(app, &stylesheet));
-    app.connect_activate(activate);
-    app.run()
+    // Every BEAM starts its own frontend, so a second one must not hand its window to the first.
+    let app = gtk::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let shell: Rc<OnceCell<Rc<Shell>>> = Rc::new(OnceCell::new());
+    app.connect_startup(startup);
+    let held = Rc::clone(&shell);
+    app.connect_activate(move |app| {
+        if let Some(shell) = held.get() {
+            shell.window.present();
+            return;
+        }
+        let _ = held.set(Shell::build(app));
+    });
+    app.run_with_args::<&str>(&[])
 }
 
-fn startup(_app: &gtk::Application, stylesheet: &OnceCell<Stylesheet>) {
-    let Some(display) = gtk::gdk::Display::default() else {
-        return;
-    };
-    match default_theme_roles() {
-        Ok(roles) => {
-            let _ = stylesheet.set(Stylesheet::install(&display, &roles));
-        }
-        Err(reason) => glib::g_warning!("minga", "the window keeps the desktop's theme: {reason}"),
-    }
+fn startup(_app: &gtk::Application) {
     // The icon an X11 window manager reads from the window itself; a Wayland compositor finds it through the desktop entry instead.
     gtk::Window::set_default_icon_name(APP_ID);
     // GTK capitalizes the program name for the class half of WM_CLASS; set it whole, so both halves are the app ID the remapper notes give.
-    if let Some(x11) = display.downcast_ref::<gdk_x11::X11Display>() {
+    if let Some(display) = gdk::Display::default()
+        && let Some(x11) = display.downcast_ref::<gdk_x11::X11Display>()
+    {
         x11.set_program_class(APP_ID);
     }
 }
 
-fn activate(app: &gtk::Application) {
-    // A second launch activates the running instance, which raises the window it already has.
-    if let Some(window) = app.active_window() {
-        window.present();
-        return;
+fn default_theme_roles() -> RoleColors {
+    match bundled_themes() {
+        Ok(themes) => {
+            if let Some(theme) = themes.into_iter().find(|t| t.id == DEFAULT_THEME) {
+                return theme.roles;
+            }
+            glib::g_warning!("minga", "no bundled theme {DEFAULT_THEME}");
+        }
+        Err(reason) => glib::g_warning!("minga", "the bundled themes did not load: {reason}"),
     }
-    MingaWindow::new(app).present();
+    RoleColors::from_fn(|_| minga_gtk::style::Rgb(0x80, 0x80, 0x80))
 }
 
-fn default_theme_roles() -> Result<minga_gtk::style::RoleColors, String> {
-    bundled_themes()?
-        .into_iter()
-        .find(|theme| theme.id == DEFAULT_THEME)
-        .map(|theme| theme.roles)
-        .ok_or_else(|| format!("no bundled theme {DEFAULT_THEME}"))
+/// The font the BEAM asked for, before it becomes a [`FontSpec`].
+#[derive(Clone, Debug)]
+struct FontState {
+    family: String,
+    size: f64,
+    fallback: Vec<String>,
+}
+
+impl Default for FontState {
+    fn default() -> FontState {
+        let spec = FontSpec::default();
+        FontState {
+            family: spec.family,
+            size: spec.size_px,
+            fallback: Vec::new(),
+        }
+    }
+}
+
+struct Shell {
+    app: gtk::Application,
+    window: MingaWindow,
+    connection: Rc<RefCell<Option<Connection>>>,
+    model: RefCell<Model>,
+    chrome: RefCell<Chrome>,
+    sink: IntentSink,
+    editor: Rc<EditorSurface>,
+    surfaces: Vec<Box<dyn Surface>>,
+    stylesheet: Option<Stylesheet>,
+    default_roles: RoleColors,
+    theme: RefCell<Option<Theme>>,
+    font: RefCell<FontState>,
+    quit: RefCell<QuitHandshake>,
+    error: ErrorOverlay,
+    notice: Notice,
+    im: gtk::IMMulticontext,
+    /// The composition lifecycle on `im`, set once the shell exists.
+    ime: OnceCell<Rc<Ime>>,
+    /// Set by a `protocol_error`: nothing more is decoded.
+    halted: Cell<bool>,
+    /// Set by `renderer_shutdown`; the app exits once the current delivery returns.
+    exit_requested: Cell<bool>,
+    /// The text last put on the primary selection, so an unchanged selection is not set again.
+    primary: RefCell<Option<String>>,
+    /// Coalesces the connection's wakes: true while a pump is scheduled.
+    wake_pending: Arc<AtomicBool>,
+}
+
+thread_local! {
+    /// The shell the main loop pumps when the connection wakes it. The wake comes from the connection's threads, which can only send a `Send` closure to the main context; the closure finds the shell here.
+    static PUMP: RefCell<Option<std::rc::Weak<Shell>>> = const { RefCell::new(None) };
+}
+
+impl Shell {
+    fn build(app: &gtk::Application) -> Rc<Shell> {
+        let default_roles = default_theme_roles();
+        let stylesheet = gdk::Display::default().map(|d| Stylesheet::install(&d, &default_roles));
+        let window = MingaWindow::new(app);
+        let connection: Rc<RefCell<Option<Connection>>> = Rc::new(RefCell::new(None));
+        let sink = {
+            let connection = Rc::clone(&connection);
+            IntentSink::new(move |message| {
+                connection
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|c| c.send(message).is_ok())
+            })
+        };
+
+        let editor = EditorSurface::new(sink.clone());
+        editor.set_theme(EditorTheme::from_roles(&default_roles));
+        let mut surfaces: Vec<Box<dyn Surface>> = vec![
+            Box::new(Rc::clone(&editor)),
+            Box::new(modeline::Modeline::new(sink.clone())),
+        ];
+        for kind in panels::KINDS {
+            surfaces.push(Box::new(panels::Panel::new(kind, sink.clone())));
+        }
+        surfaces.push(Box::new(file_tree::FileTree::new(sink.clone())));
+        for kind in drawers::KINDS {
+            surfaces.push(Box::new(drawers::Drawer::new(kind, sink.clone())));
+        }
+        for kind in agent::KINDS {
+            surfaces.push(Box::new(agent::AgentSurface::new(kind, sink.clone())));
+        }
+        for kind in popups::KINDS {
+            surfaces.push(Box::new(popups::Popup::new(kind, sink.clone())));
+        }
+        surfaces.push(Box::new(picker::Picker::new(sink.clone())));
+        surfaces.push(Box::new(which_key::WhichKey::new(sink.clone())));
+        surfaces.push(Box::new(minibuffer::Minibuffer::new(sink.clone())));
+
+        let error = ErrorOverlay::new();
+        let notice = Notice::new();
+        window.set_content(&layout(&surfaces, &error, &notice));
+
+        let shell = Rc::new(Shell {
+            app: app.clone(),
+            window,
+            connection,
+            model: RefCell::new(Model::new()),
+            chrome: RefCell::new(Chrome::default()),
+            sink,
+            editor,
+            surfaces,
+            stylesheet,
+            default_roles,
+            theme: RefCell::new(None),
+            font: RefCell::new(FontState::default()),
+            quit: RefCell::new(QuitHandshake::default()),
+            error,
+            notice,
+            im: gtk::IMMulticontext::new(),
+            ime: OnceCell::new(),
+            halted: Cell::new(false),
+            exit_requested: Cell::new(false),
+            primary: RefCell::new(None),
+            wake_pending: Arc::new(AtomicBool::new(false)),
+        });
+        PUMP.with(|pump| *pump.borrow_mut() = Some(Rc::downgrade(&shell)));
+        shell.install_keys();
+        shell.install_window_signals();
+        let weak = Rc::downgrade(&shell);
+        shell.editor.connect_grid(move |grid| {
+            if let Some(shell) = weak.upgrade() {
+                shell.grid_changed(grid);
+            }
+        });
+        shell.window.present();
+        shell
+    }
+
+    /// Opens the connection with the first grid, and reports every later one as `resize`.
+    fn grid_changed(self: &Rc<Self>, grid: GridSize) {
+        if self.connection.borrow().is_some() {
+            self.send(&Outbound::Resize(Resize {
+                width: grid.cols,
+                height: grid.rows,
+            }));
+            return;
+        }
+        if self.halted.get() || self.exit_requested.get() {
+            return;
+        }
+        let wake_pending = Arc::clone(&self.wake_pending);
+        let wake = move || {
+            if !wake_pending.swap(true, Ordering::AcqRel) {
+                glib::MainContext::default().invoke_with_priority(glib::Priority::DEFAULT, || {
+                    PUMP.with(|pump| {
+                        let shell = pump.borrow().as_ref().and_then(|w| w.upgrade());
+                        if let Some(shell) = shell {
+                            shell.pump();
+                        }
+                    })
+                });
+            }
+        };
+        match Connection::open(std::io::stdin(), std::io::stdout(), ready(grid), wake) {
+            Ok(connection) => *self.connection.borrow_mut() = Some(connection),
+            Err(error) => {
+                glib::g_critical!("minga", "could not start the connection: {error}");
+                self.app.quit();
+            }
+        }
+    }
+
+    fn send(&self, message: &Outbound) -> bool {
+        self.connection
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| c.send(message).is_ok())
+    }
+
+    /// Delivers every item the reader has ready, one at a time.
+    fn pump(self: &Rc<Self>) {
+        self.wake_pending.store(false, Ordering::Release);
+        loop {
+            let step = {
+                let connection = self.connection.borrow();
+                let Some(connection) = connection.as_ref() else {
+                    return;
+                };
+                connection.deliver(|item| self.handle(item))
+            };
+            match step {
+                Step::Handled if self.exit_requested.get() => break,
+                Step::Handled => {}
+                Step::Idle => break,
+                Step::Ended(end) => {
+                    self.end(Some(end));
+                    return;
+                }
+            }
+        }
+        if self.exit_requested.get() {
+            self.end(None);
+        }
+    }
+
+    /// One item from the connection: the status to queue, and what to do once it is queued.
+    fn handle(self: &Rc<Self>, item: Delivery) -> Handled<Box<dyn FnOnce()>> {
+        if self.halted.get() {
+            return Handled::with_effects(None, Box::new(|| {}));
+        }
+        if let Delivery::Commands(commands) = &item {
+            // Outside a transaction only the sanctioned out-of-band commands do anything; they run at once.
+            let effects: Vec<Effect> = commands.iter().filter_map(effect_of).collect();
+            let shell = Rc::clone(self);
+            return Handled::with_effects(None, Box::new(move || shell.run_effects(effects)));
+        }
+        if let Delivery::Failed(failure) = &item {
+            glib::g_warning!(
+                "minga",
+                "could not decode from the BEAM: {:?}",
+                failure.cause
+            );
+        }
+        let chrome = self.chrome.borrow().clone();
+        let (status, staged) = self
+            .model
+            .borrow_mut()
+            .handle_checked(&item, |next, frame| chrome.stage(next, frame));
+        if let Some(Outbound::FrameRejected(rejected)) = &status {
+            let message = format!(
+                "minga-gtk rejected frame {} of generation {}: reason {}",
+                rejected.frame_seq, rejected.generation, rejected.reason
+            );
+            glib::g_warning!("minga", "{message}");
+            self.send(&Outbound::LogMessage(LogMessage {
+                level: 1,
+                message: message.into_bytes(),
+            }));
+        }
+        let Some(staged) = staged else {
+            return Handled::with_effects(status, Box::new(|| {}));
+        };
+        *self.chrome.borrow_mut() = staged.chrome;
+        let effects = staged.effects;
+        let shell = Rc::clone(self);
+        Handled::with_effects(
+            status,
+            Box::new(move || {
+                shell.run_effects(effects);
+                shell.present();
+            }),
+        )
+    }
+
+    fn run_effects(&self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Title(title) => self.window.set_title(&title),
+                // The window and editor backgrounds come from the theme's roles and editor slots, which carry this colour too.
+                Effect::WindowBackground(_) => {}
+                Effect::Clipboard { target, text } => match target {
+                    ClipboardTarget::General => self.window.widget().clipboard().set_text(&text),
+                    // Linux has no find pasteboard.
+                    ClipboardTarget::Find => {}
+                },
+                Effect::Font(font) => {
+                    {
+                        let mut state = self.font.borrow_mut();
+                        let name = String::from_utf8_lossy(&font.name).into_owned();
+                        state.family = if name.is_empty() {
+                            PRIMARY_FAMILY.to_string()
+                        } else {
+                            name
+                        };
+                        if font.size > 0 {
+                            state.size = f64::from(font.size);
+                        }
+                    }
+                    self.apply_font();
+                }
+                Effect::FontFallback(families) => {
+                    self.font.borrow_mut().fallback = families;
+                    self.apply_font();
+                }
+                Effect::ProtocolError(message) => {
+                    self.halted.set(true);
+                    self.error.show(&message);
+                }
+                Effect::QuitResponse(response) => {
+                    let outcome = self.quit.borrow_mut().receive(&response);
+                    if let QuitOutcome::Notice(text) = outcome {
+                        self.notice.show(&text);
+                    }
+                }
+                Effect::Shutdown => self.exit_requested.set(true),
+            }
+        }
+    }
+
+    /// The editor font: the `set_font` family with the `set_font_fallback` families after it, the registered fonts, and the committed line spacing.
+    fn apply_font(&self) {
+        let state = self.font.borrow().clone();
+        let mut family = state.family;
+        for fallback in &state.fallback {
+            family.push_str(", ");
+            family.push_str(fallback);
+        }
+        // The text sits on a cell grid, so a family this machine lacks (the default Menlo, on most Linux systems) must fall to a monospaced font, not to fontconfig's proportional default.
+        family.push_str(", ");
+        family.push_str(PRIMARY_FAMILY);
+        let registered = self
+            .model
+            .borrow()
+            .committed()
+            .fonts()
+            .values()
+            .map(|f| (f.id, f.family.to_string()))
+            .collect();
+        let line_spacing = self.chrome.borrow().line_spacing();
+        self.editor.set_font(FontSpec {
+            family,
+            size_px: state.size,
+            line_spacing,
+            registered,
+        });
+    }
+
+    /// Presents the published model to every surface.
+    fn present(&self) {
+        self.apply_theme();
+        self.apply_font();
+        {
+            let model = self.model.borrow();
+            let chrome = self.chrome.borrow();
+            let presented = Presented {
+                committed: model.committed(),
+                chrome: &chrome,
+            };
+            for surface in &self.surfaces {
+                surface.present(presented);
+            }
+        }
+        self.update_primary();
+        // A composition whose target the frame moved away from is cancelled, as macOS's `cancelIMECompositionIfTargetChanged` does after each applied frame, and the preedit follows the active pane.
+        self.ime().check_target();
+    }
+
+    /// Recolours the whole window from a new committed theme: the stylesheet's roles and the editor's slots.
+    fn apply_theme(&self) {
+        let model = self.model.borrow();
+        let theme = model.committed().theme();
+        if theme.colors().is_empty() || self.theme.borrow().as_ref() == Some(theme) {
+            return;
+        }
+        let roles = RoleColors::from_fn(|role: ColorRole| {
+            theme
+                .color(role.slot())
+                .map(minga_gtk::editor::theme::rgb24)
+                .unwrap_or_else(|| self.default_roles.get(role))
+        });
+        if let Some(stylesheet) = &self.stylesheet {
+            stylesheet.set_roles(&roles);
+        }
+        let slots = GuiTheme {
+            slots: theme
+                .colors()
+                .iter()
+                .map(|c| ThemeSlot {
+                    slot_id: c.slot,
+                    r: (c.rgb >> 16) as u8,
+                    g: (c.rgb >> 8) as u8,
+                    b: c.rgb as u8,
+                })
+                .collect(),
+        };
+        self.editor
+            .set_theme(EditorTheme::from_gui_theme(&roles, &slots));
+        *self.theme.borrow_mut() = Some(theme.clone());
+    }
+
+    /// Selecting text sets the primary selection (`docs/design/linux.md`, "Keys").
+    fn update_primary(&self) {
+        let Some(text) = self.editor.active_source().and_then(|s| s.selected_text()) else {
+            *self.primary.borrow_mut() = None;
+            return;
+        };
+        if self.primary.borrow().as_deref() == Some(text.as_str()) {
+            return;
+        }
+        self.window.widget().primary_clipboard().set_text(&text);
+        *self.primary.borrow_mut() = Some(text);
+    }
+
+    /// The connection ended, or the BEAM asked the app to stop: exit, as the macOS app does.
+    fn end(&self, end: Option<TransportEnd>) {
+        let connection = self.connection.borrow_mut().take();
+        if let Some(connection) = connection {
+            match end {
+                // The reader has stopped or will not be waited for, so this only lets the writer send what is queued.
+                Some(TransportEnd::InputEnded | TransportEnd::WriteFailed(_)) => {
+                    connection.finish()
+                }
+                // After `renderer_shutdown` the BEAM may keep stdin open, and a read error leaves nothing to drain: stop without waiting.
+                _ => drop(connection),
+            }
+        }
+        self.exit_requested.set(true);
+        self.app.quit();
+    }
+
+    fn install_window_signals(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.window.widget().connect_close_request(move |_| {
+            let Some(shell) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if shell.connection.borrow().is_none() || shell.halted.get() {
+                return glib::Propagation::Proceed;
+            }
+            // The BEAM decides; the window stays until the BEAM ends the connection.
+            let request = shell.quit.borrow_mut().begin();
+            if let Some(request_id) = request
+                && !shell.send(&Outbound::ApplicationQuitRequest(ApplicationQuitRequest {
+                    request_id,
+                }))
+            {
+                shell.quit.borrow_mut().failed();
+                shell
+                    .notice
+                    .show("Minga could not reach the editor core. Quit was cancelled.");
+            }
+            glib::Propagation::Stop
+        });
+        let weak = Rc::downgrade(self);
+        self.window
+            .widget()
+            .connect_is_active_notify(move |window| {
+                let Some(shell) = weak.upgrade() else { return };
+                let active = window.is_active();
+                if active {
+                    shell.ime().focus_in();
+                } else {
+                    shell.ime().focus_out();
+                }
+                shell.send(&Outbound::FrontendForeground(FrontendForeground {
+                    foreground: active,
+                }));
+            });
+    }
+
+    fn install_keys(self: &Rc<Self>) {
+        let keys = gtk::EventControllerKey::new();
+        // Capture, so Tab and the other keys GTK would use for focus navigation reach the BEAM first.
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        // The shell filters keys through the input method itself (`Ime::key_pressed`), so a key's handling starts at one point.
+        self.im.set_client_widget(Some(self.window.widget()));
+        let owner = Rc::downgrade(self);
+        let preedit = Rc::downgrade(self);
+        let commit = Rc::downgrade(self);
+        let ime = Ime::connect(
+            &self.im,
+            move || {
+                owner
+                    .upgrade()
+                    .map_or(CommitOwner::Unknown, |s| s.commit_owner())
+            },
+            move |text| {
+                if let Some(shell) = preedit.upgrade() {
+                    shell.editor.set_preedit(text);
+                }
+            },
+            move |routed| {
+                let Some(shell) = commit.upgrade() else {
+                    return;
+                };
+                if shell.halted.get() {
+                    return;
+                }
+                shell.notice.hide();
+                if let Some(routed) = routed {
+                    shell.commit(routed);
+                }
+            },
+        );
+        let _ = self.ime.set(ime);
+        // The editor draws the preedit at the caret, and the input method's candidate window follows the caret.
+        let weak = Rc::downgrade(self);
+        self.editor.connect_caret(move |view, rect| {
+            let Some(shell) = weak.upgrade() else { return };
+            let Some(rect) = rect else { return };
+            let corner = gtk::graphene::Point::new(rect.x() as f32, rect.y() as f32);
+            if let Some(at) = view.compute_point(shell.window.widget(), &corner) {
+                shell.im.set_cursor_location(&gdk::Rectangle::new(
+                    at.x().round() as i32,
+                    at.y().round() as i32,
+                    rect.width(),
+                    rect.height(),
+                ));
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |controller, keyval, keycode, state| {
+            let Some(shell) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            shell.notice.hide();
+            if shell.halted.get() {
+                return glib::Propagation::Stop;
+            }
+            if let Some(event) = controller.current_event()
+                && shell.ime().key_pressed(&event)
+            {
+                return glib::Propagation::Stop;
+            }
+            let unshifted = controller
+                .widget()
+                .and_then(|w| {
+                    w.display().translate_key(
+                        keycode,
+                        gdk::ModifierType::empty(),
+                        controller.group() as i32,
+                    )
+                })
+                .map(|(key, ..)| key);
+            match keys::route(keyval, unshifted, state) {
+                KeyRoute::Key {
+                    codepoint,
+                    modifiers,
+                } => {
+                    shell.sink.key(codepoint, modifiers);
+                }
+                KeyRoute::Copy => {
+                    shell.sink.action(GuiAction::CmdCopy);
+                }
+                KeyRoute::Paste => {
+                    let sink = shell.sink.clone();
+                    shell.window.widget().clipboard().read_text_async(
+                        None::<&gio::Cancellable>,
+                        move |text| {
+                            if let Ok(Some(text)) = text
+                                && !text.is_empty()
+                            {
+                                sink.paste(&text);
+                            }
+                        },
+                    );
+                }
+                KeyRoute::Ignore => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        let weak = Rc::downgrade(self);
+        keys.connect_key_released(move |controller, _, _, _| {
+            if let Some(shell) = weak.upgrade()
+                && let Some(event) = controller.current_event()
+            {
+                shell.ime().key_released(&event);
+            }
+        });
+        self.window.widget().add_controller(keys);
+    }
+
+    fn ime(&self) -> &Ime {
+        self.ime
+            .get()
+            .expect("the input method is connected when the shell is built")
+    }
+
+    /// Who owns input method text now, from the committed focus owner (`IMEComposition.CommitOwner`).
+    fn commit_owner(&self) -> CommitOwner {
+        let chrome = self.chrome.borrow();
+        match chrome.focus() {
+            None => CommitOwner::Unknown,
+            Some(focus) if focus.surface == 0 => {
+                let window_id = u16::try_from(focus.window_id).ok();
+                let presentation_id = window_id
+                    .and_then(|id| chrome.window(id))
+                    .and_then(|w| w.presentation_id);
+                CommitOwner::Document {
+                    window_id,
+                    presentation_id,
+                }
+            }
+            Some(_) => CommitOwner::Other,
+        }
+    }
+
+    /// Sends input method text as `Ime` routed it.
+    fn commit(&self, routed: Commit) {
+        match routed {
+            Commit::Keys(chars) => {
+                for c in chars {
+                    self.sink.key(c, 0);
+                }
+            }
+            Commit::Ordered(text) => {
+                self.sink.text_commit(TextCommit::Ordered {
+                    text: text.into_bytes(),
+                });
+            }
+            Commit::Document {
+                window_id,
+                presentation_id,
+                text,
+            } => {
+                self.sink.text_commit(TextCommit::DocumentComposition {
+                    window_id,
+                    presentation_id,
+                    text: text.into_bytes(),
+                });
+            }
+            Commit::Discard => {}
+        }
+    }
+}
+
+/// `ready` with the grid and what this frontend can do: a native GUI with semantic surfaces, on GTK (`docs/PROTOCOL.md`, capability negotiation). It draws no images and reports focus from the window's active state.
+fn ready(grid: GridSize) -> Ready {
+    Ready {
+        width: grid.cols,
+        height: grid.rows,
+        body: ReadyBody::Versioned {
+            capabilities: Capabilities {
+                frontend_type: 1,
+                color_depth: 2,
+                unicode_width: 1,
+                image_support: 0,
+                float_support: 1,
+                text_rendering: 1,
+                semantic_ui: 1,
+                resource_policy_version: 1,
+                max_frame_bytes: minga_wire::MAX_PACKET_BYTES as u32,
+                max_frame_commands: 0,
+                max_window_rows: 0,
+                v3: Some(CapabilitiesV3 {
+                    platform: 2,
+                    presentation_boundary: 0,
+                    focus_evidence: 1,
+                }),
+            },
+            protocol_version: PROTOCOL_VERSION,
+        },
+    }
+}
+
+/// The window's content: the panes over the modeline, the surfaces' fallbacks over the panes, and the notice and protocol error over everything.
+fn layout(surfaces: &[Box<dyn Surface>], error: &ErrorOverlay, notice: &Notice) -> gtk::Widget {
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    let mut bottom = Vec::new();
+    for surface in surfaces {
+        let widget = surface.widget();
+        match surface.kind().placement() {
+            Placement::Editor => panes.set_child(Some(&widget)),
+            Placement::Bottom => bottom.push(widget),
+            Placement::Over { halign, valign } => {
+                widget.set_halign(halign);
+                widget.set_valign(valign);
+                panes.add_overlay(&widget);
+            }
+        }
+    }
+    column.append(&panes);
+    for widget in bottom {
+        column.append(&widget);
+    }
+    let root = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    root.set_child(Some(&column));
+    root.add_overlay(&notice.widget());
+    root.add_overlay(&error.widget());
+    root.upcast()
 }

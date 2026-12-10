@@ -16,5 +16,14 @@ gdk-x11 = { package = "gdk4-x11", version = "=0.11.5" }
 # Extended grapheme clusters, which the editor widget places on the columns the BEAM assigned (Elixir's `String.next_grapheme`).
 unicode-segmentation = "=1.13.3"
 
+[dev-dependencies]
+# The reference model's frame builders, which the shell's tests stage frames from (rust/reference/README.md).
+minga-reference = { path = "../reference" }
+
+# GTK owns the main thread, so this test runs without the test harness.
+[[test]]
+name = "ime_simple"
+harness = false
+
 [lints]
 workspace = true

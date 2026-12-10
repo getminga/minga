@@ -12,10 +12,12 @@ use super::authorship::{AuthorMark, AuthorRole};
 use super::cache::{RowCache, RowKey};
 use super::motion::{Blink, CaretMotion, CaretPoint};
 use super::paint::{self, Twist, TwistInk, rect, rgba, rgba_alpha};
-use super::source::{EditorSource, EmptySource, FoldMark, SelectionKind, Sign};
+use super::source::{EditorSource, EmptySource, FoldMark, SelectionKind, Sign, annotation_kind};
 use super::text::{CellMetrics, FontSpec, ShapedRow, shape_label, shape_row};
 use super::theme::EditorTheme;
-use super::{GridSize, PointerArea, PointerCell, PointerEvent};
+use super::{
+    GridSize, OwedRelease, PointerArea, PointerCell, PointerEvent, Preedit, ReleaseLedger,
+};
 use crate::style::{self, Rgb, metrics as tokens};
 
 /// Breathing room left of the gutter (`gutterLeftMarginPt`, `macos/Sources/Renderer/CoreTextMetalRenderer.swift`).
@@ -35,12 +37,18 @@ const GIT_DELETED_BAR: f64 = 2.0;
 /// The Minga chip: at least 44 points wide and at most 16 tall (`CoreTextMetalRenderer+Passes.swift`, `minChipWidth`, `chipHeight`).
 const MINGA_CHIP_MIN_WIDTH: f64 = 44.0;
 const MINGA_CHIP_MAX_HEIGHT: f64 = 16.0;
+/// Line annotations: the gap after a row's text, the gap between two, and a pill's padding and corner radius (`WindowContentRenderer.swift`, `annotationGap`, `annotationSpacing`, `pillHPad`, `pillCornerRadius`).
+const ANNOTATION_GAP: f64 = 12.0;
+const ANNOTATION_SPACING: f64 = 4.0;
+const PILL_PAD: f64 = 5.0;
+const PILL_RADIUS: f64 = 4.0;
 /// Rows kept in each cache beyond those on screen.
 const ROW_CACHE_CAPACITY: usize = 4096;
 const GUTTER_CACHE_CAPACITY: usize = 1024;
 
 type GridCallback = Box<dyn Fn(GridSize)>;
 type PointerCallback = Box<dyn Fn(&PointerEvent)>;
+type CaretCallback = Box<dyn Fn(Option<gdk::Rectangle>)>;
 
 /// What the widget drew last, in the coordinates input uses.
 #[derive(Clone, Debug, Default)]
@@ -72,6 +80,12 @@ pub(super) struct State {
     caret_seen: Option<(usize, u16)>,
     glide_generation: u64,
     gliding_tick: Option<gtk::TickCallbackId>,
+    /// The caret cell the last draw reported to the caret callbacks, in widget coordinates.
+    caret_rect: Option<gdk::Rectangle>,
+    /// The input method's preedit, drawn over the text at the caret.
+    preedit: Option<Preedit>,
+    /// The press whose release the BEAM is still owed.
+    releases: ReleaseLedger,
     /// The inline image icon, looked up once per font size and scale.
     icon: Option<gtk::IconPaintable>,
     grid: Option<GridSize>,
@@ -106,6 +120,9 @@ impl Default for State {
             caret_seen: None,
             glide_generation: 0,
             gliding_tick: None,
+            caret_rect: None,
+            preedit: None,
+            releases: ReleaseLedger::default(),
             icon: None,
             grid: None,
             presented: Presented::default(),
@@ -124,6 +141,7 @@ mod imp {
         pub(super) state: RefCell<State>,
         pub(super) grid_callbacks: RefCell<Vec<GridCallback>>,
         pub(super) pointer_callbacks: RefCell<Vec<PointerCallback>>,
+        pub(super) caret_callbacks: RefCell<Vec<CaretCallback>>,
         pub(super) reduce_motion_handler: RefCell<Option<glib::SignalHandlerId>>,
     }
 
@@ -404,6 +422,34 @@ impl EditorView {
             .push(Box::new(callback));
     }
 
+    /// Calls `callback` after a draw that moved the caret, with the caret's cell in widget coordinates, or `None` when no caret is drawn. The shell gives it to the input method, so its candidate window opens at the caret.
+    pub fn connect_caret_moved(&self, callback: impl Fn(Option<gdk::Rectangle>) + 'static) {
+        self.imp()
+            .caret_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+    }
+
+    /// Draws `preedit` at the caret until it is replaced or cleared. Presentation only: nothing reaches the BEAM until the input method commits.
+    pub fn set_preedit(&self, preedit: Option<Preedit>) {
+        let mut state = self.state_mut();
+        if state.preedit != preedit {
+            state.preedit = preedit;
+            drop(state);
+            self.queue_draw();
+        }
+    }
+
+    /// The preedit the widget draws, if any.
+    pub fn preedit(&self) -> Option<Preedit> {
+        self.state().preedit.clone()
+    }
+
+    /// The caret cell the last draw placed, in widget coordinates.
+    pub fn caret_rect(&self) -> Option<gdk::Rectangle> {
+        self.state().caret_rect
+    }
+
     /// How many row drawings and shapings the widget has built: `(nodes, shapes)`. A row whose identity and theme did not change is never built twice.
     pub fn build_counts(&self) -> (u64, u64) {
         let state = self.state();
@@ -570,28 +616,71 @@ impl EditorView {
                     modifiers,
                 },
             };
+            let owed = match &event {
+                PointerEvent::Press { cell, .. } => Some(OwedRelease {
+                    button,
+                    on_text: cell.area == PointerArea::Text,
+                }),
+                _ => None,
+            };
+            let earlier = view.state_mut().releases.press(owed);
+            if let Some(earlier) = earlier {
+                view.send_release(earlier, x, y, modifiers);
+            }
             view.emit_pointer(&event);
         });
         let weak = self.downgrade();
         click.connect_released(move |gesture, _, x, y| {
             if let Some(view) = weak.upgrade() {
-                let event = PointerEvent::Release {
-                    cell: view.cell_at(x, y),
-                    button: gesture.current_button(),
-                };
-                view.emit_pointer(&event);
+                view.release(
+                    gesture.current_button(),
+                    x,
+                    y,
+                    gesture.current_event_state(),
+                );
             }
         });
         self.add_controller(click);
 
+        // Every button, so a middle or right drag past the double-click distance still reports its release; only the primary button drags a selection.
         let drag = gtk::GestureDrag::new();
+        drag.set_button(0);
         let weak = self.downgrade();
         drag.connect_drag_update(move |gesture, dx, dy| {
+            if gesture.current_button() != gdk::BUTTON_PRIMARY {
+                return;
+            }
             if let (Some(view), Some((x, y))) = (weak.upgrade(), gesture.start_point()) {
+                let (px, py) = (x + dx, y + dy);
+                let (width, height) = (f64::from(view.width()), f64::from(view.height()));
+                let edge = |at: f64, end: f64| {
+                    if at < 0.0 {
+                        -1
+                    } else if at > end {
+                        1
+                    } else {
+                        0
+                    }
+                };
+                let (cx, cy) = view.clamp_point(px, py);
                 let event = PointerEvent::Drag {
-                    cell: view.cell_at(x + dx, y + dy),
+                    cell: view.text_cell_at(cx, cy),
+                    modifiers: gesture.current_event_state(),
+                    edge: (edge(px, width), edge(py, height)),
                 };
                 view.emit_pointer(&event);
+            }
+        });
+        // A drag past the double-click distance may stop the click gesture, so its release comes from here too; `release` sends it once, whichever gesture ends first.
+        let weak = self.downgrade();
+        drag.connect_drag_end(move |gesture, dx, dy| {
+            if let (Some(view), Some((x, y))) = (weak.upgrade(), gesture.start_point()) {
+                view.release(
+                    gesture.current_button(),
+                    x + dx,
+                    y + dy,
+                    gesture.current_event_state(),
+                );
             }
         });
         self.add_controller(drag);
@@ -605,6 +694,7 @@ impl EditorView {
                     dy,
                     unit: controller.unit(),
                     pitch: view.cell_metrics().map_or(0.0, |m| m.pitch),
+                    cell_w: view.cell_metrics().map_or(0.0, |m| m.cell_w),
                 };
                 view.emit_pointer(&event);
             }
@@ -617,6 +707,40 @@ impl EditorView {
         for callback in self.imp().pointer_callbacks.borrow().iter() {
             callback(event);
         }
+    }
+
+    /// A gesture reported `button`'s release: sends it if the press is still owed one (`ReleaseLedger`).
+    fn release(&self, button: u32, x: f64, y: f64, modifiers: gdk::ModifierType) {
+        let owed = self.state_mut().releases.release(button);
+        if let Some(owed) = owed {
+            self.send_release(owed, x, y, modifiers);
+        }
+    }
+
+    fn send_release(&self, owed: OwedRelease, x: f64, y: f64, modifiers: gdk::ModifierType) {
+        let (x, y) = self.clamp_point(x, y);
+        let cell = if owed.on_text {
+            self.text_cell_at(x, y)
+        } else {
+            self.cell_at(x, y)
+        };
+        self.emit_pointer(&PointerEvent::Release {
+            cell,
+            button: owed.button,
+            modifiers,
+        });
+    }
+
+    /// `(x, y)` moved inside the widget, as macOS clamps a pointer into the pane before it hit-tests.
+    fn clamp_point(&self, x: f64, y: f64) -> (f64, f64) {
+        let inside = |at: f64, end: i32| at.clamp(0.0, (f64::from(end) - 1.0).max(0.0));
+        (inside(x, self.width()), inside(y, self.height()))
+    }
+
+    /// The text cell at `(x, y)`, with a point over the gutter taken as the first text column, for a gesture that started on text.
+    fn text_cell_at(&self, x: f64, y: f64) -> PointerCell {
+        let text_x = self.state().presented.text_x;
+        self.cell_at(x.max(text_x), y)
     }
 
     /// The presented row and column under a point, through the local scroll offset, so input always names what the user sees.
@@ -872,6 +996,53 @@ impl EditorView {
                     w,
                     theme.diagnostic(diagnostic.severity),
                 );
+            }
+        }
+
+        // Line annotations after each row's text: a pill, or plain text for an inline-text annotation; gutter icons are not drawn in the text (`CoreTextMetalRenderer+Passes.swift`, line annotations).
+        for index in first..last {
+            let annotations = source.annotations(index);
+            if annotations.is_empty() {
+                continue;
+            }
+            let row_end = source
+                .row_identity(index)
+                .and_then(|i| state.shaped.peek(&row_key(epoch, i)))
+                .map_or(0.0, |s| f64::from(s.width_cols));
+            let mut x = origin_x + row_end * cw + ANNOTATION_GAP;
+            let y = row_y(index);
+            for annotation in &annotations {
+                if annotation.kind == annotation_kind::GUTTER_ICON {
+                    continue;
+                }
+                let layout = pango::Layout::new(&context);
+                layout.set_font_description(Some(&font.description(false, false)));
+                layout.set_text(&annotation.text);
+                let (_, logical) = layout.pixel_extents();
+                let text_w = f64::from(logical.width());
+                let pill = annotation.kind != annotation_kind::INLINE_TEXT;
+                let pad = if pill { PILL_PAD } else { 0.0 };
+                let w = text_w + 2.0 * pad;
+                if pill {
+                    paint::rounded_fill(
+                        snapshot,
+                        x,
+                        y + 1.0,
+                        w,
+                        (pitch - 2.0).max(1.0),
+                        PILL_RADIUS,
+                        annotation.bg,
+                        1.0,
+                    );
+                }
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(
+                    (x + pad) as f32,
+                    (y + (pitch - f64::from(logical.height())) / 2.0) as f32,
+                ));
+                snapshot.append_layout(&layout, &rgba(annotation.fg));
+                snapshot.restore();
+                x += w + ANNOTATION_SPACING;
             }
         }
 
@@ -1132,11 +1303,47 @@ impl EditorView {
             state.accessible_key = Some(accessible_key);
         }
 
+        let caret_rect = resolved_caret.map(|(row, col)| {
+            let x = text_x + (f64::from(col) - f64::from(scroll_left)) * metrics.cell_w;
+            let y = row as f64 * metrics.pitch - top_px;
+            gdk::Rectangle::new(
+                x.round() as i32,
+                y.round() as i32,
+                metrics.cell_w.ceil() as i32,
+                metrics.pitch.ceil() as i32,
+            )
+        });
+        if let (Some(preedit), Some(at)) = (&state.preedit, caret_rect) {
+            draw_preedit(
+                snapshot,
+                &context,
+                &state.font,
+                &state.theme,
+                &metrics,
+                preedit,
+                at,
+            );
+        }
+        let caret_moved = state.caret_rect != caret_rect;
+        state.caret_rect = caret_rect;
+
         let gliding = state.motion.is_gliding();
         let needs_tick = gliding && state.gliding_tick.is_none();
         let label = state.accessible.label.clone();
         drop(guard);
 
+        if caret_moved {
+            // Outside the draw, so a callback may touch any widget.
+            let weak = self.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(view) = weak.upgrade() {
+                    let rect = view.caret_rect();
+                    for callback in view.imp().caret_callbacks.borrow().iter() {
+                        callback(rect);
+                    }
+                }
+            });
+        }
         if new_glide {
             // A glide that starts restarts the blink so the caret stays visible while it moves (`cursorAnimationGeneration`).
             let weak = self.downgrade();
@@ -1300,4 +1507,49 @@ fn row_key(content_epoch: u32, (row_id, content_hash): (u64, u32)) -> RowKey {
         row_id,
         content_hash,
     }
+}
+
+/// The input method's preedit at the caret cell `at`: on the editor background, in the text colour, underlined as a composition is, with the input method's cursor as a thin bar in the caret colour.
+fn draw_preedit(
+    snapshot: &gtk::Snapshot,
+    context: &pango::Context,
+    font: &FontSpec,
+    theme: &EditorTheme,
+    metrics: &CellMetrics,
+    preedit: &Preedit,
+    at: gdk::Rectangle,
+) {
+    let layout = pango::Layout::new(context);
+    layout.set_font_description(Some(&font.description(false, false)));
+    layout.set_text(&preedit.text);
+    let scale = f64::from(pango::SCALE);
+    let width = f64::from(layout.extents().1.width()) / scale;
+    let baseline = f64::from(layout.baseline()) / scale;
+    let (x, y) = (f64::from(at.x()), f64::from(at.y()));
+    snapshot.append_color(
+        &rgba(theme.background),
+        &rect(x, y, width.max(metrics.cell_w), metrics.pitch),
+    );
+    snapshot.save();
+    snapshot.translate(&graphene::Point::new(
+        x as f32,
+        (y + metrics.baseline - baseline) as f32,
+    ));
+    snapshot.append_layout(&layout, &rgba(theme.foreground));
+    snapshot.restore();
+    snapshot.append_color(
+        &rgba(theme.foreground),
+        &rect(
+            x,
+            y + metrics.underline_y,
+            width,
+            metrics.underline_thickness,
+        ),
+    );
+    let cursor = i32::try_from(preedit.cursor.min(preedit.text.len())).unwrap_or(0);
+    let cursor_x = f64::from(layout.index_to_pos(cursor).x()) / scale;
+    snapshot.append_color(
+        &rgba(theme.caret),
+        &rect(x + cursor_x, y, 1.0, metrics.pitch),
+    );
 }

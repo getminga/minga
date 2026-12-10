@@ -46,6 +46,7 @@ pub fn rules() -> String {
     css.push_str(&scrollbars());
     css.push_str(&popovers());
     css.push_str(&window_frame());
+    css.push_str(&shell());
     css
 }
 
@@ -71,7 +72,8 @@ label:disabled {{ color: alpha(@minga_text, 0.42); }}
 .monospace {{ font-family: monospace; }}
 image {{ -gtk-icon-size: 16px; }}
 box, grid, overlay, scrolledwindow, viewport {{ background-color: transparent; }}
-*:focus-visible {{ outline: 2px solid @minga_focus; outline-offset: -2px; }}
+/* GTK marks every ancestor of the focus widget focus-visible too, so only the widget that has focus draws the ring. */
+*:focus:focus-visible {{ outline: 2px solid @minga_focus; outline-offset: -2px; }}
 "
     )
 }
@@ -265,6 +267,42 @@ window.csd.maximized, window.csd.fullscreen, window.csd.tiled, window.csd.tiled-
         cursor_h = spacing::XL - 2 * spacing::PIXEL,
         pill_height = spacing::XL + spacing::HAIRLINE,
         pill_radius = (spacing::XL + spacing::HAIRLINE) / 2,
+    )
+}
+
+/// The shell's own chrome: a surface's fallback card (the empty-state anatomy of `docs/design/anatomy.md`), the protocol error, and the notice. The editor draws its caret as its focus, so it has no focus ring.
+fn shell() -> String {
+    let (panel, xs, lg, md) = (spacing::PANEL, spacing::XS, spacing::LG, spacing::MD);
+    let (radius_lg, radius_md) = (radius::LG, radius::MD);
+    let emphasis = TypeStep::Emphasis.px();
+    let body = TypeStep::Body.px();
+    format!(
+        "
+.minga-editor-area {{ background-color: @minga_surface; }}
+minga-editor:focus:focus-visible {{ outline: none; }}
+.minga-fallback {{
+  margin: {lg}px;
+  padding: {panel}px {lg}px {panel}px {panel}px;
+  border-radius: {radius_lg}px;
+  border: 1px solid alpha(@minga_border, 0.5);
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+}}
+.minga-fallback-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
+.minga-fallback-why {{ font-size: {body}px; color: @minga_text_muted; margin-top: {xs}px; }}
+.minga-fallback-bar {{ padding: 0 {md}px; }}
+.minga-fallback-bar .minga-fallback-why {{ margin-top: 0; }}
+.minga-error-scrim {{ background-color: alpha(@minga_surface, 0.92); }}
+.minga-error-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_failure; }}
+.minga-notice {{
+  margin: {lg}px;
+  padding: {xs}px {md}px;
+  border-radius: {radius_md}px;
+  background-color: @minga_surface_raised;
+  border: 1px solid alpha(@minga_border, 0.5);
+  color: @minga_text;
+}}
+"
     )
 }
 

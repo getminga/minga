@@ -2,6 +2,7 @@
 
 use minga_reference::bugs::text_window;
 use minga_reference::build::{indent_guides, register_font};
+use minga_reference::frame::Frame as ReferenceFrameOf;
 use minga_reference::generate::full_window;
 use minga_reference::state::{StoreMode, Window as NeutralWindow};
 use minga_wire::generated::enums::FrameRejectionReason;
@@ -209,4 +210,63 @@ fn connection_items_are_answered_with_their_frame() {
     );
     assert_eq!(model.handle(&Delivery::Commands(Vec::new())), None);
     assert_eq!(model.committed().last_applied_frame_seq(), 10);
+}
+
+/// A caller's check runs on the model a valid frame would leave, and a refusal rejects the frame with the caller's reason and publishes nothing; a frame `validate` already refused never reaches the check.
+#[test]
+fn a_caller_check_can_refuse_a_frame_before_it_is_published() {
+    let window = windowed(3);
+    let mut model = Model::new();
+    let first = keyframe(1, vec![full_window(&window)]);
+    let (status, kept) = model.handle_checked(&transaction(&first), |next, frame| {
+        assert!(next.window(1).is_some(), "the check sees the staged window");
+        assert_eq!(frame.begin.frame_seq, 1);
+        Ok("kept")
+    });
+    assert_eq!(
+        status,
+        Some(Outbound::FrameApplied(FrameApplied {
+            generation: 1,
+            frame_seq: 1
+        }))
+    );
+    assert_eq!(kept, Some("kept"));
+    let held = neutral(&model);
+
+    let (_, command) = replace_row(&window, 1, 77);
+    let second = delta(2, vec![command]);
+    let (status, kept) = model.handle_checked(&transaction(&second), |_, _| {
+        Err::<(), _>(FrameRejectionReason::InvalidRetainedRows)
+    });
+    assert_eq!(
+        status,
+        Some(Outbound::FrameRejected(FrameRejected {
+            generation: 1,
+            frame_seq: 2,
+            last_applied_frame_seq: 1,
+            reason: FrameRejectionReason::InvalidRetainedRows.to_wire(),
+            disposition: 1,
+        }))
+    );
+    assert_eq!(kept, None);
+    assert_eq!(neutral(&model), held, "a refused frame publishes nothing");
+
+    // A frame on the wrong base is refused by `validate`, so the check never runs.
+    let stale = ReferenceFrameOf::committed(1, 3, 2, Vec::new());
+    let (_, kept) = model.handle_checked(&transaction(&stale), |_, _| -> Result<(), _> {
+        panic!("the check ran for a frame validate refused")
+    });
+    assert_eq!(kept, None);
+}
+
+/// A reference frame as the connection delivers it.
+fn transaction(frame: &ReferenceFrameOf) -> Delivery {
+    let minga_reference::FrameEnd::Commit(commit) = frame.end() else {
+        panic!("a committed frame")
+    };
+    Delivery::Frame(Transaction {
+        begin: frame.begin().clone(),
+        commands: frame.commands().to_vec(),
+        commit: commit.clone(),
+    })
 }

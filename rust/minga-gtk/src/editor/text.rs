@@ -20,6 +20,8 @@ pub struct FontSpec {
     pub size_px: f64,
     /// The BEAM's line spacing multiplier, at least 1.
     pub line_spacing: f64,
+    /// The families `register_font` named, by font id. A span whose font id is missing here, or whose family is empty, uses `family`.
+    pub registered: Vec<(u8, String)>,
 }
 
 impl Default for FontSpec {
@@ -29,14 +31,25 @@ impl Default for FontSpec {
             family: "monospace".into(),
             size_px: 13.0,
             line_spacing: 1.0,
+            registered: Vec::new(),
         }
     }
 }
 
 impl FontSpec {
     pub fn description(&self, bold: bool, italic: bool) -> pango::FontDescription {
+        self.description_for(0, bold, italic)
+    }
+
+    /// The description of font `font_id`: a registered family, or the primary family for id 0, an unregistered id or an empty name.
+    pub fn description_for(&self, font_id: u8, bold: bool, italic: bool) -> pango::FontDescription {
+        let family = self
+            .registered
+            .iter()
+            .find(|(id, name)| *id == font_id && font_id != 0 && !name.is_empty())
+            .map_or(self.family.as_str(), |(_, name)| name.as_str());
         let mut desc = pango::FontDescription::new();
-        desc.set_family(&self.family);
+        desc.set_family(family);
         desc.set_absolute_size(self.size_px * f64::from(pango::SCALE));
         if bold {
             desc.set_weight(pango::Weight::Bold);
@@ -153,6 +166,7 @@ struct RunStyle {
     bold: bool,
     italic: bool,
     attrs: u8,
+    font_id: u8,
 }
 
 impl RunStyle {
@@ -161,6 +175,7 @@ impl RunStyle {
         bold: false,
         italic: false,
         attrs: 0,
+        font_id: 0,
     };
 
     fn of(span: &SpanStyle) -> RunStyle {
@@ -169,6 +184,7 @@ impl RunStyle {
             bold: span.bold(),
             italic: span.italic(),
             attrs: span.attrs,
+            font_id: span.font_id,
         }
     }
 }
@@ -315,9 +331,11 @@ fn shape_run(
         return;
     }
     let attributes = pango::AttrList::new();
-    attributes.insert(pango::AttrFontDesc::new(
-        &font.description(style.bold, style.italic),
-    ));
+    attributes.insert(pango::AttrFontDesc::new(&font.description_for(
+        style.font_id,
+        style.bold,
+        style.italic,
+    )));
     // The binding copies the text it itemizes, so it gets only this run: itemizing the run inside the whole row would copy the row once per run, which is quadratic in a long row with many spans.
     let items = pango::itemize(
         context,
@@ -405,6 +423,7 @@ pub fn shape_label(
         bg: None,
         attrs: if bold { attrs::BOLD } else { 0 },
         font_weight: 0,
+        font_id: 0,
     };
     let row = Row {
         row_id: 0,

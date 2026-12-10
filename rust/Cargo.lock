@@ -539,6 +539,7 @@ dependencies = [
  "gdk4-x11",
  "gtk4",
  "minga-model",
+ "minga-reference",
  "minga-wire",
  "unicode-segmentation",
 ]
