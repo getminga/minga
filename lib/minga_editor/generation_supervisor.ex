@@ -103,6 +103,38 @@ defmodule MingaEditor.GenerationSupervisor do
     end
   end
 
+  @doc """
+  Brings the generation's BEAM MCP server to `mode`, leaving a live server already in `mode` alone.
+
+  Unlike `reconfigure_mcp_server/3`, it does not restart a server that already serves `mode`, so its socket, identity and bearer token survive, and connected tools stay connected. A server revoked with `:mcp-stop` is not live, so it is started again.
+  """
+  @spec ensure_mcp_server(Supervisor.supervisor(), Minga.CLI.mcp_server_mode(), keyword()) ::
+          :ok | {:error, term()}
+  def ensure_mcp_server(generation \\ __MODULE__, mode, extra_opts \\ [])
+      when mode in [:off, :read_only, :sessions] and is_list(extra_opts) do
+    if live_mcp_mode(generation) == mode,
+      do: :ok,
+      else: reconfigure_mcp_server(generation, mode, extra_opts)
+  end
+
+  # The mode of the generation's MCP server while it starts or serves, or nil when there is none.
+  @spec live_mcp_mode(Supervisor.supervisor()) :: MingaEditor.MCP.Identity.mode() | nil
+  defp live_mcp_mode(generation) do
+    with gen_pid when is_pid(gen_pid) <- GenServer.whereis(generation),
+         {_id, mcp_sup, _type, _modules} when is_pid(mcp_sup) <-
+           List.keyfind(Supervisor.which_children(gen_pid), MingaEditor.MCP.Supervisor, 0),
+         {_id, server, _type, _modules} when is_pid(server) <-
+           List.keyfind(Supervisor.which_children(mcp_sup), MingaEditor.MCP.Server, 0),
+         %{status: status, mode: mode} when status in [:starting, :active] <-
+           MingaEditor.MCP.Server.info(server) do
+      mode
+    else
+      _none -> nil
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
   @spec stop_mcp_child(pid()) :: :ok
   defp stop_mcp_child(gen_pid) do
     case Supervisor.terminate_child(gen_pid, MingaEditor.MCP.Supervisor) do
