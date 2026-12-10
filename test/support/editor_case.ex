@@ -1193,17 +1193,24 @@ defmodule Minga.Test.EditorCase do
   @doc """
   Sends a resize event to the editor and waits for the next rendered frame.
   Updates the HeadlessPort grid dimensions first, then triggers the editor resize.
+  The resize repeats the context's text inset unless `text_inset` gives a new one, as a native frontend's would.
   """
-  @spec send_resize(editor_ctx(), pos_integer(), pos_integer()) :: editor_ctx()
-  def send_resize(%{editor: editor, port: port} = ctx, new_width, new_height) do
+  @spec send_resize(
+          editor_ctx(),
+          pos_integer(),
+          pos_integer(),
+          MingaEditor.Frontend.Protocol.text_inset() | nil
+        ) :: editor_ctx()
+  def send_resize(%{editor: editor, port: port} = ctx, new_width, new_height, text_inset \\ nil) do
     assert_rendering_enabled!(ctx, "send_resize/3")
+    text_inset = text_inset || Map.get(ctx, :text_inset, 0)
     _ = sync_editor(editor)
     HeadlessPort.resize(port, new_width, new_height)
     ref = HeadlessPort.prepare_await(port)
-    send(editor, {:minga_input, {:resize, new_width, new_height, Map.get(ctx, :text_inset, 0)}})
+    send(editor, {:minga_input, {:resize, new_width, new_height, text_inset}})
     {:ok, snapshot} = HeadlessPort.collect_frame(ref, @sync_timeout)
     Process.put({:last_frame_snapshot, port}, snapshot)
-    %{ctx | width: new_width, height: new_height}
+    Map.merge(ctx, %{width: new_width, height: new_height, text_inset: text_inset})
   end
 
   @doc "Returns true if any screen row contains the given text."

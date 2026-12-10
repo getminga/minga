@@ -4129,6 +4129,7 @@ struct CommandDispatcherStagingTests {
             case .documentEditedChanged: events.append("document-edited")
             case .accessibilityModeChanged: events.append("mode")
             case .lineSpacingChanged: events.append("spacing")
+            case .gutterMarginsChanged: events.append("gutter-margins")
             case .cursorAnimationChanged: events.append("cursor-animation")
             case .agentChatVisibilityChanged: events.append("agent-chat")
             case .linkCursorChanged: events.append("link")

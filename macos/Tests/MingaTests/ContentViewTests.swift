@@ -2615,13 +2615,46 @@ struct ContentViewTests {
         #expect(resized.textInset == inset)
     }
 
-    private func commitSpacedGutterFrame(_ dispatcher: CommandDispatcher, spacing: Float) throws {
+    /// #5436: the text inset follows the gutter margins the committed frame draws, so a frame with no
+    /// gutter reports none, and a gutter appearing sends a resize with the inset and an unchanged grid.
+    @Test("The text inset follows whether the committed frame draws gutter margins")
+    func textInsetFollowsGutterMargins() throws {
+        let gui = GUIState()
+        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        dispatcher.replaceConnection(with: 1)
+        let encoder = SpyEncoder()
+        let view = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: encoder)
+
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        #expect(!dispatcher.drawsGutterMargins)
+
+        view.setFrameSize(NSSize(width: 843.5, height: 640))
+        view.setFrameSize(NSSize(width: 803.5, height: 600))
+        let plain = try #require(encoder.resizeCalls.last)
+        #expect(plain.textInset == 0)
+
+        try commitSpacedGutterFrame(dispatcher, spacing: 1, frameSeq: 2)
+        #expect(dispatcher.drawsGutterMargins)
+        let before = encoder.resizeCalls.count
+        view.gutterMarginsChanged()
+        let guttered = try #require(encoder.resizeCalls.last)
+        #expect(encoder.resizeCalls.count == before + 1)
+        #expect(guttered.cols == plain.cols)
+        #expect(guttered.rows == plain.rows)
+        #expect(guttered.textInset == GridFit.textInsetColumns(
+            insetPoints: CoreTextMetalRenderer.gutterPixelPaddingPt, cellWidth: view.cellWidth))
+    }
+
+    private func commitSpacedGutterFrame(_ dispatcher: CommandDispatcher, spacing: Float, frameSeq: UInt32 = 1) throws {
+        dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
         dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
         dispatcher.dispatch(.guiLineSpacing(spacing: spacing))
         dispatcher.dispatch(.guiGutterSeparator(col: 5, r: 0x33, g: 0x33, b: 0x33))
         dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
     }
 
     @Test("conformance scroll publication consumes only the newly drawn echo")

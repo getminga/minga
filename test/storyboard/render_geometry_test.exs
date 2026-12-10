@@ -52,9 +52,14 @@ defmodule Minga.Storyboard.RenderGeometryTest do
       assert fitted.rows == if(target.frontend == :macos, do: rows, else: target.rows)
 
       # Every editor pane's text stops short of its edge by the gutter margins macOS draws in points (#5436).
-      assert fitted.text_inset == if(target.frontend == :macos, do: 3, else: 0)
+      assert fitted.text_inset == text_inset(target, surfaces)
     end
   end
+
+  # macOS pads every pane's text by its gutter margins while a frame draws a gutter; the project home draws none (#5436).
+  defp text_inset(%{frontend: :macos}, [:empty_state]), do: 0
+  defp text_inset(%{frontend: :macos}, _surfaces), do: 3
+  defp text_inset(_target, _surfaces), do: 0
 
   test "native prompts with different numbers of choices reserve their measured grid" do
     mac = target(:macos, "1440")

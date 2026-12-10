@@ -1054,12 +1054,14 @@ package final class EditorNSView: MTKView {
             return GridDimensions(cols: 1, rows: 1, textInset: 0)
         }
 
-        // Every pane draws the gutter margins in points, so each pane reports them as its own text
-        // inset rather than the grid reserving them once for the whole window.
+        // While the committed frame draws gutter margins, every pane draws them in points, so each pane
+        // reports them as its own text inset rather than the grid reserving them once for the whole window.
+        // A frame with no gutter chrome draws no margin and reports no inset.
         let cols = GridFit.colsThatFit(width: width, cellWidth: resolvedCellWidth)
         let rows = rowsThatFit(height: height, cellHeight: resolvedCellHeight, lineSpacing: dispatcher.frameState.lineSpacing)
-        let textInset = GridFit.textInsetColumns(
-            insetPoints: CoreTextMetalRenderer.gutterPixelPaddingPt, cellWidth: resolvedCellWidth)
+        let textInset = dispatcher.drawsGutterMargins
+            ? GridFit.textInsetColumns(insetPoints: CoreTextMetalRenderer.gutterPixelPaddingPt, cellWidth: resolvedCellWidth)
+            : 0
         return GridDimensions(cols: cols, rows: rows, textInset: textInset)
     }
 
@@ -1572,6 +1574,16 @@ package final class EditorNSView: MTKView {
         guard frame.width > 0, frame.height > 0 else { return }
         let grid = currentGridDimensions()
 
+        if gridChanged(grid) {
+            sendResize(grid)
+        }
+    }
+
+    /// Called when the committed frame starts or stops drawing gutter margins. The text inset follows them,
+    /// so the BEAM gets an ordinary resize with the new inset; the grid itself is unchanged.
+    package func gutterMarginsChanged() {
+        guard frame.width > 0, frame.height > 0, readySent else { return }
+        let grid = currentGridDimensions()
         if gridChanged(grid) {
             sendResize(grid)
         }

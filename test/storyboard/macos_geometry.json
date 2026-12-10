@@ -1,5 +1,5 @@
 {
-  "about": "The editor grid the macOS frontend reports at each storyboard window size, with its default chrome. The macOS storyboard renderer checks its own row fit (GridFit) against these numbers and fails with the measured grid when they differ. See docs/design/storyboard.md, \"Renders and baselines\". `chrome_grid` maps the grid-changing chrome open at a scenario's reached frame, joined with \"+\" (for example \"tasks_drawer+minibuffer\"), to the grid the window reports then; `cols` defaults to the window's columns. `text_inset` is the columns the window reports each editor pane's text stops short of its edge, because the gutter margins are drawn in points (#5436).",
+  "about": "The editor grid the macOS frontend reports at each storyboard window size, with its default chrome. The macOS storyboard renderer checks its own row fit (GridFit) against these numbers and fails with the measured grid when they differ. See docs/design/storyboard.md, \"Renders and baselines\". `chrome_grid` maps the grid-changing chrome open at a scenario's reached frame, joined with \"+\" (for example \"tasks_drawer+minibuffer\"), to the grid the window reports then; `cols` defaults to the window's columns. `text_inset` is the columns the window reports each editor pane's text stops short of its edge, because the gutter margins are drawn in points (#5436); a `chrome_grid` entry sets its own `text_inset` (0) when its frame draws no gutter, such as the project home.",
   "prompt_note": "A prompt fit records the measured aperture columns and the number of rows the BEAM uses, up to eight. PreviewHost checks that the aperture can accommodate that many rows.",
   "windows": [
     {
@@ -40,7 +40,8 @@
         },
         "empty_state": {
           "cols": 183,
-          "rows": 45
+          "rows": 45,
+          "text_inset": 0
         },
         "result_list": {
           "rows": 45

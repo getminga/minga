@@ -65,6 +65,8 @@ package enum ApplicationCommitEffect: Equatable {
     case documentEditedChanged(Bool)
     case linkCursorChanged(Bool)
     case lineSpacingChanged(Float)
+    /// The committed frame started or stopped drawing gutter margins, which changes the text inset the editor reports.
+    case gutterMarginsChanged(Bool)
     case cursorAnimationChanged(Bool)
     case focusOwnerChanged(Wire.FocusOwner)
     case accessibilityModeChanged(String)
@@ -161,6 +163,11 @@ package final class CommandDispatcher {
     /// The newest complete committed editor snapshot available for Metal submission.
     package private(set) var committedEditorSnapshot: CommittedEditorSnapshot?
 
+
+    /// Whether the last committed editor draws gutter margins beside every pane's text, an input to the
+    /// text inset the frontend reports (ADR-0001, #5436). Like `frameState.lineSpacing`, it survives a BEAM
+    /// reconnect, so `ready` reports what an unchanged resize reports. The replacement BEAM's first committed frame replaces it.
+    package private(set) var drawsGutterMargins = false
 
     /// The exact editor presentation associated with the last successful Metal presentation.
     package private(set) var visibleEditorPresentation: VisibleEditorPresentation?
@@ -738,6 +745,10 @@ package final class CommandDispatcher {
             })
             if guiState.presentFocusedFile(snapshot.focusedFileIdentity) {
                 finalImpact.formUnion(.shell)
+            }
+            if drawsGutterMargins != snapshot.drawsGutterMargins {
+                drawsGutterMargins = snapshot.drawsGutterMargins
+                effects.append(.application(.gutterMarginsChanged(drawsGutterMargins)))
             }
             textPresentationLeases.commit(snapshot)
             operationReadiness.observeCommitted(snapshot)

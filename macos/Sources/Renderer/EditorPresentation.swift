@@ -531,6 +531,12 @@ package struct PresentedWindowSurface: Sendable {
     package let paneGeometry: GUIPaneGeometry
     package let indentGuides: IndentGuideData?
 
+    /// Whether this pane draws gutter chrome (line numbers, signs or entries); when any pane does, the renderer pads every pane's text by the gutter margins.
+    package var hasGutterChrome: Bool {
+        let gutter = renderGutter
+        return gutter.lineNumberWidth > 0 || gutter.signColWidth > 0 || !gutter.entries.isEmpty
+    }
+
     package init(content: GUIWindowContent, review: Wire.TaskReviewDocument? = nil, residentSemantics: ResidentSemanticStore? = nil, gutter: GutterPresentation, paneGeometry: GUIPaneGeometry, indentGuides: IndentGuideData?) {
         self.content = content; self.review = review; self.residentSemantics = residentSemantics; self.gutter = gutter; self.paneGeometry = paneGeometry; self.indentGuides = indentGuides
     }
@@ -630,6 +636,12 @@ package struct CommittedEditorSnapshot {
     /// Active gutter column count. Derived from the active window's committed
     /// gutter, matching the value AC6 removed from mutable `FrameState`.
     package var gutterCol: UInt16 { metadata.gutterCol }
+
+    /// Whether the renderer draws the gutter margins (`CoreTextMetalRenderer.gutterPixelPaddingPt`) beside every pane's text in this frame.
+    /// Review panes measure their own fit and are left out, as the renderer leaves them out. The frontend reports a text inset only while this holds (#5436).
+    package var drawsGutterMargins: Bool {
+        gutterCol > 0 || surfaces.contains { $0.review == nil && $0.hasGutterChrome }
+    }
 
     package var activeSurface: PresentedWindowSurface? {
         if let activeWindowId, let surface = surface(for: activeWindowId) { return surface }

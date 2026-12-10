@@ -165,7 +165,7 @@ defmodule Minga.Test.Storyboard.Render do
   @spec fit_tui_grid(Session.t(), target()) :: Session.t()
   defp fit_tui_grid(session, %{frontend: :tui} = target) do
     fitted = fitted_target(target, Session.model(session))
-    Session.resize(session, fitted.grid_cols, fitted.grid_rows)
+    Session.resize(session, fitted.grid_cols, fitted.grid_rows, fitted.text_inset)
   end
 
   defp fit_tui_grid(session, _target), do: session
@@ -337,7 +337,7 @@ defmodule Minga.Test.Storyboard.Render do
 
     session =
       session
-      |> Session.resize(target.grid_cols, target.grid_rows)
+      |> Session.resize(target.grid_cols, target.grid_rows, target.text_inset)
       |> relay_prompt_fit(target.prompt_fit)
 
     packets = session |> Session.packets() |> Enum.map(&pin_session_start/1)
@@ -493,7 +493,8 @@ defmodule Minga.Test.Storyboard.Render do
         rows: rows,
         grid_cols: cols,
         grid_rows: rows,
-        prompt_fit: prompt_fit(grid)
+        prompt_fit: prompt_fit(grid),
+        text_inset: Map.get(grid, "text_inset", target.text_inset)
     }
   end
 
