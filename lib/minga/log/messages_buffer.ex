@@ -89,7 +89,7 @@ defmodule Minga.Log.MessagesBuffer do
   Returns the archived log events, oldest first, each with the time it was archived under.
 
   This is a call, not a table read, because the reply comes after the owner has archived every event already in its mailbox.
-  A reader that subscribes to `:log_message` and then calls this therefore misses nothing broadcast before it subscribed.
+  A reader that subscribes to `:log_message` and then calls this gets what was broadcast before it subscribed, except for a narrow window: a broadcaster that looked up subscribers before the reader registered and delivers to this owner after the call arrived.
   Event `id`s let it recognise a message it receives both ways. Returns `[]` when the owner is not running or does not answer in time.
   """
   @spec history() :: [LogMessageEvent.t()]
