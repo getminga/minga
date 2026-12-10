@@ -231,6 +231,17 @@ defmodule Minga.Protocol.Encode do
   def encode_agent_queue_action(:unknown), do: 255
   def encode_agent_queue_action(_), do: 255
 
+  @spec encode_thinking_option(map()) :: iodata()
+  def encode_thinking_option(model), do: encode_thinking_option(model, :thinking_option, [])
+
+  @spec encode_thinking_option(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_thinking_option(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:level | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :level)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+    ]
+  end
+
   @spec encode_composer_hint(map()) :: iodata()
   def encode_composer_hint(model), do: encode_composer_hint(model, :composer_hint, [])
 
@@ -1952,6 +1963,16 @@ defmodule Minga.Protocol.Encode do
   defp encode_gui_agent_chat_pending_model_change(model, command, path) do
     [
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+    ]
+  end
+
+  @spec encode_gui_agent_chat_thinking_options(map()) :: iodata()
+  def encode_gui_agent_chat_thinking_options(model), do: encode_gui_agent_chat_thinking_options(model, :gui_agent_chat, [:thinking_options])
+
+  @spec encode_gui_agent_chat_thinking_options(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_thinking_options(model, command, path) do
+    [
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:options | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_thinking_option(value, command, [index | [:options | path]]) end)] end).(Map.fetch!(model, :options)),
     ]
   end
 

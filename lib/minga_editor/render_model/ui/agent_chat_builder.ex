@@ -35,6 +35,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias Minga.RenderModel.UI.AgentChat.ToolStep
   alias Minga.RenderModel.UI.AgentChat.Usage
   alias MingaEditor.Frontend.Emit.Context
+  alias MingaEditor.UI.Picker.ThinkingLevelSource
 
   @typep approval :: PublicApproval.t()
 
@@ -118,6 +119,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       status: status,
       model_name: model_name(agent_ui, status),
       thinking_level: panel.thinking_level,
+      thinking_options:
+        Enum.map(panel.thinking_options, &{&1, ThinkingLevelSource.display_name(&1)}),
       pending_model_change: pending_model_change(agent_ui),
       prompt: prompt_text,
       prompt_line_count: length(projection.lines),
@@ -470,10 +473,18 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec pending_model_change(UIState.t()) :: String.t() | nil
   defp pending_model_change(ui) do
     case UIState.queued_model_selection(ui) do
-      nil -> nil
+      nil -> queued_provider_thinking(ui)
       queued -> "Next request: " <> next_request_label(UIState.model_selection(ui), queued)
     end
   end
+
+  # An extension model's level picked during a turn, which its provider is told at the next request.
+  @spec queued_provider_thinking(UIState.t()) :: String.t() | nil
+  defp queued_provider_thinking(%{connection: %{provider_queued_thinking_level: level}})
+       when is_binary(level),
+       do: "Next request: thinking " <> level
+
+  defp queued_provider_thinking(_ui), do: nil
 
   @spec next_request_label(MingaAgent.ModelSelection.t() | nil, MingaAgent.ModelSelection.t()) ::
           String.t()

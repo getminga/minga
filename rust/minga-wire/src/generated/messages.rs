@@ -5,6 +5,13 @@
 #[allow(unused_imports)]
 use super::enums::*;
 
+/// The `thinking_option` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThinkingOption {
+    pub level: Vec<u8>,
+    pub label: Vec<u8>,
+}
+
 /// The `composer_hint` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComposerHint {
@@ -1005,6 +1012,12 @@ pub struct GuiAgentChatContextUsage {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiAgentChatPendingModelChange {
     pub label: Vec<u8>,
+}
+
+/// Section 21 (`thinking_options`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatThinkingOptions {
+    pub options: Vec<ThinkingOption>,
 }
 
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.

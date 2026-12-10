@@ -8,6 +8,7 @@ defmodule MingaAgent.ProviderRegistry do
   use GenServer
 
   alias MingaAgent.Provider.{Reporter, Spec, Status, StatusChangedEvent}
+  alias MingaAgent.Session.ModelSwitch
 
   defmodule Entry do
     @moduledoc "Runtime registry entry for one provider."
@@ -35,11 +36,17 @@ defmodule MingaAgent.ProviderRegistry do
           | {:reserved_provider_id, String.t()}
           | {:invalid_spec, term()}
 
-  @typedoc "Dynamic model entry reported by an external provider."
+  @typedoc """
+  Dynamic model entry reported by an external provider.
+
+  `:thinking_levels` lists the thinking levels the model offers, lowest first, from the shared vocabulary (`MingaAgent.Session.ModelSwitch.levels/0`); `[]` means the model has none. `:default_thinking_level` is the level a conversation starts on when the level in use is not offered, and is nil when the model has no levels.
+  """
   @type model_entry :: %{
           required(:id) => String.t(),
           required(:name) => String.t(),
-          optional(:description) => String.t() | nil
+          optional(:description) => String.t() | nil,
+          optional(:thinking_levels) => [String.t()],
+          optional(:default_thinking_level) => String.t() | nil
         }
 
   @typedoc "Status or model report failure reason."
@@ -99,7 +106,11 @@ defmodule MingaAgent.ProviderRegistry do
     end
   end
 
-  @doc "Records available models reported through the provider's current reporter, from any process."
+  @doc """
+  Records available models reported through the provider's current reporter, from any process.
+
+  An entry may list `:thinking_levels` from the shared vocabulary, in any order and without repeats, and name one of them as `:default_thinking_level`; Minga stores them lowest first, and a missing default is `"medium"` when the model offers it, otherwise its lowest level. An unknown level, a repeat, or a default the model does not offer rejects the report with `:invalid_models`.
+  """
   @spec report_models(Reporter.t(), [model_entry()]) :: :ok | {:error, report_error()}
   @spec report_models(server(), Reporter.t(), [model_entry()]) :: :ok | {:error, report_error()}
   def report_models(%Reporter{} = reporter, models),
@@ -374,14 +385,50 @@ defmodule MingaAgent.ProviderRegistry do
   @spec normalize_model_entry(term()) :: {:ok, model_entry()} | :error
   defp normalize_model_entry(%{id: id, name: name} = entry)
        when is_binary(id) and id != "" and is_binary(name) and name != "" do
-    description = Map.get(entry, :description)
-
-    if is_nil(description) or is_binary(description) do
-      {:ok, %{id: id, name: name, description: description}}
+    with {:ok, description} <- optional_description(Map.get(entry, :description)),
+         {:ok, levels} <- normalize_thinking_levels(Map.get(entry, :thinking_levels, [])),
+         {:ok, default} <- default_thinking_level(levels, Map.get(entry, :default_thinking_level)) do
+      {:ok,
+       %{
+         id: id,
+         name: name,
+         description: description,
+         thinking_levels: levels,
+         default_thinking_level: default
+       }}
     else
-      :error
+      _invalid -> :error
     end
   end
 
   defp normalize_model_entry(_other), do: :error
+
+  @spec optional_description(term()) :: {:ok, String.t() | nil} | :error
+  defp optional_description(description) when is_nil(description) or is_binary(description),
+    do: {:ok, description}
+
+  defp optional_description(_description), do: :error
+
+  @spec normalize_thinking_levels(term()) :: {:ok, [String.t()]} | :error
+  defp normalize_thinking_levels(nil), do: {:ok, []}
+
+  defp normalize_thinking_levels(levels) when is_list(levels) do
+    vocabulary = ModelSwitch.levels()
+
+    if Enum.all?(levels, &(&1 in vocabulary)) and Enum.uniq(levels) == levels,
+      do: {:ok, Enum.filter(vocabulary, &(&1 in levels))},
+      else: :error
+  end
+
+  defp normalize_thinking_levels(_levels), do: :error
+
+  @spec default_thinking_level([String.t()], term()) :: {:ok, String.t() | nil} | :error
+  defp default_thinking_level([], nil), do: {:ok, nil}
+  defp default_thinking_level([], _default), do: :error
+
+  defp default_thinking_level(levels, nil),
+    do: {:ok, if("medium" in levels, do: "medium", else: hd(levels))}
+
+  defp default_thinking_level(levels, default),
+    do: if(default in levels, do: {:ok, default}, else: :error)
 end

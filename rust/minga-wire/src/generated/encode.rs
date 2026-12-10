@@ -730,6 +730,22 @@ fn write_array_u8_tasks_drawer_line(out: &mut Vec<u8>, items: &[TasksDrawerLine]
     Ok(())
 }
 
+fn write_array_u8_thinking_option(out: &mut Vec<u8>, items: &[ThinkingOption]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_thinking_option(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_u16(out: &mut Vec<u8>, items: &[u16]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -739,6 +755,19 @@ fn write_array_u8_u16(out: &mut Vec<u8>, items: &[u16]) -> Result<(), TooLarge> 
     while index < items.len() {
         write_u16(out, items[index]);
         index += 1;
+    }
+    Ok(())
+}
+
+/// Encodes one `ThinkingOption`.
+pub fn encode_thinking_option(value: &ThinkingOption, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.level) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
     }
     Ok(())
 }
@@ -2403,6 +2432,15 @@ pub fn encode_gui_agent_chat_context_usage(value: &GuiAgentChatContextUsage, out
 /// Encodes one `GuiAgentChatPendingModelChange`.
 pub fn encode_gui_agent_chat_pending_model_change(value: &GuiAgentChatPendingModelChange, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatThinkingOptions`.
+pub fn encode_gui_agent_chat_thinking_options(value: &GuiAgentChatThinkingOptions, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_array_u8_thinking_option(out, &value.options) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

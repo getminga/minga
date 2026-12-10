@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/getminga/minga/go/internal/generated"
@@ -1996,6 +1997,34 @@ func TestDecodeAgentChatPendingModelChangeSection(t *testing.T) {
 	}
 	if absent.Chrome.AgentChat.PendingModelChange != "" {
 		t.Fatalf("absent section left label %q", absent.Chrome.AgentChat.PendingModelChange)
+	}
+}
+
+func TestDecodeAgentChatThinkingOptionsSection(t *testing.T) {
+	body := []byte{2}
+	for _, value := range []string{"high", "High", "xhigh", "XHigh"} {
+		body = binary.BigEndian.AppendUint16(body, uint16(len(value)))
+		body = append(body, value...)
+	}
+	payload := []byte{generated.OPGuiAgentChat, 2}
+	payload = append(payload, section(0x01, []byte{1, 0})...)
+	payload = append(payload, section(0x15, body)...)
+
+	command, err := DecodeCommand(payload)
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	want := []ThinkingOption{{Level: "high", Label: "High"}, {Level: "xhigh", Label: "XHigh"}}
+	if got := command.Chrome.AgentChat.ThinkingOptions; !reflect.DeepEqual(got, want) {
+		t.Fatalf("thinking options = %#v; want %#v", got, want)
+	}
+
+	absent, err := DecodeCommand(append([]byte{generated.OPGuiAgentChat, 1}, section(0x01, []byte{1, 0})...))
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	if len(absent.Chrome.AgentChat.ThinkingOptions) != 0 {
+		t.Fatalf("absent section left options %#v", absent.Chrome.AgentChat.ThinkingOptions)
 	}
 }
 

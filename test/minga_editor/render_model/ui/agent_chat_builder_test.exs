@@ -157,6 +157,83 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end
   end
 
+  describe "thinking options" do
+    test "an extension model offers the levels it reported, named for the header's menu" do
+      session = fake_session_pid()
+
+      connection = %ConnectionSnapshot{
+        target: ConnectionTarget.new(session, "model-identity", nil, make_ref()),
+        credential_readiness: :configured,
+        model_selection: nil,
+        provider_id: "antigravity",
+        provider_display_name: "Antigravity",
+        provider_model_name: "gemini-4-neon",
+        provider_model_label: "Gemini 4 Neon",
+        provider_thinking_level: "xhigh",
+        provider_thinking_levels: ["low", "xhigh"],
+        provider_phase: :running,
+        operation: :idle,
+        problem: nil
+      }
+
+      model =
+        context(session, synced_panel([]), connection: connection) |> AgentChatBuilder.build()
+
+      assert model.model_name == "Gemini 4 Neon"
+      assert model.thinking_level == "xhigh"
+      assert model.thinking_options == [{"low", "Low"}, {"xhigh", "XHigh"}]
+    end
+
+    test "an extension level picked during a turn is named as the next request's, not the current one" do
+      session = fake_session_pid()
+
+      connection = %ConnectionSnapshot{
+        target: ConnectionTarget.new(session, "model-identity", nil, make_ref()),
+        credential_readiness: :configured,
+        model_selection: nil,
+        provider_id: "antigravity",
+        provider_display_name: "Antigravity",
+        provider_model_name: "gemini-4-neon",
+        provider_model_label: "Gemini 4 Neon",
+        provider_thinking_level: "low",
+        provider_queued_thinking_level: "xhigh",
+        provider_thinking_levels: ["low", "xhigh"],
+        provider_phase: :running,
+        operation: :idle,
+        problem: nil
+      }
+
+      model =
+        context(session, synced_panel([]), connection: connection) |> AgentChatBuilder.build()
+
+      assert {"Gemini 4 Neon", "low", "Next request: thinking xhigh"} =
+               {model.model_name, model.thinking_level, model.pending_model_change}
+    end
+
+    test "a catalog model offers its reasoning options" do
+      session = fake_session_pid()
+
+      selection =
+        ModelSelectionFixture.selection(
+          reasoning: %{effort: "medium", options: ["low", "medium"]}
+        )
+
+      connection = %ConnectionSnapshot{
+        target: ConnectionTarget.new(session, "model-identity", nil, make_ref()),
+        credential_readiness: :configured,
+        model_selection: selection,
+        provider_phase: :running,
+        operation: :idle,
+        problem: nil
+      }
+
+      model =
+        context(session, synced_panel([]), connection: connection) |> AgentChatBuilder.build()
+
+      assert model.thinking_options == [{"low", "Low"}, {"medium", "Medium"}]
+    end
+  end
+
   defp built_header(selection, queued) do
     session = fake_session_pid()
 
