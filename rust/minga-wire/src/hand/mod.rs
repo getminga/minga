@@ -49,3 +49,6 @@ pub mod set_font_fallback;
 pub mod set_link_cursor;
 pub mod set_title;
 pub mod set_window_bg;
+
+#[cfg(test)]
+mod session_tests;

@@ -13,13 +13,13 @@ use crate::{CommandSpan, EncodeErrorKind, ErrorKind};
 /// Step kinds whose payload is BEAM output. `question_action` steps carry frontend input and are left out.
 const BEAM_STEP_KINDS: [&str; 3] = ["frame", "framed", "transcript_frame"];
 
-struct Packet {
-    label: String,
-    bytes: Vec<u8>,
+pub(crate) struct Packet {
+    pub(crate) label: String,
+    pub(crate) bytes: Vec<u8>,
     command_sizes: Option<Vec<usize>>,
 }
 
-fn corpus_packets() -> Vec<Packet> {
+pub(crate) fn corpus_packets() -> Vec<Packet> {
     let root = repo_root().join("test/conformance/corpus");
     let mut files = Vec::new();
     for family in
