@@ -24,7 +24,7 @@ struct CompletionStateLifecycleTests {
             Wire.CompletionItem(kind: 6, label: "my_var", detail: "String.t()")
         ]
         state.update(visible: true, anchorRow: 5, anchorCol: 10,
-                     selectedIndex: 1, rawItems: raw, documentation: "Defines a function.")
+                     selectedIndex: 1, rawItems: raw, documentation: docLines("Defines a function."))
 
         #expect(state.content?.anchorRow == 5)
         #expect(state.content?.anchorCol == 10)
@@ -34,7 +34,7 @@ struct CompletionStateLifecycleTests {
         #expect(state.content?.items[0].kind == .function)
         #expect(state.content?.items[1].label == "my_var")
         #expect(state.content?.items[1].detail == "String.t()")
-        #expect(state.content?.documentation == "Defines a function.")
+        #expect(state.content?.documentation.map { $0.segments.map(\.text).joined() } == ["Defines a function."])
     }
 
     @Test("hide() clears all state")
@@ -43,7 +43,7 @@ struct CompletionStateLifecycleTests {
         state.update(visible: true, anchorRow: 5, anchorCol: 10,
                      selectedIndex: 0,
                      rawItems: [Wire.CompletionItem(kind: 1, label: "x", detail: "")],
-                     documentation: "doc")
+                     documentation: docLines("doc"))
         state.hide()
 
         #expect(state.content == nil)

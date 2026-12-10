@@ -480,13 +480,12 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
         cursor_row: 3,
         cursor_col: 7,
         selected_offset: 1,
-        items: [item],
-        documentation: "doc"
+        items: [item]
       }
 
       # Schema command_fields: visible(u8), then a visible==1 tail of
       # cursor_row(u16) + cursor_col(u16) + selected_offset(u16) +
-      # items(u16-counted completion_item) + documentation(string16) +
+      # items(u16-counted completion_item) +
       # selected_item_id(string8) + total_count(u32) + matched_count(u32) + incomplete(u8) + generation(u32).
       <<_opcode, visible::8, cursor_row::16, cursor_col::16, selected_offset::16, item_count::16,
         rest::binary>> = CompletionEncoder.encode_command(model)
@@ -495,8 +494,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
       # completion_item: kind(u8) + label/detail + stable ID + source + match ranges.
       # The model defaults exercise the empty metadata encodings after the visible fields.
       assert rest ==
-               <<1::8, 3::16, "foo", 3::16, "bar", 0::8, 0::16, 0::8, 3::16, "doc", 0::8, 0::32,
-                 0::32, 0::8, 0::32>>
+               <<1::8, 3::16, "foo", 3::16, "bar", 0::8, 0::16, 0::8, 0::8, 0::32, 0::32, 0::8,
+                 0::32>>
     end
 
     test "hidden completion encodes only the visible byte" do

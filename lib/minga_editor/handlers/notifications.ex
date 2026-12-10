@@ -23,6 +23,7 @@ defmodule MingaEditor.Handlers.Notifications do
   @conversation_read_only_id "agent:conversation_read_only"
   @config_load_id "config:load"
   @config_reload_id "config:reload"
+  @config_saved_id "config:saved"
 
   @typedoc """
   How a notification reaches `*Messages*`: logged here (`:log`), or already recorded by the caller under the given text (`{:recorded, text}`).
@@ -98,6 +99,46 @@ defmodule MingaEditor.Handlers.Notifications do
   @spec retire_config_reload(state()) :: state()
   def retire_config_reload(%EditorState{} = state),
     do: %{state | feedback: Feedback.dismiss_notification(state.feedback, @config_reload_id)}
+
+  @doc """
+  Offers a reload after you save a file the config is read from: the global config, `after.exs` beside it, or the project's `.minga.exs`.
+
+  A config that already failed to load has its own card with the same action, so this stays quiet then.
+  """
+  @spec offer_config_reload(state(), String.t()) :: state()
+  def offer_config_reload(%EditorState{feedback: %{config_problem: nil}} = state, path)
+      when is_binary(path) do
+    if Path.expand(path) in config_sources(state) do
+      put_notification(
+        state,
+        Notification.new(
+          id: @config_saved_id,
+          level: :info,
+          title: "Configuration saved",
+          body: "Reload to apply #{Path.basename(path)}.",
+          actions: [recovery_action(state, "reload_config", "Reload", :reload_config)]
+        )
+      )
+    else
+      state
+    end
+  end
+
+  def offer_config_reload(state, _path), do: state
+
+  @doc "Retires the reload offer once a reload starts."
+  @spec dismiss_config_reload_offer(state()) :: state()
+  def dismiss_config_reload_offer(state),
+    do: %{state | feedback: Feedback.dismiss_notification(state.feedback, @config_saved_id)}
+
+  @spec config_sources(state()) :: [String.t()]
+  defp config_sources(state) do
+    global = Minga.Config.config_path()
+    project_root = state.workspace.file_tree.project_root
+    project = if project_root, do: [Path.join(project_root, ".minga.exs")], else: []
+
+    Enum.map([global, Path.join(Path.dirname(global), "after.exs") | project], &Path.expand/1)
+  end
 
   @doc "Publishes or retires the recovery offer for a language server on its own project root."
   @spec report_lsp_status(state(), LspStatusEvent.t()) :: state()

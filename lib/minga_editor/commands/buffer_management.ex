@@ -811,6 +811,16 @@ defmodule MingaEditor.Commands.BufferManagement do
       File.write!(config_path, """
       use Minga.Config
 
+      # Logging: change to :debug when troubleshooting, then restart Minga
+      set :log_level, :info
+
+      # MCP server: lets external tools such as Claude Code or Codex connect to this running editor.
+      #   :off        nothing can connect (default)
+      #   :read_only  they can read editor context, diagnostics and messages, and jump to a location
+      #   :sessions   the above, plus running Minga agent sessions
+      # After enabling it, run :mcp-setup to connect a tool.
+      set :mcp_server, :off
+
       # Options
       # set :tab_width, 2
       # set :line_numbers, :hybrid
@@ -1062,6 +1072,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec cleanup_reload_state(state()) :: state()
   defp cleanup_reload_state(state) do
     state
+    |> MingaEditor.Handlers.Notifications.dismiss_config_reload_offer()
     |> MingaEditor.FeatureStateWorkflow.drop_source(:config)
     |> MingaEditor.FeatureStateWorkflow.drop_extension_sources()
   end

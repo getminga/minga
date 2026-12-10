@@ -533,8 +533,6 @@ func TestDecodeCompletionChromeDoesNotSwallowFollowingCommands(t *testing.T) {
 	item = append(item, 0)
 	packet := []byte{generated.OPGuiCompletion, 1, 0, 9, 0, 4, 0, 0, 0, 1}
 	packet = append(packet, item...)
-	// documentation string16 (selected item's doc preview) trails the item list.
-	packet = append(packet, string16("Applies fun to each element.")...)
 	packet = append(packet, string8("completion-map")...)
 	packet = append(packet, 0, 0, 0, 1, 0, 0, 0, 1, 0)
 	packet = append(packet, 0, 0, 0, 7)
@@ -553,9 +551,6 @@ func TestDecodeCompletionChromeDoesNotSwallowFollowingCommands(t *testing.T) {
 	}
 	if got := completion.Items[0]; got.Kind != 1 || got.Label != "map" || got.Detail != "Enum.map/2" || got.ID != "completion-map" {
 		t.Fatalf("completion item decoded incorrectly: %+v", got)
-	}
-	if completion.Documentation != "Applies fun to each element." {
-		t.Fatalf("completion documentation = %q, want preview text", completion.Documentation)
 	}
 	if completion.Generation != 7 || completion.SelectedID != "completion-map" {
 		t.Fatalf("completion identity decoded incorrectly: %+v", completion)
@@ -1646,13 +1641,15 @@ func TestDecodeRemainingSemanticChrome(t *testing.T) {
 		t.Fatalf("file tree selection decoded incorrectly: %+v", command.Chrome.FileTreeSelection)
 	}
 
-	completionSelectionPayload := append([]byte{0, 0, 0, 8, 6, 'c', 'm', 'p', '-', '4', '2'}, string16("docs")...)
+	completionSelectionPayload := append([]byte{0, 0, 0, 8, 6, 'c', 'm', 'p', '-', '4', '2'},
+		// one text line holding one bold segment
+		append([]byte{0, 1, 0, 0, 1, 1}, string16("docs")...)...)
 	completionSelection := append([]byte{generated.OPGuiCompletionSelection, 0, byte(len(completionSelectionPayload))}, completionSelectionPayload...)
 	command, err = DecodeCommand(completionSelection)
 	if err != nil {
 		t.Fatalf("DecodeCommand completion selection returned error: %v", err)
 	}
-	if command.Chrome.CompletionSelection.Generation != 8 || command.Chrome.CompletionSelection.SelectedID != "cmp-42" || command.Chrome.CompletionSelection.Documentation != "docs" {
+	if command.Chrome.CompletionSelection.Generation != 8 || command.Chrome.CompletionSelection.SelectedID != "cmp-42" || !reflect.DeepEqual(command.Chrome.CompletionSelection.Documentation, []RichLine{{Segments: []RichSegment{{Style: 1, Text: "docs"}}}}) {
 		t.Fatalf("completion selection decoded incorrectly: %+v", command.Chrome.CompletionSelection)
 	}
 

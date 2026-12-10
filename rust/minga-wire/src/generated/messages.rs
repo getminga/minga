@@ -1040,7 +1040,6 @@ pub struct GuiCompletion {
     pub cursor_col: u16,
     pub selected_offset: u16,
     pub items: Vec<CompletionItem>,
-    pub documentation: Vec<u8>,
     pub selected_item_id: Vec<u8>,
     pub total_count: u32,
     pub matched_count: u32,

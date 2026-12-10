@@ -4058,7 +4058,6 @@ func DecodeGuiCompletionFields(data []byte, offset int, windowEnd int) (GuiCompl
 	var cursorCol uint16
 	var selectedOffset uint16
 	var items []CompletionItem
-	var documentation string
 	var selectedItemID string
 	var totalCount uint32
 	var matchedCount uint32
@@ -4095,10 +4094,6 @@ func DecodeGuiCompletionFields(data []byte, offset int, windowEnd int) (GuiCompl
 			pos = nextPos
 			items = append(items, item)
 		}
-		documentation, pos, err = decodeString16Window(data, pos, windowEnd)
-		if err != nil {
-			return GuiCompletionFields{}, offset, err
-		}
 		selectedItemID, pos, err = decodeString8Window(data, pos, windowEnd)
 		if err != nil {
 			return GuiCompletionFields{}, offset, err
@@ -4130,7 +4125,6 @@ func DecodeGuiCompletionFields(data []byte, offset int, windowEnd int) (GuiCompl
 		CursorCol:      cursorCol,
 		SelectedOffset: selectedOffset,
 		Items:          items,
-		Documentation:  documentation,
 		SelectedItemID: selectedItemID,
 		TotalCount:     totalCount,
 		MatchedCount:   matchedCount,

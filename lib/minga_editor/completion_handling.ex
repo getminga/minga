@@ -563,7 +563,10 @@ defmodule MingaEditor.CompletionHandling do
           maybe_trigger(state, buf, context, codepoint)
 
         config_context ->
-          maybe_trigger_config_completion(state, context, config_context)
+          # Only typing opens the menu. Escape, Tab and Enter would reopen the one they just closed.
+          if codepoint_to_char(codepoint),
+            do: maybe_trigger_config_completion(state, context, config_context),
+            else: state
       end
 
     maybe_trigger_signature_help(state, buf, context, codepoint)
@@ -588,12 +591,22 @@ defmodule MingaEditor.CompletionHandling do
   defp apply_filter(state, completion, prefix) do
     filtered = filter_completion(completion, prefix)
 
-    if Completion.active?(filtered) do
+    if offers_change?(filtered, prefix) do
       ModalWorkflow.update_completion(state, fn _ -> filtered end)
     else
       retain_retriggerable_completion(state, filtered)
     end
   end
+
+  # A lone config value that is already typed in full has nothing left to complete.
+  @spec offers_change?(Completion.t(), String.t()) :: boolean()
+  defp offers_change?(
+         %Completion{filtered: [%Item{provider_id: :config, insert_text: typed}]},
+         typed
+       ),
+       do: false
+
+  defp offers_change?(completion, _prefix), do: Completion.active?(completion)
 
   # Config candidates insert a complete literal, including its colon when it has
   # one. The replacement range includes any typed colon, but search uses bare names.
@@ -776,7 +789,7 @@ defmodule MingaEditor.CompletionHandling do
     prefix = CursorContext.text_since(cursor_context, {cursor_line, trigger_col}) || ""
     completion = filter_completion(completion, prefix)
 
-    if Completion.active?(completion) do
+    if offers_change?(completion, prefix) do
       open_completion(state, completion)
     else
       state

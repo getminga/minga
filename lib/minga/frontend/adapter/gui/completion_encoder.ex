@@ -2,6 +2,7 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoder do
   @moduledoc false
 
   alias Minga.Frontend.Adapter.GUI.Caches
+  alias Minga.Frontend.Adapter.GUI.RichLineEncoder
   alias Minga.Frontend.Adapter.GUI.Wire.Writer
   alias Minga.Protocol.Encode
   alias Minga.Protocol.Opcodes
@@ -10,7 +11,7 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoder do
   @op_gui_completion Opcodes.gui_completion()
   @op_gui_completion_selection Opcodes.gui_completion_selection()
 
-  @spec encode(Completion.t(), Caches.t()) :: {binary() | nil, Caches.t()}
+  @spec encode(Completion.t(), Caches.t()) :: {binary() | [binary()] | nil, Caches.t()}
   def encode(%Completion{} = model, %Caches{} = caches) do
     fp = fingerprint(model)
 
@@ -23,11 +24,18 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoder do
           encode_selection_command(model)
 
         {_previous, _next} ->
-          encode_command(model)
+          encode_commands(model)
       end
 
     {command, %{caches | last_completion_fp: fp}}
   end
+
+  # The list command carries no documentation, so a visible popup is always followed by its selection's.
+  @spec encode_commands(Completion.t()) :: binary() | [binary()]
+  defp encode_commands(%Completion{visible?: false} = model), do: encode_command(model)
+
+  defp encode_commands(%Completion{} = model),
+    do: [encode_command(model), encode_selection_command(model)]
 
   # The fingerprint/skip-if-unchanged shell stays hand-written here; byte
   # production delegates to the schema-generated pure encoder. The visible/hidden
@@ -56,7 +64,6 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoder do
       selected_offset: model.selected_offset,
       selected_item_id: model.selected_item_id,
       items: Enum.map(model.items, &item_to_wire/1),
-      documentation: model.documentation,
       total_count: model.total_count,
       matched_count: model.matched_count,
       incomplete: if(model.incomplete?, do: 1, else: 0),
@@ -64,14 +71,20 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoder do
     }
   end
 
+  @doc "Encodes the selected item's identity and styled documentation."
   @spec encode_selection_command(Completion.t()) :: binary()
-  defp encode_selection_command(%Completion{} = model) do
+  def encode_selection_command(%Completion{} = model) do
     payload =
       :gui_completion_selection
       |> Writer.new()
       |> Writer.uint32(:generation, model.generation)
       |> Writer.string8(:selected_item_id, model.selected_item_id)
-      |> Writer.string16(:documentation, model.documentation)
+      |> Writer.uint16(:documentation_line_count, Enum.count(model.documentation))
+      |> then(
+        &Enum.reduce(model.documentation, &1, fn line, writer ->
+          RichLineEncoder.encode_line(line, writer)
+        end)
+      )
       |> Writer.finish()
 
     :gui_completion_selection

@@ -30,6 +30,7 @@ public struct CompletionOverlay: View {
     @AccessibilityFocusState private var accessibilityFocus: CompletionAccessibilityIdentity?
 
     private let docPaneMaxHeight: CGFloat = 160
+    @State private var docTextHeight: CGFloat = 0
 
     public var body: some View {
         Group {
@@ -56,7 +57,7 @@ public struct CompletionOverlay: View {
 
                     // Documentation preview for the selected item. Renders only when the
                     // item carries docs, so items without docs show no pane (no layout
-                    // shift). Markdown is shown as plain styled text for v1.
+                    // shift).
                     documentationPane(content)
                 }
                 .frame(width: popupWidth)
@@ -82,20 +83,19 @@ public struct CompletionOverlay: View {
 
     @ViewBuilder
     private func documentationPane(_ content: CompletionContent) -> some View {
-        let doc = content.documentation.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !doc.isEmpty {
+        if !content.documentation.isEmpty {
             Divider()
                 .overlay(theme.popupBorder.opacity(0.4))
             ScrollView(.vertical, showsIndicators: true) {
-                Text(doc)
-                    .font(Typography.font(.small))
-                    .foregroundStyle(theme.popupFg.opacity(0.85))
-                    .textSelection(.enabled)
+                // The same styled text view hover uses, so Markdown looks alike on both.
+                HoverSelectableDocument(content: .document(lines: content.documentation), theme: theme, maximumWidth: popupWidth - 2 * Spacing.md, sendAction: nil, selectable: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Spacing.md)
                     .padding(.vertical, Spacing.sm)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { docTextHeight = $0 }
             }
-            .frame(maxHeight: docPaneMaxHeight)
+            // A scroll view takes all the height it is offered, so size it to its text.
+            .frame(height: min(docTextHeight, docPaneMaxHeight))
         }
     }
 
@@ -268,7 +268,7 @@ private func completionPreviewState() -> CompletionState {
             Wire.CompletionItem(kind: 2, label: "def", detail: "keyword"),
             Wire.CompletionItem(kind: 1, label: "Document", detail: "Minga.Buffer.Document"),
         ],
-        documentation: "Defines a struct for the module.\n\nFields are given as a keyword list."
+        documentation: [Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Defines a struct for the module.\n\nFields are given as a keyword list.")])]
     )
     return state
 }

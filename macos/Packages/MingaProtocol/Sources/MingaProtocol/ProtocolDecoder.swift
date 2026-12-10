@@ -144,8 +144,8 @@ public enum RenderCommand: Sendable {
     case guiFileTree(version: UInt8, treeFlags: UInt8, treeState: UInt8, generation: UInt32, selectedId: String, treeWidth: UInt16, rootPath: String, errorReason: String, entries: [Wire.FileTreeEntry], empty: Wire.EmptyList? = nil, closeHint: Wire.EmptyListAction? = nil)
     case guiFileTreeSelection(generation: UInt32, selectedId: String, focused: Bool)
     case guiObservatory(visible: Bool, nodeCount: UInt16, nodes: [Wire.ObservatoryNode])
-    case guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: String, totalCount: UInt32, matchedCount: UInt32, incomplete: Bool, generation: UInt32)
-    case guiCompletionSelection(generation: UInt32, selectedItemID: String, documentation: String)
+    case guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: [Wire.HoverLine], totalCount: UInt32, matchedCount: UInt32, incomplete: Bool, generation: UInt32)
+    case guiCompletionSelection(generation: UInt32, selectedItemID: String, documentation: [Wire.HoverLine])
     case guiWhichKey(Wire.WhichKey)
     case guiStatusBar(StatusBarUpdate)
     case guiPicker(visible: Bool, selectedIndex: UInt16, filteredCount: UInt16, totalCount: UInt16, title: String, query: String, hasPreview: Bool, items: [Wire.PickerItem], modePrefix: String, loadStatus: Wire.PickerLoadStatus, queryGeneration: UInt32, acknowledgedQueryEditSeq: UInt32, activationGeneration: UInt32, listRevision: UInt32 = 0, empty: Wire.EmptyList? = nil, listKeys: Bool = false, keys: [Wire.PickerKey] = [], enterSelects: Bool = false, hints: [Wire.KeyHint] = [], presentation: Wire.PickerPresentation = .popup)
@@ -222,12 +222,12 @@ public extension RenderCommand {
         .guiFileTreeSelection(generation: 0, selectedId: selectedId, focused: focused)
     }
 
-    static func guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: String, totalCount: UInt32, matchedCount: UInt32, incomplete: Bool) -> RenderCommand {
+    static func guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: [Wire.HoverLine], totalCount: UInt32, matchedCount: UInt32, incomplete: Bool) -> RenderCommand {
         .guiCompletion(visible: visible, anchorRow: anchorRow, anchorCol: anchorCol, selectedIndex: selectedIndex, selectedItemID: selectedItemID, items: items, documentation: documentation, totalCount: totalCount, matchedCount: matchedCount, incomplete: incomplete, generation: 0)
     }
 
     /// Compatibility constructor for callers that do not provide completion metadata.
-    static func guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, items: [Wire.CompletionItem], documentation: String) -> RenderCommand {
+    static func guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, items: [Wire.CompletionItem], documentation: [Wire.HoverLine]) -> RenderCommand {
         let selectedItemID = items.indices.contains(Int(selectedIndex)) ? items[Int(selectedIndex)].id : ""
         return .guiCompletion(visible: visible, anchorRow: anchorRow, anchorCol: anchorCol, selectedIndex: selectedIndex, selectedItemID: selectedItemID, items: items, documentation: documentation, totalCount: UInt32(items.count), matchedCount: UInt32(items.count), incomplete: false, generation: 0)
     }

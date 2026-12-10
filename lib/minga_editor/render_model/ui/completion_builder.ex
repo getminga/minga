@@ -5,6 +5,9 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
   alias Minga.Editing.Completion, as: EditingCompletion
   alias Minga.RenderModel.UI.Completion
   alias Minga.RenderModel.UI.Completion.Item
+  alias Minga.RenderModel.UI.HoverPopup.Line
+  alias MingaAgent.Markdown
+  alias MingaEditor.RenderModel.UI.HoverPopupBuilder
   alias MingaEditor.FoldMap
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Renderer.Gutter
@@ -12,8 +15,7 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
 
   # Cap the selected item's documentation at 4 KiB of UTF-8. Docs re-emit on
   # every selection move, so a small cap keeps the per-keystroke payload bounded.
-  # The wire field is a string16 (max 65535 bytes); this cap is the product
-  # decision, documented in docs/protocol_schema.toml under gui_completion.
+  # The cap applies to the Markdown source, before it is split into styled lines.
   @doc_byte_cap 4096
 
   @spec build(Context.t()) :: Completion.t()
@@ -65,15 +67,15 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
     end
   end
 
-  # The selected item's documentation (markdown or plaintext from the LSP
-  # completion item, already parsed by Minga.Editing.Completion.parse_item/1),
-  # truncated to @doc_byte_cap. Empty string when there is no selected item or it
-  # has no docs.
-  @spec selected_documentation(EditingCompletion.t()) :: String.t()
+  # The selected item's Markdown, capped at @doc_byte_cap and styled like hover documentation.
+  @spec selected_documentation(EditingCompletion.t()) :: [Line.t()]
   defp selected_documentation(%EditingCompletion{} = comp) do
     case EditingCompletion.selected_item(comp) do
-      %{documentation: doc} when is_binary(doc) -> truncate_utf8(doc, @doc_byte_cap)
-      _ -> ""
+      %{documentation: doc} when is_binary(doc) and doc != "" ->
+        doc |> truncate_utf8(@doc_byte_cap) |> Markdown.parse() |> HoverPopupBuilder.lines()
+
+      _ ->
+        []
     end
   end
 

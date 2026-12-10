@@ -264,7 +264,7 @@ Completion popup with LSP/buffer completion items.
 
 ```
 When visible:
-  opcode(1) + 1(1) + anchor_row(2) + anchor_col(2) + selected_offset(2) + item_count(2) + items... + documentation_len(2) + documentation(documentation_len) + selected_item_id_len(1) + selected_item_id(selected_item_id_len) + total_count(4) + matched_count(4) + incomplete(1) + generation(4)
+  opcode(1) + 1(1) + anchor_row(2) + anchor_col(2) + selected_offset(2) + item_count(2) + items... + selected_item_id_len(1) + selected_item_id(selected_item_id_len) + total_count(4) + matched_count(4) + incomplete(1) + generation(4)
 
 Per item:
   kind(1) + label_len(2) + label(label_len) + detail_len(2) + detail(detail_len) + item_id_len(1) + item_id(item_id_len) + source_len(2) + source(source_len) + match_range_count(1) + match_ranges(match_range_count * 4)
@@ -281,11 +281,13 @@ When hidden:
 
 ### 0xA6 — gui_completion_selection
 
-Selection-only completion updates do not resend labels, details, sources, or match ranges.
+The selected item's identity and documentation. It follows every visible `gui_completion`, and is sent alone when only the selection changes, so labels, details, sources and match ranges are not resent.
 
 ```
-opcode(1) + payload_len(2) + generation(4) + selected_item_id_len(1) + selected_item_id(selected_item_id_len) + documentation_len(2) + documentation(documentation_len)
+opcode(1) + payload_len(2) + generation(4) + selected_item_id_len(1) + selected_item_id(selected_item_id_len) + line_count(2) + lines...
 ```
+
+Each line uses the `gui_hover_popup` line layout (`line_type(1) + segment_count(2) + segments...`), so documentation Markdown is parsed once, in the BEAM, and drawn like hover. A line count of 0 means the item has no documentation. The BEAM caps the Markdown source at 4 KiB.
 
 Apply the update only to the matching completion generation. A frontend may retain a different local preview when its item ID remains in the committed same-generation item set.
 

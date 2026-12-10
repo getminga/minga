@@ -388,7 +388,6 @@ defmodule Minga.Test.ProtocolGolden do
         },
         %Completion.Item{id: "baz-id", source: "beta", kind: :module, label: "Baz", detail: ""}
       ],
-      documentation: "Calls foo/1.\n\nReturns the result.",
       total_count: 12,
       matched_count: 4,
       incomplete?: true
@@ -400,8 +399,7 @@ defmodule Minga.Test.ProtocolGolden do
       cursor_row: 0,
       cursor_col: 0,
       selected_offset: 0,
-      items: [%Completion.Item{kind: :variable, label: "café→λ", detail: "ünïcödé"}],
-      documentation: "Café λ docs → ✓"
+      items: [%Completion.Item{kind: :variable, label: "café→λ", detail: "ünïcödé"}]
     }
 
     empty_items = %Completion{
@@ -423,7 +421,6 @@ defmodule Minga.Test.ProtocolGolden do
           cursor_col: 0,
           selected_offset: 0,
           items: [],
-          documentation: "",
           selected_item_id: "",
           total_count: 0,
           matched_count: 0,
@@ -451,7 +448,6 @@ defmodule Minga.Test.ProtocolGolden do
             },
             %{kind: 5, label: "Baz", detail: "", id: "baz-id", source: "beta", match_ranges: []}
           ],
-          documentation: "Calls foo/1.\n\nReturns the result.",
           selected_item_id: "baz-id",
           total_count: 12,
           matched_count: 4,
@@ -471,7 +467,6 @@ defmodule Minga.Test.ProtocolGolden do
           items: [
             %{kind: 3, label: "café→λ", detail: "ünïcödé", id: "", source: "", match_ranges: []}
           ],
-          documentation: "Café λ docs → ✓",
           selected_item_id: "",
           total_count: 0,
           matched_count: 0,
@@ -489,7 +484,6 @@ defmodule Minga.Test.ProtocolGolden do
           cursor_col: 2,
           selected_offset: 0,
           items: [],
-          documentation: "",
           selected_item_id: "",
           total_count: 0,
           matched_count: 0,

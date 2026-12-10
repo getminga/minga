@@ -723,7 +723,7 @@ struct GUIFrameSwiftUIInvalidationTests {
                 anchorCol: 0,
                 selectedIndex: 0,
                 rawItems: [Wire.CompletionItem(kind: 1, label: "complete-me", detail: "")],
-                documentation: ""
+                documentation: []
             )
         }
         await expectOnlyOwnerProbeUpdate(.windowOverlay, value: "pick-me", recorder: recorder) {
@@ -1274,7 +1274,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             anchorCol: 0,
             selectedIndex: 0,
             items: [Wire.CompletionItem(kind: 1, label: labels.editorOverlay, detail: "")],
-            documentation: ""
+            documentation: []
         ))
         dispatcher.dispatch(.guiExtensionOverlay([
             Self.extensionOverlay(content: labels.extensionOverlay),
@@ -1383,7 +1383,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             anchorCol: 0,
             selectedIndex: 0,
             rawItems: [Wire.CompletionItem(kind: 1, label: label, detail: "")],
-            documentation: ""
+            documentation: []
         )
     }
 

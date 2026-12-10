@@ -1107,7 +1107,6 @@ type GuiCompletionFields struct {
 	CursorCol      uint16
 	SelectedOffset uint16
 	Items          []CompletionItem
-	Documentation  string
 	SelectedItemID string
 	TotalCount     uint32
 	MatchedCount   uint32

@@ -27,7 +27,7 @@ extension PreviewRegistry {
                 Wire.CompletionItem(kind: 2, label: "def", detail: "keyword"),
                 Wire.CompletionItem(kind: 1, label: "Document", detail: "Minga.Buffer.Document"),
             ],
-            documentation: "Defines a struct for the module.\n\nFields are given as a keyword list."
+            documentation: [Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Defines a struct for the module. Fields are given as a keyword list.")])]
         )
 
         return CompletionOverlay(state: state, sendAction: { _ in })

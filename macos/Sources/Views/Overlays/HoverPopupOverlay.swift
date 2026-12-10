@@ -214,13 +214,15 @@ struct HoverSelectableDocument: NSViewRepresentable {
     let maximumWidth: CGFloat
     let sendAction: ViewActionHandler<HoverPopupOverlay.Action>?
     var scrollState: HoverPopupState? = nil
+    /// A selectable text view takes keyboard focus on click, which a popup you keep typing under must not do.
+    var selectable = true
 
     @Environment(\.editorFocusPolicy) private var focusPolicy
 
     func makeNSView(context: Context) -> HoverDocumentTextView {
         let view = HoverDocumentTextView(usingTextLayoutManager: false)
         view.isEditable = false
-        view.isSelectable = true
+        view.isSelectable = selectable
         view.isRichText = true
         view.drawsBackground = false
         view.isAutomaticLinkDetectionEnabled = false

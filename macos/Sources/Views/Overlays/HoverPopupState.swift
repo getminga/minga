@@ -31,6 +31,18 @@ public struct HoverLine: Identifiable {
     public let id: Int
     public let lineType: Wire.HoverLineType
     public let segments: [HoverSegment]
+
+    /// Gives wire lines the stable identities documentation views need.
+    public static func lines(from rawLines: [Wire.HoverLine]) -> [HoverLine] {
+        var segmentID = 0
+        return rawLines.enumerated().map { index, line in
+            let segments = line.segments.map { segment in
+                defer { segmentID += 1 }
+                return HoverSegment(id: segmentID, style: segment.style, fgColor: segment.fgColor, flags: segment.flags, text: segment.text, linkID: segment.linkID)
+            }
+            return HoverLine(id: index, lineType: line.lineType, segments: segments)
+        }
+    }
 }
 
 /// Complete presentation value for one visible hover popup.
@@ -42,6 +54,11 @@ public struct HoverPopupContent {
         self.scrollOffset = scrollOffset
         self.lines = lines
         self.offer = offer
+    }
+
+    /// Styled lines drawn outside a hover popup, such as completion documentation.
+    static func document(lines: [HoverLine]) -> HoverPopupContent {
+        HoverPopupContent(anchorRow: 0, anchorCol: 0, focused: false, scrollOffset: 0, lines: lines, offer: nil)
     }
 
     public let anchorRow: Int
@@ -121,15 +138,7 @@ public final class HoverPopupState {
             return
         }
 
-        var segId = 0
-        let lines = rawLines.enumerated().map { i, line in
-            let segments = line.segments.map { seg in
-                let s = HoverSegment(id: segId, style: seg.style, fgColor: seg.fgColor, flags: seg.flags, text: seg.text, linkID: seg.linkID)
-                segId += 1
-                return s
-            }
-            return HoverLine(id: i, lineType: line.lineType, segments: segments)
-        }
+        let lines = HoverLine.lines(from: rawLines)
         content = HoverPopupContent(
             anchorRow: Int(anchorRow), anchorCol: Int(anchorCol), focused: focused,
             scrollOffset: Int(scrollOffset), lines: lines,

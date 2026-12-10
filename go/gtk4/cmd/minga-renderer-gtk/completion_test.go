@@ -13,13 +13,13 @@ func TestCompletionTransactionFoldsSelectionInWireOrder(t *testing.T) {
 	var f frontend
 	full := func(gen uint32, selected string) protocol.ChromePayload {
 		return protocol.ChromePayload{Opcode: generated.OPGuiCompletion, Complete: protocol.Completion{
-			Visible: true, Generation: gen, SelectedID: selected, Documentation: "full", Matched: 3, Total: 5,
+			Visible: true, Generation: gen, SelectedID: selected, Documentation: docLines("full"), Matched: 3, Total: 5,
 			Items: []protocol.CompletionItem{{ID: "a"}, {ID: "b"}, {ID: "c"}},
 		}}
 	}
 	narrow := func(gen uint32, id, doc string) protocol.ChromePayload {
 		return protocol.ChromePayload{Opcode: generated.OPGuiCompletionSelection,
-			CompletionSelection: protocol.CompletionSelection{Generation: gen, SelectedID: id, Documentation: doc}}
+			CompletionSelection: protocol.CompletionSelection{Generation: gen, SelectedID: id, Documentation: docLines(doc)}}
 	}
 	prepare := func(keyframe bool, payloads ...protocol.ChromePayload) scene {
 		t.Helper()
@@ -36,7 +36,7 @@ func TestCompletionTransactionFoldsSelectionInWireOrder(t *testing.T) {
 	check := func(s scene, id, doc string, index int) {
 		t.Helper()
 		c := s.chrome[generated.OPGuiCompletion].Complete
-		if !c.Visible || c.SelectedID != id || c.Documentation != doc || completionSelected(c) != index || c.Matched != 3 || c.Total != 5 {
+		if !c.Visible || c.SelectedID != id || completionDocMarkup(c.Documentation) != doc || completionSelected(c) != index || c.Matched != 3 || c.Total != 5 {
 			t.Fatalf("completion = %+v, wanted %s / %s / %d", c, id, doc, index)
 		}
 	}
@@ -154,4 +154,8 @@ func TestCompletionFitTracksCommittedSideAndKeepsSelectedRow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func docLines(text string) []protocol.RichLine {
+	return []protocol.RichLine{{Segments: []protocol.RichSegment{{Text: text}}}}
 }

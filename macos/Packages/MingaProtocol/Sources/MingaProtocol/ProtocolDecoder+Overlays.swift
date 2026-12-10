@@ -25,7 +25,7 @@ func decodeGUICompletionCommand(data: Data, offset: Int, rest: Int) throws -> (R
             selectedIndex: fields.selectedOffset,
             selectedItemID: fields.selectedItemID,
             items: items,
-            documentation: fields.documentation,
+            documentation: [],
             totalCount: fields.totalCount,
             matchedCount: fields.matchedCount,
             incomplete: fields.incomplete != 0,
@@ -47,7 +47,9 @@ func decodeGUICompletionSelectionCommand(data: Data, rest: Int) throws -> (Rende
     var pos = payloadStart
     let generation = try readU32(data, pos); pos += 4
     let selectedItemID = try readString8(data: data, pos: &pos, end: payloadEnd)
-    let documentation = try readString16(data: data, pos: &pos, end: payloadEnd)
+    guard pos + 2 <= payloadEnd else { throw ProtocolDecodeError.malformed }
+    let lineCount = Int(try readU16(data, pos)); pos += 2
+    let documentation = try decodeRichLines(data, &pos, count: lineCount)
     guard pos == payloadEnd else { throw ProtocolDecodeError.malformed }
     return (.guiCompletionSelection(generation: generation, selectedItemID: selectedItemID, documentation: documentation), 3 + payloadLen)
 }
@@ -400,57 +402,7 @@ func decodeGUIHoverPopupCommand(data: Data, offset: Int, rest: Int) throws -> (R
     let hScrollOffset = try readU16(data, rest + 6)
     let hLineCount = Int(try readU16(data, rest + 8))
     var hPos = rest + 10
-    var hLines: [Wire.HoverLine] = []
-    try FrameDecodeAccounting.reserve(.arrayEntries, hLineCount)
-    hLines.reserveCapacity(hLineCount)
-    for _ in 0..<hLineCount {
-        // line_type(1) + segment_count(2)
-        guard data.count >= hPos + 3 else { throw ProtocolDecodeError.malformed }
-        let lineType = Wire.HoverLineType(rawValue: data[hPos]) ?? .text
-        let segCount = Int(try readU16(data, hPos + 1))
-        hPos += 3
-        var segments: [Wire.HoverSegment] = []
-        try FrameDecodeAccounting.reserve(.arrayEntries, segCount)
-        segments.reserveCapacity(segCount)
-        for _ in 0..<segCount {
-            // standard: style(1) + text_len(2) + text
-            // syntaxHighlighted: style(1=13) + fg_rgb(3) + flags(1) + text_len(2) + text
-            // link: style(1=14/15) + action_id(2) + text_len(2) + text
-            guard data.count >= hPos + 1 else { throw ProtocolDecodeError.malformed }
-            let style = Wire.HoverStyle(rawValue: data[hPos]) ?? .plain
-            hPos += 1
-            var linkID: UInt16?
-            if style == .link || style == .selectedLink {
-                let id = try readU16(data, hPos)
-                guard id >= 2 else { throw ProtocolDecodeError.malformed }
-                linkID = id
-                hPos += 2
-            }
-            let fgColor: UInt32?
-            let flags: UInt8
-            let textLen: Int
-            if style == .syntaxHighlighted {
-                guard data.count >= hPos + 6 else { throw ProtocolDecodeError.malformed }
-                fgColor = UInt32(try readU24(data, hPos))
-                flags = data[hPos + 3]
-                textLen = Int(try readU16(data, hPos + 4))
-                hPos += 6
-            } else {
-                guard data.count >= hPos + 2 else { throw ProtocolDecodeError.malformed }
-                fgColor = nil
-                flags = 0
-                textLen = Int(try readU16(data, hPos))
-                hPos += 2
-            }
-            guard data.count >= hPos + textLen else { throw ProtocolDecodeError.malformed }
-            let text = try decodeUTF8(data[hPos..<(hPos + textLen)]) ?? ""
-            hPos += textLen
-            try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-            segments.append(Wire.HoverSegment(style: style, fgColor: fgColor, flags: flags, text: text, linkID: linkID))
-        }
-        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-        hLines.append(Wire.HoverLine(lineType: lineType, segments: segments))
-    }
+    let hLines = try decodeRichLines(data, &hPos, count: hLineCount)
     return (.guiHoverPopup(visible: true, anchorRow: hAnchorRow, anchorCol: hAnchorCol,
                             focused: hFocused, scrollOffset: hScrollOffset, lines: hLines),
             hPos - offset)
@@ -638,4 +590,60 @@ func decodeGUISearchStateCommand(data: Data, rest: Int) throws -> (RenderCommand
     let ssStatus = data[ssPos + 8]
     guard ssStatus <= maximumSearchStatus else { throw ProtocolDecodeError.malformed }
     return (.guiSearchState(active: ssActive, matchCount: ssMatchCount, currentIndex: ssCurrentIndex, flags: ssFlags, query: ssQuery, sessionID: ssSessionID, acknowledgedEditSeq: ssAcknowledgedEditSeq, status: ssStatus), 1 + 2 + ssPayloadLen)
+}
+
+/// Reads `count` styled documentation lines, the layout hover and completion documentation share.
+func decodeRichLines(_ data: Data, _ hPos: inout Int, count hLineCount: Int) throws -> [Wire.HoverLine] {
+    var hLines: [Wire.HoverLine] = []
+    try FrameDecodeAccounting.reserve(.arrayEntries, hLineCount)
+    hLines.reserveCapacity(hLineCount)
+    for _ in 0..<hLineCount {
+        // line_type(1) + segment_count(2)
+        guard data.count >= hPos + 3 else { throw ProtocolDecodeError.malformed }
+        let lineType = Wire.HoverLineType(rawValue: data[hPos]) ?? .text
+        let segCount = Int(try readU16(data, hPos + 1))
+        hPos += 3
+        var segments: [Wire.HoverSegment] = []
+        try FrameDecodeAccounting.reserve(.arrayEntries, segCount)
+        segments.reserveCapacity(segCount)
+        for _ in 0..<segCount {
+            // standard: style(1) + text_len(2) + text
+            // syntaxHighlighted: style(1=13) + fg_rgb(3) + flags(1) + text_len(2) + text
+            // link: style(1=14/15) + action_id(2) + text_len(2) + text
+            guard data.count >= hPos + 1 else { throw ProtocolDecodeError.malformed }
+            let style = Wire.HoverStyle(rawValue: data[hPos]) ?? .plain
+            hPos += 1
+            var linkID: UInt16?
+            if style == .link || style == .selectedLink {
+                let id = try readU16(data, hPos)
+                guard id >= 2 else { throw ProtocolDecodeError.malformed }
+                linkID = id
+                hPos += 2
+            }
+            let fgColor: UInt32?
+            let flags: UInt8
+            let textLen: Int
+            if style == .syntaxHighlighted {
+                guard data.count >= hPos + 6 else { throw ProtocolDecodeError.malformed }
+                fgColor = UInt32(try readU24(data, hPos))
+                flags = data[hPos + 3]
+                textLen = Int(try readU16(data, hPos + 4))
+                hPos += 6
+            } else {
+                guard data.count >= hPos + 2 else { throw ProtocolDecodeError.malformed }
+                fgColor = nil
+                flags = 0
+                textLen = Int(try readU16(data, hPos))
+                hPos += 2
+            }
+            guard data.count >= hPos + textLen else { throw ProtocolDecodeError.malformed }
+            let text = try decodeUTF8(data[hPos..<(hPos + textLen)]) ?? ""
+            hPos += textLen
+            try FrameDecodeAccounting.reserve(.arrayEntries, 1)
+            segments.append(Wire.HoverSegment(style: style, fgColor: fgColor, flags: flags, text: text, linkID: linkID))
+        }
+        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
+        hLines.append(Wire.HoverLine(lineType: lineType, segments: segments))
+    }
+    return hLines
 }

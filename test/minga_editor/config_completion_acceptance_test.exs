@@ -11,7 +11,7 @@ defmodule MingaEditor.ConfigCompletionAcceptanceTest do
          :relative},
         {"set :line_numbers, ", "A:rel", "set :line_numbers, :relative", :line_numbers, nil,
          :relative},
-        {"set :theme, :", "Adoom_one", "set :theme, :doom_one", :theme, nil, :doom_one},
+        {"set :theme, :", "Adoom_on", "set :theme, :doom_one", :theme, nil, :doom_one},
         {"set :theme, ", "Adoom_one", "set :theme, :doom_one", :theme, nil, :doom_one},
         {"for_filetype :, tab_width: 4", "f:aelix", "for_filetype :elixir, tab_width: 4",
          :tab_width, :elixir, 4},
@@ -28,6 +28,7 @@ defmodule MingaEditor.ConfigCompletionAcceptanceTest do
       assert completion_visible?(ctx)
       send_key_sync(ctx, 13)
 
+      refute completion_visible?(ctx), "accepting must not reopen the menu"
       actual = buffer_content(ctx)
       assert actual == unquote(expected)
 
@@ -40,5 +41,37 @@ defmodule MingaEditor.ConfigCompletionAcceptanceTest do
       assert Options.get_for_filetype(options, unquote(option), unquote(filetype)) ==
                unquote(value)
     end
+  end
+
+  @tag :tmp_dir
+  test "Escape closes the menu and the next Escape leaves insert mode", %{tmp_dir: root} do
+    path = Path.join(root, ".minga.exs")
+    File.write!(path, "set :autopair, ")
+    ctx = start_editor("set :autopair, ", file_path: path, project_root: root)
+
+    send_keys_sync(ctx, "A:")
+    assert completion_visible?(ctx)
+
+    send_key_sync(ctx, 27)
+    refute completion_visible?(ctx)
+    assert editor_mode(ctx) == :insert
+    assert buffer_content(ctx) == "set :autopair, :"
+
+    send_key_sync(ctx, 27)
+    assert editor_mode(ctx) == :normal
+  end
+
+  @tag :tmp_dir
+  test "the menu closes once the only remaining value is typed in full", %{tmp_dir: root} do
+    path = Path.join(root, ".minga.exs")
+    File.write!(path, "set :autopair, ")
+    ctx = start_editor("set :autopair, ", file_path: path, project_root: root)
+
+    send_keys_sync(ctx, "Afals")
+    assert completion_visible?(ctx)
+
+    send_keys_sync(ctx, "e")
+    refute completion_visible?(ctx)
+    assert buffer_content(ctx) == "set :autopair, false"
   end
 end

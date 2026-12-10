@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	xansi "github.com/charmbracelet/x/ansi"
 	"image/color"
 	"sort"
 	"strings"
@@ -904,9 +905,9 @@ func (m Model) renderCompletion(completion protocol.Completion, width, height in
 	innerWidth, innerHeight := width, height
 	itemRows := min(len(completion.Items), height)
 	spareRows := height - itemRows
-	doc := strings.TrimSpace(completion.Documentation)
+	doc := completion.Documentation
 	frameRows := 3
-	if doc != "" && spareRows >= 2 {
+	if len(doc) > 0 && spareRows >= 2 {
 		frameRows += 2 // Keep room for the documentation title and its first line.
 	}
 	framed := spareRows >= frameRows && width >= 3
@@ -923,7 +924,7 @@ func (m Model) renderCompletion(completion protocol.Completion, width, height in
 	// The doc pane renders for the BEAM-committed selection (two-index split:
 	// highlight follows local preview, docs follow committed).
 	docLines := []string(nil)
-	if doc != "" {
+	if len(doc) > 0 {
 		docLines = m.renderCompletionDocPane(doc, innerWidth, innerHeight-titleRows-itemRows)
 	}
 
@@ -958,7 +959,7 @@ func (m Model) renderCompletion(completion protocol.Completion, width, height in
 // renderCompletionDocPane renders the selected item's documentation as a titled,
 // word-wrapped block below the completion list. The caller already reserves
 // item rows before passing the available documentation budget.
-func (m Model) renderCompletionDocPane(doc string, width int, budget int) []string {
+func (m Model) renderCompletionDocPane(doc []protocol.RichLine, width int, budget int) []string {
 	if budget < 2 {
 		return nil
 	}
@@ -968,12 +969,23 @@ func (m Model) renderCompletionDocPane(doc string, width int, budget int) []stri
 	bodyStyle := lipgloss.NewStyle().Foreground(theme.PopupText()).Background(theme.PopupSurface()).Width(width).ColorWhitespace(true)
 
 	lines := []string{renderPadded(titleStyle, gap(spaceXS)+"Documentation", width)}
-	wrapped := lipgloss.NewStyle().Width(max(width-spaceXS.cols(), 1)).Render(doc)
-	for _, line := range strings.Split(wrapped, "\n") {
-		if len(lines) >= paneBudget {
-			break
+	textWidth := max(width-spaceXS.cols(), 1)
+	base := lipgloss.NewStyle().Foreground(theme.PopupText()).Background(theme.PopupSurface())
+	for _, rich := range doc {
+		// Draw the whole line unclipped, then wrap it, so paragraphs keep their styles across rows.
+		lineWidth := textWidth
+		if rich.LineType != 6 {
+			lineWidth = 0
+			for _, segment := range rich.Segments {
+				lineWidth += xansi.StringWidth(segment.Text)
+			}
 		}
-		lines = append(lines, renderPadded(bodyStyle, gap(spaceXS)+line, width))
+		for _, line := range strings.Split(xansi.Wrap(m.renderHoverLine(rich, base, lineWidth, 0, 0), textWidth, ""), "\n") {
+			if len(lines) >= paneBudget {
+				return lines
+			}
+			lines = append(lines, renderPadded(bodyStyle, gap(spaceXS)+line, width))
+		}
 	}
 	return lines
 }

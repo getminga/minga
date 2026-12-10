@@ -17,6 +17,7 @@ defmodule MingaEditor.ConfigReloadEffect do
   alias MingaEditor.Effect.Request
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Startup
   alias MingaEditor.State, as: EditorState
 
   @resource {:config_reload, :ordinary_config}
@@ -95,6 +96,7 @@ defmodule MingaEditor.ConfigReloadEffect do
     # The reload may change leader bindings, so the macOS menu bar's leader items are rebuilt with the rest of the
     # GUI config.
     state
+    |> restore_frontend_defaults()
     |> Notifications.report_config_load(nil)
     |> Notifications.retire_config_reload()
     |> MingaEditor.refresh_gui_config_state()
@@ -107,7 +109,10 @@ defmodule MingaEditor.ConfigReloadEffect do
   def finish(state, {:error, message}, config_state) when is_binary(message) do
     entries = failure_entries(message, config_state)
     Enum.each(entries, &Minga.Log.message(:error, :config, &1))
-    report_entries(state, config_state, entries)
+
+    state
+    |> restore_frontend_defaults()
+    |> report_entries(config_state, entries)
   end
 
   # Says which outcome the reload had: nothing applied, or the config applied with something left out. A global config
@@ -147,6 +152,15 @@ defmodule MingaEditor.ConfigReloadEffect do
       true ->
         message
     end
+  end
+
+  # A reload resets every option, and the frontend's defaults are otherwise applied only when it connects.
+  @spec restore_frontend_defaults(EditorState.t()) :: EditorState.t()
+  defp restore_frontend_defaults(state) do
+    :ok =
+      Startup.apply_gui_defaults(state.frontend.capabilities, state.interaction.options_server)
+
+    state
   end
 
   # Says in `*Messages*` which folder project-local configuration came from, or why a folder was refused.

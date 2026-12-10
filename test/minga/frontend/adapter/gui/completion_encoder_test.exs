@@ -1,6 +1,8 @@
 defmodule Minga.Frontend.Adapter.GUI.CompletionEncoderTest do
   use ExUnit.Case, async: true
 
+  alias Minga.RenderModel.UI.HoverPopup.Line
+  alias Minga.RenderModel.UI.HoverPopup.Segment
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.CompletionEncoder
   alias Minga.Protocol.EncodingError
@@ -46,7 +48,11 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoderTest do
       {cmd2, _caches} = CompletionEncoder.encode(model2, caches)
 
       assert cmd2 != nil
-      assert cmd2 == CompletionEncoder.encode_command(model2)
+
+      assert cmd2 == [
+               CompletionEncoder.encode_command(model2),
+               CompletionEncoder.encode_selection_command(model2)
+             ]
     end
 
     test "encodes only selection identity and documentation when the list is unchanged" do
@@ -57,10 +63,10 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoderTest do
         cursor_col: 0,
         selected_item_id: "map-id",
         items: [%Item{id: "map-id", kind: :function, label: "map", detail: "Enum.map/2"}],
-        documentation: "First doc"
+        documentation: lines("First doc")
       }
 
-      moved = %{base | documentation: "Second doc"}
+      moved = %{base | documentation: lines("Second doc")}
 
       caches = Caches.new()
       {cmd1, caches} = CompletionEncoder.encode(base, caches)
@@ -69,8 +75,9 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoderTest do
       {cmd2, _caches} = CompletionEncoder.encode(moved, caches)
       assert <<@op_gui_completion_selection, len::16, payload::binary-size(len)>> = cmd2
 
-      assert <<7::32, id_len::8, item_id::binary-size(id_len), doc_len::16,
-               documentation::binary-size(doc_len)>> = payload
+      assert <<7::32, id_len::8, item_id::binary-size(id_len), 1::16, rest::binary>> = payload
+      # One text line holding one plain segment.
+      assert <<0::8, 1::16, 0::8, 10::16, documentation::binary>> = rest
 
       assert item_id == "map-id"
       assert documentation == "Second doc"
@@ -79,23 +86,20 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoderTest do
       refute cmd2 =~ <<@op_gui_completion>>
     end
 
-    test "encodes the documentation tail after the items" do
+    test "sends the selected item's styled documentation right after the list" do
       model = %Completion{
         visible?: true,
-        cursor_row: 5,
-        cursor_col: 2,
-        selected_offset: 0,
-        items: [%Item{kind: :function, label: "map", detail: "Enum.map/2"}],
-        documentation: "Applies fun."
+        selected_item_id: "map-id",
+        items: [%Item{id: "map-id", kind: :function, label: "map", detail: "Enum.map/2"}],
+        documentation: [%Line{line_type: :text, segments: [%Segment{text: "Type", style: :bold}]}]
       }
 
-      <<@op_gui_completion, 1::8, _row::16, _col::16, _sel::16, 1::16, _kind::8, label_len::16,
-        _label::binary-size(label_len), detail_len::16, _detail::binary-size(detail_len),
-        id_len::8, _id::binary-size(id_len), source_len::16, _source::binary-size(source_len),
-        0::8, doc_len::16, doc::binary-size(doc_len), _tail::binary>> =
-        CompletionEncoder.encode_command(model)
+      assert {[list, selection], _caches} = CompletionEncoder.encode(model, Caches.new())
+      assert <<@op_gui_completion, _::binary>> = list
+      refute list =~ "Type"
 
-      assert doc == "Applies fun."
+      assert <<@op_gui_completion_selection, _len::16, _generation::32, 6::8, "map-id", 1::16,
+               0::8, 1::16, 1::8, 4::16, "Type">> = selection
     end
 
     # Byte-exactness against the schema-generated codec is now proven by the
@@ -172,14 +176,10 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoderTest do
           ] do
         assert_encoding_error(%Completion{visible?: true, items: [item]}, field_path, 65_536)
       end
-
-      assert_encoding_error(
-        %Completion{visible?: true, documentation: oversized},
-        :documentation,
-        65_536
-      )
     end
   end
+
+  defp lines(text), do: [%Line{line_type: :text, segments: [%Segment{text: text, style: :plain}]}]
 
   defp assert_encoding_error(model, field, actual) when is_atom(field) do
     assert_encoding_error(model, [field], actual)
