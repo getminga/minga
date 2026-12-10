@@ -94,6 +94,8 @@ go/mcp/minga-mcp
 !/bench/latency_budgets.json
 !/bench/fixtures/
 !/bench/baselines/
+!/bench/gtk_editor_surface/
+/bench/gtk_editor_surface/target/
 /performance/results/
 /performance/evidence/
 /docs/performance/
