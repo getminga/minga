@@ -136,7 +136,7 @@ defmodule Minga.Test.Storyboard.Session do
   `:diagnostics` publishes diagnostic records as `{relative_path, [diagnostic]}` pairs, for the start file and any other project file. `{:connected_empty, server_name}` attaches an isolated checker to the current file and publishes an explicit empty report. `:hover_source` supplies an isolated language-server hover response for the same file. The scenario still drives the editor's real input and render paths.
   `:lsp_replies` supplies method-keyed language-server replies for the open start file. The isolated client receives the real request (including the synchronized document context for code actions) before returning its reply.
 
-  `:recovery_problem` supplies a config failure or language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
+  `:recovery_problem` supplies a config failure, a failed config reload or a language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
 
   `:modeline_context` opens a companion file, tracks the start file against its real saved content with an isolated Git backend, and sends a checklist event to the attached fixture conversation.
 
@@ -373,7 +373,7 @@ defmodule Minga.Test.Storyboard.Session do
     session
   end
 
-  @spec seed_recovery_problem(t(), :config | :lsp | nil) :: t()
+  @spec seed_recovery_problem(t(), :config | :config_reload | :lsp | nil) :: t()
   defp seed_recovery_problem(session, nil), do: session
 
   defp seed_recovery_problem(%__MODULE__{ctx: %{editor: editor}, root: root} = session, :config) do
@@ -383,6 +383,16 @@ defmodule Minga.Test.Storyboard.Session do
 
     Call.replace_state(editor, fn state ->
       MingaEditor.Handlers.Notifications.report_config_load(state, failure)
+    end)
+
+    session
+  end
+
+  defp seed_recovery_problem(%__MODULE__{ctx: %{editor: editor}} = session, :config_reload) do
+    entry = "Config reload failed, nothing was applied: config.exs:14: undefined function sett/2"
+
+    Call.replace_state(editor, fn state ->
+      MingaEditor.Handlers.Notifications.report_config_reload(state, :not_applied, entry)
     end)
 
     session

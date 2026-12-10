@@ -369,13 +369,23 @@ type Notification struct {
 	Title         string
 	Body          string
 	Source        string
-	Actions       []NotificationAction
+	// RepeatCount is how often the same failure has been reported while its card showed; 1 the first time.
+	RepeatCount uint16
+	Actions     []NotificationAction
 }
 
 type NotificationAction struct {
 	ID    string
 	Label string
+	// Key is the leader sequence that runs the action, shown beside its label; empty when none does.
+	Key string
 }
+
+// NotificationMessagesActionID is the action that opens Messages on the notification's entry; a click on the card body sends it too.
+const NotificationMessagesActionID = "messages"
+
+// NotificationLevelError is the error level byte of a notification.
+const NotificationLevelError byte = 2
 
 type ExtensionPanel struct {
 	Panels []ExtensionPanelEntry

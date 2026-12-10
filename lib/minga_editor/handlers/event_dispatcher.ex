@@ -194,17 +194,6 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     if next == state, do: state, else: MingaEditor.schedule_render(next, 16)
   end
 
-  def dispatch(
-        state,
-        :command_done,
-        %Events.CommandDoneEvent{name: "*test*", exit_code: exit_code},
-        _msg
-      ) do
-    state
-    |> Notifications.update_test_notification(exit_code)
-    |> Renderer.render_or_async()
-  end
-
   def dispatch(state, :command_done, _payload, _msg), do: state
 
   def dispatch(

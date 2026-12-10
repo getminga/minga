@@ -406,7 +406,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  def execute(state, :view_messages), do: OutputDrawerWorkflow.open(state, :messages)
+  def execute(state, :view_messages), do: MingaEditor.Handlers.Notifications.view_messages(state)
   def execute(state, :view_warnings), do: OutputDrawerWorkflow.open(state, :warnings)
 
   def execute(state, {:open_special_buffer, buffer_name, buffer_pid})
@@ -792,7 +792,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         %{opened | feedback: MingaEditor.State.Feedback.dismiss_notification(opened.feedback, id)}
 
       {:error, reason} ->
-        NoticeWorkflow.publish(state, "Could not open #{path}: #{inspect(reason)}")
+        NoticeWorkflow.publish_failure(state, "Could not open #{path}: #{inspect(reason)}")
     end
   end
 
@@ -938,7 +938,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
     state
     |> EditorState.accept_file_dialog_transition(frontend)
-    |> NoticeWorkflow.publish("Could not open native file dialog")
+    |> NoticeWorkflow.publish_failure("Could not open native file dialog")
   end
 
   @spec apply_file_dialog_result(
@@ -959,7 +959,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     if BufferRegistry.buffer_tracked?(state, buffer) do
       save_buffer_as(state, buffer, path, overwrite: true)
     else
-      NoticeWorkflow.publish(state, "Save As failed: original buffer is no longer open")
+      NoticeWorkflow.publish_failure(state, "Save As failed: original buffer is no longer open")
     end
   end
 
@@ -979,7 +979,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         next_state
 
       {:error, reason} ->
-        NoticeWorkflow.publish(state, "Could not open #{path}: #{inspect(reason)}")
+        NoticeWorkflow.publish_failure(state, "Could not open #{path}: #{inspect(reason)}")
     end
   end
 
@@ -1172,7 +1172,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
       {:error, reason} ->
         Minga.Log.error(:editor, "Failed to open file: #{inspect(reason)}")
-        NoticeWorkflow.publish(state, "Could not open #{file_path}: #{inspect(reason)}")
+        NoticeWorkflow.publish_failure(state, "Could not open #{file_path}: #{inspect(reason)}")
     end
   end
 
@@ -1393,7 +1393,10 @@ defmodule MingaEditor.Commands.BufferManagement do
         destroy_released_buffer(state, buf)
 
       {:error, reason} ->
-        NoticeWorkflow.publish(state, "Could not discard the buffer's swap: #{inspect(reason)}")
+        NoticeWorkflow.publish_failure(
+          state,
+          "Could not discard the buffer's swap: #{inspect(reason)}"
+        )
     end
   end
 
@@ -2245,7 +2248,7 @@ defmodule MingaEditor.Commands.BufferManagement do
       end
     catch
       :exit, reason ->
-        {:error, NoticeWorkflow.publish(state, "Save failed: #{inspect(reason)}")}
+        {:error, NoticeWorkflow.publish_failure(state, "Save failed: #{inspect(reason)}")}
     end
   end
 
@@ -2447,7 +2450,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         NoticeWorkflow.publish(state, save_destination_open_message(path))
 
       {:error, reason} ->
-        NoticeWorkflow.publish(state, "Save failed: #{inspect(reason)}")
+        NoticeWorkflow.publish_failure(state, "Save failed: #{inspect(reason)}")
     end
   end
 
@@ -2650,7 +2653,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         stale_save(state)
 
       {:failed, :not_alive} ->
-        {:error, NoticeWorkflow.publish(state, "Save failed: buffer closed")}
+        {:error, NoticeWorkflow.publish_failure(state, "Save failed: buffer closed")}
 
       :unchanged ->
         save_continued(state, buf, requested_version, action, opts)
@@ -2666,7 +2669,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   catch
     :exit, _reason ->
-      {:error, NoticeWorkflow.publish(state, "Save failed: buffer closed")}
+      {:error, NoticeWorkflow.publish_failure(state, "Save failed: buffer closed")}
   end
 
   defp stale_save(state) do
@@ -2764,7 +2767,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:error, NoticeWorkflow.publish(state, "No file name — use :w <filename>")}
 
       {:error, reason} ->
-        {:error, NoticeWorkflow.publish(state, "Save failed: #{inspect(reason)}")}
+        {:error, NoticeWorkflow.publish_failure(state, "Save failed: #{inspect(reason)}")}
     end
   end
 
@@ -2838,7 +2841,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:error, NoticeWorkflow.publish(state, save_destination_open_message(intent.target))}
 
       {:error, reason} ->
-        {:error, NoticeWorkflow.publish(state, "Save failed: #{inspect(reason)}")}
+        {:error, NoticeWorkflow.publish_failure(state, "Save failed: #{inspect(reason)}")}
     end
   end
 

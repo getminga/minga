@@ -200,7 +200,8 @@ defmodule MingaEditor.LspActions.NavigationTest do
       state =
         LspActions.handle_type_definition_response(stub_state(), {:error, "timeout"}, :utf16)
 
-      assert state.shell_runtime.state.notice.message == "Type definition request failed"
+      assert %{title: "Type definition request failed"} =
+               MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
     end
 
     test "nil result sets status message" do
@@ -217,7 +218,9 @@ defmodule MingaEditor.LspActions.NavigationTest do
   describe "handle_implementation_response/3" do
     test "error sets status message" do
       state = LspActions.handle_implementation_response(stub_state(), {:error, "timeout"}, :utf16)
-      assert state.shell_runtime.state.notice.message == "Implementation request failed"
+
+      assert %{title: "Implementation request failed"} =
+               MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
     end
 
     test "nil result sets status message" do

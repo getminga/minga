@@ -1,13 +1,18 @@
 defmodule MingaEditor.Layout.FooterOverlays do
   @moduledoc "BEAM visibility source for footer-band overlay placement."
 
+  alias MingaEditor.Layout.NotificationCard
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.Shell.Traditional.Observatory
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State.ExtensionSurfaces
 
-  @typedoc "A visible footer overlay: its registry surface id and its band content height."
-  @type entry :: {surface_id :: atom(), content_height :: non_neg_integer() | :max}
+  @typedoc """
+  A visible footer overlay: its registry surface id and its band content height, or for notifications the newest card, which `MingaEditor.Layout.NotificationCard` sizes and right-aligns.
+  """
+  @type entry ::
+          {surface_id :: atom(),
+           content_height :: non_neg_integer() | :max | {:card, NotificationCard.item()}}
 
   @doc "Returns visible footer-band overlays for the frame, back-to-front by z."
   @spec visible(map()) :: [entry()]
@@ -24,36 +29,21 @@ defmodule MingaEditor.Layout.FooterOverlays do
     |> Enum.map(fn {id, _visible?, height} -> {id, height} end)
   end
 
-  # The terminal frontend draws the notification center inside a rounded border
-  # (#2617): one top and one bottom frame row around the content rows. The band
-  # must contain the frame, or the bottom rows (each item's actions row and the
-  # bottom border) fall outside the rect and the frontend crops them away.
-  @notification_frame_rows 2
-
-  @spec content_height_notifications(map()) :: non_neg_integer()
+  # The terminal draws only the newest notification, as one card; the older ones are counted in its border.
+  @spec content_height_notifications(map()) :: {:card, NotificationCard.item()} | 0
   defp content_height_notifications(%Input{intent: %{frame: %{notifications: %{items: items}}}})
-       when is_list(items) do
-    notification_rows(items)
-  end
+       when is_list(items),
+       do: newest_card(items)
 
   defp content_height_notifications(%{feedback: %{notifications: %{items: items}}})
-       when is_list(items) do
-    notification_rows(items)
-  end
+       when is_list(items),
+       do: newest_card(items)
 
-  defp content_height_notifications(_state), do: 1 + @notification_frame_rows
+  defp content_height_notifications(_state), do: 0
 
-  # Title bar, then a header and a body row per item, then an actions row for
-  # each item with inline actions, all inside the frame.
-  @spec notification_rows([map()]) :: non_neg_integer()
-  defp notification_rows(items) do
-    1 + 2 * Enum.count(items) + Enum.count(items, &notification_actions?/1) +
-      @notification_frame_rows
-  end
-
-  @spec notification_actions?(map() | struct()) :: boolean()
-  defp notification_actions?(%{actions: [_ | _]}), do: true
-  defp notification_actions?(_item), do: false
+  @spec newest_card([NotificationCard.item()]) :: {:card, NotificationCard.item()} | 0
+  defp newest_card([]), do: 0
+  defp newest_card(items), do: {:card, List.last(items)}
 
   @spec content_height_observatory(map()) :: non_neg_integer()
   defp content_height_observatory(state) do

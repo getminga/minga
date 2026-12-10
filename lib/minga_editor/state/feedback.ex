@@ -48,51 +48,49 @@ defmodule MingaEditor.State.Feedback do
             triggered_auto_upgrades: MapSet.new()
 
   @doc """
-  Records the latest global config failure and replaces its previous recovery notice.
+  Records the latest global config failure. A failure reported under the same notification id keeps its card, so the card can count the repeat; a cleared problem retires it.
 
   The modeline shows a recorded error as a persistent problem ("config: defaults") until a load succeeds.
   """
   @spec report_config_load(t(), config_problem()) :: t()
   def report_config_load(%__MODULE__{} = feedback, problem) do
     feedback =
-      case feedback.config_problem do
-        {_failure, id} -> dismiss_notification(feedback, id)
-        nil -> feedback
+      case {feedback.config_problem, problem} do
+        {{_failure, id}, {_next, id}} -> feedback
+        {{_failure, id}, _other} -> dismiss_notification(feedback, id)
+        {nil, _problem} -> feedback
       end
 
     %{feedback | config_problem: problem}
   end
 
-  @doc "Replaces or retires the notice for one exact language server instance."
+  @doc "Records, keeps or retires the failure card for one exact language server instance."
   @spec report_lsp_notice(t(), LSP.server_instance(), String.t() | nil) :: t()
   def report_lsp_notice(%__MODULE__{} = feedback, instance, id) do
     {previous, notices} = Map.pop(feedback.lsp_notices, instance)
-    feedback = if previous, do: dismiss_notification(feedback, previous), else: feedback
+
+    feedback =
+      if previous && previous != id, do: dismiss_notification(feedback, previous), else: feedback
+
     notices = if id, do: Map.put(notices, instance, id), else: notices
     %{feedback | lsp_notices: notices}
   end
 
-  @doc "Dismisses the newest visible recovery notice, but leaves its problem active."
-  @spec dismiss_recovery_notice(t()) :: {:dismissed, t()} | :absent
-  def dismiss_recovery_notice(%__MODULE__{config_problem: nil, lsp_notices: notices})
-      when map_size(notices) == 0,
-      do: :absent
+  @doc """
+  Dismisses the newest error card, the one nearest the modeline, and leaves its problem active: a lasting problem keeps its modeline segment.
+  """
+  @spec dismiss_newest_error(t()) :: {:dismissed, t()} | :absent
+  def dismiss_newest_error(%__MODULE__{} = feedback) do
+    case NotificationCenter.newest_error(feedback.notifications) do
+      %Notification{id: id} -> {:dismissed, dismiss_notification(feedback, id)}
+      nil -> :absent
+    end
+  end
 
-  def dismiss_recovery_notice(%__MODULE__{} = feedback) do
-    ids = MapSet.new(Map.values(feedback.lsp_notices))
-
-    ids =
-      case feedback.config_problem do
-        {_failure, id} -> MapSet.put(ids, id)
-        nil -> ids
-      end
-
-    latest =
-      Enum.reduce(NotificationCenter.list(feedback.notifications), nil, fn note, latest ->
-        if MapSet.member?(ids, note.id), do: note.id, else: latest
-      end)
-
-    if latest, do: {:dismissed, dismiss_notification(feedback, latest)}, else: :absent
+  @doc "Reports a failure: a new error card, or the same card again with its repeat count raised."
+  @spec report_failure(t(), Notification.t()) :: t()
+  def report_failure(%__MODULE__{} = feedback, %Notification{} = notification) do
+    %{feedback | notifications: NotificationCenter.repeat(feedback.notifications, notification)}
   end
 
   @doc "Adds or replaces a native notification."

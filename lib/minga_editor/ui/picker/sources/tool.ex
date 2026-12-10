@@ -132,7 +132,10 @@ defmodule MingaEditor.UI.Picker.Sources.Tool do
         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Installing #{name}...")
 
       {:error, reason} ->
-        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Cannot install: #{reason}")
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish_failure(
+          state,
+          "Cannot install: #{reason}"
+        )
     end
   end
 
@@ -142,7 +145,10 @@ defmodule MingaEditor.UI.Picker.Sources.Tool do
         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Uninstalled #{name}")
 
       {:error, reason} ->
-        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Cannot uninstall: #{reason}")
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish_failure(
+          state,
+          "Cannot uninstall: #{reason}"
+        )
     end
   end
 
@@ -152,7 +158,10 @@ defmodule MingaEditor.UI.Picker.Sources.Tool do
         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Updating #{name}...")
 
       {:error, reason} ->
-        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Cannot update: #{reason}")
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish_failure(
+          state,
+          "Cannot update: #{reason}"
+        )
     end
   end
 

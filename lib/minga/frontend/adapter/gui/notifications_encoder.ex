@@ -9,6 +9,8 @@ defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoder do
   @op_gui_notifications Opcodes.gui_notifications()
 
   @max_u32 4_294_967_295
+  @max_u16 65_535
+  @payload_version 2
 
   @spec encode(Notifications.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%Notifications{} = model, %Caches{} = caches) do
@@ -27,7 +29,7 @@ defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoder do
     writer =
       :gui_notifications
       |> Writer.new()
-      |> Writer.append(<<1::8>>)
+      |> Writer.append(<<@payload_version::8>>)
       |> Writer.uint16(:notification_count, Enum.count(items))
 
     payload =
@@ -58,6 +60,10 @@ defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoder do
       |> Writer.string16(:notification_title, notification.title)
       |> Writer.string16(:notification_body, notification.body)
       |> Writer.string16(:notification_source, notification.source)
+      |> Writer.uint16(
+        :notification_repeat_count,
+        min(Map.get(notification, :repeat_count, 1), @max_u16)
+      )
       |> Writer.uint8(:notification_action_count, Enum.count(notification.actions))
 
     Enum.reduce(notification.actions, writer, &encode_notification_action/2)
@@ -68,6 +74,7 @@ defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoder do
     writer
     |> Writer.string16(:notification_action_id, action.id)
     |> Writer.string16(:notification_action_label, action.label)
+    |> Writer.string16(:notification_action_key, Map.get(action, :key, ""))
   end
 
   @spec notification_level_byte(Notifications.level()) :: non_neg_integer()

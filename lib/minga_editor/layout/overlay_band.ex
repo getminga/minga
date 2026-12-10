@@ -11,7 +11,8 @@ defmodule MingaEditor.Layout.OverlayBand do
   `content_height` is the surface's BEAM-derived line count, or `:max` when wrapping determines the final height.
 
   Only one overlay appears in the band at a time.
-  Notifications, observatory and extension overlays provide a real content height so short overlays hug the bottom.
+  Observatory and extension overlays provide a real content height so short overlays hug the bottom.
+  Notifications take the same bottom anchor and height clamp but are narrower: `MingaEditor.Layout.NotificationCard` right-aligns the newest card.
   Float popups and extension panels use `:max`; the frontend bottom-aligns their rendered content inside the band.
   The rectangle must contain the rendered overlay for hit testing, not match every rendered pixel.
   """

@@ -300,7 +300,7 @@ A failure that waits for you, at the bottom right of the window (`Batch3_errors_
 |---|---|---|---|
 | Corner | `Radius.lg` | 8 pt | rounded border |
 | Edge colour | role | the failed colour at 58% on a 1 pt border | the border in the failed colour |
-| Width | fixed | 360 pt | 64 to 80 columns; the window width less 2 columns when narrower |
+| Width | fixed | 360 pt | 72 columns; the window width less 1 column when narrower |
 | Trailing inset from the window edge | `xl` | 16 pt | 1 column |
 | Gap above the modeline or an open bottom drawer | `md` | 8 pt | 0 rows |
 | Inset | `lg` | 12 pt | 1 column |

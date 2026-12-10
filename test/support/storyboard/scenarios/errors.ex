@@ -1,5 +1,5 @@
 defmodule Minga.Test.Storyboard.Scenarios.Errors do
-  @moduledoc "Registry entries for the `errors` journey: crash notices and persistent problems."
+  @moduledoc "Registry entries for the `errors` journey: crash notices, error cards and persistent problems."
 
   import ExUnit.Assertions
 
@@ -16,6 +16,25 @@ defmodule Minga.Test.Storyboard.Scenarios.Errors do
         4027,
         "no surface ticket names the crash notice yet; the epic owns it"
       ),
+      Entry.built("errors.notice",
+        start: [recovery_problem: :config_reload],
+        reach: "1",
+        recognize: &recovery_visible?(&1, "Config reload failed"),
+        checks: [
+          Check.new(
+            "the card waits with its next steps and Messages last, and the editor keeps focus",
+            fn model ->
+              assert %{level: :error, body: "Nothing was applied. " <> _detail, actions: actions} =
+                       note = recovery_note(model, "Config reload failed")
+
+              assert note.auto_dismiss_ms == nil
+              assert List.last(actions) == %{id: "messages", label: "Messages", key: "SPC b m"}
+              assert match?(%{surface: :editor}, model.focus)
+              model
+            end
+          )
+        ]
+      ),
       Entry.built("errors.lsp_failed",
         start: [recovery_problem: :lsp],
         reach: "1",
@@ -23,9 +42,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Errors do
         checks: [
           Check.new("the modeline names the failed server and offers recovery", fn model ->
             assert_recovery(model, "expert failed", "expert failed", [
-              "Restart · SPC c l r",
-              "Details · SPC c l i",
-              "Manage tools · SPC c l I"
+              {"Restart", "SPC c l r"},
+              {"Details", "SPC c l i"},
+              {"Manage tools", "SPC c l I"},
+              {"Messages", "SPC b m"}
             ])
           end)
         ]
@@ -40,8 +60,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Errors do
                      recovery_note(model, "Config failed to load")
 
             assert_recovery(model, "Config failed to load", "config: defaults", [
-              "Open config · SPC f p",
-              "Reload · SPC h r"
+              {"Open config", "SPC f p"},
+              {"Reload", "SPC h r"},
+              {"Messages", "SPC b m"}
             ])
           end)
         ]
@@ -61,10 +82,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Errors do
 
   defp recovery_note(%Model{}, _title), do: nil
 
-  @spec assert_recovery(Model.t(), String.t(), String.t(), [String.t()]) :: Model.t()
-  defp assert_recovery(model, title, problem, action_labels) do
+  @spec assert_recovery(Model.t(), String.t(), String.t(), [{String.t(), String.t()}]) ::
+          Model.t()
+  defp assert_recovery(model, title, problem, actions_with_keys) do
     assert %{level: :error, actions: actions} = recovery_note(model, title)
-    assert Enum.map(actions, & &1.label) == action_labels
+    assert Enum.map(actions, &{&1.label, &1.key}) == actions_with_keys
 
     assert Enum.any?(Model.modeline_segments(model), fn segment ->
              segment.id == :problem and segment.text == problem and segment.drop == 0

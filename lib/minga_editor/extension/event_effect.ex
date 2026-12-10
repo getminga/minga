@@ -280,10 +280,10 @@ defmodule MingaEditor.Extension.EventEffect do
 
   @spec interactive_failure(EditorState.t(), EventHandler.event()) :: EditorState.t()
   defp interactive_failure(state, {:editor_action, :open_git_diff_for_path, _arguments}),
-    do: NoticeWorkflow.publish(state, "GitExtended callback failed")
+    do: NoticeWorkflow.publish_failure(state, "GitExtended callback failed")
 
   defp interactive_failure(state, {:editor_action, :git_status_remote, _target}),
-    do: NoticeWorkflow.publish(state, "Git operation callback failed")
+    do: NoticeWorkflow.publish_failure(state, "Git operation callback failed")
 
   defp interactive_failure(state, _event), do: state
 

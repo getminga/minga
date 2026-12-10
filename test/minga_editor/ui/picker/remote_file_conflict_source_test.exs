@@ -104,6 +104,6 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSourceTest do
     assert Buffer.content(buffer) == "draft original\n"
     assert Buffer.dirty?(buffer)
     refute File.exists?(path)
-    assert notice_message(ctx) =~ "enoent"
+    assert error_card(ctx) =~ "enoent"
   end
 end
