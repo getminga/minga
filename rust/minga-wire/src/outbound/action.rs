@@ -1,0 +1,1390 @@
+//! `gui_action` (0x07): one enum with a variant per action kind, each carrying only that kind's fields.
+
+use super::{push_flag, write_string16_list};
+use crate::codec::{
+    TooLarge, write_bytes, write_string8, write_string16, write_string32, write_u16, write_u32,
+    write_u64,
+};
+use crate::generated::opcodes as op;
+
+/// A git panel file reference: the panel, a path relative to the repository, and the section it was listed in (0 to 3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitFileRef {
+    pub panel_id: u64,
+    pub path: Vec<u8>,
+    pub section: u8,
+}
+
+impl GitFileRef {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+        write_u64(out, self.panel_id);
+        check!(write_string16(out, &self.path));
+        out.push(self.section);
+        Ok(())
+    }
+}
+
+/// A config option's new value, tagged as the BEAM reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConfigValue {
+    Boolean(bool),
+    Integer(i32),
+    String(Vec<u8>),
+    /// A name the BEAM already knows as an atom.
+    Atom(Vec<u8>),
+    Float(f64),
+}
+
+impl ConfigValue {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+        match self {
+            ConfigValue::Boolean(value) => {
+                out.push(1);
+                push_flag(out, *value);
+            }
+            ConfigValue::Integer(value) => {
+                out.push(2);
+                write_u32(out, *value as u32);
+            }
+            ConfigValue::String(value) => {
+                out.push(3);
+                check!(write_string16(out, value));
+            }
+            ConfigValue::Atom(value) => {
+                out.push(4);
+                check!(write_string16(out, value));
+            }
+            ConfigValue::Float(value) => {
+                out.push(5);
+                write_u64(out, value.to_bits());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What an extension panel action was invoked on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PanelActionContext {
+    None,
+    /// A row index.
+    Index(u16),
+    /// A node id, at most 255 bytes.
+    Node(Vec<u8>),
+}
+
+impl PanelActionContext {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+        match self {
+            PanelActionContext::None => {}
+            PanelActionContext::Index(index) => {
+                out.push(1);
+                write_u16(out, *index);
+            }
+            PanelActionContext::Node(id) => {
+                out.push(2);
+                check!(write_string8(out, id));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The outcome of a native file dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileDialogOutcome {
+    Cancel,
+    Open(Vec<Vec<u8>>),
+    SaveAs(Vec<u8>),
+}
+
+/// A point in editor text, named by the presentation and row the frontend drew.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextPosition {
+    pub window_id: u16,
+    pub presentation_id: u64,
+    pub row_index: u32,
+    pub row_id: u64,
+    pub utf16_offset: u32,
+}
+
+impl TextPosition {
+    fn encode(&self, out: &mut Vec<u8>) {
+        write_u16(out, self.window_id);
+        write_u64(out, self.presentation_id);
+        write_u32(out, self.row_index);
+        write_u64(out, self.row_id);
+        write_u32(out, self.utf16_offset);
+    }
+}
+
+/// Where dropped files landed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropTarget {
+    Text(TextPosition),
+    Transcript,
+}
+
+/// What a click or key on the tasks drawer did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TasksDrawerInput {
+    /// A click on a row (empty for an empty-state row) naming an action, each at most 255 bytes.
+    Click {
+        row_id: Vec<u8>,
+        action: Vec<u8>,
+    },
+    Key {
+        codepoint: u32,
+        modifiers: u8,
+    },
+}
+
+/// The SPC leader gesture the frontend recognized.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpaceLeaderGesture {
+    Begin,
+    Tap,
+    RepeatInitial,
+    RepeatNext,
+    Chord { codepoint: u32, modifiers: u8 },
+    Cancel,
+}
+
+/// How the font size changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontSizeAdjustment {
+    Decrease,
+    Increase,
+    Reset,
+}
+
+/// Text committed by the input method.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextCommit {
+    /// Committed in order, with no document target.
+    Ordered { text: Vec<u8> },
+    /// A composition committed into a presented document.
+    DocumentComposition {
+        window_id: u16,
+        presentation_id: u64,
+        text: Vec<u8>,
+    },
+}
+
+/// What an inline object (an image capsule in the composer) was asked to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InlineObjectOperation {
+    Open,
+    Remove,
+    Menu,
+    Move(TextPosition),
+}
+
+/// An act menu action, in the four shapes the BEAM reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActMenuAction {
+    /// A pointer pick of a menu row.
+    Pointer { offer_id: u64, action_id: u16 },
+    /// A pointer pick that also says whether the target is visible.
+    PointerBound {
+        offer_id: u64,
+        action_id: u16,
+        target_visible: bool,
+    },
+    /// A key the menu bound.
+    Key {
+        offer_id: u64,
+        codepoint: u32,
+        modifiers: u8,
+        target_visible: bool,
+    },
+    /// The filter text typed into the menu, with a u32 length.
+    FilterText { offer_id: u64, text: Vec<u8> },
+}
+
+/// What the act menu was opened on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActMenuTarget {
+    Picker {
+        generation: u32,
+        activation_id: u32,
+    },
+    Fold {
+        window_id: u16,
+        generation: u64,
+        source_line: u32,
+    },
+    FileTree {
+        generation: u64,
+        item_id: Vec<u8>,
+    },
+    Approval {
+        session_id: Vec<u8>,
+        request_id: Vec<u8>,
+        tool_call_id: Vec<u8>,
+    },
+    TasksRow {
+        row_id: Vec<u8>,
+        approval_offer: u64,
+    },
+}
+
+/// What the diagnostics drawer was asked to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiagnosticsDrawerCommand {
+    Close,
+    Visit { row: u64 },
+    LspRestart,
+    ToolManage,
+    LspInfo,
+}
+
+/// What the quickfix drawer was asked to do. `row` is 1-based on the wire.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuickfixDrawerCommand {
+    Close,
+    Visit { row: u32 },
+}
+
+/// What the output drawer was asked to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputDrawerCommand {
+    Close,
+    Visit { row_id: u32 },
+    ToggleLevel { index: u8 },
+    ToggleSubsystem { index: u8 },
+    SetQuery { query: Vec<u8> },
+    ResetFilters,
+    ScrollAway { row_id: u32, scroll_seq: u32 },
+    FollowLatest,
+    Resize { height_percent: u8 },
+    Select { row_id: u32 },
+    OpenQuery,
+    OpenLevels,
+    OpenSubsystems,
+    ObserveViewport { row_id: u32, resume_generation: u32 },
+}
+
+/// A decision on a task review card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskReviewDecision {
+    Keep,
+    Reject,
+    KeepAll,
+    Diff,
+}
+
+/// What a task review action did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskReviewCommand {
+    /// A press on a field of a line of the offer.
+    Press {
+        offer: u64,
+        line: u32,
+        field_index: u16,
+    },
+    Decision {
+        offer: u64,
+        decision: TaskReviewDecision,
+    },
+    /// The size the frontend fit the review to. It carries no offer.
+    Fit { columns: u16, rows: u16 },
+}
+
+/// One `gui_action` kind with its payload. A variant exists for every kind the BEAM decodes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GuiAction {
+    TogglePanel {
+        panel: u8,
+    },
+    OpenFile {
+        path: Vec<u8>,
+    },
+    FileTreeCollapseAll,
+    FileTreeRefresh,
+    AgentToolToggle {
+        message_id: u32,
+    },
+    ExecuteCommand {
+        name: Vec<u8>,
+    },
+    GitStageFile(GitFileRef),
+    GitUnstageFile(GitFileRef),
+    GitDiscardFile(GitFileRef),
+    GitStageAll {
+        panel_id: u64,
+    },
+    GitUnstageAll {
+        panel_id: u64,
+    },
+    GitCommit {
+        panel_id: u64,
+        amend: bool,
+        message: Vec<u8>,
+    },
+    GitOpenFile(GitFileRef),
+    FindPasteboardSearch {
+        direction: u8,
+        text: Vec<u8>,
+    },
+    FileTreeEditConfirm {
+        edit_token: u32,
+        text: Vec<u8>,
+    },
+    FileTreeEditCancel,
+    ScrollToLine {
+        window_id: u16,
+        generation: u64,
+        line: u32,
+    },
+    SystemWillSleep,
+    SystemDidWake,
+    CmdCopy,
+    CmdCut,
+    GitPush {
+        panel_id: u64,
+    },
+    GitPull {
+        panel_id: u64,
+    },
+    GitFetch {
+        panel_id: u64,
+    },
+    GitCommitAmend {
+        panel_id: u64,
+        message: Vec<u8>,
+    },
+    GitPullAndRetry {
+        toast_id: u64,
+    },
+    HoverOpenAction {
+        offer_id: u64,
+        action_id: u16,
+    },
+    FileTreeDrop {
+        target_index: u16,
+        target_path_hash: u32,
+        target_is_directory: bool,
+        modifiers: u8,
+        target_id: Vec<u8>,
+        target_path: Vec<u8>,
+        sources: Vec<Vec<u8>>,
+        generation: u32,
+    },
+    FoldToggleAtLine {
+        window_id: u16,
+        generation: u64,
+        buffer_line: u32,
+    },
+    GitOpenDiff(GitFileRef),
+    ConfigUpdate {
+        key: Vec<u8>,
+        value: ConfigValue,
+    },
+    ConfigQuery,
+    NotificationDismiss {
+        id: Vec<u8>,
+    },
+    NotificationAction {
+        id: Vec<u8>,
+        action_id: Vec<u8>,
+    },
+    PowerThermalState {
+        low_power: bool,
+        thermal_state: u8,
+    },
+    ObservatoryInspect {
+        pid: Vec<u8>,
+    },
+    FontSizeAdjust {
+        adjustment: FontSizeAdjustment,
+    },
+    ExtensionPanelAction {
+        extension: Vec<u8>,
+        action: Vec<u8>,
+        context: PanelActionContext,
+    },
+    SearchQuery {
+        session_id: u32,
+        edit_seq: u32,
+        query: Vec<u8>,
+        flags: u8,
+    },
+    SearchNext,
+    SearchPrev,
+    SearchReplace {
+        replacement: Vec<u8>,
+    },
+    SearchReplaceAll {
+        replacement: Vec<u8>,
+    },
+    SearchDismiss,
+    ExtensionAction {
+        extension_id: Vec<u8>,
+        action: Vec<u8>,
+        /// Written after the action with no length of its own.
+        payload: Vec<u8>,
+    },
+    FloatPopupDismiss,
+    SystemWillUnmount {
+        path: Vec<u8>,
+    },
+    EmptyStateActivate {
+        item_id: Vec<u8>,
+    },
+    ChatScrolledAwayFromBottom,
+    ChatReturnedToBottom,
+    PickerQueryChanged {
+        generation: u32,
+        edit_seq: u32,
+        query: Vec<u8>,
+    },
+    PickerItemActivate {
+        activation_generation: u32,
+        activation_id: u32,
+    },
+    SearchFocus {
+        replace_mode: bool,
+    },
+    FileDialogResult {
+        request_id: u32,
+        outcome: FileDialogOutcome,
+    },
+    FocusWindow {
+        window_id: u16,
+        generation: u64,
+    },
+    SemanticItemActivate {
+        surface: u8,
+        intent: u8,
+        generation: u32,
+        item_id: Vec<u8>,
+    },
+    AgentPromptFit {
+        window_id: u16,
+        generation: u64,
+        columns: u16,
+        max_rows: u16,
+    },
+    AgentPromptScroll {
+        window_id: u16,
+        generation: u64,
+        delta_rows: i32,
+    },
+    AgentToolApproval {
+        session_id: Vec<u8>,
+        request_id: Vec<u8>,
+        tool_call_id: Vec<u8>,
+        decision: u8,
+    },
+    ScrollToVisualRank {
+        window_id: u16,
+        presentation_id: u64,
+        rank: u32,
+    },
+    AgentReadRetainedOutput {
+        message_id: u32,
+        retained_output_offer: [u8; 16],
+    },
+    AgentComposerSubmit {
+        prompt_generation: u64,
+        /// 0 when there is no attachment offer.
+        attachment_offer: u64,
+    },
+    AgentQuestionAction {
+        offer: u64,
+        step: u8,
+        action: u8,
+        index: u8,
+    },
+    AgentStopTurn {
+        session_id: Vec<u8>,
+        request_id: Vec<u8>,
+    },
+    AgentComposerQueue {
+        prompt_generation: u64,
+        /// 0 when there is no attachment offer.
+        attachment_offer: u64,
+        /// 0 steering, 1 follow-up.
+        kind: u8,
+        session_id: Vec<u8>,
+        request_id: Vec<u8>,
+        sequence: u64,
+    },
+    AgentStartRemedy {
+        remedy: u8,
+    },
+    PickerFit {
+        generation: u32,
+        rows: u16,
+    },
+    TasksDrawerAction {
+        offer: u64,
+        target_visible: bool,
+        input: TasksDrawerInput,
+    },
+    AgentNotificationOpen {
+        identity: [u8; 16],
+    },
+    WhichKeyPress {
+        path: Vec<u8>,
+        codepoint: u32,
+        modifiers: u8,
+    },
+    WhichKeyBack {
+        path: Vec<u8>,
+    },
+    AgentContinueTurn {
+        session_id: Vec<u8>,
+        request_id: Vec<u8>,
+    },
+    AgentQueueAction {
+        action: u8,
+        workspace_id: u32,
+        record_id: Vec<u8>,
+        row_id: u64,
+        row_revision: u64,
+        removed_id: u64,
+        removed_revision: u64,
+    },
+    SubagentPeekAction {
+        kind: u8,
+        window_id: u16,
+        displayed: Vec<u8>,
+        target: Vec<u8>,
+        row: u32,
+        column: u32,
+    },
+    ActMenuAction(ActMenuAction),
+    ReviewRibbonAct {
+        window_id: u16,
+        gutter_revision: u64,
+        kind: u8,
+        unit: u64,
+        source_line: u32,
+        byte_column: u32,
+        screen_row: u16,
+        screen_column: u16,
+    },
+    ActMenuTarget(ActMenuTarget),
+    DiagnosticsDrawerAction {
+        offer: u64,
+        command: DiagnosticsDrawerCommand,
+    },
+    OutputDrawerAction {
+        offer: u64,
+        stream_instance: u32,
+        command: OutputDrawerCommand,
+    },
+    QuickfixDrawerAction {
+        offer: u64,
+        command: QuickfixDrawerCommand,
+    },
+    HoverFocus {
+        offer_id: u64,
+    },
+    AgentFolderRecovery {
+        message_id: u32,
+        folder_recovery_offer: [u8; 16],
+    },
+    TaskReviewAction {
+        window_id: u16,
+        generation: u64,
+        command: TaskReviewCommand,
+    },
+    AgentOpenTranscriptSource {
+        message_id: u32,
+        source_offer: [u8; 16],
+    },
+    SpaceLeaderGesture(SpaceLeaderGesture),
+    TextCommit(TextCommit),
+    DropFiles {
+        drop_id: u32,
+        target: DropTarget,
+        paths: Vec<Vec<u8>>,
+    },
+    InlineObjectAction {
+        object_id: u32,
+        operation: InlineObjectOperation,
+    },
+}
+
+/// Writes a string16 followed by another, for the many actions that name a session and a request.
+fn write_two_string16(out: &mut Vec<u8>, first: &[u8], second: &[u8]) -> Result<(), TooLarge> {
+    check!(write_string16(out, first));
+    write_string16(out, second)
+}
+
+impl GuiAction {
+    /// The action code that follows the `gui_action` opcode.
+    pub fn code(&self) -> u8 {
+        match self {
+            GuiAction::TogglePanel { .. } => op::GUI_ACTION_TOGGLE_PANEL,
+            GuiAction::OpenFile { .. } => op::GUI_ACTION_OPEN_FILE,
+            GuiAction::FileTreeCollapseAll => op::GUI_ACTION_FILE_TREE_COLLAPSE_ALL,
+            GuiAction::FileTreeRefresh => op::GUI_ACTION_FILE_TREE_REFRESH,
+            GuiAction::AgentToolToggle { .. } => op::GUI_ACTION_AGENT_TOOL_TOGGLE,
+            GuiAction::ExecuteCommand { .. } => op::GUI_ACTION_EXECUTE_COMMAND,
+            GuiAction::GitStageFile(_) => op::GUI_ACTION_GIT_STAGE_FILE,
+            GuiAction::GitUnstageFile(_) => op::GUI_ACTION_GIT_UNSTAGE_FILE,
+            GuiAction::GitDiscardFile(_) => op::GUI_ACTION_GIT_DISCARD_FILE,
+            GuiAction::GitStageAll { .. } => op::GUI_ACTION_GIT_STAGE_ALL,
+            GuiAction::GitUnstageAll { .. } => op::GUI_ACTION_GIT_UNSTAGE_ALL,
+            GuiAction::GitCommit { .. } => op::GUI_ACTION_GIT_COMMIT,
+            GuiAction::GitOpenFile(_) => op::GUI_ACTION_GIT_OPEN_FILE,
+            GuiAction::FindPasteboardSearch { .. } => op::GUI_ACTION_FIND_PASTEBOARD_SEARCH,
+            GuiAction::FileTreeEditConfirm { .. } => op::GUI_ACTION_FILE_TREE_EDIT_CONFIRM,
+            GuiAction::FileTreeEditCancel => op::GUI_ACTION_FILE_TREE_EDIT_CANCEL,
+            GuiAction::ScrollToLine { .. } => op::GUI_ACTION_SCROLL_TO_LINE,
+            GuiAction::SystemWillSleep => op::GUI_ACTION_SYSTEM_WILL_SLEEP,
+            GuiAction::SystemDidWake => op::GUI_ACTION_SYSTEM_DID_WAKE,
+            GuiAction::CmdCopy => op::GUI_ACTION_CMD_COPY,
+            GuiAction::CmdCut => op::GUI_ACTION_CMD_CUT,
+            GuiAction::GitPush { .. } => op::GUI_ACTION_GIT_PUSH,
+            GuiAction::GitPull { .. } => op::GUI_ACTION_GIT_PULL,
+            GuiAction::GitFetch { .. } => op::GUI_ACTION_GIT_FETCH,
+            GuiAction::GitCommitAmend { .. } => op::GUI_ACTION_GIT_COMMIT_AMEND,
+            GuiAction::GitPullAndRetry { .. } => op::GUI_ACTION_GIT_PULL_AND_RETRY,
+            GuiAction::HoverOpenAction { .. } => op::GUI_ACTION_HOVER_OPEN_ACTION,
+            GuiAction::FileTreeDrop { .. } => op::GUI_ACTION_FILE_TREE_DROP,
+            GuiAction::FoldToggleAtLine { .. } => op::GUI_ACTION_FOLD_TOGGLE_AT_LINE,
+            GuiAction::GitOpenDiff(_) => op::GUI_ACTION_GIT_OPEN_DIFF,
+            GuiAction::ConfigUpdate { .. } => op::GUI_ACTION_CONFIG_UPDATE,
+            GuiAction::ConfigQuery => op::GUI_ACTION_CONFIG_QUERY,
+            GuiAction::NotificationDismiss { .. } => op::GUI_ACTION_NOTIFICATION_DISMISS,
+            GuiAction::NotificationAction { .. } => op::GUI_ACTION_NOTIFICATION_ACTION,
+            GuiAction::PowerThermalState { .. } => op::GUI_ACTION_POWER_THERMAL_STATE,
+            GuiAction::ObservatoryInspect { .. } => op::GUI_ACTION_OBSERVATORY_INSPECT,
+            GuiAction::FontSizeAdjust { .. } => op::GUI_ACTION_FONT_SIZE_ADJUST,
+            GuiAction::ExtensionPanelAction { .. } => op::GUI_ACTION_EXTENSION_PANEL_ACTION,
+            GuiAction::SearchQuery { .. } => op::GUI_ACTION_SEARCH_QUERY,
+            GuiAction::SearchNext => op::GUI_ACTION_SEARCH_NEXT,
+            GuiAction::SearchPrev => op::GUI_ACTION_SEARCH_PREV,
+            GuiAction::SearchReplace { .. } => op::GUI_ACTION_SEARCH_REPLACE,
+            GuiAction::SearchReplaceAll { .. } => op::GUI_ACTION_SEARCH_REPLACE_ALL,
+            GuiAction::SearchDismiss => op::GUI_ACTION_SEARCH_DISMISS,
+            GuiAction::ExtensionAction { .. } => op::GUI_ACTION_EXTENSION_ACTION,
+            GuiAction::FloatPopupDismiss => op::GUI_ACTION_FLOAT_POPUP_DISMISS,
+            GuiAction::SystemWillUnmount { .. } => op::GUI_ACTION_SYSTEM_WILL_UNMOUNT,
+            GuiAction::EmptyStateActivate { .. } => op::GUI_ACTION_EMPTY_STATE_ACTIVATE,
+            GuiAction::ChatScrolledAwayFromBottom => op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM,
+            GuiAction::ChatReturnedToBottom => op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM,
+            GuiAction::PickerQueryChanged { .. } => op::GUI_ACTION_PICKER_QUERY_CHANGED,
+            GuiAction::PickerItemActivate { .. } => op::GUI_ACTION_PICKER_ITEM_ACTIVATE,
+            GuiAction::SearchFocus { .. } => op::GUI_ACTION_SEARCH_FOCUS,
+            GuiAction::FileDialogResult { .. } => op::GUI_ACTION_FILE_DIALOG_RESULT,
+            GuiAction::FocusWindow { .. } => op::GUI_ACTION_FOCUS_WINDOW,
+            GuiAction::SemanticItemActivate { .. } => op::GUI_ACTION_SEMANTIC_ITEM_ACTIVATE,
+            GuiAction::AgentPromptFit { .. } => op::GUI_ACTION_AGENT_PROMPT_FIT,
+            GuiAction::AgentPromptScroll { .. } => op::GUI_ACTION_AGENT_PROMPT_SCROLL,
+            GuiAction::AgentToolApproval { .. } => op::GUI_ACTION_AGENT_TOOL_APPROVAL,
+            GuiAction::ScrollToVisualRank { .. } => op::GUI_ACTION_SCROLL_TO_VISUAL_RANK,
+            GuiAction::AgentReadRetainedOutput { .. } => op::GUI_ACTION_AGENT_READ_RETAINED_OUTPUT,
+            GuiAction::AgentComposerSubmit { .. } => op::GUI_ACTION_AGENT_COMPOSER_SUBMIT,
+            GuiAction::AgentQuestionAction { .. } => op::GUI_ACTION_AGENT_QUESTION_ACTION,
+            GuiAction::AgentStopTurn { .. } => op::GUI_ACTION_AGENT_STOP_TURN,
+            GuiAction::AgentComposerQueue { .. } => op::GUI_ACTION_AGENT_COMPOSER_QUEUE,
+            GuiAction::AgentStartRemedy { .. } => op::GUI_ACTION_AGENT_START_REMEDY,
+            GuiAction::PickerFit { .. } => op::GUI_ACTION_PICKER_FIT,
+            GuiAction::TasksDrawerAction { .. } => op::GUI_ACTION_TASKS_DRAWER_ACTION,
+            GuiAction::AgentNotificationOpen { .. } => op::GUI_ACTION_AGENT_NOTIFICATION_OPEN,
+            GuiAction::WhichKeyPress { .. } => op::GUI_ACTION_WHICH_KEY_PRESS,
+            GuiAction::WhichKeyBack { .. } => op::GUI_ACTION_WHICH_KEY_BACK,
+            GuiAction::AgentContinueTurn { .. } => op::GUI_ACTION_AGENT_CONTINUE_TURN,
+            GuiAction::AgentQueueAction { .. } => op::GUI_ACTION_AGENT_QUEUE_ACTION,
+            GuiAction::SubagentPeekAction { .. } => op::GUI_ACTION_SUBAGENT_PEEK_ACTION,
+            GuiAction::ActMenuAction(_) => op::GUI_ACTION_ACT_MENU_ACTION,
+            GuiAction::ReviewRibbonAct { .. } => op::GUI_ACTION_REVIEW_RIBBON_ACT,
+            GuiAction::ActMenuTarget(_) => op::GUI_ACTION_ACT_MENU_TARGET,
+            GuiAction::DiagnosticsDrawerAction { .. } => op::GUI_ACTION_DIAGNOSTICS_DRAWER_ACTION,
+            GuiAction::OutputDrawerAction { .. } => op::GUI_ACTION_OUTPUT_DRAWER_ACTION,
+            GuiAction::QuickfixDrawerAction { .. } => op::GUI_ACTION_QUICKFIX_DRAWER_ACTION,
+            GuiAction::HoverFocus { .. } => op::GUI_ACTION_HOVER_FOCUS,
+            GuiAction::AgentFolderRecovery { .. } => op::GUI_ACTION_AGENT_FOLDER_RECOVERY,
+            GuiAction::TaskReviewAction { .. } => op::GUI_ACTION_TASK_REVIEW_ACTION,
+            GuiAction::AgentOpenTranscriptSource { .. } => {
+                op::GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE
+            }
+            GuiAction::SpaceLeaderGesture(_) => op::GUI_ACTION_SPACE_LEADER_GESTURE,
+            GuiAction::TextCommit(_) => op::GUI_ACTION_TEXT_COMMIT,
+            GuiAction::DropFiles { .. } => op::GUI_ACTION_DROP_FILES,
+            GuiAction::InlineObjectAction { .. } => op::GUI_ACTION_INLINE_OBJECT_ACTION,
+        }
+    }
+
+    /// Writes the action code and payload, after the `gui_action` opcode.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+        out.push(self.code());
+        match self {
+            GuiAction::TogglePanel { panel } => out.push(*panel),
+            GuiAction::OpenFile { path } => check!(write_string16(out, path)),
+            GuiAction::FileTreeCollapseAll
+            | GuiAction::FileTreeRefresh
+            | GuiAction::FileTreeEditCancel
+            | GuiAction::SystemWillSleep
+            | GuiAction::SystemDidWake
+            | GuiAction::CmdCopy
+            | GuiAction::CmdCut
+            | GuiAction::ConfigQuery
+            | GuiAction::SearchNext
+            | GuiAction::SearchPrev
+            | GuiAction::SearchDismiss
+            | GuiAction::FloatPopupDismiss
+            | GuiAction::ChatScrolledAwayFromBottom
+            | GuiAction::ChatReturnedToBottom => {}
+            GuiAction::AgentToolToggle { message_id } => write_u32(out, *message_id),
+            GuiAction::ExecuteCommand { name } => check!(write_string16(out, name)),
+            GuiAction::GitStageFile(file)
+            | GuiAction::GitUnstageFile(file)
+            | GuiAction::GitDiscardFile(file)
+            | GuiAction::GitOpenFile(file)
+            | GuiAction::GitOpenDiff(file) => check!(file.encode(out)),
+            GuiAction::GitStageAll { panel_id }
+            | GuiAction::GitUnstageAll { panel_id }
+            | GuiAction::GitPush { panel_id }
+            | GuiAction::GitPull { panel_id }
+            | GuiAction::GitFetch { panel_id } => write_u64(out, *panel_id),
+            GuiAction::GitCommit {
+                panel_id,
+                amend,
+                message,
+            } => {
+                write_u64(out, *panel_id);
+                push_flag(out, *amend);
+                check!(write_string16(out, message));
+            }
+            GuiAction::FindPasteboardSearch { direction, text } => {
+                out.push(*direction);
+                check!(write_string16(out, text));
+            }
+            GuiAction::FileTreeEditConfirm { edit_token, text } => {
+                write_u32(out, *edit_token);
+                check!(write_string16(out, text));
+            }
+            GuiAction::ScrollToLine {
+                window_id,
+                generation,
+                line,
+            } => {
+                write_u16(out, *window_id);
+                write_u64(out, *generation);
+                write_u32(out, *line);
+            }
+            GuiAction::GitCommitAmend { panel_id, message } => {
+                write_u64(out, *panel_id);
+                check!(write_string16(out, message));
+            }
+            GuiAction::GitPullAndRetry { toast_id } => write_u64(out, *toast_id),
+            GuiAction::HoverOpenAction {
+                offer_id,
+                action_id,
+            } => {
+                write_u64(out, *offer_id);
+                write_u16(out, *action_id);
+            }
+            GuiAction::FileTreeDrop {
+                target_index,
+                target_path_hash,
+                target_is_directory,
+                modifiers,
+                target_id,
+                target_path,
+                sources,
+                generation,
+            } => {
+                write_u16(out, *target_index);
+                write_u32(out, *target_path_hash);
+                push_flag(out, *target_is_directory);
+                out.push(*modifiers);
+                check!(write_string16(out, target_id));
+                check!(write_string16(out, target_path));
+                check!(write_string16_list(out, sources));
+                write_u32(out, *generation);
+            }
+            GuiAction::FoldToggleAtLine {
+                window_id,
+                generation,
+                buffer_line,
+            } => {
+                write_u16(out, *window_id);
+                write_u64(out, *generation);
+                write_u32(out, *buffer_line);
+            }
+            GuiAction::ConfigUpdate { key, value } => {
+                check!(write_string8(out, key));
+                check!(value.encode(out));
+            }
+            GuiAction::NotificationDismiss { id } => check!(write_string16(out, id)),
+            GuiAction::NotificationAction { id, action_id } => {
+                check!(write_two_string16(out, id, action_id));
+            }
+            GuiAction::PowerThermalState {
+                low_power,
+                thermal_state,
+            } => {
+                push_flag(out, *low_power);
+                out.push(*thermal_state);
+            }
+            GuiAction::ObservatoryInspect { pid } => check!(write_string16(out, pid)),
+            GuiAction::FontSizeAdjust { adjustment } => match adjustment {
+                FontSizeAdjustment::Decrease => out.push(0),
+                FontSizeAdjustment::Increase => out.push(1),
+                FontSizeAdjustment::Reset => out.push(2),
+            },
+            GuiAction::ExtensionPanelAction {
+                extension,
+                action,
+                context,
+            } => {
+                check!(write_string8(out, extension));
+                check!(write_string8(out, action));
+                check!(context.encode(out));
+            }
+            GuiAction::SearchQuery {
+                session_id,
+                edit_seq,
+                query,
+                flags,
+            } => {
+                write_u32(out, *session_id);
+                write_u32(out, *edit_seq);
+                check!(write_string16(out, query));
+                out.push(*flags);
+            }
+            GuiAction::SearchReplace { replacement }
+            | GuiAction::SearchReplaceAll { replacement } => {
+                check!(write_string16(out, replacement));
+            }
+            GuiAction::ExtensionAction {
+                extension_id,
+                action,
+                payload,
+            } => {
+                check!(write_two_string16(out, extension_id, action));
+                write_bytes(out, payload);
+            }
+            GuiAction::SystemWillUnmount { path } => check!(write_string16(out, path)),
+            GuiAction::EmptyStateActivate { item_id } => check!(write_string8(out, item_id)),
+            GuiAction::PickerQueryChanged {
+                generation,
+                edit_seq,
+                query,
+            } => {
+                write_u32(out, *generation);
+                write_u32(out, *edit_seq);
+                check!(write_string16(out, query));
+            }
+            GuiAction::PickerItemActivate {
+                activation_generation,
+                activation_id,
+            } => {
+                write_u32(out, *activation_generation);
+                write_u32(out, *activation_id);
+            }
+            GuiAction::SearchFocus { replace_mode } => push_flag(out, *replace_mode),
+            GuiAction::FileDialogResult {
+                request_id,
+                outcome,
+            } => {
+                write_u32(out, *request_id);
+                match outcome {
+                    FileDialogOutcome::Cancel => {
+                        out.push(0);
+                        write_u16(out, 0);
+                    }
+                    FileDialogOutcome::Open(paths) => {
+                        out.push(1);
+                        check!(write_string16_list(out, paths));
+                    }
+                    FileDialogOutcome::SaveAs(path) => {
+                        out.push(2);
+                        write_u16(out, 1);
+                        check!(write_string16(out, path));
+                    }
+                }
+            }
+            GuiAction::FocusWindow {
+                window_id,
+                generation,
+            } => {
+                write_u16(out, *window_id);
+                write_u64(out, *generation);
+            }
+            GuiAction::SemanticItemActivate {
+                surface,
+                intent,
+                generation,
+                item_id,
+            } => {
+                out.push(*surface);
+                out.push(*intent);
+                write_u32(out, *generation);
+                check!(write_string16(out, item_id));
+            }
+            GuiAction::AgentPromptFit {
+                window_id,
+                generation,
+                columns,
+                max_rows,
+            } => {
+                write_u16(out, *window_id);
+                write_u64(out, *generation);
+                write_u16(out, *columns);
+                write_u16(out, *max_rows);
+            }
+            GuiAction::AgentPromptScroll {
+                window_id,
+                generation,
+                delta_rows,
+            } => {
+                write_u16(out, *window_id);
+                write_u64(out, *generation);
+                write_u32(out, *delta_rows as u32);
+            }
+            GuiAction::AgentToolApproval {
+                session_id,
+                request_id,
+                tool_call_id,
+                decision,
+            } => {
+                check!(write_two_string16(out, session_id, request_id));
+                check!(write_string16(out, tool_call_id));
+                out.push(*decision);
+            }
+            GuiAction::ScrollToVisualRank {
+                window_id,
+                presentation_id,
+                rank,
+            } => {
+                write_u16(out, *window_id);
+                write_u64(out, *presentation_id);
+                write_u32(out, *rank);
+            }
+            GuiAction::AgentReadRetainedOutput {
+                message_id,
+                retained_output_offer: offer,
+            }
+            | GuiAction::AgentFolderRecovery {
+                message_id,
+                folder_recovery_offer: offer,
+            }
+            | GuiAction::AgentOpenTranscriptSource {
+                message_id,
+                source_offer: offer,
+            } => {
+                write_u32(out, *message_id);
+                write_bytes(out, offer);
+            }
+            GuiAction::AgentComposerSubmit {
+                prompt_generation,
+                attachment_offer,
+            } => {
+                write_u64(out, *prompt_generation);
+                write_u64(out, *attachment_offer);
+            }
+            GuiAction::AgentQuestionAction {
+                offer,
+                step,
+                action,
+                index,
+            } => {
+                write_u64(out, *offer);
+                out.push(*step);
+                out.push(*action);
+                out.push(*index);
+            }
+            GuiAction::AgentStopTurn {
+                session_id,
+                request_id,
+            }
+            | GuiAction::AgentContinueTurn {
+                session_id,
+                request_id,
+            } => check!(write_two_string16(out, session_id, request_id)),
+            GuiAction::AgentComposerQueue {
+                prompt_generation,
+                attachment_offer,
+                kind,
+                session_id,
+                request_id,
+                sequence,
+            } => {
+                write_u64(out, *prompt_generation);
+                write_u64(out, *attachment_offer);
+                out.push(*kind);
+                check!(write_two_string16(out, session_id, request_id));
+                write_u64(out, *sequence);
+            }
+            GuiAction::AgentStartRemedy { remedy } => out.push(*remedy),
+            GuiAction::PickerFit { generation, rows } => {
+                write_u32(out, *generation);
+                write_u16(out, *rows);
+            }
+            GuiAction::TasksDrawerAction {
+                offer,
+                target_visible,
+                input,
+            } => {
+                let mut flags: u8 = 0;
+                match input {
+                    TasksDrawerInput::Click { .. } => {}
+                    TasksDrawerInput::Key { .. } => flags += 1,
+                }
+                if *target_visible {
+                    flags += 2;
+                }
+                out.push(flags);
+                write_u64(out, *offer);
+                match input {
+                    TasksDrawerInput::Click { row_id, action } => {
+                        check!(write_string8(out, row_id));
+                        check!(write_string8(out, action));
+                    }
+                    TasksDrawerInput::Key {
+                        codepoint,
+                        modifiers,
+                    } => {
+                        write_u32(out, *codepoint);
+                        out.push(*modifiers);
+                    }
+                }
+            }
+            GuiAction::AgentNotificationOpen { identity } => write_bytes(out, identity),
+            GuiAction::WhichKeyPress {
+                path,
+                codepoint,
+                modifiers,
+            } => {
+                check!(write_string16(out, path));
+                write_u32(out, *codepoint);
+                out.push(*modifiers);
+            }
+            GuiAction::WhichKeyBack { path } => check!(write_string16(out, path)),
+            GuiAction::AgentQueueAction {
+                action,
+                workspace_id,
+                record_id,
+                row_id,
+                row_revision,
+                removed_id,
+                removed_revision,
+            } => {
+                out.push(*action);
+                write_u32(out, *workspace_id);
+                check!(write_string16(out, record_id));
+                write_u64(out, *row_id);
+                write_u64(out, *row_revision);
+                write_u64(out, *removed_id);
+                write_u64(out, *removed_revision);
+            }
+            GuiAction::SubagentPeekAction {
+                kind,
+                window_id,
+                displayed,
+                target,
+                row,
+                column,
+            } => {
+                out.push(*kind);
+                write_u16(out, *window_id);
+                check!(write_two_string16(out, displayed, target));
+                write_u32(out, *row);
+                write_u32(out, *column);
+            }
+            GuiAction::ActMenuAction(action) => match action {
+                ActMenuAction::Pointer {
+                    offer_id,
+                    action_id,
+                } => {
+                    write_u64(out, *offer_id);
+                    write_u16(out, *action_id);
+                }
+                ActMenuAction::PointerBound {
+                    offer_id,
+                    action_id,
+                    target_visible,
+                } => {
+                    write_u64(out, *offer_id);
+                    write_u16(out, *action_id);
+                    push_flag(out, *target_visible);
+                }
+                ActMenuAction::Key {
+                    offer_id,
+                    codepoint,
+                    modifiers,
+                    target_visible,
+                } => {
+                    write_u64(out, *offer_id);
+                    write_u32(out, *codepoint);
+                    out.push(*modifiers);
+                    push_flag(out, *target_visible);
+                }
+                ActMenuAction::FilterText { offer_id, text } => {
+                    write_u64(out, *offer_id);
+                    out.push(0xFF);
+                    check!(write_string32(out, text));
+                }
+            },
+            GuiAction::ReviewRibbonAct {
+                window_id,
+                gutter_revision,
+                kind,
+                unit,
+                source_line,
+                byte_column,
+                screen_row,
+                screen_column,
+            } => {
+                write_u16(out, *window_id);
+                write_u64(out, *gutter_revision);
+                out.push(*kind);
+                write_u64(out, *unit);
+                write_u32(out, *source_line);
+                write_u32(out, *byte_column);
+                write_u16(out, *screen_row);
+                write_u16(out, *screen_column);
+            }
+            GuiAction::ActMenuTarget(target) => match target {
+                ActMenuTarget::Picker {
+                    generation,
+                    activation_id,
+                } => {
+                    out.push(0);
+                    write_u32(out, *generation);
+                    write_u32(out, *activation_id);
+                }
+                ActMenuTarget::Fold {
+                    window_id,
+                    generation,
+                    source_line,
+                } => {
+                    out.push(1);
+                    write_u16(out, *window_id);
+                    write_u64(out, *generation);
+                    write_u32(out, *source_line);
+                }
+                ActMenuTarget::FileTree {
+                    generation,
+                    item_id,
+                } => {
+                    out.push(2);
+                    write_u64(out, *generation);
+                    check!(write_string16(out, item_id));
+                }
+                ActMenuTarget::Approval {
+                    session_id,
+                    request_id,
+                    tool_call_id,
+                } => {
+                    out.push(3);
+                    check!(write_two_string16(out, session_id, request_id));
+                    check!(write_string16(out, tool_call_id));
+                }
+                ActMenuTarget::TasksRow {
+                    row_id,
+                    approval_offer,
+                } => {
+                    out.push(4);
+                    check!(write_string16(out, row_id));
+                    write_u64(out, *approval_offer);
+                }
+            },
+            GuiAction::DiagnosticsDrawerAction { offer, command } => {
+                write_u64(out, *offer);
+                match command {
+                    DiagnosticsDrawerCommand::Close => {
+                        out.push(0);
+                        write_u64(out, 0);
+                    }
+                    DiagnosticsDrawerCommand::Visit { row } => {
+                        out.push(1);
+                        write_u64(out, *row);
+                    }
+                    DiagnosticsDrawerCommand::LspRestart => {
+                        out.push(2);
+                        write_u64(out, 0);
+                    }
+                    DiagnosticsDrawerCommand::ToolManage => {
+                        out.push(3);
+                        write_u64(out, 0);
+                    }
+                    DiagnosticsDrawerCommand::LspInfo => {
+                        out.push(4);
+                        write_u64(out, 0);
+                    }
+                }
+            }
+            GuiAction::OutputDrawerAction {
+                offer,
+                stream_instance,
+                command,
+            } => {
+                write_u64(out, *offer);
+                write_u32(out, *stream_instance);
+                check!(command.encode(out));
+            }
+            GuiAction::QuickfixDrawerAction { offer, command } => {
+                write_u64(out, *offer);
+                match command {
+                    QuickfixDrawerCommand::Close => {
+                        out.push(0);
+                        write_u32(out, 0);
+                    }
+                    QuickfixDrawerCommand::Visit { row } => {
+                        out.push(1);
+                        write_u32(out, *row);
+                    }
+                }
+            }
+            GuiAction::HoverFocus { offer_id } => write_u64(out, *offer_id),
+            GuiAction::TaskReviewAction {
+                window_id,
+                generation,
+                command,
+            } => {
+                write_u16(out, *window_id);
+                write_u64(out, *generation);
+                match command {
+                    TaskReviewCommand::Press {
+                        offer,
+                        line,
+                        field_index,
+                    } => {
+                        write_u64(out, *offer);
+                        out.push(0);
+                        write_u32(out, *line);
+                        write_u16(out, *field_index);
+                    }
+                    TaskReviewCommand::Decision { offer, decision } => {
+                        write_u64(out, *offer);
+                        match decision {
+                            TaskReviewDecision::Keep => out.push(1),
+                            TaskReviewDecision::Reject => out.push(2),
+                            TaskReviewDecision::KeepAll => out.push(3),
+                            TaskReviewDecision::Diff => out.push(5),
+                        }
+                    }
+                    TaskReviewCommand::Fit { columns, rows } => {
+                        write_u64(out, 0);
+                        out.push(4);
+                        write_u16(out, *columns);
+                        write_u16(out, *rows);
+                    }
+                }
+            }
+            GuiAction::SpaceLeaderGesture(gesture) => match gesture {
+                SpaceLeaderGesture::Begin => out.push(0),
+                SpaceLeaderGesture::Tap => out.push(1),
+                SpaceLeaderGesture::RepeatInitial => out.push(2),
+                SpaceLeaderGesture::RepeatNext => out.push(3),
+                SpaceLeaderGesture::Chord {
+                    codepoint,
+                    modifiers,
+                } => {
+                    out.push(4);
+                    write_u32(out, *codepoint);
+                    out.push(*modifiers);
+                }
+                SpaceLeaderGesture::Cancel => out.push(5),
+            },
+            GuiAction::TextCommit(commit) => match commit {
+                TextCommit::Ordered { text } => {
+                    out.push(0);
+                    check!(write_string16(out, text));
+                }
+                TextCommit::DocumentComposition {
+                    window_id,
+                    presentation_id,
+                    text,
+                } => {
+                    out.push(1);
+                    write_u16(out, *window_id);
+                    write_u64(out, *presentation_id);
+                    check!(write_string16(out, text));
+                }
+            },
+            GuiAction::DropFiles {
+                drop_id,
+                target,
+                paths,
+            } => {
+                write_u32(out, *drop_id);
+                match target {
+                    DropTarget::Text(position) => {
+                        out.push(0);
+                        position.encode(out);
+                    }
+                    DropTarget::Transcript => out.push(1),
+                }
+                check!(write_string16_list(out, paths));
+            }
+            GuiAction::InlineObjectAction {
+                object_id,
+                operation,
+            } => {
+                write_u32(out, *object_id);
+                match operation {
+                    InlineObjectOperation::Open => out.push(0),
+                    InlineObjectOperation::Remove => out.push(1),
+                    InlineObjectOperation::Menu => out.push(2),
+                    InlineObjectOperation::Move(position) => {
+                        out.push(3);
+                        position.encode(out);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl OutputDrawerCommand {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+        match self {
+            OutputDrawerCommand::Close => out.push(0),
+            OutputDrawerCommand::Visit { row_id } => {
+                out.push(1);
+                write_u32(out, *row_id);
+            }
+            OutputDrawerCommand::ToggleLevel { index } => {
+                out.push(2);
+                out.push(*index);
+            }
+            OutputDrawerCommand::ToggleSubsystem { index } => {
+                out.push(3);
+                out.push(*index);
+            }
+            OutputDrawerCommand::SetQuery { query } => {
+                out.push(4);
+                check!(write_string16(out, query));
+            }
+            OutputDrawerCommand::ResetFilters => out.push(5),
+            OutputDrawerCommand::ScrollAway { row_id, scroll_seq } => {
+                out.push(6);
+                write_u32(out, *row_id);
+                write_u32(out, *scroll_seq);
+            }
+            OutputDrawerCommand::FollowLatest => out.push(7),
+            OutputDrawerCommand::Resize { height_percent } => {
+                out.push(8);
+                out.push(*height_percent);
+            }
+            OutputDrawerCommand::Select { row_id } => {
+                out.push(9);
+                write_u32(out, *row_id);
+            }
+            OutputDrawerCommand::OpenQuery => out.push(10),
+            OutputDrawerCommand::OpenLevels => out.push(11),
+            OutputDrawerCommand::OpenSubsystems => out.push(12),
+            OutputDrawerCommand::ObserveViewport {
+                row_id,
+                resume_generation,
+            } => {
+                out.push(13);
+                write_u32(out, *row_id);
+                write_u32(out, *resume_generation);
+            }
+        }
+        Ok(())
+    }
+}

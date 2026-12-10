@@ -13,6 +13,7 @@ pub mod framing;
 #[rustfmt::skip]
 pub mod generated;
 pub mod hand;
+pub mod outbound;
 
 pub use codec::{Cursor, DecodeError, EncodeError, EncodeErrorKind, ErrorKind};
 pub use framing::{
@@ -20,6 +21,7 @@ pub use framing::{
     split_packets,
 };
 pub use generated::command::{Command, command_end, decode_command, encode_command};
+pub use outbound::{GuiAction, Outbound, encode_outbound};
 
 #[cfg(test)]
 mod corpus_tests;
