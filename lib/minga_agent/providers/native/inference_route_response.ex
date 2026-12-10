@@ -161,12 +161,15 @@ defmodule MingaAgent.Providers.Native.InferenceRouteResponse do
   defp valid_chunks({:usage, usage}, state), do: {[], %{state | usage: usage}}
   defp valid_chunks({:finish, reason}, state), do: {[], %{state | finish: reason}}
 
+  # A route's `input_tokens` excludes the cached part of the prompt (see `MingaAgent.InferenceRoute.Usage`),
+  # as Anthropic's does, so the flag tells the native loop to add cache reads and writes back for the context total.
   @spec usage_metadata(Usage.t() | nil) :: map() | nil
   defp usage_metadata(nil), do: nil
 
   defp usage_metadata(%Usage{} = usage) do
     %{
       input_tokens: usage.input_tokens,
+      input_includes_cached: false,
       output_tokens: usage.output_tokens,
       cache_read_input_tokens: usage.cache_read_tokens,
       cache_creation_input_tokens: usage.cache_write_tokens

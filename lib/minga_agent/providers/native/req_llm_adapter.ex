@@ -45,6 +45,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
           optional(:cache_creation_tokens) => non_neg_integer(),
           optional(:cache_read) => non_neg_integer(),
           optional(:cache_write) => non_neg_integer(),
+          optional(:input_includes_cached) => boolean(),
           optional(:total_cost) => number(),
           optional(:cost) => number()
         }

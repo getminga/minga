@@ -1,5 +1,16 @@
 defmodule MingaAgent.InferenceRoute.Usage do
-  @moduledoc "Token usage a route reports for one request."
+  @moduledoc """
+  Token usage a route reports for one request.
+
+  The counts follow Anthropic's split of the prompt, so the three input counts never overlap:
+
+    * `input_tokens` - prompt tokens read without the prompt cache. It excludes `cache_read_tokens` and `cache_write_tokens`.
+    * `cache_read_tokens` - prompt tokens read from the prompt cache.
+    * `cache_write_tokens` - prompt tokens this request wrote to the prompt cache.
+    * `output_tokens` - tokens the model generated.
+
+  Minga measures how full the context is as the sum of all four, the same total it computes for a built-in provider, so automatic compaction triggers at the same point. A route whose upstream counts cached tokens inside its input (as OpenAI's does) subtracts them from `input_tokens` before reporting. Minga reads the counts as the request's final prompt, so a route that makes several model calls for one request should not sum their prompts.
+  """
 
   defstruct input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0
 
