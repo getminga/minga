@@ -1,5 +1,8 @@
 Code.require_file("mix/compiler_manifest.ex", __DIR__)
 
+# Dependencies compile C with no deployment target of their own, so without this their binaries require the build host's macOS.
+System.put_env("MACOSX_DEPLOYMENT_TARGET", "26.0")
+
 defmodule Minga.MixProject do
   use Mix.Project
 
