@@ -28,7 +28,10 @@ def header(target):
         data[:6] = b"\x7fELF\x02\x01"
         struct.pack_into("<H", data, 18, {"x86_64": 62, "aarch64": 183}[arch])
         return data
-    return b"\xcf\xfa\xed\xfe" + struct.pack("<I", {"x86_64": 0x01000007, "aarch64": 0x0100000C}[arch]) + bytes(24)
+    cpu = {"x86_64": 0x01000007, "aarch64": 0x0100000C}[arch]
+    # One LC_BUILD_VERSION command: platform macOS, minimum 26.0.
+    build_version = struct.pack("<IIIIII", 0x32, 24, 1, 26 << 16, 26 << 16, 0)
+    return b"\xcf\xfa\xed\xfe" + struct.pack("<IIIIIII", cpu, 0, 2, 1, len(build_version), 0, 0) + build_version
 
 
 def fat_header(targets, endian=">", wide=False):
@@ -158,7 +161,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.fixture(self.target)
         path = self.release / "erts-17.1.2/bin/beam.smp"
         thin = header(self.target)
-        big_endian = struct.pack(">8I", *struct.unpack("<8I", thin))
+        big_endian = struct.pack(">14I", *struct.unpack("<14I", thin))
         self.put(path, big_endian, True)
         self.run_checker()
         for endian in (">", "<"):
@@ -460,6 +463,27 @@ class ReleaseContentsTest(unittest.TestCase):
     def test_runtime_cannot_drop_macos_26_support(self):
         self.native_fixture(minimum="27.0")
         self.run_checker("--runtime-receipt", self.runtime_receipt(), success=False)
+
+    @unittest.skipUnless(platform.system() == "Darwin", "Native Mach-O deployment checks require macOS")
+    def test_every_packaged_macos_binary_must_support_macos_26(self):
+        self.native_fixture(minimum="27.0")
+        newer = (self.root / "native").read_bytes()
+        self.native_fixture()
+        listener = self.put(self.release / "lib/file_system-1.1.1/priv/mac_listener", newer, True)
+        helper = self.put(self.priv / "minga-parser", newer, True)
+        result = self.run_checker("--runtime-receipt", self.runtime_receipt(), success=False)
+        self.assertIn(str(listener.relative_to(self.release)), result.stderr)
+        self.assertIn(str(helper.relative_to(self.release)), result.stderr)
+
+    @unittest.skipUnless(platform.system() == "Darwin", "Native Mach-O deployment checks require macOS")
+    def test_gui_binaries_must_support_macos_26(self):
+        app = self.app_fixture()
+        self.run_checker("--app", app)
+        newer = bytearray(header(self.target))
+        struct.pack_into("<I", newer, 44, 27 << 16)
+        self.put(self.release / "lib/file_system-1.1.1/priv/mac_listener", newer, True)
+        result = self.run_checker("--app", app, success=False)
+        self.assertIn("mac_listener (27.0.0)", result.stderr)
 
     @unittest.skipUnless(platform.system() == "Darwin", "Native Mach-O dependency checks require macOS")
     def test_absolute_build_path_dependency_is_not_relocatable_even_inside_package(self):

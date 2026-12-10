@@ -265,25 +265,48 @@ def _version_triplet(value):
     return tuple(parts + [0] * (3 - len(parts)))
 
 
+def _macho_minimums(path, target, deadline):
+    cpu = "arm64" if target == "macos_aarch64" else "x86_64"
+    output = _inspect_native(["otool", "-arch", cpu, "-l", str(path)], deadline)
+    minimums = []
+    for block in re.split(r"(?m)^Load command \d+\s*$", output):
+        match = re.search(r"(?m)^\s*cmd (LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX)\s*$", block)
+        if match is None:
+            continue
+        minimum = re.search(r"(?m)^\s*(?:minos|version) (\S+)\s*$", block)
+        if minimum is None:
+            raise ValueError(f"Missing packaged macOS deployment version: {path}")
+        if match[1] == "LC_BUILD_VERSION":
+            platform_id = re.search(r"(?m)^\s*platform (\S+)\s*$", block)
+            if platform_id is None or platform_id[1] not in ("1", "MACOS"):
+                raise ValueError(f"Packaged runtime is not a macOS binary: {path}")
+        minimums.append(_version_triplet(minimum[1]))
+    return minimums
+
+
+def _check_macos_minimum(native, target):
+    """Every packaged Mach-O must run on the declared minimum; report all offenders together."""
+    deadline = time.monotonic() + 60.0
+    offenders = []
+    for path in native:
+        minimums = _macho_minimums(path, target, deadline)
+        if not minimums or any(version > (26, 0, 0) for version in minimums):
+            found = ", ".join(".".join(map(str, version)) for version in minimums) or "no deployment evidence"
+            offenders.append(f"{path} ({found})")
+    if offenders:
+        raise ValueError("Packaged binaries require newer than macOS 26.0:\n  " + "\n  ".join(sorted(offenders)))
+
+
 def _check_macho_runtime(path, release, executable_dir, target, deadline):
     cpu = "arm64" if target == "macos_aarch64" else "x86_64"
     output = _inspect_native(["otool", "-arch", cpu, "-l", str(path)], deadline)
-    dependencies, search_paths, minimums = [], [], []
+    dependencies, search_paths = [], []
     for block in re.split(r"(?m)^Load command \d+\s*$", output):
         match = re.search(r"(?m)^\s*cmd (\S+)\s*$", block)
         if match is None:
             continue
         command = match[1]
-        if command in ("LC_BUILD_VERSION", "LC_VERSION_MIN_MACOSX"):
-            minimum = re.search(r"(?m)^\s*(?:minos|version) (\S+)\s*$", block)
-            if minimum is None:
-                raise ValueError(f"Missing packaged macOS deployment version: {path}")
-            if command == "LC_BUILD_VERSION":
-                platform_id = re.search(r"(?m)^\s*platform (\S+)\s*$", block)
-                if platform_id is None or platform_id[1] not in ("1", "MACOS"):
-                    raise ValueError(f"Packaged runtime is not a macOS binary: {path}")
-            minimums.append(_version_triplet(minimum[1]))
-        elif command in ("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB"):
+        if command in ("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB"):
             dependency = re.search(r"(?m)^\s*name (.+) \(offset \d+\)\s*$", block)
             if dependency is None:
                 raise ValueError(f"Malformed packaged native dependency: {path}")
@@ -293,8 +316,6 @@ def _check_macho_runtime(path, release, executable_dir, target, deadline):
             if search is None:
                 raise ValueError(f"Malformed packaged native search path: {path}")
             search_paths.append(search[1])
-    if not minimums or any(version > (26, 0, 0) for version in minimums):
-        raise ValueError(f"Packaged runtime requires newer than macOS 26.0 or has no deployment evidence: {path}")
 
     def packaged_path(value):
         if not value.startswith(("@loader_path/", "@executable_path/")):
@@ -427,6 +448,9 @@ def main():
         if args.gtk_renderer:
             require_file(release / "launchers/frontend.sh")
             check_gtk_renderer(args.gtk_renderer, args.target)
+        # otool exists only on macOS, where every macOS package is built and qualified.
+        if args.target.startswith("macos_") and platform.system() == "Darwin" and (args.app or args.runtime_receipt):
+            _check_macos_minimum(native, args.target)
         if args.runtime_receipt is not None:
             _check_runtime_abi(release, erts, native, args.target, args.runtime_receipt, args.source_tree)
     except (OSError, ValueError) as error:
