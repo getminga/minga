@@ -465,7 +465,7 @@ struct AgentConversationList: View {
 
     // Turn boxes (docs/design/surfaces.md, Conversation and composer): the box around a row names its speaker, so a reply's text is plain text inside it.
     private func assistantMessage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
+        VStack(alignment: .leading, spacing: 0) { content() }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Minga")

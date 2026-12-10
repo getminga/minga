@@ -1253,7 +1253,7 @@ struct AgentChatViewTests {
     }
 
     /// #3782: the BEAM sends a contributed route's display name as the provider half of `model`.
-    @Test("Header names the provider the session uses, including an extension route",
+    @Test("The model control names the provider the session uses, including an extension route",
           arguments: [
             ("Claude (subscription):haiku", "Claude (subscription)", "haiku"),
             ("Anthropic:claude-sonnet-4", "Anthropic", "claude-sonnet-4"),
@@ -1266,23 +1266,24 @@ struct AgentChatViewTests {
         #expect(state.displayProvider == provider)
         #expect(state.displayModel == name)
 
-        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        // The model control sits at the composer's foot (#5432).
+        let body = try AgentChatControls(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(strings.contains(provider))
         #expect(strings.contains(name))
         #expect(!strings.contains(model))
 
-        // Every header row width uses this one model button, so its label carries the provider.
+        // Every controls row width uses this one model button. Its label is the short model name; the provider is in
+        // its tooltip and its accessibility value (the Chrome_Chat_States board's pill: hover adds the provider).
         let modelButtons = body.findAll(ViewType.Button.self).filter {
             (try? $0.accessibilityLabel().string()) == "Agent model"
         }
         #expect(!modelButtons.isEmpty)
         for modelButton in modelButtons {
             let label = try modelButton.labelView().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-            #expect(label.contains(provider))
             #expect(label.contains(name))
+            #expect(try modelButton.help().string().contains(provider))
             #expect(try modelButton.accessibilityValue().string() == "\(name), \(provider)")
         }
     }
@@ -1635,7 +1636,8 @@ struct AgentChatViewTests {
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         let roles = body.findAll(ViewType.VStack.self).compactMap { try? $0.accessibilityLabel().string() }
 
-        #expect(strings.filter { $0 == "Minga" }.count == 3)
+        // The three replies are one turn box, named once; each reply still tells assistive technology who wrote it.
+        #expect(strings.filter { $0 == "Minga" }.count == 1)
         #expect(roles.filter { $0 == "Minga" }.count == 3)
         #expect(strings.contains("You"))
         for reply in ["Plain reply", "Styled reply", "Markdown reply"] {
@@ -2121,7 +2123,9 @@ struct AgentToolOutcomeViewTests {
         state.setPaneLabel(.focused)
         let label = try AgentPaneLabelView(state: state).environment(\.themeColors, ThemeColors()).inspect()
         let strings = label.findAll(ViewType.Text.self).compactMap { try? $0.string() }
-        #expect(strings == ["Minga", "Make the retry delay back off"])
+        #expect(strings.contains("Minga"))
+        #expect(strings.contains("Make the retry delay back off"))
+        #expect(strings.firstIndex(of: "Minga")! < strings.firstIndex(of: "Make the retry delay back off")!)
         #expect(label.findAll(StateMark.self).count == 1)
         #expect(label.findAll(ViewType.Button.self).isEmpty, "a label is a name, not a row of controls")
     }

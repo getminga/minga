@@ -1041,8 +1041,13 @@ defmodule MingaEditor.Mouse do
     state = record_left_press(state, row, col, cc)
 
     case MouseState.click_count(state.workspace.mouse) do
-      2 -> reset_split_or_keep(state, row, col)
-      _count -> maybe_start_separator_drag(state, row, col)
+      2 ->
+        reset_split_or_keep(state, row, col)
+
+      _count ->
+        state
+        |> maybe_start_separator_drag(row, col)
+        |> maybe_focus_from_bufferless(row, col)
     end
   end
 
@@ -1839,6 +1844,18 @@ defmodule MingaEditor.Mouse do
         state
     end
   end
+
+  # A pane without a buffer (an agent conversation) is focused, so this press reached no buffer: a press on another
+  # pane, its label row included, focuses that pane, as a click on a pane does from a file.
+  @spec maybe_focus_from_bufferless(state(), non_neg_integer(), non_neg_integer()) :: state()
+  defp maybe_focus_from_bufferless(
+         %{workspace: %{mouse: %MouseState{resize: {:active, _}}}} = state,
+         _row,
+         _col
+       ),
+       do: state
+
+  defp maybe_focus_from_bufferless(state, row, col), do: maybe_focus_window_at(state, row, col)
 
   @spec maybe_handle_content_click(state(), non_neg_integer(), non_neg_integer()) :: state()
   defp maybe_handle_content_click(

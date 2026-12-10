@@ -892,12 +892,16 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       {"list_directory", %{"path" => "lib"}, "lib"}
     ]
 
+    # A note between the calls keeps each one its own row; adjacent ones would fold into one grouped row.
     panel =
       read_only_calls
-      |> Enum.map(fn {name, args, _summary} ->
-        {:tool_call, ToolCall.new("tc-#{name}", name, args) |> ToolCall.complete("ok")}
+      |> Enum.flat_map(fn {name, args, _summary} ->
+        [
+          {:tool_call, ToolCall.new("tc-#{name}", name, args) |> ToolCall.complete("ok")},
+          {:system, "between", :info}
+        ]
       end)
-      |> synced_panel(styled_messages: List.duplicate(nil, Enum.count(read_only_calls)))
+      |> synced_panel(styled_messages: List.duplicate(nil, 2 * Enum.count(read_only_calls)))
 
     model =
       context(session, panel)
@@ -916,6 +920,38 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
            ]
 
     assert Enum.all?(views, &(&1.preview_lines == []))
+  end
+
+  test "a run of finished reads and searches shows as one row that counts them and lists each call" do
+    session = fake_session_pid()
+
+    calls = [
+      ToolCall.new("tc-a", "read_file", %{"path" => "lib/a.ex"}) |> ToolCall.complete("ok"),
+      ToolCall.new("tc-b", "read_file", %{"path" => "lib/b.ex"}) |> ToolCall.complete("ok"),
+      ToolCall.new("tc-c", "grep", %{"pattern" => "retry", "path" => "lib"})
+      |> ToolCall.complete("ok"),
+      ToolCall.new("tc-d", "shell", %{"command" => "mix test"}) |> ToolCall.complete("ok"),
+      ToolCall.new("tc-e", "read_file", %{"path" => "lib/e.ex"}) |> ToolCall.complete("ok")
+    ]
+
+    panel =
+      calls
+      |> Enum.map(&{:tool_call, &1})
+      |> synced_panel(styled_messages: List.duplicate(nil, Enum.count(calls)))
+
+    model = context(session, panel) |> AgentChatBuilder.build()
+    views = for {_id, {:tool_call, view}} <- model.resident_messages, do: view
+
+    assert Enum.map(views, &{&1.state, &1.step}) == [
+             {:done, "Read 2 files and searched for 1 pattern"},
+             {:done, "Ran `mix test`"},
+             {:done, "Read lib/e.ex"}
+           ]
+
+    [group | _] = views
+    assert group.result == "Read lib/a.ex\nRead lib/b.ex\nSearched for retry in lib"
+    assert group.collapsed
+    assert group.preview_lines == []
   end
 
   test "build/1 uses captured write_file previews instead of recomputing current disk state" do

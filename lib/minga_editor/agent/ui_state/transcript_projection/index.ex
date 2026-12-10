@@ -3,6 +3,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
 
   alias MingaAgent.Session.Transcript.Changes
   alias MingaAgent.Session.Transcript.Entry
+  alias MingaEditor.Agent.ToolGroup
   alias MingaEditor.Agent.Transcript
   alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.Agent.UIState.TranscriptProjection.{Row, Tree}
@@ -43,8 +44,14 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
         {Row.new(entry, MapSet.member?(pinned, id)), Map.put(ordinals, id, ordinal)}
       end)
 
-    tree = Tree.new(rows)
-    set_cut(%__MODULE__{tree: tree, ordinals: ordinals, cut: 0, cut_weights: {0, 0}}, cut)
+    cut = min(cut, length(rows))
+    tree = rows |> group_rows(cut) |> Tree.new()
+
+    set_cut(
+      %__MODULE__{tree: tree, ordinals: ordinals, cut: cut, cut_weights: {0, 0}},
+      cut,
+      :weigh
+    )
   end
 
   @spec count(t()) :: non_neg_integer()
@@ -66,14 +73,20 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   @spec set_cut(t(), non_neg_integer()) :: t()
   def set_cut(%__MODULE__{cut: cut} = index, cut), do: index
 
-  def set_cut(%__MODULE__{tree: tree} = index, cut) do
+  def set_cut(%__MODULE__{tree: tree, cut: old_cut} = index, cut) do
     cut = min(cut, Tree.count(tree))
 
-    %{
-      index
-      | cut: cut,
-        cut_weights: {Tree.prefix(tree, cut, :lines), Tree.prefix(tree, cut, :pin_lines)}
-    }
+    # A run of reads never crosses the cut, so the runs at the old and the new cut are grouped again. Their rows are
+    # left unstyled; the projection restyles after a cut change.
+    tree =
+      [old_cut - 1, old_cut, cut - 1, cut]
+      |> Enum.reduce(tree, &regroup_tree(&2, &1, cut))
+
+    set_cut(%{index | tree: tree, cut: cut}, cut, :weigh)
+  end
+
+  defp set_cut(%__MODULE__{tree: tree} = index, cut, :weigh) do
+    %{index | cut_weights: {Tree.prefix(tree, cut, :lines), Tree.prefix(tree, cut, :pin_lines)}}
   end
 
   @doc "Updates the source facts and moves an unpinned reading offset with its row."
@@ -225,6 +238,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
 
   @spec display_entry(Row.t() | nil, non_neg_integer()) :: {display_key(), item()} | nil
   defp display_entry(nil, _cut), do: nil
+  defp display_entry(%Row{group: :member}, _cut), do: nil
 
   defp display_entry(%Row{entry: %Entry{ordinal: ordinal}} = row, cut) when ordinal >= cut,
     do: {{3, ordinal}, row_item(row)}
@@ -271,11 +285,13 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
     if cut > 0, do: [hidden_entry(index) | prefix], else: prefix
   end
 
+  defp prepend_entry(%Row{group: :member}, acc, _class), do: acc
+
   defp prepend_entry(%Row{entry: %Entry{ordinal: ordinal}} = row, acc, class),
     do: [{{class, ordinal}, row_item(row)} | acc]
 
-  defp row_item(%Row{entry: %Entry{id: id, message: message}} = row),
-    do: {id, message, Row.displayed_style(row)}
+  defp row_item(%Row{entry: %Entry{id: id}} = row),
+    do: {id, Row.displayed_message(row), Row.displayed_style(row)}
 
   @spec revise_entry(update_context(), Entry.t(), map(), styler()) :: update_context()
   defp revise_entry({index, reading}, %Entry{id: id, ordinal: ordinal} = entry, syntax, style) do
@@ -287,13 +303,9 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
 
     ordinals = if before, do: index.ordinals, else: Map.put(index.ordinals, id, ordinal)
 
-    update_layout(
-      {%{index | tree: tree, ordinals: ordinals}, reading},
-      before,
-      after_row,
-      lines,
-      pin_lines
-    )
+    {%{index | tree: tree, ordinals: ordinals}, reading}
+    |> update_layout(before, after_row, lines, pin_lines)
+    |> regroup(ordinal, syntax, style)
   end
 
   @spec update_pin(update_context(), Changes.pin_fact(), map(), styler()) :: update_context()
@@ -305,20 +317,136 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
         row |> Row.pin(pinned?) |> prepare_row(index.cut, syntax, style)
       end)
 
-    update_layout({%{index | tree: tree}, reading}, before, after_row, lines, pin_lines)
+    {%{index | tree: tree}, reading}
+    |> update_layout(before, after_row, lines, pin_lines)
+    |> regroup(ordinal, syntax, style)
   end
+
+  # ── Runs of reads and searches (MingaEditor.Agent.ToolGroup) ──
+  #
+  # A changed row can join, split or end the run on either side of it, so the rows from the start of the run before it
+  # to the end of the run after it are placed again. Only rows whose place changed are written, each through the same
+  # layout update as any revised row, so the reader's position moves with them.
+
+  @spec regroup(update_context(), non_neg_integer(), map(), styler()) :: update_context()
+  defp regroup({index, reading}, ordinal, syntax, style) do
+    index.tree
+    |> placements(ordinal, index.cut)
+    |> Enum.reduce({index, reading}, fn {at, group}, {index, reading} ->
+      {tree, before, after_row, lines, pin_lines} =
+        Tree.update(index.tree, at, fn row ->
+          row |> Row.set_group(group) |> prepare_row(index.cut, syntax, style)
+        end)
+
+      update_layout({%{index | tree: tree}, reading}, before, after_row, lines, pin_lines)
+    end)
+  end
+
+  @spec regroup_tree(Tree.t(), integer(), non_neg_integer()) :: Tree.t()
+  defp regroup_tree(tree, ordinal, cut) do
+    tree
+    |> placements(ordinal, cut)
+    |> Enum.reduce(tree, fn {at, group}, tree ->
+      {tree, _before, _after, _lines, _pin_lines} =
+        Tree.update(tree, at, &Row.set_group(&1, group))
+
+      tree
+    end)
+  end
+
+  # The rows around `ordinal` whose place in a run differs from the place they hold.
+  @spec placements(Tree.t(), integer(), non_neg_integer()) :: [{non_neg_integer(), Row.group()}]
+  defp placements(tree, ordinal, cut) do
+    count = Tree.count(tree)
+
+    if ordinal < 0 or ordinal >= count do
+      []
+    else
+      first = run_edge(tree, ordinal, cut, -1)
+      last = run_edge(tree, ordinal, cut, 1)
+
+      first..last//1
+      |> Enum.map(&{&1, Tree.fetch(tree, &1)})
+      |> runs(cut)
+      |> Enum.flat_map(&place_run/1)
+      |> Enum.reject(fn {at, group} -> Tree.fetch(tree, at).group == group end)
+    end
+  end
+
+  # The far end of the groupable rows beside `ordinal` in `step`'s direction. The changed row is always included, even
+  # when it is not groupable, so a run it used to join is placed again; `runs/2` splits the range at the cut.
+  defp run_edge(tree, ordinal, cut, step) do
+    case Tree.fetch(tree, ordinal + step) do
+      %Row{} = row ->
+        if groupable?(row), do: run_edge(tree, ordinal + step, cut, step), else: ordinal
+
+      nil ->
+        ordinal
+    end
+  end
+
+  @spec group_rows([Row.t()], non_neg_integer()) :: [Row.t()]
+  defp group_rows(rows, cut) do
+    placed =
+      rows
+      |> Enum.with_index(fn row, ordinal -> {ordinal, row} end)
+      |> runs(cut)
+      |> Enum.flat_map(&place_run/1)
+      |> Map.new()
+
+    rows
+    |> Enum.with_index()
+    |> Enum.map(fn {row, ordinal} -> Row.set_group(row, Map.fetch!(placed, ordinal)) end)
+  end
+
+  # Splits ordered rows into runs: a run is two or more adjacent groupable rows on one side of the cut, and every
+  # other row is a run of its own.
+  defp runs(rows, cut) do
+    Enum.chunk_while(rows, [], &extend_run(&1, &2, cut), fn
+      [] -> {:cont, []}
+      acc -> {:cont, Enum.reverse(acc), []}
+    end)
+  end
+
+  defp extend_run(item, [], _cut), do: {:cont, [item]}
+
+  defp extend_run({ordinal, row} = item, [{previous, last} | _] = acc, cut) do
+    if groupable?(row) and groupable?(last) and same_side?(previous, ordinal, cut),
+      do: {:cont, [item | acc]},
+      else: {:cont, Enum.reverse(acc), [item]}
+  end
+
+  defp place_run([{ordinal, _row}]), do: [{ordinal, :solo}]
+
+  defp place_run([{head, _row} | members] = run) do
+    message =
+      run
+      |> Enum.map(fn {_ordinal, %Row{entry: %Entry{message: {:tool_call, tc}}}} -> tc end)
+      |> ToolGroup.message()
+
+    [{head, {:head, message}} | Enum.map(members, fn {ordinal, _row} -> {ordinal, :member} end)]
+  end
+
+  defp groupable?(%Row{pinned?: false, entry: %Entry{message: message}}),
+    do: ToolGroup.groupable?(message)
+
+  defp groupable?(_row), do: false
+
+  defp same_side?(left, right, cut), do: left < cut == right < cut
 
   @spec prepare_row(Row.t(), non_neg_integer(), map(), styler()) :: Row.t()
   defp prepare_row(%Row{style: {syntax, _rendered}} = row, _cut, syntax, _style), do: row
 
+  defp prepare_row(%Row{group: :member} = row, _cut, _syntax, _style), do: row
+
   defp prepare_row(
-         %Row{entry: %Entry{id: id, ordinal: ordinal, message: message}, pinned?: pinned?} = row,
+         %Row{entry: %Entry{id: id, ordinal: ordinal}, pinned?: pinned?} = row,
          cut,
          syntax,
          style
        )
        when ordinal >= cut or pinned?,
-       do: Row.style(row, syntax, style.(message, id, syntax))
+       do: Row.style(row, syntax, style.(Row.displayed_message(row), id, syntax))
 
   defp prepare_row(row, _cut, _syntax, _style), do: row
 
@@ -365,7 +493,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   defp shift_reading(reading, start, _old, new), do: min(reading, start + new - 2)
 
   defp slots(nil), do: 0
-  defp slots(%Row{lines: {count, _type}}), do: count + 1
+  defp slots(%Row{} = row), do: Row.slots(row)
   defp pinned_slots(%Row{pinned?: true} = row), do: slots(row)
   defp pinned_slots(_row), do: 0
 
@@ -375,14 +503,14 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Index do
   defp separator_slots(0), do: 0
   defp separator_slots(_weight), do: @separator_slots
 
-  defp position({%Row{entry: %Entry{id: id, message: message}, lines: lines}, offset}),
-    do: {id, message, offset, Transcript.line_type_at(lines, offset)}
+  defp position({%Row{entry: %Entry{id: id}, lines: lines} = row, offset}),
+    do: {id, Row.displayed_message(row), offset, Transcript.line_type_at(lines, offset)}
 
   defp synthetic_position({id, message, nil}, offset),
     do: {id, message, offset, if(offset == 0, do: :system, else: :empty)}
 
-  defp prepend_item(%Row{entry: %Entry{id: id, message: message}} = row, acc),
-    do: [{id, message, Row.displayed_style(row)} | acc]
+  defp prepend_item(%Row{group: :member}, acc), do: acc
+  defp prepend_item(%Row{} = row, acc), do: [row_item(row) | acc]
 
   defp pinned_separator, do: {@pinned_id, {:system, "── pinned ──", :info}, nil}
 

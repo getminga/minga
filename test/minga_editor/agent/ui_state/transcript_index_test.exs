@@ -3,6 +3,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
 
   alias MingaAgent.Session.Transcript, as: Source
   alias MingaAgent.ToolCall
+  alias MingaEditor.Agent.ToolGroup
   alias MingaEditor.Agent.UIState.TranscriptProjection.Index
 
   test "display matches full derivation through pins, empty lines, local fences and capacity growth" do
@@ -118,15 +119,89 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
     end)
   end
 
+  test "adjacent reads fold into one row as they arrive, and a pin or a running call splits the run" do
+    read = fn id ->
+      {:tool_call, ToolCall.new(id, "read_file", %{"path" => id}) |> ToolCall.complete("ok")}
+    end
+
+    source = Source.new([{:user, "look"}, read.("a")], ~U[2026-01-01 00:00:00Z], make_ref())
+    {:snapshot, seed} = Source.since(source, :snapshot)
+    index = Index.new(seed.entries, seed.pinned_ids, 0)
+    style = fn _message, _id, _syntax -> nil end
+
+    step = fn {source, index, cursor}, change ->
+      source = change.(source)
+      {:changes, changes} = Source.since(source, cursor)
+      {next, :follow} = Index.apply_changes(index, changes, :follow, %{}, style)
+      assert_display(next, source, 0)
+
+      # The keyed changes carry the old display to the new one: folded rows are deleted, the run's row is put.
+      patched =
+        index
+        |> Index.presentation_changes(next)
+        |> Enum.reduce(Map.new(Index.presentation_entries(index)), fn
+          {:put, key, item}, display -> Map.put(display, key, item)
+          {:delete, key}, display -> Map.delete(display, key)
+        end)
+
+      assert Enum.sort(patched) == Enum.sort(Index.presentation_entries(next))
+      {source, next, changes.cursor}
+    end
+
+    shown = fn index ->
+      Enum.map(Index.presentation(index), fn {id, _message, _style} -> id end)
+    end
+
+    {source, index, cursor} =
+      step.({source, index, seed.cursor}, &Source.append_many(&1, [read.("b"), read.("c")]))
+
+    assert shown.(index) == [1, 2]
+
+    {source, index, cursor} = step.({source, index, cursor}, &Source.toggle_pin(&1, 3))
+    assert shown.(index) == [1, 2, 3, 4]
+
+    {source, index, cursor} = step.({source, index, cursor}, &Source.toggle_pin(&1, 3))
+    running = {:tool_call, ToolCall.new("d", "read_file", %{"path" => "d"})}
+    {_source, index, _cursor} = step.({source, index, cursor}, &Source.append(&1, running))
+    assert shown.(index) == [1, 2, 5]
+  end
+
   defp generated_message(step) do
-    case rem(step, 7) do
-      0 -> {:user, "é界 #{step}"}
-      1 -> {:assistant, "prose\n  ```elixir\ncode #{step}"}
-      2 -> {:assistant, "plain following an unclosed fence\n"}
-      3 -> {:thinking, "hmm\nmore", true}
-      4 -> {:usage, MingaAgent.TurnUsage.new()}
-      5 -> {:system, "notice\n\nsecond paragraph", :warning}
-      6 -> {:assistant, ""}
+    case rem(step, 10) do
+      7 ->
+        {:tool_call,
+         ToolCall.new("read-#{step}", "read_file", %{"path" => "a#{step}.ex"})
+         |> ToolCall.complete("ok")}
+
+      8 ->
+        {:tool_call,
+         ToolCall.new("grep-#{step}", "grep", %{"pattern" => "p#{step}"})
+         |> ToolCall.complete("ok")}
+
+      9 ->
+        {:tool_call,
+         ToolCall.new("find-#{step}", "find", %{"name" => "*.ex"}) |> ToolCall.complete("ok")}
+
+      0 ->
+        {:user, "é界 #{step}"}
+
+      1 ->
+        {:assistant, "prose\n  ```elixir\ncode #{step}"}
+
+      2 ->
+        {:assistant, "plain following an unclosed fence\n"}
+
+      3 ->
+        {:thinking, "hmm\nmore", true}
+
+      4 ->
+        {:usage, MingaAgent.TurnUsage.new()}
+
+      5 ->
+        {:system, "notice\n\nsecond paragraph", :warning}
+
+      6 ->
+        {:assistant, ""}
     end
   end
 
@@ -146,7 +221,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
           {4_000_000_002, {:system, "── #{length(hidden)} earlier messages hidden ──", :info}}
         ]
 
-    expected = prefix ++ pinned_separator ++ hidden_separator ++ suffix
+    expected = prefix ++ pinned_separator ++ hidden_separator ++ group_reads(suffix, pins)
 
     assert Enum.map(Index.presentation(index), fn {id, message, _style} -> {id, message} end) ==
              expected
@@ -166,6 +241,23 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
 
     assert Index.line_count(index) == if(separators == 0, do: 0, else: lines - 1)
     assert Index.line_at(index, Index.line_count(index)) == nil
+  end
+
+  # The reference grouping: adjacent finished reads and searches that are not pinned show as their first call's row.
+  defp group_reads(pairs, pins) do
+    groupable? = fn {id, message} ->
+      not MapSet.member?(pins, id) and ToolGroup.groupable?(message)
+    end
+
+    pairs
+    |> Enum.chunk_by(fn pair -> if groupable?.(pair), do: :read, else: make_ref() end)
+    |> Enum.map(fn
+      [pair] ->
+        pair
+
+      [{id, _} | _] = run ->
+        {id, ToolGroup.message(Enum.map(run, fn {_id, {:tool_call, call}} -> call end))}
+    end)
   end
 
   defp reference_types({:assistant, text}) do

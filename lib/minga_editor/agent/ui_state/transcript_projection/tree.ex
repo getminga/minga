@@ -313,8 +313,8 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Tree do
   defp summary(nil), do: @empty_summary
   defp summary({:branch, _left, _right, summary}), do: summary
 
-  defp summary(%Row{lines: {count, _types}, pinned?: pinned?, role: role}) do
-    lines = count + 1
+  defp summary(%Row{pinned?: pinned?, role: role} = row) do
+    lines = Row.slots(row)
     {pins, pin_lines} = if pinned?, do: {1, lines}, else: {0, 0}
 
     case role do
@@ -327,9 +327,9 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Tree do
 
   defp weight(nil, _metric), do: 0
   defp weight(%Row{}, :entries), do: 1
-  defp weight(%Row{lines: {count, _types}}, :lines), do: count + 1
+  defp weight(%Row{} = row, :lines), do: Row.slots(row)
   defp weight(%Row{pinned?: true}, :pins), do: 1
-  defp weight(%Row{pinned?: true, lines: {count, _types}}, :pin_lines), do: count + 1
+  defp weight(%Row{pinned?: true} = row, :pin_lines), do: Row.slots(row)
   defp weight(%Row{}, metric) when metric in [:pins, :pin_lines], do: 0
   defp weight({:branch, _, _, {entries, _, _, _, _, _, _, _}}, :entries), do: entries
   defp weight({:branch, _, _, {_, lines, _, _, _, _, _, _}}, :lines), do: lines

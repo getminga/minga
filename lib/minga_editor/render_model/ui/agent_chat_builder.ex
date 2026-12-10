@@ -1,6 +1,8 @@
 defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @moduledoc false
 
+  @tool_group MingaEditor.Agent.ToolGroup.name()
+
   alias Minga.Frontend.Adapter.GUI.AgentChatMessageCodec, as: AgentChatMessageCodec
   alias Minga.Frontend.Adapter.GUI.EncodingError
   alias MingaAgent.ToolApproval
@@ -67,14 +69,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec pane_label(Context.t()) :: AgentChat.pane_label()
   defp pane_label(%Context{windows: windows, layout: layout}) do
     Enum.find_value(windows.map, fn {id, window} ->
-      with {:agent_chat, _} <- window.content,
-           %{file_label: _} <- Map.get(layout.window_layouts, id) do
-        if id == windows.active, do: :focused, else: :unfocused
-      else
-        _unlabelled -> nil
-      end
+      labelled_chat_pane(window.content, Map.get(layout.window_layouts, id), id == windows.active)
     end)
   end
+
+  defp labelled_chat_pane({:agent_chat, _}, %{file_label: _}, true), do: :focused
+  defp labelled_chat_pane({:agent_chat, _}, %{file_label: _}, false), do: :unfocused
+  defp labelled_chat_pane(_content, _layout, _active?), do: nil
 
   @spec build_visible(Context.t(), UIState.chat_lifecycle(), {:chat, String.t() | nil} | nil) ::
           AgentChat.t()
@@ -848,6 +849,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
     "#{headline} #{result}"
   end
+
+  # A run of reads and searches shown as one row carries its own sentence (MingaEditor.Agent.ToolGroup).
+  defp tool_call_step(%ToolCall{name: @tool_group, args: %{"sentence" => sentence}}, _status),
+    do: sentence
 
   defp tool_call_step(%ToolCall{name: name, args: args}, status),
     do: ToolStep.sentence(name, args, status)
