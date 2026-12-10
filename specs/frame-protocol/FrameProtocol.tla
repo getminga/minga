@@ -50,7 +50,8 @@ CONSTANTS
     MacManagerRestart,        \* TRUE lets a connected-mode manager restart
     SlotPolicy,               \* how the Rust reader treats a full slot: "admit" (the design: it never is, because the reader takes the slot before it reads), "read-ahead" (a bug) or "drop-newest" (a bug)
     AckAfterPublish,          \* FALSE makes the Rust client acknowledge at the handoff, before the main loop publishes (a bug)
-    ConnectionOwned           \* FALSE lets the Rust reader, slot and writer of an old connection deliver into the new one (a bug)
+    ConnectionOwned,          \* FALSE lets the Rust reader, slot and writer of an old connection deliver into the new one (a bug)
+    RejectPublishesNothing    \* FALSE lets the Rust client record a rejected frame's frame_seq as committed (a bug)
 
 VARIABLES
     \* Editor and environment
@@ -387,6 +388,13 @@ MarkRejected(f) ==
     /\ fResync' = TRUE /\ fResyncGen' = f.g
     /\ UNCHANGED <<feKind, fHas, fGen, fSeq, fIid, wrongBase>>
 
+\* A Rust client that installs part of a frame before it has validated all of it: a rejected frame still moves the committed frame_seq.
+RustMarkRejected(f) ==
+    IF RejectPublishesNothing
+       THEN MarkRejected(f)
+       ELSE /\ fResync' = TRUE /\ fResyncGen' = f.g /\ fSeq' = f.s
+            /\ UNCHANGED <<feKind, fHas, fGen, fIid, wrongBase>>
+
 \* The macOS and Go frontends report the status in the same step.
 Apply(f) == Publish(f) /\ fToM' = Append(fToM, Applied(f.g, f.s, f.iid))
 
@@ -464,14 +472,14 @@ ClientApply(fault) ==
          CASE fault = "none" ->
                  /\ UNCHANGED faults
                  /\ (CASE Outcome(f) = "drop" -> UNCHANGED <<frontend, wrongBase, cAck>>
-                       [] Outcome(f) = "reject" -> MarkRejected(f) /\ cAck' = Rejected(f.g, f.s, fSeq)
+                       [] Outcome(f) = "reject" -> RustMarkRejected(f) /\ cAck' = Rejected(f.g, f.s, fSeq)
                        [] Outcome(f) = "apply" ->
                              /\ Publish(f)
                              /\ cAck' = IF AckAfterPublish THEN Applied(f.g, f.s, f.iid) ELSE NoStatus)
            [] fault = "reject" ->
                  /\ faults < MaxFaults /\ faults' = faults + 1
                  /\ Outcome(f) = "apply"
-                 /\ MarkRejected(f) /\ cAck' = Rejected(f.g, f.s, fSeq)
+                 /\ RustMarkRejected(f) /\ cAck' = Rejected(f.g, f.s, fSeq)
            [] fault = "refmiss" ->
                  /\ faults < MaxFaults /\ faults' = faults + 1
                  /\ Outcome(f) = "apply" /\ f.b # 0
@@ -520,13 +528,12 @@ FreshConnectionState ==
     /\ fHas' = FALSE /\ fGen' = 0 /\ fSeq' = 0 /\ fIid' = 0
     /\ fResync' = FALSE /\ fResyncGen' = 0
     /\ toF' = <<>> /\ mToR' = <<>>
-    /\ cAck' = NoStatus
     /\ IF feKind = "rust"
           THEN /\ fToM' = <<>>
                /\ IF ConnectionOwned
-                     THEN cHeld' = NoFrame /\ cSlot' = NoFrame /\ cOut' = <<Ready>>
-                     ELSE UNCHANGED <<cHeld, cSlot>> /\ cOut' = Append(cOut, Ready)
-          ELSE fToM' = <<Ready>> /\ UNCHANGED <<cHeld, cSlot, cOut>>
+                     THEN cHeld' = NoFrame /\ cSlot' = NoFrame /\ cAck' = NoStatus /\ cOut' = <<Ready>>
+                     ELSE UNCHANGED <<cHeld, cSlot, cAck>> /\ cOut' = Append(cOut, Ready)
+          ELSE fToM' = <<Ready>> /\ UNCHANGED client
     /\ lastWritten' = NoFrame /\ lastRead' = NoFrame
     /\ stallTime' = 0
     /\ UNCHANGED <<nextIntent, feKind, rewound, wrongBase, ackMismatch>>
@@ -703,7 +710,7 @@ AppliedMeansPublished ==
     \A m \in StatusesInFlight :
         m.t = "applied" => (fHas /\ (fGen > m.g \/ (fGen = m.g /\ fSeq >= m.s)))
 
-\* The newest frame the Rust reader has read on this connection is held by the reader or waiting in the slot until the main loop takes it. No handoff loses it.
+\* The newest frame the Rust reader has read on this connection is held by the reader or waiting in the slot until the main loop takes it. No handoff loses it. In the design the reader owns the slot before it reads, so this and ReaderWaitsForAdmission hold because of that one guard on ClientRead; they are here so that a client without the guard fails, as bugs/rust-full-slot-drops-newest.cfg and bugs/rust-reader-reads-ahead.cfg show.
 SlotKeepsNewest == lastRead = NoFrame \/ lastRead = cHeld \/ lastRead = cSlot
 
 \* The Rust reader holds a decoded frame only while it owns the slot: the slot is empty and the main loop has finished with the frame before. So one decoded frame exists at a time and the reader never reads ahead of the main loop (#2824, #3466).

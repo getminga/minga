@@ -13,7 +13,7 @@ The ticket (#5401) asks for the second, "only when that is safe for delta bases"
 
 ## What the model shows
 
-These results come from the model as it stood before the decision, when the reader could read one frame ahead of the slot and a `SlotPolicy` constant chose between replacing (`"replace-keyframe"`) and waiting (`"wait"`). Both policies were run on the bounds of `checks/rust-client.cfg` (three intents, two faults), and both passed every rule: neither broke `BaseIsApplied`, `NoWrongBase`, `StaleStatusIsInert`, `SlotKeepsNewest` or `Progress`. The replace policy reached 1,804,368 distinct states and the wait policy 1,800,445.
+These results come from the model as it stood before the decision, when the reader could read one frame ahead of the slot and a `SlotPolicy` constant chose between replacing (`"replace-keyframe"`) and waiting (`"wait"`). Both policies were run on the bounds of `checks/rust-client.cfg` (three intents, two faults), and both passed every rule: neither broke `BaseIsApplied`, `NoWrongBase`, `StaleStatusIsInert`, `SlotKeepsNewest` or `Progress`. The replace policy reached 1,804,368 distinct states and the wait policy 1,800,445. That version of the model was never committed, so its definitions are copied under "The earlier definitions" below.
 
 An invariant named `OnlyKeyframeOvertakes` also held, in both. It said that whenever the reader holds a frame behind an unread one, the held frame is a keyframe of a newer generation, and the BEAM is no longer waiting for the unread frame's status. That follows from the BEAM's single frame credit: it sends a second frame before the first is acknowledged only after it has given up on the first, and then the second is a recovery keyframe in a new generation. Three things follow:
 
@@ -22,6 +22,18 @@ An invariant named `OnlyKeyframeOvertakes` also held, in both. It said that when
 3. The replaced frame needs no status. The model sends none for it and `Progress` still holds.
 
 So the two rules are equally correct, and they differ in cost. Waiting makes the main loop validate and publish a frame nobody wants, then queue a status the BEAM discards, before it reaches the keyframe. Replacing skips that work.
+
+## The earlier definitions
+
+`ClientRead` had no admission guard, only `cHeld = NoFrame`. `ClientHandoff` filled the slot when `cSlot = NoFrame \/ (SlotPolicy = "replace-keyframe" /\ CanReplace(cHeld, cSlot))` and was otherwise not enabled.
+
+```
+CanReplace(new, unread) == new.b = 0 /\ new.g > unread.g
+
+OnlyKeyframeOvertakes ==
+    (cHeld # NoFrame /\ cSlot # NoFrame) =>
+        (CanReplace(cHeld, cSlot) /\ ~(rCredit = "awaiting" /\ LeaseFrame(cSlot)))
+```
 
 ## What the model does not show
 

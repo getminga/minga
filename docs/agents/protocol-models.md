@@ -73,7 +73,7 @@ The model also covers the Rust frontend, which is modelled before it is built so
 - `AppliedMeansPublished`: a `frame_applied` exists only for a frame the client has published on this connection. The main config checks it too.
 - `SlotKeepsNewest`: no handoff loses the newest frame the reader has read.
 - `ReaderWaitsForAdmission`: the reader holds a decoded frame only while it owns the slot, so it never reads ahead of the main loop.
-- `SlowReaderKeepsConnection`, under the back-pressure rule the BEAM has today (#4695).
+- `SlowReaderKeepsConnection`, under the back-pressure rule of #4695 (`SlowReaderIsBackPressure = TRUE`). The model does not tie a waiting reader to a full pipe: a stall is a separate fault in every slice.
 - `KeyframeAppliesFromEmpty`: a keyframe is published whatever the retained state holds.
 - `PublishIsWholeOrNothing`: the committed frame changes only when a whole validated frame is published or the connection starts again, so a stale, duplicate, wrong-generation or rejected frame changes nothing.
 
