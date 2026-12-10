@@ -34,6 +34,7 @@ jobs:
       release: ${{ steps.classify.outputs.release }}
       tla_models: ${{ steps.classify.outputs.tla_models }}
       rust_proofs: ${{ steps.classify.outputs.rust_proofs }}
+      rust_proofs_aeneas_part: ${{ steps.classify.outputs.rust_proofs_aeneas_part }}
       rust_fuzz: ${{ steps.classify.outputs.rust_fuzz }}
       rust: ${{ steps.classify.outputs.rust }}
       rust_only: ${{ steps.classify.outputs.rust_only }}
@@ -216,6 +217,17 @@ jobs:
                       patterns += [line.strip() for line in handle if line.strip() and not line.lstrip().startswith("#")]
               return patterns
 
+          # What the Aeneas job has to check. The state crate (rust/minga-model) is translated and proved apart from the wire crate, which takes most of the job's time. So when every changed path that selects the proofs is a state-crate source listed in rust/proofs/aeneas/sources.txt, the job checks only the state crate's proofs ("model"). Anything else, such as a change to the proofs, the tools or the wire crate, checks everything ("all").
+          def aeneas_part(paths):
+              if paths is None:
+                  return "all"
+              sources = proof_sources()
+              state_only = [pattern for pattern in sources if pattern.startswith("rust/minga-model/")]
+              selecting = [path for path in paths if affected([path], RUST_PROOFS + sources)]
+              if state_only and selecting and all(affected([path], state_only) for path in selecting):
+                  return "model"
+              return "all"
+
           # The wire crate's fuzz target (rust/proofs/fuzz), the crate it fuzzes, and the fixtures its seed corpus is built from.
           RUST_FUZZ = [
               ".github/workflows/ci.yml", "rust/minga-wire/**", "rust/proofs/fuzz/**", "rust/proofs/check", "rust/proofs/tools.env",
@@ -305,6 +317,7 @@ jobs:
           else:
               tla = " ".join(name for name, patterns in models.items() if affected(changed, patterns))
           decisions["tla_models"] = tla
+          decisions["rust_proofs_aeneas_part"] = aeneas_part(changed)
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as github_output:
               for name, required in decisions.items():
@@ -1290,7 +1303,7 @@ jobs:
       - name: Format-check, lint and test the trial crates
         run: rust/proofs/check tests
 
-      # The Aeneas Lean library at the pinned revision, built: about three minutes of every cold run. Mathlib (several gigabytes) still comes from its own download cache, and the proofs under MingaProofs are rebuilt from the fresh translation every time.
+      # The Aeneas Lean library at the pinned revision, built: about three minutes of every cold run. Mathlib (several gigabytes) still comes from its own download cache, and the proofs under MingaProofs and MingaModelProofs are rebuilt from the fresh translation every time.
       - *linux-deps-platform
       - name: Restore the built Aeneas Lean library
         id: aeneas-lean
@@ -1299,8 +1312,11 @@ jobs:
           path: rust/proofs/aeneas/lean/.lake/packages/aeneas
           key: aeneas-lean-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
 
-      - name: Translate minga-wire and the trial crate to Lean and check the Lean proofs
-        run: rust/proofs/check aeneas
+      # `all` translates minga-wire, minga-model and the trial crate; `model` translates minga-model alone, for a pull request that changes only the state crate (see `aeneas_part` in the classifier).
+      - name: Translate the Rust to Lean and check the Lean proofs
+        env:
+          AENEAS_PART: ${{ needs.changes.outputs.rust_proofs_aeneas_part }}
+        run: rust/proofs/check aeneas "${AENEAS_PART:-all}"
 
       - name: Save the built Aeneas Lean library
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'

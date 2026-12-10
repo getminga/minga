@@ -6,3 +6,7 @@ aeneas/lean/MingaProofs/Trial/
 aeneas/lean/MingaProofs/Wire/Types.lean
 aeneas/lean/MingaProofs/Wire/Funs.lean
 aeneas/lean/MingaProofs/Wire/*_Template.lean
+# The same for minga-model. FunsExternal.lean and TypesExternal.lean beside them are hand-written and committed.
+aeneas/lean/MingaModelProofs/Model/Types.lean
+aeneas/lean/MingaModelProofs/Model/Funs.lean
+aeneas/lean/MingaModelProofs/Model/*_Template.lean

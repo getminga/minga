@@ -1,6 +1,18 @@
 # The Rust these proofs are checked against. A pull request that changes a file here cannot also change rust/proofs/aeneas.
 # The wire crate: `rust/proofs/check aeneas` translates it, and the proofs in lean/MingaProofs/Wire*.lean are about that translation.
 rust/minga-wire/src/*.rs
+# The state crate: `rust/proofs/check aeneas` translates the files below, and the proofs in lean/MingaModelProofs are about that translation. The pure rules, then the files the frame rules and their types come from. A change only to these runs `rust/proofs/check aeneas model`, which leaves the wire crate alone (the classifier in .github/workflows/ci.yml reads the `rust/minga-model/` lines here for that).
+rust/minga-model/src/pure/*.rs
+# The crate root, which decides what the paths in model.charon name.
+rust/minga-model/src/lib.rs
+rust/minga-model/src/frame.rs
+rust/minga-model/src/model.rs
+rust/minga-model/src/window.rs
+rust/minga-model/src/store.rs
+rust/minga-model/src/semantics.rs
+rust/minga-model/src/conversation.rs
 # The trial crates from #5399, which live inside this unit.
 rust/proofs/aeneas/trial/src/*.rs
 rust/proofs/aeneas/imbl_trial/src/*.rs
+# The test that the state crate's splice returns the same items on `imbl::Vector` as on `Vec`.
+rust/proofs/aeneas/model_imbl/src/*.rs
