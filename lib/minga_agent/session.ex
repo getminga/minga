@@ -10906,13 +10906,24 @@ defmodule MingaAgent.Session do
       {:error, reason} ->
         %{state | queued_model_selection: nil}
         |> append_system_message(
-          "Could not switch to #{selection.route.display_name}: #{Redaction.format_error(reason)}",
+          "#{queued_change_failure(state.model_selection, selection)}: #{Redaction.format_error(reason)}",
           :error
         )
         |> notify_messages_changed()
         |> publish_connection()
     end
   end
+
+  # A change that keeps the route only changes the thinking level, so it does not claim a model switch.
+  @spec queued_change_failure(ModelSelection.t() | nil, ModelSelection.t()) :: String.t()
+  defp queued_change_failure(
+         %ModelSelection{route: route},
+         %ModelSelection{route: route} = selection
+       ),
+       do: "Could not change thinking to #{selection.policy.reasoning.effort}"
+
+  defp queued_change_failure(_current, selection),
+    do: "Could not switch to #{selection.route.display_name}"
 
   # pi's `_getThinkingLevelForModelSwitch`: the model's own level, then the default, then the
   # level in use, limited to what the model supports.

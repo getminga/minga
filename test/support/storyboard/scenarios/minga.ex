@@ -105,10 +105,24 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   defp conversation?(%Model{conversation: %{status: status}} = model, turn) do
     Model.open?(model, :agent_chat) and not match?(%{surface: :queue}, model.focus) and
       not Model.open?(model, :subagent_peek) and
-      status == :stopped == (turn == :stopped)
+      status == :stopped == (turn == :stopped) and not model_change_waiting?(model)
   end
 
   defp conversation?(%Model{}, _turn), do: false
+
+  @spec model_change_waiting?(Model.t()) :: boolean()
+  defp model_change_waiting?(%Model{ui: %{agent_chat: %{pending_model_change: label}}}),
+    do: is_binary(label) and label != ""
+
+  defp model_change_waiting?(%Model{}), do: false
+
+  @spec conversation_with_model_change?(Model.t()) :: boolean()
+  defp conversation_with_model_change?(%Model{conversation: %{status: status}} = model) do
+    Model.open?(model, :agent_chat) and not match?(%{surface: :queue}, model.focus) and
+      status != :stopped and model_change_waiting?(model)
+  end
+
+  defp conversation_with_model_change?(%Model{}), do: false
 
   @spec mention_open?(Model.t()) :: boolean()
   defp mention_open?(%Model{ui: %{agent_chat: %{prompt_completion: %{type: :mention}}}}), do: true
@@ -1303,6 +1317,30 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             {"↩", "continue"},
             {"i", "insert"}
           ])
+      ),
+      Entry.built("minga.conversation.model_change",
+        start: [
+          conversation: [
+            prompt: "Show the plan limit and when it resets instead of \"rate limited\".",
+            open?: true,
+            thinking_change: "high"
+          ]
+        ],
+        reach: "esc i",
+        recognize: &conversation_with_model_change?/1,
+        checks: [
+          Check.new(
+            "the header keeps the model in use and names the next request's change",
+            fn model ->
+              chat = model.ui.agent_chat
+              assert chat.status in [:thinking, :tool_executing]
+              header = {chat.model_name, chat.thinking_level, chat.pending_model_change}
+              expected = {"openai:Test Model", "default", "Next request: thinking high"}
+              assert header == expected, "header was #{inspect(header)}"
+              model
+            end
+          )
+        ]
       ),
       Entry.built(
         "minga.queue",
