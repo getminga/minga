@@ -1252,7 +1252,7 @@ defmodule MingaEditor.Commands.Movement do
     line_count = Buffer.line_count(state.workspace.buffers.active)
     gutter_w = gutter_width(state.workspace.buffers.active, line_count)
 
-    max(content_w - gutter_w, 1)
+    Layout.text_width(state, Windows.active_struct(state.workspace.windows), content_w, gutter_w)
   end
 
   @spec gutter_width(pid(), non_neg_integer()) :: non_neg_integer()

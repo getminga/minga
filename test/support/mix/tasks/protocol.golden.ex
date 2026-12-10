@@ -4,7 +4,7 @@ defmodule Mix.Tasks.Protocol.Golden do
 
   `manifest.json` encodes fixture editor state with the production GUI adapter encoders and records, per fixture, the payload bytes and the field values the generated decoders must produce. It is consumed by the Go and Rust cross-language golden tests (`go/internal/protocol/golden_cross_lang_test.go` and `rust/minga-wire/src/golden_tests.rs`), which decode each payload with their schema-generated decoder and compare it field-by-field. Together they make payload drift between the Elixir encoders and the generated decoders a CI failure.
 
-  `beam_to_frontend.json` and `frontend_to_beam.json` hold whole-message fixtures for every message a frontend decodes or encodes by hand (`Minga.Test.ProtocolGolden.Messages`): the bytes the BEAM's encoder wrote or its decoder reads, and the values a hand-written decoder or encoder must agree with.
+  `beam_to_frontend.json` holds whole-message fixtures for every message the BEAM sends, and `frontend_to_beam.json` for every message a frontend encodes by hand (`Minga.Test.ProtocolGolden.Messages`): the bytes the BEAM's encoder wrote or its decoder reads, and the values a decoder or encoder must agree with.
 
   This task lives under `test/support` because its fixtures do: it is compiled
   only under `MIX_ENV=test`, so the test-support dependency is structural

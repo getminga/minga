@@ -264,13 +264,8 @@ defmodule MingaEditor.Commands.Agent do
   @spec submit_prompt(state(), Panel.t(), boolean(), pid() | nil) :: state()
   defp submit_prompt(state, _panel, true, _session), do: state
 
-  defp submit_prompt(state, panel, false, nil) do
-    if model_configured?(panel.model_name) do
-      NoticeWorkflow.publish(state, "No agent session, try closing and reopening the panel")
-    else
-      NoticeWorkflow.publish(state, no_model_status())
-    end
-  end
+  defp submit_prompt(state, _panel, false, nil),
+    do: NoticeWorkflow.publish(state, unbound_prompt_status(state.workspace.agent_ui))
 
   defp submit_prompt(state, _panel, false, _session) do
     text = pressed_text(state)
@@ -1075,6 +1070,23 @@ defmodule MingaEditor.Commands.Agent do
 
   defp connection_prompt_readiness(%ConnectionSnapshot{}, _, _), do: :starting
 
+  # Why a draft with no Session behind it stays in the composer. A starting tab is told to wait, even
+  # without a configured model, because the Session reports its model once it starts (#3641), as
+  # `awaiting_session_model?/2` says. A failed start names its cause, and a tab with no start says the
+  # session is unavailable or, without a model, how to configure one.
+  @spec unbound_prompt_status(UIState.t()) :: String.t()
+  defp unbound_prompt_status(%UIState{chat_lifecycle: :starting}), do: agent_starting_status()
+
+  defp unbound_prompt_status(%UIState{panel: panel, chat_lifecycle: lifecycle}) do
+    if model_configured?(panel.model_name),
+      do: unbound_lifecycle_status(lifecycle),
+      else: no_model_status()
+  end
+
+  @spec unbound_lifecycle_status(UIState.chat_lifecycle()) :: String.t()
+  defp unbound_lifecycle_status({:failed, failure}), do: start_failed_status(failure)
+  defp unbound_lifecycle_status(_lifecycle), do: session_unavailable_status()
+
   @spec model_configured?(String.t()) :: boolean()
   defp model_configured?(model) when model in ["", "unknown"], do: false
   defp model_configured?(model), do: model != AgentConfig.unconfigured_model()
@@ -1091,17 +1103,14 @@ defmodule MingaEditor.Commands.Agent do
 
   defp prompt_readiness_submit_status(:starting), do: {:blocked, provider_starting_status()}
 
-  defp prompt_readiness_submit_status(:unavailable) do
-    {:blocked, "Agent session unavailable. Your prompt was preserved."}
-  end
+  defp prompt_readiness_submit_status(:unavailable), do: {:blocked, session_unavailable_status()}
 
   defp prompt_readiness_submit_status({:startup_failed, error}) do
     {:blocked, provider_startup_failed_status(error)}
   end
 
-  defp prompt_readiness_submit_status({:start_failed, failure}) do
-    {:blocked, "#{failure.message} Your prompt was preserved."}
-  end
+  defp prompt_readiness_submit_status({:start_failed, failure}),
+    do: {:blocked, start_failed_status(failure)}
 
   @spec no_model_status() :: String.t()
   defp no_model_status do
@@ -1116,6 +1125,16 @@ defmodule MingaEditor.Commands.Agent do
   @spec credentials_pending_status() :: String.t()
   defp credentials_pending_status,
     do: "Checking hosted provider credentials. Your prompt was preserved."
+
+  @spec session_unavailable_status() :: String.t()
+  defp session_unavailable_status, do: "Agent session unavailable. Your prompt was preserved."
+
+  @spec start_failed_status(MingaEditor.Agent.StartFailure.t()) :: String.t()
+  defp start_failed_status(failure), do: "#{failure.message} Your prompt was preserved."
+
+  @spec agent_starting_status() :: String.t()
+  defp agent_starting_status,
+    do: "The Agent is still starting. Your prompt was preserved; send it again once it is ready."
 
   @spec provider_starting_status() :: String.t()
   defp provider_starting_status do
@@ -1405,10 +1424,7 @@ defmodule MingaEditor.Commands.Agent do
         state
 
       MingaEditor.State.Conversations.session(state) == nil ->
-        NoticeWorkflow.publish(
-          state,
-          "No agent session, try closing and reopening the panel"
-        )
+        NoticeWorkflow.publish(state, unbound_prompt_status(state.workspace.agent_ui))
 
       working?(state) ->
         case {SlashCommand.indented_credential_command?(text), SlashCommand.slash_command?(text)} do

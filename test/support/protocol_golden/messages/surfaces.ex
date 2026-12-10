@@ -1,0 +1,1509 @@
+defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
+  @moduledoc """
+  Message golden fixtures for the schema-generated `beam_to_frontend` opcodes whose schema entry describes the whole payload (#5508): completion, the picker, the gutter and its separator, Git status, search state, surface layout, focus owner, the drawers, the agent queue, subagent peek, the act menu and Review.
+
+  `Minga.Test.ProtocolGolden` covers these opcodes as payload units with the framing stripped. These fixtures are the whole commands, in their populated form, as the production encoder writes them, described with the schema through `Minga.Test.ProtocolGolden.Schema`, so the expected values use the names a generated decoder reads.
+
+  `gui_cursorline` (0x7A) has no fixture: the BEAM never sends it (`WindowEncoder` keeps the cursorline in a `gui_window_content` section), so there are no encoder bytes to record.
+  """
+
+  import Minga.Test.ProtocolGolden.Wire
+
+  alias Minga.Frontend.Adapter.GUI.ActMenuEncoder
+  alias Minga.Frontend.Adapter.GUI.AgentQueueEncoder
+  alias Minga.Frontend.Adapter.GUI.Caches
+  alias Minga.Frontend.Adapter.GUI.CompletionEncoder
+  alias Minga.Frontend.Adapter.GUI.DiagnosticsDrawerEncoder
+  alias Minga.Frontend.Adapter.GUI.FocusOwnerEncoder
+  alias Minga.Frontend.Adapter.GUI.GitStatusEncoder
+  alias Minga.Frontend.Adapter.GUI.GutterSeparatorEncoder
+  alias Minga.Frontend.Adapter.GUI.OutputDrawerEncoder
+  alias Minga.Frontend.Adapter.GUI.PickerEncoder
+  alias Minga.Frontend.Adapter.GUI.QuickfixDrawerEncoder
+  alias Minga.Frontend.Adapter.GUI.SearchStateEncoder
+  alias Minga.Frontend.Adapter.GUI.SubagentPeekEncoder
+  alias Minga.Frontend.Adapter.GUI.SurfaceLayoutEncoder
+  alias Minga.Frontend.Adapter.GUI.TaskReviewEncoder
+  alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
+  alias Minga.Frontend.Adapter.GUI.WindowEncoder
+  alias Minga.RenderModel.UI.ActMenu
+  alias Minga.RenderModel.UI.ActMenu.Row, as: ActMenuRow
+  alias Minga.RenderModel.UI.Completion
+  alias Minga.RenderModel.UI.DiagnosticsDrawer
+  alias Minga.RenderModel.UI.EmptyList
+  alias Minga.RenderModel.UI.EmptyList.Action
+  alias Minga.RenderModel.UI.FocusOwner
+  alias Minga.RenderModel.UI.GutterSeparator
+  alias Minga.RenderModel.UI.OutputDrawer
+  alias Minga.RenderModel.UI.Picker
+  alias Minga.RenderModel.UI.QuickfixDrawer
+  alias Minga.RenderModel.UI.Queue
+  alias Minga.RenderModel.UI.SearchState
+  alias Minga.RenderModel.UI.SubagentPeek
+  alias Minga.RenderModel.UI.TaskReview
+  alias Minga.RenderModel.UI.TasksDrawer
+  alias Minga.RenderModel.Window, as: RenderWindow
+  alias Minga.RenderModel.Window.Gutter
+  alias Minga.RenderModel.Window.GutterEntry
+  alias Minga.Test.ProtocolGolden.Messages
+  alias Minga.Test.ProtocolGolden.Schema
+  alias MingaEditor.RenderModel.UI.GitStatusBuilder
+
+  @invalid_utf8 <<"bad ", 0xFF, 0xFE, " text ", 0xC0>>
+
+  # Design-token state bytes (`Minga.Design.Tokens.state_wire/1`).
+  @working 1
+  @needs_you 2
+  @failed 5
+  @done 6
+
+  @spec fixtures() :: [Messages.fixture()]
+  def fixtures do
+    completion_fixtures() ++
+      picker_fixtures() ++
+      gutter_separator_fixtures() ++
+      gutter_fixtures() ++
+      git_status_fixtures() ++
+      search_state_fixtures() ++
+      surface_layout_fixtures() ++
+      focus_owner_fixtures() ++
+      tasks_drawer_fixtures() ++
+      agent_queue_fixtures() ++
+      subagent_peek_fixtures() ++
+      act_menu_fixtures() ++
+      diagnostics_drawer_fixtures() ++
+      output_drawer_fixtures() ++
+      quickfix_drawer_fixtures() ++
+      task_review_fixtures()
+  end
+
+  @spec encoded({binary() | nil, Caches.t()}) :: binary()
+  defp encoded({bytes, _caches}) when is_binary(bytes), do: bytes
+
+  defp blank_empty, do: %{glyph: "", title: "", why: "", selected: 0, actions: []}
+
+  defp next_action,
+    do: %Action{id: "open_file", key: "SPC f f", label: "Open a file"}
+
+  defp empty_list do
+    %EmptyList{
+      glyph: "○",
+      title: "Nothing here.",
+      why: "Nothing matched “λ”.",
+      actions: [next_action()],
+      selected: 0
+    }
+  end
+
+  defp empty_value(%EmptyList{} = e) do
+    %{
+      glyph: e.glyph,
+      title: e.title,
+      why: e.why,
+      selected: e.selected,
+      actions: for(a <- e.actions, do: %{id: a.id, key: a.key, label: a.label})
+    }
+  end
+
+  # ── gui_completion ────────────────────────────────────────────────────────
+
+  @completion_kinds %{function: 1, variable: 3, module: 5}
+
+  defp completion_fixtures do
+    items = [
+      %Completion.Item{
+        id: "foo-id",
+        source: "lsp",
+        kind: :function,
+        label: "foo",
+        detail: "foo(arg)",
+        match_ranges: [%{start: 0, length: 2}, %{start: 3, length: 1}]
+      },
+      %Completion.Item{
+        id: "café-λ",
+        source: "buffer",
+        kind: :variable,
+        label: "café→λ",
+        detail: @invalid_utf8
+      },
+      %Completion.Item{id: "", source: "", kind: :module, label: "Baz", detail: ""}
+    ]
+
+    cases = [
+      {"hidden", %Completion{visible?: false}},
+      {"typical",
+       %Completion{
+         visible?: true,
+         generation: 0xFFFF_FFFF,
+         cursor_row: 0xFFFF,
+         cursor_col: 7,
+         selected_offset: 1,
+         selected_item_id: "café-λ",
+         items: items,
+         total_count: 0xFFFF_FFFF,
+         matched_count: 3,
+         incomplete?: true
+       }},
+      {"empty_items", %Completion{visible?: true, generation: 9, cursor_row: 1, cursor_col: 2}}
+    ]
+
+    for {label, model} <- cases do
+      value =
+        case model.visible? do
+          false ->
+            %{visible: 0}
+
+          true ->
+            %{
+              visible: 1,
+              cursor_row: model.cursor_row,
+              cursor_col: model.cursor_col,
+              selected_offset: model.selected_offset,
+              items:
+                for i <- model.items do
+                  %{
+                    kind: Map.fetch!(@completion_kinds, i.kind),
+                    label: i.label,
+                    detail: i.detail,
+                    id: i.id,
+                    source: i.source,
+                    match_ranges: i.match_ranges
+                  }
+                end,
+              selected_item_id: model.selected_item_id,
+              total_count: model.total_count,
+              matched_count: model.matched_count,
+              incomplete: if(model.incomplete?, do: 1, else: 0),
+              generation: model.generation
+            }
+        end
+
+      Messages.inbound(
+        "gui_completion",
+        label,
+        CompletionEncoder.encode_command(model),
+        Schema.command_fields("gui_completion", value)
+      )
+    end
+  end
+
+  # ── gui_picker ────────────────────────────────────────────────────────────
+
+  defp picker_fixtures do
+    items = [
+      %{
+        icon_color: 0xAABBCC,
+        flags: 10,
+        label: "file.ex",
+        description: "lib",
+        annotation: "★ favorite",
+        match_positions: [1, 4],
+        activation_id: 23,
+        status: "Ready · 82%",
+        status_tone: :warn,
+        group: "ChatGPT",
+        subgroup: "λ"
+      },
+      %{
+        icon_color: 0,
+        flags: 0,
+        label: @invalid_utf8,
+        description: "",
+        annotation: "",
+        match_positions: Enum.to_list(0..254),
+        activation_id: 0xFFFF_FFFF,
+        status: "",
+        status_tone: :none,
+        group: "",
+        subgroup: ""
+      }
+    ]
+
+    keys = [
+      %{codepoint: ?j, modifiers: 0x02, preview: :next},
+      %{codepoint: ?k, modifiers: 0x02, preview: :previous},
+      %{codepoint: 27, modifiers: 0, preview: :none}
+    ]
+
+    base = %Picker{
+      visible?: true,
+      title: "Files",
+      query: "λ-query",
+      query_generation: 7,
+      acknowledged_query_edit_seq: 11,
+      selected_index: 1,
+      filtered_count: 2,
+      total_count: 100,
+      has_preview?: true,
+      activation_generation: 5,
+      list_revision: 42,
+      items: items,
+      keys: keys,
+      mode_prefix: ">",
+      load_status: :ready,
+      enter_selects?: true
+    }
+
+    cases = [
+      {"hidden", %Picker{visible?: false}},
+      {"typical", base},
+      {"empty_state_and_error",
+       %{
+         base
+         | items: [],
+           keys: [],
+           load_status: {:error, "boom λ"},
+           empty: empty_list(),
+           list_keys?: true,
+           hints: [{"↩", "open"}],
+           enter_selects?: false
+       }},
+      {"switcher_hints",
+       %{
+         base
+         | presentation: :switcher,
+           has_preview?: false,
+           load_status: :loading,
+           hints: [{"↩", "open"}, {"⌃J ⌃K", "move"}, {"esc", "close"}]
+       }}
+    ]
+
+    for {label, model} <- cases do
+      Messages.inbound(
+        "gui_picker",
+        label,
+        picker_bytes(model),
+        sections(32, picker_sections(model))
+      )
+    end
+  end
+
+  # encode_command/1 ends with the picker's gui_picker_preview command; the fixture is the picker alone. With no preview lines that command is `0x7D, 0`.
+  defp picker_bytes(%Picker{} = model) do
+    full = PickerEncoder.encode_command(%{model | preview_lines: nil})
+    size = byte_size(full) - 2
+    <<picker::binary-size(^size), 0x7D, 0>> = full
+    picker
+  end
+
+  @tones %{none: 0, ready: 1, warn: 2, error: 3, checking: 4, neutral: 5}
+  @previews %{none: 0, next: 1, previous: 2}
+
+  defp picker_sections(%Picker{visible?: false}), do: []
+
+  defp picker_sections(%Picker{} = m) do
+    switcher_hints? = m.presentation == :switcher and m.empty == nil
+    hints = for {keys, word} <- m.hints, do: %{keys: keys, word: word}
+
+    load_status =
+      case m.load_status do
+        :ready -> %{status: 0}
+        :loading -> %{status: 1}
+        {:error, message} -> %{status: 2, message: message}
+      end
+
+    [
+      Schema.section_entry("gui_picker", "header", %{
+        visible: 1,
+        selected_index: m.selected_index,
+        filtered_count: m.filtered_count,
+        total_count: m.total_count,
+        has_preview: if(m.has_preview?, do: 1, else: 0),
+        title: m.title,
+        activation_generation: m.activation_generation,
+        list_revision: m.list_revision,
+        presentation: if(m.presentation == :switcher, do: 1, else: 0)
+      }),
+      Schema.section_entry("gui_picker", "query", %{
+        text: m.query,
+        generation: m.query_generation,
+        acknowledged_edit_seq: m.acknowledged_query_edit_seq
+      }),
+      Schema.section_entry(
+        "gui_picker",
+        "items",
+        for(i <- m.items, do: %{i | status_tone: Map.fetch!(@tones, i.status_tone)})
+      ),
+      Schema.section_entry("gui_picker", "mode_prefix", %{text: m.mode_prefix}),
+      Schema.section_entry("gui_picker", "load_status", load_status)
+    ] ++
+      if(m.empty,
+        do: [
+          Schema.section_entry("gui_picker", "empty", %{
+            empty: empty_value(m.empty),
+            list_keys: if(m.list_keys?, do: 1, else: 0),
+            hints: hints
+          })
+        ],
+        else: []
+      ) ++
+      [
+        Schema.section_entry(
+          "gui_picker",
+          "keys",
+          for(k <- m.keys, do: %{k | preview: Map.fetch!(@previews, k.preview)})
+        ),
+        Schema.section_entry("gui_picker", "enter_selection", %{
+          selects: if(m.enter_selects?, do: 1, else: 0)
+        })
+      ] ++
+      if(switcher_hints?, do: [Schema.section_entry("gui_picker", "hints", hints)], else: [])
+  end
+
+  # ── gui_gutter_sep ────────────────────────────────────────────────────────
+
+  defp gutter_separator_fixtures do
+    for {label, col, color} <- [{"typical", 6, 0x3E4451}, {"max", 0xFFFF, 0xFFFFFF}] do
+      Messages.inbound(
+        "gui_gutter_sep",
+        label,
+        encoded(
+          GutterSeparatorEncoder.encode(
+            %GutterSeparator{col: col, color_rgb: color},
+            Caches.new()
+          )
+        ),
+        Schema.command_fields("gui_gutter_sep", %{col: col, bg: color})
+      )
+    end
+  end
+
+  # ── gui_gutter ────────────────────────────────────────────────────────────
+
+  @display_types %{normal: 0, fold_start: 1, fold_continuation: 2, wrap_continuation: 3}
+  @sign_types %{none: 0, git_added: 1, git_modified: 2, git_deleted: 3, annotation: 8}
+
+  defp gutter_fixtures do
+    entries = [
+      %GutterEntry{buf_line: 0, display_type: :normal, sign_type: :git_added},
+      %GutterEntry{
+        buf_line: 1,
+        display_type: :fold_start,
+        sign_type: :git_modified,
+        fold_end_line: 9
+      },
+      %GutterEntry{buf_line: 9, display_type: :fold_continuation, sign_type: :git_deleted},
+      %GutterEntry{buf_line: 10, display_type: :wrap_continuation, sign_type: :none},
+      %GutterEntry{
+        buf_line: 0xFFFF_FFFE,
+        display_type: :normal,
+        sign_type: :annotation,
+        sign_fg: 0xE06C75,
+        sign_text: "λ"
+      }
+    ]
+
+    gutter = %Gutter{
+      window_id: 3,
+      content_row: 2,
+      content_col: 0,
+      content_height: 24,
+      is_active: true,
+      content_width: 6,
+      cursor_line: 7,
+      line_number_style: :relative,
+      line_number_width: 4,
+      sign_col_width: 2,
+      entries: entries,
+      cursor_diagnostic: "undefined function café/0",
+      diagnostic_overview: {9, [{0, :error}, {5, :warning}, {7, :info}, {12, :hint}]},
+      review_marks: %{10 => :removed, 0xFFFF_FFFF_FFFF_FFFF => :added}
+    }
+
+    regions = [
+      {:text, 4, {1, 0}, 3},
+      {:gap, 4, {5, 2}},
+      {:kept, {6, 0}, 6},
+      {:you, {7, 1}, 8},
+      {:shared, {9, 0}, 9}
+    ]
+
+    resident = %{
+      gutter
+      | entries: %Gutter.ResidentRows{
+          content_epoch: 0xFFFF_FFFF,
+          line_count: 1200,
+          overrides: Enum.take(entries, 2)
+        },
+        cursor_diagnostic: nil,
+        review_marks: %{}
+    }
+
+    cases = [
+      {"windowed_snapshot", gutter, {:snapshot, 3, regions, %{4 => "Task λ", 2 => "Task 2"}},
+       {:snapshot, 9, elem(gutter.diagnostic_overview, 1)}},
+      {"resident_patch", resident,
+       {:patch, 3, 4, [{:text, 5, {2, 0}, 2}], [{:gap, 4, {5, 2}}], {:replace, %{}}},
+       {:retain, 9}},
+      {"resident_retain", %{resident | diagnostic_overview: nil}, {:retain, 4}, :absent}
+    ]
+
+    for {label, g, authorship, overview} <- cases do
+      window = %RenderWindow{
+        window_id: 3,
+        content_kind: :buffer,
+        rect: {2, 0, 80, 24},
+        rows: [],
+        cursor_row: 0,
+        cursor_col: 0,
+        cursor_shape: :block,
+        gutter: g
+      }
+
+      {commands, _metrics} =
+        WindowEncoder.encode_frame_metadata_with_metrics(window, false, authorship, overview)
+
+      [command] = Enum.filter(commands, &match?(<<0x7B, _::binary>>, &1))
+
+      Messages.inbound(
+        "gui_gutter",
+        label,
+        command,
+        sections(16, gutter_sections(g, authorship, overview))
+      )
+    end
+  end
+
+  defp gutter_sections(%Gutter{} = g, authorship, overview) do
+    [
+      Schema.section_entry("gui_gutter", "window", %{
+        window_id: g.window_id,
+        content_row: g.content_row,
+        content_col: g.content_col,
+        content_height: g.content_height,
+        is_active: if(g.is_active, do: 1, else: 0),
+        content_width: g.content_width
+      }),
+      Schema.section_entry("gui_gutter", "config", %{
+        cursor_line: g.cursor_line,
+        line_number_style:
+          Map.fetch!(%{hybrid: 0, absolute: 1, relative: 2, none: 3}, g.line_number_style),
+        line_number_width: g.line_number_width,
+        sign_col_width: g.sign_col_width
+      })
+    ] ++
+      gutter_entry_sections(g.entries) ++
+      authorship_sections(authorship) ++
+      if(g.cursor_diagnostic,
+        do: [
+          Schema.section_entry("gui_gutter", "cursor_diagnostic", %{message: g.cursor_diagnostic})
+        ],
+        else: []
+      ) ++
+      overview_sections(overview) ++
+      if(map_size(g.review_marks) > 0,
+        do: [
+          Schema.section_entry(
+            "gui_gutter",
+            "review_marks",
+            for(
+              {id, kind} <- Enum.sort(g.review_marks),
+              do: %{row_id: id, kind: if(kind == :removed, do: 1, else: 2)}
+            )
+          )
+        ],
+        else: []
+      )
+  end
+
+  defp gutter_entry_sections(%Gutter.ResidentRows{} = rows) do
+    [
+      Schema.section_entry("gui_gutter", "resident", %{
+        content_epoch: rows.content_epoch,
+        line_count: rows.line_count,
+        retain_overrides: 0
+      }),
+      Schema.section_entry(
+        "gui_gutter",
+        "resident_overrides",
+        Enum.map(rows.overrides, &gutter_entry/1)
+      )
+    ]
+  end
+
+  defp gutter_entry_sections(entries),
+    do: [Schema.section_entry("gui_gutter", "entries", Enum.map(entries, &gutter_entry/1))]
+
+  defp gutter_entry(%GutterEntry{} = e) do
+    base = %{
+      buf_line: e.buf_line,
+      display_type: Map.fetch!(@display_types, e.display_type),
+      sign_type: Map.fetch!(@sign_types, e.sign_type),
+      fold_end_line: e.fold_end_line
+    }
+
+    case e.sign_type do
+      :annotation -> Map.merge(base, %{sign_fg: e.sign_fg, sign_text: e.sign_text})
+      _ -> base
+    end
+  end
+
+  defp authorship_sections(:absent), do: []
+
+  defp authorship_sections({:snapshot, revision, regions, labels}) do
+    [
+      Schema.section_entry("gui_gutter", "authorship", %{
+        kind: 0,
+        base_revision: 0,
+        revision: revision
+      }),
+      Schema.section_entry("gui_gutter", "authorship_added", Enum.map(regions, &region/1))
+    ] ++ label_sections(labels)
+  end
+
+  defp authorship_sections({:retain, revision}),
+    do: [
+      Schema.section_entry("gui_gutter", "authorship", %{
+        kind: 1,
+        base_revision: revision,
+        revision: revision
+      })
+    ]
+
+  defp authorship_sections({:patch, base, revision, added, removed, {:replace, labels}}) do
+    [
+      Schema.section_entry("gui_gutter", "authorship", %{
+        kind: 2,
+        base_revision: base,
+        revision: revision
+      }),
+      Schema.section_entry("gui_gutter", "authorship_added", Enum.map(added, &region/1)),
+      Schema.section_entry("gui_gutter", "authorship_removed", Enum.map(removed, &region/1)),
+      Schema.section_entry("gui_gutter", "authorship_labels", label_values(labels))
+    ]
+  end
+
+  defp label_sections(labels) when map_size(labels) == 0, do: []
+
+  defp label_sections(labels),
+    do: [Schema.section_entry("gui_gutter", "authorship_labels", label_values(labels))]
+
+  defp label_values(labels),
+    do: for({unit, label} <- Enum.sort(labels), do: %{unit: unit, label: label})
+
+  defp region({:text, unit, {line, column}, last}), do: region(0, unit, line, column, last)
+  defp region({:gap, unit, {line, column}}), do: region(1, unit, line, column, line)
+  defp region({:kept, {line, column}, last}), do: region(2, 0, line, column, last)
+  defp region({:you, {line, column}, last}), do: region(3, 0, line, column, last)
+  defp region({:shared, {line, column}, last}), do: region(4, 0, line, column, last)
+
+  defp region(role, unit, line, column, last),
+    do: %{role: role, unit: unit, first_line: line, first_column: column, last_line: last}
+
+  defp overview_sections(:absent), do: []
+
+  defp overview_sections({:retain, revision}),
+    do: [
+      Schema.section_entry("gui_gutter", "diagnostic_overview", %{revision: revision, retain: 1})
+    ]
+
+  defp overview_sections({:snapshot, revision, marks}) do
+    severities = %{error: 0, warning: 1, info: 2, hint: 3}
+
+    [
+      Schema.section_entry("gui_gutter", "diagnostic_overview", %{revision: revision, retain: 0}),
+      Schema.section_entry(
+        "gui_gutter",
+        "diagnostic_overview_marks",
+        for(
+          {line, severity} <- marks,
+          do: %{line: line, severity: Map.fetch!(severities, severity)}
+        )
+      )
+    ]
+  end
+
+  # ── gui_git_status ────────────────────────────────────────────────────────
+
+  defp git_status_fixtures do
+    entries = [
+      %{path: "lib/a.ex", status: :modified, staged: true},
+      %{path: "lib/λ.ex", status: :untracked, staged: false},
+      %{path: "lib/c.ex", status: :conflict, staged: false},
+      %{path: "lib/d.ex", status: :added, staged: false}
+    ]
+
+    normal =
+      GitStatusBuilder.build(
+        %{
+          id: 0x2_0000_002A,
+          commit_target_id: 0x3_0000_002A,
+          repo_state: :normal,
+          branch: "main",
+          ahead: 2,
+          behind: 1,
+          entries: entries,
+          entry_base_path: "/repo",
+          last_commit_message: "fix: λ café→",
+          stash_count: 5
+        },
+        true,
+        %{message: "Pull failed", level: :error, action: :pull_and_retry, id: 0x1_0000_002A}
+      )
+      |> then(&%{&1 | terminal_cursor: 3, terminal_collapsed: 8})
+
+    hash = &:erlang.phash2(&1, 0xFFFFFFFF)
+
+    Messages.inbound(
+      "gui_git_status",
+      "entries_and_toast",
+      encoded(GitStatusEncoder.encode(normal, Caches.new())),
+      Schema.command_fields("gui_git_status", %{
+        repo_state: 0,
+        syncing: 1,
+        ahead: 2,
+        behind: 1,
+        branch: "main",
+        entries: [
+          %{path_hash: hash.("lib/a.ex"), section: 0, status: 1, path: "lib/a.ex"},
+          %{path_hash: hash.("lib/λ.ex"), section: 2, status: 6, path: "lib/λ.ex"},
+          %{path_hash: hash.("lib/c.ex"), section: 3, status: 7, path: "lib/c.ex"},
+          %{path_hash: hash.("lib/d.ex"), section: 1, status: 2, path: "lib/d.ex"}
+        ],
+        toast: %{present: 1, level: 1, action: 1, message: "Pull failed", id: 0x1_0000_002A},
+        entry_base_path: "/repo",
+        last_commit_message: "fix: λ café→",
+        stash_count: 5,
+        terminal_cursor: 3,
+        terminal_collapsed: 8,
+        panel_id: 0x2_0000_002A,
+        commit_target_id: 0x3_0000_002A,
+        empty: blank_empty()
+      })
+    )
+    |> List.wrap()
+  end
+
+  # ── gui_search_state ──────────────────────────────────────────────────────
+
+  defp search_state_fixtures do
+    active = %SearchState{
+      active: true,
+      match_count: 0xFFFF_FFFF,
+      current_index: 3,
+      query: "café λ",
+      session_id: 7,
+      acknowledged_edit_seq: 4,
+      replace_mode: true,
+      case_sensitive: true,
+      whole_word: true,
+      regex: true,
+      status: :rebuilding
+    }
+
+    for {label, model, value} <- [
+          {"inactive", %SearchState{active: false},
+           %{
+             active: 0,
+             match_count: 0,
+             current_index: 0,
+             # Searches are case-sensitive by default.
+             flags: 0x02,
+             query: "",
+             session_id: 0,
+             acknowledged_edit_seq: 0,
+             status: 0
+           }},
+          {"every_flag", active,
+           %{
+             active: 1,
+             match_count: 0xFFFF_FFFF,
+             current_index: 3,
+             flags: 0x0F,
+             query: "café λ",
+             session_id: 7,
+             acknowledged_edit_seq: 4,
+             status: 2
+           }}
+        ] do
+      Messages.inbound(
+        "gui_search_state",
+        label,
+        encoded(SearchStateEncoder.encode(model, Caches.new())),
+        Schema.command_fields("gui_search_state", value)
+      )
+    end
+  end
+
+  # ── gui_surface_layout ────────────────────────────────────────────────────
+
+  defp surface_layout_fixtures do
+    placement = fn surface_id, {row, col, width, height}, z, hit_kind ->
+      %{
+        surface_id: surface_id,
+        rect: %{row: row, col: col, width: width, height: height},
+        z: z,
+        hit_kind: hit_kind
+      }
+    end
+
+    for {label, placements} <- [
+          {"empty", []},
+          {"typical",
+           [
+             placement.(1, {0, 0, 80, 24}, 0, 1),
+             placement.(7, {2, 4, 40, 10}, 5, 2),
+             placement.(0xFFFF, {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF}, 0xFFFF, 255)
+           ]}
+        ] do
+      Messages.inbound(
+        "gui_surface_layout",
+        label,
+        SurfaceLayoutEncoder.encode_command(placements),
+        sections(16, [Schema.section_entry("gui_surface_layout", "placements", placements)])
+      )
+    end
+  end
+
+  # ── gui_focus_owner ───────────────────────────────────────────────────────
+
+  defp focus_owner_fixtures do
+    for {label, surface, responder, surface_byte, responder_byte} <- [
+          {"picker_query", :picker, :picker_query, 8, 1},
+          {"quickfix", :quickfix, :editor_view, 19, 0}
+        ] do
+      owner = %FocusOwner{
+        responder: responder,
+        surface: surface,
+        window_id: 70_000,
+        generation: 0xFFFF_FFFF
+      }
+
+      Messages.inbound(
+        "gui_focus_owner",
+        label,
+        encoded(FocusOwnerEncoder.encode(owner, Caches.new())),
+        Schema.command_fields("gui_focus_owner", %{
+          responder: responder_byte,
+          surface: surface_byte,
+          window_id: 70_000,
+          generation: 0xFFFF_FFFF
+        })
+      )
+    end
+  end
+
+  # ── gui_tasks_drawer ──────────────────────────────────────────────────────
+
+  defp tasks_drawer_fixtures do
+    rows = [
+      %TasksDrawer.Row{
+        id: "t-1",
+        title: "Refactor λ parser",
+        depth: 0,
+        state: :needs_you,
+        words: "needs you",
+        age: "2m",
+        detail: ["Create lib/a.ex?", "café"],
+        actions: [{"y", "Approve once"}, {"n", "Reject"}],
+        approval_offer: 0xFFFF_FFFF_FFFF_FFFF,
+        selected?: true
+      },
+      %TasksDrawer.Row{
+        id: "t-2",
+        title: @invalid_utf8,
+        depth: 1,
+        last?: true,
+        state: :working,
+        words: "working",
+        age: "10s"
+      },
+      %TasksDrawer.Row{id: "t-3", title: "Stateless", depth: 2}
+    ]
+
+    shown = %TasksDrawer{
+      visible?: true,
+      focused?: true,
+      note: "Messages hidden · q returns",
+      counts: [{:working, 1}, {:needs_you, 1}, {:failed, 0xFFFF}, {:done, 2}],
+      rows: rows,
+      hints: [{"↩", "open"}, {"q", "close"}],
+      view: :diff,
+      view_title: "lib/a.ex",
+      view_lines: ["+defmodule A do", "+end"],
+      view_numbers: [1, 2],
+      view_offset: 1,
+      key_offer: 77,
+      prompt: "Create lib/a.ex?"
+    }
+
+    cases = [
+      {"hidden", TasksDrawer.hidden(),
+       %{
+         visible: 0,
+         focused: 0,
+         name: "",
+         title: "",
+         note: "",
+         counts: [],
+         hints: [],
+         rows: [],
+         view: 0,
+         view_title: "",
+         view_lines: [],
+         view_offset: 0,
+         prompt: "",
+         has_empty: 0,
+         empty: blank_empty(),
+         key_offer: 0
+       }},
+      {"rows_and_diff", shown,
+       %{
+         visible: 1,
+         focused: 1,
+         name: shown.name,
+         title: shown.title,
+         note: shown.note,
+         counts: [
+           %{state: @working, count: 1},
+           %{state: @needs_you, count: 1},
+           %{state: @failed, count: 0xFFFF},
+           %{state: @done, count: 2}
+         ],
+         hints: [%{key: "↩", label: "open"}, %{key: "q", label: "close"}],
+         rows: [
+           %{
+             id: "t-1",
+             depth: 0,
+             flags: 0x02,
+             state: @needs_you,
+             title: "Refactor λ parser",
+             words: "needs you",
+             age: "2m",
+             detail: [%{text: "Create lib/a.ex?", number: 0}, %{text: "café", number: 0}],
+             actions: [%{key: "y", label: "Approve once"}, %{key: "n", label: "Reject"}],
+             approval_offer: 0xFFFF_FFFF_FFFF_FFFF
+           },
+           %{
+             id: "t-2",
+             depth: 1,
+             flags: 0x01,
+             state: @working,
+             title: @invalid_utf8,
+             words: "working",
+             age: "10s",
+             detail: [],
+             actions: [],
+             approval_offer: 0
+           },
+           %{
+             id: "t-3",
+             depth: 2,
+             flags: 0,
+             state: 0,
+             title: "Stateless",
+             words: "",
+             age: "",
+             detail: [],
+             actions: [],
+             approval_offer: 0
+           }
+         ],
+         view: 1,
+         view_title: "lib/a.ex",
+         view_lines: [%{text: "+defmodule A do", number: 1}, %{text: "+end", number: 2}],
+         view_offset: 1,
+         prompt: "Create lib/a.ex?",
+         has_empty: 0,
+         empty: blank_empty(),
+         key_offer: 77
+       }},
+      {"empty_state",
+       %{
+         shown
+         | rows: [],
+           counts: [],
+           view: :list,
+           view_lines: [],
+           view_numbers: [],
+           empty: empty_list()
+       },
+       %{
+         visible: 1,
+         focused: 1,
+         name: shown.name,
+         title: shown.title,
+         note: shown.note,
+         counts: [],
+         hints: [%{key: "↩", label: "open"}, %{key: "q", label: "close"}],
+         rows: [],
+         view: 0,
+         view_title: "lib/a.ex",
+         view_lines: [],
+         view_offset: 1,
+         prompt: "Create lib/a.ex?",
+         has_empty: 1,
+         empty: empty_value(empty_list()),
+         key_offer: 77
+       }}
+    ]
+
+    for {label, model, value} <- cases do
+      Messages.inbound(
+        "gui_tasks_drawer",
+        label,
+        TasksDrawerEncoder.encode_command(model),
+        Schema.command_fields("gui_tasks_drawer", value)
+      )
+    end
+  end
+
+  # ── gui_agent_queue ───────────────────────────────────────────────────────
+
+  defp agent_queue_fixtures do
+    row = %{
+      id: 0x1_0000_0000,
+      revision: 3,
+      kind: :follow_up,
+      label: "1",
+      preview: "Review café λ",
+      attachment_count: 12
+    }
+
+    removed = %{row | id: 7, kind: :steering, preview: @invalid_utf8}
+
+    scope = %Queue{
+      visible?: true,
+      focused?: true,
+      workspace_id: 70_000,
+      record_id: "conversation",
+      title: "*minga-queue*"
+    }
+
+    shown = %{
+      visible: 1,
+      focused: 1,
+      workspace_id: 70_000,
+      record_id: "conversation",
+      title: "*minga-queue*",
+      summary: "",
+      removed_note: "",
+      selected_id: 0,
+      hints: [],
+      pending: [],
+      removed: [],
+      empty: blank_empty()
+    }
+
+    cases = [
+      {"hidden", %Queue{}, %{visible: 0}},
+      {"empty_state",
+       %{scope | summary: "Queue", hints: [{"q", "close", :close}], empty: empty_list()},
+       %{
+         shown
+         | summary: "Queue",
+           hints: [%{key: "q", label: "close", action: 5}],
+           empty: empty_value(empty_list())
+       }},
+      {"messages",
+       %{
+         scope
+         | summary: "1 queued",
+           removed_note: "Not sent.",
+           selected_id: row.id,
+           pending: [row],
+           removed: [removed]
+       },
+       %{
+         shown
+         | summary: "1 queued",
+           removed_note: "Not sent.",
+           selected_id: row.id,
+           pending: [%{row | kind: 1}],
+           removed: [%{removed | kind: 0}]
+       }}
+    ]
+
+    for {label, queue, value} <- cases do
+      Messages.inbound(
+        "gui_agent_queue",
+        label,
+        AgentQueueEncoder.encode_command(queue),
+        Schema.command_fields("gui_agent_queue", value)
+      )
+    end
+  end
+
+  # ── gui_subagent_peek ─────────────────────────────────────────────────────
+
+  defp subagent_peek_fixtures do
+    pane = %{
+      window_id: 9,
+      token: "sa-1",
+      parent: "Main λ",
+      title: "Explore the parser",
+      state: :failed,
+      elapsed: "1m 2s",
+      siblings: [{"sa-1", "Explore", :working}, {"sa-2", "Café", :done}],
+      index: 1,
+      brief: "Read the parser and report.",
+      brief_open?: true,
+      result: "Found 3 call sites.",
+      prompt: @invalid_utf8,
+      cursor: {2, 5},
+      focused?: true,
+      editing?: true,
+      sending?: true,
+      notice: "Sent."
+    }
+
+    model = %SubagentPeek{
+      parent_window_id: 4,
+      steps: [{1, "sa-1", "Started", "Explore the parser"}, {0xFFFF_FFFF, "sa-2", "λ", ""}],
+      pane: pane,
+      parent_rect: {1, 0, 80, 20},
+      peek_rect: {3, 2, 76, 16}
+    }
+
+    rect = fn {row, col, width, height} -> %{row: row, col: col, width: width, height: height} end
+
+    cases = [
+      {"steps_only", %{model | pane: nil, parent_rect: nil, peek_rect: nil},
+       %{
+         parent_window_id: 4,
+         steps: [
+           %{entry_id: 1, token: "sa-1", label: "Started", report: "Explore the parser"},
+           %{entry_id: 0xFFFF_FFFF, token: "sa-2", label: "λ", report: ""}
+         ],
+         panes: []
+       }},
+      {"open_pane", model,
+       %{
+         parent_window_id: 4,
+         steps: [
+           %{entry_id: 1, token: "sa-1", label: "Started", report: "Explore the parser"},
+           %{entry_id: 0xFFFF_FFFF, token: "sa-2", label: "λ", report: ""}
+         ],
+         panes: [
+           %{
+             window_id: 9,
+             parent_rect: rect.({1, 0, 80, 20}),
+             peek_rect: rect.({3, 2, 76, 16}),
+             token: "sa-1",
+             parent: "Main λ",
+             title: "Explore the parser",
+             state: @failed,
+             elapsed: "1m 2s",
+             index: 1,
+             siblings: [
+               %{token: "sa-1", title: "Explore", state: @working},
+               %{token: "sa-2", title: "Café", state: @done}
+             ],
+             brief: "Read the parser and report.",
+             result: "Found 3 call sites.",
+             prompt: @invalid_utf8,
+             cursor_row: 2,
+             cursor_column: 5,
+             flags: 0x1F,
+             notice: "Sent."
+           }
+         ]
+       }}
+    ]
+
+    for {label, peek, value} <- cases do
+      Messages.inbound(
+        "gui_subagent_peek",
+        label,
+        SubagentPeekEncoder.encode_command(peek),
+        Schema.command_fields("gui_subagent_peek", value)
+      )
+    end
+  end
+
+  # ── gui_act_menu ──────────────────────────────────────────────────────────
+
+  defp act_menu_fixtures do
+    keep = %ActMenuRow{
+      id: 1,
+      label: "Keep",
+      key: "y",
+      hint: "y",
+      detail: "Review the whole change",
+      section: "This change",
+      destructive?: false
+    }
+
+    reject = %ActMenuRow{
+      id: 2,
+      label: "Reject λ",
+      key: "n",
+      hint: "n",
+      detail: @invalid_utf8,
+      section: "This change",
+      destructive?: true
+    }
+
+    menu = %ActMenu{
+      id: 4_294_967_301,
+      title: "Minga's change",
+      role: :minga,
+      anchor: {4, 17},
+      bound_keys?: true,
+      selected: keep.id,
+      lead: [keep],
+      rows: [reject],
+      query: "re"
+    }
+
+    {shown, caches} = ActMenuEncoder.encode(menu, Caches.new())
+    {hidden, _caches} = ActMenuEncoder.encode(:hidden, caches)
+
+    row_value = fn r ->
+      %{
+        id: r.id,
+        key: r.key,
+        label: r.label,
+        hint: r.hint,
+        detail: r.detail,
+        section: r.section,
+        destructive: if(r.destructive?, do: 1, else: 0)
+      }
+    end
+
+    [
+      Messages.inbound(
+        "gui_act_menu",
+        "lead_and_rows",
+        shown,
+        Schema.command_fields("gui_act_menu", %{
+          visible: 1,
+          offer_id: menu.id,
+          role: 1,
+          bound_keys: 1,
+          anchor_row: 4,
+          anchor_column: 17,
+          selected: keep.id,
+          title: menu.title,
+          query: "re",
+          lead: [row_value.(keep)],
+          rows: [row_value.(reject)]
+        })
+      ),
+      Messages.inbound(
+        "gui_act_menu",
+        "hidden",
+        hidden,
+        Schema.command_fields("gui_act_menu", %{visible: 0})
+      )
+    ]
+  end
+
+  # ── gui_diagnostics_drawer ────────────────────────────────────────────────
+
+  @drawer_hints [
+    %{key: "j/k", label: "move"},
+    %{key: "↩", label: "open"},
+    %{key: "q", label: "close"}
+  ]
+
+  defp diagnostics_drawer_fixtures do
+    model = %DiagnosticsDrawer{
+      offer: 0x1_0000_0001,
+      focused?: true,
+      selected: 2,
+      rows: {
+        {1, {0, 4}, :error, "undefined function café/0", "elixir"},
+        {2, {9, 0}, :warning, @invalid_utf8, nil},
+        {3, {10, 1}, :info, "info", "credo"},
+        {0xFFFF_FFFF_FFFF_FFFF, {0xFFFF, 0xFFFE}, :hint, "hint λ", ""}
+      }
+    }
+
+    rows = [
+      %{
+        id: 1,
+        severity: 1,
+        message: "undefined function café/0",
+        location: "1:5",
+        producer: "elixir"
+      },
+      %{id: 2, severity: 2, message: @invalid_utf8, location: "10:1", producer: ""},
+      %{id: 3, severity: 3, message: "info", location: "11:2", producer: "credo"},
+      %{
+        id: 0xFFFF_FFFF_FFFF_FFFF,
+        severity: 4,
+        message: "hint λ",
+        location: "65536:65535",
+        producer: ""
+      }
+    ]
+
+    for {label, drawer, value} <- [
+          {"hidden", %DiagnosticsDrawer{},
+           %{
+             offer: 0,
+             focused: 0,
+             selected_id: 0,
+             title: "",
+             hints: [],
+             empty: blank_empty(),
+             replace_rows: 1,
+             rows: []
+           }},
+          {"rows", model,
+           %{
+             offer: model.offer,
+             focused: 1,
+             selected_id: 2,
+             title: "Diagnostics",
+             hints: @drawer_hints,
+             empty: blank_empty(),
+             replace_rows: 1,
+             rows: rows
+           }},
+          {"empty_state", %DiagnosticsDrawer{offer: 5, empty: empty_list()},
+           %{
+             offer: 5,
+             focused: 0,
+             selected_id: 0,
+             title: "Diagnostics",
+             hints: @drawer_hints,
+             empty: empty_value(empty_list()),
+             replace_rows: 1,
+             rows: []
+           }}
+        ] do
+      Messages.inbound(
+        "gui_diagnostics_drawer",
+        label,
+        encoded(DiagnosticsDrawerEncoder.encode(drawer, Caches.new())),
+        Schema.command_fields("gui_diagnostics_drawer", value)
+      )
+    end
+  end
+
+  # ── gui_output_drawer ─────────────────────────────────────────────────────
+
+  defp output_drawer_fixtures do
+    row = %{
+      id: 45,
+      level: 2,
+      subsystem: 2,
+      ts_secs: 86_399,
+      has_source: true,
+      text: "Échec du parseur"
+    }
+
+    earlier = %{row | id: 42, has_source: false, text: "PARSE started λ"}
+
+    view = %OutputDrawer{
+      offer: 4_294_967_297,
+      stream_instance: 7,
+      focused: true,
+      title: "Warnings",
+      level_mask: 12,
+      subsystem_mask: 4,
+      query: "PARSE",
+      selected_id: 45,
+      follow: false,
+      anchor_id: 42,
+      resume_generation: 3,
+      scroll_sequence: 5,
+      height_percent: 25,
+      first_retained_id: 42,
+      last_id: 45,
+      rows: :gb_trees.from_orddict([{42, earlier}, {45, row}])
+    }
+
+    [
+      Messages.inbound(
+        "gui_output_drawer",
+        "rows",
+        encoded(OutputDrawerEncoder.encode(view, Caches.new())),
+        Schema.command_fields("gui_output_drawer", %{
+          offer: view.offer,
+          stream_instance: 7,
+          focused: 1,
+          title: "Warnings",
+          level_mask: 12,
+          subsystem_mask: 4,
+          query: "PARSE",
+          selected_id: 45,
+          follow: 0,
+          height_percent: 25,
+          replace_rows: 1,
+          first_retained_id: 42,
+          rows: [%{earlier | has_source: 0}, %{row | has_source: 1}],
+          anchor_id: 42,
+          resume_generation: 3,
+          scroll_sequence: 5
+        })
+      )
+    ]
+  end
+
+  # ── gui_quickfix_drawer ───────────────────────────────────────────────────
+
+  @quickfix_hints [
+    %{key: "↩", label: "jump"},
+    %{key: "]q [q", label: "next / prev"},
+    %{key: "q", label: "close"}
+  ]
+
+  defp quickfix_drawer_fixtures do
+    model = %QuickfixDrawer{
+      offer: 9,
+      title: "grep: café",
+      rows: {{"lib/a.ex:3", "café λ"}, {"lib/b.ex:10", @invalid_utf8}},
+      selected: 2,
+      current: 1,
+      focused?: true
+    }
+
+    for {label, drawer, value} <- [
+          {"hidden", %QuickfixDrawer{},
+           %{
+             offer: 0,
+             focused: 0,
+             selected_id: 0,
+             current_id: 0,
+             title: "",
+             hints: [],
+             replace_rows: 1,
+             rows: []
+           }},
+          {"rows", model,
+           %{
+             offer: 9,
+             focused: 1,
+             selected_id: 2,
+             current_id: 1,
+             title: "grep: café",
+             hints: @quickfix_hints,
+             replace_rows: 1,
+             rows: [
+               %{location: "lib/a.ex:3", text: "café λ"},
+               %{location: "lib/b.ex:10", text: @invalid_utf8}
+             ]
+           }}
+        ] do
+      Messages.inbound(
+        "gui_quickfix_drawer",
+        label,
+        encoded(QuickfixDrawerEncoder.encode(drawer, Caches.new())),
+        Schema.command_fields("gui_quickfix_drawer", value)
+      )
+    end
+  end
+
+  # ── gui_task_review ───────────────────────────────────────────────────────
+
+  defp task_review_fixtures do
+    header_id = {:header, 1}
+    file_id = {:file, "lib/λ.ex"}
+
+    nodes = [
+      %{
+        id: header_id,
+        parent: nil,
+        kind: :header,
+        line: 0,
+        data: %{},
+        fields: [
+          %{text: "Review", role: :title, range: {0, 6}, action: nil, requires_current?: false},
+          %{
+            text: "working",
+            role: {:state, :working},
+            range: {7, 14},
+            action: {:select, 1},
+            requires_current?: false
+          }
+        ]
+      },
+      %{
+        id: file_id,
+        parent: header_id,
+        kind: :file,
+        line: 2,
+        data: %{new_file: true},
+        fields: [
+          %{
+            text: "lib/λ.ex",
+            role: :file,
+            range: {0, 9},
+            action: {:disclose, 2},
+            requires_current?: false
+          },
+          %{
+            text: "k",
+            role: :keep_key,
+            range: {10, 11},
+            action: {:command, :keep},
+            requires_current?: false
+          },
+          %{
+            text: "r",
+            role: :reject_key,
+            range: {12, 13},
+            action: {:command, :reject},
+            requires_current?: true
+          }
+        ]
+      }
+    ]
+
+    model = %TaskReview{
+      window_id: 5,
+      generation: 0xFFFF_FFFF_FFFF_FFFF,
+      offer: 12,
+      selected_line: 2,
+      closed_groups: [4, 9],
+      expandable_groups: %{file_id => true},
+      nodes: nodes
+    }
+
+    identity = fn id ->
+      Base.encode16(:crypto.hash(:sha256, :erlang.term_to_binary(id)), case: :lower)
+    end
+
+    node_values = [
+      %{
+        id: identity.(header_id),
+        parent_id: "",
+        kind: 0,
+        line: 0,
+        flags: 0,
+        fields: [
+          %{role: 1, state: 0, action: 0, first_byte: 0, last_byte: 6, text: "Review"},
+          %{role: 21, state: @working, action: 1, first_byte: 7, last_byte: 14, text: "working"}
+        ]
+      },
+      %{
+        id: identity.(file_id),
+        parent_id: identity.(header_id),
+        kind: 5,
+        line: 2,
+        flags: 3,
+        fields: [
+          %{role: 4, state: 0, action: 2, first_byte: 0, last_byte: 9, text: "lib/λ.ex"},
+          %{
+            role: 9,
+            state: 0,
+            action: 3,
+            first_byte: 10,
+            last_byte: 11,
+            text: "k"
+          },
+          %{role: 10, state: 0, action: 4, first_byte: 12, last_byte: 13, text: "r"}
+        ]
+      }
+    ]
+
+    Messages.inbound(
+      "gui_task_review",
+      "nodes",
+      encoded(TaskReviewEncoder.encode(model, Caches.new())),
+      Schema.command_fields("gui_task_review", %{
+        window_id: 5,
+        generation: 0xFFFF_FFFF_FFFF_FFFF,
+        offer: 12,
+        selected_line: 2,
+        closed_groups: [%{line: 4}, %{line: 9}],
+        replace_nodes: 1,
+        nodes: node_values
+      })
+    )
+    |> List.wrap()
+  end
+end

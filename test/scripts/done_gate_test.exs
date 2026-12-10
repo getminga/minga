@@ -42,6 +42,7 @@ defmodule Minga.DoneGateTest do
           "scripts/lint",
           "scripts/credo_changed",
           "scripts/test_macos_unit",
+          "scripts/xcode_build_settings.py",
           "scripts/lib/changed_files.sh"
         ] do
       File.cp!(Path.join(@root, path), Path.join(dir, path))
@@ -388,6 +389,31 @@ defmodule Minga.DoneGateTest do
     assert output =~ "[pass] test.llm"
     assert output =~ "[pass] site.test"
     assert output =~ "[pass] site"
+  end
+
+  test "serial mode runs lint checks synchronously via --serial and MINGA_LINT_SERIAL", ctx do
+    write!(ctx.dir, "lib/change.ex", "changed\n")
+
+    {output, 0} =
+      command(ctx.dir, Path.join(ctx.dir, "scripts/lint"), ["--serial", "fast"], ctx.env)
+
+    assert output =~ "[pass] format"
+    assert output =~ "[pass] credo"
+    assert output =~ "[pass] ex-dna"
+    assert output =~ "[pass] compile"
+    assert output =~ "[pass] dialyzer"
+    assert output =~ "[pass] reach"
+    assert output =~ "fast lint checks passed"
+
+    {env_output, 0} =
+      command(
+        ctx.dir,
+        Path.join(ctx.dir, "scripts/lint"),
+        ["fast"],
+        [{"MINGA_LINT_SERIAL", "1"} | ctx.env]
+      )
+
+    assert env_output =~ "fast lint checks passed"
   end
 
   defp install_site!(dir) do

@@ -1058,6 +1058,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             editorNSView?.setLinkCursorActive(active)
         case .lineSpacingChanged(let spacing):
             editorNSView?.lineSpacingChanged(spacing)
+        case .gutterMarginsChanged:
+            editorNSView?.gutterMarginsChanged()
         case .cursorAnimationChanged(let enabled):
             editorNSView?.coreTextRenderer.setCursorAnimateConfigEnabled(enabled)
             editorNSView?.renderFrame()

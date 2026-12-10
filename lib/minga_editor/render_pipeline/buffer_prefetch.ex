@@ -480,7 +480,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         do: {false, 0},
         else: gutter_dimensions(state, buffer_pid(window), line_number_style, line_count)
 
-    content_w = max(viewport.cols - gutter_w, 1)
+    content_w = Layout.text_width(state, window, viewport.cols, gutter_w)
 
     buffer = buffer_pid(window)
     decorations = fetch_decorations(state, window, base_snapshot)

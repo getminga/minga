@@ -62,6 +62,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import selection  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts"))
+import xcode_build_settings  # noqa: E402
 BOARDS = ROOT / "design" / "boards"
 DEFAULT_OUT = ROOT / "_build" / "storyboard"
 DEFAULT_BASELINE = ROOT / "_build" / "storyboard-baseline"
@@ -228,13 +230,20 @@ def cmd_render_macos(args):
             return
     jobs_path = out / "macos-jobs.json"
     jobs_path.write_text(json.dumps(passive_jobs, indent=2) + "\n")
-    derived = Path(os.environ.get("STORYBOARD_DERIVED_DATA", out / "DerivedData"))
+    derived = Path(os.environ.get("STORYBOARD_DERIVED_DATA", ROOT / "macos" / "DerivedData"))
     if not args.skip_build:
         if os.environ.get("MINGA_APP_PROTOCOL_PREGENERATED") != "1":
             run(["mix", "protocol.gen"])
-        run(["xcodegen", "generate", "--quiet"], cwd=ROOT / "macos")
-        run(["xcodebuild", "build", "-project", "macos/Minga.xcodeproj", "-scheme", "PreviewHost",
-             "-configuration", "Debug", "-derivedDataPath", str(derived), "CODE_SIGNING_ALLOWED=NO", "-quiet"])
+        run(xcode_build_settings.xcodegen_args(ROOT / "macos"), cwd=ROOT / "macos")
+        with xcode_build_settings.xcodebuild_lock():
+            run([
+                "xcodebuild", "build", "-project", "macos/Minga.xcodeproj", "-scheme", "PreviewHost",
+                "-configuration", "Debug", "-derivedDataPath", str(derived),
+                *xcode_build_settings.job_limit_args(),
+                *xcode_build_settings.BASE_BUILD_SETTINGS,
+                *xcode_build_settings.local_cache_settings(),
+                "-quiet",
+            ])
     binary = derived / "Build/Products/Debug/PreviewHost.app/Contents/MacOS/PreviewHost"
     if not binary.is_file():
         raise Failure(f"PreviewHost executable missing: {binary}")

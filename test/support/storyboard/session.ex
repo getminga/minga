@@ -270,6 +270,7 @@ defmodule Minga.Test.Storyboard.Session do
         editor_opts ++
           Keyword.take(opts, [
             :capabilities,
+            :text_inset,
             :agent_provider_module,
             :editing_model,
             :keymap_server
@@ -2629,12 +2630,19 @@ defmodule Minga.Test.Storyboard.Session do
     end)
   end
 
-  @doc "Relays a changed frontend grid size and waits for the frame laid out for it."
-  @spec resize(t(), pos_integer(), pos_integer()) :: t()
-  def resize(%__MODULE__{ctx: %{width: cols, height: rows}} = session, cols, rows), do: session
+  @doc "Relays a changed frontend grid size or text inset and waits for the frame laid out for it."
+  @spec resize(t(), pos_integer(), pos_integer(), non_neg_integer() | nil) :: t()
+  def resize(%__MODULE__{ctx: ctx} = session, cols, rows, text_inset \\ nil) do
+    current = {ctx.width, ctx.height, Map.get(ctx, :text_inset, 0)}
 
-  def resize(%__MODULE__{ctx: ctx} = session, cols, rows) do
-    ctx = EditorCase.send_resize(ctx, cols, rows)
+    if current == {cols, rows, text_inset || elem(current, 2)},
+      do: session,
+      else: relay_resize(session, cols, rows, text_inset)
+  end
+
+  @spec relay_resize(t(), pos_integer(), pos_integer(), non_neg_integer() | nil) :: t()
+  defp relay_resize(%__MODULE__{ctx: ctx} = session, cols, rows, text_inset) do
+    ctx = EditorCase.send_resize(ctx, cols, rows, text_inset)
     await_rendered!(ctx)
     %{session | ctx: ctx}
   end

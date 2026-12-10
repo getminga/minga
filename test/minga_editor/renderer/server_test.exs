@@ -67,7 +67,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     end
 
     @impl true
-    def handle_info({:minga_input, {:ready, width, height}}, opts) do
+    def handle_info({:minga_input, {:ready, width, height, _text_inset}}, opts) do
       if Agent.get(Keyword.fetch!(opts, :active), & &1) do
         :ok =
           RendererServer.reset_connection(

@@ -372,7 +372,11 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
           MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
             state,
             (fn ui ->
-               ui = MingaEditor.Agent.PromptBuffer.ensure(ui)
+               ui =
+                 ui
+                 |> MingaEditor.Agent.PromptBuffer.ensure()
+                 |> UIState.transition_chat(:unavailable)
+
                BufferProcess.replace_content(ui.panel.prompt_buffer, "hello agent")
                ui
              end).(state.workspace.agent_ui)
@@ -393,34 +397,57 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
                "hello agent"
     end
 
-    test "sets error status when model is configured but no session exists" do
-      state = base_state(session: nil)
+    test "a draft sent before the session exists is kept and told why, never to reopen the panel" do
+      # A failure this tab cannot remedy, such as a remote session that stopped, leaves Enter to send.
+      remote_stop = %MingaEditor.Agent.StartFailure{
+        headline: "Agent session stopped",
+        message: "The remote Agent session stopped unexpectedly.",
+        remedy: nil
+      }
 
-      state =
-        state
-        |> then(fn state ->
-          MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
-            state,
-            (fn ui ->
-               ui = MingaEditor.Agent.PromptBuffer.ensure(ui)
-               BufferProcess.replace_content(ui.panel.prompt_buffer, "hello agent")
-               ui
-             end).(state.workspace.agent_ui)
-          )
-        end)
-        |> replace_panel(fn panel ->
-          panel
-          |> Panel.set_credentials_configured(true)
-          |> Panel.set_model_name("openai:gpt-5")
-          |> Panel.set_provider_name("openai")
-        end)
+      unconfigured = AgentConfig.unconfigured_model()
 
-      new_state = state |> AgentCommands.submit_prompt() |> Minga.Test.TurnRequestDriver.settle()
+      for {lifecycle, model, expected} <- [
+            {:starting, "openai:gpt-5", "The Agent is still starting. Your prompt was preserved"},
+            # A tab with no configured model still starts and learns its model from the Session (#3641).
+            {:starting, unconfigured, "The Agent is still starting. Your prompt was preserved"},
+            {:unavailable, "openai:gpt-5",
+             "Agent session unavailable. Your prompt was preserved."},
+            {{:failed, remote_stop}, "openai:gpt-5",
+             "The remote Agent session stopped unexpectedly. Your prompt was preserved."}
+          ],
+          send <- [
+            &AgentCommands.submit_prompt/1,
+            &AgentCommands.scope_send_or_queue/1,
+            &AgentCommands.scope_queue_follow_up/1
+          ] do
+        state =
+          base_state(session: nil)
+          |> then(fn state ->
+            ui =
+              state.workspace.agent_ui
+              |> MingaEditor.Agent.PromptBuffer.ensure()
+              |> UIState.restore_chat(lifecycle)
 
-      assert new_state.shell_runtime.state.notice.message =~ "No agent session"
+            BufferProcess.replace_content(ui.panel.prompt_buffer, "hello agent")
+            MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
+          end)
+          |> replace_panel(fn panel ->
+            panel
+            |> Panel.set_credentials_configured(true)
+            |> Panel.set_model_name(model)
+            |> Panel.set_provider_name("openai")
+          end)
 
-      assert MingaEditor.Agent.PromptBuffer.prompt_text(new_state.workspace.agent_ui.panel) ==
-               "hello agent"
+        new_state = state |> send.() |> Minga.Test.TurnRequestDriver.settle()
+        message = new_state.shell_runtime.state.notice.message
+
+        assert message =~ expected
+        refute message =~ "reopening the panel"
+
+        assert MingaEditor.Agent.PromptBuffer.prompt_text(new_state.workspace.agent_ui.panel) ==
+                 "hello agent"
+      end
     end
 
     test "uses the active Session projection for blocked prompts and keeps their draft" do

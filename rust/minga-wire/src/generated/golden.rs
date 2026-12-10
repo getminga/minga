@@ -1320,6 +1320,93 @@ pub fn golden_gui_file_tree_prefix(value: &GuiFileTreePrefix) -> GoldenValue {
     ])
 }
 
+/// The golden value of a whole `gui_picker` command: its sections that were sent, keyed by section name.
+pub fn golden_gui_picker(value: &GuiPicker) -> GoldenValue {
+    let mut fields = Vec::new();
+    if let Some(section) = &value.header {
+        fields.push(("Header", golden_gui_picker_header(section)));
+    }
+    if let Some(section) = &value.query {
+        fields.push(("Query", golden_gui_picker_query(section)));
+    }
+    if let Some(section) = &value.items {
+        fields.push(("Items", GoldenValue::List(section.iter().map(golden_picker_item).collect())));
+    }
+    if let Some(section) = &value.mode_prefix {
+        fields.push(("ModePrefix", golden_gui_picker_mode_prefix(section)));
+    }
+    if let Some(section) = &value.load_status {
+        fields.push(("LoadStatus", golden_gui_picker_load_status(section)));
+    }
+    if let Some(section) = &value.empty {
+        fields.push(("Empty", golden_gui_picker_empty(section)));
+    }
+    if let Some(section) = &value.keys {
+        fields.push(("Keys", GoldenValue::List(section.iter().map(golden_picker_key).collect())));
+    }
+    if let Some(section) = &value.enter_selection {
+        fields.push(("EnterSelection", golden_gui_picker_enter_selection(section)));
+    }
+    if let Some(section) = &value.hints {
+        fields.push(("Hints", GoldenValue::List(section.iter().map(golden_key_hint).collect())));
+    }
+    GoldenValue::Map(fields)
+}
+
+/// The golden value of a whole `gui_gutter` command: its sections that were sent, keyed by section name.
+pub fn golden_gui_gutter(value: &GuiGutter) -> GoldenValue {
+    let mut fields = Vec::new();
+    if let Some(section) = &value.window {
+        fields.push(("Window", golden_gui_gutter_window(section)));
+    }
+    if let Some(section) = &value.config {
+        fields.push(("Config", golden_gui_gutter_config(section)));
+    }
+    if let Some(section) = &value.entries {
+        fields.push(("Entries", GoldenValue::List(section.iter().map(golden_gutter_entry).collect())));
+    }
+    if let Some(section) = &value.resident {
+        fields.push(("Resident", golden_gui_gutter_resident(section)));
+    }
+    if let Some(section) = &value.resident_overrides {
+        fields.push(("ResidentOverrides", GoldenValue::List(section.iter().map(golden_gutter_entry).collect())));
+    }
+    if let Some(section) = &value.authorship {
+        fields.push(("Authorship", golden_gui_gutter_authorship(section)));
+    }
+    if let Some(section) = &value.authorship_added {
+        fields.push(("AuthorshipAdded", GoldenValue::List(section.iter().map(golden_gutter_authored_region).collect())));
+    }
+    if let Some(section) = &value.authorship_removed {
+        fields.push(("AuthorshipRemoved", GoldenValue::List(section.iter().map(golden_gutter_authored_region).collect())));
+    }
+    if let Some(section) = &value.cursor_diagnostic {
+        fields.push(("CursorDiagnostic", golden_gui_gutter_cursor_diagnostic(section)));
+    }
+    if let Some(section) = &value.diagnostic_overview {
+        fields.push(("DiagnosticOverview", golden_gui_gutter_diagnostic_overview(section)));
+    }
+    if let Some(section) = &value.diagnostic_overview_marks {
+        fields.push(("DiagnosticOverviewMarks", GoldenValue::List(section.iter().map(golden_gutter_diagnostic_mark).collect())));
+    }
+    if let Some(section) = &value.review_marks {
+        fields.push(("ReviewMarks", GoldenValue::List(section.iter().map(golden_gutter_review_mark).collect())));
+    }
+    if let Some(section) = &value.authorship_labels {
+        fields.push(("AuthorshipLabels", GoldenValue::List(section.iter().map(golden_gutter_authored_label).collect())));
+    }
+    GoldenValue::Map(fields)
+}
+
+/// The golden value of a whole `gui_surface_layout` command: its sections that were sent, keyed by section name.
+pub fn golden_gui_surface_layout(value: &GuiSurfaceLayout) -> GoldenValue {
+    let mut fields = Vec::new();
+    if let Some(section) = &value.placements {
+        fields.push(("Placements", GoldenValue::List(section.iter().map(golden_surface_placement).collect())));
+    }
+    GoldenValue::Map(fields)
+}
+
 /// Decodes `bytes` with the unit's decoder, or `None` when no generated decoder has that name.
 pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, usize), ErrorKind>> {
     let mut cursor = Cursor::new(bytes);

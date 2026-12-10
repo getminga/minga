@@ -122,8 +122,8 @@ final class SpyEncoder: OutboundActionEncoding, Sendable {
         case resize
     }
 
-    struct Resize: Sendable { let cols: UInt16; let rows: UInt16 }
-    struct Ready: Sendable { let cols: UInt16; let rows: UInt16 }
+    struct Resize: Sendable { let cols: UInt16; let rows: UInt16; var textInset: UInt8 = 0 }
+    struct Ready: Sendable { let cols: UInt16; let rows: UInt16; var textInset: UInt8 = 0 }
     struct Log: Sendable { let level: UInt8; let message: String }
     struct Paste: Sendable { let text: String }
     struct KeyPress: Sendable { let codepoint: UInt32; let modifiers: UInt8 }
@@ -162,11 +162,11 @@ final class SpyEncoder: OutboundActionEncoding, Sendable {
         state.withLock {
             $0.actions.append(action)
             switch action {
-            case .ready(let cols, let rows):
-                $0.readyCalls.append(Ready(cols: cols, rows: rows))
+            case .ready(let cols, let rows, let textInset):
+                $0.readyCalls.append(Ready(cols: cols, rows: rows, textInset: textInset))
                 $0.lifecycleCalls.append(.ready)
-            case .resize(let cols, let rows):
-                $0.resizeCalls.append(Resize(cols: cols, rows: rows))
+            case .resize(let cols, let rows, let textInset):
+                $0.resizeCalls.append(Resize(cols: cols, rows: rows, textInset: textInset))
                 $0.lifecycleCalls.append(.resize)
             case .log(let level, let message):
                 $0.logCalls.append(Log(level: level, message: message))
