@@ -1225,7 +1225,11 @@ struct AgentChatViewTests {
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
-        #expect(body.findAll(ViewType.Menu.self).isEmpty)
+        // The narrow layout has its own overflow menu, so look for the thinking menu by its label.
+        let thinkingMenus = body.findAll(ViewType.Menu.self).filter {
+            (try? $0.accessibilityLabel().string()) == "Agent thinking level"
+        }
+        #expect(thinkingMenus.isEmpty)
     }
 
     /// #3782: the BEAM sends a contributed route's display name as the provider half of `model`.
