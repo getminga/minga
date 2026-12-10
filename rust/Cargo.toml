@@ -1,7 +1,7 @@
 # The Rust frontend workspace (rust/AGENTS.md). Members add code and their own dependencies in their own Cargo.toml, so a later ticket does not edit this file.
 [workspace]
 resolver = "3"
-members = ["minga-wire", "minga-model", "minga-gtk"]
+members = ["minga-wire", "minga-model", "minga-gtk", "reference"]
 
 [workspace.package]
 version = "0.0.0"

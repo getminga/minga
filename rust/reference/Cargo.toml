@@ -1,0 +1,14 @@
+[package]
+name = "minga-reference"
+description = "The reference model and test harness the frontend state crate (minga-model) is checked against. A spec: see rust/AGENTS.md, \"The spec rule\"."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Only minga-wire, and never minga-model: the state crate takes this crate as a dev-dependency, not the other way round. The generator has its own small random number generator, so the harness needs no property-testing crate and a failure replays from its seed alone.
+[dependencies]
+minga-wire = { path = "../minga-wire" }
+
+[lints]
+workspace = true
