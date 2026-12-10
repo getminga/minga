@@ -9,7 +9,7 @@ Each instance is a checkout's debug Minga.app, started through `bin/lib/minga-ma
 `run` plays scripts. A script is one JSON object per line; blank lines and lines starting with `#` are comments. The `quit` action asks the app to quit as ⌘Q does. If Minga prompts for a decision, later actions can capture and answer the prompt. The runner handles two actions itself and sends every other line to each instance unchanged (`macos/Sources/Driver/DriverCommand.swift` parses them):
 
     {"action": "launch", "copy": {"lib/a.ex": "test/drive/fixtures/a.ex.fixture"}, "open": "lib/a.ex", "width": 1100, "height": 760}
-        Must come first. Builds the project copy from repository files or folders ("copy") and inline text ("files": {"path": "contents"}), opens `open` in it (the project folder without it), and sizes the window. An optional "config" list holds lines for the instance's `config.exs`, such as "set :lsp_auto_start, false". An optional "agent" gives the instance a scripted stand-in agent: a list of turns, or the path of a JSON file holding one, relative to the checkout; see AGENT below.
+        Must come first. Builds the project copy from repository files or folders ("copy") and inline text ("files": {"path": "contents"}), opens `open` in it (the project folder without it), and sizes the window. An optional "config" list holds lines for the instance's `config.exs`, such as "set :lsp_auto_start, false". An optional "agent" gives the instance a scripted stand-in agent: a list of turns, or the path of a JSON file holding one, relative to the checkout; see AGENT below. "realConfig": true starts from a copy of the owner's Minga config and extensions, and "dockEnvironment": true starts with the program search path a Dock launch gets; see REAL SETUP below.
     {"action": "assert", "capture": "NAME", "that": "topLine", "op": "==", "value": 10, "message": "..."}
         Checks the editor state of capture NAME. See ASSERTIONS below.
     {"action": "assert", "that": "exited", "message": "..."}
@@ -34,6 +34,8 @@ An alert, sheet or popover over the editor window is part of the window: its con
 
 AGENT: with "agent", the instance's agent sessions use the stand-in model `minga-drive:stand-in`, which replies and edits files from the script with no network or credentials. Its edits are real tool calls, so approvals, review and Tasks behave as they do for a real model. Each turn answers one prompt, in order: {"reply": "text shown when the prompt arrives", "edits": [...], "done": "text shown after the edits"}, every field optional. An edit is {"create": PATH, "text": ...}, {"write": PATH, "text": ...} (replace the whole file), {"edit": PATH, "old": ..., "new": ...} (replace text that occurs once), {"delete": PATH}, or {"shell": COMMAND} (a real shell tool call, optionally with the tool's "network", "write_paths", "unconfined" and "reason"), with project paths, one edit per file per turn. A script the editor cannot parse stops the instance at startup, and its minga.log says why.
 
+REAL SETUP (#5449): both options are off by default. "realConfig": true copies the owner's Minga config folder (without oauth.json, whose refresh token rotates) and the data folders that hold extensions, grammars and tools into the instance's private profile, leaving out logs and anything that links back to the originals; the copy is deleted when the instance quits. "dockEnvironment": true starts the BEAM with the launchd session's PATH plus the runtime that runs it, the account's login shell as SHELL, and MINGA_READ_LOGIN_SHELL_PATH=1, as the installed app does when started from the Dock. Either option keeps the account's real HOME (MINGA_DEV_REAL_HOME=1), so agent CLIs find their sign-ins in their own files and the login keychain; Minga's own config, data, cache and state stay in the private profile.
+
 Output: DIR/<script>/instance-<n>/ (or the MCP server's folder, instance-<n>/) holds each capture's PNG and JSON, `transcript.jsonl` (every request and reply), `minga.log` (the instance's stdout and stderr) and `profile-logs/` (the editor's own logs). `run` exits 1 when an action fails or an assertion does not hold in any instance, and 2 when the run could not start.
 """
 
@@ -42,6 +44,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shlex
 import shutil
@@ -130,6 +133,117 @@ def instance_env(profile, socket_path):
     env["MINGA_SKIP_NATIVE_LAUNCH_BUILD"] = "1"
     env["MINGA_DRIVER_SOCKET"] = str(socket_path)
     return env
+
+
+# ── The owner's real setup (#5449) ────────────────────────────────────────────────────────────────────────────────
+# A Dock launch of the installed app takes its home, shell and PATH from the account and the launchd session, not from
+# whatever terminal or dev profile started the driver, so the functions below read them from there.
+
+# The path launchd gives every app when nothing has set one with `launchctl setenv PATH`.
+SESSION_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+# The data folders that hold extensions, grammars and installed tools; the rest (history, event databases, logs) stays behind.
+REAL_DATA_FOLDERS = ("extensions", "extension_cache", "hex_extension_installs", "grammars", "tools", "toolchains")
+# Minga's OpenAI sign-in: refreshing a copy of it would retire the refresh token the owner's editor still holds.
+LEFT_IN_CONFIG = {"oauth.json"}
+LOGIN_SHELL_MARKER = "MINGA_READ_LOGIN_SHELL_PATH"
+
+
+def account():
+    """The signed-in account's home folder and login shell, which the Dock gives every app as HOME and SHELL."""
+    entry = pwd.getpwuid(os.getuid())
+    return Path(entry.pw_dir), entry.pw_shell
+
+
+def session_variable(name):
+    """`name` in the launchd session that Dock-launched apps inherit, or None when it is not set there."""
+    try:
+        result = subprocess.run(["launchctl", "getenv", name], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() or None
+
+
+def real_profile_folders():
+    """Minga's config and data folders as the installed app finds them when started from the Dock."""
+    home, _ = account()
+    roots = []
+    for variable, default in (("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share")):
+        value = session_variable(variable)
+        roots.append((Path(value) if value and Path(value).is_absolute() else home / default) / "minga")
+    return tuple(roots)
+
+
+def copy_isolated(source, target, leave_out=frozenset(), within="", chain=()):
+    """Copies the folder `source` to `target` so that nothing in the copy leads back to an original.
+
+    A relative symbolic link that stays inside the copied folder is copied as a link, so a tool's own links keep working
+    in the copy. A link that leaves it (an absolute link, such as a config file kept in a dotfiles repository, or one
+    with too many `..`) is replaced by a copy of what it points at, because writing through it would change the
+    original; one that points at nothing is left out. Logs, sockets and the top-level names in `leave_out` are left out
+    too. `within` is `source`'s place inside the folder being copied, and `chain` the folders being copied above it, so a
+    link back to one of them ends instead of looping."""
+    real = Path(source).resolve()
+    if real in chain:
+        return
+    chain = (*chain, real)
+    Path(target).mkdir(mode=0o700, parents=True, exist_ok=True)
+    for entry in os.scandir(source):
+        if entry.name in leave_out or entry.name.endswith(".log"):
+            continue
+        origin, copy, place = Path(entry.path), Path(target) / entry.name, os.path.join(within, entry.name)
+        if entry.is_symlink():
+            link = os.readlink(origin)
+            if not os.path.isabs(link) and not os.path.normpath(os.path.join(within, link)).startswith(".."):
+                os.symlink(link, copy)
+                continue
+            origin, place = origin.resolve(), ""
+            if not origin.exists():
+                continue
+        if origin.is_dir():
+            copy_isolated(origin, copy, within=place, chain=chain)
+        elif origin.is_file():
+            shutil.copy2(origin, copy)
+
+
+def copy_real_profile(env):
+    """Copies the owner's Minga config and extension data into the private profile `env` names."""
+    config, data = real_profile_folders()
+    if config.is_dir():
+        copy_isolated(config, Path(env["XDG_CONFIG_HOME"]) / "minga", leave_out=LEFT_IN_CONFIG)
+    for name in REAL_DATA_FOLDERS:
+        if (data / name).is_dir():
+            copy_isolated(data / name, Path(env["XDG_DATA_HOME"]) / "minga" / name)
+
+
+def runtime_folders(root):
+    """The folders holding the `erl` and `elixir` that run the checkout at `root`, which a Dock-like PATH still needs to start the BEAM."""
+    program = 'IO.puts(Path.join(:code.root_dir(), "bin")); IO.puts(Path.expand("../../bin", :code.lib_dir(:elixir)))'
+    try:
+        result = subprocess.run(["elixir", "-e", program], cwd=root, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ScriptError(f"launch: could not find the Erlang and Elixir that run {root}: {error}") from error
+    folders = result.stdout.split()
+    if result.returncode != 0 or len(folders) != 2:
+        raise ScriptError(f"launch: could not find the Erlang and Elixir that run {root}: {result.stderr.strip()[-500:]}")
+    return folders
+
+
+def use_real_setup(env, launch, root):
+    """Applies launch's "realConfig" and "dockEnvironment" to an instance environment from `instance_env`."""
+    if not (launch.get("realConfig") or launch.get("dockEnvironment")):
+        return
+    home, shell = account()
+    # Agent CLIs keep their sign-ins under HOME and in the login keychain, which only the real HOME reaches.
+    # Minga's own roots stay in the profile (Minga.CLI.source_profile_env?/1 accepts this pair).
+    env["HOME"] = str(home)
+    env["MINGA_DEV_REAL_HOME"] = "1"
+    if launch.get("realConfig"):
+        copy_real_profile(env)
+    if launch.get("dockEnvironment"):
+        # Erlang's folder stays first after Minga reads the login shell's path, as the app's bundled runtime does.
+        env["PATH"] = ":".join([*runtime_folders(root), session_variable("PATH") or SESSION_PATH])
+        env["SHELL"] = shell
+        env[LOGIN_SHELL_MARKER] = "1"
 
 
 def app_path(root):
@@ -394,7 +508,7 @@ def inside(project, path):
 
 def check_launch(launch):
     """Raises ScriptError when a launch spec is malformed; scripts and the MCP server take the same spec."""
-    known = {"action", "copy", "files", "open", "width", "height", "config", "agent"}
+    known = {"action", "copy", "files", "open", "width", "height", "config", "agent", "realConfig", "dockEnvironment"}
     unknown = set(launch) - known
     if unknown:
         raise ScriptError(f"launch: unknown fields {sorted(unknown)}; it takes {sorted(known - {'action'})}")
@@ -418,6 +532,9 @@ def check_launch(launch):
         raise ScriptError("launch: \"config\" is a list of config.exs lines")
     if "agent" in launch and not isinstance(launch["agent"], (list, str)):
         raise ScriptError("launch: \"agent\" is a list of turns or the path of a JSON file holding one")
+    for key in ("realConfig", "dockEnvironment"):
+        if key in launch and not isinstance(launch[key], bool):
+            raise ScriptError(f"launch: \"{key}\" is true or false")
 
 
 class Driven:
@@ -474,6 +591,7 @@ class Driven:
                 raise ScriptError(f"launch: open names {launch['open']!r}, which the project copy does not have")
         env = instance_env(self.workspace / "profile", self.socket_path)
         env["MINGA_DRIVER_PROJECT_DIRECTORY"] = str(self.project)
+        use_real_setup(env, launch, self.root)
         config_lines = list(launch.get("config", []))
         if "agent" in launch:
             # The script stays outside the project copy, so the agent's own tools never see it.
@@ -488,7 +606,13 @@ class Driven:
         if config_lines:
             config = Path(env["XDG_CONFIG_HOME"]) / "minga" / "config.exs"
             config.parent.mkdir(mode=0o700, exist_ok=True)
-            config.write_text("use Minga.Config\n\n" + "\n".join(config_lines) + "\n")
+            lines = "\n".join(config_lines) + "\n"
+            if config.is_file():
+                # A copied real config keeps its own settings; the launch's lines come after them, so they win.
+                with config.open("a") as handle:
+                    handle.write("\n# Added by minga-drive for this instance.\n" + lines)
+            else:
+                config.write_text("use Minga.Config\n\n" + lines)
         self.log = open(self.out / "minga.log", "wb")
         self.transcript = open(self.out / "transcript.jsonl", "w")
         with self.life:
@@ -874,6 +998,8 @@ def mcp_tools():
             "height": {"type": "number", "description": "Window content height in points, with width."},
             "config": {"type": "array", "items": {"type": "string"}, "description": "Lines for the instance's config.exs, such as \"set :lsp_auto_start, false\"."},
             "agent": {"type": ["array", "string"], "description": "A scripted stand-in agent for the instance's agent sessions: a list of turns, or the path of a JSON file holding one, relative to the checkout or absolute. Each turn answers one prompt: {\"reply\": text, \"edits\": [{\"create\"|\"write\": path, \"text\": ...} | {\"edit\": path, \"old\": ..., \"new\": ...} | {\"delete\": path}], \"done\": text}. The edits are real tool calls, so approvals and review behave as for a real model."},
+            "realConfig": {"type": "boolean", "description": "Start from a copy of the owner's Minga config and extensions, with the real HOME so agent CLIs they are signed into work. The copy leaves out Minga's own OpenAI sign-in (oauth.json) and logs, and is deleted when the instance quits; the originals are never changed. Default false."},
+            "dockEnvironment": {"type": "boolean", "description": "Start with the environment a Dock launch of the installed app gets: the launchd session's PATH, the login shell, the real HOME, and Minga reading PATH from the login shell, so program lookup behaves as it does for the installed app. Default false."},
         }),
         tool("quit", "Quit an instance and delete its profile and project copy. Its captures and logs stay in its output folder.", INSTANCE_SCHEMA, ["instance"]),
         tool("list_instances", "List the running instances with their checkout, project and output folders.", {}),

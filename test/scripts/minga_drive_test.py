@@ -199,6 +199,158 @@ class CheckoutLaunchTest(unittest.TestCase):
         driven.stop(force=True)
 
 
+class RealSetupTest(unittest.TestCase):
+    """`realConfig` starts an instance from a copy of the owner's setup that leads nowhere back to it, and `dockEnvironment` gives it a Dock launch's environment (#5449)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.home = self.base / "home"
+        self.config = self.home / ".config" / "minga"
+        self.data = self.home / ".local" / "share" / "minga"
+        self.config.mkdir(parents=True)
+        (self.config / "config.exs").write_text("use Minga.Config\n\nset :theme, :owner\n")
+        (self.config / "oauth.json").write_text('{"openai-codex": {"refresh": "rotating"}}')
+        (self.config / "credentials.json").write_text('{"anthropic": "static"}')
+        (self.config / "minga.log").write_text("the owner's log\n")
+        dotfiles = self.base / "dotfiles"
+        dotfiles.mkdir()
+        (dotfiles / "gui_settings.exs").write_text("owner gui settings\n")
+        # Kept in a dotfiles repository, as an absolute link.
+        (self.config / "gui_settings.exs").symlink_to(dotfiles / "gui_settings.exs")
+        (self.data / "extensions" / "notes" / "data").mkdir(parents=True)
+        (self.data / "extensions" / "notes" / "lib.ex").write_text("defmodule Notes do\nend\n")
+        # A relative link that climbs out of the copied folder.
+        (self.data / "extensions" / "notes" / "data" / "shared").symlink_to(Path("../../../../../../../dotfiles"))
+        (self.data / "extensions" / "notes" / "data" / "gone").symlink_to("/nowhere/at/all")
+        (self.data / "tools" / "pyright").mkdir(parents=True)
+        (self.data / "tools" / "pyright" / "pyright").write_text("#!/bin/sh\n")
+        (self.data / "tools" / "bin").mkdir()
+        (self.data / "tools" / "bin" / "pyright").symlink_to(Path("../pyright/pyright"))
+        (self.data / "events.db").write_text("history")
+        self.originals = self.snapshot()
+
+        session = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/session"}
+        for name, value in {
+            "account": lambda: (self.home, "/bin/zsh"),
+            "session_variable": session.get,
+            "runtime_folders": lambda root: ["/runtime/erlang/bin", "/runtime/elixir/bin"],
+        }.items():
+            self.addCleanup(setattr, drive, name, getattr(drive, name))
+            setattr(drive, name, value)
+
+    def snapshot(self):
+        """Every path under the fake home and the dotfiles, with each file's contents or each link's target."""
+        found = {}
+        for path in sorted([*self.home.rglob("*"), *(self.base / "dotfiles").rglob("*")]):
+            if path.is_symlink():
+                found[str(path)] = ("link", os.readlink(path))
+            elif path.is_file():
+                found[str(path)] = ("file", path.read_text())
+            else:
+                found[str(path)] = ("dir", None)
+        return found
+
+    def launch(self, launch):
+        """Starts an instance whose launcher records its environment, changes its config and writes a log, then exits."""
+        root = self.base / "checkout"
+        (root / "bin" / "lib").mkdir(parents=True, exist_ok=True)
+        record = self.base / "env.json"
+        launcher = root / "bin" / "lib" / "minga-mac"
+        launcher.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json, os, pathlib, sys
+            pathlib.Path({str(record)!r}).write_text(json.dumps(dict(os.environ)))
+            config = pathlib.Path(os.environ["XDG_CONFIG_HOME"]) / "minga"
+            if (config / "config.exs").exists():
+                with open(config / "config.exs", "a") as handle:
+                    handle.write("set :changed_by_instance, true\\n")
+            if (config / "gui_settings.exs").exists():
+                (config / "gui_settings.exs").write_text("instance gui settings\\n")
+            log = pathlib.Path(os.environ["XDG_DATA_HOME"]) / "minga" / "minga.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text("the instance's log\\n")
+            sys.exit(3)
+            """))
+        launcher.chmod(0o700)
+        driven = drive.Driven(self.base / "workspace", self.base / "out", 10, root)
+        self.addCleanup(driven.stop, True)
+        with self.assertRaisesRegex(RuntimeError, "exited with status 3"):
+            driven.start({"files": {"mix.exs": ""}, **launch})
+        driven.process.wait()
+        return driven, json.loads(record.read_text())
+
+    def test_by_default_the_instance_gets_neither_the_real_setup_nor_the_real_home(self):
+        driven, env = self.launch({})
+        profile = driven.workspace / "profile"
+        self.assertEqual(env["HOME"], str(profile / "home"))
+        self.assertNotIn("MINGA_DEV_REAL_HOME", env)
+        self.assertNotIn("MINGA_READ_LOGIN_SHELL_PATH", env)
+        self.assertEqual(env.get("PATH"), os.environ.get("PATH"))
+        self.assertFalse((profile / "config" / "minga" / "gui_settings.exs").exists())
+        self.assertFalse((profile / "data" / "minga" / "extensions").exists())
+
+    def test_real_config_copies_config_and_extensions_and_keeps_the_real_home(self):
+        driven, env = self.launch({"realConfig": True, "config": ["set :lsp_auto_start, false"]})
+        config = driven.workspace / "profile" / "config" / "minga"
+        data = driven.workspace / "profile" / "data" / "minga"
+        self.assertEqual(env["HOME"], str(self.home))
+        self.assertEqual(env["MINGA_DEV_REAL_HOME"], "1")
+        self.assertEqual(env["XDG_CONFIG_HOME"], str(driven.workspace / "profile" / "config"))
+        self.assertNotIn("MINGA_READ_LOGIN_SHELL_PATH", env)
+        self.assertEqual(env.get("PATH"), os.environ.get("PATH"))
+        # The owner's settings come first and the launch's lines after them, so the launch's win.
+        self.assertEqual((config / "config.exs").read_text(), "use Minga.Config\n\nset :theme, :owner\n\n# Added by minga-drive for this instance.\n"
+                         "set :lsp_auto_start, false\nset :changed_by_instance, true\n")
+        self.assertEqual((config / "credentials.json").read_text(), '{"anthropic": "static"}')
+        self.assertFalse((config / "oauth.json").exists())
+        self.assertFalse((config / "minga.log").exists())
+        # A link out of the copy becomes a copy of what it named; one inside stays a link inside the copy.
+        self.assertFalse((config / "gui_settings.exs").is_symlink())
+        self.assertEqual((config / "gui_settings.exs").read_text(), "instance gui settings\n")
+        shared = data / "extensions" / "notes" / "data" / "shared"
+        self.assertFalse(shared.is_symlink())
+        self.assertEqual((shared / "gui_settings.exs").read_text(), "owner gui settings\n")
+        self.assertFalse(os.path.lexists(data / "extensions" / "notes" / "data" / "gone"))
+        self.assertEqual(os.readlink(data / "tools" / "bin" / "pyright"), "../pyright/pyright")
+        self.assertEqual((data / "extensions" / "notes" / "lib.ex").read_text(), "defmodule Notes do\nend\n")
+        self.assertFalse((data / "events.db").exists())
+
+        driven.stop(force=True)
+        self.assertEqual(self.snapshot(), self.originals)
+        self.assertFalse(driven.workspace.exists())
+        kept = sorted(str(path.relative_to(driven.out / "profile-logs")) for path in (driven.out / "profile-logs").rglob("*.log"))
+        self.assertEqual(kept, ["data/minga/minga.log"])
+
+    def test_dock_environment_gives_the_session_path_login_shell_and_real_home(self):
+        driven, env = self.launch({"dockEnvironment": True})
+        self.assertEqual(env["PATH"], "/runtime/erlang/bin:/runtime/elixir/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/session")
+        self.assertEqual(env["SHELL"], "/bin/zsh")
+        self.assertEqual(env["MINGA_READ_LOGIN_SHELL_PATH"], "1")
+        self.assertEqual(env["HOME"], str(self.home))
+        self.assertEqual(env["MINGA_DEV_REAL_HOME"], "1")
+        self.assertFalse((driven.workspace / "profile" / "config" / "minga" / "gui_settings.exs").exists())
+
+    def test_without_a_session_path_the_dock_default_is_used(self):
+        drive.session_variable = lambda name: None
+        _, env = self.launch({"dockEnvironment": True})
+        self.assertEqual(env["PATH"], "/runtime/erlang/bin:/runtime/elixir/bin:" + drive.SESSION_PATH)
+
+    def test_the_options_take_true_or_false(self):
+        for key in ("realConfig", "dockEnvironment"):
+            with self.assertRaisesRegex(drive.ScriptError, f'"{key}" is true or false'):
+                drive.check_launch({key: "yes"})
+
+    def test_a_link_back_to_a_folder_being_copied_ends(self):
+        source = self.base / "loop"
+        (source / "inner").mkdir(parents=True)
+        (source / "inner" / "back").symlink_to(source)
+        drive.copy_isolated(source, self.base / "copy")
+        self.assertTrue((self.base / "copy" / "inner").is_dir())
+        self.assertFalse((self.base / "copy" / "inner" / "back").exists())
+
+
 class TeardownTest(unittest.TestCase):
     """Stopping an instance ends the app it launched, even when the app outlives the BEAM and ignores the quit request and SIGTERM."""
 
