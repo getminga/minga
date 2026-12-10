@@ -355,12 +355,29 @@ defmodule Minga.CLI do
   @spec effective_mcp_server() :: mcp_server_mode()
   @spec effective_mcp_server(Minga.Config.Options.server()) :: mcp_server_mode()
   def effective_mcp_server(options_server \\ Minga.Config.Options.default_server()) do
-    flags = startup_flags()
+    resolve_effective_mcp_server(
+      minimal_launch?(),
+      startup_flags().mcp_server,
+      argv(),
+      options_server
+    )
+  end
 
-    minimal? =
-      flags.minimal or Application.get_env(:minga, :minimal_mode, false) or minimal_args?(argv())
+  @doc """
+  Returns the MCP server mode to apply when `:mcp_server` changes while Minga runs, from Settings or a config reload.
 
-    resolve_effective_mcp_server(minimal?, flags.mcp_server, argv(), options_server)
+  It is the configured option, except in `--minimal` mode, where it is always `:off` because a reload loads the config even there. A `--mcp-server` launch flag sets only the startup mode; once the option changes, the option decides.
+  """
+  @spec runtime_mcp_server() :: mcp_server_mode()
+  @spec runtime_mcp_server(Minga.Config.Options.server()) :: mcp_server_mode()
+  def runtime_mcp_server(options_server \\ Minga.Config.Options.default_server()) do
+    if minimal_launch?(), do: :off, else: configured_mcp_server_option(options_server)
+  end
+
+  @spec minimal_launch?() :: boolean()
+  defp minimal_launch? do
+    startup_flags().minimal or Application.get_env(:minga, :minimal_mode, false) or
+      minimal_args?(argv())
   end
 
   @doc "Evaluates the effective MCP server mode for explicit `minimal?` and `args` values."

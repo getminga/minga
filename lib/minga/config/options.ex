@@ -979,9 +979,7 @@ defmodule Minga.Config.Options do
     source = option_source(table, server)
     events_registry = option_events_registry(table)
     previous_cursor_animate = get(server, :cursor_animate)
-    :ets.delete_all_objects(table)
-    seed_defaults(table)
-    seed_runtime_metadata(table, source, events_registry)
+    reset_table(table, source, events_registry)
 
     broadcast_reset_option(
       :cursor_animate,
@@ -992,6 +990,69 @@ defmodule Minga.Config.Options do
     )
 
     :ok
+  end
+
+  @typedoc """
+  What a config reload reset: each global option's value before the reset, and the revision of the default it was reset to.
+  """
+  @type reload_baseline :: %{
+          values: %{option_name() => term()},
+          revisions: %{option_name() => reference()}
+        }
+
+  @doc """
+  Resets all options to defaults for a config reload and returns the baseline `publish_reload_changes/2` compares with.
+
+  It publishes nothing. An option the reloaded config sets again announces itself through `set/3`; one the config no longer sets is announced once by `publish_reload_changes/2` after the reload, so no subscriber sees an option flip to its default and back while the config is evaluated.
+  """
+  @spec reset_for_reload(server()) :: reload_baseline()
+  def reset_for_reload(server \\ @default_server) do
+    table = table_name(server)
+    values = all(server)
+    reset_table(table, option_source(table, server), option_events_registry(table))
+    %{values: values, revisions: global_revisions(table)}
+  end
+
+  @doc """
+  Publishes `:option_changed` for each option a reload left at the default `reset_for_reload/1` set, when that default differs from its value before the reload.
+
+  This is how removing a `set` line from the config reaches the subscribers that act on the option: nothing else announces the option going back to its default. An option set again since the reset has already been published by `set/3` and is skipped.
+  """
+  @spec publish_reload_changes(server(), reload_baseline()) :: :ok
+  def publish_reload_changes(server \\ @default_server, %{values: values, revisions: revisions})
+      when is_map(values) and is_map(revisions) do
+    table = table_name(server)
+    source = option_source(table, server)
+    events_registry = option_events_registry(table)
+
+    Enum.each(revisions, fn {name, revision} ->
+      with [{^name, value, ^revision}] <- :ets.lookup(table, name),
+           {:ok, previous_value} <- Map.fetch(values, name) do
+        broadcast_reset_option(name, previous_value, value, source, events_registry)
+      end
+    end)
+  end
+
+  @spec reset_table(:ets.table(), server(), Minga.Events.registry()) :: true
+  defp reset_table(table, source, events_registry) do
+    :ets.delete_all_objects(table)
+    seed_defaults(table)
+    seed_runtime_metadata(table, source, events_registry)
+  end
+
+  @spec global_revisions(:ets.table()) :: %{option_name() => reference()}
+  defp global_revisions(table) do
+    :ets.foldl(
+      fn
+        {name, _value, revision}, acc when is_atom(name) and is_reference(revision) ->
+          Map.put(acc, name, revision)
+
+        _other, acc ->
+          acc
+      end,
+      %{},
+      table
+    )
   end
 
   @doc """

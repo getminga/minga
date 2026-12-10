@@ -32,6 +32,8 @@ minga --headless --mcp-server=sessions /path/to/project
 
 `--minimal` always disables the MCP server so bare troubleshooting launches never expose a socket.
 
+Changing `:mcp_server` while Minga runs takes effect without a restart, whether you change it in Settings or edit your config and reload it (`SPC h r`). Removing the line from your config and reloading turns the server off. The `--mcp-server` flag sets only the mode Minga starts in: once the option changes, the option decides.
+
 When the server is active, the status bar displays an `MCP` indicator. You can revoke access immediately from inside Minga with `:mcp-stop`, which closes the listener, terminates active connection tasks, unlinks the socket and descriptor files, and invalidates the bearer token.
 
 ### Connect an external harness

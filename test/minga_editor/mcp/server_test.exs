@@ -10,6 +10,7 @@ defmodule MingaEditor.MCP.ServerTest do
   alias Minga.Runtime.Supervisor, as: RuntimeSupervisor
   alias Minga.Test.Call
   alias MingaEditor.Commands.MCP, as: MCPCommands
+  alias MingaEditor.Effects.McpServerReconfigure
   alias MingaEditor.GenerationSupervisor
   alias MingaEditor.MCP.Connection
   alias MingaEditor.MCP.Server
@@ -1077,6 +1078,37 @@ defmodule MingaEditor.MCP.ServerTest do
       assert {:ok, ^editor} = GenerationSupervisor.editor_owner(gen)
       assert List.keyfind(Supervisor.which_children(gen), MingaEditor.MCP.Supervisor, 0) == nil
       refute File.exists?(new_info.descriptor_path)
+    end
+
+    test "McpServerReconfigure applies the option's mode when it runs, not when it was requested",
+         ctx do
+      %{generation: gen, editor: editor, info: old_info} =
+        start_mcp_generation!(ctx, mode: :read_only)
+
+      registry = :"#{__MODULE__}.reconfigure.#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: registry})
+      options = start_supervised!({Options, name: nil, events_registry: registry})
+      server_opts = [runtime_dir: ctx.runtime_dir, diagnostics_server: ctx.diag_server]
+
+      assert {:ok, :sessions} = Options.set(options, :mcp_server, :sessions)
+      enable = McpServerReconfigure.request(gen, options, server_opts)
+      assert {:ok, :sessions} = McpServerReconfigure.run(enable.effect)
+
+      sessions_server = child_pid!(child_pid!(gen, MingaEditor.MCP.Supervisor), Server)
+
+      assert %{mode: :sessions, descriptor_path: sessions_descriptor} =
+               Server.info(sessions_server)
+
+      refute File.exists?(old_info.descriptor_path)
+
+      # A request made while the option said :sessions, run after it turned :off, stops the server.
+      stale = McpServerReconfigure.request(gen, options, server_opts)
+      assert {:ok, :off} = Options.set(options, :mcp_server, :off)
+      assert {:ok, :off} = McpServerReconfigure.run(stale.effect)
+
+      assert List.keyfind(Supervisor.which_children(gen), MingaEditor.MCP.Supervisor, 0) == nil
+      refute File.exists?(sessions_descriptor)
+      assert {:ok, ^editor} = GenerationSupervisor.editor_owner(gen)
     end
   end
 

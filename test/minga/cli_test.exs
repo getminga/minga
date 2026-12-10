@@ -819,6 +819,28 @@ defmodule Minga.CLITest do
       assert CLI.effective_mcp_server(false, ["--mcp-server=read_only"]) == :read_only
       assert CLI.effective_mcp_server(false, ["--mcp-server", "sessions"]) == :sessions
     end
+
+    test "runtime_mcp_server/1 follows the option over a launch flag, and is :off in --minimal mode" do
+      registry = :"#{__MODULE__}.runtime_mcp.#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: registry})
+      options = start_supervised!({Minga.Config.Options, name: nil, events_registry: registry})
+      assert {:ok, :sessions} = Minga.Config.Options.set(options, :mcp_server, :sessions)
+
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+      Application.put_env(:minga, :cli_startup_flags, %{mcp_server: :read_only})
+      assert CLI.runtime_mcp_server(options) == :sessions
+
+      assert {:ok, :off} = Minga.Config.Options.set(options, :mcp_server, :off)
+      assert CLI.runtime_mcp_server(options) == :off
+
+      assert {:ok, :sessions} = Minga.Config.Options.set(options, :mcp_server, :sessions)
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+      Application.put_env(:minga, :cli_startup_flags, %{minimal: true})
+      assert CLI.runtime_mcp_server(options) == :off
+    after
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+      Application.delete_env(:minga, :cli_startup_flags)
+    end
   end
 
   defp canonical_path(path) do
