@@ -93,6 +93,18 @@ public struct AgentComposerHint: Sendable, Equatable {
     }
 }
 
+/// A thinking level the model in use offers, as the BEAM authors it (gui_agent_chat section 0x15):
+/// the level the menu sends back as `agent_thinking_<level>` and the name it shows.
+public struct AgentThinkingOption: Sendable, Equatable, Hashable {
+    public let level: String
+    public let label: String
+
+    public init(level: String, label: String) {
+        self.level = level
+        self.label = label
+    }
+}
+
 /// How full the conversation's context is, as the BEAM authors it (gui_agent_chat section 0x13):
 /// the short label the header shows and the detail that separates reported tokens from estimated ones.
 public struct AgentContextUsage: Sendable, Equatable {

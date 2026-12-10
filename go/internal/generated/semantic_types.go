@@ -286,6 +286,11 @@ const (
 	AgentQueueActionUnknown     AgentQueueAction = 255
 )
 
+type ThinkingOption struct {
+	Level string
+	Label string
+}
+
 type ComposerHint struct {
 	Keys   string
 	Action string
@@ -1082,6 +1087,10 @@ type GuiAgentChatContextUsage struct {
 
 type GuiAgentChatPendingModelChange struct {
 	Label string
+}
+
+type GuiAgentChatThinkingOptions struct {
+	Options []ThinkingOption
 }
 
 type GuiThemeFields struct {

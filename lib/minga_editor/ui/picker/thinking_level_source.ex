@@ -8,6 +8,7 @@ defmodule MingaEditor.UI.Picker.ThinkingLevelSource do
   @behaviour MingaEditor.UI.Picker.Source
 
   alias MingaAgent.ModelSelection
+  alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
 
@@ -15,7 +16,8 @@ defmodule MingaEditor.UI.Picker.ThinkingLevelSource do
     "off" => "No additional reasoning effort",
     "low" => "Low reasoning effort",
     "medium" => "Medium reasoning effort",
-    "high" => "High reasoning effort"
+    "high" => "High reasoning effort",
+    "xhigh" => "Extra high reasoning effort"
   }
   @level_order ["off", "low", "medium", "high"]
 
@@ -51,6 +53,27 @@ defmodule MingaEditor.UI.Picker.ThinkingLevelSource do
 
   defp shown_model_selection(%Context{}), do: nil
 
+  # An extension provider's model offers the levels its extension reported for it.
+  @spec candidates_without_selection(Context.t()) :: [Item.t()]
+  defp candidates_without_selection(%Context{
+         live_agent_ui: %{
+           connection: %ConnectionSnapshot{provider_id: id, model_selection: nil} = snapshot
+         }
+       })
+       when is_binary(id) and id != "native" do
+    snapshot
+    |> ConnectionSnapshot.provider_thinking_options()
+    |> Enum.map(&format_level(&1, snapshot.provider_thinking_level))
+  end
+
+  defp candidates_without_selection(%Context{
+         picker_ui: %{context: %{current_level: current_level}}
+       }) do
+    Enum.map(@level_order, &format_level(&1, current_level))
+  end
+
+  defp candidates_without_selection(_context), do: []
+
   @impl true
   @spec on_select(Item.t(), term()) :: term()
   def on_select(%Item{id: level}, state) when is_binary(level) do
@@ -67,19 +90,8 @@ defmodule MingaEditor.UI.Picker.ThinkingLevelSource do
     }
   end
 
-  @spec candidates_without_selection(Context.t()) :: [Item.t()]
-  defp candidates_without_selection(%Context{
-         picker_ui: %{context: %{current_level: current_level}}
-       }) do
-    Enum.map(@level_order, &format_level(&1, current_level))
-  end
-
-  defp candidates_without_selection(_context), do: []
-
+  @doc "The name a thinking level is shown by, in the picker and the chat header's menu."
   @spec display_name(String.t()) :: String.t()
-  defp display_name("off"), do: "Off"
-  defp display_name("low"), do: "Low"
-  defp display_name("medium"), do: "Medium"
-  defp display_name("high"), do: "High"
-  defp display_name(level), do: String.capitalize(level)
+  def display_name("xhigh"), do: "XHigh"
+  def display_name(level), do: String.capitalize(level)
 end

@@ -46,6 +46,8 @@ defmodule MingaAgent.Session.ProviderLifecycle do
           source: Minga.Extension.ContributionCleanup.contribution_source(),
           opts: keyword(),
           model_name: String.t(),
+          model_label: String.t() | nil,
+          thinking_levels: [String.t()],
           provider_name: String.t(),
           restart_policy: restart_policy(),
           phase: phase()
@@ -68,6 +70,8 @@ defmodule MingaAgent.Session.ProviderLifecycle do
     :model_name,
     :provider_name,
     :phase,
+    model_label: nil,
+    thinking_levels: [],
     opts: [],
     restart_policy: %{}
   ]
@@ -81,6 +85,8 @@ defmodule MingaAgent.Session.ProviderLifecycle do
       source: Keyword.fetch!(opts, :source),
       opts: Keyword.fetch!(opts, :provider_opts),
       model_name: Keyword.fetch!(opts, :model_name),
+      model_label: Keyword.get(opts, :model_label),
+      thinking_levels: Keyword.get(opts, :thinking_levels, []),
       provider_name: Keyword.fetch!(opts, :provider_name),
       restart_policy: restart_policy(Keyword.get(opts, :restart, [])),
       phase: {:stopped, Keyword.get(opts, :lease), initial_retry_state()}
@@ -288,6 +294,27 @@ defmodule MingaAgent.Session.ProviderLifecycle do
         opts: provider_opts
     }
   end
+
+  @doc """
+  Records what an extension provider reported about the model in use: its name and the thinking levels it offers, lowest first. `[]` means the model offers none, or the provider reported nothing about it.
+  """
+  @spec describe_model(t(), String.t() | nil, [String.t()]) :: t()
+  def describe_model(%__MODULE__{} = lifecycle, label, levels)
+      when (is_binary(label) or is_nil(label)) and is_list(levels) do
+    %{lifecycle | model_label: label, thinking_levels: levels}
+  end
+
+  @doc "The thinking level the provider was told to use, kept in its options so a restart starts on it."
+  @spec thinking_level(t()) :: String.t() | nil
+  def thinking_level(%__MODULE__{opts: opts}), do: Keyword.get(opts, :thinking_level)
+
+  @doc "Records the thinking level the provider now uses, or removes it with nil."
+  @spec put_thinking_level(t(), String.t() | nil) :: t()
+  def put_thinking_level(%__MODULE__{opts: opts} = lifecycle, nil),
+    do: %{lifecycle | opts: Keyword.delete(opts, :thinking_level)}
+
+  def put_thinking_level(%__MODULE__{opts: opts} = lifecycle, level) when is_binary(level),
+    do: %{lifecycle | opts: Keyword.put(opts, :thinking_level, level)}
 
   @doc "Stops the lifecycle and clears attached process, lease, retry, and failure state."
   @spec stop(t()) ::

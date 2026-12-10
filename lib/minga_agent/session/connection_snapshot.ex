@@ -14,6 +14,8 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
   alias MingaAgent.Session.ConnectionTarget
   alias MingaAgent.Session.ProviderLifecycle
 
+  @unreported_thinking_levels ~w(off low medium high)
+
   @type problem ::
           {:resolution, ModelResolver.resolution_error()}
           | {:provider, Event.Error.kind() | :startup_failed}
@@ -35,6 +37,9 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
           provider_id: String.t() | nil,
           provider_display_name: String.t() | nil,
           provider_model_name: String.t() | nil,
+          provider_model_label: String.t() | nil,
+          provider_thinking_level: String.t() | nil,
+          provider_thinking_levels: [String.t()],
           provider_phase: :stopped | :starting | :running | :retrying | :terminal_failure,
           operation: operation(),
           problem: problem() | nil,
@@ -59,9 +64,12 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
     :provider_id,
     :provider_display_name,
     :provider_model_name,
+    :provider_model_label,
+    :provider_thinking_level,
     :provider_phase,
     :operation,
     :problem,
+    provider_thinking_levels: [],
     persistent_drafts?: false,
     remote_composer_drafts?: false
   ]
@@ -71,7 +79,11 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
   def project_conversation(%__MODULE__{} = snapshot, conversation),
     do: %{snapshot | conversation: conversation}
 
-  @doc "Projects already-owned facts without discovery or credential acquisition."
+  @doc """
+  Projects already-owned facts without discovery or credential acquisition.
+
+  For an extension provider, `provider_model_name` is the model id it runs, `provider_model_label` the name it reported for that model, and `provider_thinking_levels` the levels that model offers with `provider_thinking_level` the one in use; a model that offers none has no level.
+  """
   @spec new(
           ConnectionTarget.t(),
           Credentials.readiness(),
@@ -88,6 +100,10 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
       provider_id: provider.id,
       provider_display_name: if(provider.id != "native", do: provider.provider_name, else: nil),
       provider_model_name: if(provider.id != "native", do: provider.model_name, else: nil),
+      provider_model_label: if(provider.id != "native", do: provider.model_label, else: nil),
+      provider_thinking_level: external_thinking_level(provider),
+      provider_thinking_levels:
+        if(provider.id != "native", do: provider.thinking_levels, else: []),
       provider_phase: ProviderLifecycle.phase(provider),
       operation: operation,
       problem: problem
@@ -134,4 +150,22 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
     do: ModelResolver.message(reason)
 
   def resolution_message(%__MODULE__{}), do: nil
+
+  @doc """
+  The thinking levels an extension provider's model offers, lowest first.
+
+  A model the extension reported offers exactly the levels it listed, possibly none. A model it said nothing about, from an extension that reports no models or predates levels, keeps the four levels Minga always offered it, which the provider's own `set_thinking_level/2` interprets.
+  """
+  @spec provider_thinking_options(t()) :: [String.t()]
+  def provider_thinking_options(%__MODULE__{provider_id: id}) when id in [nil, "native"], do: []
+
+  def provider_thinking_options(%__MODULE__{provider_model_label: nil}),
+    do: @unreported_thinking_levels
+
+  def provider_thinking_options(%__MODULE__{provider_thinking_levels: levels}), do: levels
+
+  @spec external_thinking_level(ProviderLifecycle.t()) :: String.t() | nil
+  defp external_thinking_level(%ProviderLifecycle{id: "native"}), do: nil
+  defp external_thinking_level(%ProviderLifecycle{thinking_levels: []}), do: nil
+  defp external_thinking_level(provider), do: ProviderLifecycle.thinking_level(provider)
 end

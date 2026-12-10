@@ -1625,6 +1625,26 @@ defmodule MingaEditor.Commands.Agent do
   @spec set_thinking_high(state()) :: state()
   def set_thinking_high(state), do: set_thinking_level(state, "high")
 
+  @doc "Sets the thinking level to the model's default."
+  @spec set_thinking_default(state()) :: state()
+  def set_thinking_default(state), do: set_thinking_level(state, "default")
+
+  @doc "Sets the thinking level to none."
+  @spec set_thinking_none(state()) :: state()
+  def set_thinking_none(state), do: set_thinking_level(state, "none")
+
+  @doc "Sets the thinking level to minimal."
+  @spec set_thinking_minimal(state()) :: state()
+  def set_thinking_minimal(state), do: set_thinking_level(state, "minimal")
+
+  @doc "Sets the thinking level to extra high."
+  @spec set_thinking_xhigh(state()) :: state()
+  def set_thinking_xhigh(state), do: set_thinking_level(state, "xhigh")
+
+  @doc "Sets the thinking level to max."
+  @spec set_thinking_max(state()) :: state()
+  def set_thinking_max(state), do: set_thinking_level(state, "max")
+
   @doc "Sets the thinking level to the given provider-supported value."
   @spec set_thinking_level(state(), String.t()) :: state()
   def set_thinking_level(state, level) when is_binary(level) do
@@ -2379,6 +2399,13 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_thinking_low, "Set AI thinking level to low", :set_thinking_low},
     {:agent_thinking_medium, "Set AI thinking level to medium", :set_thinking_medium},
     {:agent_thinking_high, "Set AI thinking level to high", :set_thinking_high},
+    # The chat header's thinking menu sends `agent_thinking_<level>` for every level a model offers.
+    {:agent_thinking_default, "Set AI thinking level to the model default",
+     :set_thinking_default},
+    {:agent_thinking_none, "Set AI thinking level to none", :set_thinking_none},
+    {:agent_thinking_minimal, "Set AI thinking level to minimal", :set_thinking_minimal},
+    {:agent_thinking_xhigh, "Set AI thinking level to extra high", :set_thinking_xhigh},
+    {:agent_thinking_max, "Set AI thinking level to max", :set_thinking_max},
     {:agent_clear_history, "Clear all saved agents", :clear_session_history},
     # Input commands shared between editor scope (side panel) and agent scope
     {:agent_scroll_half_down, "Scroll agent chat down", :scroll_chat_down},

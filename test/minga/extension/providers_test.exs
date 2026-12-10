@@ -56,7 +56,13 @@ defmodule Minga.Extension.ProvidersTest do
     assert updated.status.availability == {:ready, "user@example.com"}
 
     assert updated.models == [
-             %{id: "claude-sonnet-4", name: "Claude Sonnet 4", description: "Fast"}
+             %{
+               id: "claude-sonnet-4",
+               name: "Claude Sonnet 4",
+               description: "Fast",
+               thinking_levels: [],
+               default_thinking_level: nil
+             }
            ]
 
     assert :ok = ProviderRegistry.unregister_source(registry, {:extension, :agy_acp})

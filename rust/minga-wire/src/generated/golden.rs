@@ -19,6 +19,13 @@ pub enum GoldenValue {
     Map(Vec<(&'static str, GoldenValue)>),
 }
 
+pub fn golden_thinking_option(value: &ThinkingOption) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Level", GoldenValue::Bytes(value.level.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+    ])
+}
+
 pub fn golden_composer_hint(value: &ComposerHint) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Keys", GoldenValue::Bytes(value.keys.clone())),
@@ -1021,6 +1028,12 @@ pub fn golden_gui_agent_chat_pending_model_change(value: &GuiAgentChatPendingMod
     ])
 }
 
+pub fn golden_gui_agent_chat_thinking_options(value: &GuiAgentChatThinkingOptions) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Options", GoldenValue::List(value.options.iter().map(golden_thinking_option).collect())),
+    ])
+}
+
 pub fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ColorCount", GoldenValue::Int(u64::from(value.color_count))),
@@ -1321,6 +1334,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatPendingModelChange" => decode_gui_agent_chat_pending_model_change(&mut cursor).map(|v| golden_gui_agent_chat_pending_model_change(&v)),
         "GuiAgentChatPromptPresentation" => decode_gui_agent_chat_prompt_presentation(&mut cursor).map(|v| golden_gui_agent_chat_prompt_presentation(&v)),
         "GuiAgentChatQueueTarget" => decode_gui_agent_chat_queue_target(&mut cursor).map(|v| golden_gui_agent_chat_queue_target(&v)),
+        "GuiAgentChatThinkingOptions" => decode_gui_agent_chat_thinking_options(&mut cursor).map(|v| golden_gui_agent_chat_thinking_options(&v)),
         "GuiAgentQueueFields" => decode_gui_agent_queue(&mut cursor).map(|v| golden_gui_agent_queue(&v)),
         "GuiCompletionFields" => decode_gui_completion(&mut cursor).map(|v| golden_gui_completion(&v)),
         "GuiCursorlineFields" => decode_gui_cursorline(&mut cursor).map(|v| golden_gui_cursorline(&v)),
@@ -1556,6 +1570,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_queue_target(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatThinkingOptions" => Some(match decode_gui_agent_chat_thinking_options(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_thinking_options(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_thinking_options(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

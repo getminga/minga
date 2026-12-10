@@ -142,7 +142,8 @@ version = "2.0.0"
 # protocol_version 98 (#5297) appends inline_objects to every row (the composer's image markers, drawn as capsules over their columns), adds the drop_files (0x84) and inline_object_action (0x85) gui_actions, and adds gui_drop_result (0xB7), the BEAM's answer to a drop.
 # protocol_version 99 (#5394) appends the approval card's key hint (keys and action, string16 each, both empty while the card's keys answer it) to approval_tool_call messages.
 # protocol_version 100 (#5387) adds gui_agent_chat section 0x14 (pending_model_change): the BEAM's sentence naming the model and thinking level the next model request will use, sent only while a change made during a turn waits.
-protocol_version = 100
+# protocol_version 101 (#5453) adds gui_agent_chat section 0x15 (thinking_options): the thinking levels the model in use offers, lowest first, each with the name the header's menu shows. Omitted when the model offers none, which hides the menu.
+protocol_version = 101
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -2147,6 +2148,13 @@ values = [
 #   enum                           — closed byte vocabulary ([[enums]] entry)
 
 [[structures]]
+name = "thinking_option"
+fields = [
+  { name = "level", type = "string16" },
+  { name = "label", type = "string16" },
+]
+
+[[structures]]
 name = "composer_hint"
 fields = [
   { name = "keys", type = "string16" },
@@ -3561,6 +3569,18 @@ id = 0x14
 name = "pending_model_change"
 fields = [
   { name = "label", type = "string16" },
+]
+
+# The thinking levels the model in use offers, lowest first. `level` is the id the
+# frontend sends back as the `agent_thinking_<level>` command; `label` is the name the
+# menu shows ("XHigh"), authored by the BEAM. Omitted when the model offers no levels,
+# and the frontend then shows no thinking control.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x15
+name = "thinking_options"
+fields = [
+  { name = "options", type = "counted_array", count_type = "u8", element = "thinking_option" },
 ]
 
 # ── Command field layouts for custom-framed commands ───────────────────────

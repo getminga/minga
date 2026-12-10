@@ -75,11 +75,13 @@ public struct AgentChatHeaderView: View {
         HStack(spacing: Spacing.md) {
             modelPickerButton
 
-            Text("·")
-                .font(Typography.font(.small))
-                .foregroundStyle(theme.agentDisabledFg)
+            if !state.thinkingOptions.isEmpty {
+                Text("·")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.agentDisabledFg)
 
-            thinkingLevelMenu(compact: false)
+                thinkingLevelMenu(compact: false)
+            }
 
             contextUsageLabel
 
@@ -132,7 +134,9 @@ public struct AgentChatHeaderView: View {
             modelPickerButton
                 .layoutPriority(-1)
 
-            thinkingLevelMenu(compact: true)
+            if !state.thinkingOptions.isEmpty {
+                thinkingLevelMenu(compact: true)
+            }
 
             contextUsageLabel
                 .layoutPriority(-2)
@@ -154,7 +158,9 @@ public struct AgentChatHeaderView: View {
             modelPickerButton
                 .layoutPriority(-1)
 
-            thinkingLevelMenu(compact: true)
+            if !state.thinkingOptions.isEmpty {
+                thinkingLevelMenu(compact: true)
+            }
 
             Spacer(minLength: 0)
 
@@ -358,22 +364,23 @@ public struct AgentChatHeaderView: View {
 
     // MARK: - Thinking level
 
-    /// A level picked during a turn waits for the next model request; the BEAM queues it.
+    /// Offers the levels the model in use has, as the BEAM names them. A level picked during a
+    /// turn waits for the next model request; the BEAM queues it.
     private func thinkingLevelMenu(compact: Bool) -> some View {
         Menu {
-            ForEach(["off", "low", "medium", "high"], id: \.self) { level in
+            ForEach(state.thinkingOptions, id: \.self) { option in
                 Button {
-                    sendAction?(.executeCommand(name: "agent_thinking_\(level)"))
+                    sendAction?(.executeCommand(name: "agent_thinking_\(option.level)"))
                 } label: {
                     HStack {
-                        Text(thinkingDisplayName(level))
-                        if state.thinkingLevel == level {
+                        Text(option.label)
+                        if state.thinkingLevel == option.level {
                             Image(systemName: "checkmark")
                         }
                     }
                 }
-                .accessibilityLabel("Set thinking level to \(thinkingDisplayName(level))")
-                .accessibilityHint("Changes the agent thinking level to \(thinkingDisplayName(level))")
+                .accessibilityLabel("Set thinking level to \(option.label)")
+                .accessibilityHint("Changes the agent thinking level to \(option.label)")
             }
         } label: {
             thinkingLevelLabel(compact: compact)
@@ -405,16 +412,6 @@ public struct AgentChatHeaderView: View {
         .padding(.horizontal, Spacing.sm)
         .padding(.vertical, Spacing.xs)
         .background(RoundedRectangle(cornerRadius: Radius.sm).fill(isThinkingHovered ? theme.agentTextFg.opacity(0.06) : Color.clear))
-    }
-
-    private func thinkingDisplayName(_ level: String) -> String {
-        switch level {
-        case "off": return "Off"
-        case "low": return "Low"
-        case "medium": return "Medium"
-        case "high": return "High"
-        default: return level.capitalized
-        }
     }
 
     // MARK: - Helpers

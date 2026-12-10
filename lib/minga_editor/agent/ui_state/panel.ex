@@ -46,6 +46,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
           model_name: String.t(),
           model_problem: String.t() | nil,
           thinking_level: String.t() | nil,
+          thinking_options: [String.t()],
           input_focused: boolean(),
           pending_prefix: Minga.Keymap.Bindings.Node.t() | nil,
           help_visible: boolean(),
@@ -76,6 +77,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
             model_name: "unknown",
             model_problem: nil,
             thinking_level: nil,
+            thinking_options: [],
             input_focused: false,
             pending_prefix: nil,
             help_visible: false,
@@ -324,21 +326,26 @@ defmodule MingaEditor.Agent.UIState.Panel do
     project_model_selection(panel, selection)
   end
 
-  def project_connection_model(%__MODULE__{} = panel, %ConnectionSnapshot{
-        model_selection: nil,
-        provider_phase: :running,
-        provider_id: provider_id,
-        provider_display_name: display_name,
-        provider_model_name: provider_model_name
-      })
+  def project_connection_model(
+        %__MODULE__{} = panel,
+        %ConnectionSnapshot{
+          model_selection: nil,
+          provider_phase: :running,
+          provider_id: provider_id,
+          provider_display_name: display_name,
+          provider_model_name: provider_model_name,
+          provider_model_label: provider_model_label
+        } = snapshot
+      )
       when is_binary(provider_id) and provider_id != "native" and is_binary(display_name) and
              display_name != "" do
     %{
       panel
-      | model_name: provider_model_name || display_name,
+      | model_name: provider_model_label || provider_model_name || display_name,
         provider_name: provider_id,
         provider_label: nil,
-        thinking_level: nil
+        thinking_level: snapshot.provider_thinking_level,
+        thinking_options: ConnectionSnapshot.provider_thinking_options(snapshot)
     }
   end
 
@@ -354,7 +361,8 @@ defmodule MingaEditor.Agent.UIState.Panel do
       | model_name: "unknown",
         provider_name: "",
         provider_label: nil,
-        thinking_level: nil
+        thinking_level: nil,
+        thinking_options: []
     }
 
   def project_model_selection(%__MODULE__{} = panel, %ModelSelection{} = selection) do
@@ -363,7 +371,8 @@ defmodule MingaEditor.Agent.UIState.Panel do
       | model_name: selection.route.display_name,
         provider_name: selection.route.model_provider,
         provider_label: selection.route.provider_label,
-        thinking_level: selection.policy.reasoning.effort
+        thinking_level: selection.policy.reasoning.effort,
+        thinking_options: selection.policy.reasoning.options
     }
   end
 
@@ -379,7 +388,8 @@ defmodule MingaEditor.Agent.UIState.Panel do
       | model_name: ModelSelection.id(selection),
         provider_name: selection.route.model_provider,
         provider_label: nil,
-        thinking_level: selection.policy.reasoning.effort
+        thinking_level: selection.policy.reasoning.effort,
+        thinking_options: selection.policy.reasoning.options
     }
   end
 

@@ -1077,6 +1077,26 @@ fn read_array_u8_tasks_drawer_line(cursor: &mut Cursor<'_>) -> Result<Vec<TasksD
     Ok(items)
 }
 
+fn read_array_u8_thinking_option(cursor: &mut Cursor<'_>) -> Result<Vec<ThinkingOption>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 4 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_thinking_option(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u8_u16(cursor: &mut Cursor<'_>) -> Result<Vec<u16>, ErrorKind> {
     let count = match cursor.read_u8() {
         Ok(v) => v as usize,
@@ -1095,6 +1115,22 @@ fn read_array_u8_u16(cursor: &mut Cursor<'_>) -> Result<Vec<u16>, ErrorKind> {
         index += 1;
     }
     Ok(items)
+}
+
+/// Decodes one `ThinkingOption`.
+pub fn decode_thinking_option(cursor: &mut Cursor<'_>) -> Result<ThinkingOption, ErrorKind> {
+    let f_level = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(ThinkingOption {
+        level: f_level,
+        label: f_label,
+    })
 }
 
 /// Decodes one `ComposerHint`.
@@ -4150,6 +4186,17 @@ pub fn decode_gui_agent_chat_pending_model_change(cursor: &mut Cursor<'_>) -> Re
     };
     Ok(GuiAgentChatPendingModelChange {
         label: f_label,
+    })
+}
+
+/// Decodes one `GuiAgentChatThinkingOptions`.
+pub fn decode_gui_agent_chat_thinking_options(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatThinkingOptions, ErrorKind> {
+    let f_options = match read_array_u8_thinking_option(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatThinkingOptions {
+        options: f_options,
     })
 }
 

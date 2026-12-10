@@ -1039,7 +1039,7 @@ Registered external providers appear in `/model` under their own section with th
 
 The list that appears while the user types `/model ` offers the same providers, filtered by display name, id or model, and inserts `<id>` or `<id>:<model id>`, so `/model antigravity` or `/model antigravity:carbon` switches to your provider just as choosing it in the chooser does. A catalog model that answers to the same argument always wins, so an `openai` provider reporting `gpt-4o` cannot take over `/model openai:gpt-4o`; in that collision the list inserts `agent:<id>:<model id>` instead, and the `agent:` prefix always names your provider. Set the thinking level with `/thinking`, which reaches your provider's optional `set_thinking_level/2` while it is the active provider. When your provider reports that it is unavailable, `*Messages*` and the Messages drawer show a warning with its display name and your remedy. Reporting the same reason again stays quiet, so you can report on every check; a new reason, or becoming unavailable again after being ready, warns again.
 
-To advertise individual models under your provider's section in `/model`, call `Minga.Extension.Providers.report_models/3` with the same `reporter` and a list of maps (`%{id: String.t(), name: String.t(), description: String.t() | nil}`):
+To advertise individual models under your provider's section in `/model`, call `Minga.Extension.Providers.report_models/3` with the same `reporter` and a list of maps (`%{id: String.t(), name: String.t(), description: String.t() | nil}`, plus the optional thinking level keys below):
 
 ```elixir
 :ok =
@@ -1048,6 +1048,24 @@ To advertise individual models under your provider's section in `/model`, call `
     %{id: "claude-opus-4", name: "Claude Opus 4", description: nil}
   ])
 ```
+
+A model can also list its thinking levels with `:thinking_levels`, from Minga's vocabulary (`off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), and name the one a conversation starts on with `:default_thinking_level` (default: `medium` when listed, otherwise the lowest). An agent that exposes each level as its own model, such as `gemini-4-carbon-high` and `gemini-4-carbon-low`, should report the model once with its levels and map a model and level back to its own id itself:
+
+```elixir
+:ok =
+  Minga.Extension.Providers.report_models(reporter, [
+    %{id: "gemini-4-carbon", name: "Gemini 4 Carbon", thinking_levels: ["low", "medium", "high"]},
+    %{id: "gemini-pro-orchestrator", name: "Orchestrator"}
+  ])
+```
+
+Minga lists such a model once, shows its `name` in the chat header and its level in the thinking control, and offers only its levels in the thinking menu and `/thinking`. A model with no levels shows no level and no thinking menu. An unknown level, a repeated level or a default the model does not list rejects the whole report with `{:error, :invalid_models}`. For a model with levels, Minga owns the level in use and tells your provider:
+
+- Starting the provider on the model passes `thinking_level: level` in `start_link/1` options beside `model:`.
+- Switching to it while running calls `set_model/2` with the model id, then `set_thinking_level/2` with the level: the level in use when the model offers it, otherwise the nearest level it offers, or its default when no level was in use. A failed `set_thinking_level/2` leaves the model switched and the level unknown, with an error in the transcript.
+- Picking a level, from the thinking menu, `/thinking <level>` or `/thinking` to cycle, calls `set_thinking_level/2`; it applies from the next model request. Minga refuses a level the model does not list before calling you.
+
+Minga saves the level with the conversation and passes it again on restore. A provider whose models carry no levels, or that reports no models, keeps the previous behaviour: `/thinking` reaches its `set_thinking_level/2` unchecked, and the header offers off, low, medium and high for a model it did not report.
 
 When models are reported, `/model` emits one selectable item per model under your provider's `display_name` group. Selecting a model starts the provider with `model: model.id` in `start_link/1` options, or calls the optional `set_model/2` callback with `model.id` when the provider is already running. Passing `[]` clears the dynamic model list and reverts `/model` to the single provider row.
 

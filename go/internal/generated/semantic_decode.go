@@ -75,6 +75,22 @@ func decodeU64(data []byte, offset int) uint64 {
 	return binary.BigEndian.Uint64(data[offset : offset+8])
 }
 
+func DecodeThinkingOption(data []byte, offset int, windowEnd int) (ThinkingOption, int, error) {
+	pos := offset
+	level, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return ThinkingOption{}, offset, err
+	}
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return ThinkingOption{}, offset, err
+	}
+	return ThinkingOption{
+		Level: level,
+		Label: label,
+	}, pos, nil
+}
+
 func DecodeComposerHint(data []byte, offset int, windowEnd int) (ComposerHint, int, error) {
 	pos := offset
 	keys, pos, err := decodeString16Window(data, pos, windowEnd)
@@ -2150,6 +2166,30 @@ func DecodeGuiAgentChatPendingModelChange(data []byte, offset int, windowEnd int
 	}
 	return GuiAgentChatPendingModelChange{
 		Label: label,
+	}, pos, nil
+}
+
+func DecodeGuiAgentChatThinkingOptions(data []byte, offset int, windowEnd int) (GuiAgentChatThinkingOptions, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+1, "options count"); err != nil {
+		return GuiAgentChatThinkingOptions{}, offset, err
+	}
+	optionsCount := int(data[pos])
+	pos += 1
+	if optionsCount < 0 || optionsCount > (windowEnd-pos)/4 {
+		return GuiAgentChatThinkingOptions{}, offset, fmt.Errorf("options count exceeds decode window")
+	}
+	options := make([]ThinkingOption, 0, optionsCount)
+	for i := 0; i < optionsCount; i++ {
+		item, nextPos, err := DecodeThinkingOption(data, pos, windowEnd)
+		if err != nil {
+			return GuiAgentChatThinkingOptions{}, offset, err
+		}
+		pos = nextPos
+		options = append(options, item)
+	}
+	return GuiAgentChatThinkingOptions{
+		Options: options,
 	}, pos, nil
 }
 

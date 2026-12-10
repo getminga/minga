@@ -3357,6 +3357,17 @@ defmodule MingaAgent.Session do
     {:reply, {:error, :provider_not_ready}, state}
   end
 
+  defp session_call(
+         {:set_thinking_level, level},
+         _from,
+         %{provider: %ProviderLifecycle{thinking_levels: [_ | _]}} = state
+       ) do
+    case set_external_thinking_level(state, level) do
+      {:ok, updated} -> {:reply, :ok, updated}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
   defp session_call({:set_thinking_level, level}, _from, state) do
     result =
       dispatch_optional(state.provider.module, :set_thinking_level, [
@@ -3391,6 +3402,19 @@ defmodule MingaAgent.Session do
        )
        when ProviderLifecycle.is_detached(provider) do
     {:reply, {:error, :provider_not_ready}, state}
+  end
+
+  defp session_call(
+         :cycle_thinking_level,
+         _from,
+         %{provider: %ProviderLifecycle{thinking_levels: [_ | _]} = provider} = state
+       ) do
+    level = next_external_thinking_level(provider)
+
+    case set_external_thinking_level(state, level) do
+      {:ok, updated} -> {:reply, {:ok, %{"level" => level}}, updated}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
   end
 
   defp session_call(:cycle_thinking_level, _from, state) do
@@ -10395,7 +10419,7 @@ defmodule MingaAgent.Session do
   defp set_provider_workflow(state, provider_id, opts) do
     with :ok <- model_change_allowed(state),
          {:ok, entry} <- fetch_switchable_provider(state.provider_registry, provider_id) do
-      switch_to_external_provider(state, entry.spec, Keyword.get(opts, :model))
+      switch_to_external_provider(state, entry, Keyword.get(opts, :model))
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -10427,25 +10451,32 @@ defmodule MingaAgent.Session do
     :exit, _reason -> {:error, "Agent provider registry is unavailable."}
   end
 
-  @spec switch_to_external_provider(state(), MingaAgent.Provider.Spec.t(), String.t() | nil) ::
+  @spec switch_to_external_provider(state(), ProviderRegistry.Entry.t(), String.t() | nil) ::
           {:reply, :ok | {:error, term()}, state()}
   defp switch_to_external_provider(
          %{provider: %ProviderLifecycle{id: id} = current} = state,
-         %{id: id},
+         %ProviderRegistry.Entry{spec: %{id: id}} = entry,
          model_id
        )
        when not ProviderLifecycle.is_detached(current) do
     if is_nil(model_id) or model_id == current.model_name do
       {:reply, :ok, state}
     else
-      switch_external_provider_model(state, current, model_id)
+      switch_external_provider_model(state, current, model_id, reported_model(entry, model_id))
     end
   end
 
-  defp switch_to_external_provider(state, spec, model_id) do
+  defp switch_to_external_provider(state, %ProviderRegistry.Entry{spec: spec} = entry, model_id) do
     previous_provider = state.provider
-    provider_opts = external_provider_opts(state, model_id)
     model_name = model_id || spec.display_name
+
+    {label, levels, level} =
+      external_model(reported_model(entry, model_id), current_thinking_level(state))
+
+    provider_opts =
+      state
+      |> external_provider_opts(model_id)
+      |> put_external_thinking_level(level)
 
     next_lifecycle =
       ProviderLifecycle.new(
@@ -10454,6 +10485,8 @@ defmodule MingaAgent.Session do
         source: spec.source,
         provider_opts: provider_opts,
         model_name: model_name,
+        model_label: label,
+        thinking_levels: levels,
         provider_name: spec.display_name,
         lease: nil,
         restart: Map.to_list(previous_provider.restart_policy)
@@ -10491,20 +10524,30 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec switch_external_provider_model(state(), ProviderLifecycle.t(), String.t()) ::
-          {:reply, :ok | {:error, term()}, state()}
-  defp switch_external_provider_model(state, current, model_id) do
+  # The provider takes the model first, then the level Minga chose for it, so a provider that names
+  # each model and level pair as its own model (as Antigravity does) ends on the pair Minga shows.
+  @spec switch_external_provider_model(
+          state(),
+          ProviderLifecycle.t(),
+          String.t(),
+          ProviderRegistry.model_entry() | nil
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp switch_external_provider_model(state, current, model_id, reported) do
     pid = ProviderLifecycle.pid(current)
+    {label, levels, level} = external_model(reported, current_thinking_level(state))
 
     case dispatch_optional(current.module, :set_model, [pid, model_id]) do
       :ok ->
         updated_opts = Keyword.put(current.opts, :model, model_id)
 
         updated_provider =
-          ProviderLifecycle.replace(current, model_id, current.provider_name, updated_opts)
+          current
+          |> ProviderLifecycle.replace(model_id, current.provider_name, updated_opts)
+          |> ProviderLifecycle.describe_model(label, levels)
 
         committed =
           %{state | provider: updated_provider}
+          |> push_switched_thinking_level(level)
           |> invalidate_connection(:selection)
           |> publish_connection()
           |> schedule_save()
@@ -10515,6 +10558,117 @@ defmodule MingaAgent.Session do
         {:reply, {:error, reason}, state}
     end
   end
+
+  # A model with levels starts on the one Minga chose. A provider that refuses it keeps its own,
+  # which Minga cannot name, so the header shows none rather than a wrong one.
+  @spec push_switched_thinking_level(state(), String.t() | nil) :: state()
+  defp push_switched_thinking_level(%{provider: provider} = state, nil),
+    do: %{state | provider: ProviderLifecycle.put_thinking_level(provider, nil)}
+
+  defp push_switched_thinking_level(%{provider: provider} = state, level) do
+    case dispatch_optional(provider.module, :set_thinking_level, [
+           ProviderLifecycle.pid(provider),
+           level
+         ]) do
+      :ok ->
+        %{state | provider: ProviderLifecycle.put_thinking_level(provider, level)}
+
+      {:error, reason} ->
+        %{state | provider: ProviderLifecycle.put_thinking_level(provider, nil)}
+        |> append_system_message(
+          "Could not set thinking to #{level}: #{Redaction.format_error(reason)}",
+          :error
+        )
+        |> notify_messages_changed()
+    end
+  end
+
+  # A level picked for an extension model that reports levels. The provider applies it from its
+  # next model request, so a turn in progress is not interrupted.
+  @spec set_external_thinking_level(state(), String.t()) :: {:ok, state()} | {:error, term()}
+  defp set_external_thinking_level(%{provider: provider} = state, level) do
+    if level in provider.thinking_levels do
+      case dispatch_optional(provider.module, :set_thinking_level, [
+             ProviderLifecycle.pid(provider),
+             level
+           ]) do
+        :ok ->
+          updated =
+            %{state | provider: ProviderLifecycle.put_thinking_level(provider, level)}
+            |> publish_connection()
+            |> schedule_save()
+
+          {:ok, updated}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    else
+      {:error,
+       "#{provider.model_label || provider.model_name} offers thinking " <>
+         Enum.join(provider.thinking_levels, ", ")}
+    end
+  end
+
+  @spec next_external_thinking_level(ProviderLifecycle.t()) :: String.t()
+  defp next_external_thinking_level(%ProviderLifecycle{thinking_levels: levels} = provider) do
+    case Enum.find_index(levels, &(&1 == ProviderLifecycle.thinking_level(provider))) do
+      nil -> hd(levels)
+      index -> Enum.at(levels, rem(index + 1, length(levels)))
+    end
+  end
+
+  @spec registered_model(state(), String.t()) :: ProviderRegistry.model_entry() | nil
+  defp registered_model(state, model_id) do
+    case ProviderRegistry.lookup(state.provider_registry, state.provider.id) do
+      {:ok, %ProviderRegistry.Entry{} = entry} -> reported_model(entry, model_id)
+      {:error, _reason} -> nil
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec reported_model(ProviderRegistry.Entry.t(), String.t() | nil) ::
+          ProviderRegistry.model_entry() | nil
+  defp reported_model(_entry, nil), do: nil
+
+  defp reported_model(%ProviderRegistry.Entry{models: models}, model_id),
+    do: Enum.find(models, &(&1.id == model_id))
+
+  # The name and levels an extension reported for a model, and the level it starts on: the one in
+  # use when the model offers it (or the nearest it offers), otherwise the model's default.
+  @spec external_model(ProviderRegistry.model_entry() | nil, String.t() | nil) ::
+          {String.t() | nil, [String.t()], String.t() | nil}
+  defp external_model(nil, _current), do: {nil, [], nil}
+
+  defp external_model(%{name: name} = model, current) do
+    case Map.get(model, :thinking_levels, []) do
+      [] ->
+        {name, [], nil}
+
+      levels ->
+        default = Map.get(model, :default_thinking_level)
+        requested = if(current in [nil, "off", "none"], do: default, else: current)
+        {name, levels, ModelSwitch.thinking_level(levels, nil, nil, requested)}
+    end
+  end
+
+  @spec current_thinking_level(state()) :: String.t() | nil
+  defp current_thinking_level(%{model_selection: %ModelSelection{} = selection}),
+    do: selection.policy.reasoning.effort
+
+  defp current_thinking_level(%{provider: provider}),
+    do: ProviderLifecycle.thinking_level(provider)
+
+  @spec put_external_thinking_level(keyword(), String.t() | nil) :: keyword()
+  defp put_external_thinking_level(opts, nil), do: opts
+  defp put_external_thinking_level(opts, level), do: Keyword.put(opts, :thinking_level, level)
+
+  @spec saved_provider_thinking_level(state()) :: String.t() | nil
+  defp saved_provider_thinking_level(%{provider: %ProviderLifecycle{id: "native"}}), do: nil
+
+  defp saved_provider_thinking_level(%{provider: provider}),
+    do: ProviderLifecycle.thinking_level(provider)
 
   @spec switch_to_native_model(state(), ModelSelection.t()) ::
           {:reply, :ok | {:error, term()}, state()}
@@ -10603,6 +10757,15 @@ defmodule MingaAgent.Session do
 
   @spec dispatch_external_set_model(state(), pid(), ModelResolver.intent()) ::
           {:reply, :ok | {:error, term()}, state()}
+  defp dispatch_external_set_model(state, _pid, intent) when is_binary(intent) and intent != "",
+    do:
+      switch_external_provider_model(
+        state,
+        state.provider,
+        intent,
+        registered_model(state, intent)
+      )
+
   defp dispatch_external_set_model(state, pid, intent) do
     case state.provider.module.set_model(pid, intent) do
       :ok ->
@@ -11104,7 +11267,22 @@ defmodule MingaAgent.Session do
         if(state.provider.id != "native", do: state.provider.provider_name, else: nil) and
       snapshot.provider_model_name ==
         if(state.provider.id != "native", do: state.provider.model_name, else: nil) and
+      external_model_projection_current?(state.provider, snapshot) and
       snapshot.provider_phase == ProviderLifecycle.phase(state.provider)
+  end
+
+  @spec external_model_projection_current?(ProviderLifecycle.t(), ConnectionSnapshot.t()) ::
+          boolean()
+  defp external_model_projection_current?(%ProviderLifecycle{id: "native"}, _snapshot), do: true
+
+  defp external_model_projection_current?(provider, snapshot) do
+    snapshot.provider_model_label == provider.model_label and
+      snapshot.provider_thinking_levels == provider.thinking_levels and
+      snapshot.provider_thinking_level ==
+        if(provider.thinking_levels == [],
+          do: nil,
+          else: ProviderLifecycle.thinking_level(provider)
+        )
   end
 
   # Tells the editor a child's request ended, with its final answer, once the ledger has taken the report.
@@ -13695,6 +13873,7 @@ defmodule MingaAgent.Session do
         model_name: state.provider.model_name,
         provider_name: state.provider.provider_name,
         provider_id: saved_provider_id(state),
+        provider_thinking_level: saved_provider_thinking_level(state),
         model_selection: saved_model_selection(state),
         selection_intent: saved_selection_intent(state),
         messages: messages,
@@ -14459,7 +14638,7 @@ defmodule MingaAgent.Session do
   defp restored_provider_lifecycle(
          state,
          data,
-         {:external, %ProviderRegistry.Entry{spec: spec}},
+         {:external, %ProviderRegistry.Entry{spec: spec} = entry},
          model_name,
          provider_name,
          _selection
@@ -14469,7 +14648,16 @@ defmodule MingaAgent.Session do
         do: data.model_name,
         else: spec.display_name
 
-    provider_opts = external_provider_opts(state, restored_model)
+    {label, levels, level} =
+      external_model(
+        reported_model(entry, restored_model),
+        Map.get(data, :provider_thinking_level)
+      )
+
+    provider_opts =
+      state
+      |> external_provider_opts(restored_model)
+      |> put_external_thinking_level(level)
 
     ProviderLifecycle.new(
       module: spec.module,
@@ -14477,6 +14665,8 @@ defmodule MingaAgent.Session do
       source: spec.source,
       provider_opts: provider_opts,
       model_name: model_name,
+      model_label: label,
+      thinking_levels: levels,
       provider_name: provider_name,
       lease: nil,
       restart: Map.to_list(state.provider.restart_policy)

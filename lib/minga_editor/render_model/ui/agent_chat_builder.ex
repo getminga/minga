@@ -35,6 +35,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias Minga.RenderModel.UI.AgentChat.ToolStep
   alias Minga.RenderModel.UI.AgentChat.Usage
   alias MingaEditor.Frontend.Emit.Context
+  alias MingaEditor.UI.Picker.ThinkingLevelSource
 
   @typep approval :: PublicApproval.t()
 
@@ -118,6 +119,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       status: status,
       model_name: model_name(agent_ui, status),
       thinking_level: panel.thinking_level,
+      thinking_options:
+        Enum.map(panel.thinking_options, &{&1, ThinkingLevelSource.display_name(&1)}),
       pending_model_change: pending_model_change(agent_ui),
       prompt: prompt_text,
       prompt_line_count: length(projection.lines),

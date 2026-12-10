@@ -574,6 +574,16 @@ type AgentChat struct {
 	// request will use, authored by the BEAM (0x78 section 0x14). Empty unless
 	// a change made during a turn waits for that request.
 	PendingModelChange string
+	// ThinkingOptions lists the thinking levels the model in use offers, lowest
+	// first, with the names the BEAM gives them (0x78 section 0x15). Empty when
+	// the model offers none.
+	ThinkingOptions []ThinkingOption
+}
+
+// ThinkingOption is one thinking level a model offers and the name it is shown by.
+type ThinkingOption struct {
+	Level string
+	Label string
 }
 
 // QuestionCard is the committed question card. Step == len(Steps) is Submit.

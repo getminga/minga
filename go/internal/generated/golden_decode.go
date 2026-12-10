@@ -43,6 +43,9 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 	case "GuiAgentChatQueueTarget":
 		v, n, err := DecodeGuiAgentChatQueueTarget(payload, 0, len(payload))
 		return v, n, err
+	case "GuiAgentChatThinkingOptions":
+		v, n, err := DecodeGuiAgentChatThinkingOptions(payload, 0, len(payload))
+		return v, n, err
 	case "GuiAgentQueueFields":
 		v, n, err := DecodeGuiAgentQueueFields(payload, 0, len(payload))
 		return v, n, err
