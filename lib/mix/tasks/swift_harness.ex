@@ -101,7 +101,7 @@ defmodule Mix.Tasks.Swift.Harness do
       (@protocol_module_sources ++ @harness_app_sources)
       |> Enum.map(&preprocess_source(&1, src_dir))
 
-    compiler_args = compile_sources ++ optimization_args(args) ++ ["-o", output]
+    compiler_args = ["-package-name", "Minga"] ++ compile_sources ++ optimization_args(args) ++ ["-o", output]
 
     System.find_executable("swiftc")
     |> run_with_swiftc(compiler_args, output)

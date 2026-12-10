@@ -1,3 +1,4 @@
+import MingaCore
 @testable import MingaUI
 import Testing
 

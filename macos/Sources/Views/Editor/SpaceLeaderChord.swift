@@ -1,14 +1,14 @@
 /// Resolves a bare SPC press from physical input, never by guessing from editor content.
 /// A press remains pending until key-up, a chord key, or the first hardware auto-repeat.
-struct SpaceLeaderChord: Equatable {
-    enum Phase: Equatable {
+package struct SpaceLeaderChord: Equatable {
+    package enum Phase: Equatable {
         case idle
         case pending
         case repeating
         case spent
     }
 
-    enum Effect: Equatable {
+    package enum Effect: Equatable {
         case passThrough
         case begin
         case tap
@@ -19,9 +19,11 @@ struct SpaceLeaderChord: Equatable {
         case consumed
     }
 
-    private(set) var phase: Phase = .idle
+    package private(set) var phase: Phase = .idle
 
-    mutating func spaceDown(isRepeat: Bool) -> Effect {
+    package init() {}
+
+    package mutating func spaceDown(isRepeat: Bool) -> Effect {
         guard isRepeat else {
             phase = .pending
             return .begin
@@ -36,7 +38,7 @@ struct SpaceLeaderChord: Equatable {
         }
     }
 
-    mutating func keyDown(codepoint: UInt32, modifiers: UInt8) -> Effect {
+    package mutating func keyDown(codepoint: UInt32, modifiers: UInt8) -> Effect {
         switch phase {
         case .idle, .spent: return .passThrough
         case .pending:
@@ -48,7 +50,7 @@ struct SpaceLeaderChord: Equatable {
         }
     }
 
-    mutating func spaceUp() -> Effect {
+    package mutating func spaceUp() -> Effect {
         defer { phase = .idle }
         switch phase {
         case .pending: return .tap
@@ -58,7 +60,7 @@ struct SpaceLeaderChord: Equatable {
     }
 
     /// Interrupt a press without letting its later auto-repeat or release type into a new surface.
-    mutating func cancel() -> Effect {
+    package mutating func cancel() -> Effect {
         switch phase {
         case .pending, .repeating:
             phase = .spent

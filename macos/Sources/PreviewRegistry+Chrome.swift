@@ -1,3 +1,4 @@
+import MingaCore
 import MingaUI
 import SwiftUI
 import MingaProtocol

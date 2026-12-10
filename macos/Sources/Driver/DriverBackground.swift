@@ -7,18 +7,18 @@ import AppKit
 ///
 /// The driver injects every event into the window itself and reports every position in window points, so nothing a script sees depends on where the window sits.
 @MainActor
-enum DriverBackground {
+package enum DriverBackground {
     /// Below `.normal`, so a driven window never covers another app's ordinary window, and above the desktop.
     static let level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
     /// How far past the screen corner a parked window aims, before AppKit pulls it back to keep its title bar reachable.
-    nonisolated static let gap: CGFloat = 64
+    package nonisolated static let gap: CGFloat = 64
 
     /// The app that was frontmost when this instance started, before it could have taken anything, so a check can prove it still is.
     private(set) static var frontmostAtLaunch: NSRunningApplication?
     private static var observers: [NSObjectProtocol] = []
 
     /// Closes activation and starts parking windows. Called from `applicationWillFinishLaunching`, before AppKit handles the launch event or SwiftUI opens the editor window.
-    static func begin() {
+    package static func begin() {
         frontmostAtLaunch = NSWorkspace.shared.frontmostApplication
         NSApp.setActivationPolicy(.prohibited)
         let center = NotificationCenter.default
@@ -53,14 +53,14 @@ enum DriverBackground {
     }
 
     /// The screen whose bottom-right corner is furthest out: the right-most one, and of those the lowest, so the window past its corner lands on no other screen in the usual side-by-side arrangements.
-    nonisolated static func cornerScreen(_ screens: [CGRect]) -> Int? {
+    package nonisolated static func cornerScreen(_ screens: [CGRect]) -> Int? {
         screens.indices.max { a, b in
             screens[a].maxX != screens[b].maxX ? screens[a].maxX < screens[b].maxX : screens[a].minY > screens[b].minY
         }
     }
 
     /// A frame of `size` wholly past the bottom-right corner of `screen`, in screen coordinates (bottom-left origin).
-    nonisolated static func beyondCorner(size: CGSize, of screen: CGRect) -> CGRect {
+    package nonisolated static func beyondCorner(size: CGSize, of screen: CGRect) -> CGRect {
         CGRect(origin: CGPoint(x: screen.maxX + gap, y: screen.minY - size.height - gap), size: size)
     }
 
@@ -98,7 +98,7 @@ enum DriverBackground {
     }
 
     /// How much of `frame` lies on the screens, from 0 (none) to 1 (all of it).
-    nonisolated static func onScreenFraction(_ frame: CGRect, screens: [CGRect]) -> Double {
+    package nonisolated static func onScreenFraction(_ frame: CGRect, screens: [CGRect]) -> Double {
         let area = frame.width * frame.height
         guard area > 0 else { return 0 }
         let shown = screens.reduce(0.0) { total, screen in
@@ -109,7 +109,7 @@ enum DriverBackground {
     }
 
     /// Whether `window` comes before any of `others` in the window server's front-to-back list. A window the list leaves out is not on screen, so it is in front of nothing.
-    nonisolated static func isInFront(_ window: Int, of others: [Int], frontToBack: [Int]) -> Bool {
+    package nonisolated static func isInFront(_ window: Int, of others: [Int], frontToBack: [Int]) -> Bool {
         guard let mine = frontToBack.firstIndex(of: window) else { return false }
         return others.contains { other in frontToBack.firstIndex(of: other).map { mine < $0 } ?? false }
     }

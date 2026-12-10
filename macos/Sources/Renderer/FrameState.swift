@@ -12,51 +12,75 @@
 import MingaProtocol
 
 /// Gutter theme colors grouped for cleaner dispatch and rendering.
-struct GutterThemeColors {
-    var fg: UInt32 = 0x555555
-    var currentFg: UInt32 = 0xBBC2CF
-    var errorFg: UInt32 = 0xFF6C6B
-    var warningFg: UInt32 = 0xECBE7B
-    var infoFg: UInt32 = 0x51AFEF
-    var hintFg: UInt32 = 0x555555
-    var foldFg: UInt32 = 0x555555
-    var gitAddedFg: UInt32 = 0x98BE65
-    var gitModifiedFg: UInt32 = 0x51AFEF
-    var gitDeletedFg: UInt32 = 0xFF6C6B
+package struct GutterThemeColors {
+    package var fg: UInt32 = 0x555555
+    package var currentFg: UInt32 = 0xBBC2CF
+    package var errorFg: UInt32 = 0xFF6C6B
+    package var warningFg: UInt32 = 0xECBE7B
+    package var infoFg: UInt32 = 0x51AFEF
+    package var hintFg: UInt32 = 0x555555
+    package var foldFg: UInt32 = 0x555555
+    package var gitAddedFg: UInt32 = 0x98BE65
+    package var gitModifiedFg: UInt32 = 0x51AFEF
+    package var gitDeletedFg: UInt32 = 0xFF6C6B
+
+    package init(
+        fg: UInt32 = 0x555555,
+        currentFg: UInt32 = 0xBBC2CF,
+        errorFg: UInt32 = 0xFF6C6B,
+        warningFg: UInt32 = 0xECBE7B,
+        infoFg: UInt32 = 0x51AFEF,
+        hintFg: UInt32 = 0x555555,
+        foldFg: UInt32 = 0x555555,
+        gitAddedFg: UInt32 = 0x98BE65,
+        gitModifiedFg: UInt32 = 0x51AFEF,
+        gitDeletedFg: UInt32 = 0xFF6C6B
+    ) {
+        self.fg = fg
+        self.currentFg = currentFg
+        self.errorFg = errorFg
+        self.warningFg = warningFg
+        self.infoFg = infoFg
+        self.hintFg = hintFg
+        self.foldFg = foldFg
+        self.gitAddedFg = gitAddedFg
+        self.gitModifiedFg = gitModifiedFg
+        self.gitDeletedFg = gitDeletedFg
+    }
 }
 
 /// Per-frame rendering metadata read by the Metal render pass.
 ///
 /// All fields are set by CommandDispatcher from protocol opcodes.
 /// The Metal renderer reads these synchronously during `draw()`.
-struct FrameState {
+package struct FrameState {
     // Grid dimensions
-    var cols: UInt16
-    var rows: UInt16
+    package var cols: UInt16
+    package var rows: UInt16
 
     // Background
-    var defaultBg: UInt32 = 0
+    package var defaultBg: UInt32 = 0
 
     // Gutter separator chrome (color only; the active gutter column lives on
     // `EditorSnapshotMetadata.gutterCol`).
-    var gutterSeparatorColor: UInt32 = 0
+    package var gutterSeparatorColor: UInt32 = 0
 
     // Cursorline
     /// `0xFFFF` = no active cursorline (sentinel; set by gui_cursorline opcode).
-    var cursorlineRow: UInt16 = 0xFFFF
-    var cursorlineBg: UInt32 = 0
+    package var cursorlineRow: UInt16 = 0xFFFF
+    package var cursorlineBg: UInt32 = 0
 
     // Gutter theme colors
-    var gutterColors: GutterThemeColors = GutterThemeColors()
+    package var gutterColors: GutterThemeColors = GutterThemeColors()
 
     // Scroll indicator chrome. Viewport geometry belongs to PresentedWindowSurface.
-    var totalLineCount: UInt32 = 0
-    var scrollIndicatorColor: UInt32 = 0x555555
+    package var totalLineCount: UInt32 = 0
+    package var scrollIndicatorColor: UInt32 = 0x555555
 
     // Line spacing multiplier (from gui_line_spacing opcode).
-    var lineSpacing: Float = 1.0
+    package var lineSpacing: Float = 1.0
 
-    init(cols: UInt16, rows: UInt16) {
+    package init(cols: UInt16, rows: UInt16) {
         self.cols = cols
         self.rows = rows
     }

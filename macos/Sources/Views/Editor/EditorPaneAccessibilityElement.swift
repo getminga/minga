@@ -3,7 +3,7 @@ import MingaProtocol
 import Synchronization
 
 /// Virtual AppKit text area for one visible editor pane.
-final class EditorPaneAccessibilityElement: NSAccessibilityElement {
+package final class EditorPaneAccessibilityElement: NSAccessibilityElement {
     private struct Snapshot: Sendable {
         var projection: EditorAccessibilityProjection?
         var paneScreenFrame: CGRect
@@ -59,7 +59,7 @@ final class EditorPaneAccessibilityElement: NSAccessibilityElement {
     }
 
     @MainActor
-    func invalidate() {
+    package func invalidate() {
         snapshot.withLock { $0.projection = nil }
     }
 
@@ -68,90 +68,90 @@ final class EditorPaneAccessibilityElement: NSAccessibilityElement {
         inlineObjectChildrenLock.withLock { _ in inlineObjectChildren = children }
     }
 
-    override func accessibilityChildren() -> [Any]? {
+    package override func accessibilityChildren() -> [Any]? {
         var children: [Any] = []
         inlineObjectChildrenLock.withLock { _ in children = inlineObjectChildren }
         return children.isEmpty ? super.accessibilityChildren() : children
     }
 
     /// Availability belongs to the live projection, not keyboard focus or GPU readiness.
-    override func isAccessibilityEnabled() -> Bool {
+    package override func isAccessibilityEnabled() -> Bool {
         currentProjection() != nil
     }
 
-    override func accessibilityLabel() -> String? {
+    package override func accessibilityLabel() -> String? {
         currentProjection()?.label
     }
 
-    override func accessibilityValue() -> Any? {
+    package override func accessibilityValue() -> Any? {
         currentProjection()?.value
     }
 
-    override func accessibilityFrame() -> NSRect {
+    package override func accessibilityFrame() -> NSRect {
         guard let projection = currentProjection() else { return .zero }
         return screenRect(for: projection.frameInView)
     }
 
-    override func accessibilityNumberOfCharacters() -> Int {
+    package override func accessibilityNumberOfCharacters() -> Int {
         currentProjection()?.value.utf16.count ?? 0
     }
 
-    override func accessibilityVisibleCharacterRange() -> NSRange {
+    package override func accessibilityVisibleCharacterRange() -> NSRange {
         NSRange(location: 0, length: accessibilityNumberOfCharacters())
     }
 
-    override func accessibilitySelectedText() -> String? {
+    package override func accessibilitySelectedText() -> String? {
         currentProjection()?.selectedText
     }
 
-    override func accessibilitySelectedTextRange() -> NSRange {
+    package override func accessibilitySelectedTextRange() -> NSRange {
         guard let projection = currentProjection() else { return NSRange(location: NSNotFound, length: 0) }
         if let selected = projection.selectedRanges.first { return selected }
         if !projection.hasSelection, let insertion = projection.insertionRange { return insertion }
         return NSRange(location: NSNotFound, length: 0)
     }
 
-    override func accessibilitySelectedTextRanges() -> [NSValue]? {
+    package override func accessibilitySelectedTextRanges() -> [NSValue]? {
         guard let projection = currentProjection() else { return [] }
         if !projection.selectedRanges.isEmpty { return projection.selectedRanges.map(NSValue.init(range:)) }
         if !projection.hasSelection, let insertion = projection.insertionRange { return [NSValue(range: insertion)] }
         return []
     }
 
-    override func accessibilityInsertionPointLineNumber() -> Int {
+    package override func accessibilityInsertionPointLineNumber() -> Int {
         currentProjection()?.insertionPointLineNumber ?? NSNotFound
     }
 
-    override func accessibilityLine(for index: Int) -> Int {
+    package override func accessibilityLine(for index: Int) -> Int {
         guard let projection = currentProjection() else { return NSNotFound }
         return projection.logicalLine(atUTF16Offset: index) ?? NSNotFound
     }
 
-    override func accessibilityRange(forLine line: Int) -> NSRange {
+    package override func accessibilityRange(forLine line: Int) -> NSRange {
         guard let projection = currentProjection(), projection.lineRanges.indices.contains(line) else { return NSRange(location: NSNotFound, length: 0) }
         return projection.lineRanges[line]
     }
 
-    override func accessibilityString(for range: NSRange) -> String? {
+    package override func accessibilityString(for range: NSRange) -> String? {
         guard let projection = currentProjection(), range.location != NSNotFound, NSMaxRange(range) <= projection.value.utf16.count else { return nil }
         return (projection.value as NSString).substring(with: range)
     }
 
-    override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+    package override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
         accessibilityString(for: range).map(NSAttributedString.init(string:))
     }
 
-    override func accessibilityRange(for index: Int) -> NSRange {
+    package override func accessibilityRange(for index: Int) -> NSRange {
         guard let projection = currentProjection(), index >= 0, index < projection.value.utf16.count else { return NSRange(location: NSNotFound, length: 0) }
         return (projection.value as NSString).rangeOfComposedCharacterSequence(at: index)
     }
 
-    override func accessibilityFrame(for range: NSRange) -> NSRect {
+    package override func accessibilityFrame(for range: NSRange) -> NSRect {
         guard let projection = currentProjection(), let rect = projection.localRect(for: range) else { return .zero }
         return screenRect(for: rect)
     }
 
-    override func accessibilityRange(for position: NSPoint) -> NSRange {
+    package override func accessibilityRange(for position: NSPoint) -> NSRange {
         let localPoint = localPoint(fromScreen: position)
         guard let projection = currentProjection(),
               let row = projection.rows.first(where: { localPoint.y >= $0.localOrigin.y && localPoint.y < $0.localOrigin.y + $0.cellHeight }) else {
@@ -167,13 +167,13 @@ final class EditorPaneAccessibilityElement: NSAccessibilityElement {
         return NSRange(location: location, length: 0)
     }
 
-    override func isAccessibilityFocused() -> Bool {
+    package override func isAccessibilityFocused() -> Bool {
         snapshot.withLock {
             $0.projection?.isActivePane == true && $0.nativeKeyboardFocus
         }
     }
 
-    override func setAccessibilityFocused(_ accessibilityFocused: Bool) {
+    package override func setAccessibilityFocused(_ accessibilityFocused: Bool) {
         guard accessibilityFocused else { return }
         let ownerReference = ownerReference
         let identity = identity
@@ -212,7 +212,7 @@ final class EditorPaneAccessibilityElement: NSAccessibilityElement {
 }
 
 /// An actionable pane label is not part of the sibling text area's document value or frame.
-final class EditorFileLabelAccessibilityElement: NSAccessibilityElement {
+package final class EditorFileLabelAccessibilityElement: NSAccessibilityElement {
     private let activate: @MainActor @Sendable () -> Void
     @MainActor private var file: GUIFileIdentity?
 
@@ -237,7 +237,7 @@ final class EditorFileLabelAccessibilityElement: NSAccessibilityElement {
         return true
     }
 
-    override func accessibilityPerformPress() -> Bool {
+    package override func accessibilityPerformPress() -> Bool {
         guard isAccessibilityEnabled() else { return false }
         let activate = activate
         Task { @MainActor in activate() }

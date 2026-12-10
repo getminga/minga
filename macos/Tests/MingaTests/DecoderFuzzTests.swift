@@ -11,6 +11,7 @@
 ///
 /// No external dependencies. Uses Swift's built-in randomness.
 
+import MingaCore
 import Testing
 import Foundation
 

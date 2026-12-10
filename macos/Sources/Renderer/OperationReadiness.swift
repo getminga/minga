@@ -4,7 +4,7 @@ import MingaUI
 
 /// Bounded, connection-local correlation between BEAM operations and exact editor presentations.
 @MainActor
-final class OperationReadinessTracker {
+package final class OperationReadinessTracker {
     private struct Pending {
         let operation: PresentationOperation
         var candidate: NativePresentationEvidence?
@@ -24,12 +24,12 @@ final class OperationReadinessTracker {
     private var completed: Set<UInt64> = []
     private var visible: Visible?
 
-    var onResult: ((NativeOperationResult) -> Void)?
+    package var onResult: ((NativeOperationResult) -> Void)?
 
     /// Arranges for `expire` to run when a pending operation's lifetime ends, and returns a closure that cancels it.
-    typealias ExpiryScheduler = @MainActor (_ expire: @escaping @MainActor () -> Void) -> @MainActor () -> Void
+    package typealias ExpiryScheduler = @MainActor (_ expire: @escaping @MainActor () -> Void) -> @MainActor () -> Void
 
-    init(scheduleExpiry: @escaping ExpiryScheduler = OperationReadinessTracker.sleeping(nanoseconds: 30_000_000_000)) {
+    package init(scheduleExpiry: @escaping ExpiryScheduler = OperationReadinessTracker.sleeping(nanoseconds: 30_000_000_000)) {
         self.scheduleExpiry = scheduleExpiry
     }
 
@@ -45,7 +45,7 @@ final class OperationReadinessTracker {
         }
     }
 
-    func replaceConnection() {
+    package func replaceConnection() {
         for cancel in expirationCancels.values { cancel() }
         expirationCancels.removeAll(keepingCapacity: true)
         pending.removeAll(keepingCapacity: true)
@@ -54,7 +54,7 @@ final class OperationReadinessTracker {
         visible = nil
     }
 
-    func register(_ operation: PresentationOperation, currentFocusReady: Bool = false) {
+    package func register(_ operation: PresentationOperation, currentFocusReady: Bool = false) {
         guard !completed.contains(operation.operationID), pending[operation.operationID] == nil else { return }
         if let visible, visible.applicationRevision >= operation.applicationRevision {
             if satisfies(operation, evidence: visible.evidence) {
@@ -79,12 +79,12 @@ final class OperationReadinessTracker {
         scheduleExpiration(for: operation.operationID)
     }
 
-    func observeCommitted(_ snapshot: CommittedEditorSnapshot) {
+    package func observeCommitted(_ snapshot: CommittedEditorSnapshot) {
         guard let target = snapshot.metadata.presentationTarget else { return }
         observeCommitted(target: target, generation: snapshot.generation, frameSeq: snapshot.frameSeq)
     }
 
-    func observeCommitted(target: PresentationTarget, generation: UInt32, frameSeq: UInt32) {
+    package func observeCommitted(target: PresentationTarget, generation: UInt32, frameSeq: UInt32) {
         let frame = NativePresentationEvidence(
             targetToken: target.token,
             applicationRevision: target.applicationRevision,
@@ -109,7 +109,7 @@ final class OperationReadinessTracker {
         }
     }
 
-    func observePresented(_ snapshot: CommittedEditorSnapshot, focusReady: Bool) {
+    package func observePresented(_ snapshot: CommittedEditorSnapshot, focusReady: Bool) {
         guard let target = snapshot.metadata.presentationTarget else { return }
         observePresented(
             target: target,
@@ -119,7 +119,7 @@ final class OperationReadinessTracker {
         )
     }
 
-    func observePresented(
+    package func observePresented(
         target: PresentationTarget,
         generation: UInt32,
         frameSeq: UInt32,
@@ -153,7 +153,7 @@ final class OperationReadinessTracker {
         }
     }
 
-    func discard(frame: GUICommittedFrame?, outcome: NativeOperationResult.Outcome) {
+    package func discard(frame: GUICommittedFrame?, outcome: NativeOperationResult.Outcome) {
         guard let frame else { return }
         let matching = pending.values.compactMap { entry -> (PresentationOperation, NativePresentationEvidence)? in
             guard let candidate = entry.candidate,
@@ -167,7 +167,7 @@ final class OperationReadinessTracker {
         }
     }
 
-    func reject(target: PresentationTarget?) {
+    package func reject(target: PresentationTarget?) {
         guard let target else { return }
         let matching = pending.values.compactMap { entry -> PresentationOperation? in
             guard target.applicationRevision >= entry.operation.applicationRevision,

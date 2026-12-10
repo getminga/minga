@@ -77,7 +77,7 @@ public struct NativePresentationFailure: Error, Sendable, Equatable {
 /// coalesced redraw intent and retries after the renderer reports that a slot
 /// became available. `.submitted` means the first Metal command buffer was
 /// committed, so the caller may consume the exact captured input correlation.
-enum NativeRenderSubmissionOutcome: Sendable, Equatable {
+package enum NativeRenderSubmissionOutcome: Sendable, Equatable {
     case submitted
     case deferredCapacity
     case failed
@@ -186,12 +186,12 @@ public struct NativeRenderDemand: Sendable, Equatable {
 }
 
 /// Exact byte demand for the complete line/quad candidate set.
-struct NativeRenderTargetDemand: Sendable, Equatable {
-    let width: Int
-    let height: Int
-    let byteCount: Int
+package struct NativeRenderTargetDemand: Sendable, Equatable {
+    package let width: Int
+    package let height: Int
+    package let byteCount: Int
 
-    static func checked(width: Int, height: Int,
+    package static func checked(width: Int, height: Int,
                         policy: FrameResourcePolicy.NativeRendererLimits,
                         deviceTextureDimension: Int,
                         frameSequence: UInt32) throws -> Self {
@@ -236,12 +236,12 @@ struct NativeRenderTargetDemand: Sendable, Equatable {
     }
 }
 
-struct NativeDrawBufferDemand: Sendable, Equatable {
-    let lineBytes: Int
-    let quadBytesPerBuffer: Int
-    let aggregateBytes: Int
+package struct NativeDrawBufferDemand: Sendable, Equatable {
+    package let lineBytes: Int
+    package let quadBytesPerBuffer: Int
+    package let aggregateBytes: Int
 
-    static func checked(lineCount: Int, lineStride: Int,
+    package static func checked(lineCount: Int, lineStride: Int,
                         quadPassCounts: [Int], quadStride: Int,
                         quadBufferCount: Int, alignment: Int,
                         limit: Int, deviceLimit: Int,
@@ -307,32 +307,32 @@ struct NativeDrawBufferDemand: Sendable, Equatable {
 /// Narrow renderer-owned allocation and scheduling seams. Production closures
 /// call Metal directly; tests can fail one phase without mocking the Metal API.
 @MainActor
-struct NativeRenderFactories {
-    var makeLibrary: (MTLDevice) -> MTLLibrary?
-    var makeTexture: (MTLDevice, MTLTextureDescriptor) -> MTLTexture?
-    var makeBuffer: (MTLDevice, Int, MTLResourceOptions) -> MTLBuffer?
-    var makeRasterizer: () -> BitmapRasterizer
-    var makeCommandBuffer: (MTLCommandQueue) -> MTLCommandBuffer?
-    var makeEncoder: (MTLCommandBuffer, MTLRenderPassDescriptor) -> MTLRenderCommandEncoder?
-    var makeBlitEncoder: (MTLCommandBuffer) -> MTLBlitCommandEncoder?
+package struct NativeRenderFactories {
+    package var makeLibrary: (MTLDevice) -> MTLLibrary?
+    package var makeTexture: (MTLDevice, MTLTextureDescriptor) -> MTLTexture?
+    package var makeBuffer: (MTLDevice, Int, MTLResourceOptions) -> MTLBuffer?
+    package var makeRasterizer: () -> BitmapRasterizer
+    package var makeCommandBuffer: (MTLCommandQueue) -> MTLCommandBuffer?
+    package var makeEncoder: (MTLCommandBuffer, MTLRenderPassDescriptor) -> MTLRenderCommandEncoder?
+    package var makeBlitEncoder: (MTLCommandBuffer) -> MTLBlitCommandEncoder?
     /// Injectable gates for deterministic render and presentation-copy submission failures.
-    var preSubmit: (MTLCommandBuffer) throws -> Void
-    var prePresentationSubmit: (MTLCommandBuffer) throws -> Void
+    package var preSubmit: (MTLCommandBuffer) throws -> Void
+    package var prePresentationSubmit: (MTLCommandBuffer) throws -> Void
     /// Delivers only metadata from Metal's sendable completion callback back to the main actor.
-    var observeCompletion: (
+    package var observeCompletion: (
         MTLCommandBuffer,
         @escaping @MainActor @Sendable (_ succeeded: Bool, _ status: Int) -> Void
     ) -> Void
     /// Called only after the command that copied into the drawable completed successfully.
-    var present: (CAMetalDrawable) throws -> Void
-    var reportFailure: (NativePresentationFailure) -> Void
+    package var present: (CAMetalDrawable) throws -> Void
+    package var reportFailure: (NativePresentationFailure) -> Void
     /// Passive investigation hooks. Production leaves these as no-ops; the Release harness
     /// records exact candidate, atlas-copy, and bounded-render work without changing ownership.
-    var observeCandidateObjects: (Int) -> Void
-    var observeAtlasCopy: (AtlasTextureCopyKind, Int) -> Void
-    var observeFrameMetrics: (FrameMetrics) -> Void
+    package var observeCandidateObjects: (Int) -> Void
+    package var observeAtlasCopy: (AtlasTextureCopyKind, Int) -> Void
+    package var observeFrameMetrics: (FrameMetrics) -> Void
 
-    static let production = Self(
+    package static let production = Self(
         makeLibrary: { device in
             if let library = try? device.makeDefaultLibrary(bundle: Bundle.main) {
                 return library
@@ -388,20 +388,22 @@ struct NativeRenderFactories {
 
 /// Orders asynchronous resource promotion. A completion from an older frame
 /// may never replace a generation that already completed later.
-struct NativePresentationGeneration: Sendable, Equatable {
-    struct Reservation: Sendable, Equatable {
-        let generation: UInt64
-        let slot: Int
+package struct NativePresentationGeneration: Sendable, Equatable {
+    package struct Reservation: Sendable, Equatable {
+        package let generation: UInt64
+        package let slot: Int
     }
 
-    private(set) var next: UInt64 = 0
-    private(set) var completed: UInt64 = 0
+    package private(set) var next: UInt64 = 0
+    package private(set) var completed: UInt64 = 0
     private var inFlightSlots: [UInt64: Int] = [:]
     private var nextSlot = 0
 
-    var inFlightCount: Int { inFlightSlots.count }
+    package init() {}
 
-    mutating func issue(slotCount: Int) -> Reservation? {
+    package var inFlightCount: Int { inFlightSlots.count }
+
+    package mutating func issue(slotCount: Int) -> Reservation? {
         guard slotCount > 0 else { return nil }
         let candidates = (0..<slotCount).map { (nextSlot + $0) % slotCount }
         guard let slot = candidates.first(where: { !inFlightSlots.values.contains($0) }) else { return nil }
@@ -411,14 +413,14 @@ struct NativePresentationGeneration: Sendable, Equatable {
         return Reservation(generation: next, slot: slot)
     }
 
-    mutating func complete(_ generation: UInt64) -> Bool {
+    package mutating func complete(_ generation: UInt64) -> Bool {
         guard inFlightSlots.removeValue(forKey: generation) != nil,
               generation > completed else { return false }
         completed = generation
         return true
     }
 
-    mutating func retire(_ generation: UInt64) {
+    package mutating func retire(_ generation: UInt64) {
         inFlightSlots.removeValue(forKey: generation)
     }
 }

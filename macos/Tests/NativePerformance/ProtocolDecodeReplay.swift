@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MingaCore
 import MingaProtocol
 import MingaUI
 import Synchronization

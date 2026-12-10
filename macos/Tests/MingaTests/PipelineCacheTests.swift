@@ -4,6 +4,7 @@
 /// Suite 2 (Cache Key): Requires a real MTLDevice + MTLLibrary.
 /// Suite 3 (Round Trip): Full save/load cycle with a real GPU.
 
+import MingaCore
 import Testing
 import Foundation
 import Metal

@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import MingaCore
 import MingaProtocol
 import MingaUI
 import SwiftUI

@@ -3,37 +3,39 @@ import MingaUI
 
 /// Retains exactly the immutable input snapshots referenced by commit, native attempts, and display.
 @MainActor
-final class TextPresentationLeases {
-    struct Reference: Hashable {
-        let windowID: UInt16
-        let presentationID: UInt64
+package final class TextPresentationLeases {
+    package struct Reference: Hashable {
+        package let windowID: UInt16
+        package let presentationID: UInt64
     }
 
     private var counts: [Reference: Int] = [:]
     private var committed: Set<Reference> = []
     private var visible: Set<Reference> = []
-    var onState: ((UInt16, UInt64, TextPresentationState) -> Void)?
+    package var onState: ((UInt16, UInt64, TextPresentationState) -> Void)?
+
+    package init() {}
 
     private func references(_ snapshot: CommittedEditorSnapshot) -> Set<Reference> {
         Set(snapshot.metadata.textPresentations.map { Reference(windowID: $0.key, presentationID: $0.value) })
     }
 
-    func commit(_ snapshot: CommittedEditorSnapshot) {
+    package func commit(_ snapshot: CommittedEditorSnapshot) {
         let next = references(snapshot)
         retain(next)
         release(committed)
         committed = next
     }
 
-    func beginAttempt(_ snapshot: CommittedEditorSnapshot) -> Set<Reference> {
+    package func beginAttempt(_ snapshot: CommittedEditorSnapshot) -> Set<Reference> {
         let refs = references(snapshot)
         retain(refs)
         return refs
     }
 
-    func finishAttempt(_ refs: Set<Reference>) { release(refs) }
+    package func finishAttempt(_ refs: Set<Reference>) { release(refs) }
 
-    func present(_ snapshot: CommittedEditorSnapshot) {
+    package func present(_ snapshot: CommittedEditorSnapshot) {
         let next = references(snapshot)
         retain(next)
         for ref in next.subtracting(visible) {
@@ -43,7 +45,7 @@ final class TextPresentationLeases {
         visible = next
     }
 
-    func replaceConnection() {
+    package func replaceConnection() {
         counts = [:]
         committed = []
         visible = []

@@ -1,5 +1,6 @@
 /// Tests for the conversation's drag preview and the inline object fade (#5297).
 
+import MingaCore
 @testable import MingaUI
 import Foundation
 import Testing

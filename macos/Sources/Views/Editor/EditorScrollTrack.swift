@@ -5,9 +5,9 @@ import MingaProtocol
 ///
 /// Shared by the renderer and pointer handling so the thumb travels in the same
 /// coordinate space that a click or drag targets.
-enum EditorScrollTrack {
+package enum EditorScrollTrack {
     /// What a track position counts and how a drag reaches the BEAM.
-    enum Coordinate: Equatable {
+    package enum Coordinate: Equatable {
         /// Source lines of a windowed pane, sent as a scroll to that line.
         case logicalLine
         /// Visible ranks of an unwrapped resident store, sent as a scroll to the line of the row at that rank. A closed fold is one row: the rows it hides take no track.
@@ -17,16 +17,16 @@ enum EditorScrollTrack {
     }
 
     /// The document extent, scrollable top range, and displayed position of one pane.
-    struct Metrics: Equatable {
-        let coordinate: Coordinate
-        let totalRows: UInt32
-        let visibleRows: UInt32
-        let displayedTop: CGFloat
-        let maxTop: UInt32
-        let presentsLocally: Bool
+    package struct Metrics: Equatable {
+        package let coordinate: Coordinate
+        package let totalRows: UInt32
+        package let visibleRows: UInt32
+        package let displayedTop: CGFloat
+        package let maxTop: UInt32
+        package let presentsLocally: Bool
 
-        init(coordinate: Coordinate, totalRows: UInt32, visibleRows: UInt32, top: CGFloat,
-             maxTop: UInt32, presentsLocally: Bool) {
+        package init(coordinate: Coordinate, totalRows: UInt32, visibleRows: UInt32, top: CGFloat,
+                     maxTop: UInt32, presentsLocally: Bool) {
             self.coordinate = coordinate
             self.totalRows = totalRows
             self.visibleRows = visibleRows
@@ -35,30 +35,30 @@ enum EditorScrollTrack {
             self.presentsLocally = presentsLocally
         }
 
-        var canScroll: Bool { maxTop > 0 && totalRows > visibleRows }
+        package var canScroll: Bool { maxTop > 0 && totalRows > visibleRows }
     }
 
     /// Geometry of the rendered scrollbar thumb within the editor track.
-    struct Thumb {
+    package struct Thumb {
         /// Top-down Y position of the thumb within the track.
-        let y: CGFloat
+        package let y: CGFloat
 
         /// Height of the thumb.
-        let height: CGFloat
+        package let height: CGFloat
 
         /// Distance the thumb can travel from top to bottom.
-        let travelHeight: CGFloat
+        package let travelHeight: CGFloat
     }
 
     /// Width of the scroll-indicator hit region along the view's right edge.
     /// Wider than the drawn indicator so it is easy to grab.
-    static let hitWidth: CGFloat = 20.0
+    package static let hitWidth: CGFloat = 20.0
 
     /// Minimum thumb height in view points.
     static let minThumbHeight: CGFloat = 20.0
 
     /// Resolves scroll metrics from the active pane and the local transform used for this draw.
-    static func metrics(
+    package static func metrics(
         surface: PresentedWindowSurface,
         localTransform: EditorLocalPresentationTransform?,
         rowPitch: CGFloat
@@ -99,30 +99,35 @@ enum EditorScrollTrack {
     }
 
     /// Unwrapped resident panes cover the whole document, including the last logical line.
-    static func isUnwrappedResident(_ scroll: GUIScrollPresentation?, totalLines: UInt32) -> Bool {
+    package static func isUnwrappedResident(_ scroll: GUIScrollPresentation?, totalLines: UInt32) -> Bool {
         guard let scroll, !scroll.isWrapped, totalLines > 0 else { return false }
         return scroll.overscanStartLine == 0 && scroll.overscanEndLine >= totalLines
     }
 
     /// One severity mark on the track: its top in view points and the most severe diagnostic it stands for.
-    struct OverviewMark: Equatable {
-        let y: CGFloat
-        let severity: GUIDiagnosticSeverity
+    package struct OverviewMark: Equatable {
+        package let y: CGFloat
+        package let severity: GUIDiagnosticSeverity
+
+        package init(y: CGFloat, severity: GUIDiagnosticSeverity) {
+            self.y = y
+            self.severity = severity
+        }
     }
 
     /// Everything placed overview marks depend on: the publication, the track's coordinate and size, the closed folds, and
     /// the exact rows that place a line. The rows are compared by tree version, because an edit that re-wraps lines can
     /// keep the row count, the content epoch and the layout generation while moving every rank after it.
-    struct OverviewPlacementKey: Equatable {
-        let windowId: UInt16
-        let revision: UInt64
-        let coordinate: Coordinate
-        let totalRows: UInt32
-        let viewHeight: CGFloat
-        let hiddenRows: HiddenRowRanges
-        let rowsVersion: AnyObject?
+    package struct OverviewPlacementKey: Equatable {
+        package let windowId: UInt16
+        package let revision: UInt64
+        package let coordinate: Coordinate
+        package let totalRows: UInt32
+        package let viewHeight: CGFloat
+        package let hiddenRows: HiddenRowRanges
+        package let rowsVersion: AnyObject?
 
-        init(windowId: UInt16, revision: UInt64, metrics: Metrics, viewHeight: CGFloat, content: GUIWindowContent) {
+        package init(windowId: UInt16, revision: UInt64, metrics: Metrics, viewHeight: CGFloat, content: GUIWindowContent) {
             self.windowId = windowId
             self.revision = revision
             coordinate = metrics.coordinate
@@ -132,7 +137,7 @@ enum EditorScrollTrack {
             rowsVersion = content.rowStore.version
         }
 
-        static func == (lhs: Self, rhs: Self) -> Bool {
+        package static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.windowId == rhs.windowId && lhs.revision == rhs.revision && lhs.coordinate == rhs.coordinate
                 && lhs.totalRows == rhs.totalRows && lhs.viewHeight == rhs.viewHeight && lhs.hiddenRows == rhs.hiddenRows
                 && lhs.rowsVersion === rhs.rowsVersion
@@ -140,13 +145,13 @@ enum EditorScrollTrack {
     }
 
     /// Height of one overview mark in view points. Marks closer than this share one mark, which keeps the most severe.
-    static let overviewMarkHeight: CGFloat = 2.0
+    package static let overviewMarkHeight: CGFloat = 2.0
 
     /// The track position of a source line in the same coordinate as the thumb: the line itself for a windowed pane,
     /// the visible rank of the row that shows it in an unwrapped resident store (a closed fold's header for a line it
     /// hides), or the rank of its first row in a wrapped resident store. A line past the document's end, from a
     /// publication that predates an edit, takes the last line.
-    static func trackPosition(ofSourceLine line: UInt32, in content: GUIWindowContent, metrics: Metrics) -> Int? {
+    package static func trackPosition(ofSourceLine line: UInt32, in content: GUIWindowContent, metrics: Metrics) -> Int? {
         let lastLine = content.rowStore.mode.isResident ? max(content.rowStore.sourceLineCount - 1, 0) : Int.max
         let clamped = min(Int(line), lastLine)
         switch metrics.coordinate {
@@ -164,7 +169,7 @@ enum EditorScrollTrack {
     ///
     /// The whole document maps onto the whole track, so a mark sits where the thumb's top would be to show its line
     /// at the top of the window. `position` gives a source line's track position (see `trackPosition`).
-    static func overviewMarks(
+    package static func overviewMarks(
         _ overview: Wire.DiagnosticOverview,
         viewHeight: CGFloat,
         metrics: Metrics,
@@ -187,7 +192,7 @@ enum EditorScrollTrack {
     }
 
     /// Returns true when the editor should intercept a right-edge click for these metrics.
-    static func shouldCaptureTrackClick(
+    package static func shouldCaptureTrackClick(
         metrics: Metrics,
         scrollIndicatorAlpha: Float,
         alwaysShowScrollbar: Bool
@@ -197,7 +202,7 @@ enum EditorScrollTrack {
     }
 
     /// Computes thumb geometry from the same metrics used by renderer and pointer handling.
-    static func thumb(
+    package static func thumb(
         viewHeight: CGFloat,
         metrics: Metrics
     ) -> Thumb? {
@@ -211,19 +216,19 @@ enum EditorScrollTrack {
 
     /// Whether a point falls within the scroll-track hit region of a view whose
     /// width is `viewWidth`.
-    static func isInTrack(x: CGFloat, viewWidth: CGFloat) -> Bool {
+    package static func isInTrack(x: CGFloat, viewWidth: CGFloat) -> Bool {
         let trackX = viewWidth - hitWidth
         return x >= trackX && x <= viewWidth
     }
 
     /// Returns the pointer offset inside the current thumb when the pointer is grabbing the thumb.
-    static func dragOffset(forY y: CGFloat, thumb: Thumb) -> CGFloat? {
+    package static func dragOffset(forY y: CGFloat, thumb: Thumb) -> CGFloat? {
         guard y >= thumb.y, y <= thumb.y + thumb.height else { return nil }
         return y - thumb.y
     }
 
     /// Maps a grabbed thumb's pointer position back to its absolute line or visual rank.
-    static func target(forDraggedY y: CGFloat, dragOffset: CGFloat, viewHeight: CGFloat, metrics: Metrics) -> UInt32 {
+    package static func target(forDraggedY y: CGFloat, dragOffset: CGFloat, viewHeight: CGFloat, metrics: Metrics) -> UInt32 {
         guard let thumb = thumb(viewHeight: viewHeight, metrics: metrics), thumb.travelHeight > 0 else { return 0 }
         let fraction = min(max((y - dragOffset) / thumb.travelHeight, 0), 1)
         let position = fraction * CGFloat(metrics.maxTop)
@@ -233,7 +238,7 @@ enum EditorScrollTrack {
     }
 
     /// Maps a top-down track click to the absolute line or rank in the same scroll range.
-    static func target(forY y: CGFloat, viewHeight: CGFloat, metrics: Metrics) -> UInt32 {
+    package static func target(forY y: CGFloat, viewHeight: CGFloat, metrics: Metrics) -> UInt32 {
         guard metrics.canScroll, viewHeight > 0 else { return 0 }
         let position = min(max(y / viewHeight, 0), 1) * CGFloat(metrics.maxTop)
         return UInt32(metrics.coordinate == .visualRank ? position.rounded() : position)

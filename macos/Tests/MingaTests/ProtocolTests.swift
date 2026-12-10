@@ -1,5 +1,6 @@
 /// Protocol encode/decode round-trip tests.
 
+import MingaCore
 import MingaUI
 import Testing
 import UserNotifications

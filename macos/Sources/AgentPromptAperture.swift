@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import MingaUI
 
-extension AgentPromptSurface {
+package extension AgentPromptSurface {
     /// Uses the existing editor, never another renderer or input client.
     @MainActor
     init(editor: EditorNSView) {
@@ -33,27 +33,27 @@ private struct AgentPromptAperture: NSViewRepresentable {
 }
 
 /// Returns the continuously mounted editor for pointer delivery, including AppKit's drag capture.
-final class AgentPromptApertureNSView: NSView {
-    weak var editor: EditorNSView?
+package final class AgentPromptApertureNSView: NSView {
+    package weak var editor: EditorNSView?
     var maximumHeight: CGFloat
 
-    init(editor: EditorNSView?, maximumHeight: CGFloat) {
+    package init(editor: EditorNSView?, maximumHeight: CGFloat) {
         self.editor = editor
         self.maximumHeight = maximumHeight
         super.init(frame: .zero)
         setAccessibilityElement(false)
     }
 
-    required init?(coder: NSCoder) { nil }
-    override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { false }
+    package required init?(coder: NSCoder) { nil }
+    package override var isFlipped: Bool { true }
+    package override var acceptsFirstResponder: Bool { false }
 
-    override func layout() {
+    package override func layout() {
         super.layout()
         publishPlacement()
     }
 
-    override func viewDidMoveToWindow() {
+    package override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         publishPlacement()
     }
@@ -67,7 +67,7 @@ final class AgentPromptApertureNSView: NSView {
         )
     }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
+    package override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden, let editor, editor.window === window,
               bounds.contains(convert(point, from: superview)) else { return nil }
         return editor

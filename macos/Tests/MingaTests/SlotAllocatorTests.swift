@@ -1,6 +1,7 @@
 /// Tests for SlotAllocator: pure slot management logic for the line texture atlas.
 /// No Metal dependency. Runs on all platforms.
 
+import MingaCore
 import Testing
 import simd
 

@@ -6,25 +6,45 @@ import CoreText
 /// Immutable native geometry captured by a successful Metal presentation.
 /// Coordinates are view points after the captured local scroll transform.
 @MainActor
-final class PresentedTextLayout {
-    struct Row {
-        let rowIndex: UInt32
-        let rowID: UInt64
+package final class PresentedTextLayout {
+    package struct Row {
+        package let rowIndex: UInt32
+        package let rowID: UInt64
         /// The row's place in the committed viewport, or nil for a row of a closing fold, which the committed layout hides.
-        let presentationRow: Int?
-        let composedUTF16Start: Int
+        package let presentationRow: Int?
+        package let composedUTF16Start: Int
         let composedUTF16End: Int
-        let line: CTLine
-        let origin: CGPoint
-        let rect: CGRect
+        package let line: CTLine
+        package let origin: CGPoint
+        package let rect: CGRect
 
-        func x(at utf16: UInt32) -> CGFloat {
+        package init(
+            rowIndex: UInt32,
+            rowID: UInt64,
+            presentationRow: Int?,
+            composedUTF16Start: Int,
+            composedUTF16End: Int,
+            line: CTLine,
+            origin: CGPoint,
+            rect: CGRect
+        ) {
+            self.rowIndex = rowIndex
+            self.rowID = rowID
+            self.presentationRow = presentationRow
+            self.composedUTF16Start = composedUTF16Start
+            self.composedUTF16End = composedUTF16End
+            self.line = line
+            self.origin = origin
+            self.rect = rect
+        }
+
+        package func x(at utf16: UInt32) -> CGFloat {
             let offset = min(max(Int(utf16) - composedUTF16Start, 0), CTLineGetStringRange(line).length)
             return origin.x + CTLineGetOffsetForStringIndex(line, offset, nil)
         }
 
         /// Resolves full-row display columns against the shaped, horizontally clipped row.
-        func xRange(columns: Range<Int>, columnMap: GUIDisplayColumnMap, startColumn: Int) -> ClosedRange<CGFloat>? {
+        package func xRange(columns: Range<Int>, columnMap: GUIDisplayColumnMap, startColumn: Int) -> ClosedRange<CGFloat>? {
             let first = columnMap.utf16Offset(at: columns.lowerBound - startColumn)
             let last = columnMap.utf16Offset(at: columns.upperBound - startColumn)
             guard last > first else { return nil }
@@ -34,7 +54,7 @@ final class PresentedTextLayout {
             return min(left, right)...max(left, right)
         }
 
-        func utf16(at x: CGFloat) -> UInt32 {
+        package func utf16(at x: CGFloat) -> UInt32 {
             let width = CTLineGetTypographicBounds(line, nil, nil, nil)
             let localX = x - origin.x
             let index: Int
@@ -50,14 +70,30 @@ final class PresentedTextLayout {
         }
     }
 
-    struct Pane {
-        let windowID: UInt16
-        let presentationID: UInt64
-        let rect: CGRect
-        let scrollOffset: CGPoint
-        let rows: [Row]
+    package struct Pane {
+        package let windowID: UInt16
+        package let presentationID: UInt64
+        package let rect: CGRect
+        package let scrollOffset: CGPoint
+        package let rows: [Row]
         /// Whether a fold in motion placed these rows, so a row's rect is where this frame drew it rather than its committed place.
         var foldInMotion = false
+
+        package init(
+            windowID: UInt16,
+            presentationID: UInt64,
+            rect: CGRect,
+            scrollOffset: CGPoint,
+            rows: [Row],
+            foldInMotion: Bool = false
+        ) {
+            self.windowID = windowID
+            self.presentationID = presentationID
+            self.rect = rect
+            self.scrollOffset = scrollOffset
+            self.rows = rows
+            self.foldInMotion = foldInMotion
+        }
 
         /// The row whose rect holds `y`, or nil where no row was drawn.
         func row(atY y: CGFloat) -> Row? {
@@ -65,17 +101,17 @@ final class PresentedTextLayout {
         }
     }
 
-    struct Hit {
-        let target: EditorTextTarget
-        let scrollX: Int8
-        let scrollY: Int8
+    package struct Hit {
+        package let target: EditorTextTarget
+        package let scrollX: Int8
+        package let scrollY: Int8
     }
 
-    let panes: [Pane]
-    let promptTransform: AgentPromptPresentationTransform?
+    package let panes: [Pane]
+    package let promptTransform: AgentPromptPresentationTransform?
     let renderedWindowIDs: Set<UInt16>
 
-    init(panes: [Pane], promptTransform: AgentPromptPresentationTransform? = nil, renderedWindowIDs: Set<UInt16>? = nil) {
+    package init(panes: [Pane], promptTransform: AgentPromptPresentationTransform? = nil, renderedWindowIDs: Set<UInt16>? = nil) {
         self.promptTransform = promptTransform
         self.renderedWindowIDs = renderedWindowIDs ?? Set(panes.map(\.windowID))
         guard let transform = promptTransform else {
@@ -106,7 +142,7 @@ final class PresentedTextLayout {
         }
     }
 
-    func hit(at point: CGPoint, capturedWindowID: UInt16? = nil, snapToRow: Bool = true) -> Hit? {
+    package func hit(at point: CGPoint, capturedWindowID: UInt16? = nil, snapToRow: Bool = true) -> Hit? {
         let pane: Pane?
         if let capturedWindowID {
             pane = panes.first { $0.windowID == capturedWindowID }
@@ -142,7 +178,7 @@ final class PresentedTextLayout {
         return CGRect(x: row.x(at: target.utf16Offset) - 1, y: row.rect.minY, width: 2, height: row.rect.height)
     }
 
-    func cursor(windowID: UInt16, row: UInt16, utf16: UInt32) -> CGPoint? {
+    package func cursor(windowID: UInt16, row: UInt16, utf16: UInt32) -> CGPoint? {
         guard let pane = panes.first(where: { $0.windowID == windowID }),
               let row = pane.rows.first(where: { $0.presentationRow == Int(row) }) else { return nil }
         // The cursor pass applies the captured scroll offset after cursor animation.

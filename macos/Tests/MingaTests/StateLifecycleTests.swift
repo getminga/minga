@@ -5,6 +5,7 @@
 /// data. Every update() should correctly convert from protocol types
 /// to view model types.
 
+import MingaCore
 import AppKit
 import Testing
 @testable import MingaUI

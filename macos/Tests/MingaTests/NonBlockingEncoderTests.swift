@@ -1,5 +1,6 @@
 /// Tests for ProtocolEncoder's asynchronous, non-blocking write buffer.
 
+import MingaCore
 import Darwin
 import Foundation
 import MingaUI

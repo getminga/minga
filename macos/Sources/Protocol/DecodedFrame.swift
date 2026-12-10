@@ -3,10 +3,16 @@
 import Foundation
 import MingaProtocol
 
-struct DecodedCommand: Sendable {
-    let command: RenderCommand
-    let opcode: UInt8
-    let resourceWeight: FrameResourceWeight
+package struct DecodedCommand: Sendable {
+    package let command: RenderCommand
+    package let opcode: UInt8
+    package let resourceWeight: FrameResourceWeight
+
+    package init(command: RenderCommand, opcode: UInt8, resourceWeight: FrameResourceWeight) {
+        self.command = command
+        self.opcode = opcode
+        self.resourceWeight = resourceWeight
+    }
 }
 
 struct DecoderOwnedMetrics {
@@ -44,16 +50,30 @@ struct DecoderOwnedMetrics {
     }
 }
 
-struct FrameDecodeMetrics: Sendable, Equatable {
-    let packetBytes: Int
+package struct FrameDecodeMetrics: Sendable, Equatable {
+    package let packetBytes: Int
     /// Owned-byte count, or `-1` when deep Release-harness accounting is disabled.
-    let bytesCopied: Int
+    package let bytesCopied: Int
     /// Owned-allocation count, or `-1` when deep Release-harness accounting is disabled.
-    let allocations: Int
-    let decodeDuration: Duration
-    let actorHopCount: Int
+    package let allocations: Int
+    package let decodeDuration: Duration
+    package let actorHopCount: Int
 
-    func recordingActorHop() -> FrameDecodeMetrics {
+    package init(
+        packetBytes: Int,
+        bytesCopied: Int,
+        allocations: Int,
+        decodeDuration: Duration,
+        actorHopCount: Int
+    ) {
+        self.packetBytes = packetBytes
+        self.bytesCopied = bytesCopied
+        self.allocations = allocations
+        self.decodeDuration = decodeDuration
+        self.actorHopCount = actorHopCount
+    }
+
+    package func recordingActorHop() -> FrameDecodeMetrics {
         FrameDecodeMetrics(
             packetBytes: packetBytes,
             bytesCopied: bytesCopied,
@@ -69,31 +89,42 @@ struct FrameDecodeMetrics: Sendable, Equatable {
 /// directly into a `PreparedFrameTransactionBuilder`; it never stores packet views
 /// or publishes commands individually.
 /// Correlation recovered from a valid leading begin-frame command.
-struct FrameEnvelope: Sendable, Equatable {
-    let generation: UInt32
-    let frameSeq: UInt32
-    let baseFrameSeq: UInt32
+package struct FrameEnvelope: Sendable, Equatable {
+    package let generation: UInt32
+    package let frameSeq: UInt32
+    package let baseFrameSeq: UInt32
+
+    package init(generation: UInt32, frameSeq: UInt32, baseFrameSeq: UInt32) {
+        self.generation = generation
+        self.frameSeq = frameSeq
+        self.baseFrameSeq = baseFrameSeq
+    }
 }
 
 /// A fully decoded failure. A trustworthy leading frame envelope lets the dispatcher
 /// emit the matching typed rejection without publishing partially decoded commands.
-struct DecodedFrameFailure: Error, Sendable {
-    let error: ProtocolDecodeError
-    let envelope: FrameEnvelope?
+package struct DecodedFrameFailure: Error, Sendable {
+    package let error: ProtocolDecodeError
+    package let envelope: FrameEnvelope?
+
+    package init(error: ProtocolDecodeError, envelope: FrameEnvelope?) {
+        self.error = error
+        self.envelope = envelope
+    }
 }
 
-enum DecodedFrameEvent: Sendable {
+package enum DecodedFrameEvent: Sendable {
     case frame(DecodedFrame)
     case failure(DecodedFrameFailure)
 }
 
-struct DecodedFrame: Sendable {
-    let commands: [DecodedCommand]
-    let envelope: FrameEnvelope?
-    let resourceWeight: FrameResourceWeight
-    let metrics: FrameDecodeMetrics
+package struct DecodedFrame: Sendable {
+    package let commands: [DecodedCommand]
+    package let envelope: FrameEnvelope?
+    package let resourceWeight: FrameResourceWeight
+    package let metrics: FrameDecodeMetrics
 
-    init(
+    package init(
         commands: [DecodedCommand], envelope: FrameEnvelope? = nil,
         resourceWeight: FrameResourceWeight = .init(), metrics: FrameDecodeMetrics
     ) {
@@ -103,7 +134,7 @@ struct DecodedFrame: Sendable {
         self.metrics = metrics
     }
 
-    func recordingActorHop() -> DecodedFrame {
+    package func recordingActorHop() -> DecodedFrame {
         DecodedFrame(
             commands: commands,
             envelope: envelope,

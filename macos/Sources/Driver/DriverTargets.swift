@@ -4,51 +4,71 @@ import Foundation
 import MingaUI
 
 /// One element of a driven window's accessibility tree, in window points with a top-left origin.
-struct DriverNode: Equatable, Sendable {
-    var parent: Int?
-    var role: String
-    var label: String
-    var value: String = ""
-    var identifier: String = ""
-    var frame: CGRect
+package struct DriverNode: Equatable, Sendable {
+    package var parent: Int?
+    package var role: String
+    package var label: String
+    package var value: String = ""
+    package var identifier: String = ""
+    package var frame: CGRect
     /// The surface this element and everything inside it belong to, when the element says so itself: the root element of an alert, sheet or popover window (#4742).
-    var surface: String?
+    package var surface: String?
+
+    package init(parent: Int? = nil, role: String, label: String, value: String = "", identifier: String = "", frame: CGRect, surface: String? = nil) {
+        self.parent = parent
+        self.role = role
+        self.label = label
+        self.value = value
+        self.identifier = identifier
+        self.frame = frame
+        self.surface = surface
+    }
 }
 
 /// An open overlay that takes every click outside `panel`.
-struct DriverModal: Equatable, Sendable {
-    let panel: CGRect
-    let description: String
+package struct DriverModal: Equatable, Sendable {
+    package let panel: CGRect
+    package let description: String
+
+    package init(panel: CGRect, description: String) {
+        self.panel = panel
+        self.description = description
+    }
 }
 
 /// A split divider the editor draws between panes, which a pointer drags to resize the split (#4742).
-struct DriverDivider: Equatable, Sendable {
+package struct DriverDivider: Equatable, Sendable {
     /// The divider's hit band in window points, top-left origin.
-    let frame: CGRect
-    let vertical: Bool
+    package let frame: CGRect
+    package let vertical: Bool
+
+    package init(frame: CGRect, vertical: Bool) {
+        self.frame = frame
+        self.vertical = vertical
+    }
 }
 
 /// Something on screen that an action can name instead of a position (#4664).
 ///
 /// The name is `surface/role:label`, for example `filetree/row:lib/ledger` or `picker/item:project_search.ex`. It is built from what the element is, never from where it sits, so it stays the same across frames and window sizes. When several targets would share a name, each gets `#n` in visual order, top to bottom, then leading to trailing.
-struct DriverTarget: Equatable, Sendable {
-    let name: String
-    let surface: String
-    let role: String
-    let label: String
+package struct DriverTarget: Equatable, Sendable {
+    package let name: String
+    package let surface: String
+    package let role: String
+    package let label: String
     /// Window points, top-left origin.
-    let frame: CGRect
+    package let frame: CGRect
     /// The accessibility node the target is, or nil for an anatomy part that is not an element of its own.
-    let node: Int?
+    package let node: Int?
     /// The surface whose elements draw this target, so landing on one of them reaches it: a split divider is drawn by the editor between its panes (#4742).
-    var host: String?
+    package var host: String?
     /// The key printed next to this which-key action, when the target represents a row.
-    var keyHint: String?
-    var isAmbiguous = false
+    package var keyHint: String?
+    package var isAmbiguous = false
 
-    var center: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
+    package var center: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
 
-    var json: [String: Any] {
+    package var json: [String: Any] {
         var result: [String: Any] = [
             "name": name, "surface": surface, "role": role, "label": label,
             "frame": [frame.minX, frame.minY, frame.width, frame.height].map { (Double($0) * 2).rounded() / 2 },
@@ -58,13 +78,13 @@ struct DriverTarget: Equatable, Sendable {
     }
 }
 
-enum DriverTargetError: Error, Equatable, CustomStringConvertible {
+package enum DriverTargetError: Error, Equatable, CustomStringConvertible {
     case unknown(name: String, near: [String])
     case outside(name: String)
     case covered(name: String, by: String)
     case staleReference
 
-    var description: String {
+    package var description: String {
         switch self {
         case .unknown(let name, let near):
             near.isEmpty
@@ -84,7 +104,7 @@ enum DriverTargetError: Error, Equatable, CustomStringConvertible {
 ///
 /// Targets come from the facts a capture already exports: the window's accessibility tree and the anatomy parts the chrome tags. An element names its target through its accessibility identifier when a rule below knows it (a file tree row carries its project path), otherwise through its role and label under the nearest surface its ancestors name.
 @MainActor
-enum DriverTargets {
+package enum DriverTargets {
     /// How an accessibility identifier names a target. `label` nil takes the element's accessibility label; otherwise the identifier's text after the prefix, or the fixed text given.
     struct Rule: Sendable {
         enum Label: Sendable { case accessibility, suffix, fixed(String) }
@@ -136,7 +156,7 @@ enum DriverTargets {
     // MARK: - Listing
 
     /// Every target whose centre is in the window, covered or not, in visual order. `list_targets` shows the ones a pointer reaches (`DriverTargets.listed`); naming the others fails with what covers them.
-    static func resolve(nodes: [DriverNode], parts: [AnatomyPartFrame], bounds: CGRect,
+    package static func resolve(nodes: [DriverNode], parts: [AnatomyPartFrame], bounds: CGRect,
                         dividers: [DriverDivider] = []) -> [DriverTarget] {
         let partNames = Set(parts.map(\.name))
         var drafts: [Draft] = []
@@ -159,7 +179,7 @@ enum DriverTargets {
     }
 
     /// The target `name` names, or why there is none.
-    static func find(_ name: String, in targets: [DriverTarget]) throws -> DriverTarget {
+    package static func find(_ name: String, in targets: [DriverTarget]) throws -> DriverTarget {
         if let target = targets.first(where: { $0.name == name }) { return target }
         let wanted = name.lowercased()
         let base = wanted.split(separator: "#").first.map(String.init) ?? wanted
@@ -173,7 +193,7 @@ enum DriverTargets {
     /// Fails unless a pointer at the target's centre lands on the target: `hit` is the deepest element the window's accessibility hit test finds there.
     ///
     /// The point passes when the hit element is the target or inside it, or is a container that holds the target, where the hit test stopped short of the target. Anything drawn over the target that is an element of its own is hit instead, so the point fails, naming it. An anatomy part that is not an element passes the same way by frame: the hit element lies within the part, or contains it without being some other target.
-    static func checkReachable(_ target: DriverTarget, hit: Int?, nodes: [DriverNode], targets: [DriverTarget],
+    package static func checkReachable(_ target: DriverTarget, hit: Int?, nodes: [DriverNode], targets: [DriverTarget],
                                bounds: CGRect, modals: [DriverModal] = []) throws {
         guard bounds.contains(target.center) else { throw DriverTargetError.outside(name: target.name) }
         // A modal overlay's click-catching layer is hidden from accessibility, so the hit test cannot see it; the panel's frame says where it lets clicks through.
@@ -209,7 +229,7 @@ enum DriverTargets {
     ]
 
     /// The open modal overlays: their panel frames, from the anatomy part or else the panel's accessibility element.
-    static func modals(nodes: [DriverNode], parts: [AnatomyPartFrame]) -> [DriverModal] {
+    package static func modals(nodes: [DriverNode], parts: [AnatomyPartFrame]) -> [DriverModal] {
         modalPanels.compactMap { modal in
             let frame = parts.first { $0.name == modal.part }?.frame
                 ?? nodes.first { modal.identifier($0.identifier) }?.frame

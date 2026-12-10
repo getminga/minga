@@ -6,6 +6,7 @@
 /// or the port buffer is corrupted, the GUI should log an error and
 /// continue, not segfault or panic.
 
+import MingaCore
 import Testing
 import Foundation
 

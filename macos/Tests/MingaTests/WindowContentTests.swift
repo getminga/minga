@@ -4,6 +4,7 @@
 /// by the BEAM's GUIWindowContent encoder. Tests build binary payloads
 /// matching the wire format spec, decode them, and assert field values.
 
+import MingaCore
 import Testing
 import Foundation
 import MingaProtocol

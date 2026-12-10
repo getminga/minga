@@ -6,24 +6,54 @@ import Darwin
 /// Callers acquire filesystem, process, environment, and random values before
 /// constructing this value. `BEAMLaunchConfiguration` then applies launch
 /// policy without reading global state or performing I/O.
-struct BEAMLaunchInputs: Sendable {
-    let executableURL: URL
-    let appArguments: [String]
-    let inheritedEnvironment: [String: String]
-    let currentDirectoryURL: URL
-    let bundleURL: URL?
-    let validHomeDirectoryURL: URL?
-    let ipcRuntimeParentURL: URL
-    let usesDevelopmentIPC: Bool
-    let appPID: Int32
-    let appEUID: UInt32
-    let appInstanceID: String
-    let launchNonce: String?
-    let releaseCookie: String
+package struct BEAMLaunchInputs: Sendable {
+    package let executableURL: URL
+    package let appArguments: [String]
+    package let inheritedEnvironment: [String: String]
+    package let currentDirectoryURL: URL
+    package let bundleURL: URL?
+    package let validHomeDirectoryURL: URL?
+    package let ipcRuntimeParentURL: URL
+    package let usesDevelopmentIPC: Bool
+    package let appPID: Int32
+    package let appEUID: UInt32
+    package let appInstanceID: String
+    package let launchNonce: String?
+    package let releaseCookie: String
+
+    package init(
+        executableURL: URL,
+        appArguments: [String],
+        inheritedEnvironment: [String: String],
+        currentDirectoryURL: URL,
+        bundleURL: URL?,
+        validHomeDirectoryURL: URL?,
+        ipcRuntimeParentURL: URL,
+        usesDevelopmentIPC: Bool,
+        appPID: Int32,
+        appEUID: UInt32,
+        appInstanceID: String,
+        launchNonce: String?,
+        releaseCookie: String
+    ) {
+        self.executableURL = executableURL
+        self.appArguments = appArguments
+        self.inheritedEnvironment = inheritedEnvironment
+        self.currentDirectoryURL = currentDirectoryURL
+        self.bundleURL = bundleURL
+        self.validHomeDirectoryURL = validHomeDirectoryURL
+        self.ipcRuntimeParentURL = ipcRuntimeParentURL
+        self.usesDevelopmentIPC = usesDevelopmentIPC
+        self.appPID = appPID
+        self.appEUID = appEUID
+        self.appInstanceID = appInstanceID
+        self.launchNonce = launchNonce
+        self.releaseCookie = releaseCookie
+    }
 }
 
 /// Acquires the I/O-backed inputs needed to configure one embedded BEAM launch.
-enum BEAMLaunchInputAcquirer {
+package enum BEAMLaunchInputAcquirer {
     /// Resolves the BEAM release executable inside the app bundle.
     static func embeddedExecutableURL() -> URL? {
         guard let resourceURL = Bundle.main.resourceURL else { return nil }
@@ -63,7 +93,7 @@ enum BEAMLaunchInputAcquirer {
     }
 
     /// Darwin's private per-user temporary directory used as the validated IPC parent.
-    static func ipcRuntimeParentURL() -> URL {
+    package static func ipcRuntimeParentURL() -> URL {
         let length = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
         precondition(length > 1, "Darwin per-user temporary directory is unavailable")
 
@@ -101,8 +131,8 @@ enum BEAMLaunchInputAcquirer {
 }
 
 /// The embedded Debug core may start only with a complete, private source or test profile.
-enum EmbeddedCoreProfile {
-    static var isRequired: Bool {
+package enum EmbeddedCoreProfile {
+    package static var isRequired: Bool {
 #if DEBUG
         true
 #else
@@ -110,7 +140,7 @@ enum EmbeddedCoreProfile {
 #endif
     }
 
-    static func permitsLaunch(_ environment: [String: String], required: Bool = isRequired) -> Bool {
+    package static func permitsLaunch(_ environment: [String: String], required: Bool = isRequired) -> Bool {
         guard required else { return true }
         guard environment["MINGA_DEV_PROFILE"]?.hasPrefix("/") == true else { return false }
 
@@ -134,14 +164,26 @@ enum EmbeddedCoreProfile {
 }
 
 /// The complete immutable configuration applied to one embedded BEAM process.
-struct BEAMLaunchConfiguration: Equatable, Sendable {
-    let executableURL: URL
-    let arguments: [String]
-    let environment: [String: String]
-    let workingDirectoryURL: URL
+package struct BEAMLaunchConfiguration: Equatable, Sendable {
+    package let executableURL: URL
+    package let arguments: [String]
+    package let environment: [String: String]
+    package let workingDirectoryURL: URL
+
+    package init(
+        executableURL: URL,
+        arguments: [String],
+        environment: [String: String],
+        workingDirectoryURL: URL
+    ) {
+        self.executableURL = executableURL
+        self.arguments = arguments
+        self.environment = environment
+        self.workingDirectoryURL = workingDirectoryURL
+    }
 
     /// Builds one complete launch configuration from resolved inputs.
-    static func build(from inputs: BEAMLaunchInputs, forceSafeMode: Bool = false) -> BEAMLaunchConfiguration {
+    package static func build(from inputs: BEAMLaunchInputs, forceSafeMode: Bool = false) -> BEAMLaunchConfiguration {
         var cliArguments = forwardedCLIArguments(from: inputs.appArguments)
         let hasSafeModeFlag = cliArguments.contains("--safe") || cliArguments.contains("-Q")
         if forceSafeMode && !hasSafeModeFlag {
@@ -184,7 +226,7 @@ struct BEAMLaunchConfiguration: Equatable, Sendable {
     }
 
     /// Extracts the launcher nonce without forwarding the internal flag to Minga.CLI.
-    static func launchNonce(from appArguments: [String]) -> String? {
+    package static func launchNonce(from appArguments: [String]) -> String? {
         let arguments = Array(appArguments.dropFirst())
         guard let index = arguments.firstIndex(of: "--minga-launch-nonce"),
               arguments.indices.contains(index + 1)
@@ -195,7 +237,7 @@ struct BEAMLaunchConfiguration: Equatable, Sendable {
     }
 
     /// Uses the Debug endpoint unless a test explicitly provides an isolated parent.
-    static func usesDevelopmentIPC(explicitParent: URL?) -> Bool {
+    package static func usesDevelopmentIPC(explicitParent: URL?) -> Bool {
 #if DEBUG
         return explicitParent == nil
 #else
@@ -208,7 +250,7 @@ struct BEAMLaunchConfiguration: Equatable, Sendable {
     /// The flag stays inside the app process and is never forwarded to the
     /// embedded CLI. The BEAM validates ownership and permissions before it
     /// creates any runtime entries below this directory.
-    static func ipcRuntimeParentURL(from appArguments: [String]) -> URL? {
+    package static func ipcRuntimeParentURL(from appArguments: [String]) -> URL? {
         let arguments = Array(appArguments.dropFirst())
         guard let index = arguments.firstIndex(of: "--minga-ipc-runtime-parent"),
               arguments.indices.contains(index + 1)

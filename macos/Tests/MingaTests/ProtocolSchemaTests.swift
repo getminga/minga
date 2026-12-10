@@ -1,5 +1,6 @@
 /// Validates Swift opcode constants against the canonical protocol_schema.toml.
 
+import MingaCore
 import Testing
 import Foundation
 

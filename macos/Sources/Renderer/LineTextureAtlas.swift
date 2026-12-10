@@ -9,28 +9,28 @@ import Foundation
 import MingaProtocol
 
 /// Result of rendering a line into the atlas.
-struct AtlasEntry {
-    let slotIndex: Int
-    let pixelWidth: Int
-    let pixelHeight: Int
+package struct AtlasEntry {
+    package let slotIndex: Int
+    package let pixelWidth: Int
+    package let pixelHeight: Int
 }
 
 /// Reserved atlas slot awaiting upload.
-struct Reservation {
-    let key: AtlasKey
-    let slotIndex: Int
-    let contentHash: Int
-    let reason: MissReason
+package struct Reservation {
+    package let key: AtlasKey
+    package let slotIndex: Int
+    package let contentHash: Int
+    package let reason: MissReason
 }
 
 /// Result of looking up or reserving an atlas entry.
-enum AtlasLookupResult {
+package enum AtlasLookupResult {
     case hit(AtlasEntry)
     case reserved(Reservation)
 }
 
 /// Why the atlas copied an existing texture generation.
-enum AtlasTextureCopyKind: String, Sendable, Equatable {
+package enum AtlasTextureCopyKind: String, Sendable, Equatable {
     case growth
     case copyOnWrite = "copy_on_write"
 }
@@ -68,7 +68,7 @@ private final class AtlasTexturePool {
         }
     }
 
-    func invalidateWindow(_ windowId: UInt16) {
+    package func invalidateWindow(_ windowId: UInt16) {
         for index in generations.indices {
             generations[index].allocator.invalidateWindow(windowId)
         }
@@ -76,11 +76,11 @@ private final class AtlasTexturePool {
 }
 
 @MainActor
-final class LineTextureAtlas {
-    static let textureGenerationCount = 3
+package final class LineTextureAtlas {
+    package static let textureGenerationCount = 3
 
     /// The atlas texture.
-    private(set) var texture: MTLTexture?
+    package private(set) var texture: MTLTexture?
 
     private let device: MTLDevice
     private let policy: FrameResourcePolicy.NativeRendererLimits
@@ -92,19 +92,19 @@ final class LineTextureAtlas {
     private let texturePoolSlot: Int
 
     /// Pure slot management (testable without Metal).
-    private(set) var allocator = SlotAllocator()
+    package private(set) var allocator = SlotAllocator()
 
     /// Height of each slot in pixels.
-    let slotHeight: Int
+    package let slotHeight: Int
 
     /// Width of the atlas in pixels.
-    private(set) var atlasWidth: Int = 0
+    package private(set) var atlasWidth: Int = 0
 
     /// Total atlas height in pixels.
-    private(set) var atlasHeight: Int = 0
+    package private(set) var atlasHeight: Int = 0
 
     /// Maximum complete slots derived from the exact native byte and dimension ceilings.
-    var maxSlotCapacity: Int {
+    package var maxSlotCapacity: Int {
         (try? NativeRenderDemand.maximumAtlasSlots(
             textureWidth: max(atlasWidth, 1), slotHeight: slotHeight,
             policy: policy, deviceTextureHeight: nativeDeviceTextureDimensionLimit(device)
@@ -112,18 +112,18 @@ final class LineTextureAtlas {
     }
 
     /// Number of allocated slots.
-    var slotCount: Int { allocator.capacity }
+    package var slotCount: Int { allocator.capacity }
 
     /// Texture uploads performed in the current frame.
-    private(set) var frameTextureUploads: Int = 0
+    package private(set) var frameTextureUploads: Int = 0
 
     /// Bytes uploaded to the texture atlas in the current frame.
-    private(set) var frameTextureUploadBytes: Int = 0
+    package private(set) var frameTextureUploadBytes: Int = 0
 
     /// First failure while making a private texture generation.
-    private(set) var nativePresentationFailure: NativePresentationFailure?
+    package private(set) var nativePresentationFailure: NativePresentationFailure?
 
-    convenience init(device: MTLDevice, slotHeight: Int,
+    package convenience init(device: MTLDevice, slotHeight: Int,
                      policy: FrameResourcePolicy.NativeRendererLimits = .default,
                      makeTexture: @escaping (MTLDevice, MTLTextureDescriptor) -> MTLTexture? = {
                          $0.makeTexture(descriptor: $1)
@@ -167,7 +167,7 @@ final class LineTextureAtlas {
     /// Selects the private physical generation reserved for this native frame.
     /// The candidate starts from the exact allocator state stored with that texture,
     /// so only rows changed since this slot's last use need rasterization.
-    func makeCandidate(texturePoolSlot: Int) -> LineTextureAtlas {
+    package func makeCandidate(texturePoolSlot: Int) -> LineTextureAtlas {
         let candidate = LineTextureAtlas(
             device: device, slotHeight: slotHeight, policy: policy,
             makeTexture: makeTexture, allocateStaging: allocateStaging,
@@ -180,7 +180,7 @@ final class LineTextureAtlas {
     /// Grow the atlas if needed. A replacement texture and allocator are built
     /// first; allocation refusal leaves the active texture/cache untouched.
     @discardableResult
-    func ensureCapacity(maxSlots: Int, width: Int, frameSequence: UInt32 = 0) -> Result<Void, NativePresentationFailure> {
+    package func ensureCapacity(maxSlots: Int, width: Int, frameSequence: UInt32 = 0) -> Result<Void, NativePresentationFailure> {
         guard maxSlots > 0, width > 0 else { return .success(()) }
         let requestedSlots = max(maxSlots, allocator.capacity)
         let requestedWidth = max(width, atlasWidth)
@@ -247,7 +247,7 @@ final class LineTextureAtlas {
         return .success(())
     }
 
-    func beginFrame() {
+    package func beginFrame() {
         frameTextureUploads = 0
         frameTextureUploadBytes = 0
         nativePresentationFailure = nil
@@ -256,7 +256,7 @@ final class LineTextureAtlas {
     }
 
     /// Look up an atlas entry or reserve one slot that the caller must rasterize and commit.
-    func lookupOrReserve(key: AtlasKey, contentHash: Int) -> AtlasLookupResult? {
+    package func lookupOrReserve(key: AtlasKey, contentHash: Int) -> AtlasLookupResult? {
         switch allocator.lookupOrReserve(key: key, contentHash: contentHash) {
         case .hit(let slotIndex):
             return .hit(
@@ -279,7 +279,7 @@ final class LineTextureAtlas {
     }
 
     /// Upload bitmap into a previously reserved atlas slot.
-    func commitUpload(reservation: Reservation, pointer: UnsafeRawPointer, pixelWidth: Int, bytesPerRow: Int) -> AtlasEntry? {
+    package func commitUpload(reservation: Reservation, pointer: UnsafeRawPointer, pixelWidth: Int, bytesPerRow: Int) -> AtlasEntry? {
         let (minimumRowBytes, rowOverflow) = pixelWidth.multipliedReportingOverflow(by: 4)
         let (uploadBytes, uploadOverflow) = bytesPerRow.multipliedReportingOverflow(by: slotHeight)
         guard pixelWidth > 0, pixelWidth <= atlasWidth else {
@@ -381,7 +381,7 @@ final class LineTextureAtlas {
         persistTextureGeneration()
     }
 
-    func invalidateWindow(_ windowId: UInt16) {
+    package func invalidateWindow(_ windowId: UInt16) {
         texturePool.invalidateWindow(windowId)
         allocator.invalidateWindow(windowId)
         persistTextureGeneration()

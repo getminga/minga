@@ -1,7 +1,7 @@
 import AppKit
 
 /// The decision values of `application_quit_decision` (Save, Discard, Cancel). The app no longer sends one, because Minga asks in its own quit prompt.
-enum ApplicationQuitDecision: UInt8, Sendable {
+package enum ApplicationQuitDecision: UInt8, Sendable {
     case save = 0
     case discard = 1
     case cancel = 2
@@ -9,8 +9,8 @@ enum ApplicationQuitDecision: UInt8, Sendable {
 
 /// Maps one synchronous AppKit delegate callback to the correlated quit handshake.
 @MainActor
-enum ApplicationTerminationPolicy {
-    static func reply(
+package enum ApplicationTerminationPolicy {
+    package static func reply(
         coreIsLive: Bool,
         waitingForFirstFrame: Bool = false,
         coordinator: ApplicationQuitCoordinator?
@@ -32,9 +32,9 @@ enum ApplicationTerminationPolicy {
 /// coordinator releases AppKit (`replyToAppKit(false)`) and keeps waiting for the outcome; if the core then quits, the coordinator
 /// quits the application itself (`quitApplication`).
 @MainActor
-final class ApplicationQuitCoordinator {
+package final class ApplicationQuitCoordinator {
 
-    enum State: Equatable {
+    package enum State: Equatable {
         case idle
         case awaitingStartup
         case awaitingResponse(requestID: UInt32, connectionID: UInt64)
@@ -43,19 +43,19 @@ final class ApplicationQuitCoordinator {
         case proceeding(requestID: UInt32, connectionID: UInt64)
     }
 
-    enum CoreExitDisposition: Equatable {
+    package enum CoreExitDisposition: Equatable {
         case noPendingQuit
         case approvedTermination
         case cancelledTermination
         case awaitingConfirmation
     }
 
-    enum BeginDisposition: Equatable {
+    package enum BeginDisposition: Equatable {
         case pending
         case rejected
     }
 
-    private(set) var state: State = .idle
+    package private(set) var state: State = .idle
     private var nextRequestID: UInt32 = 1
     private var connectionID: UInt64 = 1
     private var coreExited = false
@@ -68,7 +68,7 @@ final class ApplicationQuitCoordinator {
     private let presentFailure: (String) -> Void
     private let restoreFocus: () -> Void
 
-    init(
+    package init(
         sendRequest: @escaping (UInt32) -> Bool,
         replyToAppKit: @escaping (Bool) -> Void,
         quitApplication: @escaping () -> Void = {},
@@ -83,7 +83,7 @@ final class ApplicationQuitCoordinator {
     }
 
     /// Begins one request or reuses the request already pending with AppKit.
-    func begin(waitingForFirstFrame: Bool = false) -> BeginDisposition {
+    package func begin(waitingForFirstFrame: Bool = false) -> BeginDisposition {
         // While AppKit waits, a repeated Quit joins the pending attempt. Once Needs decision released AppKit, Minga's quit prompt
         // already asks, so a repeated Quit is cancelled at once instead of holding AppKit in a wait nothing would answer.
         guard state == .idle else { return appKitIsWaiting ? .pending : .rejected }
@@ -98,7 +98,7 @@ final class ApplicationQuitCoordinator {
     }
 
     /// The BEAM must not retain a quit request that startup recovery can cancel locally.
-    func startupDidFinish() {
+    package func startupDidFinish() {
         guard state == .awaitingStartup else { return }
         _ = sendQuitRequest(appKitIsWaiting: true)
     }
@@ -121,7 +121,7 @@ final class ApplicationQuitCoordinator {
 
     /// Applies one response only when both the connection and request still match.
     @discardableResult
-    func receive(_ response: ApplicationQuitResponse) -> CoreExitDisposition? {
+    package func receive(_ response: ApplicationQuitResponse) -> CoreExitDisposition? {
         let expectedConnectionID = connectionID
         guard requestMatches(response.requestID, connectionID: expectedConnectionID) else { return nil }
 
@@ -166,7 +166,7 @@ final class ApplicationQuitCoordinator {
     }
 
     /// Completes AppKit termination only after the matching core actually exits.
-    func coreDidExit() -> CoreExitDisposition {
+    package func coreDidExit() -> CoreExitDisposition {
         coreExited = true
         switch state {
         case .awaitingStartup:
@@ -196,7 +196,7 @@ final class ApplicationQuitCoordinator {
     }
 
     /// Rejects every pending response from an old transport after reconnection.
-    func replaceConnection() {
+    package func replaceConnection() {
         let previousState = state
 
         switch previousState {
@@ -228,13 +228,13 @@ final class ApplicationQuitCoordinator {
 
     /// Records ordered reader closure without confusing it with process death in bundle mode.
     @discardableResult
-    func transportDidDisconnect() -> CoreExitDisposition? {
+    package func transportDidDisconnect() -> CoreExitDisposition? {
         transportClosed = true
         return coreExited ? coreDidExit() : nil
     }
 
     /// Ends a bounded wait when a broken transport does not produce a confirmed quit.
-    func transportRecoveryDidExpire() {
+    package func transportRecoveryDidExpire() {
         switch state {
         case .awaitingStartup:
             cancelDeferredQuit()
@@ -252,7 +252,7 @@ final class ApplicationQuitCoordinator {
     }
 
     /// Releases AppKit without leaving a pending request on the BEAM.
-    func startupDidFail() {
+    package func startupDidFail() {
         guard state == .awaitingStartup else { return }
         cancelDeferredQuit()
     }

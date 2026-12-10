@@ -8,7 +8,7 @@ import Foundation
 import MingaProtocol
 import MingaUI
 
-extension GUIFrameImpact {
+package extension GUIFrameImpact {
     /// Exhaustive semantic dependency graph from protocol commands to consumer regions.
     static func impact(for command: RenderCommand) -> GUIFrameImpact {
         switch command {
@@ -63,13 +63,13 @@ extension GUIFrameImpact {
 }
 
 /// The single typed result consumed by the frame-status protocol in #2739.
-enum FrameTransactionResult: Sendable, Equatable {
+package enum FrameTransactionResult: Sendable, Equatable {
     case applied(generation: UInt32, frameSeq: UInt32)
     case rejected(generation: UInt32, frameSeq: UInt32, lastAppliedFrameSeq: UInt32, reason: PreparedFrameRejection)
     case windowRefMiss(generation: UInt32, frameSeq: UInt32, lastAppliedFrameSeq: UInt32, windowId: UInt16)
 
     /// The production return edge, shared by the app and transcript replay.
-    var outboundAction: OutboundAction {
+    package var outboundAction: OutboundAction {
         switch self {
         case .applied(let generation, let seq):
             return .frameApplied(generation: generation, frameSequence: seq)
@@ -85,7 +85,7 @@ enum FrameTransactionResult: Sendable, Equatable {
 }
 
 /// A rejection is complete and stable before any observable state is changed.
-enum PreparedFrameRejection: Error, Sendable, Equatable {
+package enum PreparedFrameRejection: Error, Sendable, Equatable {
     case beginWhileOpen(openFrameSeq: UInt32, incomingFrameSeq: UInt32)
     case commitWithoutBegin(frameSeq: UInt32)
     case commitSequenceMismatch(openFrameSeq: UInt32, commitFrameSeq: UInt32)
@@ -142,7 +142,7 @@ enum PreparedFrameRejection: Error, Sendable, Equatable {
         }
     }
 
-    var logDescription: String {
+    package var logDescription: String {
         switch self {
         case .beginWhileOpen(let open, let incoming):
             return "begin_frame \(incoming) while frame \(open) was open"
@@ -196,16 +196,34 @@ enum PreparedFrameRejection: Error, Sendable, Equatable {
 }
 
 /// Instrumentation describes publication cost in domain operations, not commands.
-struct PreparedFrameOperationCounts: Sendable, Equatable {
-    let theme: Int
-    let windows: Int
-    let chrome: Int
-    let overlays: Int
-    let resources: Int
-    let focus: Int
-    let metadata: Int
+package struct PreparedFrameOperationCounts: Sendable, Equatable {
+    package let theme: Int
+    package let windows: Int
+    package let chrome: Int
+    package let overlays: Int
+    package let resources: Int
+    package let focus: Int
+    package let metadata: Int
 
-    var total: Int { theme + windows + chrome + overlays + resources + focus + metadata }
+    package init(
+        theme: Int,
+        windows: Int,
+        chrome: Int,
+        overlays: Int,
+        resources: Int,
+        focus: Int,
+        metadata: Int
+    ) {
+        self.theme = theme
+        self.windows = windows
+        self.chrome = chrome
+        self.overlays = overlays
+        self.resources = resources
+        self.focus = focus
+        self.metadata = metadata
+    }
+
+    package var total: Int { theme + windows + chrome + overlays + resources + focus + metadata }
 }
 
 struct PreparedThemeUpdate: Sendable {
