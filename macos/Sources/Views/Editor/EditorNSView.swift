@@ -1421,7 +1421,7 @@ package final class EditorNSView: MTKView {
         } else if grid.cols != dispatcher.frameState.cols || grid.rows != dispatcher.frameState.rows {
             dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
             encoder.send(.resize(cols: grid.cols, rows: grid.rows))
-            PortLogger.info("Window resized: \(grid.cols)x\(grid.rows) rows")
+            PortLogger.debug("Window resized: \(grid.cols)x\(grid.rows) rows")
         }
     }
 
@@ -1533,7 +1533,7 @@ package final class EditorNSView: MTKView {
     private func sendLiveResize(cols: UInt16, rows: UInt16) {
         dispatcher.applyViewportResize(newCols: cols, newRows: rows)
         encoder.send(.resize(cols: cols, rows: rows))
-        PortLogger.info("Window resized (debounced): \(cols)x\(rows) rows")
+        PortLogger.debug("Window resized (debounced): \(cols)x\(rows) rows")
     }
 
     // MARK: - Scroll indicator interaction

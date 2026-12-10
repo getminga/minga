@@ -19,12 +19,19 @@ defmodule MingaEditor.Handlers.Notifications do
   @typedoc "Editor state (same as `MingaEditor.state()`)."
   @type state :: EditorState.t()
 
-  @doc "Publishes recovery for the exact failed global config, or retires it after a successful load."
-  @spec report_config_load(state(), LoadFailure.t() | nil) :: state()
-  def report_config_load(%EditorState{} = state, nil),
+  @doc """
+  Publishes recovery for the exact failed global config, or retires it after a successful load.
+
+  The notification is recorded in `*Messages*` unless `logged?` is false, for a caller that records the failure itself, such as a config reload.
+  """
+  @spec report_config_load(state(), LoadFailure.t() | nil, boolean()) :: state()
+  def report_config_load(state, failure, logged? \\ true)
+
+  def report_config_load(%EditorState{} = state, nil, _logged?),
     do: %{state | feedback: Feedback.report_config_load(state.feedback, nil)}
 
-  def report_config_load(%EditorState{} = state, %LoadFailure{} = failure) do
+  def report_config_load(%EditorState{} = state, %LoadFailure{} = failure, logged?)
+      when is_boolean(logged?) do
     id = "config:load:#{System.unique_integer([:positive, :monotonic])}"
     state = %{state | feedback: Feedback.report_config_load(state.feedback, {failure, id})}
 
@@ -39,7 +46,8 @@ defmodule MingaEditor.Handlers.Notifications do
           recovery_action(state, "open_config", "Open config", :open_config),
           recovery_action(state, "reload_config", "Reload", :reload_config)
         ]
-      )
+      ),
+      logged?
     )
   end
 
@@ -299,11 +307,11 @@ defmodule MingaEditor.Handlers.Notifications do
     %{id: id, label: label, dispatch: {:command, command}}
   end
 
-  @spec put_notification(state(), Notification.t()) :: state()
-  defp put_notification(state, %Notification{} = notification) do
+  @spec put_notification(state(), Notification.t(), boolean()) :: state()
+  defp put_notification(state, %Notification{} = notification, logged? \\ true) do
     notification = maybe_schedule_notification_dismiss(notification, state.frontend.backend)
 
-    state = log_notification(state, notification)
+    state = if logged?, do: log_notification(state, notification), else: state
 
     %{
       state
@@ -330,7 +338,13 @@ defmodule MingaEditor.Handlers.Notifications do
   defp log_notification(state, %Notification{} = notification) do
     source = if notification.source, do: "[#{notification.source}] ", else: ""
     body = if notification.body in [nil, ""], do: "", else: ": #{notification.body}"
-    Minga.Log.info(:editor, "#{source}#{notification.title}#{body}")
+    log(notification.level, "#{source}#{notification.title}#{body}")
     state
   end
+
+  # An error or warning notification is recorded at its own level, so it does not read as routine output.
+  @spec log(Notification.level(), String.t()) :: :ok
+  defp log(:error, message), do: Minga.Log.error(:editor, message)
+  defp log(:warning, message), do: Minga.Log.warning(:editor, message)
+  defp log(_level, message), do: Minga.Log.info(:editor, message)
 end

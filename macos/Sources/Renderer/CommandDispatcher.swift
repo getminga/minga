@@ -82,7 +82,7 @@ private enum CommitEffect {
     case clipboardWrite(target: UInt8, text: String)
     case extensionRuntime(FrontendExtensionRuntimeMessage)
     case applicationQuitResponse(ApplicationQuitResponse)
-    case infoLog(String)
+    case debugLog(String)
     case warningLog(String)
     case errorLog(String)
 }
@@ -1164,7 +1164,7 @@ package final class CommandDispatcher {
             let rgb: UInt32 = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
             frameState.defaultBg = rgb
             effects.append(.application(.windowBackgroundChanged(red: r, green: g, blue: b)))
-            effects.append(.infoLog("Window bg received: r=\(r) g=\(g) b=\(b)"))
+            effects.append(.debugLog("Window bg received: r=\(r) g=\(g) b=\(b)"))
 
         case .setLinkCursor(let active):
             effects.append(.application(.linkCursorChanged(active)))
@@ -1580,8 +1580,8 @@ package final class CommandDispatcher {
                 guiState.frontendExtensions.dispatch(message)
             case .applicationQuitResponse(let response):
                 onApplicationQuitResponse?(response)
-            case .infoLog(let message):
-                PortLogger.info(message)
+            case .debugLog(let message):
+                PortLogger.debug(message)
             case .warningLog(let message):
                 PortLogger.warn(message)
             case .errorLog(let message):

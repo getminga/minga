@@ -101,6 +101,7 @@ defmodule Minga.Config.Loader do
   @typep load_report :: %{
            config_path: String.t(),
            load_error: String.t() | nil,
+           failures: [String.t()],
            config_eval_failure: LoadFailure.t() | nil,
            migration_notices: [String.t()],
            loaded_modules: [module()],
@@ -176,6 +177,10 @@ defmodule Minga.Config.Loader do
           StartupProgress.during_config_load(fn ->
             load_all(inputs, Minga.SafeMode.active?(), :compile, project)
           end)
+
+        # The load only collects what failed; startup reports each failure once here, and a reload reports its
+        # whole result once in the editor (`MingaEditor.ConfigReloadEffect`).
+        Enum.each(report.failures, &Log.warning(:config, &1))
 
         :ok =
           maybe_seal_artifact_generation(
@@ -889,20 +894,30 @@ defmodule Minga.Config.Loader do
 
         StartupTimer.mark(:config_extensions_started)
 
-        load_error =
-          merge_error_messages([
-            config_cleanup_error,
-            load_error,
-            project_part_error(project_mcp),
-            plugin_error,
-            start_all_error
-          ])
+        load_errors =
+          Enum.reject(
+            [
+              config_cleanup_error,
+              load_error,
+              project_part_error(project_mcp),
+              plugin_error,
+              start_all_error
+            ],
+            &is_nil/1
+          )
+
+        project_config_error = project_part_error(project_file)
 
         lsp_settings = Process.get(:minga_config_lsp_settings, %{})
 
         %{
           config_path: config_path,
-          load_error: load_error,
+          load_error: merge_error_messages(load_errors),
+          failures:
+            Enum.reject(
+              load_errors ++ [project_config_error, gui_settings_error, after_error],
+              &is_nil/1
+            ),
           config_eval_failure: config_eval_failure,
           migration_notices: migration_notices_found(),
           loaded_modules: loaded_modules,
@@ -911,7 +926,7 @@ defmodule Minga.Config.Loader do
           extension_declarations_fingerprints:
             extension_declarations_fingerprints(config_path, gui_settings_path),
           project_config_path: project_part_path(project_file),
-          project_config_error: project_part_error(project_file),
+          project_config_error: project_config_error,
           project_config:
             project_config(inputs.project_root, project, [
               project_file,
@@ -940,6 +955,7 @@ defmodule Minga.Config.Loader do
     %{
       config_path: config_path,
       load_error: nil,
+      failures: [],
       config_eval_failure: nil,
       migration_notices: [],
       loaded_modules: [],
@@ -1186,9 +1202,7 @@ defmodule Minga.Config.Loader do
         nil
 
       {:error, failures} ->
-        msg = "Extension start_all failed: #{format_start_failures(failures)}"
-        Log.warning(:config, msg)
-        msg
+        format_start_failures(failures)
     end
   end
 
@@ -1231,11 +1245,7 @@ defmodule Minga.Config.Loader do
           {:ok, [busy_extension()]} | {:error, String.t()}
   defp stop_failure_result(busy, []), do: {:ok, busy}
 
-  defp stop_failure_result(_busy, failed) do
-    msg = "Extension stop_all failed: #{format_stop_failures(failed)}"
-    Log.warning(:config, msg)
-    {:error, msg}
-  end
+  defp stop_failure_result(_busy, failed), do: {:error, format_stop_failures(failed)}
 
   @spec restore_busy_extensions(
           [busy_extension()],
@@ -1256,12 +1266,8 @@ defmodule Minga.Config.Loader do
         nil
 
       failures ->
-        msg =
-          "Busy extensions kept running without their commands and keybindings: " <>
-            Enum.join(failures, "; ")
-
-        Log.warning(:config, msg)
-        msg
+        "Busy extensions kept running without their commands and keybindings: " <>
+          Enum.join(failures, "; ")
     end
   end
 
@@ -1309,9 +1315,7 @@ defmodule Minga.Config.Loader do
         nil
 
       {:error, failures} ->
-        msg = "Config reload cleanup for :config failed: #{format_cleanup_failures(failures)}"
-        Log.warning(:config, msg)
-        msg
+        "Config reload cleanup for :config failed: #{format_cleanup_failures(failures)}"
     end
   end
 
@@ -1343,14 +1347,14 @@ defmodule Minga.Config.Loader do
   @spec format_start_failures([map()]) :: String.t()
   defp format_start_failures(failures) do
     Enum.map_join(failures, "; ", fn %{extension: extension, reason: reason} ->
-      "#{inspect(extension)} reason=#{inspect(reason)}"
+      "Extension #{inspect(extension)} did not start: #{inspect(reason)}"
     end)
   end
 
   @spec format_stop_failures([map()]) :: String.t()
   defp format_stop_failures(failures) do
     Enum.map_join(failures, "; ", fn %{extension: extension, reason: reason} ->
-      "#{inspect(extension)} reason=#{inspect(reason)}"
+      "Extension #{inspect(extension)} did not stop: #{inspect(reason)}"
     end)
   end
 
@@ -1771,21 +1775,18 @@ defmodule Minga.Config.Loader do
     e in [SyntaxError, TokenMissingError, CompileError] ->
       detail = Exception.message(e)
       msg = "Config syntax error in #{path}: #{detail}"
-      Log.warning(:config, msg)
       {file, line} = config_error_location(path, e, __STACKTRACE__)
       LoadFailure.new(file, msg, line, e.description)
 
     e ->
       detail = Exception.message(e)
       msg = "Config error in #{path}: #{detail}"
-      Log.warning(:config, msg)
       {file, line} = config_error_location(path, e, __STACKTRACE__)
       LoadFailure.new(file, msg, line, detail)
   catch
     kind, reason ->
       detail = "#{inspect(kind)} #{inspect(reason)}"
       msg = "Config error in #{path}: #{detail}"
-      Log.warning(:config, msg)
       {file, line} = config_stack_location(path, __STACKTRACE__)
       LoadFailure.new(file, msg, line, detail)
   end
