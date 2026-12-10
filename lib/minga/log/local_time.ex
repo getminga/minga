@@ -2,7 +2,7 @@ defmodule Minga.Log.LocalTime do
   @moduledoc """
   Shows when a message happened as a clock time in the user's time zone.
 
-  `minga.log` is written by OTP's default `:logger_formatter`, which stamps local time. The Messages drawer, the `*Messages*` buffer and the remote messages tail use this module so a user sees the same clock time for an event in all of them.
+  `minga.log` is written by OTP's default `:logger_formatter`, which stamps local time. The Messages drawer, the `*Messages*` buffer, the remote messages tail and the Agent's session and branch times use this module so a user sees the same clock time for an event in all of them.
 
   Callers keep the message's real instant as a `DateTime` and convert only when they show it, so the occurrence time stays available.
 

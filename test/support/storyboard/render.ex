@@ -471,14 +471,14 @@ defmodule Minga.Test.Storyboard.Render do
 
   defp tui_left_cols(_ui, _cols), do: 0
 
-  # A conversation opens with "Session started · HH:MM:SS UTC", the wall clock of
+  # A conversation opens with "Session started · HH:MM:SS", the local wall clock of
   # this run. A frame must be the same on every run, so a capture shows one fixed
   # time. It has the same length, so every length in the packet stays true.
-  @session_start ~r/(Session started · )\d\d:\d\d:\d\d( UTC)/
+  @session_start ~r/(Session started · )\d\d:\d\d:\d\d/
 
   @spec pin_session_start(binary()) :: binary()
   defp pin_session_start(packet),
-    do: Regex.replace(@session_start, packet, "\\g{1}09:41:00\\g{2}")
+    do: Regex.replace(@session_start, packet, "\\g{1}09:41:00")
 
   @spec apply_grid(target(), chrome_geometry()) :: target()
   defp apply_grid(target, %{"rows" => rows} = grid) do
