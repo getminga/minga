@@ -182,7 +182,9 @@ fn settle(widget: &impl IsA<gtk::Widget>) -> Result<(), String> {
     }
     clock.disconnect(handler);
     while context.iteration(false) {}
-    watchdog.remove();
+    if !expired.get() {
+        watchdog.remove();
+    }
     Ok(())
 }
 

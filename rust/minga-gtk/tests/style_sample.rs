@@ -4,6 +4,7 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
+    time::Duration,
 };
 
 const THEMES: [&str; 3] = ["catppuccin_frappe", "catppuccin_latte", "astrodark"];
@@ -33,24 +34,37 @@ impl XServer {
             .spawn()
             .expect("Xvfb must be installed (Fedora: xorg-x11-server-Xvfb, Debian: xvfb)");
         let stdout = child.stdout.take().expect("piped stdout");
+        // The guard exists before anything can fail, so a failed read still stops Xvfb.
+        let mut server = XServer {
+            child,
+            display: String::new(),
+        };
         let mut line = String::new();
         BufReader::new(stdout)
             .read_line(&mut line)
             .expect("Xvfb reports its display");
-        let display = line.trim().to_owned();
+        let display = line.trim();
         assert!(
             !display.is_empty(),
             "Xvfb exited before it reported a display"
         );
-        XServer {
-            child,
-            display: format!(":{display}"),
-        }
+        server.display = format!(":{display}");
+        server
     }
 }
 
 impl Drop for XServer {
+    /// Asks Xvfb to stop with SIGTERM so it removes its lock file and socket, and kills it only if it has not exited after two seconds.
     fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .arg(self.child.id().to_string())
+            .status();
+        for _ in 0..40 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
