@@ -196,11 +196,19 @@ defmodule Minga.LoggerHandler do
         text: format_message(level, msg, meta),
         level: event_level(level),
         subsystem: Map.get(meta, :minga_subsystem),
-        stored_by: Map.get(meta, :minga_stored_by)
+        stored_by: Map.get(meta, :minga_stored_by),
+        occurred_at: occurred_at(meta)
       },
       level
     )
   end
+
+  # The logger's own event time, so `*Messages*` and the drawer show the second `minga.log` records.
+  @spec occurred_at(:logger.metadata()) :: DateTime.t() | nil
+  defp occurred_at(%{time: time}) when is_integer(time),
+    do: DateTime.from_unix!(time, :microsecond)
+
+  defp occurred_at(_meta), do: nil
 
   @doc "Publishes a classified message, or queues it before the archive subscribes."
   @spec publish(Minga.Events.LogMessageEvent.t()) :: :ok

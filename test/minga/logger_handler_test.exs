@@ -45,6 +45,19 @@ defmodule Minga.LoggerHandlerTest do
       assert_messages_buffer_contains(tag)
     end
 
+    test "stamps the logger's event time, the second minga.log records" do
+      tag = "logger-handler-time-#{System.unique_integer([:positive])}"
+      at = ~U[2026-11-30 23:25:07.250000Z]
+      time = DateTime.to_unix(at, :microsecond)
+      Events.subscribe(:log_message)
+      on_exit(fn -> Events.unsubscribe(:log_message) end)
+
+      LoggerHandler.log(%{level: :warning, msg: {:string, tag}, meta: %{time: time}}, %{})
+
+      assert_receive {:minga_event, :log_message, %LogMessageEvent{occurred_at: ^at}}
+      assert_messages_buffer_contains("[23:25:07] [warning] " <> tag)
+    end
+
     test "preserves level prefix in the formatted text" do
       tag = "logger-handler-level-#{System.unique_integer([:positive])}"
 
