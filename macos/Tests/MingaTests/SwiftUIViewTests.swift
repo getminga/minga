@@ -77,9 +77,9 @@ struct CompletionOverlayViewTests {
 
         let sut = CompletionOverlay(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
-        let texts = try sut.inspect().findAll(ViewInspectorQuery.text)
-        let strings = texts.compactMap { try? $0.string() }
-        #expect(strings.contains("Applies fun to each element."))
+        // Documentation draws in a native text view, so read what that view is handed.
+        let pane = try sut.inspect().find(HoverSelectableDocument.self).actualView()
+        #expect(pane.document(foreground: .labelColor).text.string.contains("Applies fun to each element."))
     }
 
     @Test("Items without documentation render no preview pane")
