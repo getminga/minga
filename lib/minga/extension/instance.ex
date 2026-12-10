@@ -75,6 +75,19 @@ defmodule Minga.Extension.Instance do
   @spec stop(server(), keyword()) :: :ok | {:error, term()}
   def stop(server, opts \\ []), do: GenServer.call(server, {:stop, opts}, :infinity)
 
+  @doc """
+  Stops the extension unless something is using its code, such as a streaming model response.
+
+  A busy extension keeps running untouched and the call returns `{:error, {:extension_busy, leases}}`.
+  """
+  @spec stop_unless_busy(server(), keyword()) :: :ok | {:error, term()}
+  def stop_unless_busy(server, opts \\ []),
+    do: GenServer.call(server, {:stop_unless_busy, opts}, :infinity)
+
+  @doc "Registers a running extension's options, commands and keybindings again after a config reload reset them."
+  @spec restore_contributions(server()) :: :ok | {:error, term()}
+  def restore_contributions(server), do: GenServer.call(server, :restore_contributions, :infinity)
+
   @doc "Returns the tagged authority phase for diagnostics and focused tests."
   @spec phase(server()) :: State.phase()
   def phase(server), do: GenServer.call(server, :phase)
@@ -126,6 +139,12 @@ defmodule Minga.Extension.Instance do
 
   def handle_call({:stop, opts}, from, state),
     do: StopTransition.request_stop(State.configure(state, opts), from)
+
+  def handle_call({:stop_unless_busy, opts}, from, state),
+    do: StopTransition.request_stop_unless_busy(State.configure(state, opts), from)
+
+  def handle_call(:restore_contributions, _from, state),
+    do: StartTransition.restore_contributions(state)
 
   @impl true
   def handle_info(:perform_start, state), do: StartTransition.perform_start(state)

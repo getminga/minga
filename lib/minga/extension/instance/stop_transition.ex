@@ -1,6 +1,7 @@
 defmodule Minga.Extension.Instance.StopTransition do
   @moduledoc "Extension Instance stop transition logic."
 
+  alias Minga.Extension.CodeLease
   alias Minga.Extension.Instance.Contributions
   alias Minga.Extension.Instance.Projection
   alias Minga.Extension.Instance.Runtime
@@ -45,6 +46,30 @@ defmodule Minga.Extension.Instance.StopTransition do
       :ok -> Minga.Extension.Instance.QuiescenceTransition.begin_quiesce(updated)
       {:error, reason} -> stop_failed(updated, {:projection_failed, reason})
     end
+  end
+
+  @doc """
+  Stops a running extension only when nothing is using its code, and otherwise leaves it running untouched.
+
+  A busy extension replies `{:error, {:extension_busy, leases}}` with the leases that would hold its drain open. Provider leases do not count: the stop finalizes the extension's agent providers before it waits, which releases them. An extension that is not running stops as `request_stop/2` would.
+  """
+  @spec request_stop_unless_busy(State.t(), GenServer.from()) :: callback_result()
+  def request_stop_unless_busy(%State{phase: {:running, _runtime}} = state, from) do
+    case busy_leases(state) do
+      [] -> request_stop(state, from)
+      leases -> {:reply, {:error, {:extension_busy, leases}}, state}
+    end
+  end
+
+  def request_stop_unless_busy(state, from), do: request_stop(state, from)
+
+  @spec busy_leases(State.t()) :: [CodeLease.summary()]
+  defp busy_leases(state) do
+    server = Keyword.get(state.collaborators, :code_lease, CodeLease)
+
+    [source: {:extension, state.name}, server: server]
+    |> CodeLease.active_leases()
+    |> Enum.reject(&(&1.reason == :provider))
   end
 
   @spec advance_runtime_termination(State.t()) :: {:noreply, State.t()}

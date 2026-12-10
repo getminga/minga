@@ -132,11 +132,34 @@ defmodule Minga.Extension.Supervisor do
   def stop_all(supervisor, registry), do: stop_all(supervisor, registry, [])
 
   def stop_all(supervisor, registry, opts) do
+    stop_each(registry, fn name, entry ->
+      stop_extension(supervisor, registry, name, entry, opts)
+    end)
+  end
+
+  @doc """
+  Stops every declared extension that nothing is using, and leaves busy ones running untouched.
+
+  A busy extension is reported as a failure whose reason is `{:extension_busy, leases}`, so the caller can tell an extension it chose not to stop from one that failed to stop.
+  """
+  @spec stop_all_unless_busy(GenServer.server(), GenServer.server(), start_opts()) ::
+          :ok | {:error, [stop_failure()]}
+  def stop_all_unless_busy(supervisor, registry, opts) do
+    stop_each(registry, fn name, entry ->
+      supervisor
+      |> call_existing_instance(name, opts, &Instance.stop_unless_busy(&1, opts))
+      |> stop_existing_instance(supervisor, registry, name, entry, opts)
+    end)
+  end
+
+  @spec stop_each(GenServer.server(), (atom(), ExtRegistry.entry() -> :ok | {:error, term()})) ::
+          :ok | {:error, [stop_failure()]}
+  defp stop_each(registry, stop) do
     failures =
       registry
       |> ExtRegistry.all()
       |> Enum.reduce([], fn {name, entry}, failures ->
-        case stop_extension(supervisor, registry, name, entry, opts) do
+        case stop.(name, entry) do
           :ok -> failures
           {:error, reason} -> [%{extension: name, reason: reason} | failures]
         end
@@ -146,6 +169,15 @@ defmodule Minga.Extension.Supervisor do
     case failures do
       [] -> :ok
       failures -> {:error, failures}
+    end
+  end
+
+  @doc "Registers a running extension's options, commands and keybindings again after a config reload reset them."
+  @spec restore_contributions(GenServer.server(), atom(), start_opts()) :: :ok | {:error, term()}
+  def restore_contributions(supervisor, name, opts \\ []) do
+    case call_existing_instance(supervisor, name, opts, &Instance.restore_contributions/1) do
+      :absent -> {:error, {:authority_unavailable, name, :absent}}
+      result -> result
     end
   end
 

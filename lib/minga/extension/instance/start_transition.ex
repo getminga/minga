@@ -232,6 +232,28 @@ defmodule Minga.Extension.Instance.StartTransition do
     end)
   end
 
+  @doc "Registers the running extension's reset contributions again, from the declaration it started with."
+  @spec restore_contributions(State.t()) :: callback_result()
+  def restore_contributions(%State{phase: {:running, _runtime}} = state) do
+    result =
+      case State.artifact(state) do
+        {:ok, artifact} ->
+          Contributions.restore_after_config_reset(
+            state.name,
+            artifact,
+            state.declaration.config,
+            state.collaborators
+          )
+
+        :error ->
+          {:error, :artifact_unavailable}
+      end
+
+    {:reply, result, state}
+  end
+
+  def restore_contributions(state), do: {:reply, {:error, {:not_running, state.phase}}, state}
+
   @spec start_runtime_child(State.t(), Artifact.t()) :: {:ok, pid()} | {:error, term()}
   def start_runtime_child(state, artifact) do
     lifecycle_span(state.name, :child_start, fn ->

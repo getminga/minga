@@ -10,6 +10,7 @@ defmodule Minga.Config.LoaderTest do
   alias Minga.Config.Loader
   alias Minga.Config.ModelineSegments
   alias Minga.Config.Options
+  alias Minga.Extension.CodeLease
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InstanceRegistry
   alias Minga.Extension.Registry, as: ExtRegistry
@@ -2089,6 +2090,101 @@ defmodule Minga.Config.LoaderTest do
       assert Loader.load_error(pid) =~ "Extension start_all failed"
     end
 
+    @tag :heavy
+    test "reload applies settings while a busy extension keeps running with its commands" do
+      suffix = System.unique_integer([:positive])
+      busy_name = :"loader_busy_ext_#{suffix}"
+      idle_name = :"loader_idle_ext_#{suffix}"
+      busy_command = :"loader_busy_command_#{suffix}"
+      busy_module = reload_fixture_extension!("LoaderBusy#{suffix}", busy_name, busy_command)
+
+      idle_module =
+        reload_fixture_extension!("LoaderIdle#{suffix}", idle_name, :"loader_idle_#{suffix}")
+
+      config_dir = start_extensions_for_reload(busy_module, idle_module)
+      loader = start_supervised_loader(name: nil, config_home: config_dir.config_home)
+      assert Loader.load_error(loader) == nil
+      assert {:ok, %{status: :running, pid: busy_pid}} = ExtRegistry.get(busy_name)
+      assert {:ok, %{status: :running, pid: idle_pid}} = ExtRegistry.get(idle_name)
+
+      owner = spawn(fn -> receive do: (:done -> :ok) end)
+      on_exit(fn -> if Process.alive?(owner), do: Process.exit(owner, :kill) end)
+
+      assert {:ok, lease} =
+               CodeLease.lease({:extension, busy_name}, busy_module, :inference_route,
+                 owner: owner
+               )
+
+      File.write!(config_dir.config_path, config_dir.config.(4))
+
+      assert {:evaluated, {:error, message}, nil, _project} = Loader.reload_outcome(loader, :same)
+      assert Options.get(test_options_server(), :tab_width) == 4
+
+      assert message ==
+               "Extension #{inspect(busy_name)} was not reloaded because it is in use " <>
+                 "(a model response is streaming), so it keeps its previous settings. " <>
+                 "The rest of the config was reloaded. " <>
+                 "To reload it, wait for that to finish or stop it, then reload config again."
+
+      assert {:ok, %{status: :running, pid: ^busy_pid}} = ExtRegistry.get(busy_name)
+      assert {:ok, _command} = CommandRegistry.lookup(CommandRegistry, busy_command)
+      assert {:ok, %{status: :running, pid: restarted_idle}} = ExtRegistry.get(idle_name)
+      refute restarted_idle == idle_pid
+
+      # Once the stream ends, reloading again reloads the extension that was busy.
+      :ok = CodeLease.release(lease)
+      assert :ok = Loader.reload(loader)
+      assert {:ok, %{status: :running, pid: restarted_busy}} = ExtRegistry.get(busy_name)
+      refute restarted_busy == busy_pid
+    end
+
+    @tag :heavy
+    test "a reload rejected because an extension failed to stop starts the others again" do
+      suffix = System.unique_integer([:positive])
+      failing_name = :"loader_stop_fails_#{suffix}"
+      other_name = :"loader_stop_other_#{suffix}"
+
+      failing_module =
+        reload_fixture_extension!(
+          "LoaderStopFails#{suffix}",
+          failing_name,
+          :"loader_stop_fails_#{suffix}"
+        )
+
+      other_module =
+        reload_fixture_extension!(
+          "LoaderStopOther#{suffix}",
+          other_name,
+          :"loader_other_#{suffix}"
+        )
+
+      config_dir = start_extensions_for_reload(failing_module, other_module)
+
+      cleanup_callbacks = %{
+        loader_reload_stop_failure: fn
+          {:extension, ^failing_name} -> raise "cleanup failure"
+          _source -> :ok
+        end
+      }
+
+      loader =
+        start_supervised_loader(
+          name: nil,
+          config_home: config_dir.config_home,
+          cleanup_callbacks: cleanup_callbacks
+        )
+
+      assert Loader.load_error(loader) == nil
+      assert {:ok, %{status: :running, pid: other_pid}} = ExtRegistry.get(other_name)
+      File.write!(config_dir.config_path, config_dir.config.(4))
+
+      assert {:rejected, message} = Loader.reload_outcome(loader, :same)
+      assert message =~ "Extension stop_all failed: #{inspect(failing_name)}"
+      assert Options.get(test_options_server(), :tab_width) == 2
+      assert {:ok, %{status: :running, pid: restarted}} = ExtRegistry.get(other_name)
+      refute restarted == other_pid
+    end
+
     test "reload detects one-argument module declaration changes" do
       {minga_dir, config_home, cleanup} =
         make_config_dir("""
@@ -2920,6 +3016,62 @@ defmodule Minga.Config.LoaderTest do
   defp restore_application_env(key, nil), do: Application.delete_env(:minga, key)
   # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
   defp restore_application_env(key, value), do: Application.put_env(:minga, key, value)
+
+  # A resident extension with one command, so a test can see whether its contributions survive a reload.
+  @spec reload_fixture_extension!(String.t(), atom(), atom()) :: module()
+  defp reload_fixture_extension!(module_suffix, name, command) do
+    ExtensionFixture.resident!("""
+    defmodule Minga.TestExtensions.#{module_suffix} do
+      use Minga.Extension
+
+      command #{inspect(command)}, "Reload fixture command", execute: {__MODULE__, :run}
+
+      @impl true
+      def name, do: #{inspect(name)}
+      @impl true
+      def description, do: "Config reload fixture"
+      @impl true
+      def version, do: "1.0.0"
+      @impl true
+      def init(_config), do: {:ok, %{}}
+
+      def run(state), do: state
+    end
+    """)
+  end
+
+  # Declares both extensions in a config that sets `tab_width` to 2, with extension loading on.
+  @spec start_extensions_for_reload(module(), module()) :: %{
+          config_home: String.t(),
+          config_path: String.t(),
+          config: (pos_integer() -> String.t())
+        }
+  defp start_extensions_for_reload(first, second) do
+    previous_load_extensions = Application.get_env(:minga, :load_extensions)
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+    Application.put_env(:minga, :load_extensions, true)
+    ensure_extension_runtime()
+
+    config = fn tab_width ->
+      """
+      use Minga.Config
+      set :tab_width, #{tab_width}
+      extension #{inspect(first)}
+      extension #{inspect(second)}
+      """
+    end
+
+    {minga_dir, config_home, cleanup} = make_config_dir(config.(2))
+
+    on_exit(fn ->
+      ExtSupervisor.stop_all()
+      ExtRegistry.reset()
+      restore_application_env(:load_extensions, previous_load_extensions)
+      cleanup.()
+    end)
+
+    %{config_home: config_home, config_path: Path.join(minga_dir, "config.exs"), config: config}
+  end
 
   @spec ensure_extension_runtime() :: :ok
   defp ensure_extension_runtime do
