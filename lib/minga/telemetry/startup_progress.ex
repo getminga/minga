@@ -6,7 +6,7 @@ defmodule Minga.Telemetry.StartupProgress do
   @hex_trace __MODULE__
   @typep destination :: :native | :terminal
 
-  @doc false
+  @doc "Runs a config load, reporting any extension it compiles to whoever started the editor. Without `MINGA_BOOT_PROGRESS` set it only runs the load."
   @spec during_config_load((-> result)) :: result when result: var
   def during_config_load(load) when is_function(load, 0) do
     case destination() do
@@ -15,7 +15,7 @@ defmodule Minga.Telemetry.StartupProgress do
     end
   end
 
-  @doc false
+  @doc "Runs a Hex install under a compiler tracer, so each listed application is reported as it starts compiling. Outside a reported config load it only runs the install."
   @spec during_hex_install([atom()], (-> result)) :: result when result: var
   def during_hex_install(applications, install) do
     case Process.get(__MODULE__) do
@@ -24,7 +24,7 @@ defmodule Minga.Telemetry.StartupProgress do
     end
   end
 
-  @doc false
+  @doc "Compiler tracer callback; public because the compiler calls it by module name."
   @spec trace(term(), Macro.Env.t()) :: :ok
   def trace(:start, %Macro.Env{}) do
     app = Mix.Project.config()[:app]
@@ -70,7 +70,7 @@ defmodule Minga.Telemetry.StartupProgress do
     end
   end
 
-  @doc false
+  @doc "Telemetry handler for extension compile events; public because it is attached as a remote capture."
   @spec handle_compile([atom()], map(), map(), destination()) :: :ok
   def handle_compile(
         @compile_event ++ [:start],
