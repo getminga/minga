@@ -61,7 +61,7 @@ Then check the trace against the code. Either the code really can do this, which
 
 ## The frame protocol model
 
-`specs/frame-protocol/FrameProtocol.tla` covers the frame transaction protocol: the renderer's single frame credit and recovery generation, the frontend manager's admission and acknowledgement watermarks and output back-pressure, and the macOS and Go TUI frontends' staging and committed watermarks, and the planned Rust frontend's reader, handoff, apply, acknowledgement and writer. Its bounds are three render intents and two faults (crashes, reconnects, stalls, spurious timeouts, decode failures, manual retries). It checks:
+`specs/frame-protocol/FrameProtocol.tla` covers the frame transaction protocol: the renderer's single frame credit and recovery generation, the frontend manager's admission and acknowledgement watermarks and output back-pressure, and the macOS and Go TUI frontends' staging and committed watermarks, and the Rust frontend's reader, handoff, apply, acknowledgement and writer. Its bounds are three render intents and two faults (crashes, reconnects, stalls, spurious timeouts, decode failures, manual retries). It checks:
 
 - `BaseIsApplied` and `NoWrongBase`: the BEAM only builds deltas on a frame the frontend applied with the content the BEAM expects.
 - `IdentityMovesForward`: frame identities on one connection never move back.
@@ -77,7 +77,7 @@ The model also covers the Rust frontend, which is modelled before it is built so
 - `KeyframeAppliesFromEmpty`: a keyframe is published whatever the retained state holds.
 - `PublishIsWholeOrNothing`: the committed frame changes only when a whole validated frame is published or the connection starts again, so a stale, duplicate, wrong-generation or rejected frame changes nothing.
 
-The Rust rows of the action table name planned functions. The pull request that builds the state crate replaces each with its real path and adds the files to `sources.txt`; it may not change the model. The `bugs/rust-*.cfg` configs are design mistakes the Rust client must not make, and each one is a test the state crate must pass. `findings/*.md` records the design questions the model raised for the Rust client and the decision a review made on each.
+The Rust rows of the action table name the code in `rust/minga-model` that performs each step (the `connection` module and the state crate's apply path), and `sources.txt` lists those files, so a change to them runs the model. The `bugs/rust-*.cfg` configs are design mistakes the Rust client must not make, and each one is a test the state crate must pass. `findings/*.md` records the design questions the model raised for the Rust client and the decision a review made on each.
 
 `SlowReaderKeepsConnection` (a stall alone never ends the connection) is the back-pressure rule from #4666 and #4695. Since #4695 merged it is today's design: the main config sets `SlowReaderIsBackPressure = TRUE` and checks the property, and `bugs/4666-slow-reader-ends-connection.cfg` brings back the old rule, where a retained control ends the transport, and must fail it.
 
