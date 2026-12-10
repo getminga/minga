@@ -10,6 +10,7 @@ defmodule MingaEditor.MCP.ServerTest do
   alias Minga.Runtime.Supervisor, as: RuntimeSupervisor
   alias Minga.Test.Call
   alias MingaEditor.Commands.MCP, as: MCPCommands
+  alias MingaEditor.Effects.McpServerReconfigure
   alias MingaEditor.GenerationSupervisor
   alias MingaEditor.MCP.Connection
   alias MingaEditor.MCP.Server
@@ -1078,7 +1079,77 @@ defmodule MingaEditor.MCP.ServerTest do
       assert List.keyfind(Supervisor.which_children(gen), MingaEditor.MCP.Supervisor, 0) == nil
       refute File.exists?(new_info.descriptor_path)
     end
+
+    test "McpServerReconfigure applies the option's mode when it runs, not when it was requested",
+         ctx do
+      %{generation: gen, editor: editor, info: old_info} =
+        start_mcp_generation!(ctx, mode: :read_only)
+
+      registry = :"#{__MODULE__}.reconfigure.#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: registry})
+      options = start_supervised!({Options, name: nil, events_registry: registry})
+      server_opts = [runtime_dir: ctx.runtime_dir, diagnostics_server: ctx.diag_server]
+
+      assert {:ok, :sessions} = Options.set(options, :mcp_server, :sessions)
+      enable = McpServerReconfigure.request(gen, options, server_opts)
+      assert {:ok, :sessions} = McpServerReconfigure.run(enable.effect)
+
+      sessions_server = child_pid!(child_pid!(gen, MingaEditor.MCP.Supervisor), Server)
+
+      assert %{mode: :sessions, descriptor_path: sessions_descriptor} =
+               Server.info(sessions_server)
+
+      refute File.exists?(old_info.descriptor_path)
+
+      # A reload that keeps the setting leaves the live server, its socket and its token alone.
+      %{identity: sessions_identity} = Server.info(sessions_server)
+      keep = McpServerReconfigure.request(gen, options, server_opts)
+      assert {:ok, :sessions} = McpServerReconfigure.run(keep.effect)
+      assert child_pid!(child_pid!(gen, MingaEditor.MCP.Supervisor), Server) == sessions_server
+      assert %{identity: ^sessions_identity} = Server.info(sessions_server)
+
+      # A request made while the option said :sessions, run after it turned :off, stops the server.
+      stale = McpServerReconfigure.request(gen, options, server_opts)
+      assert {:ok, :off} = Options.set(options, :mcp_server, :off)
+      assert {:ok, :off} = McpServerReconfigure.run(stale.effect)
+
+      assert List.keyfind(Supervisor.which_children(gen), MingaEditor.MCP.Supervisor, 0) == nil
+      refute File.exists?(sessions_descriptor)
+      assert {:ok, ^editor} = GenerationSupervisor.editor_owner(gen)
+    end
+
+    test "a failed reconfiguration revokes the running server when the effective mode is :off",
+         ctx do
+      %{editor: editor, mcp_server: mcp_server, info: info} = start_mcp_generation!(ctx)
+      %MingaEditor.State{} = editor_state = Call.state(editor)
+      assert %{pid: ^mcp_server} = editor_state.session.mcp_server
+
+      put_launch_flags(%{minimal: true})
+      request = McpServerReconfigure.request(GenerationSupervisor, Options.default_server())
+      outcome = %MingaEditor.Effect.Outcome{request: request, value: {:failed, :scheduler_down}}
+
+      assert {next_state, ^outcome} = McpServerReconfigure.apply(editor_state, outcome)
+
+      assert next_state.session.mcp_server == nil
+      assert %{status: :stopped} = Server.info(mcp_server)
+      refute File.exists?(info.descriptor_path)
+    end
   end
+
+  # Launch flags are VM-global, so the suite is not async; each test puts back what it found.
+  @spec put_launch_flags(map()) :: :ok
+  defp put_launch_flags(flags) do
+    previous = Application.get_env(:minga, :cli_startup_flags)
+
+    on_exit(fn -> restore_launch_flags(previous) end)
+    restore_launch_flags(flags)
+  end
+
+  @spec restore_launch_flags(map() | nil) :: :ok
+  # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+  defp restore_launch_flags(nil), do: Application.delete_env(:minga, :cli_startup_flags)
+  # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+  defp restore_launch_flags(flags), do: Application.put_env(:minga, :cli_startup_flags, flags)
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

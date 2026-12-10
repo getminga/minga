@@ -729,7 +729,7 @@ defmodule Minga.Config.Loader do
     case stop_extensions_for_reload(inputs.cleanup_callbacks) do
       {:ok, busy} ->
         # Reset all registries to defaults while preserving this VM's admitted user modules.
-        maybe_reset_options(inputs.options_server)
+        options_baseline = maybe_reset_options(inputs.options_server)
         Hooks.reset()
         Advice.reset()
         Keymap.reset(inputs.keymap_server)
@@ -740,14 +740,18 @@ defmodule Minga.Config.Loader do
 
         # Reload deliberately ignores startup safe mode so fixed config can be loaded without restarting.
         new_report =
-          load_all(
-            inputs,
-            false,
-            {:reuse, report.loaded_modules, report.modules_errors},
-            project,
-            report.config_eval_failure,
-            busy
-          )
+          try do
+            load_all(
+              inputs,
+              false,
+              {:reuse, report.loaded_modules, report.modules_errors},
+              project,
+              report.config_eval_failure,
+              busy
+            )
+          after
+            maybe_publish_option_changes(inputs.options_server, options_baseline)
+          end
 
         Agent.update(server, &%{&1 | report: new_report, inputs: inputs})
 
@@ -1125,18 +1129,28 @@ defmodule Minga.Config.Loader do
 
   # Skips the reset if the persisted options_server is no longer alive (anonymous
   # pid that crashed and was never restarted) or never registered. Otherwise
-  # `Options.reset/1` exits with :noproc, taking the loader Agent down with it.
-  @spec maybe_reset_options(options_server()) :: :ok
+  # `Options.reset_for_reload/1` exits with :noproc, taking the loader Agent down with it.
+  @spec maybe_reset_options(options_server()) :: Options.reload_baseline() | nil
   defp maybe_reset_options(server) do
     if options_server_alive?(server) do
-      Options.reset(server)
+      Options.reset_for_reload(server)
     else
       Log.warning(
         :config,
         "Loader.reload: options_server #{inspect(server)} not alive, skipping reset"
       )
-    end
 
+      nil
+    end
+  end
+
+  # Announces the options the reload left at their defaults, such as a `set :mcp_server` line the user removed, so
+  # whatever acts on an option sees it change. It runs even when the load raised, because the reset already happened.
+  @spec maybe_publish_option_changes(options_server(), Options.reload_baseline() | nil) :: :ok
+  defp maybe_publish_option_changes(_server, nil), do: :ok
+
+  defp maybe_publish_option_changes(server, baseline) do
+    if options_server_alive?(server), do: Options.publish_reload_changes(server, baseline)
     :ok
   end
 

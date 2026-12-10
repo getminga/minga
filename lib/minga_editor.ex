@@ -2512,19 +2512,7 @@ defmodule MingaEditor do
 
   def apply_runtime_config_option(state, :mcp_server, mode)
       when mode in [:off, :read_only, :sessions] do
-    # Reconfigure outside MingaEditor because MCP.Server calls back into MingaEditor during startup.
-    case {Process.whereis(MingaEditor.GenerationSupervisor),
-          Process.whereis(MingaEditor.EffectTaskSupervisor)} do
-      {gen_pid, task_sup} when is_pid(gen_pid) and is_pid(task_sup) ->
-        Task.Supervisor.start_child(task_sup, fn ->
-          MingaEditor.GenerationSupervisor.reconfigure_mcp_server(gen_pid, mode)
-        end)
-
-      _unavailable ->
-        :ok
-    end
-
-    state
+    MingaEditor.Effects.McpServerReconfigure.schedule(state)
   end
 
   def apply_runtime_config_option(state, _name, _value), do: state

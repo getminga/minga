@@ -177,6 +177,58 @@ defmodule Minga.Config.OptionsTest do
     end
   end
 
+  describe "reset_for_reload/1 and publish_reload_changes/2" do
+    setup do
+      registry = :"#{__MODULE__}.reload_events.#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: registry})
+      server = start_supervised!({Options, name: nil, events_registry: registry})
+      %{reload_server: server, registry: registry}
+    end
+
+    test "announces only options left at a default that differs from their value before the reset",
+         %{reload_server: server, registry: registry} do
+      assert {:ok, :sessions} = Options.set(server, :mcp_server, :sessions)
+      assert {:ok, 4} = Options.set(server, :tab_width, 4)
+      assert {:ok, false} = Options.set(server, :cursor_animate, false)
+      Minga.Events.subscribe(:option_changed, registry)
+
+      baseline = Options.reset_for_reload(server)
+
+      assert Options.get(server, :mcp_server) == :off
+      refute_received {:minga_event, :option_changed, _event}
+
+      # The reloaded config sets two of them again; only the one it dropped is announced afterwards.
+      assert {:ok, 4} = Options.set(server, :tab_width, 4)
+      assert {:ok, false} = Options.set(server, :cursor_animate, false)
+      assert_received {:minga_event, :option_changed, %{name: :tab_width, value: 4}}
+      assert_received {:minga_event, :option_changed, %{name: :cursor_animate, value: false}}
+
+      assert :ok = Options.publish_reload_changes(server, baseline)
+
+      assert_received {:minga_event, :option_changed,
+                       %Minga.Events.OptionChangedEvent{
+                         source: ^server,
+                         name: :mcp_server,
+                         value: :off
+                       }}
+
+      refute_received {:minga_event, :option_changed, _event}
+    end
+
+    test "announces nothing when every option ends where it was",
+         %{reload_server: server, registry: registry} do
+      assert {:ok, :read_only} = Options.set(server, :mcp_server, :read_only)
+      Minga.Events.subscribe(:option_changed, registry)
+
+      baseline = Options.reset_for_reload(server)
+      assert {:ok, :read_only} = Options.set(server, :mcp_server, :read_only)
+      assert_received {:minga_event, :option_changed, %{name: :mcp_server, value: :read_only}}
+
+      assert :ok = Options.publish_reload_changes(server, baseline)
+      refute_received {:minga_event, :option_changed, _event}
+    end
+  end
+
   describe "built-in option introspection" do
     test "defaults, valid_names, type_for, option_specs, and describe stay consistent" do
       assert Options.default(:tab_width) == 2

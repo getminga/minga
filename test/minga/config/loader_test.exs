@@ -2090,6 +2090,120 @@ defmodule Minga.Config.LoaderTest do
       assert Loader.load_error(pid) =~ "Extension start_all failed"
     end
 
+    test "reload announces an option the config no longer sets, once, after the reload" do
+      options = start_option_events_server!()
+
+      {minga_dir, config_home, cleanup} =
+        make_config_dir("use Minga.Config\nset :mcp_server, :sessions\nset :tab_width, 4\n")
+
+      on_exit(cleanup)
+
+      loader =
+        start_supervised_loader(name: nil, options_server: options, config_home: config_home)
+
+      assert_receive {:minga_event, :option_changed, %{name: :mcp_server, value: :sessions}}
+      assert_receive {:minga_event, :option_changed, %{name: :tab_width, value: 4}}
+
+      File.write!(Path.join(minga_dir, "config.exs"), "use Minga.Config\nset :tab_width, 4\n")
+      assert :ok = Loader.reload(loader)
+
+      assert Options.get(options, :mcp_server) == :off
+      assert_receive {:minga_event, :option_changed, %{name: :mcp_server, value: :off}}
+      # The option the config sets again is published by `set` alone, and nothing else changed.
+      assert_receive {:minga_event, :option_changed, %{name: :tab_width, value: 4}}
+      refute_received {:minga_event, :option_changed, _event}
+    end
+
+    test "reload keeps a still-configured option without passing through its default" do
+      options = start_option_events_server!()
+
+      {_minga_dir, config_home, cleanup} =
+        make_config_dir("use Minga.Config\nset :mcp_server, :read_only\n")
+
+      on_exit(cleanup)
+
+      loader =
+        start_supervised_loader(name: nil, options_server: options, config_home: config_home)
+
+      assert_receive {:minga_event, :option_changed, %{name: :mcp_server, value: :read_only}}
+
+      assert :ok = Loader.reload(loader)
+
+      assert_receive {:minga_event, :option_changed, %{name: :mcp_server, value: :read_only}}
+      refute_received {:minga_event, :option_changed, _event}
+    end
+
+    @tag :heavy
+    test "reload turns the MCP server option on and off when an extension fails to start" do
+      previous_load_extensions = Application.get_env(:minga, :load_extensions)
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+      Application.put_env(:minga, :load_extensions, false)
+      on_exit(fn -> restore_application_env(:load_extensions, previous_load_extensions) end)
+
+      ensure_extension_runtime()
+      suffix = System.unique_integer([:positive])
+      extension_name = :"loader_mcp_reload_failure_#{suffix}"
+      ext_module = Module.concat(["LoaderMcpReloadFailure#{suffix}"])
+
+      ^ext_module =
+        ExtensionFixture.resident!("""
+        defmodule #{inspect(ext_module)} do
+          use Minga.Extension
+
+          @impl true
+          def name, do: #{inspect(extension_name)}
+
+          @impl true
+          def description, do: "Loader MCP reload failure test"
+
+          @impl true
+          def version, do: "1.0.0"
+
+          @impl true
+          def init(_config), do: {:error, :intentional_failure}
+        end
+        """)
+
+      on_exit(fn ->
+        if Process.whereis(RootSupervisor) do
+          RootSupervisor.terminate_root(RootSupervisor, extension_name)
+        end
+
+        if Process.whereis(ExtRegistry), do: ExtRegistry.unregister(extension_name)
+      end)
+
+      options = start_option_events_server!()
+      declaration = "use Minga.Config\nextension #{inspect(ext_module)}\n"
+      {minga_dir, config_home, cleanup} = make_config_dir(declaration)
+      on_exit(cleanup)
+      config = Path.join(minga_dir, "config.exs")
+
+      loader =
+        start_supervised_loader(name: nil, options_server: options, config_home: config_home)
+
+      assert Loader.load_error(loader) == nil
+
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+      Application.put_env(:minga, :load_extensions, true)
+
+      on_exit(fn ->
+        ExtSupervisor.stop_all()
+        ExtRegistry.reset()
+      end)
+
+      File.write!(config, declaration <> "set :mcp_server, :sessions\n")
+      assert {:error, enable_message} = Loader.reload(loader)
+      assert enable_message =~ "intentional_failure"
+      assert Options.get(options, :mcp_server) == :sessions
+      assert_receive {:minga_event, :option_changed, %{name: :mcp_server, value: :sessions}}
+
+      File.write!(config, declaration)
+      assert {:error, disable_message} = Loader.reload(loader)
+      assert disable_message =~ "intentional_failure"
+      assert Options.get(options, :mcp_server) == :off
+      assert_receive {:minga_event, :option_changed, %{name: :mcp_server, value: :off}}
+    end
+
     @tag :heavy
     test "reload applies settings while a busy extension keeps running with its commands" do
       suffix = System.unique_integer([:positive])
@@ -3208,6 +3322,20 @@ defmodule Minga.Config.LoaderTest do
   end
 
   @spec ensure_extension_runtime() :: :ok
+  # An options server that publishes `:option_changed` to this test alone, through its own event registry.
+  @spec start_option_events_server!() :: pid()
+  defp start_option_events_server! do
+    registry = :"#{__MODULE__}.option_events.#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+
+    options =
+      start_supervised!({Options, name: nil, events_registry: registry}, id: {:options, registry})
+
+    Minga.Events.subscribe(:option_changed, registry)
+    Process.put(:minga_config_options, options)
+    options
+  end
+
   defp ensure_extension_runtime do
     if Process.whereis(ExtRegistry) == nil do
       start_supervised!({ExtRegistry, name: ExtRegistry})
