@@ -122,8 +122,29 @@ defmodule Minga.LoggerHandlerTest do
       assert :ets.info(@buffer_table, :size) >= 1
 
       entries = LoggerHandler.flush_buffer()
-      assert Enum.any?(entries, fn {text, level} -> text == "test-flush" and level == :info end)
+
+      assert [%LogMessageEvent{level: :info, occurred_at: %DateTime{}}] =
+               Enum.filter(entries, &(&1.text == "test-flush"))
+
       assert :ets.info(@buffer_table, :size) == 0
+    end
+
+    test "keeps each buffered event's own time, level and subsystem, oldest first" do
+      first = %LogMessageEvent{
+        text: "early-warning",
+        level: :warning,
+        subsystem: :editor,
+        occurred_at: ~U[2026-12-01 08:15:42.123456Z]
+      }
+
+      LoggerHandler.buffer_entry("later", :info)
+      later = Enum.find(LoggerHandler.flush_buffer(), &(&1.text == "later"))
+
+      :ets.insert(@buffer_table, {System.unique_integer([:monotonic]), first})
+      :ets.insert(@buffer_table, {System.unique_integer([:monotonic]), later})
+
+      assert [^first, ^later] =
+               Enum.filter(LoggerHandler.flush_buffer(), &(&1.text in ["early-warning", "later"]))
     end
 
     test "returns empty list when buffer is empty" do

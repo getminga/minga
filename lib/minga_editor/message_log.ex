@@ -5,12 +5,46 @@ defmodule MingaEditor.MessageLog do
   ordinary prose, never the structured target.
   """
 
+  alias Minga.Events.LogMessageEvent
   alias Minga.Log
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Render
   alias MingaEditor.UI.Panel.MessageStore
+
+  @doc """
+  Backfills the message store from the `*Messages*` history, oldest first.
+
+  Call it after subscribing to `:log_message`, with `subscribed_after` taken from `:erlang.unique_integer([:monotonic, :positive])` just before subscribing.
+  A history event stamped after that point was broadcast after the subscription began, so its live copy is still on its way and `receive_event/2` drops it.
+  An event stamped before that point was broadcast before this editor subscribed, so it does not arrive live.
+  A broadcast whose dispatch straddles `Registry.register/3` can still show twice; that window is the few instructions between stamping an event and sending it.
+  """
+  @spec backfill(EditorState.t(), [LogMessageEvent.t()], integer()) :: EditorState.t()
+  def backfill(state, events, subscribed_after) do
+    state = Enum.reduce(events, state, &receive_event(&2, &1))
+
+    live_ids =
+      for %LogMessageEvent{id: id} when is_integer(id) and id > subscribed_after <- events,
+          do: id
+
+    %{state | render: Render.await_live_messages(state.render, live_ids)}
+  end
+
+  @doc "Appends a log event unless this editor recorded it itself or already backfilled it."
+  @spec receive_event(EditorState.t(), LogMessageEvent.t()) :: EditorState.t()
+  def receive_event(state, %LogMessageEvent{stored_by: pid}) when pid == self(), do: state
+
+  def receive_event(state, %LogMessageEvent{} = event) do
+    case Render.take_awaited_message(state.render, event.id) do
+      {true, render} ->
+        %{state | render: render}
+
+      {false, _render} ->
+        append_to_store(state, event.text, event.level, event.occurred_at, event.subsystem)
+    end
+  end
 
   @doc "Appends a prose-only log message from the event stream."
   @spec append_to_store(

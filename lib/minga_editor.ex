@@ -401,7 +401,7 @@ defmodule MingaEditor do
     EventBus.subscribe(:tool_uninstall_complete, events_registry)
     EventBus.subscribe(:tool_update_check_complete, events_registry)
     EventBus.subscribe(:tool_missing, events_registry)
-    EventBus.subscribe(:log_message, events_registry)
+    state = subscribe_messages(state, events_registry)
 
     Enum.each(Minga.Config.Loader.migration_notices(), &Minga.API.message/1)
 
@@ -454,6 +454,18 @@ defmodule MingaEditor do
     StartupTimer.mark(:editor_init_done)
     StartupTimer.schedule_fallback_report()
     {:ok, state}
+  end
+
+  # Messages logged before this subscription (startup warnings, or everything before a restart)
+  # reach the drawer from the `*Messages*` history, which records the default registry's stream.
+  @spec subscribe_messages(state(), EventBus.registry()) :: state()
+  defp subscribe_messages(state, events_registry) do
+    subscribed_after = :erlang.unique_integer([:monotonic, :positive])
+    EventBus.subscribe(:log_message, events_registry)
+
+    if events_registry == EventBus.default_registry(),
+      do: MessageLog.backfill(state, Minga.Log.MessagesBuffer.history(), subscribed_after),
+      else: state
   end
 
   @impl true

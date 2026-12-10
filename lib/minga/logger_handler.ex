@@ -13,11 +13,9 @@ defmodule Minga.LoggerHandler do
 
   ## Crash recovery
 
-  When the Editor GenServer is down (e.g., mid-restart after a crash), log
-  messages are buffered in an ETS table owned by the Application supervisor.
-  The Editor calls `flush_buffer/0` during `init/1` to replay them into
-  `*Messages*`. The buffer is capped at `@max_buffered` entries to prevent
-  unbounded growth during crash loops.
+  While nothing subscribes to `:log_message` (early boot, or `Minga.Log.MessagesBuffer` restarting), log events are buffered whole, with their level, subsystem and time, in an ETS table owned by the Application supervisor.
+  `Minga.Log.MessagesBuffer` calls `flush_buffer/0` during `init/1` to replay them into `*Messages*` and its history, which editors read to backfill the Messages drawer.
+  The buffer is capped at `@max_buffered` entries to prevent unbounded growth during crash loops.
 
   ## Installation
 
@@ -138,14 +136,11 @@ defmodule Minga.LoggerHandler do
   end
 
   @doc """
-  Flush buffered log messages into the Editor.
+  Drains the messages logged before anything subscribed to `:log_message`.
 
-  Called from the Editor's `init/1` after `*Messages*` is ready. Replays all
-  buffered messages in order, then clears the buffer. Messages that arrived
-  while the Editor was down (e.g., supervisor crash reports) will appear
-  in `*Messages*` as if they'd been logged normally.
+  Called from `Minga.Log.MessagesBuffer.init/1`. Returns the buffered events oldest first, each with the level, subsystem and time it was logged with, then clears the buffer.
   """
-  @spec flush_buffer() :: [{String.t(), atom()}]
+  @spec flush_buffer() :: [Minga.Events.LogMessageEvent.t()]
   def flush_buffer do
     case :ets.whereis(@buffer_table) do
       :undefined ->
@@ -154,7 +149,7 @@ defmodule Minga.LoggerHandler do
       _ref ->
         entries = :ets.tab2list(@buffer_table)
         :ets.delete_all_objects(@buffer_table)
-        Enum.map(entries, fn {_key, text, level} -> {text, level} end)
+        Enum.map(entries, fn {_key, event} -> event end)
     end
   end
 
@@ -165,12 +160,10 @@ defmodule Minga.LoggerHandler do
     :ok
   end
 
-  @doc "Inserts a pre-formatted entry into the log buffer table."
-  @spec buffer_entry(String.t(), atom()) :: :ok
+  @doc "Buffers a plain message at the given level, as if it had been logged before anything subscribed."
+  @spec buffer_entry(String.t(), Minga.Events.LogMessageEvent.level()) :: :ok
   def buffer_entry(text, level) when is_binary(text) and is_atom(level) do
-    key = System.monotonic_time(:nanosecond)
-    :ets.insert(@buffer_table, {key, text, level})
-    :ok
+    buffer_message(%Minga.Events.LogMessageEvent{text: text, level: level})
   end
 
   # ── :logger handler callbacks (OTP 21+) ────────────────────────────────────
@@ -191,16 +184,13 @@ defmodule Minga.LoggerHandler do
   def log(%{meta: %{minga_message_published: true}}, _config), do: :ok
 
   def log(%{level: level, msg: msg, meta: meta}, _config) do
-    publish_event(
-      %Minga.Events.LogMessageEvent{
-        text: format_message(level, msg, meta),
-        level: event_level(level),
-        subsystem: Map.get(meta, :minga_subsystem),
-        stored_by: Map.get(meta, :minga_stored_by),
-        occurred_at: occurred_at(meta)
-      },
-      level
-    )
+    publish(%Minga.Events.LogMessageEvent{
+      text: format_message(level, msg, meta),
+      level: event_level(level),
+      subsystem: Map.get(meta, :minga_subsystem),
+      stored_by: Map.get(meta, :minga_stored_by),
+      occurred_at: occurred_at(meta)
+    })
   end
 
   # The logger's own event time, so `*Messages*` and the drawer show the second `minga.log` records.
@@ -212,10 +202,7 @@ defmodule Minga.LoggerHandler do
 
   @doc "Publishes a classified message, or queues it before the archive subscribes."
   @spec publish(Minga.Events.LogMessageEvent.t()) :: :ok
-  def publish(%Minga.Events.LogMessageEvent{} = event), do: publish_event(event, event.level)
-
-  @spec publish_event(Minga.Events.LogMessageEvent.t(), atom()) :: :ok
-  defp publish_event(event, buffered_level) do
+  def publish(%Minga.Events.LogMessageEvent{} = event) do
     # Buffer when the Events registry isn't yet up (very early boot, before
     # Foundation.Supervisor has started) or when no subscribers are listening
     # yet (Minga.Log.MessagesBuffer hasn't booted). Once the wrapper subscribes,
@@ -223,7 +210,7 @@ defmodule Minga.LoggerHandler do
     if has_subscribers?() do
       Minga.Events.broadcast(:log_message, event)
     else
-      buffer_message(event.text, buffered_level)
+      buffer_message(event)
     end
   end
 
@@ -247,15 +234,22 @@ defmodule Minga.LoggerHandler do
 
   # ── Buffer messages until the messages buffer subscriber is ready ──────────
 
-  @spec buffer_message(String.t(), atom()) :: :ok
-  defp buffer_message(text, level) do
+  # Keeps the whole event, stamped with the time it was logged when it has none, so the
+  # backfilled `*Messages*` line and drawer row carry the real time and level.
+  @spec buffer_message(Minga.Events.LogMessageEvent.t()) :: :ok
+  defp buffer_message(event) do
     case :ets.whereis(@buffer_table) do
       :undefined ->
         :ok
 
       _ref ->
-        key = System.monotonic_time(:nanosecond)
-        :ets.insert(@buffer_table, {key, text, level})
+        key = System.unique_integer([:monotonic])
+
+        :ets.insert(
+          @buffer_table,
+          {key, %{event | occurred_at: event.occurred_at || DateTime.utc_now()}}
+        )
+
         maybe_trim_buffer()
     end
   end

@@ -359,6 +359,7 @@ defmodule Minga.Events do
     `stored_by` suppresses an echo only in the process that recorded the row.
     It carries no private actionable metadata. `occurred_at` is optional; an
     absent time means the receiving editor stamps the row on arrival.
+    `id` is stamped by `Minga.Events.broadcast/3` on every broadcast, so a reader that sees one message both in the `*Messages*` history and live can recognise it; producers leave it `nil`.
     """
     @enforce_keys [:text, :level]
     defstruct [
@@ -367,6 +368,7 @@ defmodule Minga.Events do
       :subsystem,
       :stored_by,
       :occurred_at,
+      :id,
       origin_node: nil,
       lifecycle?: false
     ]
@@ -378,6 +380,7 @@ defmodule Minga.Events do
             subsystem: atom() | nil,
             stored_by: pid() | nil,
             occurred_at: DateTime.t() | nil,
+            id: pos_integer() | nil,
             origin_node: node() | nil,
             lifecycle?: boolean()
           }
@@ -757,9 +760,17 @@ defmodule Minga.Events do
   @spec broadcast(topic(), payload(), registry()) :: :ok
   def broadcast(topic, payload, registry_or_opts) when is_atom(topic) and is_map(payload) do
     registry = registry_from_arg(registry_or_opts)
-    if registry_process?(registry), do: dispatch(registry, topic, payload)
+    if registry_process?(registry), do: dispatch(registry, topic, stamp(topic, payload))
     :ok
   end
+
+  # Every log broadcast gets a node-unique identity, so a subscriber that also reads the
+  # `*Messages*` history can tell a message it already has from a new one.
+  @spec stamp(topic(), payload()) :: payload()
+  defp stamp(:log_message, %LogMessageEvent{} = event),
+    do: %{event | id: :erlang.unique_integer([:monotonic, :positive])}
+
+  defp stamp(_topic, payload), do: payload
 
   # ── Query ───────────────────────────────────────────────────────────────────
 
