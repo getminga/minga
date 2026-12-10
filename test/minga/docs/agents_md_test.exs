@@ -22,6 +22,10 @@ defmodule Minga.Docs.AgentsMdTest do
   # A guide may still name them: the committed generator declares every path it writes.
   @generated_paths Minga.Mix.ProtocolGenerator.generated_paths()
 
+  # Local build output is gitignored, and only a local build (Xcode on a Mac) creates it.
+  # A fresh or Linux checkout never has it, but a guide may still name it.
+  @local_build_output ["macos/DerivedData"]
+
   for guide <- @guides do
     @guide guide
 
@@ -37,6 +41,15 @@ defmodule Minga.Docs.AgentsMdTest do
         |> Enum.reject(&path_exists?/1)
 
       assert missing == [], "#{@guide} names missing paths:\n#{Enum.join(missing, "\n")}"
+    end
+  end
+
+  test "every local build output a guide may name is gitignored" do
+    ignored = File.read!(Path.join(@root, ".gitignore"))
+
+    for directory <- @local_build_output do
+      assert ignored =~ directory <> "/",
+             "#{directory} is not gitignored, so a guide naming it must name a real path"
     end
   end
 
@@ -96,7 +109,10 @@ defmodule Minga.Docs.AgentsMdTest do
     |> String.trim_trailing("/")
   end
 
-  defp path_exists?(path), do: on_disk?(path) or generated?(path)
+  defp path_exists?(path), do: on_disk?(path) or generated?(path) or local_build_output?(path)
+
+  defp local_build_output?(path),
+    do: Enum.any?(@local_build_output, &(path == &1 or String.starts_with?(path, &1 <> "/")))
 
   defp on_disk?(path) do
     absolute = Path.join(@root, path)
