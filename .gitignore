@@ -9,6 +9,9 @@
 *.beam
 minga-*.tar
 
+# Rust
+/rust/target/
+
 # Zig
 zig/zig-out/
 zig/.zig-cache/

@@ -1089,6 +1089,30 @@ jobs:
           path: ~/.cache/minga/tla-results
           key: tla-results-main-${{ github.run_id }}-${{ github.run_attempt }}
 
+  # A spec, proof or reference model lands before the code checked against it, from a different author (rust/AGENTS.md). CI cannot see authorship, so this fails a pull request that changes both a spec path and the code it checks. Main and the nightly run have no pull request to compare, so they pass.
+  spec-code-separation:
+    name: Spec and code stay apart
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the checker
+        run: python3 -m unittest discover -s test/scripts -p check_spec_code_paths_test.py
+
+      - name: Reject a pull request that changes a spec and the code it checks
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          # The tested commit is the merge of the PR into its base; its first parent is the base.
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3
+          python3 scripts/check_spec_code_paths.py --base HEAD^1
+
   ci-gate:
     name: CI gate
     # Superseded pull request runs should stop without queuing another runner.
@@ -1114,6 +1138,7 @@ jobs:
       - release-prerequisites-linux-arm64
       - release-prerequisites-macos
       - tla-models
+      - spec-code-separation
     steps:
       - name: Require every substantive job to succeed
         env:

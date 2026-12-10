@@ -6,7 +6,7 @@ A model checks the design, not the code. That is why each model maps every one o
 
 ## When to update a model
 
-A pull request that changes one of these protocols updates its model in the same pull request. Each model lists the source files it describes in its `sources.txt`, and CI selects the model whenever one of them changes. A model whose own files have not changed reuses main's existing proof (see below), so CI does not tell you the model is out of date; keeping it true is the author's job. A pull request that changes a listed file must leave the model true: either the change keeps the protocol as the model describes it, or the pull request updates the model too.
+A change to one of these protocols updates its model in a pull request of its own, written by a different agent than the one changing the code, because the required CI check "Spec and code stay apart" (`scripts/check_spec_code_paths.py`) fails a pull request that changes a model and an Elixir or Rust file its `sources.txt` lists. Land the model change first; the code change follows in its own pull request and is checked against the merged model. See the spec rule in `rust/AGENTS.md`. Each model lists the source files it describes in its `sources.txt`, and CI selects the model whenever one of them changes. A model whose own files have not changed reuses main's existing proof (see below), so CI does not tell you the model is out of date; keeping it true is the author's job. A pull request that changes a listed file must leave the model true: either the change keeps the protocol as the model describes it, or the model is updated first in its own pull request.
 
 | Protocol | Model | Contract |
 | --- | --- | --- |
