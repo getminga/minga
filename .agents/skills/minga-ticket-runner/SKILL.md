@@ -25,6 +25,15 @@ Run focused local checks for the change and its direct callers, as described in 
 
 If the diff affects a Storyboard scenario or render, run `scripts/check_storyboard` on a Mac before opening the PR. Inspect the affected frames against their boards and include the local result and any visible changes in the PR description. The epic runner uses the separate visual look-back recipe after a major ticket merges.
 
+## Rust frontend tickets
+
+For a ticket that touches `rust/`, read `rust/AGENTS.md` first; it holds the rules, the spec rule and the checks, so the brief does not have to. Nothing waits on a person: decide a design question from the design docs and boards, then the macOS app, record it in the PR, and go on.
+
+- A pure-crate ticket (`minga-wire`, `minga-model`) is judged by its proofs passing and its list of assumptions not growing. Do not edit a spec, proof or reference model in the same PR as the code it checks; the required job "Spec and code stay apart" fails it.
+- A surface ticket is judged by every state named in its acceptance criteria being present. Anything its board shows is fixed in the PR, not dropped with a note.
+- The Storyboard step above is macOS only. A Rust surface ticket renders each state its criteria name in the GTK window and compares it with the board instead.
+- Merge once the required checks are green and one fresh review by an agent that did not write the change has passed.
+
 ## One review, then decide each finding
 
 When the outcome works and focused checks pass, get one fresh acceptance review before publishing, as described in `docs/agents/validation.md`. If you own the ticket session, start the reviewer yourself. If an orchestrator assigned the ticket, hand back the worktree, outcome, tested candidate and check results, then wait for the orchestrator's review verdict. Sort findings by what they affect:

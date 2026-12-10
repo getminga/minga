@@ -13,7 +13,7 @@ An existing branch is first brought up to date with origin/<branch-name> when th
 
 If the worktree for <branch-name> already exists, the script fast-forwards it the same way when its working tree is clean, prints its path and exits successfully. It refuses a path that holds a different branch.
 
-Caches are cloned copy-on-write where the filesystem supports it (APFS on macOS; Btrfs, XFS with reflinks, bcachefs and OpenZFS 2.2+ on Linux), so a new worktree costs little disk until its builds diverge. Only _build/dev and _build/test are cloned.
+Caches are cloned copy-on-write where the filesystem supports it (APFS on macOS; Btrfs, XFS with reflinks, bcachefs and OpenZFS 2.2+ on Linux), so a new worktree costs little disk until its builds diverge. Only _build/dev and _build/test are cloned, plus rust/target (the Rust workspace's build output, with timestamps kept so Cargo rebuilds only the workspace crates) when the source checkout has one, its Cargo.lock matches the new worktree's, and CARGO_TARGET_DIR is not set.
 
 Before creating the worktree, the script runs scripts/prune_worktrees to remove worktrees whose pull requests are merged or closed and that hold no unsaved work. A pruning failure does not stop the new worktree. Set MINGA_SKIP_PRUNE=1 to skip pruning.
 
@@ -161,6 +161,42 @@ case $branch_source in
   new) git -C "$repo_root" worktree add --no-track "$worktree_path" -b "$branch" "$base_ref" ;;
 esac
 
+# Copies a directory tree without sharing storage between worktrees. Builds rewrite files in place, so hard links
+# would let one worktree corrupt another; copy-on-write clones and plain copies are both independent.
+clone_tree() {
+  local source=$1
+  local target=$2
+  # "keep-times" preserves file timestamps, which Cargo's freshness checks compare against the sources.
+  local mode=${3:-}
+  local preserve=""
+  [[ $mode == keep-times ]] && preserve="p"
+  mkdir -p "$(dirname "$target")"
+  rm -rf "$target"
+
+  case "$(uname -s)" in
+    Darwin)
+      cp -cR${preserve} "$source" "$target" 2>/dev/null && return 0
+      ;;
+    Linux)
+      cp -R${preserve} --reflink=auto "$source" "$target" 2>/dev/null && return 0
+      ;;
+  esac
+
+  rm -rf "$target"
+  rsync -a "$source/" "$target/"
+}
+
+# The Rust workspace's build output. Third-party crates, which are nearly all of a cold build, are reused as they are. Timestamps are kept, so every workspace crate, whose sources the checkout just wrote, is newer than its artifacts and is rebuilt rather than trusted. A shared CARGO_TARGET_DIR is not used: Cargo locks it, and the workspace crates would keep invalidating each other's artifacts across worktrees. It is independent of mix.lock, so it runs first. See rust/AGENTS.md.
+clone_rust_target() {
+  [[ -z ${CARGO_TARGET_DIR:-} && -d "$repo_root/rust/target" ]] || return 0
+  [[ -f "$repo_root/rust/Cargo.lock" && -f "$worktree_path/rust/Cargo.lock" ]] || return 0
+  cmp -s "$repo_root/rust/Cargo.lock" "$worktree_path/rust/Cargo.lock" || return 0
+  echo "Cloning rust/target/"
+  clone_tree "$repo_root/rust/target" "$worktree_path/rust/target" keep-times
+}
+
+clone_rust_target
+
 source_lock="$repo_root/mix.lock"
 target_lock="$worktree_path/mix.lock"
 if [[ -f "$source_lock" && -f "$target_lock" ]] && ! cmp -s "$source_lock" "$target_lock"; then
@@ -168,27 +204,6 @@ if [[ -f "$source_lock" && -f "$target_lock" ]] && ! cmp -s "$source_lock" "$tar
   echo "Run mix deps.get in the new worktree." >&2
   exit 0
 fi
-
-# Copies a directory tree without sharing storage between worktrees. Builds rewrite files in place, so hard links
-# would let one worktree corrupt another; copy-on-write clones and plain copies are both independent.
-clone_tree() {
-  local source=$1
-  local target=$2
-  mkdir -p "$(dirname "$target")"
-  rm -rf "$target"
-
-  case "$(uname -s)" in
-    Darwin)
-      cp -cR "$source" "$target" 2>/dev/null && return 0
-      ;;
-    Linux)
-      cp -R --reflink=auto "$source" "$target" 2>/dev/null && return 0
-      ;;
-  esac
-
-  rm -rf "$target"
-  rsync -a "$source/" "$target/"
-}
 
 clone_dir() {
   local name=$1
