@@ -410,25 +410,13 @@ public struct PickerOverlay: View {
                                 Button {
                                     activate(item)
                                 } label: {
-                                    PickerItemRow(
-                                        item: item,
-                                        isSelected: item.id == state.effectiveSelectedIndex,
-                                        query: state.query,
-                                        itemHeight: isDrawer ? Self.itemHeight : Self.rowHeight(item),
-                                        isNextStep: state.empty != nil,
-                                        isDrawer: isDrawer
-                                    )
-                                    .contentShape(Rectangle())
+                                    pickerItemRow(item)
                                 }
                                 .buttonStyle(.plain)
                                 .focusable(false)
                                 .disabled(!item.activation.isAvailable)
                                 .overlay {
-                                    SecondaryClick {
-                                        guard item.activation.isAvailable else { return }
-                                        sendAction?(.openActMenu(generation: item.activation.generation, activationID: item.activation.activationID))
-                                    }
-                                    .accessibilityHidden(true)
+                                    pickerSecondaryClickOverlay(for: item)
                                 }
                                 .accessibilityIdentifier("picker-choice-\(item.activation.generation)-\(item.activation.activationID)")
                                 .accessibilityLabel(Text(item.displayLabel))
@@ -463,6 +451,30 @@ public struct PickerOverlay: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(pickerTitle) choices")
         .accessibilityValue(resultsAccessibilityValue)
+    }
+
+    @ViewBuilder
+    private func pickerItemRow(_ item: PickerItem) -> some View {
+        let isSelected: Bool = item.id == state.effectiveSelectedIndex
+        let rowHeight: CGFloat = isDrawer ? Self.itemHeight : Self.rowHeight(item)
+        PickerItemRow(
+            item: item,
+            isSelected: isSelected,
+            query: state.query,
+            itemHeight: rowHeight,
+            isNextStep: state.empty != nil,
+            isDrawer: isDrawer
+        )
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func pickerSecondaryClickOverlay(for item: PickerItem) -> some View {
+        SecondaryClick {
+            guard item.activation.isAvailable else { return }
+            sendAction?(.openActMenu(generation: item.activation.generation, activationID: item.activation.activationID))
+        }
+        .accessibilityHidden(true)
     }
 
     private var pickerTitle: String {

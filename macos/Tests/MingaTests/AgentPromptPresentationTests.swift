@@ -6,7 +6,6 @@ import MingaProtocol
 @testable import MingaUI
 import SwiftUI
 import Testing
-import ViewInspector
 
 private final class PromptWheelEvent: NSEvent {
     let point: CGPoint
@@ -283,24 +282,26 @@ struct AgentPromptPresentationTests {
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
         let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: GUIState())
         let source = try content(["source"], sourceRow: 0, windowID: 2)
+        let gutterEntries: [Wire.GutterEntry] = [Wire.GutterEntry(bufLine: 0, displayType: .normal, signType: .none)]
         let gutter = Wire.WindowGutter(
             windowId: 2, contentRow: 0, contentCol: 0, contentHeight: 1, isActive: false,
             contentWidth: 24, cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 0, signColWidth: 0,
             // One entry is enough for the editor to add gutter spacing, and the widths still match the fixture pane.
-            entries: [Wire.GutterEntry(bufLine: 0, displayType: .normal, signType: .none)]
+            entries: gutterEntries
         )
-        let snapshot = try commit(content([""]), dispatcher: dispatcher, alongside: source, gutter: gutter)
+        let snapshot: CommittedEditorSnapshot = try commit(content([""]), dispatcher: dispatcher, alongside: source, gutter: gutter)
         let waiter = PresentationWaiter()
-        var factories = offscreenNativeTestFactories()
+        var factories: NativeRenderFactories = offscreenNativeTestFactories()
         factories.reportFailure = { waiter.fail($0) }
         let renderer = try #require(makeOffscreenRenderer(factories: factories, fontManager: font))
         let device = try #require(MTLCreateSystemDefaultDevice())
         let queue = try #require(device.makeCommandQueue())
-        let pitch = CGFloat(font.cellHeight) * 1.25
+        let pitch: CGFloat = CGFloat(font.cellHeight) * 1.25
         let placement = AgentPromptPlacement(rect: CGRect(x: 50, y: 250, width: font.cellWidth * 24, height: pitch), maximumHeight: pitch * 8)
 
         var images: [ReadbackImage] = []
-        for blinkVisible in [true, false] {
+        let blinkStates: [Bool] = [true, false]
+        for blinkVisible in blinkStates {
             let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: 640, height: 480))
             let drawable = ReadbackDrawable(texture: texture, drawableID: images.count + 1)
             let outcome = await waiter.awaitOutcome {
@@ -594,10 +595,10 @@ struct AgentPromptPresentationTests {
             #expect(abs(aperture.height - pitch * 2) < 0.001)
         }
 
-        let firstPitch = CGFloat(font.cellHeight) * 1.25
+        let firstPitch: CGFloat = CGFloat(font.cellHeight) * 1.25
         try await check(pitch: firstPitch, reachesBottom: false, hasLeftDivider: true)
-        let spaced = try publish(3, .guiLineSpacing(spacing: 1.5))
-        let newPitch = CGFloat(font.cellHeight) * 1.5
+        let spaced: CommittedEditorSnapshot = try publish(3, .guiLineSpacing(spacing: 1.5))
+        let newPitch: CGFloat = CGFloat(font.cellHeight) * 1.5
         #expect(spaced.frameState.rows == 27, "The spacing frame precedes the row-fit echo")
         try await check(pitch: newPitch, reachesBottom: false, hasLeftDivider: true)
 
@@ -912,101 +913,6 @@ struct AgentPromptPresentationTests {
         #expect(editor.agentPromptPlacement == nil)
     }
 
-    @Test("The four composer controls keep their identities and enablement across prompt modes",
-          arguments: [EditorMode.insert, .normal, .visual, .operatorPending, .replace])
-    func completeControls(mode: EditorMode) throws {
-        let target = AgentStopTarget(sessionID: "displayed-session", requestID: "displayed-request")
-        let state = AgentChatState(prompt: "a multiline\nprompt", promptMode: mode, promptVisibleRows: 2)
-        var actions: [AgentPromptView.Action] = []
-        let control = AgentPromptActionButtons(state: state, sendAction: { actions.append($0) })
-            .environment(\.themeColors, ThemeColors())
-        #expect(try control.inspect().findAll(ViewType.Button.self)[0].isDisabled())
-        let queue = AgentQueueTarget(turn: target, sequence: 43)
-        state.update(visible: true, status: .idle, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: state.promptLineCount, promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol, promptMode: mode, promptVisibleRows: 2, promptCompletion: nil, promptPresentation: 42)
-        let idle = try control.inspect().findAll(ViewType.Button.self)
-        #expect(try idle.map { try $0.accessibilityLabel().string() } == ["Send", "Steer", "Queue Next", "Stop"])
-        #expect(try idle.map { try $0.isDisabled() } == [false, true, true, true])
-        try idle[0].tap()
-        #expect(actions == [.submit])
-        state.update(visible: true, status: .thinking, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: state.promptLineCount, promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol, promptMode: mode, promptVisibleRows: 2, promptCompletion: nil, stopTarget: target, promptPresentation: 42, queueTarget: queue)
-        let active = try control.inspect().findAll(ViewType.Button.self)
-        #expect(try active.map { try $0.isDisabled() } == [true, false, false, false])
-        try active[1].tap()
-        try active[2].tap()
-        try active[3].tap()
-        #expect(actions == [.submit, .queue(followUp: false, target: queue), .queue(followUp: true, target: queue), .abort(target)])
-        state.prompt = ""
-        let empty = try control.inspect().findAll(ViewType.Button.self)
-        #expect(try empty.map { try $0.isDisabled() } == [true, true, true, false])
-        publishStopTarget(nil, to: state, status: .idle)
-        #expect(try control.inspect().findAll(ViewType.Button.self).allSatisfy { try $0.isDisabled() })
-    }
-
-    @Test("A starting session keeps the draft and disables Send until the conversation is live")
-    func startingControls() throws {
-        let state = AgentChatState(prompt: "typed while starting", promptMode: .insert, promptVisibleRows: 1)
-        var actions: [AgentPromptView.Action] = []
-        let control = AgentPromptActionButtons(state: state, sendAction: { actions.append($0) })
-            .environment(\.themeColors, ThemeColors())
-        state.update(visible: true, status: .idle, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 20, promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil, promptPresentation: 7, lifecycle: .starting(notice: AgentLifecycleNotice(headline: "Starting Agent", note: "")))
-        #expect(try control.inspect().findAll(ViewType.Button.self)[0].isDisabled())
-        #expect(state.prompt == "typed while starting")
-        state.update(visible: true, status: .idle, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 20, promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil, promptPresentation: 7, lifecycle: .conversation)
-        let send = try control.inspect().findAll(ViewType.Button.self)[0]
-        #expect(!send.isDisabled())
-        try send.tap()
-        #expect(actions == [.submit])
-    }
-
-    @Test("Continue stays enabled for an empty draft and acts on the stopped request")
-    func continueAfterStop() throws {
-        let target = AgentStopTarget(sessionID: "displayed-session", requestID: "stopped-request")
-        let stopped = AgentStatus(rawValue: 7)
-        let state = AgentChatState(status: stopped, prompt: "", promptMode: .insert, promptVisibleRows: 1)
-        state.update(visible: true, status: stopped, model: "", thinkingLevel: "", prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0, promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil, continueTarget: target)
-        var actions: [AgentPromptView.Action] = []
-        let control = AgentPromptActionButtons(state: state, sendAction: { actions.append($0) })
-            .environment(\.themeColors, ThemeColors())
-
-        let buttons = try control.inspect().findAll(ViewType.Button.self)
-        #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Continue"])
-        let button = buttons[0]
-        #expect(try button.accessibilityLabel().string() == "Continue")
-        #expect(!button.isDisabled())
-        try button.tap()
-        #expect(actions == [.resume(target)])
-
-        publishStopTarget(nil, to: state, status: .idle)
-        let after = try control.inspect().findAll(ViewType.Button.self)[0]
-        #expect(try after.accessibilityLabel().string() == "Send")
-        #expect(after.isDisabled())
-    }
-
-    @Test("Awaiting approval retains enabled Stop and draft in every prompt mode",
-          arguments: [EditorMode.insert, .normal, .visual, .operatorPending, .replace])
-    func waitingControls(mode: EditorMode) throws {
-        let draft = "unfinished é界\nsecond line"
-        let state = AgentChatState(status: .approvalWaiting, prompt: draft, promptCursorLine: 1, promptCursorCol: 4, promptMode: mode, promptVisibleRows: 2)
-        let target = AgentStopTarget(sessionID: "waiting-session", requestID: "waiting-request")
-        publishStopTarget(target, to: state, status: .approvalWaiting)
-        var actions: [AgentPromptView.Action] = []
-        let control = AgentPromptActionButtons(state: state, sendAction: { actions.append($0) })
-            .environment(\.themeColors, ThemeColors())
-        let button = try control.inspect().findAll(ViewType.Button.self)[3]
-        #expect(!button.isDisabled())
-        #expect(try button.accessibilityLabel().string() == "Stop")
-        try button.tap()
-        #expect(actions == [.abort(target)])
-        #expect(state.prompt == draft)
-        #expect(state.promptMode == mode)
-        #expect(state.promptCursorLine == 1 && state.promptCursorCol == 4)
-        #expect(state.hasActiveTurn)
-        state.prompt = ""
-        #expect(try !control.inspect().findAll(ViewType.Button.self)[3].isDisabled())
-        try control.inspect().findAll(ViewType.Button.self)[3].tap()
-        #expect(actions == [.abort(target), .abort(target)])
-    }
-
     @Test("The prompt capsule is one opaque editor background in Normal, Insert and while a turn runs",
           arguments: [(AgentStatus.idle, EditorMode.normal, false), (.idle, .insert, true), (.thinking, .normal, false), (.thinking, .insert, true)])
     func capsuleFillIsEditorBackground(status: AgentStatus, mode: EditorMode, insert: Bool) throws {
@@ -1045,7 +951,7 @@ struct AgentPromptPresentationTests {
                 "Capsule padding must be the opaque editor background, got \(sample)")
     }
 
-    private func publishStopTarget(_ target: AgentStopTarget?, to state: AgentChatState, status: AgentStatus = .thinking) {
+    func publishStopTarget(_ target: AgentStopTarget?, to state: AgentChatState, status: AgentStatus = .thinking) {
         state.update(visible: true, status: status, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: state.promptLineCount, promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol, promptMode: state.promptMode, promptVisibleRows: state.promptVisibleRows, promptCompletion: nil, stopTarget: target)
     }
 }

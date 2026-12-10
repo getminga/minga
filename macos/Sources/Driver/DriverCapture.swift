@@ -126,19 +126,25 @@ package enum DriverCapture {
         let content = surface.content
         let viewport = surface.paneGeometry.viewport
         let origin = content.presentationRowOrigin
+        let viewportDict: [String: Int] = [
+            "rows": Int(viewport.rows), "cols": Int(viewport.cols),
+            "totalLines": Int(viewport.totalLines), "totalVisualRows": Int(viewport.totalVisualRows),
+        ]
+        let cursorDict: [String: Any] = [
+            "row": Int(content.cursorRow), "col": Int(content.cursorCol), "visible": content.cursorVisible,
+        ]
+        let localOffsetRounded: Double = (localOffsetRows * 1000).rounded() / 1000
+        let topRankRounded: Double = (Double(origin) * 1000 + localOffsetRows * 1000).rounded() / 1000
         var pane: [String: Any] = [
             "windowId": Int(surface.windowId),
             "active": active,
             "buffer": content.accessibilityLabel,
             "store": storeName(content.rowStore.mode),
-            "viewport": [
-                "rows": Int(viewport.rows), "cols": Int(viewport.cols),
-                "totalLines": Int(viewport.totalLines), "totalVisualRows": Int(viewport.totalVisualRows),
-            ],
+            "viewport": viewportDict,
             "originRank": origin,
-            "localOffsetRows": (localOffsetRows * 1000).rounded() / 1000,
-            "topRank": (Double(origin) * 1000 + localOffsetRows * 1000).rounded() / 1000,
-            "cursor": ["row": Int(content.cursorRow), "col": Int(content.cursorCol), "visible": content.cursorVisible],
+            "localOffsetRows": localOffsetRounded,
+            "topRank": topRankRounded,
+            "cursor": cursorDict,
         ]
         if includingRows {
             let firstRow = Int((localOffsetRows + 0.001).rounded(.down))
@@ -158,10 +164,11 @@ package enum DriverCapture {
         }
         if let maxTop = content.residentMaxTop { pane["maxTopRank"] = maxTop }
         if let scroll = content.scrollPresentation {
-            pane["committed"] = [
+            let committedDict: [String: Int] = [
                 "anchorTop": Int(scroll.anchorTop), "anchorVisualRowOffset": Int(scroll.anchorVisualRowOffset),
                 "scrollSeq": Int(scroll.scrollSeq),
             ]
+            pane["committed"] = committedDict
         }
         return pane
     }

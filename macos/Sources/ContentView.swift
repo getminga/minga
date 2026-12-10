@@ -649,43 +649,23 @@ public struct ContentView<EditorSurface: View>: View {
     }
 
     public var body: some View {
-        let metrics = gui.presentationMetrics
-        let shellInput = gui.shellInput
-        let editorInput = gui.editorInput
-        let editorOverlayInput = gui.editorOverlayInput
-        let windowOverlayInput = gui.windowOverlayInput
-        let focusedFile = gui.focusedFileIdentity
+        let metrics: GUIFramePresentationMetrics = gui.presentationMetrics
+        let shellInput: ShellHostInput = gui.shellInput
+        let editorInput: EditorHostInput = gui.editorInput
+        let editorOverlayInput: EditorOverlayHostInput = gui.editorOverlayInput
+        let windowOverlayInput: WindowOverlayHostInput = gui.windowOverlayInput
+        let focusedFile: GUIFileIdentity? = gui.focusedFileIdentity
+        let navTitle: String = focusedFile?.accessibilityName ?? chrome.title
+        let colorScheme: ColorScheme = chrome.backgroundIsDark ? .dark : .light
 
         return ZStack {
-            ShellFramePresentationHost(metrics: metrics) {
-                VStack(spacing: 0) {
-                    UnifiedToolbarHost(input: shellInput) { input in
-                        unifiedToolbar(input, focusedFile: focusedFile)
-                    }
-                    SidebarSplitLayout(contentMinimum: SidebarSizing.contentMinWidth) {
-                        SidebarHost(input: shellInput) { input in
-                            sidebarBody(input)
-                                .onAppear { applyActiveSidebarPreferredWidth(input) }
-                                .onChange(of: input.sidebarHostState.activeSidebar) { _, _ in
-                                    applyActiveSidebarPreferredWidth(input)
-                                }
-                        }
-                        // The sidebar's resize handle straddles the boundary, so the sidebar draws and hit tests above the content column.
-                        .zIndex(1)
-                        EditorColumnHost(input: shellInput) { input in
-                            editorBody(
-                                input,
-                                editorInput: editorInput,
-                                editorOverlayInput: editorOverlayInput,
-                                metrics: metrics
-                            )
-                        }
-                    }
-                    StatusBarHost(input: shellInput) { input in
-                        statusBar(input)
-                    }
-                }
-            }
+            shellFrameContent(
+                metrics: metrics,
+                shellInput: shellInput,
+                editorInput: editorInput,
+                editorOverlayInput: editorOverlayInput,
+                focusedFile: focusedFile
+            )
             WindowOverlayHost(input: windowOverlayInput, metrics: metrics) { input in
                 ZStack {
                     frontendExtensionRuntimeLayer(input)
@@ -694,21 +674,69 @@ public struct ContentView<EditorSurface: View>: View {
             }
         }
         .overlayPreferenceValue(ActMenuEditorBoundsKey.self) { editorBounds in
-            if !windowOverlayInput.protocolErrorState.isPresented {
-                ActMenuOverlay(
-                    state: gui.actMenuState, editorBounds: editorBounds, editorGeometry: editorGeometry,
-                    sendAction: translatedAction { (action: ActMenuOverlay.Action) in
-                        .actMenuAction(offerID: action.offerID, actionID: action.actionID,
-                                       targetVisible: action.targetVisible)
+            actMenuOverlay(editorBounds: editorBounds, windowOverlayInput: windowOverlayInput, metrics: metrics)
+        }
+        .navigationTitle(navTitle)
+        .ignoresSafeArea(.container, edges: .top)
+        .preferredColorScheme(colorScheme)
+    }
+
+    @ViewBuilder
+    private func shellFrameContent(
+        metrics: GUIFramePresentationMetrics,
+        shellInput: ShellHostInput,
+        editorInput: EditorHostInput,
+        editorOverlayInput: EditorOverlayHostInput,
+        focusedFile: GUIFileIdentity?
+    ) -> some View {
+        ShellFramePresentationHost(metrics: metrics) {
+            VStack(spacing: 0) {
+                UnifiedToolbarHost(input: shellInput) { input in
+                    unifiedToolbar(input, focusedFile: focusedFile)
+                }
+                SidebarSplitLayout(contentMinimum: SidebarSizing.contentMinWidth) {
+                    SidebarHost(input: shellInput) { input in
+                        sidebarBody(input)
+                            .onAppear { applyActiveSidebarPreferredWidth(input) }
+                            .onChange(of: input.sidebarHostState.activeSidebar) { _, _ in
+                                applyActiveSidebarPreferredWidth(input)
+                            }
                     }
-                )
-                .environment(\.themeColors, windowOverlayInput.currentTheme)
-                .frameNativeDrawProbe(domain: .windowOverlay, metrics: metrics)
+                    // The sidebar's resize handle straddles the boundary, so the sidebar draws and hit tests above the content column.
+                    .zIndex(1)
+                    EditorColumnHost(input: shellInput) { input in
+                        editorBody(
+                            input,
+                            editorInput: editorInput,
+                            editorOverlayInput: editorOverlayInput,
+                            metrics: metrics
+                        )
+                    }
+                }
+                StatusBarHost(input: shellInput) { input in
+                    statusBar(input)
+                }
             }
         }
-        .navigationTitle(focusedFile?.accessibilityName ?? chrome.title)
-        .ignoresSafeArea(.container, edges: .top)
-        .preferredColorScheme(chrome.backgroundIsDark ? .dark : .light)
+    }
+
+    @ViewBuilder
+    private func actMenuOverlay(
+        editorBounds: Anchor<CGRect>?,
+        windowOverlayInput: WindowOverlayHostInput,
+        metrics: GUIFramePresentationMetrics
+    ) -> some View {
+        if !windowOverlayInput.protocolErrorState.isPresented {
+            ActMenuOverlay(
+                state: gui.actMenuState, editorBounds: editorBounds, editorGeometry: editorGeometry,
+                sendAction: translatedAction { (action: ActMenuOverlay.Action) in
+                    .actMenuAction(offerID: action.offerID, actionID: action.actionID,
+                                   targetVisible: action.targetVisible)
+                }
+            )
+            .environment(\.themeColors, windowOverlayInput.currentTheme)
+            .frameNativeDrawProbe(domain: .windowOverlay, metrics: metrics)
+        }
     }
 
     private func applyActiveSidebarPreferredWidth(_ input: ShellHostInput) {

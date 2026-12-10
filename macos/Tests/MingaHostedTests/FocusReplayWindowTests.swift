@@ -175,31 +175,38 @@ struct FocusReplayWindowTests {
         func drawerCommand(selected: Int) -> RenderCommand {
             switch covered {
             case .tasks:
+                let taskRows: [Wire.TasksDrawer.Row] = (1...80).map { (index: Int) -> Wire.TasksDrawer.Row in
+                    Wire.TasksDrawer.Row(
+                        id: "task-\(index)", depth: 0, isLastChild: false, isSelected: index == selected,
+                        state: .working, title: "Task \(index)", words: "Working",
+                        age: "1m", detail: [], actions: []
+                    )
+                }
                 return .guiTasksDrawer(.init(
                     visible: true, focused: true, name: "*minga-tasks*", title: title, note: "",
                     counts: [(.working, 80)], hints: [],
-                    rows: (1...80).map { index in
-                        .init(id: "task-\(index)", depth: 0, isLastChild: false, isSelected: index == selected,
-                              state: .working, title: "Task \(index)", words: "Working",
-                              age: "1m", detail: [], actions: [])
-                    }
+                    rows: taskRows
                 ))
             case .diagnostics:
+                let diagRows: [Wire.DiagnosticDrawerRow] = (1...80).map { (index: Int) -> Wire.DiagnosticDrawerRow in
+                    Wire.DiagnosticDrawerRow(
+                        id: UInt64(index), severity: 1, message: "Diagnostic \(index)",
+                        location: "\(index):1", producer: "test"
+                    )
+                }
                 return .guiDiagnosticsDrawer(.init(
                     offer: 41, focused: true, selectedID: UInt64(selected), title: title,
                     hints: [], empty: nil, replaceRows: true,
-                    rows: (1...80).map { index in
-                        .init(id: UInt64(index), severity: 1, message: "Diagnostic \(index)",
-                              location: "\(index):1", producer: "test")
-                    }
+                    rows: diagRows
                 ))
             case .quickfix:
+                let qfRows: [Wire.QuickfixDrawerRow] = (1...80).map { (index: Int) -> Wire.QuickfixDrawerRow in
+                    Wire.QuickfixDrawerRow(id: UInt32(index), location: "file.txt:\(index)", text: "Match \(index)")
+                }
                 return .guiQuickfixDrawer(.init(
                     offer: 42, focused: true, selectedID: UInt32(selected), currentID: 1, title: title,
                     hints: [], replaceRows: true,
-                    rows: (1...80).map { index in
-                        .init(id: UInt32(index), location: "file.txt:\(index)", text: "Match \(index)")
-                    }
+                    rows: qfRows
                 ))
             }
         }
@@ -427,14 +434,19 @@ struct FocusReplayWindowTests {
         let filtered: UInt16 = scenario == .ordinary ? 2 : 387
         let total: UInt16 = scenario == .ordinary ? 2 : 928
 
+        let pickerItems: [Wire.PickerItem] = [
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "alpha.txt", description: "", annotation: "", matchPositions: [], activationID: 17),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "beta.txt", description: "", annotation: "", matchPositions: [], activationID: 82),
+        ]
+        let pickerHints: [Wire.KeyHint] = [
+            Wire.KeyHint(keys: "⌃T", word: "pin"),
+            Wire.KeyHint(keys: "⌃V", word: "split"),
+        ]
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiPicker(
             visible: true, selectedIndex: 0, filteredCount: filtered, totalCount: total, title: title, query: "",
-            hasPreview: false, items: [
-                .init(iconColor: 0, flags: 0, label: "alpha.txt", description: "", annotation: "", matchPositions: [], activationID: 17),
-                .init(iconColor: 0, flags: 0, label: "beta.txt", description: "", annotation: "", matchPositions: [], activationID: 82)
-            ], modePrefix: prefix, loadStatus: .ready, queryGeneration: 3, acknowledgedQueryEditSeq: 0, activationGeneration: 7,
-            hints: [.init(keys: "⌃T", word: "pin"), .init(keys: "⌃V", word: "split")], presentation: .switcher
+            hasPreview: false, items: pickerItems, modePrefix: prefix, loadStatus: .ready, queryGeneration: 3, acknowledgedQueryEditSeq: 0, activationGeneration: 7,
+            hints: pickerHints, presentation: .switcher
         ))
         dispatcher.dispatch(.guiFocusOwner(.init(responder: 1, surface: 8, windowID: 1, generation: 3)))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))

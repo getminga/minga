@@ -34,6 +34,7 @@ GENERATION_ASSERTION = TARGET + " step 2: last_committed.generation"
 WIRE_FIELDS = ("payload_base64", "after_commands_base64", "command_sizes")
 PURE_TEST = "test/minga_editor/renderer/recovery_decision_test.exs"
 PURE_CASE = "every recovery source against absent, matching, wrong-generation and wrong-sequence leases"
+XCODEBUILD_SETTINGS = ("CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO")
 
 
 def sha256(path):
@@ -338,7 +339,7 @@ def native_run(output, label, original, corpus, commands, *, named_only=False):
                      "-only-testing:MingaTests/ConformanceTranscriptTests/corpusIsPopulated()"]
     run = run_command(["xcodebuild", "test-without-building", "-xctestrun", plan,
                        "-destination", "platform=macOS", "-resultBundlePath", bundle,
-                       *selectors, "CODE_SIGNING_ALLOWED=NO"],
+                       *selectors, *XCODEBUILD_SETTINGS],
                       ROOT / "macos", output, label, commands)
     run.update(result_bundle=bundle.name, bundle_exists=bundle.exists(), receipts=receipts.name,
                replay_corpus=str(corpus), replay_plan=plan.name, summary=None, tests=None)

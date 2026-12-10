@@ -280,11 +280,17 @@ public struct AgentChatHeaderView: View {
     // MARK: - Model picker
 
     private var modelPickerButton: some View {
-        Button {
-            if !state.hasActiveTurn {
+        let canPickModel: Bool = !state.hasActiveTurn
+        let labelForeground: Color = state.hasActiveTurn ? theme.agentSecondaryFg : theme.agentHeaderFg
+        let modelDisplayName: String = state.displayModel.isEmpty ? "Agent" : state.displayModel
+        let hintText: String = state.hasActiveTurn ? "Disabled while the agent turn is active" : "Opens the model picker"
+
+        return Button {
+            if canPickModel {
                 sendAction?(.executeCommand(name: "agent_pick_model"))
             }
         } label: {
+            let hoverFill: Color = isModelHovered && canPickModel ? theme.agentTextFg.opacity(0.06) : Color.clear
             HStack(spacing: Spacing.xs) {
                 if !state.displayProvider.isEmpty {
                     // The provider truncates before the model name in a narrow pane.
@@ -298,27 +304,27 @@ public struct AgentChatHeaderView: View {
                         .font(Typography.font(.small))
                         .foregroundStyle(theme.agentDisabledFg)
                 }
-                Text(state.displayModel.isEmpty ? "Agent" : state.displayModel)
+                Text(modelDisplayName)
                     .font(Typography.font(.body, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(Typography.font(.micro, weight: .semibold))
             }
-            .foregroundStyle(state.hasActiveTurn ? theme.agentSecondaryFg : theme.agentHeaderFg)
+            .foregroundStyle(labelForeground)
             .padding(.horizontal, Spacing.sm)
             .padding(.vertical, Spacing.xs)
-            .background(RoundedRectangle(cornerRadius: Radius.sm).fill(isModelHovered && !state.hasActiveTurn ? theme.agentTextFg.opacity(0.06) : Color.clear))
+            .background(RoundedRectangle(cornerRadius: Radius.sm).fill(hoverFill))
         }
         .buttonStyle(.plain)
-        .allowsHitTesting(!state.hasActiveTurn)
+        .allowsHitTesting(canPickModel)
         .help("Pick model (SPC a S m)")
         .accessibilityLabel("Agent model")
         .accessibilityValue(modelAccessibilityValue)
-        .accessibilityHint(state.hasActiveTurn ? "Disabled while the agent turn is active" : "Opens the model picker")
+        .accessibilityHint(hintText)
         .accessibilityAddTraits(.isButton)
         .onHover { isModelHovered = $0 }
-        .modifier(HeaderControlPointingHandModifier(isEnabled: !state.hasActiveTurn))
+        .modifier(HeaderControlPointingHandModifier(isEnabled: canPickModel))
     }
 
     /// Names the provider with the model, in the order a listener needs them.

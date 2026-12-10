@@ -1,0 +1,1394 @@
+import MingaUI
+import AppKit
+import SwiftUI
+import os
+import Synchronization
+import MetalKit
+import MingaProtocol
+
+@MainActor
+extension EditorNSView {
+    func prepareLocalScrollPresentationForDraw(committedSnapshot: CommittedEditorSnapshot) -> LocalScrollPresentation? {
+        clearSmoothScrollStateIfTargetWindowMissing(in: committedSnapshot)
+        advancePresentationScrollAnimation(snapshot: committedSnapshot)
+        advanceThumbDragPresentation(committedSnapshot: committedSnapshot)
+        return localScrollPresentation
+    }
+
+    /// Starts, continues or ends the fold transition against the snapshot this draw renders, and returns the frame to draw.
+    ///
+    /// A window's newly committed content is compared with the content it drew last. Newer content for the animating window ends the transition at its final state, and may start the next one.
+
+    func scrollTrackTarget(atY y: CGFloat, metrics: EditorScrollTrack.Metrics, content: GUIWindowContent) -> UInt32 {
+        let position = if let scrollIndicatorDragOffset {
+            EditorScrollTrack.target(
+                forDraggedY: y, dragOffset: scrollIndicatorDragOffset, viewHeight: bounds.height, metrics: metrics
+            )
+        } else {
+            EditorScrollTrack.target(forY: y, viewHeight: bounds.height, metrics: metrics)
+        }
+        // A scroll by line can only commit the first rank of a group, so aim the local offset there.
+        guard metrics.coordinate == .residentRow,
+              let target = content.residentLineScrollTarget(nearRank: Int(position)) else { return position }
+        return UInt32(target.rank)
+    }
+
+    func scrollTrackMetrics(for surface: PresentedWindowSurface) -> EditorScrollTrack.Metrics? {
+        EditorScrollTrack.metrics(
+            surface: surface, localTransform: visibleLocalScrollPresentation, rowPitch: effectiveCellHeight
+        )
+    }
+
+    // MARK: - Scrollbar thumb-drag local presentation (#2665)
+
+    /// Captures the active track and sends the first target immediately. Resident panes
+    /// also present locally; windowed panes keep the scroll-to-line round trip.
+    func beginScrollIndicatorDrag(at point: NSPoint) -> Bool {
+        guard let snapshot = editorPresentationSnapshot,
+              let surface = snapshot.activeSurface,
+              let metrics = scrollTrackMetrics(for: surface),
+              EditorScrollTrack.isInTrack(x: point.x, viewWidth: bounds.width),
+              EditorScrollTrack.shouldCaptureTrackClick(
+                  metrics: metrics, scrollIndicatorAlpha: coreTextRenderer.scrollIndicatorAlpha,
+                  alwaysShowScrollbar: alwaysShowScrollbar
+              ) else { return false }
+
+        let visualBasis: ThumbDragSession.Committed?
+        switch metrics.coordinate {
+        case .visualRank:
+            guard snapshot.metadata.textPresentations[surface.windowId] != nil,
+                  let committed = Self.committedThumbDrag(content: surface.content, coordinate: .visualRank)
+            else { return false }
+            visualBasis = committed
+        case .logicalLine, .residentRow:
+            visualBasis = nil
+        }
+        scrollIndicatorDragOffset = EditorScrollTrack.thumb(viewHeight: bounds.height, metrics: metrics).flatMap {
+            EditorScrollTrack.dragOffset(forY: point.y, thumb: $0)
+        }
+        let target = scrollTrackTarget(atY: point.y, metrics: metrics, content: surface.content)
+        isDraggingScrollIndicator = true
+
+        // Thumb interaction supersedes trackpad/discrete prediction, including reconciliation.
+        resetSmoothScrollState()
+        thumbDragSession = nil
+        let windowID = surface.windowId
+        scrollIndicatorTarget = ScrollIndicatorTarget(
+            windowID: windowID, generation: surface.content.accessibilityGeneration, visualBasis: visualBasis
+        )
+        if metrics.presentsLocally {
+            var session = ThumbDragSession(windowId: windowID, targetLine: target)
+            if let intent = session.takeIntent() { sendScrollIndicatorIntent(intent) }
+            thumbDragSession = session
+            applyThumbDragOffset(target: target, windowId: windowID)
+        } else {
+            sendScrollIndicatorIntent(target)
+        }
+        flashScrollIndicator()
+        return true
+    }
+
+    /// Updates the drag target. Resident panes present same-frame and defer the intent to the
+    /// per-frame throttle; windowed panes keep sending on every event (today's behavior).
+    func updateThumbDragPresentation(atY y: CGFloat) {
+        guard let target = scrollIndicatorTarget,
+              let snapshot = editorPresentationSnapshot,
+              let surface = scrollIndicatorSurface(for: target, in: snapshot),
+              let metrics = scrollTrackMetrics(for: surface) else {
+            scrollIndicatorTarget = nil
+            discardThumbDragPresentation()
+            return
+        }
+        let position = scrollTrackTarget(atY: y, metrics: metrics, content: surface.content)
+        if let windowId = thumbDragSession?.windowId {
+            thumbDragSession?.updateTarget(position)
+            applyThumbDragOffset(target: position, windowId: windowId)
+            needsDisplay = true
+        } else {
+            sendScrollIndicatorIntent(position)
+        }
+    }
+
+    /// Handles thumb-drag release. Flushes any final throttled intent through the session, then
+    /// hands off to the draw-loop reconcile: the offset keeps tracking the committed anchor until
+    /// the BEAM's echo-marked commit reaches the target (offset 0), so there is no settle-jump.
+    func endThumbDragPresentation() {
+        guard var session = thumbDragSession else {
+            scrollIndicatorTarget = nil
+            return
+        }
+        guard session.phase == .dragging else { return }
+        if let intent = session.release(committed: committedThumbDrag(for: session.windowId), now: CACurrentMediaTime()) {
+            sendScrollIndicatorIntent(intent)
+        }
+        thumbDragSession = session
+        needsDisplay = true
+    }
+
+    /// Forced discard of an in-flight thumb drag that never silently drops the dragged position:
+    /// flushes the final target intent, drops the session (the rest of the gesture, if the button is
+    /// still held, degrades to the round-trip path), and zeroes the offset. Used by mid-hold reset
+    /// paths that must discard local presentation (Reduce Motion toggle, window resign-key).
+    func cancelThumbDragWithFlush() {
+        guard var session = thumbDragSession else { return }
+        if let intent = session.cancelWithFlush() { sendScrollIndicatorIntent(intent) }
+        discardThumbDragPresentation()
+    }
+
+    private func discardThumbDragPresentation() {
+        guard thumbDragSession != nil else { return }
+        thumbDragSession = nil
+        scrollPixelOffset = CGPoint(x: scrollPixelOffset.x, y: 0)
+        needsDisplay = true
+    }
+
+    /// Shifts resident rows from the committed top to the dragged line or visual rank.
+    private func applyThumbDragOffset(target: UInt32, windowId: UInt16) {
+        guard let top = committedThumbDrag(for: windowId)?.anchorTop, effectiveCellHeight > 0 else { return }
+        scrollPixelOffset = CGPoint(
+            x: scrollPixelOffset.x,
+            y: Self.thumbDragPresentationOffsetY(targetLine: target, committedAnchorTop: top, cellHeight: effectiveCellHeight)
+        )
+    }
+
+    /// The committed scroll presentation of the thumb-drag pane, or nil when it is gone.
+    private func committedThumbDrag(for windowId: UInt16) -> ThumbDragSession.Committed? {
+        committedThumbDrag(for: windowId, in: editorPresentationSnapshot)
+    }
+
+    private func committedThumbDrag(for windowId: UInt16, in snapshot: CommittedEditorSnapshot?) -> ThumbDragSession.Committed? {
+        guard let content = snapshot?.content(for: windowId) else { return nil }
+        if let target = scrollIndicatorTarget, let basis = target.visualBasis {
+            guard content.accessibilityGeneration == target.generation,
+                  let committed = Self.committedThumbDrag(content: content, coordinate: .visualRank),
+                  committed.hasSameAuthority(as: basis) else { return nil }
+            return committed
+        }
+        return Self.committedThumbDrag(content: content, coordinate: content.rowStore.mode == .resident ? .residentRow : .logicalLine)
+    }
+
+    private static func committedThumbDrag(content: GUIWindowContent, coordinate: EditorScrollTrack.Coordinate) -> ThumbDragSession.Committed? {
+        guard let sp = content.scrollPresentation else { return nil }
+        let top: UInt32
+        switch coordinate {
+        case .visualRank:
+            guard let rank = content.wrappedResidentAnchor else { return nil }
+            top = UInt32(rank)
+        case .residentRow:
+            guard content.rowStore.mode == .resident, let rank = content.residentAnchorRank else { return nil }
+            top = UInt32(rank)
+        case .logicalLine:
+            guard !sp.isWrapped else { return nil }
+            top = sp.anchorTop
+        }
+        return ThumbDragSession.Committed(
+            anchorTop: top, scrollSeq: sp.scrollSeq, contentEpoch: sp.contentEpoch, layoutGeneration: sp.layoutGeneration
+        )
+    }
+
+    /// Advances the thumb-drag session one frame and applies its decision: flushes at most one
+    /// throttled intent (AC4), tracks the offset against the committed anchor, and finishes the
+    /// session when the reconcile lands, an authoritative event interrupts it, the presentation
+    /// vanishes, the button is released without a mouseUp, or the reconcile watchdog expires.
+    private func advanceThumbDragPresentation(committedSnapshot: CommittedEditorSnapshot) {
+        guard var session = thumbDragSession else { return }
+        let committed = committedThumbDrag(for: session.windowId, in: committedSnapshot)
+        // The button check catches a lost mouseUp (system modal / Mission Control / Cmd-Tab mid-drag)
+        // so a gesture cannot stay stuck in the dragging phase with the gate held open.
+        let buttonHeld = NSEvent.pressedMouseButtons & 0x1 != 0
+        let outcome = session.advance(committed: committed, now: CACurrentMediaTime(), buttonHeld: buttonHeld)
+
+        if let intent = outcome.intent, committed != nil { sendScrollIndicatorIntent(intent) }
+        if outcome.finished {
+            if committed == nil || !buttonHeld { scrollIndicatorTarget = nil }
+            discardThumbDragPresentation()
+        } else {
+            thumbDragSession = session
+            let rowPitch = cellHeight * CGFloat(committedSnapshot.frameState.lineSpacing)
+            if rowPitch > 0 {
+                scrollPixelOffset = CGPoint(x: scrollPixelOffset.x, y: CGFloat(outcome.offsetLines) * rowPitch)
+            }
+        }
+        if outcome.needsRedraw { needsDisplay = true }
+    }
+
+    func scrollIndicatorSurface(for target: ScrollIndicatorTarget, in snapshot: CommittedEditorSnapshot) -> PresentedWindowSurface? {
+        guard let surface = snapshot.surface(for: target.windowID),
+              surface.content.accessibilityGeneration == target.generation else { return nil }
+        // Never reinterpret a captured pointer after its coordinate space changes.
+        if let basis = target.visualBasis {
+            guard let visual = Self.committedThumbDrag(content: surface.content, coordinate: .visualRank),
+                  visual.hasSameAuthority(as: basis) else { return nil }
+        } else if surface.content.scrollPresentation?.isWrapped == true {
+            return nil
+        }
+        return surface
+    }
+
+    private func sendScrollIndicatorIntent(_ position: UInt32) {
+        guard let target = scrollIndicatorTarget,
+              let snapshot = editorPresentationSnapshot,
+              let surface = scrollIndicatorSurface(for: target, in: snapshot) else { return }
+        if target.visualBasis != nil {
+            guard let presentationID = snapshot.metadata.textPresentations[target.windowID] else { return }
+            encoder.send(.scrollToVisualRank(windowID: target.windowID, presentationID: presentationID, rank: position))
+        } else {
+            // A resident-row position is a rank. The BEAM scrolls this buffer by the line of the row there.
+            let line = scrollTrackMetrics(for: surface)?.coordinate == .residentRow
+                ? surface.content.residentLineScrollTarget(nearRank: Int(position))?.line ?? position
+                : position
+            encoder.send(.scrollToLine(windowID: target.windowID, generation: target.generation, line: line))
+        }
+    }
+
+    /// Pixel offset that shifts resident rows so `targetLine` renders at the viewport top, given
+    /// the BEAM's committed `anchorTop`. Positive shifts content up (scrolled toward the end),
+    /// matching `scrollPixelOffset.y`. Pure for testability.
+    package nonisolated static func thumbDragPresentationOffsetY(targetLine: UInt32, committedAnchorTop: UInt32, cellHeight: CGFloat) -> CGFloat {
+        CGFloat(Int64(targetLine) - Int64(committedAnchorTop)) * cellHeight
+    }
+
+
+    /// Shows the scroll indicator and starts a fade timer.
+    /// Called on scroll events and when viewport position changes.
+    package func flashScrollIndicator() {
+        coreTextRenderer.scrollIndicatorAlpha = 1.0
+        setNeedsDisplay(bounds)
+
+        // Cancel any pending fade (both the idle delay and any in-progress steps).
+        scrollFadeTask?.cancel()
+        scrollFadeTask = nil
+
+        // Don't fade if system preference is "Always show".
+        guard !alwaysShowScrollbar else { return }
+
+        let clock = scrollFadeClock
+        scrollFadeTask = Task { [weak self, clock] in
+            // Initial delay before fade begins.
+            do {
+                try await clock.sleep(for: .milliseconds(1500))
+            } catch {
+                return  // Cancelled during idle delay.
+            }
+
+            // 6 fade steps, 50ms apart, total 300ms. The view is borrowed only for
+            // each synchronous step, never across a sleep, so a released view is freed.
+            for step in stride(from: 5, through: 0, by: -1) {
+                guard !Task.isCancelled, self?.applyScrollFadeStep(step) == true, step > 0 else { return }
+                do {
+                    try await clock.sleep(for: .milliseconds(50))
+                } catch {
+                    return  // Cancelled during fade step.
+                }
+            }
+        }
+    }
+
+    /// Applies one fade step. Returns false when the fade must stop because the
+    /// scroller became always visible, which restores full opacity instead.
+    private func applyScrollFadeStep(_ step: Int) -> Bool {
+        if alwaysShowScrollbar {
+            coreTextRenderer.scrollIndicatorAlpha = 1.0
+            setNeedsDisplay(bounds)
+            return false
+        }
+        coreTextRenderer.scrollIndicatorAlpha = Float(step) / 6.0
+        setNeedsDisplay(bounds)
+        return true
+    }
+
+    /// Call once during setup to observe the system scroller style preference.
+    func observeScrollerStyle() {
+        guard scrollerStyleTask == nil else { return }
+        alwaysShowScrollbar = NSScroller.preferredScrollerStyle == .legacy
+        if alwaysShowScrollbar {
+            coreTextRenderer.scrollIndicatorAlpha = 1.0
+        }
+
+        scrollerStyleTask = Task { @MainActor [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: NSScroller.preferredScrollerStyleDidChangeNotification) {
+                guard let self else { return }
+                self.scrollerStyleDidChange(alwaysShowsScrollbar: NSScroller.preferredScrollerStyle == .legacy)
+            }
+        }
+    }
+
+    /// Applies a system scroller style change. Always-visible scrollers stop any
+    /// fade at full opacity; overlay scrollers flash and fade again.
+    package func scrollerStyleDidChange(alwaysShowsScrollbar: Bool) {
+        alwaysShowScrollbar = alwaysShowsScrollbar
+        if alwaysShowsScrollbar {
+            scrollFadeTask?.cancel()
+            scrollFadeTask = nil
+            coreTextRenderer.scrollIndicatorAlpha = 1.0
+            setNeedsDisplay(bounds)
+        } else {
+            flashScrollIndicator()
+        }
+    }
+
+    package override func scrollWheel(with event: NSEvent) {
+        // Dropped during a live resize like the left-mouse family (see mouseDown): a wheel
+        // event mid-resize would hit-test in-flux geometry and re-establish the scroll
+        // offset the resize discard just cleared.
+        guard !inLiveResize else { return }
+        // A native Review pane never establishes an editor-cell scroll transform.
+        if let review = reviewPane(at: convert(event.locationInWindow, from: nil)) {
+            let delta = event.hasPreciseScrollingDeltas ? -event.scrollingDeltaY / TaskReviewFit.rowPitch : -event.scrollingDeltaY
+            let rows = Int16(clamping: Int(delta.rounded(.towardZero)))
+            if rows != 0 {
+                encoder.send(.scrollBatch(windowID: review.id, deltaLines: rows, direction: rows > 0 ? 0 : 1))
+            }
+            return
+        }
+        let startsGesture = event.hasPreciseScrollingDeltas && startsTrackpadGesture(event)
+        let continuesPaneGesture = event.hasPreciseScrollingDeltas && !startsGesture && trackpadGesture?.windowId != nil
+        if !continuesPaneGesture, fileLabel(at: convert(event.locationInWindow, from: nil)) != nil {
+            if startsGesture, trackpadGesture != nil { resetSmoothScrollState() }
+            return
+        }
+        endFoldTransition()
+        if !continuesPaneGesture, sendAgentPromptScroll(event) {
+            if startsGesture, trackpadGesture != nil { resetSmoothScrollState() }
+            return
+        }
+        // A resident thumb drag owns scroll presentation while the button is held: ignore concurrent
+        // wheel input so the two do not fight over the offset. A post-release reconcile (button up)
+        // is superseded by a fresh wheel gesture, so flush-and-drop it and let the wheel take over.
+        if let session = thumbDragSession {
+            if session.ownsScrollInput { return }
+            cancelThumbDragWithFlush()
+        }
+
+        let (row, col) = cellPosition(from: event)
+        let mods = KeyPressIdentity.modifierBits(from: event.modifierFlags)
+
+        // Flash the scroll indicator on any scroll activity.
+        flashScrollIndicator()
+
+        if event.hasPreciseScrollingDeltas {
+            handleTrackpadScroll(event: event, startsGesture: startsGesture, row: row, col: col, mods: mods)
+        } else {
+            handleDiscreteScroll(event: event, row: row, col: col, mods: mods)
+        }
+    }
+    /// Wheel input targets the same displayed TextPresentation as pointer input.
+    private func sendAgentPromptScroll(_ event: NSEvent) -> Bool {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let pane = editorPresentation?.textLayout?.panes.first(where: {
+            $0.windowID == 65534 && $0.rect.contains(point)
+        }) else { return false }
+        if event.phase == .began { promptScrollAccumulator.reset() }
+        let delta: Int32
+        if event.hasPreciseScrollingDeltas {
+            let events = promptScrollAccumulator.accumulateVertical(deltaY: event.scrollingDeltaY, cellHeight: effectiveCellHeight)
+            delta = events.reduce(0) { $0 + ($1 == .scrollDown ? 1 : -1) }
+        } else {
+            delta = Int32(clamping: Int((-event.scrollingDeltaY).rounded(.awayFromZero)))
+        }
+        if delta != 0 {
+            encoder.send(.agentPromptScroll(windowID: pane.windowID, generation: pane.presentationID, deltaRows: delta))
+        }
+        return true
+    }
+
+
+    /// Smooth trackpad scrolling: accumulate pixel deltas, emit discrete
+    /// events at cell boundaries, and render the fractional offset via Metal.
+    /// True while the user is actively dragging a text selection (left mouse
+    /// button held down, excluding pane-divider and scrollbar-thumb drags,
+    /// which are unrelated gestures that also hold the button down).
+
+#if DEBUG
+    package func scrollTrackTargetForTesting(y: CGFloat) -> UInt32 {
+        guard let surface = editorPresentationSnapshot?.activeSurface,
+              let metrics = scrollTrackMetrics(for: surface) else { return 0 }
+        return scrollTrackTarget(atY: y, metrics: metrics, content: surface.content)
+    }
+
+    package struct ScrollDrawSnapshot {
+        package let presentation: LocalScrollPresentation?
+        package let unconfirmedLines: Int
+        package let lastConfirmedAnchorTop: UInt32?
+        package let cellHeight: CGFloat
+    }
+
+    package func seedTrackpadReconciliationForTesting(windowId: UInt16, unconfirmedLines: Int, confirmedAnchorTop: UInt32, settling: Bool) {
+        scrollTargetWindowId = settling ? nil : windowId
+        scrollSettleWindowId = settling ? windowId : nil
+        scrollUnconfirmedLines = unconfirmedLines
+        let wrapped = dispatcher.committedEditorSnapshot?.content(for: windowId)?.wrappedResidentAnchor != nil
+        scrollLastConfirmedAnchor = wrapped ? .rank(confirmedAnchorTop) : .source(line: confirmedAnchorTop, visualRowOffset: 0)
+        scrollPixelOffset = CGPoint(x: 0, y: CGFloat(unconfirmedLines) * effectiveCellHeight)
+        if settling {
+            scrollSettleAnimator.start(offset: 0, duration: 60)
+        }
+    }
+
+    package func seedThumbDragReconciliationForTesting(windowId: UInt16, targetLine: UInt32, committedAnchorTop: UInt32) {
+        var session = ThumbDragSession(windowId: windowId, targetLine: targetLine)
+        _ = session.takeIntent()
+        _ = session.release(
+            committed: ThumbDragSession.Committed(anchorTop: committedAnchorTop, scrollSeq: 0, contentEpoch: 1, layoutGeneration: 1),
+            now: CACurrentMediaTime()
+        )
+        thumbDragSession = session
+        scrollPixelOffset = CGPoint(
+            x: 0,
+            y: Self.thumbDragPresentationOffsetY(targetLine: targetLine, committedAnchorTop: committedAnchorTop, cellHeight: effectiveCellHeight)
+        )
+    }
+
+    package func prepareLocalScrollPresentationForTesting(committedSnapshot: CommittedEditorSnapshot) -> ScrollDrawSnapshot {
+        let presentation = prepareLocalScrollPresentationForDraw(committedSnapshot: committedSnapshot)
+        return ScrollDrawSnapshot(
+            presentation: presentation,
+            unconfirmedLines: scrollUnconfirmedLines,
+            lastConfirmedAnchorTop: scrollLastConfirmedAnchor?.top,
+            cellHeight: effectiveCellHeight
+        )
+    }
+#endif
+
+    private func startsTrackpadGesture(_ event: NSEvent) -> Bool {
+        event.phase == .began || (event.phase == [] && event.momentumPhase == []
+            && (trackpadGesture == nil || trackpadGesture?.fingersLifted == true))
+    }
+
+    private func handleTrackpadScroll(event: NSEvent, startsGesture: Bool, row: Int16, col: Int16, mods: UInt8) {
+        guard event.phase != .mayBegin else { return }
+        if startsGesture {
+            let previousWindowId = scrollTargetWindowId ?? scrollSettleWindowId
+            let target = smoothScrollTargetWindowId(row: row, col: col)
+            trackpadGesture = TrackpadGesture(windowId: target)
+            scrollTargetWindowId = target
+            scrollAccumulator.reset()
+            scrollPixelOffset.y = 0
+            scrollElasticOffsetY = 0
+            cancelScrollAnimations()
+            let content = target.flatMap { dispatcher.committedEditorSnapshot?.content(for: $0) }
+            // A new finger gesture on the same wrapped basis does not unsend prior intent.
+            if target != previousWindowId || content?.wrappedResidentAnchor == nil {
+                resetScrollReconciliation()
+            }
+            if target == scrollHorizontalWindowId {
+                scrollHorizontalAnimator.cancel()
+            } else {
+                resetHorizontalScrollPresentation()
+            }
+        }
+        guard var gesture = trackpadGesture else { return } // Ignore a discarded gesture's tail.
+
+        if event.momentumPhase == .began || event.momentumPhase == .changed {
+            scrollTargetWindowId = gesture.windowId
+            if gesture.fingersLifted {
+                gesture.fingersLifted = false
+                cancelScrollAnimations()
+                scrollHorizontalAnimator.cancel()
+            }
+        }
+        let delta = gesture.lockDeltas(x: event.scrollingDeltaX, y: event.scrollingDeltaY)
+        let targetContent = gesture.windowId.flatMap { dispatcher.committedEditorSnapshot?.content(for: $0) }
+        switch gesture.axis {
+        case .horizontal:
+            if let targetContent, let scroll = targetContent.scrollPresentation,
+               scroll.canPanHorizontally, !scroll.isWrapped {
+                applyHorizontalWheelDelta(delta.x, content: targetContent, scroll: scroll)
+            } else {
+                scrollTargetWindowId = nil
+                if gesture.windowId == nil {
+                    let columns = scrollAccumulator.accumulateHorizontal(deltaX: delta.x, cellWidth: cellWidth)
+                    let button = columns > 0 ? MOUSE_SCROLL_RIGHT : MOUSE_SCROLL_LEFT
+                    for _ in 0..<abs(Int(columns)) {
+                        sendWheelMouse(button, row: row, col: col, mods: mods)
+                    }
+                }
+            }
+        case .vertical:
+            applyVerticalTrackpadDelta(delta.y, row: row, col: col, mods: mods, targetContent: targetContent)
+        case .undecided:
+            break
+        }
+
+        if event.phase == .ended || event.phase == .cancelled
+            || event.momentumPhase == .ended || event.momentumPhase == .cancelled {
+            if gesture.axis == .horizontal {
+                finishHorizontalTrackpadGesture(windowId: gesture.windowId)
+                scrollTargetWindowId = nil
+            } else {
+                finishSmoothScrollGesture()
+            }
+        }
+        if event.phase == .ended {
+            gesture.fingersLifted = true
+        }
+        trackpadGesture = event.phase == .cancelled || event.momentumPhase == .ended || event.momentumPhase == .cancelled
+            ? nil : gesture
+        needsDisplay = true
+    }
+
+    private func applyHorizontalWheelDelta(_ deltaX: CGFloat, content: GUIWindowContent, scroll: GUIScrollPresentation) {
+        if scrollHorizontalWindowId != content.windowId {
+            resetHorizontalScrollPresentation()
+            scrollHorizontalWindowId = content.windowId
+        }
+        acknowledgeHorizontalPan(in: content.windowId, ack: scroll.horizontalPanAck)
+        let left = pendingHorizontalPans[content.windowId]?.left ?? Int(content.scrollLeft)
+        let right = max(Int(scroll.horizontalPanLimit) - left, 0)
+        let columns = scrollAccumulator.accumulateHorizontal(
+            deltaX: deltaX, cellWidth: cellWidth, left: left, right: right
+        )
+        if columns != 0 {
+            if horizontalPanSequence < UInt32.max,
+               encoder.send(.horizontalPan(windowID: content.windowId, deltaColumns: columns, inputSeq: horizontalPanSequence + 1)).wasAccepted {
+                horizontalPanSequence += 1
+                pendingHorizontalPans[content.windowId] = HorizontalScrollPrediction(
+                    left: left + Int(columns), inputSeq: horizontalPanSequence
+                )
+            } else {
+                scrollAccumulator.snapHorizontal()
+            }
+        }
+        scrollPixelOffset.x = horizontalPanOffset(for: content, residual: scrollAccumulator.pixelOffsetX)
+    }
+
+    private func finishHorizontalTrackpadGesture(windowId: UInt16?) {
+        guard let windowId, windowId == scrollHorizontalWindowId else { return }
+        let residual = scrollAccumulator.pixelOffsetX
+        scrollHorizontalAnimator.start(offset: residual, duration: scrollAnimateEnabled ? Self.scrollSettleDuration : 0)
+        if !scrollHorizontalAnimator.isActive {
+            scrollPixelOffset.x -= residual
+        }
+    }
+
+    private func resetHorizontalScrollPresentation() {
+        scrollHorizontalWindowId = nil
+        scrollAccumulator.snapHorizontal()
+        scrollHorizontalAnimator.cancel()
+        scrollPixelOffset.x = 0
+    }
+
+    private func acknowledgeHorizontalPan(in windowId: UInt16, ack: UInt32) {
+        horizontalPanSequence = max(horizontalPanSequence, ack)
+        if let pending = pendingHorizontalPans[windowId], ack >= pending.inputSeq {
+            pendingHorizontalPans.removeValue(forKey: windowId)
+        }
+    }
+
+    private func horizontalPanOffset(for content: GUIWindowContent, residual: CGFloat) -> CGFloat {
+        let columns = pendingHorizontalPans[content.windowId]?.columns(from: content.scrollLeft) ?? 0
+        return CGFloat(columns) * cellWidth + residual
+    }
+
+    private func reconcilePendingHorizontalPans(in snapshot: CommittedEditorSnapshot) {
+        var retired: [UInt16] = []
+        for (windowId, pending) in pendingHorizontalPans {
+            guard let scroll = snapshot.content(for: windowId)?.scrollPresentation,
+                  scroll.canPanHorizontally, !scroll.isWrapped else {
+                retired.append(windowId)
+                continue
+            }
+            horizontalPanSequence = max(horizontalPanSequence, scroll.horizontalPanAck)
+            if scroll.horizontalPanAck >= pending.inputSeq { retired.append(windowId) }
+        }
+        for windowId in retired {
+            pendingHorizontalPans.removeValue(forKey: windowId)
+        }
+    }
+
+    private func applyVerticalTrackpadDelta(_ deltaY: CGFloat, row: Int16, col: Int16, mods: UInt8, targetContent: GUIWindowContent?) {
+        if let targetContent { reconcileUnconfirmedLines(against: targetContent) }
+        let suppressLocalOffset = scrollTargetWindowId == nil || isSelectionDragActive
+        var excessWrappedRows = 0
+        let events = scrollAccumulator.accumulateVertical(deltaY: deltaY, cellHeight: effectiveCellHeight)
+        if let windowId = scrollTargetWindowId {
+            let wireDelta = Int16(clamping: events.reduce(0) { $0 + ($1 == .scrollDown ? 1 : -1) })
+            if wireDelta != 0 {
+                let direction: UInt8 = wireDelta > 0 ? 0 : 1
+                let sent = encoder.send(.scrollBatch(windowID: windowId, deltaLines: wireDelta, direction: direction))
+                if sent.wasAccepted {
+                    let requested = Int(wireDelta)
+                    if let targetContent, targetContent.scrollPresentation?.isWrapped == true {
+                        if !suppressLocalOffset, targetContent.wrappedResidentAnchor != nil {
+                            let reachable = wrappedScrollPrediction(requested, content: targetContent)
+                            scrollUnconfirmedLines += reachable
+                            excessWrappedRows = requested - reachable
+                        }
+                    } else {
+                        scrollUnconfirmedLines += requested
+                    }
+                }
+            }
+        } else {
+            for event in events {
+                let button = event == .scrollDown ? MOUSE_SCROLL_DOWN : MOUSE_SCROLL_UP
+                sendWheelMouse(button, row: row, col: col, mods: mods)
+            }
+        }
+        let compensatedOffsetY = scrollAccumulator.pixelOffsetY + CGFloat(scrollUnconfirmedLines) * effectiveCellHeight
+        if let targetContent, targetContent.scrollPresentation?.isWrapped == true {
+            if targetContent.wrappedResidentAnchor != nil, !suppressLocalOffset {
+                applyWrappedTrackpadOffset(
+                    compensatedOffsetY + CGFloat(excessWrappedRows) * effectiveCellHeight,
+                    content: targetContent, deltaY: deltaY
+                )
+            } else {
+                // The windowed payload has no exact visual rank or global bounds.
+                // Keep reporting intent but only present committed vertical movement.
+                scrollPixelOffset.y = 0
+            }
+        } else {
+            let scroll = targetContent?.scrollPresentation
+            let bounds = Self.presentationScrollBounds(for: targetContent, scrollPresentation: scroll)
+            let translation = Self.presentationScrollTranslation(
+                scrollPresentation: scroll, scrollOffsetY: compensatedOffsetY,
+                scrollDeltaY: deltaY,
+                payloadOverscanBefore: bounds.payloadBefore, payloadOverscanAfter: bounds.payloadAfter,
+                boundaryBefore: bounds.boundaryBefore, boundaryAfter: bounds.boundaryAfter
+            )
+            applyPresentationTranslation(translation, suppressLocalOffset: suppressLocalOffset)
+        }
+    }
+
+    /// Ends a smooth-scroll gesture. With animations enabled this eases the residual sub-line
+    /// offset and springs the rubber band back. Reduce Motion snaps the residual to the grid
+    /// but keeps a reachable wrapped-row prediction until it commits.
+    private func finishSmoothScrollGesture() {
+        let needsConfirmation = scrollUnconfirmedLines != 0 || scrollWrappedTurningRank != nil
+        let keepWrappedPrediction = needsConfirmation && scrollTargetWindowId.flatMap {
+            dispatcher.committedEditorSnapshot?.content(for: $0)?.wrappedResidentAnchor
+        } != nil
+        guard scrollAnimateEnabled || keepWrappedPrediction else {
+            scrollTargetWindowId = nil
+            scrollPixelOffset.y = 0
+            scrollElasticOffsetY = 0
+            cancelScrollAnimations()
+            resetScrollReconciliation()
+            return
+        }
+
+        var startedAnimation = false
+
+        // AC2: release at an overscrolled edge springs the elastic offset back to 0.
+        if scrollElasticOffsetY != 0 {
+            scrollElasticAnimator.start(offset: scrollElasticOffsetY, duration: Self.scrollElasticSpringBackDuration)
+            scrollElasticRawDistance = 0
+            // Keep applying the elastic to its pane after the gesture target is released.
+            scrollElasticWindowId = scrollTargetWindowId ?? scrollElasticWindowId
+            startedAnimation = true
+        }
+
+        // AC1: ease the residual sub-line offset to the grid while unconfirmed-line
+        // reconciliation keeps the anchor easing forward (no back-then-forward stutter).
+        if let windowId = scrollTargetWindowId, needsConfirmation || scrollAccumulator.pixelOffsetY != 0 {
+            let residual = scrollAnimateEnabled ? scrollAccumulator.pixelOffsetY : 0
+            beginScrollSettle(windowId: windowId, residual: residual, duration: scrollAnimateEnabled ? Self.scrollSettleDuration : 0)
+            startedAnimation = true
+        }
+
+        // Release live-gesture-only state; the settle keeps reconciling via scrollSettleWindowId.
+        scrollTargetWindowId = nil
+
+        if !startedAnimation {
+            scrollPixelOffset.y = 0
+            scrollElasticOffsetY = 0
+            scrollElasticRawDistance = 0
+            resetScrollReconciliation()
+            scrollSettleWindowId = nil
+            scrollElasticWindowId = nil
+        }
+        needsDisplay = true
+    }
+
+    /// Instantly resets all smooth-scroll and animation state to the grid (Reduce Motion / cleanup).
+    func hardResetSmoothScroll() {
+        // Trackpad and thumb-drag are mutually exclusive (the scrollWheel guard ignores wheel input
+        // while a drag is button-held), so no session is expected here; drop it defensively.
+        thumbDragSession = nil
+        resetSmoothScrollState()
+    }
+
+    private func resetScrollReconciliation() {
+        scrollUnconfirmedLines = 0
+        scrollLastConfirmedAnchor = nil
+        scrollWrappedTurningRank = nil
+    }
+
+    /// Cancels in-flight presentation scroll animations without moving the offset.
+    /// Callers snap or reset the offset separately. Preserves unconfirmed-line bookkeeping
+    /// so a resuming momentum gesture stays continuous.
+    private func cancelScrollAnimations() {
+        scrollSettleAnimator.cancel()
+        scrollElasticAnimator.cancel()
+        scrollSettleWindowId = nil
+        scrollElasticWindowId = nil
+        scrollElasticRawDistance = 0
+    }
+
+    /// Begins the AC1/AC3 settle: decays `residual` px to the grid while the draw loop
+    /// reconciles unconfirmed lines against `windowId`'s committed anchor.
+    private func beginScrollSettle(windowId: UInt16, residual: CGFloat, duration: CFTimeInterval) {
+        scrollSettleWindowId = windowId
+        if scrollLastConfirmedAnchor == nil, let content = dispatcher.committedEditorSnapshot?.content(for: windowId) {
+            scrollLastConfirmedAnchor = Self.wheelAnchor(content)
+        }
+        scrollSettleAnimator.start(offset: residual, duration: duration)
+        // Reflect the seeded offset immediately so this frame is continuous with the last.
+        scrollPixelOffset = CGPoint(x: scrollPixelOffset.x, y: residual + CGFloat(scrollUnconfirmedLines) * effectiveCellHeight)
+        needsDisplay = true
+    }
+
+    private static func wheelAnchor(_ content: GUIWindowContent) -> ConfirmedWheelAnchor? {
+        guard let scroll = content.scrollPresentation else { return nil }
+        if scroll.isWrapped { return content.wrappedResidentAnchor.map { .rank(UInt32($0)) } }
+        return .source(line: scroll.anchorTop, visualRowOffset: scroll.anchorVisualRowOffset)
+    }
+
+    /// Rows the committed anchor moved from `previous` to `next`, measured in `content`'s store, or nil when the store cannot measure it.
+    ///
+    /// An unwrapped resident store resolves both anchors in the new store and measures them in visible ranks, so rows a commit adds, removes, hides or shows above the anchor, such as a fold that opens or closes there, do not count as scrolling and the pending offset keeps its place. When a fold in the new store hides either anchor's row, or both anchors land on one row, the movement is lost inside the fold and the result is nil. An old anchor the new store cannot place falls back to the line difference. A windowed pane counts lines. A change between rank and source anchors moves nothing, because that change resets the presentation.
+    package nonisolated static func wheelAnchorDelta(
+        from previous: ConfirmedWheelAnchor, to next: ConfirmedWheelAnchor, in content: GUIWindowContent
+    ) -> Int? {
+        switch (previous, next) {
+        case (.rank(let old), .rank(let new)):
+            return Int(new) - Int(old)
+        case (.source(let oldLine, let oldOffset), .source(let newLine, let newOffset)):
+            guard content.rowStore.mode == .resident else { return Int(newLine) - Int(oldLine) }
+            // Check for a hidden anchor before taking ranks: a hidden row has no rank, and the line fallback would read it as a jump.
+            let indices = [
+                content.residentStoreIndex(anchorLine: oldLine, visualRowOffset: Int(oldOffset)),
+                content.residentStoreIndex(anchorLine: newLine, visualRowOffset: Int(newOffset)),
+            ]
+            if indices.contains(where: { $0.map(content.hiddenRows.isHidden(storeIndex:)) == true }) { return nil }
+            guard let new = content.residentRank(anchorLine: newLine, visualRowOffset: Int(newOffset)),
+                  let old = content.residentRank(anchorLine: oldLine, visualRowOffset: Int(oldOffset)) else {
+                return Int(newLine) - Int(oldLine)
+            }
+            if new == old, previous != next { return nil }
+            return new - old
+        case (.rank, .source), (.source, .rank):
+            return 0
+        }
+    }
+
+    /// Reconciles only newly committed movement in the pane's wheel coordinate.
+    private func reconcileUnconfirmedLines(against content: GUIWindowContent) {
+        guard let anchor = Self.wheelAnchor(content) else { return }
+        if let previous = scrollLastConfirmedAnchor, previous != anchor {
+            guard let delta = Self.wheelAnchorDelta(from: previous, to: anchor, in: content) else {
+                // A fold hid the movement, so nothing tells how much of the prediction landed.
+                // Discard it, as a newer scroll sequence would, and present the committed anchor.
+                scrollUnconfirmedLines = 0
+                scrollAccumulator.snapVertical()
+                scrollWrappedTurningRank = nil
+                scrollLastConfirmedAnchor = anchor
+                return
+            }
+            if content.rowStore.mode == .residentWrapped {
+                // A same-authority echo can land beyond the predicted target when
+                // it acknowledges only the outward part of a mid-flight reversal.
+                scrollUnconfirmedLines = isSelectionDragActive ? 0 : scrollUnconfirmedLines - delta
+                if anchor == scrollWrappedTurningRank.map(ConfirmedWheelAnchor.rank) || isSelectionDragActive {
+                    scrollWrappedTurningRank = nil
+                }
+            } else {
+                scrollUnconfirmedLines = Self.reconciledUnconfirmedLines(current: scrollUnconfirmedLines, anchorDelta: delta)
+            }
+        }
+        scrollLastConfirmedAnchor = anchor
+    }
+
+    private func wrappedScrollPrediction(_ requested: Int, content: GUIWindowContent) -> Int {
+        guard let anchor = content.wrappedResidentAnchor, let maxTop = content.residentMaxTop else { return 0 }
+        let predictedTop = anchor + scrollUnconfirmedLines
+        let reachable = min(max(predictedTop + requested, 0), maxTop) - predictedTop
+        if (reachable < 0 && scrollUnconfirmedLines > 0) || (reachable > 0 && scrollUnconfirmedLines < 0) {
+            scrollWrappedTurningRank = UInt32(predictedTop)
+        }
+        return reachable
+    }
+
+    /// Clamp the content at the visual EOF/top while keeping reachable movement
+    /// pending. Extraneous precise input belongs only to the elastic transform.
+    private func applyWrappedTrackpadOffset(_ requestedY: CGFloat, content: GUIWindowContent, deltaY: CGFloat) {
+        let bounded = boundedScrollOffset(requestedY, content: content)
+        let excess = requestedY - bounded
+        scrollPixelOffset.y = bounded
+        guard deltaY != 0 else { return }
+        if excess != 0 {
+            scrollAccumulator.snapVertical()
+        }
+        if excess != 0, scrollAnimateEnabled {
+            scrollElasticRawDistance += excess
+            scrollElasticWindowId = scrollTargetWindowId
+            scrollElasticOffsetY = PresentationScrollAnimator.rubberBandOffset(
+                rawDistance: scrollElasticRawDistance, limit: effectiveCellHeight * Self.scrollElasticLimitCells
+            )
+        } else {
+            scrollElasticRawDistance = 0
+            scrollElasticOffsetY = 0
+            scrollElasticWindowId = nil
+        }
+    }
+
+    /// Advances the settle and rubber-band spring-back animations one frame.
+    ///
+    /// The MTKView is paused, so this self-retriggers `needsDisplay` while an animation runs,
+    /// mirroring the cursor animation's draw-loop self-retrigger. Discards always win: the state
+    /// is cleared out from under this by `resetSmoothScrollState()` before it runs.
+    private func advancePresentationScrollAnimation(snapshot: CommittedEditorSnapshot) {
+        if let windowId = scrollTargetWindowId, let content = snapshot.content(for: windowId), content.scrollPresentation != nil {
+            reconcileUnconfirmedLines(against: content)
+            let offsetY = scrollAccumulator.pixelOffsetY + CGFloat(scrollUnconfirmedLines) * effectiveCellHeight
+            scrollPixelOffset.y = boundedScrollOffset(offsetY, content: content)
+        }
+        let now = CACurrentMediaTime()
+        var keepAnimating = false
+
+        reconcilePendingHorizontalPans(in: snapshot)
+        if let windowId = scrollHorizontalWindowId {
+            if let content = snapshot.content(for: windowId),
+               let scroll = content.scrollPresentation, scroll.canPanHorizontally, !scroll.isWrapped {
+                let isLive = scrollTargetWindowId == windowId && trackpadGesture?.axis == .horizontal
+                let residual = isLive ? scrollAccumulator.pixelOffsetX : scrollHorizontalAnimator.offset(now: now)
+                scrollPixelOffset.x = horizontalPanOffset(for: content, residual: residual)
+                if scrollHorizontalAnimator.isActive {
+                    keepAnimating = true
+                } else if !isLive, pendingHorizontalPans[windowId] == nil {
+                    resetHorizontalScrollPresentation()
+                }
+            } else {
+                resetHorizontalScrollPresentation()
+            }
+        }
+
+        if let windowId = scrollSettleWindowId {
+            if let content = snapshot.content(for: windowId) {
+                reconcileUnconfirmedLines(against: content)
+            }
+            let residual = scrollSettleAnimator.offset(now: now)
+            let offsetY = residual + CGFloat(scrollUnconfirmedLines) * effectiveCellHeight
+            scrollPixelOffset.y = boundedScrollOffset(offsetY, content: snapshot.content(for: windowId))
+            if scrollSettleAnimator.isActive {
+                keepAnimating = true
+            } else if scrollUnconfirmedLines == 0, scrollWrappedTurningRank == nil {
+                // Fully settled: residual is exactly 0 and no unconfirmed lines remain.
+                scrollSettleWindowId = nil
+                scrollLastConfirmedAnchor = nil
+                scrollPixelOffset = CGPoint(x: scrollPixelOffset.x, y: 0)
+            }
+            // Otherwise the residual is done but whole (on-grid) lines are still committing;
+            // keep reconciling on future BEAM frames, which drive their own redraws.
+        }
+
+        if scrollElasticAnimator.isActive {
+            scrollElasticOffsetY = scrollElasticAnimator.offset(now: now)
+            if scrollElasticAnimator.isActive {
+                keepAnimating = true
+            } else {
+                scrollElasticOffsetY = 0
+                scrollElasticRawDistance = 0
+                scrollElasticWindowId = nil
+            }
+        }
+
+        if keepAnimating {
+            needsDisplay = true
+        }
+    }
+
+    /// Projects a reconciled offset without repeating an input event's elastic pull.
+    private func boundedScrollOffset(_ offsetY: CGFloat, content: GUIWindowContent?) -> CGFloat {
+        guard !isSelectionDragActive else { return 0 }
+        guard let content, let presentation = content.scrollPresentation else { return offsetY }
+        if presentation.isWrapped {
+            guard let anchor = content.wrappedResidentAnchor, let maxTop = content.residentMaxTop else { return 0 }
+            return min(max(offsetY, -CGFloat(anchor) * effectiveCellHeight), CGFloat(maxTop - anchor) * effectiveCellHeight)
+        }
+        let bounds = Self.presentationScrollBounds(for: content, scrollPresentation: presentation)
+        let translation = Self.presentationScrollTranslation(
+            scrollPresentation: presentation, scrollOffsetY: offsetY, scrollDeltaY: -offsetY,
+            payloadOverscanBefore: bounds.payloadBefore, payloadOverscanAfter: bounds.payloadAfter,
+            boundaryBefore: bounds.boundaryBefore, boundaryAfter: bounds.boundaryAfter
+        )
+        guard case .content(let offset) = translation else { return 0 }
+        return min(max(offset, -CGFloat(bounds.payloadBefore) * effectiveCellHeight), CGFloat(bounds.payloadAfter) * effectiveCellHeight)
+    }
+
+    /// Applies the pure translation decision to the live presentation offset and rubber band.
+    private func applyPresentationTranslation(_ translation: ScrollTranslation, suppressLocalOffset: Bool) {
+        switch translation {
+        case .content(let offsetY):
+            // Scrolling within real content: no rubber band.
+            scrollElasticOffsetY = 0
+            scrollElasticRawDistance = 0
+            scrollPixelOffset.y = suppressLocalOffset ? 0 : offsetY
+
+        case .elastic(let pullDelta):
+            let limit = effectiveCellHeight * Self.scrollElasticLimitCells
+            // AC2: on the frame the elastic engages, fold the residual sub-line offset into the
+            // rubber band instead of popping it to 0. The whole-line overscroll can't be
+            // predicted past the boundary, so it snaps (usually 0 near the edge).
+            let enteringElastic = scrollElasticRawDistance == 0 && scrollElasticOffsetY == 0
+            if enteringElastic {
+                let residual = scrollAccumulator.pixelOffsetY
+                scrollAccumulator.snapVertical()
+                scrollUnconfirmedLines = 0
+                if scrollAnimateEnabled, residual != 0 {
+                    let sign: CGFloat = pullDelta >= 0 ? 1 : -1
+                    scrollElasticRawDistance = sign * PresentationScrollAnimator.inverseRubberBandDistance(offset: abs(residual), limit: limit)
+                }
+            } else {
+                scrollAccumulator.snapVertical()
+                scrollUnconfirmedLines = 0
+            }
+
+            if scrollAnimateEnabled && !suppressLocalOffset {
+                scrollElasticRawDistance += pullDelta
+                scrollElasticOffsetY = PresentationScrollAnimator.rubberBandOffset(rawDistance: scrollElasticRawDistance, limit: limit)
+            } else {
+                scrollElasticOffsetY = 0
+                scrollElasticRawDistance = 0
+            }
+            scrollPixelOffset.y = 0
+        }
+    }
+
+    /// Discards local prediction when its pane receives an authoritative reset.
+    package func resetScrollPresentation(windowId: UInt16) {
+        pendingHorizontalPans.removeValue(forKey: windowId)
+        if let target = scrollIndicatorTarget, target.windowID == windowId, target.visualBasis != nil {
+            scrollIndicatorTarget = nil
+        }
+        guard [scrollTargetWindowId, scrollSettleWindowId, scrollElasticWindowId, scrollHorizontalWindowId,
+               trackpadGesture?.windowId, thumbDragSession?.windowId].contains(windowId) else { return }
+        hardResetSmoothScroll()
+    }
+
+    /// Resets the trackpad smooth-scroll state (offset, target, animations). It deliberately does
+    /// NOT clear an in-flight thumb drag. Reset paths that must discard a held thumb drag
+    /// call `cancelThumbDragWithFlush()` instead so its position is never dropped.
+    func resetSmoothScrollState() {
+        scrollAccumulator.reset()
+        scrollPixelOffset = .zero
+        scrollElasticOffsetY = 0
+        scrollTargetWindowId = nil
+        trackpadGesture = nil
+        resetHorizontalScrollPresentation()
+        cancelScrollAnimations()
+        resetScrollReconciliation()
+        needsDisplay = true
+    }
+
+    func clearSmoothScrollStateIfTargetWindowMissing() {
+        guard let availableWindowIds = dispatcher.visibleEditorSnapshot?.windowIds else { return }
+        clearSmoothScrollStateIfTargetWindowMissing(availableWindowIds: availableWindowIds)
+    }
+
+    func clearSmoothScrollStateIfTargetWindowMissing(in snapshot: CommittedEditorSnapshot) {
+        clearSmoothScrollStateIfTargetWindowMissing(availableWindowIds: snapshot.windowIds)
+    }
+
+    private func clearSmoothScrollStateIfTargetWindowMissing(availableWindowIds: Set<UInt16>) {
+        // Covers the live gesture target, the thumb-drag pane, and the settle / elastic windows that
+        // outlive it: if any pane owning presentation state has closed, drop the offset and cancel
+        // its animation so a stale whole-cell offset can't linger after the animator finishes on a
+        // vanished pane.
+        if Self.missingPresentationWindow(
+            candidateWindowIds: [scrollTargetWindowId, thumbDragSession?.windowId, scrollSettleWindowId,
+                                 scrollElasticWindowId, scrollHorizontalWindowId, trackpadGesture?.windowId],
+            availableWindowIds: availableWindowIds
+        ) {
+            // The thumb-drag pane vanished: drop the session (no flush; the window is gone).
+            if let target = scrollIndicatorTarget, !availableWindowIds.contains(target.windowID) {
+                scrollIndicatorTarget = nil
+            }
+            thumbDragSession = nil
+            resetSmoothScrollState()
+        }
+    }
+
+    /// Returns true when any non-nil presentation window is no longer available (frame missing or
+    /// content dropped), so the caller can clear stale offset/animation state. Pure for testability.
+    package nonisolated static func missingPresentationWindow(candidateWindowIds: [UInt16?], availableWindowIds: Set<UInt16>) -> Bool {
+        candidateWindowIds.compactMap { $0 }.contains { !availableWindowIds.contains($0) }
+    }
+
+    func smoothScrollTargetWindowId(row: Int16, col: Int16) -> UInt16? {
+        if let snapshot = editorPresentationSnapshot {
+            let rowValue = Int(row)
+            let colValue = Int(col)
+            let geometry = snapshot.surfaces
+                .map(\.paneGeometry)
+                .filter { rowColInCellRect(row: rowValue, col: colValue, rect: $0.contentRect) }
+                .max { lhs, rhs in lhs.contentRect.col < rhs.contentRect.col }
+            if let geometry { return geometry.windowId }
+            return EditorNSView.smoothScrollTargetWindowId(row: row, col: col, windowGutters: snapshot.windowGutters)
+        }
+
+        return EditorNSView.smoothScrollTargetWindowId(row: row, col: col, windowGutters: editorPresentationSnapshot?.windowGutters ?? [:])
+    }
+
+    /// The committed anchor that wheel reconciliation last confirmed.
+    package nonisolated enum ConfirmedWheelAnchor: Equatable, Sendable {
+        /// An absolute rank, used by wrapped residence. Its basis changes only through a reset.
+        case rank(UInt32)
+        /// A source line and the row offset inside its group. Each commit places it in the new store again.
+        case source(line: UInt32, visualRowOffset: UInt16)
+
+        /// The rank or line, for test diagnostics.
+        var top: UInt32 {
+            switch self {
+            case .rank(let rank): rank
+            case .source(let line, _): line
+            }
+        }
+    }
+
+    /// Result of classifying a vertical scroll delta against the pane's content and boundaries.
+    package enum ScrollTranslation: Equatable {
+        case content(offsetY: CGFloat)
+        case elastic(pullDelta: CGFloat)
+    }
+
+    package struct PresentationScrollBounds: Equatable {
+        package let payloadBefore: Int
+        package let payloadAfter: Int
+        package let boundaryBefore: Int
+        package let boundaryAfter: Int
+
+        package static let zero = PresentationScrollBounds(payloadBefore: 0, payloadAfter: 0, boundaryBefore: 0, boundaryAfter: 0)
+    }
+
+    /// Classifies a vertical scroll delta as in-content or overscroll (rubber band).
+    ///
+    /// The rubber-band magnitude is no longer computed here: the caller maps accumulated pull
+    /// through `PresentationScrollAnimator.rubberBandOffset` so the curve is asymptotic and the
+    /// spring-back animation can own the offset on release (AC2).
+    package nonisolated static func presentationScrollTranslation(
+        scrollPresentation: GUIScrollPresentation?,
+        scrollOffsetY: CGFloat,
+        scrollDeltaY: CGFloat,
+        payloadOverscanBefore: Int,
+        payloadOverscanAfter: Int,
+        boundaryBefore: Int,
+        boundaryAfter: Int
+    ) -> ScrollTranslation {
+        guard scrollPresentation != nil else { return .content(offsetY: scrollOffsetY) }
+        guard scrollDeltaY != 0 else { return .content(offsetY: scrollOffsetY) }
+
+        let pullingTowardBefore = scrollDeltaY > 0
+        let pullingTowardAfter = scrollDeltaY < 0
+        let hasRenderablePayload =
+            (pullingTowardBefore && payloadOverscanBefore > 0) ||
+            (pullingTowardAfter && payloadOverscanAfter > 0)
+        if hasRenderablePayload {
+            return .content(offsetY: scrollOffsetY)
+        }
+
+        let pullingPastTop = pullingTowardBefore && boundaryBefore == 0
+        let pullingPastBottom = pullingTowardAfter && boundaryAfter == 0
+        guard pullingPastTop || pullingPastBottom else {
+            return .content(offsetY: 0)
+        }
+
+        return .elastic(pullDelta: -scrollDeltaY)
+    }
+
+    /// Reconciles a predicted unconfirmed-line count against a committed anchor delta.
+    ///
+    /// Subtracts the delta and clamps to 0 when the confirmation overshoots (sign flip), which
+    /// keeps the presentation from fighting an authoritative anchor jump. Pure for testability.
+    package nonisolated static func reconciledUnconfirmedLines(current: Int, anchorDelta: Int) -> Int {
+        guard anchorDelta != 0 else { return current }
+        let next = current - anchorDelta
+        if current >= 0 && next < 0 { return 0 }
+        if current <= 0 && next > 0 { return 0 }
+        return next
+    }
+
+    package nonisolated static func presentationScrollBounds(
+        for windowContent: GUIWindowContent?,
+        scrollPresentation: GUIScrollPresentation?
+    ) -> PresentationScrollBounds {
+        guard let scrollPresentation else { return .zero }
+        if scrollPresentation.isWrapped {
+            guard let anchor = windowContent?.wrappedResidentAnchor,
+                  let maxTop = windowContent?.residentMaxTop else { return .zero }
+            let after = maxTop - anchor
+            return PresentationScrollBounds(
+                payloadBefore: anchor, payloadAfter: after,
+                boundaryBefore: anchor > 0 ? 1 : 0, boundaryAfter: after > 0 ? 1 : 0
+            )
+        }
+
+        let before = windowContent.map {
+            CoreTextMetalRenderer.presentationOverscanBeforeRows($0)
+        } ?? CoreTextMetalRenderer.scrollOverscanBefore(scrollPresentation)
+
+        let totalLines = windowContent?.paneGeometry?.viewport.totalLines
+        let wholeDocument = wholeDocumentScrollRange(for: windowContent, scrollPresentation: scrollPresentation)
+
+        let payloadAfter: Int
+        if let windowContent {
+            let visibleRows = presentationPayloadVisibleRows(for: windowContent)
+            if let wholeDocument {
+                // The pane holds the whole document, so the local scroll runs to the BEAM's last top, the last line of text at
+                // the top, from any committed top. Stopping at the last full page would let the BEAM's echo move the view on.
+                payloadAfter = max(wholeDocument.lastTop - wholeDocument.top, 0)
+            } else if visibleRows > 0 {
+                payloadAfter = max(windowContent.presentationRowCount - visibleRows - before, 0)
+            } else {
+                payloadAfter = max(0, Int(scrollPresentation.overscanEndLine) - Int(scrollPresentation.visibleEndLine))
+            }
+        } else {
+            payloadAfter = max(0, Int(scrollPresentation.overscanEndLine) - Int(scrollPresentation.visibleEndLine))
+        }
+
+        let hasContentBefore: Bool
+        if let rank = windowContent?.residentAnchorRank {
+            hasContentBefore = rank > 0 || before > 0
+        } else {
+            hasContentBefore = scrollPresentation.anchorTop > 0 || scrollPresentation.anchorVisualRowOffset > 0 || before > 0
+        }
+        let hasContentAfter: Bool
+        if let wholeDocument {
+            hasContentAfter = wholeDocument.top < wholeDocument.lastTop || payloadAfter > 0
+        } else if let totalLines, totalLines > 0 {
+            hasContentAfter = scrollPresentation.visibleEndLine < totalLines || payloadAfter > 0
+        } else {
+            hasContentAfter = payloadAfter > 0
+        }
+
+        return PresentationScrollBounds(
+            payloadBefore: before,
+            payloadAfter: payloadAfter,
+            boundaryBefore: hasContentBefore ? 1 : 0,
+            boundaryAfter: hasContentAfter ? 1 : 0
+        )
+    }
+
+    /// The committed top and the last top a scroll past the end may reach, for an unwrapped pane that holds the whole document.
+    ///
+    /// An unwrapped resident store counts visible ranks, so a closed fold is one row. A windowed pane whose overscan covers the document counts lines. Other panes return nil.
+    nonisolated static func wholeDocumentScrollRange(
+        for windowContent: GUIWindowContent?,
+        scrollPresentation: GUIScrollPresentation
+    ) -> (top: Int, lastTop: Int)? {
+        if let windowContent, windowContent.rowStore.mode == .resident,
+           let rank = windowContent.residentAnchorRank, let lastTop = windowContent.residentMaxTop {
+            return (rank, lastTop)
+        }
+        guard let windowContent, let totalLines = windowContent.paneGeometry?.viewport.totalLines,
+              EditorScrollTrack.isUnwrappedResident(scrollPresentation, totalLines: totalLines) else { return nil }
+        // Count the payload's rows, as the BEAM counts visible lines: a closed fold is one row, so its hidden lines never
+        // stretch the limit. The last line of text may come to the top, or further down when the rows from it do not fit
+        // the pane (`Viewport.last_scroll_top/3`).
+        let top = CoreTextMetalRenderer.presentationOverscanBeforeRows(windowContent)
+        let count = windowContent.presentationRowCount
+        let lastLine = windowContent.windowedLastTextLineIndex ?? max(count - 1, 0)
+        let visibleRows = Int(windowContent.paneGeometry?.viewport.rows ?? 0)
+        return (top, max(lastLine, count - visibleRows, top))
+    }
+
+    package nonisolated static func presentationScrollBoundaryAvailability(
+        for windowContent: GUIWindowContent?,
+        scrollPresentation: GUIScrollPresentation?
+    ) -> (before: Int, after: Int) {
+        let bounds = presentationScrollBounds(for: windowContent, scrollPresentation: scrollPresentation)
+        return (bounds.boundaryBefore, bounds.boundaryAfter)
+    }
+
+    package nonisolated static func presentationScrollPayloadOverscanBounds(
+        for windowContent: GUIWindowContent?,
+        scrollPresentation: GUIScrollPresentation?
+    ) -> (before: Int, after: Int) {
+        let bounds = presentationScrollBounds(for: windowContent, scrollPresentation: scrollPresentation)
+        return (bounds.payloadBefore, bounds.payloadAfter)
+    }
+
+    nonisolated static func presentationPayloadVisibleRows(for windowContent: GUIWindowContent) -> Int {
+        if let geometry = windowContent.paneGeometry {
+            let textRows = Int(geometry.textRect.height)
+            if textRows > 0 { return textRows }
+            let viewportRows = Int(geometry.viewport.rows)
+            if viewportRows > 0 { return viewportRows }
+            let contentRows = Int(geometry.contentRect.height)
+            if contentRows > 0 { return contentRows }
+        }
+        return 0
+    }
+
+    nonisolated static func presentationScrollOverscanBounds(
+        for windowContent: GUIWindowContent?,
+        scrollPresentation: GUIScrollPresentation?
+    ) -> (before: Int, after: Int) {
+        presentationScrollBoundaryAvailability(for: windowContent, scrollPresentation: scrollPresentation)
+    }
+
+    package nonisolated static func smoothScrollTargetWindowId(row: Int16, col: Int16, windowGutters: [UInt16: Wire.WindowGutter]) -> UInt16? {
+        guard row >= 0, col >= 0 else { return nil }
+        let rowValue = Int(row)
+        let colValue = Int(col)
+        let rowMatches = windowGutters.values.filter { gutter in
+            let startRow = Int(gutter.contentRow)
+            let endRow = startRow + Int(gutter.contentHeight)
+            let startCol = Int(gutter.contentCol)
+            let endCol = startCol + Int(gutter.contentWidth)
+            return rowValue >= startRow && rowValue < endRow && colValue >= startCol && colValue < endCol
+        }
+        guard !rowMatches.isEmpty else { return nil }
+
+        return rowMatches
+            .max { lhs, rhs in lhs.contentCol < rhs.contentCol }?
+            .windowId
+    }
+
+    /// Discrete mouse wheel. AppKit reports a notched wheel's `scrollingDeltaY` in lines, already
+    /// scaled by the system scroll speed and wheel acceleration, and NSScrollView moves that many
+    /// lines. Minga does the same so a slow notch moves about one line and a fast spin moves many.
+    private func handleDiscreteScroll(event: NSEvent, row: Int16, col: Int16, mods: UInt8) {
+        if scrollTargetWindowId == nil {
+            trackpadGesture = nil
+        }
+        // AppKit's positive deltaY scrolls up; Minga's positive line delta scrolls down.
+        let lineDelta = -Self.discreteWheelLines(event.scrollingDeltaY)
+        if lineDelta != 0 {
+            if let windowID = smoothScrollTargetWindowId(row: row, col: col) {
+                let wire = Int16(clamping: lineDelta)
+                if encoder.send(.scrollBatch(windowID: windowID, deltaLines: wire, direction: wire > 0 ? 0 : 1)).wasAccepted {
+                    seedDiscreteScrollAnimation(row: row, col: col, lineDelta: Int(wire))
+                }
+            } else {
+                let button = lineDelta > 0 ? MOUSE_SCROLL_DOWN : MOUSE_SCROLL_UP
+                for _ in 0..<min(abs(lineDelta), Self.maxDiscreteWheelLines) {
+                    sendWheelMouse(button, row: row, col: col, mods: mods)
+                }
+            }
+        }
+        let columnDelta = Self.discreteWheelLines(event.scrollingDeltaX)
+        guard columnDelta != 0 else { return }
+        if let windowID = smoothScrollTargetWindowId(row: row, col: col) {
+            guard let content = dispatcher.committedEditorSnapshot?.content(for: windowID),
+                  let scroll = content.scrollPresentation, scroll.canPanHorizontally, !scroll.isWrapped else { return }
+            scrollHorizontalAnimator.cancel()
+            scrollAccumulator.snapHorizontal()
+            applyHorizontalWheelDelta(CGFloat(columnDelta) * cellWidth, content: content, scroll: scroll)
+        } else {
+            let button = columnDelta > 0 ? MOUSE_SCROLL_LEFT : MOUSE_SCROLL_RIGHT
+            for _ in 0..<min(abs(columnDelta), Self.maxDiscreteWheelLines) {
+                sendWheelMouse(button, row: row, col: col, mods: mods)
+            }
+        }
+    }
+
+    /// Caps the per-event fallback for surfaces that take one wheel press per line.
+    nonisolated static let maxDiscreteWheelLines = 64
+
+    /// Lines (or columns) one notched-wheel event moves, signed like the AppKit delta. A notch always
+    /// moves at least one line, so a slow fractional notch is never swallowed; larger accelerated
+    /// deltas round to the nearest whole line.
+    package nonisolated static func discreteWheelLines(_ delta: CGFloat) -> Int {
+        guard delta != 0, delta.isFinite else { return 0 }
+        let lines = max(1, Int(min(abs(delta), 32767).rounded(.toNearestOrAwayFromZero)))
+        return delta > 0 ? lines : -lines
+    }
+
+    /// How many lines of a discrete wheel event may be predicted locally in an unwrapped pane.
+    /// `before`/`after` come from `presentationScrollBoundaryAvailability`, which reports 0 or 1
+    /// (whether any content lies above or below), so the prediction is at most one line: the
+    /// first line eases on the frame the event arrives, and any further accelerated lines arrive
+    /// with the committed frame. A line into a document edge is never predicted, because the BEAM
+    /// can never commit it and the residual would park content off-grid. The scroll intent always
+    /// sends in full.
+    package nonisolated static func discreteTickPrediction(lineDelta: Int, boundaryBefore: Int, boundaryAfter: Int) -> Int {
+        if lineDelta < 0 { return -min(-lineDelta, max(boundaryBefore, 0)) }
+        if lineDelta > 0 { return min(lineDelta, max(boundaryAfter, 0)) }
+        return 0
+    }
+
+    /// AC3: eases a discrete-wheel line motion locally on the same frame it arrives instead of
+    /// teleporting at round-trip latency. The predictable lines (wrapped panes measure them with
+    /// `wrappedScrollPrediction`; unwrapped panes predict at most one) are seeded as unconfirmed
+    /// lines; the draw loop reconciles them against the committed anchor and decays the residual to
+    /// the grid. The scroll intent already sent above is unchanged.
+    private func seedDiscreteScrollAnimation(row: Int16, col: Int16, lineDelta: Int) {
+        guard scrollAnimateEnabled, !isSelectionDragActive else { return }
+        // Never fight a live trackpad gesture; discrete and precise input are mutually exclusive.
+        guard scrollTargetWindowId == nil else { return }
+        guard effectiveCellHeight > 0 else { return }
+        guard let windowId = smoothScrollTargetWindowId(row: row, col: col) else { return }
+
+        let windowContent = dispatcher.committedEditorSnapshot?.content(for: windowId)
+        if scrollSettleWindowId != windowId {
+            scrollSettleAnimator.cancel()
+            scrollSettleWindowId = nil
+            scrollPixelOffset.y = 0
+            scrollUnconfirmedLines = 0
+            scrollLastConfirmedAnchor = nil
+            scrollWrappedTurningRank = nil
+        }
+        let reachable: Int
+        if let windowContent, windowContent.scrollPresentation?.isWrapped == true {
+            guard windowContent.wrappedResidentAnchor != nil else { return }
+            reconcileUnconfirmedLines(against: windowContent)
+            reachable = wrappedScrollPrediction(lineDelta, content: windowContent)
+            guard reachable != 0 else { return }
+        } else {
+            let boundary = Self.presentationScrollBoundaryAvailability(
+                for: windowContent, scrollPresentation: windowContent?.scrollPresentation
+            )
+            reachable = Self.discreteTickPrediction(
+                lineDelta: lineDelta, boundaryBefore: boundary.before, boundaryAfter: boundary.after
+            )
+            guard reachable != 0 else { return }
+        }
+
+        // A discrete tick supersedes an elastic rebound. Clear it before seeding the settle so a
+        // rebound owned by another pane cannot be combined with this pane's presentation offset.
+        scrollElasticAnimator.cancel()
+        scrollElasticWindowId = nil
+        scrollElasticOffsetY = 0
+        scrollElasticRawDistance = 0
+
+        // Extend any in-flight settle from its current position so rapid ticks accumulate smoothly.
+        let residualNow = scrollSettleAnimator.offset()
+        scrollUnconfirmedLines += reachable
+        let residual = residualNow - CGFloat(reachable) * effectiveCellHeight
+        beginScrollSettle(windowId: windowId, residual: residual, duration: Self.scrollDiscreteTickDuration)
+    }
+
+    private func sendWheelMouse(_ button: UInt8, row: Int16, col: Int16, mods: UInt8) {
+        encoder.send(.mouse(row: row, column: col, button: button, modifiers: mods, eventType: MOUSE_PRESS, clickCount: 1))
+    }
+
+
+    package override func magnify(with event: NSEvent) {
+        // Dropped during a live resize (see mouseDown): font-size changes mid-resize
+        // would invalidate the committed grid the crop is presenting.
+        guard !inLiveResize else { return }
+        switch event.phase {
+        case .began:
+            magnifyAccumulator = 0
+        default:
+            break
+        }
+
+        magnifyAccumulator += event.magnification
+
+        while magnifyAccumulator >= magnifyStepThreshold {
+            magnifyAccumulator -= magnifyStepThreshold
+            encoder.send(.fontSizeAdjust(direction: fontSizeIncrease))
+        }
+
+        while magnifyAccumulator <= -magnifyStepThreshold {
+            magnifyAccumulator += magnifyStepThreshold
+            encoder.send(.fontSizeAdjust(direction: fontSizeDecrease))
+        }
+
+        if event.phase == .ended || event.phase == .cancelled {
+            magnifyAccumulator = 0
+        }
+    }
+}

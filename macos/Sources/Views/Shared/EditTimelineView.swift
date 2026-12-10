@@ -40,58 +40,12 @@ public struct EditTimelineView: View {
 
     @ViewBuilder private var timelineBody: some View {
         if state.visible && !state.files.isEmpty {
-            let generation = state.generation
+            let generation: UInt32 = state.generation
             // Stable widths keep count updates and appended files from moving controls. The scroll view retains the reader's position; new offers never scroll it.
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Spacing.md) {
                     ForEach(state.files) { file in
-                        Button {
-                            sendAction?(.reviewFile(generation: generation, path: file.path))
-                        } label: {
-                            HStack(spacing: Spacing.sm) {
-                                Circle()
-                                    .fill(file.isReviewing ? themeColors.accent : themeColors.editorFg.opacity(0.35))
-                                    .frame(width: 6, height: 6)
-
-                                Text("Review")
-                                    .font(Typography.font(.small, weight: .semibold))
-                                    .foregroundStyle(themeColors.accent)
-                                    .fixedSize()
-
-                                Text(file.path)
-                                    .font(Typography.font(.small, weight: .medium))
-                                    .foregroundStyle(themeColors.editorFg)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                                Text(file.hasLineCounts
-                                     ? "\(file.entryCount) +\(file.linesAdded)/-\(file.linesRemoved)"
-                                     : "\(file.entryCount) edits")
-                                    .font(Typography.font(.caption, design: .monospaced))
-                                    .foregroundStyle(themeColors.editorFg.opacity(0.65))
-                                    .lineLimit(1)
-                                    .frame(width: summaryWidth, alignment: .trailing)
-                            }
-                            .padding(.horizontal, Spacing.md)
-                            .padding(.vertical, Spacing.xs)
-                            // A narrow row shrinks each control to the visible strip so the path truncates instead of being cut off.
-                            .containerRelativeFrame(.horizontal) { length, _ in
-                                min(fileControlWidth, max(0, length - 2 * Spacing.md))
-                            }
-                            .frame(height: timelineHeight)
-                            .background(themeColors.editorFg.opacity(0.08))
-                            .clipShape(.rect(cornerRadius: Radius.sm))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(sendAction == nil || generation == 0)
-                        .accessibilityLabel("Review \(file.path)")
-                        .accessibilityValue(file.hasLineCounts
-                                            ? "\(file.entryCount) edits, \(file.linesAdded) lines added, \(file.linesRemoved) lines removed"
-                                            : "\(file.entryCount) edits, line counts unavailable")
-                        .accessibilityHint("Opens cumulative changes for this file")
-                        .help("Review cumulative changes in \(file.path)")
+                        timelineFileButton(file, generation: generation)
                     }
                 }
                 .padding(.horizontal, Spacing.md)
@@ -102,10 +56,10 @@ public struct EditTimelineView: View {
         } else if state.visible && !state.entries.isEmpty {
             HStack(spacing: 0) {
                 GeometryReader { geometry in
-                    let count = state.entries.count
-                    let generation = state.generation
-                    let width = max(0, geometry.size.width - Spacing.section)
-                    let spacing = count > 1 ? width / CGFloat(count - 1) : width / 2
+                    let count: Int = state.entries.count
+                    let generation: UInt32 = state.generation
+                    let width: CGFloat = max(0, geometry.size.width - Spacing.section)
+                    let spacing: CGFloat = count > 1 ? width / CGFloat(count - 1) : width / 2
 
                     ZStack(alignment: .leading) {
                         // Track line
@@ -116,30 +70,10 @@ public struct EditTimelineView: View {
 
                         // Markers
                         ForEach(state.entries) { entry in
-                            let x = count > 1
-                                ? Spacing.xl + spacing * CGFloat(entry.index)
-                                : Spacing.xl + width / 2
-
-                            let isActive = entry.index == state.viewingIndex
-                            let isLast = entry.index == count - 1 && state.viewingIndex == -1
-
-                            Button {
-                                sendAction?(.navigate(generation: generation, entryID: entry.entryID))
-                            } label: {
-                                Circle()
-                                    .fill(isActive || isLast
-                                        ? themeColors.accent
-                                        : themeColors.editorFg.opacity(0.5))
-                                    .frame(width: isActive || isLast ? 10 : 7,
-                                           height: isActive || isLast ? 10 : 7)
-                                    .frame(width: 20, height: 20)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(sendAction == nil || generation == 0)
-                            .accessibilityLabel("View \(entry.toolName) edit \(entry.index + 1) of \(count)")
-                            .help("\(entry.toolName) (edit \(entry.index + 1)/\(count))")
-                            .position(x: x, y: geometry.size.height / 2)
+                            timelineEntryMarker(
+                                entry, count: count, width: width, spacing: spacing,
+                                centerY: geometry.size.height / 2, generation: generation
+                            )
                         }
                     }
                 }
@@ -155,6 +89,95 @@ public struct EditTimelineView: View {
                 .frame(height: timelineHeight)
                 .background(themeColors.editorBg.opacity(0.95))
         }
+    }
+
+    @ViewBuilder
+    private func timelineFileButton(_ file: EditTimelineState.TimelineFile, generation: UInt32) -> some View {
+        let dotColor: Color = file.isReviewing ? themeColors.accent : themeColors.editorFg.opacity(0.35)
+        let summaryText: String = file.hasLineCounts
+            ? "\(file.entryCount) +\(file.linesAdded)/-\(file.linesRemoved)"
+            : "\(file.entryCount) edits"
+        let accessibilityVal: String = file.hasLineCounts
+            ? "\(file.entryCount) edits, \(file.linesAdded) lines added, \(file.linesRemoved) lines removed"
+            : "\(file.entryCount) edits, line counts unavailable"
+
+        Button {
+            sendAction?(.reviewFile(generation: generation, path: file.path))
+        } label: {
+            HStack(spacing: Spacing.sm) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+
+                Text("Review")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(themeColors.accent)
+                    .fixedSize()
+
+                Text(file.path)
+                    .font(Typography.font(.small, weight: .medium))
+                    .foregroundStyle(themeColors.editorFg)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(summaryText)
+                    .font(Typography.font(.caption, design: .monospaced))
+                    .foregroundStyle(themeColors.editorFg.opacity(0.65))
+                    .lineLimit(1)
+                    .frame(width: summaryWidth, alignment: .trailing)
+            }
+            .padding(.horizontal, Spacing.md)
+            .padding(.vertical, Spacing.xs)
+            // A narrow row shrinks each control to the visible strip so the path truncates instead of being cut off.
+            .containerRelativeFrame(.horizontal) { length, _ in
+                min(fileControlWidth, max(0, length - 2 * Spacing.md))
+            }
+            .frame(height: timelineHeight)
+            .background(themeColors.editorFg.opacity(0.08))
+            .clipShape(.rect(cornerRadius: Radius.sm))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(sendAction == nil || generation == 0)
+        .accessibilityLabel("Review \(file.path)")
+        .accessibilityValue(accessibilityVal)
+        .accessibilityHint("Opens cumulative changes for this file")
+        .help("Review cumulative changes in \(file.path)")
+    }
+
+    @ViewBuilder
+    private func timelineEntryMarker(
+        _ entry: EditTimelineState.TimelineEntry,
+        count: Int,
+        width: CGFloat,
+        spacing: CGFloat,
+        centerY: CGFloat,
+        generation: UInt32
+    ) -> some View {
+        let x: CGFloat = count > 1
+            ? Spacing.xl + spacing * CGFloat(entry.index)
+            : Spacing.xl + width / 2
+        let isActive: Bool = entry.index == state.viewingIndex
+        let isLast: Bool = entry.index == count - 1 && state.viewingIndex == -1
+        let isHighlighted: Bool = isActive || isLast
+        let dotColor: Color = isHighlighted ? themeColors.accent : themeColors.editorFg.opacity(0.5)
+        let dotSize: CGFloat = isHighlighted ? 10 : 7
+
+        Button {
+            sendAction?(.navigate(generation: generation, entryID: entry.entryID))
+        } label: {
+            Circle()
+                .fill(dotColor)
+                .frame(width: dotSize, height: dotSize)
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(sendAction == nil || generation == 0)
+        .accessibilityLabel("View \(entry.toolName) edit \(entry.index + 1) of \(count)")
+        .help("\(entry.toolName) (edit \(entry.index + 1)/\(count))")
+        .position(x: x, y: centerY)
     }
 }
 

@@ -43,7 +43,7 @@ public final class GUIState {
     }
 
     /// Stable shell-scoped input created and owned by this GUI state.
-    @ObservationIgnored public lazy private(set) var shellInput = ShellHostInput(
+    @ObservationIgnored public lazy private(set) var shellInput: ShellHostInput = ShellHostInput(
         theme: themeBacking,
         emptyStateState: emptyStateState,
         sidebarHostState: sidebarHostState,

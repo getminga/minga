@@ -51,6 +51,7 @@ runs:
         COMPILATION_CACHE_CAS_PATH = $runner_temp/swift-compiler-cas
         COMPILATION_CACHE_KEEP_CAS_DIRECTORY = YES
         COMPILATION_CACHE_LIMIT_SIZE = 4G
+        COMPILER_INDEX_STORE_ENABLE = NO
         EOF
 
     - name: Generate Xcode project

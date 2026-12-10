@@ -16,6 +16,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "conformance-pixel-evidence"
+XCODEBUILD_SETTINGS = ("CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO")
 FIXES = {
     "background": "6ab625b2c797a170f44e3ba82e535095846c94ce",
     "spacing": "966352a7c25abd239a3de80047fa29a1be22a626",
@@ -70,7 +71,7 @@ def run_test(root, label, selectors=(), action="test-without-building", derived=
     bundle = OUT / (label + "-" + str(time.time_ns()) + ".xcresult")
     command = ["xcodebuild", action, "-scheme", "MingaUnitTests", "-configuration", "Debug",
                "-derivedDataPath", str(derived or root / "macos/DerivedData"),
-               "-resultBundlePath", str(bundle), "CODE_SIGNING_ALLOWED=NO", *selectors]
+               "-resultBundlePath", str(bundle), *XCODEBUILD_SETTINGS, *selectors]
     environment = dict(os.environ, MIX_DEPS_PATH=str(ROOT / "deps"),
                        MIX_BUILD_PATH=str(root / "_build" / os.environ.get("MIX_ENV", "dev")))
     start = time.monotonic()
@@ -115,9 +116,9 @@ def mutate(root, kind):
         end = source.index("\n\n                let residentCursorline", start)
         path.write_text(source[:start] + source[end:])
         return
-    path = root / "macos/Sources/Views/Editor/EditorNSView.swift"
-    source = path.read_text()
     if kind == "spacing":
+        path = root / "macos/Sources/Views/Editor/EditorNSView+IME.swift"
+        source = path.read_text()
         # #2674's inverse in today's refactored production cursor-rect owner.
         source = replace_once(source,
             "let y = CGFloat(surface.paneGeometry.textRect.row) * effectiveCellHeight + CGFloat(cursorRow) * effectiveCellHeight - localOffset.y",
@@ -128,6 +129,8 @@ def mutate(root, kind):
         source = replace_once(source, "let row = max(0, Int(point.y / effectiveCellHeight))",
                               "let row = max(0, Int(point.y / cellHeight))")
     else:
+        path = root / "macos/Sources/Views/Editor/EditorNSView+Scroll.swift"
+        source = path.read_text()
         # #3397's inverse consumes the visible snapshot instead of this draw's captured committed echo.
         # This is not a fabricated Metal state.
         source = replace_once(source,
