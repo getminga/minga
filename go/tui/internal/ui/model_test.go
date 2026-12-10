@@ -2919,7 +2919,7 @@ func TestSemanticMouseRoutesCompletionItemZones(t *testing.T) {
 
 func TestCompletionKeepsAvailableRowsClickableInShortTerminals(t *testing.T) {
 	completion := protocol.Completion{
-		Visible: true, Generation: 11, SelectedID: "alpha", Documentation: "alpha docs",
+		Visible: true, Generation: 11, SelectedID: "alpha", Documentation: docLines("alpha docs"),
 		Items: []protocol.CompletionItem{
 			{ID: "alpha", Label: "alpha"},
 			{ID: "beta", Label: "beta"},
@@ -2961,7 +2961,7 @@ func TestCompletionKeepsAvailableRowsClickableInShortTerminals(t *testing.T) {
 			if len(packets) != 1 || !bytes.Equal(packets[0], want) {
 				t.Fatalf("rendered non-selected item click emitted %x, want %x", packets, want)
 			}
-			if committed, _ := model.completion(); committed.SelectedID != "alpha" || committed.Documentation != "alpha docs" {
+			if committed, _ := model.completion(); committed.SelectedID != "alpha" || richLines(committed.Documentation) != "alpha docs" {
 				t.Fatalf("click changed committed completion instead of emitting an intent: %+v", committed)
 			}
 		})
@@ -2971,7 +2971,7 @@ func TestCompletionKeepsAvailableRowsClickableInShortTerminals(t *testing.T) {
 func TestCompletionDocumentationClickIsContainedByAuthoredPlacement(t *testing.T) {
 	out := make(chan []byte, 16)
 	completion := protocol.Completion{
-		Visible: true, Generation: 11, SelectedID: "alpha", Documentation: "alpha docs\nsecond line",
+		Visible: true, Generation: 11, SelectedID: "alpha", Documentation: append(docLines("alpha docs"), docLines("second line")...),
 		Items: []protocol.CompletionItem{
 			{ID: "alpha", Label: "alpha"},
 			{ID: "beta", Label: "beta"},
@@ -3282,7 +3282,7 @@ func TestCompletionRendersDocumentationPreviewWhenPresent(t *testing.T) {
 		Visible:       true,
 		Selected:      0,
 		Items:         []protocol.CompletionItem{{Label: "map", Detail: "Enum.map/2"}},
-		Documentation: "Applies fun to each element of the enumerable.",
+		Documentation: docLines("Applies fun to each element of the enumerable."),
 	}
 
 	view := ansi.Strip(strings.Join(model.renderCompletion(completion, 60, 8), "\n"))
@@ -3299,7 +3299,7 @@ func TestCompletionWithoutDocumentationRendersNoPreviewPane(t *testing.T) {
 	withDoc := model.renderCompletion(protocol.Completion{
 		Visible:       true,
 		Items:         []protocol.CompletionItem{{Label: "map", Detail: "Enum.map/2"}},
-		Documentation: "Applies fun.",
+		Documentation: docLines("Applies fun."),
 	}, 60, 8)
 	withoutDoc := model.renderCompletion(protocol.Completion{
 		Visible: true,
@@ -4029,7 +4029,7 @@ func TestCompletionTwoIndexRenderingSplit(t *testing.T) {
 	model.activePalette = paletteFromTheme(testThemeCommand().Chrome.Theme)
 	model.themeApplied = true
 	items := []protocol.CompletionItem{{ID: "foo", Kind: 1, Label: "foo"}, {ID: "bar", Kind: 1, Label: "bar"}, {ID: "baz", Kind: 1, Label: "baz"}}
-	model.chrome[generated.OPGuiCompletion] = protocol.ChromePayload{Opcode: generated.OPGuiCompletion, Complete: protocol.Completion{Visible: true, Generation: 7, Selected: 0, SelectedID: "foo", Items: items, Documentation: "foo docs"}}
+	model.chrome[generated.OPGuiCompletion] = protocol.ChromePayload{Opcode: generated.OPGuiCompletion, Complete: protocol.Completion{Visible: true, Generation: 7, Selected: 0, SelectedID: "foo", Items: items, Documentation: docLines("foo docs")}}
 	model.localPresentation.setIdentityPreview(presentationCompletion, presentationIdentity{generation: 7, itemID: "baz"})
 
 	lines := model.renderCompletion(model.chrome[generated.OPGuiCompletion].Complete, 80, 6)
@@ -4313,4 +4313,18 @@ func TestHoverFooterShowsAccentLabelsWithDimmedShortcuts(t *testing.T) {
 	if got := ansi.Strip(narrow); got != "Open conversation ↩" {
 		t.Fatalf("narrow footer = %q, want only the item that fits whole", got)
 	}
+}
+
+func docLines(text string) []protocol.RichLine {
+	return []protocol.RichLine{{Segments: []protocol.RichSegment{{Text: text}}}}
+}
+
+func richLines(lines []protocol.RichLine) string {
+	var out []string
+	for _, line := range lines {
+		for _, segment := range line.Segments {
+			out = append(out, segment.Text)
+		}
+	}
+	return strings.Join(out, "\n")
 }

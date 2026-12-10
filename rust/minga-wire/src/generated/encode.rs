@@ -2470,10 +2470,6 @@ pub fn encode_gui_completion(value: &GuiCompletion, out: &mut Vec<u8>) -> Result
             Ok(()) => {}
             Err(e) => return Err(e),
         }
-        match write_string16(out, &value.documentation) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
         match write_string8(out, &value.selected_item_id) {
             Ok(()) => {}
             Err(e) => return Err(e),

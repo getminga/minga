@@ -11,6 +11,7 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   File-tree or LSP failures retain their existing domain reporting policy.
   """
 
+  alias MingaEditor.Handlers.Notifications
   alias MingaEditor.BufferFileIdentity
   alias MingaEditor.Extension.EventWorkflow
   alias MingaEditor.Extension.GitDiff
@@ -62,12 +63,14 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   def handle(
         state,
         {:minga_event, :buffer_saved,
-         %Minga.Events.BufferEvent{buffer: buf, author: author} = event}
+         %Minga.Events.BufferEvent{buffer: buf, author: author, path: path} = event}
       ) do
     state =
       if BufferRegistry.buffer_tracked?(state, buf),
         do: MessageLog.record_save(state, event),
         else: state
+
+    state = if author == :you, do: Notifications.offer_config_reload(state, path), else: state
 
     handle_buffer_saved(state, buf, author)
   end

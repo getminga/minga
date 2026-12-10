@@ -49,7 +49,7 @@ struct CompletionOverlayViewTests {
                 Wire.CompletionItem(kind: 1, label: "def", detail: "keyword"),
                 Wire.CompletionItem(kind: 2, label: "defmodule", detail: "keyword"),
             ],
-            documentation: ""
+            documentation: []
         )
 
         let sut = CompletionOverlay(
@@ -72,14 +72,14 @@ struct CompletionOverlayViewTests {
         state.update(
             visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 0,
             rawItems: [Wire.CompletionItem(kind: 1, label: "def", detail: "keyword")],
-            documentation: "Applies fun to each element."
+            documentation: docLines("Applies fun to each element.")
         )
 
         let sut = CompletionOverlay(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
-        let texts = try sut.inspect().findAll(ViewInspectorQuery.text)
-        let strings = texts.compactMap { try? $0.string() }
-        #expect(strings.contains("Applies fun to each element."))
+        // Documentation draws in a native text view, so read what that view is handed.
+        let pane = try sut.inspect().find(HoverSelectableDocument.self).actualView()
+        #expect(pane.document(foreground: .labelColor).text.string.contains("Applies fun to each element."))
     }
 
     @Test("Items without documentation render no preview pane")
@@ -88,7 +88,7 @@ struct CompletionOverlayViewTests {
         state.update(
             visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 0,
             rawItems: [Wire.CompletionItem(kind: 1, label: "def", detail: "keyword")],
-            documentation: ""
+            documentation: []
         )
 
         let sut = CompletionOverlay(state: state, sendAction: nil)
@@ -109,7 +109,7 @@ struct CompletionOverlayViewTests {
                 Wire.CompletionItem(kind: 1, label: "def", detail: "keyword", id: "def"),
                 Wire.CompletionItem(kind: 2, label: "defmodule", detail: "module", id: "defmodule"),
             ],
-            documentation: "", generation: 7
+            documentation: [], generation: 7
         )
         let recorder = LocalActionRecorder<CompletionOverlay.Action>()
         let sut = CompletionOverlay(state: state, sendAction: recorder.handler)
@@ -128,7 +128,7 @@ struct CompletionOverlayViewTests {
         state.update(
             visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 0,
             rawItems: [Wire.CompletionItem(kind: 1, label: "original", detail: "function", id: "original")],
-            documentation: ""
+            documentation: []
         )
         let recorder = LocalActionRecorder<CompletionOverlay.Action>()
         let sut = CompletionOverlay(state: state, sendAction: recorder.handler)
@@ -138,7 +138,7 @@ struct CompletionOverlayViewTests {
         state.update(
             visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 0,
             rawItems: [Wire.CompletionItem(kind: 2, label: "replacement", detail: "module", id: "replacement")],
-            documentation: ""
+            documentation: []
         )
         try retained.tap()
 
@@ -151,7 +151,7 @@ struct CompletionOverlayViewTests {
         let item = Wire.CompletionItem(kind: 1, label: "same label", detail: "same detail", id: "stable-item")
         state.update(
             visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 0,
-            rawItems: [item], documentation: "", generation: 9
+            rawItems: [item], documentation: [], generation: 9
         )
         let recorder = LocalActionRecorder<CompletionOverlay.Action>()
         let sut = CompletionOverlay(state: state, sendAction: recorder.handler)
@@ -160,7 +160,7 @@ struct CompletionOverlayViewTests {
 
         state.update(
             visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 0,
-            rawItems: [item], documentation: "", generation: 9
+            rawItems: [item], documentation: [], generation: 9
         )
         try retained.tap()
 

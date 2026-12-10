@@ -25,7 +25,7 @@ func decodeCompletion(payload []byte) (Completion, string, int) {
 	return Completion{
 		Visible: fields.Visible != 0, Generation: fields.Generation,
 		Row: fields.CursorRow, Col: fields.CursorCol, Selected: fields.SelectedOffset,
-		SelectedID: fields.SelectedItemID, Items: items, Documentation: fields.Documentation,
+		SelectedID: fields.SelectedItemID, Items: items,
 		Total: fields.TotalCount, Matched: fields.MatchedCount, Incomplete: fields.Incomplete != 0,
 	}, stringsJoin(labels, "  "), offset
 }
@@ -262,10 +262,18 @@ func decodeHoverPopup(payload []byte) (HoverPopup, string, int) {
 		Focused:      payload[6] != 0,
 		ScrollOffset: u16(payload, 7),
 	}
-	count := int(u16(payload, 9))
-	offset := 11
-	hover.Lines = make([]RichLine, 0, count)
-	summary := make([]string, 0, count)
+	lines, offset := decodeRichLines(payload, 11, int(u16(payload, 9)))
+	hover.Lines = lines
+	summary := make([]string, 0, len(lines))
+	for _, line := range lines {
+		summary = append(summary, richLineText(line))
+	}
+	return hover, stringsJoin(summary, "  "), offset
+}
+
+// decodeRichLines reads count styled documentation lines, stopping at the first truncated one.
+func decodeRichLines(payload []byte, offset, count int) ([]RichLine, int) {
+	lines := make([]RichLine, 0, count)
 	for i := 0; i < count && len(payload) >= offset+3; i++ {
 		kind := payload[offset]
 		offset++
@@ -276,11 +284,10 @@ func decodeHoverPopup(payload []byte) (HoverPopup, string, int) {
 			break
 		}
 		line.LineType = kind
-		hover.Lines = append(hover.Lines, line)
-		summary = append(summary, richLineText(line))
+		lines = append(lines, line)
 		offset = next
 	}
-	return hover, stringsJoin(summary, "  "), offset
+	return lines, offset
 }
 
 func decodeHoverAction(payload []byte) (HoverAction, string, int) {

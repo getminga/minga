@@ -147,7 +147,7 @@ func chromeFrameScenarios() []chromeFrameScenario {
 			return one(m.renderMinibuffer(protocol.Minibuffer{Visible: true, Prompt: ":", Input: "write", Context: "E32: No file name"}))
 		}},
 		{"completion", func(m Model) []string {
-			completion := protocol.Completion{Visible: true, Items: []protocol.CompletionItem{{Label: "fmt.Println", Detail: "func(a ...any)"}, {Label: "fmt.Printf", Detail: "func(format string, a ...any)"}}, Documentation: "Println formats using the default formats for its operands and writes to standard output."}
+			completion := protocol.Completion{Visible: true, Items: []protocol.CompletionItem{{Label: "fmt.Println", Detail: "func(a ...any)"}, {Label: "fmt.Printf", Detail: "func(format string, a ...any)"}}, Documentation: docLines("Println formats using the default formats for its operands and writes to standard output.")}
 			return m.renderCompletion(completion, 60, 10)
 		}},
 		{"which_key", func(m Model) []string {

@@ -598,6 +598,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   defp encode_component(value, encoder, cmds, caches) do
     case encoder.encode(value, caches) do
       {nil, caches} -> {cmds, caches}
+      {new_cmds, caches} when is_list(new_cmds) -> {Enum.reverse(new_cmds, cmds), caches}
       {cmd, caches} -> {[cmd | cmds], caches}
     end
   end

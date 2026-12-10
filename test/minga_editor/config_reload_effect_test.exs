@@ -69,6 +69,33 @@ defmodule MingaEditor.ConfigReloadEffectTest do
     refute EffectScheduler.active?(final_state.effect_scheduler, ConfigReloadEffect)
   end
 
+  test "a reload that resets options puts the native frontend's defaults back" do
+    options = start_supervised!({Minga.Config.Options, name: nil}, id: :reload_gui_options)
+    ctx = start_editor("scratch")
+
+    reset_options = fn state ->
+      :ok = Minga.Config.Options.reset(options)
+      {:ok, state}
+    end
+
+    Call.replace_state(ctx.editor, fn state ->
+      frontend = %{
+        state.frontend
+        | capabilities: %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui}
+      }
+
+      interaction = %{state.interaction | options_server: options}
+
+      BufferManagement.reload_config(
+        %{state | frontend: frontend, interaction: interaction},
+        reset_options
+      )
+    end)
+
+    assert Minga.Config.Options.get(options, :line_spacing) == 1.2
+    assert Minga.Config.Options.get(options, :line_numbers) == :absolute
+  end
+
   test "completion applies to current Editor state without losing intervening state or notices" do
     ctx = start_editor("scratch")
     test_pid = self()

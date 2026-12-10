@@ -4,6 +4,22 @@ defmodule Minga.Config.CompletionTest do
   alias Minga.Config.Completion, as: ConfigCompletion
   alias Minga.Config.Options
 
+  describe "option value documentation" do
+    test "every value of every option explains itself" do
+      for {name, _type, _default, _description} <- Options.option_specs(),
+          item <- ConfigCompletion.option_value_items(name) do
+        assert item.documentation != "", "no documentation for #{inspect(name)} #{item.label}"
+      end
+    end
+
+    test "values with different effects get different text" do
+      docs = Enum.map(ConfigCompletion.option_value_items(:mcp_server), & &1.documentation)
+
+      assert docs == Enum.uniq(docs)
+      assert Enum.any?(docs, &(&1 =~ "No external tool can connect"))
+    end
+  end
+
   describe "option_name_items/0" do
     test "returns items for all valid option names" do
       items = ConfigCompletion.option_name_items()
@@ -109,12 +125,13 @@ defmodule Minga.Config.CompletionTest do
       assert items != []
     end
 
-    test "returns empty list for string options" do
-      assert ConfigCompletion.option_value_items(:font_family) == []
-    end
+    test "an option without fixed choices offers its default, with the option's description" do
+      assert [item] = ConfigCompletion.option_value_items(:tab_width)
+      assert item.insert_text == "2"
+      assert item.detail == "(default)"
+      assert item.documentation =~ "Number of spaces per tab stop"
 
-    test "returns empty list for integer options" do
-      assert ConfigCompletion.option_value_items(:tab_width) == []
+      assert [%{insert_text: ~s("Menlo")}] = ConfigCompletion.option_value_items(:font_family)
     end
 
     test "returns native provider values for agent_provider" do

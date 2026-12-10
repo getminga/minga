@@ -22,7 +22,7 @@ public struct CompletionItem: Identifiable {
 
 /// Complete presentation value for one visible completion popup.
 public struct CompletionContent {
-    fileprivate init(presentationRevision: UInt64, generation: UInt32, anchorRow: Int, anchorCol: Int, selectedItemID: String, previewSelectedItemID: String? = nil, items: [CompletionItem], documentation: String, totalCount: UInt32, matchedCount: UInt32, incomplete: Bool) {
+    fileprivate init(presentationRevision: UInt64, generation: UInt32, anchorRow: Int, anchorCol: Int, selectedItemID: String, previewSelectedItemID: String? = nil, items: [CompletionItem], documentation: [HoverLine], totalCount: UInt32, matchedCount: UInt32, incomplete: Bool) {
         self.presentationRevision = presentationRevision
         self.generation = generation
         self.anchorRow = anchorRow
@@ -44,7 +44,7 @@ public struct CompletionContent {
     public fileprivate(set) var previewSelectedItemID: String?
     public let items: [CompletionItem]
     /// Documentation preview for the selected item.
-    public let documentation: String
+    public let documentation: [HoverLine]
     public let totalCount: UInt32
     public let matchedCount: UInt32
     public let incomplete: Bool
@@ -81,7 +81,7 @@ public final class CompletionState {
     public private(set) var content: CompletionContent?
     public private(set) var presentationRevision: UInt64 = 0
 
-    public func update(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String = "", rawItems: [Wire.CompletionItem], documentation: String, totalCount: UInt32 = 0, matchedCount: UInt32 = 0, incomplete: Bool = false, generation: UInt32 = 0) {
+    public func update(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String = "", rawItems: [Wire.CompletionItem], documentation: [Wire.HoverLine], totalCount: UInt32 = 0, matchedCount: UInt32 = 0, incomplete: Bool = false, generation: UInt32 = 0) {
         guard visible else {
             hide()
             return
@@ -99,12 +99,12 @@ public final class CompletionState {
             generation: generation,
             anchorRow: Int(anchorRow), anchorCol: Int(anchorCol),
             selectedItemID: resolvedSelectedID, previewSelectedItemID: retainedPreviewID,
-            items: items, documentation: documentation,
+            items: items, documentation: HoverLine.lines(from: documentation),
             totalCount: totalCount, matchedCount: matchedCount, incomplete: incomplete
         )
     }
 
-    public func updateSelection(generation: UInt32, selectedItemID: String, documentation: String) {
+    public func updateSelection(generation: UInt32, selectedItemID: String, documentation: [Wire.HoverLine]) {
         guard var content, content.generation == generation,
               content.items.contains(where: { $0.id == selectedItemID }) else {
             localPresentationStore.discard(.completion)
@@ -119,7 +119,7 @@ public final class CompletionState {
             selectedItemID: selectedItemID,
             previewSelectedItemID: effectiveID == selectedItemID ? nil : effectiveID,
             items: content.items,
-            documentation: documentation,
+            documentation: HoverLine.lines(from: documentation),
             totalCount: content.totalCount,
             matchedCount: content.matchedCount,
             incomplete: content.incomplete

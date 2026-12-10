@@ -2009,7 +2009,6 @@ defmodule Minga.Protocol.Encode do
           (fn value -> validate_uint!(command, [:cursor_col | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :cursor_col)),
           (fn value -> validate_uint!(command, [:selected_offset | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :selected_offset)),
           (fn items -> count = Enum.count(items); validate_uint!(command, [:items | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_completion_item(value, command, [index | [:items | path]]) end)] end).(Map.fetch!(model, :items)),
-          (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:documentation | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :documentation)),
           (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:selected_item_id | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :selected_item_id)),
           (fn value -> validate_uint!(command, [:total_count | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :total_count)),
           (fn value -> validate_uint!(command, [:matched_count | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :matched_count)),

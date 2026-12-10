@@ -907,11 +907,11 @@ struct CommandDispatcherRoutingTests {
         let (dispatcher, gui) = makeDispatcher()
         let items = [Wire.CompletionItem(kind: 1, label: "def", detail: "keyword")]
         dispatcher.applyForTesting(.guiCompletion(visible: true, anchorRow: 5, anchorCol: 10,
-                                            selectedIndex: 0, items: items, documentation: "Defines a function."))
+                                            selectedIndex: 0, items: items, documentation: docLines("Defines a function.")))
 
         #expect(gui.completionState.content?.items.count == 1)
         #expect(gui.completionState.content?.anchorRow == 5)
-        #expect(gui.completionState.content?.documentation == "Defines a function.")
+        #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["Defines a function."])
     }
 
     @Test("guiCompletion hidden clears completionState")
@@ -920,9 +920,9 @@ struct CommandDispatcherRoutingTests {
         // Show then hide
         let items = [Wire.CompletionItem(kind: 1, label: "def", detail: "keyword")]
         dispatcher.applyForTesting(.guiCompletion(visible: true, anchorRow: 5, anchorCol: 10,
-                                            selectedIndex: 0, items: items, documentation: "doc"))
+                                            selectedIndex: 0, items: items, documentation: docLines("doc")))
         dispatcher.applyForTesting(.guiCompletion(visible: false, anchorRow: 0, anchorCol: 0,
-                                            selectedIndex: 0, items: [], documentation: ""))
+                                            selectedIndex: 0, items: [], documentation: []))
 
         #expect(gui.completionState.content == nil)
     }
@@ -936,21 +936,21 @@ struct CommandDispatcherRoutingTests {
                 Wire.CompletionItem(kind: 1, label: "old", detail: ""),
                 Wire.CompletionItem(kind: 1, label: "old second", detail: ""),
             ],
-            documentation: "old docs"
+            documentation: docLines("old docs")
         ))
         #expect(gui.completionState.previewNavigation(delta: 1))
 
         dispatcher.applyForTesting(.guiCompletion(
             visible: true, anchorRow: 7, anchorCol: 8, selectedIndex: 0,
             items: [Wire.CompletionItem(kind: 2, label: "replacement", detail: "")],
-            documentation: "replacement docs"
+            documentation: docLines("replacement docs")
         ))
 
         #expect(gui.completionState.content?.items.map(\.label) == ["replacement"])
         #expect(gui.completionState.content?.previewSelectedIndex == nil)
-        #expect(gui.completionState.content?.documentation == "replacement docs")
+        #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["replacement docs"])
 
-        dispatcher.applyForTesting(.guiCompletion(visible: false, anchorRow: 0, anchorCol: 0, selectedIndex: 0, items: [], documentation: ""))
+        dispatcher.applyForTesting(.guiCompletion(visible: false, anchorRow: 0, anchorCol: 0, selectedIndex: 0, items: [], documentation: []))
         #expect(gui.completionState.content == nil)
     }
 
@@ -1865,7 +1865,7 @@ struct CommandDispatcherRoutingTests {
         dispatcher.dispatch(.guiCompletion(
             visible: true, anchorRow: 2, anchorCol: 3, selectedIndex: 0,
             items: [Wire.CompletionItem(kind: 1, label: "last good", detail: "")],
-            documentation: "published"
+            documentation: docLines("published")
         ))
         dispatcher.dispatch(.guiHoverPopup(
             visible: true, anchorRow: 4, anchorCol: 5, focused: false,
@@ -1883,7 +1883,7 @@ struct CommandDispatcherRoutingTests {
         dispatcher.dispatch(.guiCompletion(
             visible: true, anchorRow: 9, anchorCol: 10, selectedIndex: 0,
             items: [Wire.CompletionItem(kind: 2, label: "rejected", detail: "")],
-            documentation: "must not publish"
+            documentation: docLines("must not publish")
         ))
         dispatcher.dispatch(.guiHoverAction(.init(id: 31, showsActions: false, openLabel: "Rejected action")))
         dispatcher.dispatch(.guiHoverPopup(
@@ -1901,7 +1901,7 @@ struct CommandDispatcherRoutingTests {
             reason: .missingFontResource(fontId: 7)
         ))
         #expect(gui.completionState.content?.items.first?.label == "last good")
-        #expect(gui.completionState.content?.documentation == "published")
+        #expect(gui.completionState.content?.documentation.map { $0.segments.map(\.text).joined() } == ["published"])
         #expect(gui.completionState.content?.anchorRow == 2)
         #expect(gui.hoverPopupState.content?.lines.first?.segments.first?.text == "last good hover")
         #expect(gui.hoverPopupState.content?.offer == .init(id: 30, showsActions: true, openLabel: "Open last good"))
@@ -4104,7 +4104,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.dispatch(.guiCompletion(
             visible: true, anchorRow: 3, anchorCol: 4, selectedIndex: 0,
             items: [Wire.CompletionItem(kind: 1, label: "commit", detail: "state")],
-            documentation: "installed after the resource domain"
+            documentation: docLines("installed after the resource domain")
         ))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 

@@ -29,6 +29,81 @@ defmodule Minga.Config.Completion do
           raw: nil
         }
 
+  @log_level_docs %{
+    default: "Follow :log_level.",
+    debug: "Everything, including troubleshooting detail.",
+    info: "Normal activity, warnings and errors.",
+    warning: "Warnings and errors only.",
+    error: "Errors only.",
+    none: "Log nothing."
+  }
+
+  # What choosing each value does. A value that needs no explanation shows the option's own description.
+  @value_docs %{
+    editing_model: %{
+      vim: "Modal editing with Normal, Insert and Visual modes.",
+      cua: "Desktop shortcuts. Typing always inserts text, and holding Space reaches the leader."
+    },
+    space_leader: %{
+      chord: "Hold Space and press a key to reach the leader, even where Space types text.",
+      off: "No hold chord. Vim still has the leader in Normal mode; CUA has no leader key."
+    },
+    line_numbers: %{
+      hybrid: "The file line number on the cursor line, distances on the others.",
+      absolute: "Each line's number in the file.",
+      relative: "Each line's distance from the cursor.",
+      none: "No line numbers."
+    },
+    clipboard: %{
+      unnamedplus: "Yanks and deletes go to the system clipboard, and paste reads it.",
+      unnamed: "Behaves the same as :unnamedplus.",
+      none: "Keep registers separate from the system clipboard."
+    },
+    agent_provider: %{
+      auto: "Let Minga choose the agent backend.",
+      native: "Always use Minga's built-in backend."
+    },
+    agent_tool_approval: %{
+      destructive: "Ask before the tools in :agent_destructive_tools; run the rest.",
+      all: "Ask before every tool call.",
+      none: "Run tools without asking. Changing the working root still asks."
+    },
+    agent_notify_terminal: %{
+      off: "No terminal alert.",
+      bell: "Ring the terminal bell.",
+      desktop: "Send a desktop notification where the terminal supports it.",
+      bell_and_desktop: "Ring the bell and send a desktop notification."
+    },
+    quit_last_tab: %{
+      quit: ":q on the last tab quits Minga.",
+      empty_state: ":q on the last tab closes it and shows the launchpad."
+    },
+    whichkey_layout: %{
+      bottom: "Show key hints along the bottom of the window.",
+      float: "Show key hints in a centered floating window."
+    },
+    mcp_server: %{
+      off: "No external tool can connect.",
+      read_only:
+        "Tools can read editor context, diagnostics and messages, and jump to a location.",
+      sessions: "Everything in :read_only, plus running Minga agent sessions."
+    },
+    remote_auto_upgrade: %{
+      prompt: "Notify once per version pair, with an action to upgrade.",
+      when_idle: "Upgrade a lagging host automatically once it has no active tasks.",
+      off: "No upgrade prompts or automatic upgrades."
+    },
+    log_level: @log_level_docs,
+    log_level_render: @log_level_docs,
+    log_level_lsp: @log_level_docs,
+    log_level_agent: @log_level_docs,
+    log_level_editor: @log_level_docs,
+    log_level_config: @log_level_docs,
+    log_level_port: @log_level_docs,
+    log_level_distribution: @log_level_docs,
+    log_level_ext: @log_level_docs
+  }
+
   @doc """
   Returns completion items for all config option names.
 
@@ -60,8 +135,7 @@ defmodule Minga.Config.Completion do
   @doc """
   Returns completion items for valid values of the given option.
 
-  Returns a non-empty list for enum types, booleans, and theme options.
-  Returns `[]` for types without enumerable values (strings, integers).
+  Enum, boolean and theme options list their choices. Any other option (strings, numbers, lists) offers its default, so the value position always shows what the option does. Returns `[]` for an unknown option.
   """
   @spec option_value_items(Options.option_name()) :: [item()]
   def option_value_items(option_name) when is_atom(option_name) do
@@ -78,7 +152,7 @@ defmodule Minga.Config.Completion do
             insert_text: ":#{val_str}",
             filter_text: val_str,
             detail: if(is_default, do: "(default)", else: ""),
-            documentation: "",
+            documentation: value_documentation(option_name, val),
             sort_text: val_str,
             text_edit: nil,
             raw: nil
@@ -98,7 +172,7 @@ defmodule Minga.Config.Completion do
             insert_text: val_str,
             filter_text: val_str,
             detail: if(is_default, do: "(default)", else: ""),
-            documentation: "",
+            documentation: value_documentation(option_name, val),
             sort_text: val_str,
             text_edit: nil,
             raw: nil
@@ -119,15 +193,18 @@ defmodule Minga.Config.Completion do
             insert_text: ":#{theme_str}",
             filter_text: theme_str,
             detail: if(is_default, do: "(default)", else: ""),
-            documentation: "",
+            documentation: value_documentation(option_name, theme),
             sort_text: theme_str,
             text_edit: nil,
             raw: nil
           }
         end)
 
-      _ ->
+      nil ->
         []
+
+      _open_ended ->
+        [default_value_item(option_name)]
     end
   end
 
@@ -165,6 +242,27 @@ defmodule Minga.Config.Completion do
   end
 
   # ── Private helpers ─────────────────────────────────────────────────────────
+
+  @spec default_value_item(Options.option_name()) :: item()
+  defp default_value_item(option_name) do
+    literal = inspect(Options.default(option_name), limit: :infinity, printable_limit: :infinity)
+
+    %{
+      label: literal,
+      kind: :value,
+      insert_text: literal,
+      filter_text: literal,
+      detail: "(default)",
+      documentation: Options.describe(option_name).description,
+      sort_text: literal,
+      text_edit: nil,
+      raw: nil
+    }
+  end
+
+  @spec value_documentation(Options.option_name(), atom() | boolean()) :: String.t()
+  defp value_documentation(option_name, value),
+    do: get_in(@value_docs, [option_name, value]) || Options.describe(option_name).description
 
   @spec format_type(Options.type_descriptor()) :: String.t()
   defp format_type(:pos_integer), do: "positive integer"

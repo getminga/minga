@@ -4232,7 +4232,6 @@ pub fn decode_gui_completion(cursor: &mut Cursor<'_>) -> Result<GuiCompletion, E
     let mut f_cursor_col: u16 = 0;
     let mut f_selected_offset: u16 = 0;
     let mut f_items: Vec<CompletionItem> = Vec::new();
-    let mut f_documentation: Vec<u8> = Vec::new();
     let mut f_selected_item_id: Vec<u8> = Vec::new();
     let mut f_total_count: u32 = 0;
     let mut f_matched_count: u32 = 0;
@@ -4252,10 +4251,6 @@ pub fn decode_gui_completion(cursor: &mut Cursor<'_>) -> Result<GuiCompletion, E
             Err(e) => return Err(e),
         };
         f_items = match read_array_u16_completion_item(cursor) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        f_documentation = match cursor.read_string16() {
             Ok(v) => v,
             Err(e) => return Err(e),
         };
@@ -4286,7 +4281,6 @@ pub fn decode_gui_completion(cursor: &mut Cursor<'_>) -> Result<GuiCompletion, E
         cursor_col: f_cursor_col,
         selected_offset: f_selected_offset,
         items: f_items,
-        documentation: f_documentation,
         selected_item_id: f_selected_item_id,
         total_count: f_total_count,
         matched_count: f_matched_count,

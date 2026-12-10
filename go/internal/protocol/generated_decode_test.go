@@ -57,7 +57,6 @@ func TestDecodeGuiCompletionFieldsWithItems(t *testing.T) {
 	bytes = append(bytes, 1)
 	bytes = appendWireU16(bytes, 0)
 	bytes = appendWireU16(bytes, 3)
-	bytes = appendWireString16(bytes, "doc")
 	bytes = appendWireString8(bytes, "stable-id")
 	bytes = appendWireU32(bytes, 120)
 	bytes = appendWireU32(bytes, 42)
@@ -78,9 +77,6 @@ func TestDecodeGuiCompletionFieldsWithItems(t *testing.T) {
 	}
 	if f.Items[0].ID != "stable-id" || f.Items[0].Source != "lsp:elixir" || !reflect.DeepEqual(f.Items[0].MatchRanges, []generated.CompletionMatchRange{{Start: 0, Length: 3}}) {
 		t.Fatalf("item metadata mismatch: %+v", f.Items[0])
-	}
-	if f.Documentation != "doc" {
-		t.Fatalf("documentation = %q, want \"doc\"", f.Documentation)
 	}
 	if f.SelectedItemID != "stable-id" || f.TotalCount != 120 || f.MatchedCount != 42 || f.Incomplete != 1 || f.Generation != 7 {
 		t.Fatalf("snapshot metadata mismatch: %+v", f)

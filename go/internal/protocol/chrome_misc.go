@@ -23,7 +23,7 @@ type FileTreeSelection struct {
 type CompletionSelection struct {
 	Generation    uint32
 	SelectedID    string
-	Documentation string
+	Documentation []RichLine
 }
 
 type PickerSelection struct {
@@ -92,12 +92,27 @@ func decodeCompletionSelection(payload []byte) (CompletionSelection, string, int
 	if !ok {
 		return CompletionSelection{}, "", size
 	}
-	documentation, _, ok := readString16(payload, offset)
-	if !ok {
+	if size < offset+2 || len(payload) < size {
 		return CompletionSelection{}, "", size
 	}
+	length := int(u16(payload, offset))
+	offset += 2
+	if offset+length != size {
+		return CompletionSelection{}, "", size
+	}
+	// An empty field means the item has no documentation.
+	if length > 0 {
+		if length < 2 {
+			return CompletionSelection{}, "", size
+		}
+		count := int(u16(payload, offset))
+		documentation, end := decodeRichLines(payload[:size], offset+2, count)
+		if len(documentation) != count || end != size {
+			return CompletionSelection{}, "", size
+		}
+		selection.Documentation = documentation
+	}
 	selection.SelectedID = selected
-	selection.Documentation = documentation
 	return selection, selected, size
 }
 

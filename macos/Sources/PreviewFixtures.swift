@@ -201,7 +201,7 @@ public enum PreviewFixtures {
     }
 
     public static func populateCompletion(_ state: CompletionState) {
-        state.update(visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 1, rawItems: completionItems(), documentation: "")
+        state.update(visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 1, rawItems: completionItems(), documentation: [])
     }
 
     public static func populateAgentChat(_ state: AgentChatState) {

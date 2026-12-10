@@ -1403,7 +1403,20 @@ defmodule Minga.Integration.GUIProtocolTest do
         cursor_col: 0,
         selected_offset: selected_offset,
         selected_item_id: "def-id",
-        documentation: "Defines a function.",
+        documentation: [
+          %Minga.RenderModel.UI.HoverPopup.Line{
+            line_type: :text,
+            segments: [
+              %Minga.RenderModel.UI.HoverPopup.Segment{text: "Defines a function.", style: :plain}
+            ]
+          },
+          %Minga.RenderModel.UI.HoverPopup.Line{
+            line_type: :code,
+            segments: [
+              %Minga.RenderModel.UI.HoverPopup.Segment{text: "def name, do: :ok", style: :code}
+            ]
+          }
+        ],
         total_count: 12,
         matched_count: 2,
         incomplete?: true,
@@ -1435,11 +1448,18 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert first["id"] == "def-id"
       assert first["source"] == "elixir-ls"
       assert first["match_ranges"] == [%{"start" => 0, "length" => 3}]
-      assert decoded["documentation"] == "Defines a function."
       assert decoded["total_count"] == 12
       assert decoded["matched_count"] == 2
       assert decoded["incomplete"] == true
       assert decoded["generation"] == 42
+
+      selection = CompletionEncoder.encode_selection_command(model)
+
+      assert %{
+               "generation" => 42,
+               "selected_item_id" => "def-id",
+               "documentation" => ["Defines a function.", "def name, do: :ok"]
+             } = round_trip(harness, selection, "gui_completion_selection")
     end
   end
 

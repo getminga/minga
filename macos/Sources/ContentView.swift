@@ -233,7 +233,7 @@ private struct EditorOverlayHost<ExtensionContent: View>: View {
         ZStack(alignment: .topLeading) {
             if let content = input.signatureHelpState.content {
                 GeometryReader { viewport in
-                    anchoredOverlay(row: content.anchorRow, col: content.anchorCol, preferredSide: .above, maxHeight: 220, viewportSize: viewport.size) { placement in
+                    anchoredOverlay(row: content.anchorRow, col: content.anchorCol, preferredSide: .above, maxHeight: 220, viewportSize: viewport.size, anchorCellHeight: geometry.actMenuGridCellSize?.height) { placement in
                         if placement.maxHeight > 0 {
                             SignatureHelpOverlay(state: input.signatureHelpState)
                                 .frame(maxWidth: max(0, viewport.size.width - Spacing.md), alignment: .leading)
@@ -260,7 +260,7 @@ private struct EditorOverlayHost<ExtensionContent: View>: View {
             }
 
             if let content = input.completionState.content {
-                anchoredOverlay(row: content.anchorRow, col: content.anchorCol, preferredSide: .below, maxHeight: 420, gap: 2) { _ in
+                anchoredOverlay(row: content.anchorRow, col: content.anchorCol, preferredSide: .below, maxHeight: 420, gap: 2, anchorCellHeight: geometry.actMenuGridCellSize?.height) { _ in
                     CompletionOverlay(state: input.completionState, sendAction: translatedAction { action in
                         switch action {
                         case .select(let generation, let itemID): .selectCompletion(generation: generation, itemID: itemID)
@@ -392,14 +392,15 @@ private struct AnchoredEditorOverlay<Content: View>: View {
         let placement = placement
         content(placement)
             .environment(\.anchoredOverlayContext, AnchoredOverlayContext(side: placement.side, maxHeight: placement.maxHeight))
-            .frame(maxHeight: placement.maxHeight, alignment: .topLeading)
             .background(
+                // Measured before the frame below, which would stretch a short popup to the maximum height and misplace it.
                 GeometryReader { geo in
                     Color.clear
                         .preference(key: AnchoredOverlayHeightKey.self, value: geo.size.height)
                         .preference(key: AnchoredOverlayWidthKey.self, value: geo.size.width)
                 }
             )
+            .frame(maxHeight: placement.maxHeight, alignment: .topLeading)
             .onPreferenceChange(AnchoredOverlayHeightKey.self) { measuredHeight = $0 }
             .onPreferenceChange(AnchoredOverlayWidthKey.self) { measuredWidth = $0 }
             .offset(x: offsetX, y: placement.offsetY)

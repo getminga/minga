@@ -45,7 +45,7 @@ struct GUIFrameRoutingTests {
             anchorCol: 0,
             selectedIndex: 0,
             rawItems: [],
-            documentation: ""
+            documentation: []
         )
         let afterOverlay = try #require(gui.editorInput.windowContent(for: 1)?.rowStore)
         #expect(afterOverlay.sharesStorage(with: original))
@@ -69,8 +69,8 @@ struct GUIFrameRoutingTests {
             ("theme", .guiTheme(slots: []), .all),
             ("resident rows and geometry", .guiWindowContent(data: content), [.editor, .editorOverlay]),
             ("line spacing", .guiLineSpacing(spacing: 1.2), [.editor, .editorOverlay]),
-            ("completion", .guiCompletion(visible: false, anchorRow: 0, anchorCol: 0, selectedIndex: 0, items: [], documentation: ""), .editorOverlay),
-            ("completion selection", .guiCompletionSelection(generation: 1, selectedItemID: "item", documentation: "docs"), .editorOverlay),
+            ("completion", .guiCompletion(visible: false, anchorRow: 0, anchorCol: 0, selectedIndex: 0, items: [], documentation: []), .editorOverlay),
+            ("completion selection", .guiCompletionSelection(generation: 1, selectedItemID: "item", documentation: docLines("docs")), .editorOverlay),
             ("hover", .guiHoverPopup(visible: false, anchorRow: 0, anchorCol: 0, focused: false, scrollOffset: 0, lines: []), .editorOverlay),
             ("picker selection", .guiPickerSelection(generation: 1, selectedItemID: 2), .windowOverlay),
             ("act menu", .guiActMenu(nil), .windowOverlay),

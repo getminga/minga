@@ -33,7 +33,7 @@ type Completion struct {
 	Selected      uint16
 	SelectedID    string
 	Items         []CompletionItem
-	Documentation string
+	Documentation []RichLine
 	Total         uint32
 	Matched       uint32
 	Incomplete    bool

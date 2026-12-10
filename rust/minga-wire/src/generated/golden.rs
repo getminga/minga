@@ -1053,7 +1053,6 @@ pub fn golden_gui_completion(value: &GuiCompletion) -> GoldenValue {
         ("CursorCol", GoldenValue::Int(u64::from(value.cursor_col))),
         ("SelectedOffset", GoldenValue::Int(u64::from(value.selected_offset))),
         ("Items", GoldenValue::List(value.items.iter().map(golden_completion_item).collect())),
-        ("Documentation", GoldenValue::Bytes(value.documentation.clone())),
         ("SelectedItemID", GoldenValue::Bytes(value.selected_item_id.clone())),
         ("TotalCount", GoldenValue::Int(u64::from(value.total_count))),
         ("MatchedCount", GoldenValue::Int(u64::from(value.matched_count))),

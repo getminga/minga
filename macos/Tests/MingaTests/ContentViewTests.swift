@@ -2113,8 +2113,9 @@ struct ContentViewTests {
             fileIdentity: .init(basename: "config.ex", directory: "web", isFocused: false, showsLabel: true)
         )))
         dispatcher.dispatch(.guiTextPresentation(windowID: 2, presentationID: 1))
+        // Anchored just under the label, so the card opens above its line and over the label.
         dispatcher.dispatch(.guiSignatureHelp(
-            visible: true, anchorRow: 3, anchorCol: 26, activeSignature: 0, activeParameter: 0,
+            visible: true, anchorRow: label.row + 1, anchorCol: 26, activeSignature: 0, activeParameter: 0,
             signatures: [.init(label: "call(arg)", documentation: "", parameters: [])]
         ))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))

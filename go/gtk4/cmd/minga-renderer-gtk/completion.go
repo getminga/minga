@@ -199,8 +199,9 @@ func (f *frontend) showCompletion() {
 		rows = append(rows, row)
 	}
 
-	doc := strings.TrimSpace(c.Documentation)
-	documentation := gtk.NewLabel(doc)
+	doc := completionDocMarkup(c.Documentation)
+	documentation := gtk.NewLabel("")
+	documentation.SetMarkup(doc)
 	documentation.SetXAlign(0)
 	documentation.SetWrap(true)
 	documentation.SetWrapMode(pango.WrapWordChar)
@@ -321,4 +322,17 @@ func completionKindName(kind byte) string {
 	default:
 		return "Text"
 	}
+}
+
+// completionDocMarkup draws the BEAM's styled documentation lines the way hover does.
+func completionDocMarkup(lines []protocol.RichLine) string {
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line.LineType == 6 {
+			out = append(out, "───")
+			continue
+		}
+		out = append(out, hoverMarkup(line, 0))
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
 }

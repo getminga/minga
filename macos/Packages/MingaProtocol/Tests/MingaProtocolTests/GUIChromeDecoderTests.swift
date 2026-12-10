@@ -161,7 +161,6 @@ struct GUICompletionDecoderTests {
         appendString16(&data, "elixir-ls") // source
         data.append(0) // match range count
 
-        appendString16(&data, "Defines a function.") // documentation (selected item's doc preview)
         appendString8(&data, "def-id")
         appendU32(&data, 200)
         appendU32(&data, 2)
@@ -188,8 +187,38 @@ struct GUICompletionDecoderTests {
         #expect(items[0].matchRanges == [Wire.CompletionMatchRange(start: 0, length: 3)])
         #expect(items[1].label == "my_var")
         #expect(items[1].detail == "String.t()")
-        #expect(documentation == "Defines a function.")
+        #expect(documentation.isEmpty)
         #expect(generation == 9)
+    }
+
+    @Test("Decode the selected item's styled documentation")
+    func decodeStyledDocumentation() throws {
+        var payload = Data()
+        appendU32(&payload, 9)
+        appendString8(&payload, "def-id")
+        var lines = Data()
+        appendU16(&lines, 1) // line count
+        lines.append(0) // text line
+        appendU16(&lines, 1) // segment count
+        lines.append(1) // bold
+        appendString16(&lines, "Type:")
+        appendU16(&payload, UInt16(lines.count)) // documentation field length
+        payload.append(lines)
+        var data = Data([OP_GUI_COMPLETION_SELECTION])
+        appendU16(&data, UInt16(payload.count))
+        data.append(payload)
+
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == data.count)
+
+        guard case .guiCompletionSelection(let generation, let selectedItemID, let documentation) = cmd else {
+            Issue.record("Expected .guiCompletionSelection"); return
+        }
+        #expect(generation == 9)
+        #expect(selectedItemID == "def-id")
+        #expect(documentation.map(\.lineType) == [.text])
+        #expect(documentation.first?.segments.map(\.text) == ["Type:"])
+        #expect(documentation.first?.segments.map(\.style) == [.bold])
     }
 
     @Test("Decode gui_completion hidden")

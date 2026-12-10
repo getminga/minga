@@ -106,6 +106,17 @@ defmodule MingaEditor.RenderModel.UI.HoverPopupBuilder do
   defp segment_model({text, style}, id, _last_link, _selected),
     do: {%Segment{text: text, style: segment_style(style)}, id}
 
+  @doc "Converts parsed Markdown lines into the semantic lines every documentation surface draws."
+  @spec lines([MingaAgent.Markdown.parsed_line()]) :: [Line.t()]
+  def lines(parsed) do
+    Enum.map(parsed, fn {runs, type} ->
+      segments =
+        Enum.map(runs, fn {text, style} -> %Segment{text: text, style: segment_style(style)} end)
+
+      %Line{segments: segments, line_type: line_type(type)}
+    end)
+  end
+
   @spec line_type(term()) :: Line.line_type()
   defp line_type(type)
        when type in [:text, :code, :header, :blockquote, :list_item, :rule, :empty],
