@@ -77,6 +77,35 @@ defmodule Mix.Tasks.Dialyzer.IncrementalTest do
     refute File.exists?(lock_path)
   end
 
+  test "lock left by a dead process is reclaimed", %{tmp_dir: dir} do
+    lock_path = Path.join(dir, ".lock")
+    {dead_pid, 0} = System.cmd("sh", ["-c", "echo $$"])
+    File.write!(lock_path, dead_pid)
+
+    assert :ran = Incremental.with_lock(lock_path, fn -> :ran end)
+    refute File.exists?(lock_path)
+  end
+
+  test "lock held by a live process is not reclaimed", %{tmp_dir: dir} do
+    lock_path = Path.join(dir, ".lock")
+    File.write!(lock_path, "#{System.pid()}\n")
+
+    assert_raise Mix.Error, ~r/already locked by another run/, fn ->
+      Incremental.with_lock(lock_path, fn -> flunk("live lock was reclaimed") end)
+    end
+
+    assert File.read!(lock_path) == "#{System.pid()}\n"
+  end
+
+  test "old lock without a readable PID is reclaimed", %{tmp_dir: dir} do
+    lock_path = Path.join(dir, ".lock")
+    File.write!(lock_path, "")
+    File.touch!(lock_path, {{2000, 1, 1}, {0, 0, 0}})
+
+    assert :ran = Incremental.with_lock(lock_path, fn -> :ran end)
+    refute File.exists?(lock_path)
+  end
+
   test "completed temporary cache atomically replaces the current cache", %{tmp_dir: dir} do
     cache_path = Path.join(dir, "incremental.plt")
     temp_path = Path.join(dir, ".incremental.tmp.plt")
