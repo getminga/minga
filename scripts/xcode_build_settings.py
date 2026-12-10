@@ -17,10 +17,16 @@ Environment overrides:
   Set to `0`, `auto`, `unlimited`, `off`, or empty to let Xcode choose. Defaults
   outside CI to the number of performance cores (`hw.perflevel0.physicalcpu`)
   when a Mac has both performance and efficiency cores.
+- MINGA_XCODEBUILD_LOCK: path for the machine-wide `xcodebuild` lockfile used
+  to serialize concurrent builds across worktrees on fanless Macs. Set to `0`,
+  `off`, `false`, `no`, or empty to disable. Defaults outside CI to
+  `${XDG_CACHE_HOME:-$HOME/.cache}/minga/xcodebuild.lock`.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -30,6 +36,7 @@ import sys
 BASE_BUILD_SETTINGS = ("CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO")
 DEFAULT_CAS_LIMIT = "4G"
 _FALSY = frozenset({"", "0", "false", "no", "off"})
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
 _UNLIMITED_JOBS = frozenset({"", "0", "auto", "unlimited", "off"})
 
 
@@ -40,10 +47,51 @@ def _is_ci(env):
     return value.strip().lower() not in _FALSY
 
 
-def _default_cas_dir(env):
+def _cache_root(env):
     xdg_cache = env.get("XDG_CACHE_HOME", "").strip()
-    cache_root = Path(xdg_cache).expanduser() if xdg_cache else Path.home() / ".cache"
-    return cache_root / "minga" / "xcode-cas"
+    return Path(xdg_cache).expanduser() if xdg_cache else Path.home() / ".cache"
+
+
+def _default_cas_dir(env):
+    return _cache_root(env) / "minga" / "xcode-cas"
+
+
+def lock_path(env=None):
+    """Return the shared xcodebuild lockfile path, or None when disabled / in CI."""
+    env = os.environ if env is None else env
+    if "MINGA_XCODEBUILD_LOCK" in env:
+        raw = env["MINGA_XCODEBUILD_LOCK"].strip()
+        lowered = raw.lower()
+        if lowered in _FALSY:
+            return None
+        if lowered in _TRUTHY:
+            return _cache_root(env) / "minga" / "xcodebuild.lock"
+        return Path(raw).expanduser()
+    if _is_ci(env):
+        return None
+    return _cache_root(env) / "minga" / "xcodebuild.lock"
+
+
+@contextmanager
+def xcodebuild_lock(env=None, *, stream=None):
+    """Serialize concurrent xcodebuild invocations across worktrees with flock."""
+    path = lock_path(env)
+    if path is None:
+        yield None
+        return
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    err = sys.stderr if stream is None else stream
+    with path.open("a+") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"Waiting for another xcodebuild to finish ({path})...", file=err, flush=True)
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield path
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def local_cache_settings(env=None, *, create_dir=True):

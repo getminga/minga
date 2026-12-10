@@ -118,8 +118,8 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | Opcode | Name | Size | Description |
 |--------|------|------|-------------|
 | `0x01` | key_press | 10 or 18 | A key was pressed with an input correlation sequence and optional composer offer |
-| `0x02` | resize | 5 | Frontend content grid changed size |
-| `0x03` | ready | 29 | Frontend is initialized and ready (capability format 2 plus exact protocol version) |
+| `0x02` | resize | 5 or 6 | Frontend content grid or text inset changed |
+| `0x03` | ready | 29 or 30 | Frontend is initialized and ready (capability format 2, exact protocol version, optional text inset) |
 | `0x04` | mouse_event | 9 | Legacy non-text pointer events and wheel input |
 | `0x1E` | editor_text_event | 39 | Pointer target in an immutable displayed text row |
 | `0x1F` | text_presentation_state | 12 | Ordered active/discarded text presentation lifetime |
@@ -404,16 +404,19 @@ Combined with bitwise OR: Ctrl+Shift = `0x03`.
 The frontend's primary content grid changed size.
 
 ```
-opcode: u8  = 0x02
-width:  u16           content columns available at current presentation metrics
-height: u16           content rows available at current presentation metrics
+opcode:     u8  = 0x02
+width:      u16           content columns available at current presentation metrics
+height:     u16           content rows available at current presentation metrics
+text_inset: u8            optional: columns at the end of every editor pane's text area that the frontend's gutter margins cover
 ```
 
-Total size: 5 bytes.
+Total size: 5 bytes, or 6 with `text_inset`.
 
 **Behavior:** Sent when the reported grid dimensions change. Besides window or terminal resizing, changes to font metrics, line spacing, or frontend-owned chrome can change these dimensions. The BEAM re-renders to the new dimensions.
 
 `width` and `height` are **content cells**, not pixels. Each frontend owns the row-fit calculation. The BEAM performs no pixel or line-spacing arithmetic of its own. Line spacing reaches the GUI only as a draw-time hint (`gui_line_spacing`, 0x92). See [ADR-0001](adr/0001-frontend-owns-row-fit.md).
+
+`text_inset` (protocol_version 105) is the column fit of each editor pane's text area, given as the columns it loses. The macOS frontend draws its gutter margins in points beside every pane's gutter, so it reports those points over the cell width, rounded up. The BEAM wraps, scrolls and moves the cursor within each buffer pane's text width less `text_inset`, so a wrapped row ends inside its pane at any divider position; a pane whose fit the frontend reports itself (Review) is not reduced again. The value depends only on the font, so it is the same for every pane and every split, and a frontend sends a resize when it changes even if the grid does not. A frontend that draws no margin omits the byte, which means 0; the Go TUI does.
 
 The TUI reports the columns beside its locally drawn sidebar and all terminal rows, with a minimum grid size of 1×1. Primary grid cell `(0, 0)` is at the top of the terminal, beside any sidebar. The grid includes the status, minibuffer and timeline rows that the BEAM reserves in semantic layout.
 
@@ -423,7 +426,7 @@ The frontend has initialized and is ready to receive render commands.
 
 The `width` and `height` fields use the same grid as `resize`. Before any chrome is committed, the Go client reports the terminal’s full width and height.
 
-**Current format (29 bytes):**
+**Current format (29 bytes, or 30 with `text_inset`):**
 ```
 opcode:           u8  = 0x03
 width:            u16           initial content columns available at current presentation metrics
@@ -432,6 +435,7 @@ caps_version:     u8            capability format version (currently 2)
 caps_len:         u8            length of capability data (currently 20)
 caps_data:        [caps_len]u8  capability fields (see "Capability Negotiation" section)
 protocol_version: u16           exact wire-contract version the frontend was generated against
+text_inset:       u8            optional: the initial text inset, as in `resize`
 ```
 
 **Behavior:** Sent exactly once, during startup, after the frontend has set up its rendering surface. The BEAM waits for this event before sending render commands and admits the frontend only when `protocol_version` exactly equals the generated `Minga.Protocol.Opcodes.protocol_version()` value. Short ready packets and extended ready packets without the version tail are decoded only as `protocol_version 0` so the BEAM can send `protocol_error`; they never mark the frontend ready.

@@ -29,15 +29,14 @@ defmodule Minga.Storyboard.RenderGeometryTest do
     tui = target(:tui, "120x40")
 
     cases = [
-      {mac, [], {181, 45}},
-      {mac, [:file_tree], {150, 45}},
-      {mac, [:git_status], {150, 45}},
-      # The native Home grid can differ from the ordinary editor’s grid.
+      {mac, [], {183, 45}},
+      {mac, [:file_tree], {153, 45}},
+      {mac, [:git_status], {153, 45}},
       {mac, [:empty_state], {183, 45}},
       {tui, [:empty_state], {tui.cols, tui.rows}},
       {target(:tui, "80x24"), [:empty_state], {80, 24}},
-      {mac, [:tasks_drawer], {181, 32}},
-      {mac, [:output_drawer], {181, 35}},
+      {mac, [:tasks_drawer], {183, 32}},
+      {mac, [:output_drawer], {183, 35}},
       {tui, [:output_drawer], {tui.cols, tui.grid_rows}},
       {mac, [:task_review], {183, 45}},
       {tui, [:tasks_drawer, :minibuffer], {tui.cols, tui.grid_rows}}
@@ -51,8 +50,17 @@ defmodule Minga.Storyboard.RenderGeometryTest do
 
       assert fitted.cols == if(target.frontend == :macos, do: cols, else: target.cols)
       assert fitted.rows == if(target.frontend == :macos, do: rows, else: target.rows)
+
+      # Every editor pane's text stops short of its edge by the gutter margins macOS draws in points (#5436).
+      assert fitted.text_inset == text_inset(target, surfaces)
     end
   end
+
+  # macOS pads every pane's text by its gutter margins while a frame draws a gutter.
+  # The project home draws none (#5436).
+  defp text_inset(%{frontend: :macos}, [:empty_state]), do: 0
+  defp text_inset(%{frontend: :macos}, _surfaces), do: 3
+  defp text_inset(_target, _surfaces), do: 0
 
   test "native prompts with different numbers of choices reserve their measured grid" do
     mac = target(:macos, "1440")
@@ -63,8 +71,8 @@ defmodule Minga.Storyboard.RenderGeometryTest do
       model = Model.from_ui(%UI{minibuffer: minibuffer})
       fitted = Render.fitted_target(mac, model)
 
-      assert {fitted.cols, fitted.rows} == {181, rows}
-      assert {fitted.grid_cols, fitted.grid_rows} == {181, rows}
+      assert {fitted.cols, fitted.rows} == {183, rows}
+      assert {fitted.grid_cols, fitted.grid_rows} == {183, rows}
     end
   end
 

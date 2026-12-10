@@ -282,6 +282,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :task_titles,
                :tasks_drawer,
                :terminal_viewport,
+               :text_inset,
                :theme,
                :transcript_source_scope
              ]

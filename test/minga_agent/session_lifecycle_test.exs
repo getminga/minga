@@ -44,7 +44,8 @@ defmodule MingaAgent.SessionLifecycleTest do
       session = start_subscribed_session()
       assert Session.status(session) == :idle
       assert [{:system, text, :info}] = Session.messages(session)
-      assert String.starts_with?(text, "Session started")
+      # The start time is a local clock time; tests pin the local zone to UTC.
+      assert text =~ ~r/\ASession started · \d\d:\d\d:\d\d\z/
 
       usage = Session.usage(session)
       assert usage.input == 0

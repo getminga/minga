@@ -99,9 +99,10 @@ nonisolated public enum TextPresentationState: UInt8, Equatable, Sendable {
 /// This is the only production outbound action hierarchy. `ProtocolEncoder`
 /// exhaustively chooses the wire encoding for every case.
 nonisolated public enum OutboundAction: Equatable, Sendable {
-    case ready(cols: UInt16, rows: UInt16)
+    /// `textInset` is the columns at the end of every editor pane's text area that the gutter margins cover (`GridFit.textInsetColumns`).
+    case ready(cols: UInt16, rows: UInt16, textInset: UInt8 = 0)
     case keyPress(codepoint: UInt32, modifiers: UInt8, sequence: UInt32, composerOffer: UInt64 = 0)
-    case resize(cols: UInt16, rows: UInt16)
+    case resize(cols: UInt16, rows: UInt16, textInset: UInt8 = 0)
     /// Whether the app is in the foreground (active) or in the background. Sent once after `ready` and on every change.
     case frontendForeground(Bool)
     case requestKeyframe(lastGoodFrameSequence: UInt32, generation: UInt32)

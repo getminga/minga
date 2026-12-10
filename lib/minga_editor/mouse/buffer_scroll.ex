@@ -100,7 +100,15 @@ defmodule MingaEditor.Mouse.BufferScroll do
     viewport = pane_viewport(Layout.get(state), window)
     oracle = Capabilities.width_oracle(state.frontend.capabilities)
     cursor = pane_cursor(window, active?, snapshot.cursor)
-    basis = WrapLayout.basis(snapshot, text_width(viewport, snapshot), oracle, elem(cursor, 0))
+
+    basis =
+      WrapLayout.basis(
+        snapshot,
+        text_width({state, window}, viewport, snapshot),
+        oracle,
+        elem(cursor, 0)
+      )
+
     fitted = Viewport.content_rows(viewport)
 
     case Reader.seek_scroll_rank(
@@ -145,7 +153,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
       nil ->
         if Decorations.has_block_decorations?(decorations) or row_layout?(decorations) do
           viewport = pane_viewport(Layout.get(state), window)
-          width = text_width(viewport, source)
+          width = text_width({state, window}, viewport, source)
 
           {viewport, at_bottom?} =
             DisplayMap.unwrapped_scroll(
@@ -233,7 +241,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
     decorations = BufferDecorations.compose_window(state, window, source)
     viewport = pane_viewport(Layout.get(state), window)
     oracle = Capabilities.width_oracle(state.frontend.capabilities)
-    width = text_width(viewport, source)
+    width = text_width({state, window}, viewport, source)
     active? = window.id == state.workspace.windows.active
     cursor = pane_cursor(window, active?, source.cursor)
     preview = if active? and SearchHighlight.substitute_preview?(state), do: state
@@ -267,7 +275,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
       rows = Viewport.content_rows(viewport)
       anchor = Viewport.vertical_anchor(viewport)
       cursor_line = elem(cursor, 0)
-      geometry = {oracle, active?}
+      geometry = {oracle, active?, Layout.text_inset(state, window)}
       basis = WrapLayout.basis(source, width, oracle, cursor_line)
 
       case resident_anchor(
@@ -308,11 +316,16 @@ defmodule MingaEditor.Mouse.BufferScroll do
     end
   end
 
-  @spec text_width(Viewport.t(), RenderSnapshot.t()) :: pos_integer()
-  defp text_width(viewport, snapshot) do
+  # The same text width the render path wraps to (`Layout.text_width/4`), from the editor state or its text inset.
+  @spec text_width(non_neg_integer() | {State.t(), Window.t()}, Viewport.t(), RenderSnapshot.t()) ::
+          pos_integer()
+  defp text_width(text_inset, viewport, snapshot) when is_integer(text_inset) do
     gutter = Gutter.total_width(Map.get(snapshot.options, :line_numbers), snapshot.line_count)
-    max(viewport.cols - gutter, 1)
+    max(viewport.cols - gutter - text_inset, 1)
   end
+
+  defp text_width({state, window}, viewport, snapshot),
+    do: text_width(Layout.text_inset(state, window), viewport, snapshot)
 
   @spec resident_anchor(
           Reader.t() | nil,
@@ -334,7 +347,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
           pid(),
           Viewport.t(),
           RenderSnapshot.t(),
-          {WidthOracle.t(), boolean()},
+          {WidthOracle.t(), boolean(), non_neg_integer()},
           integer(),
           pos_integer(),
           {State.t() | nil, Reader.t() | nil}
@@ -344,7 +357,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
          buffer,
          viewport,
          source,
-         {oracle, active?},
+         {oracle, active?, text_inset},
          delta,
          rows,
          {preview, reader}
@@ -355,7 +368,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
 
     case Buffer.render_lines(buffer, source.version, first, last - first + 1) do
       {:ok, snapshot} ->
-        width = text_width(viewport, snapshot)
+        width = text_width(text_inset, viewport, snapshot)
         cursor_line = elem(pane_cursor(window, active?, snapshot.cursor), 0)
         basis = WrapLayout.basis(snapshot, width, oracle, cursor_line)
 

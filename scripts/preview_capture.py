@@ -133,7 +133,8 @@ def main(argv=None):
             "-quiet",
         ]
         report["build_command"] = command
-        run(command, cwd=root, deadline=deadline, log=output / "build.log")
+        with xcode_build_settings.xcodebuild_lock():
+            run(command, cwd=root, deadline=deadline, log=output / "build.log")
         report["build_elapsed_seconds"] = time.monotonic() - build_started
         app = build / "Build/Products/Debug/PreviewHost.app"
         binary = app / "Contents/MacOS/PreviewHost"

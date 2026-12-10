@@ -421,9 +421,9 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
 
     private func encode(_ action: OutboundAction) {
         switch action {
-        case .ready(let cols, let rows): encodeReady(cols: cols, rows: rows)
+        case .ready(let cols, let rows, let textInset): encodeReady(cols: cols, rows: rows, textInset: textInset)
         case .keyPress(let codepoint, let modifiers, let sequence, let composerOffer): encodeKeyPress(codepoint: codepoint, modifiers: modifiers, seq: sequence, composerOffer: composerOffer)
-        case .resize(let cols, let rows): encodeResize(cols: cols, rows: rows)
+        case .resize(let cols, let rows, let textInset): encodeResize(cols: cols, rows: rows, textInset: textInset)
         case .frontendForeground(let foreground): encodeFrontendForeground(foreground)
         case .requestKeyframe(let lastGoodFrameSequence, let generation): encodeRequestKeyframe(lastGoodFrameSeq: lastGoodFrameSequence, generation: generation)
         case .frameApplied(let generation, let frameSequence): encodeFrameApplied(generation: generation, frameSeq: frameSequence)
@@ -781,8 +781,8 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
     /// `WindowContentRenderer`/`CommandDispatcher`), so it advertises
     /// `semantic_ui = true`. The BEAM uses this capability, not `frontend_type`,
     /// to select the semantic render/chrome path shared with the Go TUI.
-    private func encodeReady(cols: UInt16, rows: UInt16) {
-        var buf = Data(count: 29)
+    private func encodeReady(cols: UInt16, rows: UInt16, textInset: UInt8) {
+        var buf = Data(count: 30)
         buf[0] = OP_READY
         writeU16(&buf, 1, cols)
         writeU16(&buf, 3, rows)
@@ -802,6 +802,8 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
         // protocol_version (u16): the wire contract this frontend was generated
         // against. The BEAM rejects a mismatch with an explicit protocol_error.
         writeU16(&buf, 27, PROTOCOL_VERSION)
+        // text_inset (u8, protocol_version 105): pane text columns the gutter margins cover.
+        buf[29] = textInset
         writeFrame(buf)
     }
 
@@ -818,12 +820,13 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
         writeFrame(buf)
     }
 
-    /// Send a resize event (dimensions in cells).
-    private func encodeResize(cols: UInt16, rows: UInt16) {
-        var buf = Data(count: 5)
+    /// Send a resize event (dimensions in cells) with the text inset every pane loses to the gutter margins.
+    private func encodeResize(cols: UInt16, rows: UInt16, textInset: UInt8) {
+        var buf = Data(count: 6)
         buf[0] = OP_RESIZE
         writeU16(&buf, 1, cols)
         writeU16(&buf, 3, rows)
+        buf[5] = textInset
         writeFrame(buf, deliveryPolicy: .coalescing(.viewportResize))
     }
 

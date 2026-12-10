@@ -235,14 +235,15 @@ def cmd_render_macos(args):
         if os.environ.get("MINGA_APP_PROTOCOL_PREGENERATED") != "1":
             run(["mix", "protocol.gen"])
         run(xcode_build_settings.xcodegen_args(ROOT / "macos"), cwd=ROOT / "macos")
-        run([
-            "xcodebuild", "build", "-project", "macos/Minga.xcodeproj", "-scheme", "PreviewHost",
-            "-configuration", "Debug", "-derivedDataPath", str(derived),
-            *xcode_build_settings.job_limit_args(),
-            *xcode_build_settings.BASE_BUILD_SETTINGS,
-            *xcode_build_settings.local_cache_settings(),
-            "-quiet",
-        ])
+        with xcode_build_settings.xcodebuild_lock():
+            run([
+                "xcodebuild", "build", "-project", "macos/Minga.xcodeproj", "-scheme", "PreviewHost",
+                "-configuration", "Debug", "-derivedDataPath", str(derived),
+                *xcode_build_settings.job_limit_args(),
+                *xcode_build_settings.BASE_BUILD_SETTINGS,
+                *xcode_build_settings.local_cache_settings(),
+                "-quiet",
+            ])
     binary = derived / "Build/Products/Debug/PreviewHost.app/Contents/MacOS/PreviewHost"
     if not binary.is_file():
         raise Failure(f"PreviewHost executable missing: {binary}")

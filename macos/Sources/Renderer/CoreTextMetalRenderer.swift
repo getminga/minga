@@ -525,10 +525,7 @@ package final class CoreTextMetalRenderer {
         // Gutter spacing is also needed to derive the exact clipped command
         // viewport. Prepare each resident window once, then reuse that result
         // for metrics, atlas demand, gutters, and CoreText rendering.
-        let hasGutterChrome = metadata.gutterCol > 0 || surfaces.contains { surface in
-            let gutter = surface.renderGutter
-            return gutter.lineNumberWidth > 0 || gutter.signColWidth > 0 || !gutter.entries.isEmpty
-        }
+        let hasGutterChrome = metadata.gutterCol > 0 || surfaces.contains(where: \.hasGutterChrome)
         let promptTransform = promptPlacement.flatMap { placement in
             prompt.map {
                 AgentPromptPresentationTransform(
