@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Runs the machine-checked proofs of the Rust trial crates with the tool versions pinned in tools.env.
+# Runs the machine-checked proofs of the Rust crates, and the fuzzer that covers what they do not reach, with the tool versions pinned in tools.env.
 #
 #   rust/proofs/check install        install the pinned tools under $MINGA_PROOF_TOOLS
-#   rust/proofs/check aeneas         translate the Rust trial crate to Lean, then check the Lean proofs against it
+#   rust/proofs/check aeneas         translate minga-wire and the trial crate to Lean, then check the Lean proofs against them
 #   rust/proofs/check anneal         verify the Anneal proof and print its receipt
 #   rust/proofs/check tests          format-check, lint and test the trial crates, including the imbl equivalence test
+#   rust/proofs/check fuzz [SECONDS] fuzz the minga-wire decoders from the fixture seeds (default: FUZZ_SECONDS in tools.env)
 #
 # Tools install under $MINGA_PROOF_TOOLS (default ~/.local/share/minga-proof-tools); Lean comes from elan.
 set -euo pipefail
@@ -16,8 +17,10 @@ source "$here/tools.env"
 tools=${MINGA_PROOF_TOOLS:-$HOME/.local/share/minga-proof-tools}
 aeneas_dir="$tools/aeneas-$AENEAS_RELEASE"
 anneal_root="$tools/cargo-anneal-$ANNEAL_VERSION"
+fuzz_root="$tools/cargo-fuzz-$CARGO_FUZZ_VERSION"
 lean_dir="$here/aeneas/lean"
 generated="MingaProofs/Trial"
+wire_generated="MingaProofs/Wire"
 
 fail() {
   echo "rust/proofs/check: $*" >&2
@@ -74,12 +77,35 @@ install_anneal() {
   rm -rf "$scratch"
 }
 
+install_fuzz() {
+  install_rust
+  rustup toolchain install --no-self-update "$FUZZ_RUST_TOOLCHAIN" --profile minimal
+  if [ ! -x "$fuzz_root/bin/cargo-fuzz" ]; then
+    cargo "+$RUST_TOOLCHAIN" install --locked cargo-fuzz --version "=$CARGO_FUZZ_VERSION" --root "$fuzz_root"
+  fi
+}
+
 # Translates the trial crate to Lean into $1/$generated.
 translate() {
   local dest=$1 scratch
   scratch=$(mktemp -d)
   (cd "$here/aeneas/trial" && "$aeneas_dir/charon" cargo --preset=aeneas --dest-file "$scratch/trial.llbc")
   "$aeneas_dir/aeneas" -backend lean -dest "$dest" -subdir "$generated" -split-files -no-progress-bar "$scratch/trial.llbc"
+  rm -rf "$scratch"
+}
+
+# Translates minga-wire to Lean into $lean_dir/$wire_generated, keeping the committed FunsExternal.lean beside it.
+# aeneas/wire.charon lists what is left out of the translation and why. An item Aeneas cannot translate fails the run:
+# it would otherwise become an axiom, which is an assumption nobody wrote down.
+translate_wire() {
+  local scratch args=() line
+  scratch=$(mktemp -d)
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) ;; *) args+=("${line%% *}" "${line#* }") ;; esac
+  done < "$here/aeneas/wire.charon"
+  (cd "$here/../minga-wire" && "$aeneas_dir/charon" cargo --preset=aeneas "${args[@]}" --dest-file "$scratch/wire.llbc")
+  rm -f "$lean_dir/$wire_generated"/{Types,Funs,TypesExternal_Template,FunsExternal_Template}.lean
+  "$aeneas_dir/aeneas" -backend lean -dest "$lean_dir" -subdir "$wire_generated" -split-files -no-progress-bar "$scratch/wire.llbc"
   rm -rf "$scratch"
 }
 
@@ -90,6 +116,7 @@ aeneas() {
   [ -x "$aeneas_dir/aeneas" ] || fail "Aeneas $AENEAS_RELEASE is not installed; run rust/proofs/check install aeneas"
   rm -rf "${lean_dir:?}/$generated"
   translate "$lean_dir"
+  translate_wire
   export PATH="$HOME/.elan/bin:$PATH"
   (cd "$lean_dir" && lake exe cache get && lake build --wfail)
 }
@@ -112,17 +139,32 @@ tests() {
   done
 }
 
+# Builds the seed corpus from the golden fixtures and the conformance corpus, then fuzzes for a bounded time.
+# libFuzzer runs every seed first and exits non-zero on a panic, a sanitizer report, a timeout or an out-of-memory input.
+fuzz() {
+  local seconds=${1:-$FUZZ_SECONDS}
+  [ -x "$fuzz_root/bin/cargo-fuzz" ] || fail "cargo-fuzz $CARGO_FUZZ_VERSION is not installed; run rust/proofs/check install fuzz"
+  cargo "+$RUST_TOOLCHAIN" fmt --check --manifest-path "$here/fuzz/Cargo.toml"
+  cargo "+$RUST_TOOLCHAIN" clippy --locked --all-targets --manifest-path "$here/fuzz/Cargo.toml" -- -D warnings
+  rm -rf "$here/fuzz/seeds"
+  python3 "$here/fuzz/seed_corpus.py" "$here/fuzz/seeds"
+  mkdir -p "$here/fuzz/corpus/decode"
+  (cd "$here/fuzz" && PATH="$fuzz_root/bin:$PATH" cargo "+$FUZZ_RUST_TOOLCHAIN" fuzz run --debug-assertions --fuzz-dir . decode corpus/decode seeds -- -max_total_time="$seconds" -print_final_stats=1)
+}
+
 case "${1:-}" in
   install)
     case "${2:-all}" in
       aeneas) install_aeneas ;;
       anneal) install_anneal ;;
-      all) install_aeneas; install_anneal ;;
+      fuzz) install_fuzz ;;
+      all) install_aeneas; install_anneal; install_fuzz ;;
       *) fail "unknown tool: $2" ;;
     esac
     ;;
   aeneas) aeneas ;;
   anneal) anneal ;;
   tests) tests ;;
-  *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  fuzz) fuzz "${2:-}" ;;
+  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

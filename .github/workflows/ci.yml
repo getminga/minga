@@ -34,6 +34,7 @@ jobs:
       release: ${{ steps.classify.outputs.release }}
       tla_models: ${{ steps.classify.outputs.tla_models }}
       rust_proofs: ${{ steps.classify.outputs.rust_proofs }}
+      rust_fuzz: ${{ steps.classify.outputs.rust_fuzz }}
       rust: ${{ steps.classify.outputs.rust }}
       rust_only: ${{ steps.classify.outputs.rust_only }}
     steps:
@@ -199,6 +200,12 @@ jobs:
           # The Rust proofs, their trial crates and their pinned tool versions (rust/proofs/tools.env).
           RUST_PROOFS = [".github/workflows/ci.yml", "rust/**"]
 
+          # The wire crate's fuzz target (rust/proofs/fuzz), the crate it fuzzes, and the fixtures its seed corpus is built from.
+          RUST_FUZZ = [
+              ".github/workflows/ci.yml", "rust/minga-wire/**", "rust/proofs/fuzz/**", "rust/proofs/check", "rust/proofs/tools.env",
+              "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
+          ]
+
           # The Rust workspace, and what its generated code and fixture tests are built from.
           RUST = [
               ".github/workflows/ci.yml", "rust/**", "docs/protocol_schema.toml", "mix/protocol_generator.ex", "mix/protocol_generator/**",
@@ -268,6 +275,7 @@ jobs:
               "recovery": recovery,
               "release": event != "schedule" and required(RELEASE),
               "rust_proofs": required(RUST_PROOFS),
+              "rust_fuzz": required(RUST_FUZZ),
               "rust": required(RUST),
               "rust_only": changed is not None and only_rust(changed),
           }
@@ -1242,7 +1250,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust_proofs == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -1267,7 +1275,7 @@ jobs:
           path: rust/proofs/aeneas/lean/.lake/packages/aeneas
           key: aeneas-lean-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
 
-      - name: Translate the trial crate to Lean and check the Lean proofs
+      - name: Translate minga-wire and the trial crate to Lean and check the Lean proofs
         run: rust/proofs/check aeneas
 
       - name: Save the built Aeneas Lean library
@@ -1300,6 +1308,48 @@ jobs:
       - name: Verify the Anneal proof
         run: rust/proofs/check anneal
 
+  # Fuzzes the wire crate's decoders for FUZZ_SECONDS (rust/proofs/tools.env) from the golden fixtures and the conformance corpus. It covers every decoder the Aeneas proofs do not reach (rust/proofs/README.md). A panic, a sanitizer report, a hang or an out-of-memory input fails the job and uploads the input that caused it.
+  rust-wire-fuzz:
+    name: Rust wire fuzz
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust_fuzz == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - *linux-deps-platform
+      - name: Restore cargo-fuzz
+        id: cargo-fuzz
+        uses: actions/cache/restore@v6
+        with: &cargo-fuzz-cache
+          path: ~/.local/share/minga-proof-tools/cargo-fuzz-*
+          key: cargo-fuzz-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env') }}
+
+      - name: Install cargo-fuzz and its nightly
+        run: rust/proofs/check install fuzz
+
+      - name: Fuzz the decoders
+        run: rust/proofs/check fuzz
+
+      - name: Upload the crashing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-wire-fuzz-artifacts
+          path: rust/proofs/fuzz/artifacts
+          if-no-files-found: ignore
+
+      # Only main writes this cache, so a pull request cannot change what another run restores.
+      - name: Save cargo-fuzz
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-fuzz.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with: *cargo-fuzz-cache
+
   ci-gate:
     name: CI gate
     # Superseded pull request runs should stop without queuing another runner.
@@ -1328,6 +1378,7 @@ jobs:
       - spec-code-separation
       - rust-proofs-aeneas
       - rust-proofs-anneal
+      - rust-wire-fuzz
       - test-rust
     steps:
       - name: Require every substantive job to succeed
@@ -1351,6 +1402,7 @@ jobs:
           # GitHub leaves an empty job output out of `needs`, so a missing `tla_models` means no model was affected.
           no_tla = native_valid and decisions.get("tla_models", "") == ""
           no_rust_proofs = native_valid and decisions.get("rust_proofs") == "false"
+          no_rust_fuzz = native_valid and decisions.get("rust_fuzz") == "false"
           no_rust = native_valid and decisions.get("rust") == "false"
           rust_only = native_valid and decisions.get("rust_only") == "true"
           rust_only_skips = (
@@ -1366,6 +1418,7 @@ jobs:
               "tla-models": no_tla,
               "rust-proofs-aeneas": no_rust_proofs,
               "rust-proofs-anneal": no_rust_proofs,
+              "rust-wire-fuzz": no_rust_fuzz,
               "test-rust": no_rust,
               **dict.fromkeys(rust_only_skips, rust_only),
           }

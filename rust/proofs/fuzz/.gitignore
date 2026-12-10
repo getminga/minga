@@ -1,0 +1,5 @@
+# Written by `rust/proofs/check fuzz`: the seed corpus built from the fixtures, the inputs libFuzzer keeps, and any crash it finds.
+/seeds/
+/corpus/
+/artifacts/
+/coverage/
