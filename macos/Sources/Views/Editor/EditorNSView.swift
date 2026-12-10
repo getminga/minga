@@ -32,8 +32,8 @@ package final class EditorNSView: MTKView {
     /// CoreText-based renderer.
     package let coreTextRenderer: CoreTextMetalRenderer
 
-    /// Narrow drawable acquisition seam. Production leaves this nil and uses
-    /// MTKView.currentDrawable; tests may inject nil without retaining a drawable.
+    /// Narrow drawable acquisition seam. Production leaves this nil and takes a new drawable from
+    /// the view's CAMetalLayer for each presentation; tests may inject nil without retaining a drawable.
     package var drawableProvider: (() -> CAMetalDrawable?)?
 
     /// Sole owner of the primary font and per-span font families.
@@ -798,7 +798,10 @@ package final class EditorNSView: MTKView {
                 if let drawableProvider = self.drawableProvider {
                     return drawableProvider()
                 }
-                return self.currentDrawable
+                // The renderer asks after its candidate completes, outside draw(), where MTKView.currentDrawable
+                // returns the drawable it cached until the next draw(). Two attempts completing between draws
+                // would then copy into and present one drawable, so each attempt takes its own from the layer.
+                return (self.layer as? CAMetalLayer)?.nextDrawable()
             },
             viewportSize: drawableSize,
             contentScale: scale,
