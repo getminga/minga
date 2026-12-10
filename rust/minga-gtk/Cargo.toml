@@ -7,11 +7,14 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-gtk4 = { version = "=0.11.5", features = ["v4_12"] }
+# 4.14 for `GtkAccessibleText`, which the editor widget implements so Orca reads its text and caret (#5483).
+gtk4 = { version = "=0.11.5", features = ["v4_14"] }
 minga-model = { path = "../minga-model" }
 minga-wire = { path = "../minga-wire" }
 # The X11 backend, to give the window class the app ID whole.
 gdk-x11 = { package = "gdk4-x11", version = "=0.11.5" }
+# Extended grapheme clusters, which the editor widget places on the columns the BEAM assigned (Elixir's `String.next_grapheme`).
+unicode-segmentation = "=1.13.3"
 
 [lints]
 workspace = true

@@ -1,0 +1,1303 @@
+//! The editor widget: one GTK widget that draws a window's rows in `snapshot()`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk::{gdk, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
+use gtk4 as gtk;
+use minga_wire::hand::set_cursor_shape::CursorShape;
+
+use super::accessible::{AccessibleModel, changed_middle, ordered};
+use super::authorship::{AuthorMark, AuthorRole};
+use super::cache::{RowCache, RowKey};
+use super::motion::{Blink, CaretMotion, CaretPoint};
+use super::paint::{self, Twist, TwistInk, rect, rgba, rgba_alpha};
+use super::source::{EditorSource, EmptySource, FoldMark, SelectionKind, Sign};
+use super::text::{CellMetrics, FontSpec, ShapedRow, shape_label, shape_row};
+use super::theme::EditorTheme;
+use super::{GridSize, PointerArea, PointerCell, PointerEvent};
+use crate::style::{self, Rgb, metrics as tokens};
+
+/// Breathing room left of the gutter (`gutterLeftMarginPt`, `macos/Sources/Renderer/CoreTextMetalRenderer.swift`).
+pub const GUTTER_LEFT_MARGIN: f64 = 6.0;
+/// The gap between the gutter and the text (`gutterRightGapPt`).
+pub const GUTTER_RIGHT_GAP: f64 = 14.0;
+/// The content while the window has lost focus: "hollow cursor, chrome at rest" at 0.78 opacity (`Linux_FocusLost`, `Batch8_windows_focus_lost`; the stylesheet's `.minga-content:backdrop`).
+const BACKDROP_OPACITY: f64 = 0.78;
+/// Indent guide alpha, the active guide and the rest (`CoreTextMetalRenderer+Passes.swift`, guide pass).
+const GUIDE_ACTIVE_ALPHA: f32 = 0.4;
+const GUIDE_ALPHA: f32 = 0.15;
+/// The beam and underline carets are 2 points thick (`beamWidth`, `ulHeight`).
+const CARET_BAR: f64 = 2.0;
+/// Git added and modified bars are 3 points wide, a deleted bar 2 points tall (`renderGutterSign`).
+const GIT_BAR: f64 = 3.0;
+const GIT_DELETED_BAR: f64 = 2.0;
+/// The Minga chip: at least 44 points wide and at most 16 tall (`CoreTextMetalRenderer+Passes.swift`, `minChipWidth`, `chipHeight`).
+const MINGA_CHIP_MIN_WIDTH: f64 = 44.0;
+const MINGA_CHIP_MAX_HEIGHT: f64 = 16.0;
+/// Rows kept in each cache beyond those on screen.
+const ROW_CACHE_CAPACITY: usize = 4096;
+const GUTTER_CACHE_CAPACITY: usize = 1024;
+
+type GridCallback = Box<dyn Fn(GridSize)>;
+type PointerCallback = Box<dyn Fn(&PointerEvent)>;
+
+/// What the widget drew last, in the coordinates input uses.
+#[derive(Clone, Debug, Default)]
+struct Presented {
+    first: usize,
+    last: usize,
+    text_x: f64,
+    top_px: f64,
+    scroll_left: u16,
+    chip: Option<(graphene::Rect, String)>,
+    /// The caret's row and the column it was drawn at, after the end-of-row clamp.
+    caret: Option<(usize, u16)>,
+}
+
+pub(super) struct State {
+    source: Rc<dyn EditorSource>,
+    theme: EditorTheme,
+    font: FontSpec,
+    metrics: Option<CellMetrics>,
+    scale: i32,
+    shaped: RowCache<Rc<ShapedRow>>,
+    nodes: RowCache<Option<gsk::RenderNode>>,
+    gutter_nodes: RowCache<Option<gsk::RenderNode>>,
+    local_offset: f64,
+    motion: CaretMotion,
+    blink: Blink,
+    blink_enabled: bool,
+    blink_timer: Option<glib::SourceId>,
+    caret_seen: Option<(usize, u16)>,
+    glide_generation: u64,
+    gliding_tick: Option<gtk::TickCallbackId>,
+    /// The inline image icon, looked up once per font size and scale.
+    icon: Option<gtk::IconPaintable>,
+    grid: Option<GridSize>,
+    presented: Presented,
+    accessible: AccessibleModel,
+    /// Counts the sources the widget has been given, so the accessible text is rebuilt for each new frame.
+    source_generation: u64,
+    accessible_key: Option<(u64, usize, usize)>,
+}
+
+impl Default for State {
+    fn default() -> State {
+        let roles = style::bundled_themes()
+            .ok()
+            .and_then(|t| t.into_iter().find(|t| t.id == "catppuccin_frappe"))
+            .map(|t| t.roles)
+            .unwrap_or_else(|| style::RoleColors::from_fn(|_| Rgb(0x80, 0x80, 0x80)));
+        State {
+            source: Rc::new(EmptySource),
+            theme: EditorTheme::from_roles(&roles),
+            font: FontSpec::default(),
+            metrics: None,
+            scale: 1,
+            shaped: RowCache::new(ROW_CACHE_CAPACITY),
+            nodes: RowCache::new(ROW_CACHE_CAPACITY),
+            gutter_nodes: RowCache::new(GUTTER_CACHE_CAPACITY),
+            local_offset: 0.0,
+            motion: CaretMotion::new(),
+            blink: Blink::default(),
+            blink_enabled: true,
+            blink_timer: None,
+            caret_seen: None,
+            glide_generation: 0,
+            gliding_tick: None,
+            icon: None,
+            grid: None,
+            presented: Presented::default(),
+            accessible: AccessibleModel::default(),
+            source_generation: 0,
+            accessible_key: None,
+        }
+    }
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct EditorView {
+        pub(super) state: RefCell<State>,
+        pub(super) grid_callbacks: RefCell<Vec<GridCallback>>,
+        pub(super) pointer_callbacks: RefCell<Vec<PointerCallback>>,
+        pub(super) reduce_motion_handler: RefCell<Option<glib::SignalHandlerId>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for EditorView {
+        const NAME: &'static str = "MingaEditorView";
+        type Type = super::EditorView;
+        type ParentType = gtk::Widget;
+        type Interfaces = (gtk::AccessibleText,);
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("minga-editor");
+            klass.set_accessible_role(gtk::AccessibleRole::TextBox);
+        }
+    }
+
+    impl ObjectImpl for EditorView {
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj();
+            obj.set_focusable(true);
+            obj.set_hexpand(true);
+            obj.set_vexpand(true);
+            obj.set_overflow(gtk::Overflow::Hidden);
+            obj.update_property(&[gtk::accessible::Property::MultiLine(true)]);
+            obj.install_input();
+            obj.connect_scale_factor_notify(|view| view.font_changed());
+            let weak = obj.downgrade();
+            let handler = style::watch_reduce_motion(move |reduced| {
+                if let Some(view) = weak.upgrade() {
+                    view.reduce_motion_changed(reduced);
+                }
+            });
+            self.reduce_motion_handler.replace(handler);
+            obj.state_mut()
+                .motion
+                .set_reduce_motion(style::reduce_motion());
+        }
+
+        fn dispose(&self) {
+            if let (Some(handler), Some(settings)) =
+                (self.reduce_motion_handler.take(), gtk::Settings::default())
+            {
+                settings.disconnect(handler);
+            }
+            let mut state = self.state.borrow_mut();
+            if let Some(timer) = state.blink_timer.take() {
+                timer.remove();
+            }
+            if let Some(tick) = state.gliding_tick.take() {
+                tick.remove();
+            }
+        }
+    }
+
+    impl WidgetImpl for EditorView {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            self.obj().draw(snapshot);
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            self.parent_size_allocate(width, height, baseline);
+            self.obj().report_grid();
+        }
+
+        fn state_flags_changed(&self, previous: &gtk::StateFlags) {
+            self.parent_state_flags_changed(previous);
+            let obj = self.obj();
+            let was = previous.contains(gtk::StateFlags::BACKDROP)
+                || !previous.contains(gtk::StateFlags::FOCUSED);
+            let now = !obj.takes_keys();
+            if was != now {
+                if now {
+                    obj.stop_blink();
+                } else {
+                    obj.restart_blink();
+                }
+                obj.queue_draw();
+            }
+        }
+
+        fn realize(&self) {
+            self.parent_realize();
+            self.obj().font_changed();
+        }
+    }
+
+    impl AccessibleTextImpl for EditorView {
+        fn contents(&self, start: u32, end: u32) -> Option<glib::Bytes> {
+            let state = self.state.borrow();
+            Some(glib::Bytes::from(
+                state.accessible.contents(start, end).as_bytes(),
+            ))
+        }
+
+        fn contents_at(
+            &self,
+            offset: u32,
+            granularity: gtk::AccessibleTextGranularity,
+        ) -> Option<(u32, u32, glib::Bytes)> {
+            let state = self.state.borrow();
+            let (start, end) = state.accessible.contents_at(offset, granularity);
+            Some((
+                start,
+                end,
+                glib::Bytes::from(state.accessible.contents(start, end).as_bytes()),
+            ))
+        }
+
+        fn caret_position(&self) -> u32 {
+            self.state.borrow().accessible.caret
+        }
+
+        fn selection(&self) -> Vec<gtk::AccessibleTextRange> {
+            self.state
+                .borrow()
+                .accessible
+                .selections
+                .iter()
+                .map(|&(s, e)| {
+                    let (s, e) = ordered(s, e);
+                    gtk::AccessibleTextRange::new(s as usize, (e - s) as usize)
+                })
+                .collect()
+        }
+
+        fn attributes(
+            &self,
+            _offset: u32,
+        ) -> Vec<(gtk::AccessibleTextRange, glib::GString, glib::GString)> {
+            Vec::new()
+        }
+
+        fn default_attributes(&self) -> Vec<(glib::GString, glib::GString)> {
+            Vec::new()
+        }
+    }
+}
+
+glib::wrapper! {
+    /// The editor surface: a window's rows, gutter, caret, selection and guides, drawn in one widget.
+    pub struct EditorView(ObjectSubclass<imp::EditorView>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::AccessibleText, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Default for EditorView {
+    fn default() -> EditorView {
+        EditorView::new()
+    }
+}
+
+fn now_seconds() -> f64 {
+    glib::monotonic_time() as f64 / 1e6
+}
+
+impl EditorView {
+    pub fn new() -> EditorView {
+        glib::Object::new()
+    }
+
+    pub(super) fn state_mut(&self) -> std::cell::RefMut<'_, State> {
+        self.imp().state.borrow_mut()
+    }
+
+    fn state(&self) -> std::cell::Ref<'_, State> {
+        self.imp().state.borrow()
+    }
+
+    /// Whether this widget is where keys go: its window is focused and it has the keyboard focus.
+    fn takes_keys(&self) -> bool {
+        let flags = self.state_flags();
+        !flags.contains(gtk::StateFlags::BACKDROP) && flags.contains(gtk::StateFlags::FOCUSED)
+    }
+
+    /// Whether the window has lost focus, which turns the caret hollow and rests the content.
+    fn window_lost_focus(&self) -> bool {
+        self.state_flags().contains(gtk::StateFlags::BACKDROP)
+    }
+
+    /// Presents a new committed frame. The widget reads it on every draw until the next one, and redraws only the rows whose identity changed.
+    pub fn set_source(&self, source: Rc<dyn EditorSource>) {
+        let caret = source.caret().map(|c| (c.row, c.col));
+        let moved = {
+            let mut state = self.state_mut();
+            let moved = caret.is_some() && caret != state.caret_seen;
+            state.caret_seen = caret;
+            state.source = source;
+            state.source_generation += 1;
+            moved
+        };
+        if moved {
+            self.restart_blink();
+        }
+        self.report_grid();
+        self.queue_draw();
+    }
+
+    /// Recolours the widget. Shaped text is kept; only the cheap render nodes are rebuilt.
+    pub fn set_theme(&self, theme: EditorTheme) {
+        {
+            let mut state = self.state_mut();
+            if state.theme == theme {
+                return;
+            }
+            state.theme = theme;
+            state.nodes.clear();
+            state.gutter_nodes.clear();
+        }
+        self.queue_draw();
+    }
+
+    /// Sets the font and line spacing (`set_font`, `gui_line_spacing`). The grid is measured again and reported if it changed.
+    pub fn set_font(&self, font: FontSpec) {
+        {
+            let mut state = self.state_mut();
+            if state.font == font {
+                return;
+            }
+            state.font = font;
+        }
+        self.font_changed();
+    }
+
+    /// The BEAM's `gui_cursor_animation` setting.
+    pub fn set_caret_animation(&self, enabled: bool) {
+        self.state_mut().motion.set_config_enabled(enabled);
+        self.queue_draw();
+    }
+
+    /// Minga's own setting for blinking the caret.
+    pub fn set_caret_blink(&self, enabled: bool) {
+        self.state_mut().blink_enabled = enabled;
+        if enabled {
+            self.restart_blink();
+        } else {
+            self.stop_blink();
+        }
+    }
+
+    /// Moves the presented rows by `offset` logical pixels from the BEAM's committed top, as a local scroll does before the BEAM catches up. It changes only where rows are drawn: the source, and so what the BEAM said is visible, is untouched.
+    pub fn set_local_offset(&self, offset: f64) {
+        let mut state = self.state_mut();
+        if state.local_offset != offset {
+            state.local_offset = offset;
+            drop(state);
+            self.queue_draw();
+        }
+    }
+
+    pub fn local_offset(&self) -> f64 {
+        self.state().local_offset
+    }
+
+    /// The cell grid, once the widget has measured its font.
+    pub fn cell_metrics(&self) -> Option<CellMetrics> {
+        self.state().metrics
+    }
+
+    /// The grid that fits the widget, as last reported.
+    pub fn grid_size(&self) -> Option<GridSize> {
+        self.state().grid
+    }
+
+    /// Calls `callback` whenever the rows and columns that fit the widget change (ADR-0001: the frontend owns row fit).
+    pub fn connect_grid_size(&self, callback: impl Fn(GridSize) + 'static) {
+        self.imp()
+            .grid_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+    }
+
+    /// Calls `callback` with every click, drag and scroll, as rows and columns.
+    pub fn connect_pointer(&self, callback: impl Fn(&PointerEvent) + 'static) {
+        self.imp()
+            .pointer_callbacks
+            .borrow_mut()
+            .push(Box::new(callback));
+    }
+
+    /// How many row drawings and shapings the widget has built: `(nodes, shapes)`. A row whose identity and theme did not change is never built twice.
+    pub fn build_counts(&self) -> (u64, u64) {
+        let state = self.state();
+        (state.nodes.builds(), state.shaped.builds())
+    }
+
+    /// The presented rows the last draw covered, `first..last`.
+    pub fn presented_rows(&self) -> std::ops::Range<usize> {
+        let state = self.state();
+        state.presented.first..state.presented.last
+    }
+
+    /// The caret's presented row and the column it was drawn at, after a block caret past the end of its row is moved onto the last character.
+    pub fn presented_caret(&self) -> Option<(usize, u16)> {
+        self.state().presented.caret
+    }
+
+    /// The text the widget gives assistive technology, and the caret's character offset in it.
+    pub fn accessible_text(&self) -> (String, u32) {
+        let state = self.state();
+        (state.accessible.text.clone(), state.accessible.caret)
+    }
+
+    fn font_changed(&self) {
+        {
+            let context = self.pango_context();
+            let mut state = self.state_mut();
+            state.metrics = Some(CellMetrics::measure(&context, &state.font));
+            state.scale = self.scale_factor();
+            state.icon = None;
+            state.shaped.clear();
+            state.nodes.clear();
+            state.gutter_nodes.clear();
+        }
+        self.report_grid();
+        self.queue_draw();
+    }
+
+    fn reduce_motion_changed(&self, reduced: bool) {
+        self.state_mut().motion.set_reduce_motion(reduced);
+        if reduced {
+            self.stop_blink();
+        } else {
+            self.restart_blink();
+        }
+        self.queue_draw();
+    }
+
+    /// Whether the caret may blink now: focused, Minga's setting on, Reduce Motion off, and the desktop's own caret blink on (`gtk-cursor-blink`, which plays the part of macOS's zero on-period).
+    fn blinking_allowed(&self) -> bool {
+        let desktop = gtk::Settings::default().is_none_or(|s| s.is_gtk_cursor_blink());
+        self.state().blink_enabled && !style::reduce_motion() && desktop && self.takes_keys()
+    }
+
+    /// Shows the caret and starts a new blink cycle (`resetCursorBlink`).
+    pub fn restart_blink(&self) {
+        let allowed = self.blinking_allowed();
+        {
+            let mut state = self.state_mut();
+            if let Some(timer) = state.blink_timer.take() {
+                timer.remove();
+            }
+            state
+                .blink
+                .set_cycle_ms(gtk::Settings::default().map(|s| s.gtk_cursor_blink_time()));
+            state.blink.restart(now_seconds(), allowed);
+        }
+        self.schedule_blink();
+        self.queue_draw();
+    }
+
+    /// Stops blinking with the caret solid (`stopCursorBlink`).
+    fn stop_blink(&self) {
+        let mut state = self.state_mut();
+        if let Some(timer) = state.blink_timer.take() {
+            timer.remove();
+        }
+        state.blink.stop();
+        drop(state);
+        self.queue_draw();
+    }
+
+    fn schedule_blink(&self) {
+        let Some(wait) = self.state().blink.until_next_change(now_seconds()) else {
+            return;
+        };
+        let weak = self.downgrade();
+        // A millisecond late, so the draw lands on the new phase.
+        let delay = std::time::Duration::from_secs_f64(wait + 0.001);
+        let timer = glib::timeout_add_local_once(delay, move || {
+            if let Some(view) = weak.upgrade() {
+                view.state_mut().blink_timer = None;
+                view.queue_draw();
+                view.schedule_blink();
+            }
+        });
+        self.state_mut().blink_timer = Some(timer);
+    }
+
+    fn gutter_width(metrics: &CellMetrics, cells: u16) -> f64 {
+        if cells == 0 {
+            0.0
+        } else {
+            GUTTER_LEFT_MARGIN + f64::from(cells) * metrics.cell_w + GUTTER_RIGHT_GAP
+        }
+    }
+
+    /// Reports the grid that fits the widget when it changed: `floor(height / row pitch)` rows and the columns left after the gutter's pixel margins, each at least 1 (`GridFit.swift`).
+    fn report_grid(&self) {
+        let grid = {
+            let state = self.state();
+            let Some(metrics) = state.metrics else {
+                return;
+            };
+            let (width, height) = (f64::from(self.width()), f64::from(self.height()));
+            if width <= 0.0 || height <= 0.0 {
+                return;
+            }
+            let padding = if state.source.gutter_layout().cells() > 0 {
+                GUTTER_LEFT_MARGIN + GUTTER_RIGHT_GAP
+            } else {
+                0.0
+            };
+            GridSize {
+                rows: (height / metrics.pitch).floor().max(1.0) as u16,
+                cols: ((width - padding) / metrics.cell_w).floor().max(1.0) as u16,
+            }
+        };
+        if self.state().grid == Some(grid) {
+            return;
+        }
+        self.state_mut().grid = Some(grid);
+        for callback in self.imp().grid_callbacks.borrow().iter() {
+            callback(grid);
+        }
+    }
+
+    fn install_input(&self) {
+        let keys = gtk::EventControllerKey::new();
+        let weak = self.downgrade();
+        keys.connect_key_pressed(move |_, _, _, _| {
+            if let Some(view) = weak.upgrade() {
+                view.restart_blink();
+            }
+            glib::Propagation::Proceed
+        });
+        self.add_controller(keys);
+
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        let weak = self.downgrade();
+        click.connect_pressed(move |gesture, n_press, x, y| {
+            let Some(view) = weak.upgrade() else { return };
+            view.grab_focus();
+            view.restart_blink();
+            let button = gesture.current_button();
+            let modifiers = gesture.current_event_state();
+            let event = match view.chip_at(x, y) {
+                Some(target) if button == gdk::BUTTON_PRIMARY => PointerEvent::MingaChip { target },
+                _ => PointerEvent::Press {
+                    cell: view.cell_at(x, y),
+                    button,
+                    n_press: n_press as u32,
+                    modifiers,
+                },
+            };
+            view.emit_pointer(&event);
+        });
+        let weak = self.downgrade();
+        click.connect_released(move |gesture, _, x, y| {
+            if let Some(view) = weak.upgrade() {
+                let event = PointerEvent::Release {
+                    cell: view.cell_at(x, y),
+                    button: gesture.current_button(),
+                };
+                view.emit_pointer(&event);
+            }
+        });
+        self.add_controller(click);
+
+        let drag = gtk::GestureDrag::new();
+        let weak = self.downgrade();
+        drag.connect_drag_update(move |gesture, dx, dy| {
+            if let (Some(view), Some((x, y))) = (weak.upgrade(), gesture.start_point()) {
+                let event = PointerEvent::Drag {
+                    cell: view.cell_at(x + dx, y + dy),
+                };
+                view.emit_pointer(&event);
+            }
+        });
+        self.add_controller(drag);
+
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        let weak = self.downgrade();
+        scroll.connect_scroll(move |controller, dx, dy| {
+            if let Some(view) = weak.upgrade() {
+                let event = PointerEvent::Scroll {
+                    dx,
+                    dy,
+                    unit: controller.unit(),
+                    pitch: view.cell_metrics().map_or(0.0, |m| m.pitch),
+                };
+                view.emit_pointer(&event);
+            }
+            glib::Propagation::Stop
+        });
+        self.add_controller(scroll);
+    }
+
+    fn emit_pointer(&self, event: &PointerEvent) {
+        for callback in self.imp().pointer_callbacks.borrow().iter() {
+            callback(event);
+        }
+    }
+
+    /// The presented row and column under a point, through the local scroll offset, so input always names what the user sees.
+    pub fn cell_at(&self, x: f64, y: f64) -> PointerCell {
+        let state = self.state();
+        let presented = &state.presented;
+        let Some(metrics) = state.metrics else {
+            return PointerCell {
+                row: 0,
+                col: 0,
+                area: PointerArea::Text,
+            };
+        };
+        let row = ((y + presented.top_px) / metrics.pitch).floor().max(0.0) as usize;
+        if x < presented.text_x {
+            return PointerCell {
+                row,
+                col: 0,
+                area: PointerArea::Gutter,
+            };
+        }
+        let col = ((x - presented.text_x) / metrics.cell_w).floor().max(0.0) as u32
+            + u32::from(presented.scroll_left);
+        PointerCell {
+            row,
+            col,
+            area: PointerArea::Text,
+        }
+    }
+
+    fn chip_at(&self, x: f64, y: f64) -> Option<String> {
+        let state = self.state();
+        let (bounds, target) = state.presented.chip.as_ref()?;
+        bounds
+            .contains_point(&graphene::Point::new(x as f32, y as f32))
+            .then(|| target.clone())
+    }
+
+    fn draw(&self, snapshot: &gtk::Snapshot) {
+        let now = self
+            .frame_clock()
+            .map_or_else(now_seconds, |clock| clock.frame_time() as f64 / 1e6);
+        let (width, height) = (f64::from(self.width()), f64::from(self.height()));
+        let lost_focus = self.window_lost_focus();
+        let context = self.pango_context();
+        let mut guard = self.state_mut();
+        let state = &mut *guard;
+        let Some(metrics) = state.metrics else {
+            return;
+        };
+        let source = Rc::clone(&state.source);
+        let epoch = source.content_epoch();
+        let theme = state.theme.clone();
+        let font = state.font.clone();
+        let cw = metrics.cell_w;
+        let pitch = metrics.pitch;
+        let scale = f64::from(state.scale.max(1));
+        let snap = |v: f64| (v * scale).round() / scale;
+
+        snapshot.append_color(&rgba(theme.background), &rect(0.0, 0.0, width, height));
+
+        let layout = source.gutter_layout();
+        let gutter_w = Self::gutter_width(&metrics, layout.cells());
+        let text_x = gutter_w;
+        let scroll_left = source.scroll_left();
+        let origin_x = text_x - f64::from(scroll_left) * cw;
+        let top = source.top_row();
+        let top_px = top as f64 * pitch + state.local_offset;
+        let count = source.row_count();
+        let first = ((top_px / pitch).floor().max(0.0) as usize).min(count);
+        let last = (((top_px + height) / pitch).ceil().max(0.0) as usize).min(count);
+        let row_y = |index: usize| index as f64 * pitch - top_px;
+
+        state.shaped.begin_frame();
+        state.nodes.begin_frame();
+        state.gutter_nodes.begin_frame();
+
+        if lost_focus {
+            snapshot.push_opacity(BACKDROP_OPACITY);
+        }
+
+        // The cursor line rests with the window's focus (`Linux_FocusLost`).
+        if let Some((row, bg)) = source.cursorline()
+            && !lost_focus
+            && (first..last).contains(&row)
+        {
+            snapshot.append_color(&rgba(bg), &rect(0.0, row_y(row), width, pitch));
+        }
+
+        // Text area: selection, caret block, rows, guides and underlines, clipped to the pane right of the gutter.
+        snapshot.push_clip(&rect(text_x, 0.0, (width - text_x).max(0.0), height));
+        if let Some(selection) = source.selection() {
+            let start = selection.start_row.max(first);
+            let end = selection.end_row.min(last.saturating_sub(1));
+            for row in start..=end {
+                if row >= last {
+                    break;
+                }
+                // Block rows and the ends of a character selection stop at their columns; everything else runs to the pane's edges.
+                let block = selection.kind == SelectionKind::Block;
+                let char_end = |at: usize| selection.kind == SelectionKind::Char && row == at;
+                let left = if block || char_end(selection.start_row) {
+                    (origin_x + f64::from(selection.start_col) * cw).max(text_x)
+                } else {
+                    text_x
+                };
+                let right = if block || char_end(selection.end_row) {
+                    (origin_x + f64::from(selection.end_col) * cw).min(width)
+                } else {
+                    width
+                };
+                if right > left {
+                    snapshot.append_color(
+                        &rgba(theme.selection),
+                        &rect(left, row_y(row), right - left, pitch),
+                    );
+                }
+            }
+        }
+
+        // The caret: where the committed caret is, gliding there when it moved.
+        let caret = source.caret().filter(|c| c.row < count);
+        let mut resolved_caret = None;
+        let target = caret.map(|c| {
+            let mut col = c.col;
+            // A block caret past the end of a row covers the last character, not the empty cell after it (`resolvedSemanticCursorCol`).
+            // Shaped here, before the row pass, so a frame that moves the caret to a row not yet drawn still clamps it.
+            if c.shape == CursorShape::Block
+                && let Some(identity) = source.row_identity(c.row)
+            {
+                let width_cols = state
+                    .shaped
+                    .get_or_build(row_key(epoch, identity), || {
+                        let row = source.row(c.row).expect("a row the source just named");
+                        Rc::new(shape_row(&context, &font, &metrics, &row))
+                    })
+                    .width_cols;
+                if width_cols > 0 && u32::from(col) >= width_cols {
+                    col = (width_cols - 1) as u16;
+                }
+            }
+            resolved_caret = Some((c.row, col));
+            let point = CaretPoint {
+                x: f64::from(col) * cw,
+                y: (c.row as f64 - top as f64) * pitch,
+            };
+            (point, u64::from(c.shape.to_wire()))
+        });
+        let presented_caret = state.motion.present(target, now, pitch);
+        let glide = state.motion.generation();
+        let new_glide = glide != state.glide_generation;
+        state.glide_generation = glide;
+        let blink_on = state.blink.visible(now);
+        let caret_rect = presented_caret.zip(caret).map(|(p, c)| {
+            let x = snap(origin_x + p.x);
+            let y = snap(p.y - state.local_offset);
+            (x, y, c.shape)
+        });
+        if let Some((x, y, CursorShape::Block)) = caret_rect
+            && blink_on
+            && !lost_focus
+        {
+            snapshot.append_color(&rgba(theme.caret), &rect(x, y, snap(cw), snap(pitch)));
+        }
+
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(origin_x as f32, 0.0));
+        for index in first..last {
+            let Some(identity) = source.row_identity(index) else {
+                continue;
+            };
+            let key = row_key(epoch, identity);
+            let shaped = state.shaped.get_or_build(key, || {
+                let row = source.row(index).expect("a row the source just named");
+                Rc::new(shape_row(&context, &font, &metrics, &row))
+            });
+            let node = state.nodes.get_or_build(key, || {
+                paint::row_node(&shaped, &theme, &metrics, theme.foreground)
+            });
+            if let Some(node) = node {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(0.0, row_y(index) as f32));
+                snapshot.append_node(&node);
+                snapshot.restore();
+            }
+            // An image object's icon slot: the two cells after the capsule's leading padding cell, the photo symbol at 72% of the font size in the muted ink (`CoreTextMetalRenderer+InlineObjects.swift`, `WindowContentRenderer.renderInlineObjectIcon`).
+            for capsule in &shaped.capsules {
+                let size = (font.size_px * 0.72).round();
+                let icon = state
+                    .icon
+                    .get_or_insert_with(|| self.photo_icon(size))
+                    .clone();
+                let slot_x = capsule.x + cw;
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(
+                    (slot_x + (2.0 * cw - size) / 2.0) as f32,
+                    (row_y(index) + (pitch - size) / 2.0) as f32,
+                ));
+                icon.snapshot_symbolic(snapshot, size, size, &[rgba(theme.gutter)]);
+                snapshot.restore();
+            }
+        }
+        snapshot.restore();
+
+        if let Some(guides) = source.indent_guides() {
+            let tab = f64::from(guides.tab_width.max(1));
+            for index in first..last {
+                let level = source.indent_level(index);
+                for &col in &guides.cols {
+                    if let Some(level) = level
+                        && (f64::from(col) / tab).floor() >= f64::from(level)
+                    {
+                        continue;
+                    }
+                    let alpha = if guides.active_col == Some(col) {
+                        GUIDE_ACTIVE_ALPHA
+                    } else {
+                        GUIDE_ALPHA
+                    };
+                    let x = snap(origin_x + f64::from(col) * cw);
+                    snapshot.append_color(
+                        &rgba_alpha(theme.gutter, alpha),
+                        &rect(x, row_y(index), 1.0, pitch),
+                    );
+                }
+            }
+        }
+
+        for diagnostic in source.diagnostics() {
+            for row in diagnostic.start_row.max(first)..=diagnostic.end_row {
+                if row >= last {
+                    break;
+                }
+                let start = if row == diagnostic.start_row {
+                    diagnostic.start_col
+                } else {
+                    0
+                };
+                let end = if row == diagnostic.end_row {
+                    f64::from(diagnostic.end_col)
+                } else {
+                    source
+                        .row_identity(row)
+                        .and_then(|i| state.shaped.peek(&row_key(epoch, i)))
+                        .map_or(0.0, |s| f64::from(s.width_cols))
+                };
+                let x = origin_x + f64::from(start) * cw;
+                let w = (end - f64::from(start)) * cw;
+                paint::wavy_line(
+                    snapshot,
+                    x,
+                    row_y(row) + metrics.underline_y + 1.0,
+                    w,
+                    theme.diagnostic(diagnostic.severity),
+                );
+            }
+        }
+
+        if let Some((x, y, shape)) = caret_rect {
+            if lost_focus {
+                paint::outline(snapshot, x, y, snap(cw), snap(pitch), theme.caret);
+            } else if blink_on {
+                match shape {
+                    CursorShape::Block => {}
+                    CursorShape::Beam => snapshot
+                        .append_color(&rgba(theme.caret), &rect(x, y, CARET_BAR, snap(pitch))),
+                    CursorShape::Underline => snapshot.append_color(
+                        &rgba(theme.caret),
+                        &rect(x, y + snap(pitch) - CARET_BAR, snap(cw), CARET_BAR),
+                    ),
+                }
+            }
+        }
+
+        // Minga's caret and its chip (`CoreTextMetalRenderer+Passes.swift`, Minga marks).
+        let mut chip = None;
+        if let Some(minga) = source.minga_caret()
+            && (first..last).contains(&minga.row)
+        {
+            let y = row_y(minga.row);
+            let x = snap(origin_x + f64::from(minga.col) * cw);
+            snapshot.append_color(
+                &rgba(theme.minga),
+                &rect(x, y + 1.0, CARET_BAR, (pitch - 2.0).max(1.0)),
+            );
+            let row_end = source
+                .row_identity(minga.row)
+                .and_then(|i| state.shaped.peek(&row_key(epoch, i)))
+                .map_or(x, |s| origin_x + f64::from(s.width_cols) * cw);
+            let label_x = (origin_x + f64::from(minga.label_col) * cw)
+                .max(row_end + f64::from(tokens::spacing::SM));
+            let available = width - label_x;
+            if available >= MINGA_CHIP_MIN_WIDTH {
+                let text = if minga.label.is_empty() {
+                    "Minga"
+                } else {
+                    minga.label.as_str()
+                };
+                let label = pango::Layout::new(&context);
+                let mut desc = pango::FontDescription::new();
+                desc.set_absolute_size(
+                    f64::from(tokens::TypeStep::Small.px()) * f64::from(pango::SCALE),
+                );
+                label.set_font_description(Some(&desc));
+                label.set_text(text);
+                let (_, logical) = label.pixel_extents();
+                let measured = f64::from(logical.width());
+                let chip_w = MINGA_CHIP_MIN_WIDTH
+                    .max(measured + 2.0 * f64::from(tokens::spacing::MD))
+                    .min(available);
+                let chip_h = pitch.min(MINGA_CHIP_MAX_HEIGHT);
+                let chip_y = y + (pitch - chip_h) / 2.0;
+                paint::rounded_fill(
+                    snapshot,
+                    label_x,
+                    chip_y,
+                    chip_w,
+                    chip_h,
+                    f64::from(tokens::radius::SM),
+                    theme.minga,
+                    1.0,
+                );
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(
+                    (label_x + (chip_w - measured) / 2.0) as f32,
+                    (chip_y + (chip_h - f64::from(logical.height())) / 2.0) as f32,
+                ));
+                snapshot.append_layout(&label, &rgba(theme.background));
+                snapshot.restore();
+                chip = Some((rect(label_x, chip_y, chip_w, chip_h), minga.target.clone()));
+            }
+        }
+        snapshot.pop();
+
+        // The gutter: numbers, signs and fold marks.
+        if gutter_w > 0.0 {
+            let number_right =
+                GUTTER_LEFT_MARGIN + f64::from(layout.line_number_width.saturating_sub(1)) * cw;
+            // With a fold column the sign follows the numbers; without one it keeps the numbers' spacing cell (`CoreTextMetalRenderer+Gutter.swift`, `signX`).
+            let sign_x = if layout.sign_col_width >= 3 {
+                GUTTER_LEFT_MARGIN + f64::from(layout.line_number_width) * cw
+            } else {
+                GUTTER_LEFT_MARGIN + f64::from(layout.line_number_width.saturating_sub(1)) * cw
+            };
+            let fold_x = GUTTER_LEFT_MARGIN + f64::from(layout.line_number_width + 2) * cw;
+            // The authorship mark sits in the gap nearest the text, centred.
+            let twist_x = GUTTER_LEFT_MARGIN
+                + f64::from(layout.sign_col_width + layout.line_number_width) * cw
+                + (GUTTER_RIGHT_GAP - paint::TWIST_WIDTH) / 2.0;
+            let mut first_source_row = true;
+            // Marks below this line may paint; a pinned head moves it down one row so no later strand overpaints the sticky head (`twistClipTop`).
+            let mut twist_clip_top = 0.0;
+            for index in first..last {
+                let cell = source.gutter(index);
+                let y = row_y(index);
+                // The pin goes to the first row that shows source text; virtual lines and block decorations pass it on.
+                let pin = first_source_row
+                    && source
+                        .row(index)
+                        .is_some_and(|r| !matches!(r.row_type, 2 | 3));
+                if pin {
+                    first_source_row = false;
+                }
+                if let Some(mark) = source.authorship(index, pin) {
+                    twist_clip_top = self.draw_twist(
+                        snapshot,
+                        &theme,
+                        &mark,
+                        source.as_ref(),
+                        index,
+                        pin,
+                        twist_x,
+                        y,
+                        pitch,
+                        twist_clip_top,
+                    );
+                }
+                if let Some(number) = cell.number {
+                    let current = cell.current && !lost_focus;
+                    let colour = if current {
+                        theme.gutter_current
+                    } else {
+                        theme.gutter
+                    };
+                    let key = RowKey {
+                        content_epoch: 0,
+                        row_id: u64::from(number),
+                        content_hash: u32::from(current) | u32::from(cell.bold) << 1,
+                    };
+                    let digits = number.checked_ilog10().unwrap_or(0) + 1;
+                    let node = state.gutter_nodes.get_or_build(key, || {
+                        let shaped =
+                            shape_label(&context, &font, &metrics, &number.to_string(), cell.bold);
+                        paint::row_node(&shaped, &theme, &metrics, colour)
+                    });
+                    if let Some(node) = node {
+                        snapshot.save();
+                        snapshot.translate(&graphene::Point::new(
+                            (number_right - f64::from(digits) * cw) as f32,
+                            y as f32,
+                        ));
+                        snapshot.append_node(&node);
+                        snapshot.restore();
+                    }
+                }
+                match &cell.sign {
+                    Some(Sign::GitAdded) => snapshot
+                        .append_color(&rgba(theme.git_added), &rect(sign_x, y, GIT_BAR, pitch)),
+                    Some(Sign::GitModified) => snapshot
+                        .append_color(&rgba(theme.git_modified), &rect(sign_x, y, GIT_BAR, pitch)),
+                    Some(Sign::GitDeleted) => snapshot.append_color(
+                        &rgba(theme.git_deleted),
+                        &rect(
+                            sign_x,
+                            y + pitch - GIT_DELETED_BAR,
+                            2.0 * cw,
+                            GIT_DELETED_BAR,
+                        ),
+                    ),
+                    Some(Sign::GitRemoved) => self.append_label(
+                        snapshot,
+                        &context,
+                        &font,
+                        &metrics,
+                        &theme,
+                        "-",
+                        true,
+                        theme.git_deleted,
+                        sign_x,
+                        y,
+                    ),
+                    Some(Sign::Annotation { text, fg }) => {
+                        let text = if text.is_empty() {
+                            "●"
+                        } else {
+                            text.as_str()
+                        };
+                        self.append_label(
+                            snapshot, &context, &font, &metrics, &theme, text, false, *fg, sign_x,
+                            y,
+                        );
+                    }
+                    None => {}
+                }
+                if layout.sign_col_width >= 3 {
+                    let mark = match cell.fold {
+                        Some(FoldMark::Closed) => Some("▸"),
+                        Some(FoldMark::Open) => Some("▾"),
+                        None => None,
+                    };
+                    if let Some(mark) = mark {
+                        self.append_label(
+                            snapshot, &context, &font, &metrics, &theme, mark, false, theme.fold,
+                            fold_x, y,
+                        );
+                    }
+                }
+            }
+        }
+
+        if lost_focus {
+            snapshot.pop();
+        }
+
+        state.shaped.evict();
+        state.nodes.evict();
+        state.gutter_nodes.evict();
+        state.presented = Presented {
+            first,
+            last,
+            text_x,
+            top_px,
+            scroll_left,
+            chip,
+            caret: resolved_caret,
+        };
+
+        // The accessible text follows what was presented.
+        let accessible_key = (state.source_generation, first, last);
+        let accessible_changed = state.accessible_key != Some(accessible_key);
+        let mut text_change = None;
+        if accessible_changed {
+            let texts: Vec<String> = (first..last)
+                .map(|i| {
+                    source
+                        .row(i)
+                        .map(|r| r.text.into_owned())
+                        .unwrap_or_default()
+                })
+                .collect();
+            let mut model = AccessibleModel::new(first, &texts);
+            if let Some(a11y) = source.accessibility() {
+                model.label = a11y.label.clone();
+                model.caret = a11y
+                    .cursor
+                    .and_then(|(row, utf16)| model.offset_of_utf16(row, utf16))
+                    .unwrap_or(0);
+                model.selections = a11y
+                    .selections
+                    .iter()
+                    .filter_map(|&(row, s, e)| {
+                        Some(ordered(
+                            model.offset_of_utf16(row, s)?,
+                            model.offset_of_utf16(row, e)?,
+                        ))
+                    })
+                    .collect();
+            } else if let Some(c) = caret {
+                model.caret = model.offset_of_col(c.row, c.col).unwrap_or(0);
+            }
+            text_change = changed_middle(&state.accessible.text, &model.text);
+            state.accessible = model;
+            state.accessible_key = Some(accessible_key);
+        }
+
+        let gliding = state.motion.is_gliding();
+        let needs_tick = gliding && state.gliding_tick.is_none();
+        let label = state.accessible.label.clone();
+        drop(guard);
+
+        if new_glide {
+            // A glide that starts restarts the blink so the caret stays visible while it moves (`cursorAnimationGeneration`).
+            let weak = self.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(view) = weak.upgrade() {
+                    view.restart_blink();
+                }
+            });
+        }
+        if needs_tick {
+            let id = self.add_tick_callback(|view, _| {
+                view.queue_draw();
+                if view.state().motion.is_gliding() {
+                    glib::ControlFlow::Continue
+                } else {
+                    view.state_mut().gliding_tick = None;
+                    glib::ControlFlow::Break
+                }
+            });
+            self.state_mut().gliding_tick = Some(id);
+        }
+        if accessible_changed {
+            let weak = self.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(view) = weak.upgrade() {
+                    if !label.is_empty() {
+                        view.update_property(&[gtk::accessible::Property::Label(&label)]);
+                    }
+                    if let Some(change) = text_change {
+                        if change.removed_end > change.start {
+                            view.update_contents(
+                                gtk::AccessibleTextContentChange::Remove,
+                                change.start,
+                                change.removed_end,
+                            );
+                        }
+                        if change.inserted_end > change.start {
+                            view.update_contents(
+                                gtk::AccessibleTextContentChange::Insert,
+                                change.start,
+                                change.inserted_end,
+                            );
+                        }
+                    }
+                    view.update_caret_position();
+                    view.update_selection_bound();
+                }
+            });
+        }
+    }
+
+    /// One line's authorship strand (`CoreTextMetalRenderer+Gutter.swift`, lines 71 to 224), clipped below `clip_top`. A region that began above the first shown row pins its head to the pane's top: the row's own body strand draws only where the row shows below the head's band, the head gets a one-pixel shadow (black at 26%), and the returned clip line moves below the head so later rows never paint over it. Returns the clip line for the next row.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_twist(
+        &self,
+        snapshot: &gtk::Snapshot,
+        theme: &EditorTheme,
+        mark: &AuthorMark,
+        source: &dyn EditorSource,
+        index: usize,
+        pin: bool,
+        x: f64,
+        y: f64,
+        pitch: f64,
+        clip_top: f64,
+    ) -> f64 {
+        let region = mark.region;
+        let line = source.source_line(index).unwrap_or(region.first_line);
+        let continuation = source.row(index).is_some_and(|r| r.row_type == 4);
+        let pinned = pin && mark.head && (continuation || region.first_line < line);
+        let variant = |head: bool| match region.role {
+            AuthorRole::You => Twist::You,
+            AuthorRole::Kept => Twist::Kept,
+            _ if head => Twist::Head {
+                single: region.first_line == region.last_line,
+            },
+            _ if line == region.last_line => Twist::Last,
+            _ => Twist::Body,
+        };
+        let ink = TwistInk {
+            strand: match region.role {
+                AuthorRole::You => theme.caret,
+                AuthorRole::Kept => theme.minga_kept,
+                _ => theme.minga,
+            },
+            shade: if mark.shared {
+                theme.you_shade
+            } else {
+                theme.minga_shade
+            },
+            background: theme.background,
+        };
+        let clipped = |snapshot: &gtk::Snapshot, top: f64, twist: Twist, at: f64| {
+            if at + pitch <= top {
+                return;
+            }
+            snapshot.push_clip(&rect(x, top, paint::TWIST_WIDTH, at + pitch - top));
+            paint::twist(snapshot, twist, ink, x, at, pitch);
+            snapshot.pop();
+        };
+        if !pinned {
+            clipped(snapshot, clip_top, variant(mark.head), y);
+            return clip_top;
+        }
+        // The pane's top is 0; the head takes the first row's band there.
+        if y > 0.0 {
+            clipped(snapshot, pitch, variant(false), y);
+        }
+        clipped(snapshot, clip_top, variant(true), 0.0);
+        // One device pixel, as macOS draws it; and none under the user's own strand, which `renderGutterTwist` returns before reaching the shadow.
+        if region.role != AuthorRole::You {
+            let device_px = 1.0 / f64::from(self.scale_factor().max(1));
+            snapshot.append_color(
+                &gdk::RGBA::new(0.0, 0.0, 0.0, 0.26),
+                &rect(x, pitch - device_px, paint::TWIST_WIDTH, device_px),
+            );
+        }
+        pitch
+    }
+
+    /// The desktop's generic image icon in its symbolic form, which recolours to the ink it is given.
+    fn photo_icon(&self, size: f64) -> gtk::IconPaintable {
+        let theme = gtk::IconTheme::for_display(&self.display());
+        theme.lookup_icon(
+            "image-x-generic-symbolic",
+            &[],
+            size as i32,
+            self.scale_factor(),
+            self.direction(),
+            gtk::IconLookupFlags::FORCE_SYMBOLIC,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_label(
+        &self,
+        snapshot: &gtk::Snapshot,
+        context: &pango::Context,
+        font: &FontSpec,
+        metrics: &CellMetrics,
+        theme: &EditorTheme,
+        text: &str,
+        bold: bool,
+        colour: Rgb,
+        x: f64,
+        y: f64,
+    ) {
+        let shaped = shape_label(context, font, metrics, text, bold);
+        if let Some(node) = paint::row_node(&shaped, theme, metrics, colour) {
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+            snapshot.append_node(&node);
+            snapshot.restore();
+        }
+    }
+}
+
+fn row_key(content_epoch: u32, (row_id, content_hash): (u64, u32)) -> RowKey {
+    RowKey {
+        content_epoch,
+        row_id,
+        content_hash,
+    }
+}
