@@ -4,7 +4,7 @@
 //!
 //! The schema describes only the framing of these opcodes, not their fields, so every message here is hand-written and checked against `test/fixtures/protocol_golden/frontend_to_beam.json`, whose bytes the BEAM's real decoder read when the fixtures were built.
 //!
-//! Text fields are bytes (`Vec<u8>`): the BEAM reads some as raw bytes and rejects invalid UTF-8 in others, and that choice is not the wire crate's. Integer fields that the BEAM reads as an open vocabulary (a mouse button, a rejection reason, a thermal state) stay raw `u8`, because the fixtures pin values outside today's vocabulary. Fields the BEAM reads as a flag are `bool`.
+//! Text fields are bytes (`Vec<u8>`): the BEAM reads some as raw bytes and rejects invalid UTF-8 in others, and that choice is not the wire crate's. A vocabulary the BEAM closes (it drops anything else) is an enum, a bounded newtype or a `char`, so a caller cannot build a payload the BEAM would drop. Fields the BEAM reads as a flag are `bool`. These fields stay raw integers, because the fixtures pin values outside the vocabulary (the BEAM maps them to a default or "unknown"): a mouse button and event type, `toggle_panel`'s panel, `frame_rejected`'s reason and disposition, a thermal state, a log level and the terminal report's fields. Bit sets (modifiers, flags) and the capability bytes also stay raw.
 //!
 //! An encoder checks only what the wire format can hold: a string or list longer than its length field allows, or a count over its width, is an `EncodeErrorKind::TooLarge` error, never a truncated or wrapped length. It does not check what the BEAM would refuse for meaning (a zero generation, say).
 

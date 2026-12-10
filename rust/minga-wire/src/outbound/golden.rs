@@ -154,6 +154,13 @@ fn capabilities(v: &Json) -> Capabilities {
     }
 }
 
+fn codepoint(v: &Json) -> char {
+    match char::from_u32(u32_of(v, "Codepoint")) {
+        Some(c) => c,
+        None => panic!("Codepoint is not a char: {v:?}"),
+    }
+}
+
 fn text_position(v: &Json) -> TextPosition {
     TextPosition {
         window_id: u16_of(v, "WindowID"),
@@ -168,7 +175,13 @@ fn git_file(v: &Json) -> GitFileRef {
     GitFileRef {
         panel_id: uint(v, "PanelID"),
         path: bytes(v, "Path"),
-        section: u8_of(v, "Section"),
+        section: match uint(v, "Section") {
+            0 => GitSection::Staged,
+            1 => GitSection::Changes,
+            2 => GitSection::Untracked,
+            3 => GitSection::Conflicts,
+            other => panic!("unknown git Section {other}"),
+        },
     }
 }
 
@@ -177,7 +190,7 @@ fn build(fixture: &Json) -> Option<Outbound> {
     let v = fixture.get("expected")?;
     let built = match message {
         "key_press" => Outbound::KeyPress(KeyPress {
-            codepoint: u32_of(v, "Codepoint"),
+            codepoint: codepoint(v),
             modifiers: u8_of(v, "Modifiers"),
             seq: u32_of(v, "Seq"),
             offer: match v.get("Offer") {
@@ -227,7 +240,11 @@ fn build(fixture: &Json) -> Option<Outbound> {
         "scroll_batch" => Outbound::ScrollBatch(ScrollBatch {
             window_id: u16_of(v, "WindowID"),
             delta_rows: i16_of(v, "DeltaRows"),
-            direction: u8_of(v, "Direction"),
+            direction: match uint(v, "Direction") {
+                0 => ScrollDirection::Down,
+                1 => ScrollDirection::Up,
+                other => panic!("unknown scroll Direction {other}"),
+            },
         }),
         "frame_applied" => Outbound::FrameApplied(FrameApplied {
             generation: u32_of(v, "Generation"),
@@ -251,7 +268,12 @@ fn build(fixture: &Json) -> Option<Outbound> {
         }),
         "application_quit_decision" => Outbound::ApplicationQuitDecision(ApplicationQuitDecision {
             request_id: u32_of(v, "RequestID"),
-            decision: u8_of(v, "Decision"),
+            decision: match uint(v, "Decision") {
+                0 => QuitDecision::Save,
+                1 => QuitDecision::Discard,
+                2 => QuitDecision::Cancel,
+                other => panic!("unknown quit Decision {other}"),
+            },
         }),
         "operation_native_result" => Outbound::OperationNativeResult(OperationNativeResult {
             operation_id: uint(v, "OperationID"),
@@ -259,7 +281,14 @@ fn build(fixture: &Json) -> Option<Outbound> {
             generation: u32_of(v, "Generation"),
             frame_seq: u32_of(v, "FrameSeq"),
             window_id: u16_of(v, "WindowID"),
-            outcome: u8_of(v, "Outcome"),
+            outcome: match uint(v, "Outcome") {
+                0 => NativeOutcome::Ready,
+                1 => NativeOutcome::PresentationFailed,
+                2 => NativeOutcome::Hidden,
+                3 => NativeOutcome::Unavailable,
+                4 => NativeOutcome::Superseded,
+                other => panic!("unknown native Outcome {other}"),
+            },
             focus_ready: flag(v, "FocusReady"),
             boundary: u8_of(v, "Boundary"),
             application_revision: u32_of(v, "ApplicationRevision"),
@@ -299,7 +328,11 @@ fn build(fixture: &Json) -> Option<Outbound> {
         "text_presentation_state" => Outbound::TextPresentationState(TextPresentationState {
             window_id: u16_of(v, "WindowID"),
             presentation_id: uint(v, "PresentationID"),
-            state: u8_of(v, "State"),
+            state: match uint(v, "State") {
+                0 => PresentationLifetime::Discarded,
+                1 => PresentationLifetime::Active,
+                other => panic!("unknown presentation State {other}"),
+            },
         }),
         "horizontal_pan" => Outbound::HorizontalPan(HorizontalPan {
             window_id: u16_of(v, "WindowID"),
@@ -529,8 +562,7 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             generation: uint(v, "Generation"),
         },
         "semantic_item_activate" => GuiAction::SemanticItemActivate {
-            surface: u8_of(v, "Surface"),
-            intent: u8_of(v, "Intent"),
+            activation: semantic_activation(v),
             generation: u32_of(v, "Generation"),
             item_id: bytes(v, "ItemID"),
         },
@@ -549,7 +581,15 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             session_id: bytes(v, "SessionID"),
             request_id: bytes(v, "RequestID"),
             tool_call_id: bytes(v, "ToolCallID"),
-            decision: u8_of(v, "Decision"),
+            decision: match uint(v, "Decision") {
+                1 => ApprovalDecision::Approve,
+                2 => ApprovalDecision::ApproveSession,
+                3 => ApprovalDecision::ApproveTurn,
+                4 => ApprovalDecision::Reject,
+                5 => ApprovalDecision::ApproveRuleSession,
+                6 => ApprovalDecision::ApproveRuleProject,
+                other => panic!("unknown approval Decision {other}"),
+            },
         },
         "scroll_to_visual_rank" => GuiAction::ScrollToVisualRank {
             window_id: u16_of(v, "WindowID"),
@@ -566,9 +606,9 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         },
         "agent_question_action" => GuiAction::AgentQuestionAction {
             offer: uint(v, "Offer"),
-            step: u8_of(v, "Step"),
-            action: u8_of(v, "Action"),
-            index: u8_of(v, "Index"),
+            step: QuestionStep::new(u8_of(v, "Step")).expect("Step is within its bound"),
+            action: QuestionActionId::new(u8_of(v, "Action")).expect("Action is within its bound"),
+            index: QuestionIndex::new(u8_of(v, "Index")).expect("Index is within its bound"),
         },
         "agent_stop_turn" => GuiAction::AgentStopTurn {
             session_id: bytes(v, "SessionID"),
@@ -577,13 +617,21 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         "agent_composer_queue" => GuiAction::AgentComposerQueue {
             prompt_generation: uint(v, "PromptGeneration"),
             attachment_offer: uint(v, "AttachmentOffer"),
-            kind: u8_of(v, "Kind"),
+            kind: match uint(v, "Kind") {
+                0 => QueueKind::Steering,
+                1 => QueueKind::FollowUp,
+                other => panic!("unknown queue Kind {other}"),
+            },
             session_id: bytes(v, "SessionID"),
             request_id: bytes(v, "RequestID"),
             sequence: uint(v, "Sequence"),
         },
         "agent_start_remedy" => GuiAction::AgentStartRemedy {
-            remedy: u8_of(v, "Remedy"),
+            remedy: match uint(v, "Remedy") {
+                1 => StartRemedy::Retry,
+                2 => StartRemedy::SetUpProvider,
+                other => panic!("unknown Remedy {other}"),
+            },
         },
         "picker_fit" => GuiAction::PickerFit {
             generation: u32_of(v, "Generation"),
@@ -600,7 +648,7 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
                         action: bytes(v, "Action"),
                     },
                     _ => TasksDrawerInput::Key {
-                        codepoint: u32_of(v, "Codepoint"),
+                        codepoint: codepoint(v),
                         modifiers: u8_of(v, "Modifiers"),
                     },
                 },
@@ -611,7 +659,7 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         },
         "which_key_press" => GuiAction::WhichKeyPress {
             path: bytes(v, "Path"),
-            codepoint: u32_of(v, "Codepoint"),
+            codepoint: codepoint(v),
             modifiers: u8_of(v, "Modifiers"),
         },
         "which_key_back" => GuiAction::WhichKeyBack {
@@ -621,23 +669,8 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             session_id: bytes(v, "SessionID"),
             request_id: bytes(v, "RequestID"),
         },
-        "agent_queue_action" => GuiAction::AgentQueueAction {
-            action: u8_of(v, "Action"),
-            workspace_id: u32_of(v, "WorkspaceID"),
-            record_id: bytes(v, "RecordID"),
-            row_id: uint(v, "RowID"),
-            row_revision: uint(v, "RowRevision"),
-            removed_id: uint(v, "RemovedID"),
-            removed_revision: uint(v, "RemovedRevision"),
-        },
-        "subagent_peek_action" => GuiAction::SubagentPeekAction {
-            kind: u8_of(v, "Kind"),
-            window_id: u16_of(v, "WindowID"),
-            displayed: bytes(v, "Displayed"),
-            target: bytes(v, "Target"),
-            row: u32_of(v, "Row"),
-            column: u32_of(v, "Column"),
-        },
+        "agent_queue_action" => GuiAction::AgentQueueAction(queue_action(v)),
+        "subagent_peek_action" => GuiAction::SubagentPeekAction(peek_action(v)),
         "act_menu_action" => GuiAction::ActMenuAction(if v.get("TextMarker").is_some() {
             ActMenuAction::FilterText {
                 offer_id: uint(v, "OfferID"),
@@ -646,7 +679,7 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         } else if v.get("Codepoint").is_some() {
             ActMenuAction::Key {
                 offer_id: uint(v, "OfferID"),
-                codepoint: u32_of(v, "Codepoint"),
+                codepoint: codepoint(v),
                 modifiers: u8_of(v, "Modifiers"),
                 target_visible: flag(v, "TargetVisible"),
             }
@@ -665,7 +698,11 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         "review_ribbon_act" => GuiAction::ReviewRibbonAct {
             window_id: u16_of(v, "WindowID"),
             gutter_revision: uint(v, "GutterRevision"),
-            kind: u8_of(v, "Kind"),
+            kind: match uint(v, "Kind") {
+                0 => RibbonUnitKind::Text,
+                1 => RibbonUnitKind::Gap,
+                other => panic!("unknown ribbon Kind {other}"),
+            },
             unit: uint(v, "Unit"),
             source_line: u32_of(v, "SourceLine"),
             byte_column: u32_of(v, "ByteColumn"),
@@ -796,7 +833,7 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             2 => SpaceLeaderGesture::RepeatInitial,
             3 => SpaceLeaderGesture::RepeatNext,
             4 => SpaceLeaderGesture::Chord {
-                codepoint: u32_of(v, "Codepoint"),
+                codepoint: codepoint(v),
                 modifiers: u8_of(v, "Modifiers"),
             },
             5 => SpaceLeaderGesture::Cancel,
@@ -841,5 +878,129 @@ fn decision(v: &Json, decision: TaskReviewDecision) -> TaskReviewCommand {
     TaskReviewCommand::Decision {
         offer: uint(v, "Offer"),
         decision,
+    }
+}
+
+fn semantic_activation(v: &Json) -> SemanticActivation {
+    match (uint(v, "Surface"), uint(v, "Intent")) {
+        (1, 1) => SemanticActivation::CompletionAccept,
+        (2, 1) => SemanticActivation::PickerActivateItem,
+        (2, 3) => SemanticActivation::PickerDismiss,
+        (3, 1) => SemanticActivation::FileTreePrimary,
+        (3, 2) => SemanticActivation::FileTreeToggle,
+        (3, 3) => SemanticActivation::FileTreeOpenInSplit,
+        (3, 4) => SemanticActivation::FileTreeDelete,
+        (3, 5) => SemanticActivation::FileTreeRename,
+        (3, 6) => SemanticActivation::FileTreeDuplicate,
+        (3, 7) => SemanticActivation::FileTreeNewFile,
+        (3, 8) => SemanticActivation::FileTreeNewFolder,
+        (4, 1) => SemanticActivation::CommandCompletionAccept,
+        (5, 1) => SemanticActivation::TimelineNavigate,
+        (5, 2) => SemanticActivation::TimelineReviewFile,
+        (6, 1) => SemanticActivation::ReviewBackToChat,
+        (6, 2) => SemanticActivation::ReviewReviewFile,
+        (6, 3) => SemanticActivation::ReviewKeepMine,
+        (6, 4) => SemanticActivation::ReviewUseAgentVersion,
+        (7, 1) => SemanticActivation::AgentPromptCompletionAccept,
+        other => panic!("unknown surface and intent {other:?}"),
+    }
+}
+
+fn queue_row(v: &Json, id: &str, revision: &str) -> Option<QueueRow> {
+    match (uint(v, id), uint(v, revision)) {
+        (0, 0) => None,
+        (id, revision) => Some(QueueRow { id, revision }),
+    }
+}
+
+fn queue_action(v: &Json) -> AgentQueueAction {
+    let workspace_id = u32_of(v, "WorkspaceID");
+    let record_id = bytes(v, "RecordID");
+    let row = queue_row(v, "RowID", "RowRevision");
+    let removed = queue_row(v, "RemovedID", "RemovedRevision");
+    match (uint(v, "Action"), row, removed) {
+        (0, Some(row), None) => AgentQueueAction::Select {
+            workspace_id,
+            record_id,
+            row,
+        },
+        (1, Some(row), None) => AgentQueueAction::Remove {
+            workspace_id,
+            record_id,
+            row,
+        },
+        (2, beside, Some(removed)) => AgentQueueAction::PasteAfter {
+            workspace_id,
+            record_id,
+            beside,
+            removed,
+        },
+        (3, beside, Some(removed)) => AgentQueueAction::PasteBefore {
+            workspace_id,
+            record_id,
+            beside,
+            removed,
+        },
+        (4, Some(row), None) => AgentQueueAction::Edit {
+            workspace_id,
+            record_id,
+            row,
+        },
+        (5, None, None) => AgentQueueAction::Close {
+            workspace_id,
+            record_id,
+        },
+        (6, None, None) => AgentQueueAction::Composer {
+            workspace_id,
+            record_id,
+        },
+        other => panic!("queue action does not fit a variant: {other:?}"),
+    }
+}
+
+fn peek_action(v: &Json) -> SubagentPeekAction {
+    let window_id = u16_of(v, "WindowID");
+    let displayed = bytes(v, "Displayed");
+    let target = bytes(v, "Target");
+    match uint(v, "Kind") {
+        0 => SubagentPeekAction::Started { window_id, target },
+        1 => SubagentPeekAction::Sibling {
+            window_id,
+            displayed,
+            target,
+        },
+        2 => SubagentPeekAction::Brief {
+            window_id,
+            displayed,
+        },
+        3 => SubagentPeekAction::Compose {
+            window_id,
+            displayed,
+            row: u32_of(v, "Row"),
+            column: u32_of(v, "Column"),
+        },
+        4 => SubagentPeekAction::Submit {
+            window_id,
+            displayed,
+        },
+        5 => SubagentPeekAction::Close {
+            window_id,
+            displayed,
+        },
+        6 => SubagentPeekAction::Inspect {
+            window_id,
+            displayed,
+        },
+        7 => SubagentPeekAction::StartedKey {
+            window_id,
+            displayed,
+            target,
+        },
+        8 => SubagentPeekAction::InsertText {
+            window_id,
+            displayed,
+            text: target,
+        },
+        other => panic!("unknown peek Kind {other}"),
     }
 }

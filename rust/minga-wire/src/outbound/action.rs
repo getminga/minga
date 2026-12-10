@@ -7,19 +7,39 @@ use crate::codec::{
 };
 use crate::generated::opcodes as op;
 
-/// A git panel file reference: the panel, a path relative to the repository, and the section it was listed in (0 to 3).
+/// The git panel section a file was listed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitSection {
+    Staged,
+    Changes,
+    Untracked,
+    Conflicts,
+}
+
+impl GitSection {
+    fn byte(self) -> u8 {
+        match self {
+            GitSection::Staged => 0,
+            GitSection::Changes => 1,
+            GitSection::Untracked => 2,
+            GitSection::Conflicts => 3,
+        }
+    }
+}
+
+/// A git panel file reference: the panel, a path relative to the repository, and the section it was listed in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitFileRef {
     pub panel_id: u64,
     pub path: Vec<u8>,
-    pub section: u8,
+    pub section: GitSection,
 }
 
 impl GitFileRef {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
         write_u64(out, self.panel_id);
         check!(write_string16(out, &self.path));
-        out.push(self.section);
+        out.push(self.section.byte());
         Ok(())
     }
 }
@@ -134,7 +154,7 @@ pub enum TasksDrawerInput {
         action: Vec<u8>,
     },
     Key {
-        codepoint: u32,
+        codepoint: char,
         modifiers: u8,
     },
 }
@@ -146,7 +166,7 @@ pub enum SpaceLeaderGesture {
     Tap,
     RepeatInitial,
     RepeatNext,
-    Chord { codepoint: u32, modifiers: u8 },
+    Chord { codepoint: char, modifiers: u8 },
     Cancel,
 }
 
@@ -194,7 +214,8 @@ pub enum ActMenuAction {
     /// A key the menu bound.
     Key {
         offer_id: u64,
-        codepoint: u32,
+        /// A `char`, so its high byte is never 0xFF, which the BEAM would read as filter text.
+        codepoint: char,
         modifiers: u8,
         target_visible: bool,
     },
@@ -289,6 +310,442 @@ pub enum TaskReviewCommand {
     },
     /// The size the frontend fit the review to. It carries no offer.
     Fit { columns: u16, rows: u16 },
+}
+
+macro_rules! bounded {
+    ($name:ident, $max:expr, $doc:expr) => {
+        #[doc = $doc]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct $name(u8);
+
+        impl $name {
+            /// The largest value the BEAM accepts.
+            pub const MAX: u8 = $max;
+
+            /// `None` when `value` is above `MAX`.
+            pub fn new(value: u8) -> Option<$name> {
+                if value <= $name::MAX {
+                    Some($name(value))
+                } else {
+                    None
+                }
+            }
+
+            pub fn get(self) -> u8 {
+                self.0
+            }
+        }
+    };
+}
+
+bounded!(
+    QuestionStep,
+    4,
+    "The step of an agent question the action answers (0 to 4)."
+);
+bounded!(
+    QuestionActionId,
+    8,
+    "What the user did on an agent question (0 to 8)."
+);
+bounded!(
+    QuestionIndex,
+    8,
+    "The option an agent question action names (0 to 8)."
+);
+
+/// How a failed agent start is remedied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartRemedy {
+    Retry,
+    SetUpProvider,
+}
+
+impl StartRemedy {
+    fn byte(self) -> u8 {
+        match self {
+            StartRemedy::Retry => 1,
+            StartRemedy::SetUpProvider => 2,
+        }
+    }
+}
+
+/// What a review ribbon act points at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RibbonUnitKind {
+    Text,
+    Gap,
+}
+
+impl RibbonUnitKind {
+    fn byte(self) -> u8 {
+        match self {
+            RibbonUnitKind::Text => 0,
+            RibbonUnitKind::Gap => 1,
+        }
+    }
+}
+
+/// Which queue a composer submission joins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueKind {
+    Steering,
+    FollowUp,
+}
+
+impl QueueKind {
+    fn byte(self) -> u8 {
+        match self {
+            QueueKind::Steering => 0,
+            QueueKind::FollowUp => 1,
+        }
+    }
+}
+
+/// The answer to a tool approval request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    Approve,
+    ApproveSession,
+    ApproveTurn,
+    Reject,
+    ApproveRuleSession,
+    ApproveRuleProject,
+}
+
+impl ApprovalDecision {
+    fn byte(self) -> u8 {
+        match self {
+            ApprovalDecision::Approve => 1,
+            ApprovalDecision::ApproveSession => 2,
+            ApprovalDecision::ApproveTurn => 3,
+            ApprovalDecision::Reject => 4,
+            ApprovalDecision::ApproveRuleSession => 5,
+            ApprovalDecision::ApproveRuleProject => 6,
+        }
+    }
+}
+
+/// A semantic surface and the intent on it: only the pairs the BEAM decodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SemanticActivation {
+    CompletionAccept,
+    PickerActivateItem,
+    PickerDismiss,
+    FileTreePrimary,
+    FileTreeToggle,
+    FileTreeOpenInSplit,
+    FileTreeDelete,
+    FileTreeRename,
+    FileTreeDuplicate,
+    FileTreeNewFile,
+    FileTreeNewFolder,
+    CommandCompletionAccept,
+    TimelineNavigate,
+    TimelineReviewFile,
+    ReviewBackToChat,
+    ReviewReviewFile,
+    ReviewKeepMine,
+    ReviewUseAgentVersion,
+    AgentPromptCompletionAccept,
+}
+
+impl SemanticActivation {
+    fn surface(self) -> u8 {
+        match self {
+            SemanticActivation::CompletionAccept => 1,
+            SemanticActivation::PickerActivateItem | SemanticActivation::PickerDismiss => 2,
+            SemanticActivation::FileTreePrimary
+            | SemanticActivation::FileTreeToggle
+            | SemanticActivation::FileTreeOpenInSplit
+            | SemanticActivation::FileTreeDelete
+            | SemanticActivation::FileTreeRename
+            | SemanticActivation::FileTreeDuplicate
+            | SemanticActivation::FileTreeNewFile
+            | SemanticActivation::FileTreeNewFolder => 3,
+            SemanticActivation::CommandCompletionAccept => 4,
+            SemanticActivation::TimelineNavigate | SemanticActivation::TimelineReviewFile => 5,
+            SemanticActivation::ReviewBackToChat
+            | SemanticActivation::ReviewReviewFile
+            | SemanticActivation::ReviewKeepMine
+            | SemanticActivation::ReviewUseAgentVersion => 6,
+            SemanticActivation::AgentPromptCompletionAccept => 7,
+        }
+    }
+
+    fn intent(self) -> u8 {
+        match self {
+            SemanticActivation::CompletionAccept
+            | SemanticActivation::PickerActivateItem
+            | SemanticActivation::FileTreePrimary
+            | SemanticActivation::CommandCompletionAccept
+            | SemanticActivation::TimelineNavigate
+            | SemanticActivation::ReviewBackToChat
+            | SemanticActivation::AgentPromptCompletionAccept => 1,
+            SemanticActivation::FileTreeToggle
+            | SemanticActivation::TimelineReviewFile
+            | SemanticActivation::ReviewReviewFile => 2,
+            SemanticActivation::PickerDismiss
+            | SemanticActivation::FileTreeOpenInSplit
+            | SemanticActivation::ReviewKeepMine => 3,
+            SemanticActivation::FileTreeDelete | SemanticActivation::ReviewUseAgentVersion => 4,
+            SemanticActivation::FileTreeRename => 5,
+            SemanticActivation::FileTreeDuplicate => 6,
+            SemanticActivation::FileTreeNewFile => 7,
+            SemanticActivation::FileTreeNewFolder => 8,
+        }
+    }
+}
+
+/// A row of the agent queue, named by id and revision (both nonzero).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueRow {
+    pub id: u64,
+    pub revision: u64,
+}
+
+/// An agent queue action on one workspace's record. Each variant carries only what the BEAM reads for it: `Close` and `Composer` name no row, and `PasteAfter` and `PasteBefore` name the removed row put back and, when something is still waiting, the row to place it beside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentQueueAction {
+    Select {
+        workspace_id: u32,
+        record_id: Vec<u8>,
+        row: QueueRow,
+    },
+    Remove {
+        workspace_id: u32,
+        record_id: Vec<u8>,
+        row: QueueRow,
+    },
+    PasteAfter {
+        workspace_id: u32,
+        record_id: Vec<u8>,
+        beside: Option<QueueRow>,
+        removed: QueueRow,
+    },
+    PasteBefore {
+        workspace_id: u32,
+        record_id: Vec<u8>,
+        beside: Option<QueueRow>,
+        removed: QueueRow,
+    },
+    Edit {
+        workspace_id: u32,
+        record_id: Vec<u8>,
+        row: QueueRow,
+    },
+    Close {
+        workspace_id: u32,
+        record_id: Vec<u8>,
+    },
+    Composer {
+        workspace_id: u32,
+        record_id: Vec<u8>,
+    },
+}
+
+fn write_queue_action(
+    out: &mut Vec<u8>,
+    action: u8,
+    workspace_id: u32,
+    record_id: &[u8],
+    row: Option<&QueueRow>,
+    removed: Option<&QueueRow>,
+) -> Result<(), TooLarge> {
+    out.push(action);
+    write_u32(out, workspace_id);
+    check!(write_string16(out, record_id));
+    match row {
+        Some(row) => {
+            write_u64(out, row.id);
+            write_u64(out, row.revision);
+        }
+        None => write_u128_zero(out),
+    }
+    match removed {
+        Some(row) => {
+            write_u64(out, row.id);
+            write_u64(out, row.revision);
+        }
+        None => write_u128_zero(out),
+    }
+    Ok(())
+}
+
+fn write_u128_zero(out: &mut Vec<u8>) {
+    write_u64(out, 0);
+    write_u64(out, 0);
+}
+
+impl AgentQueueAction {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+        match self {
+            AgentQueueAction::Select {
+                workspace_id,
+                record_id,
+                row,
+            } => write_queue_action(out, 0, *workspace_id, record_id, Some(row), None),
+            AgentQueueAction::Remove {
+                workspace_id,
+                record_id,
+                row,
+            } => write_queue_action(out, 1, *workspace_id, record_id, Some(row), None),
+            AgentQueueAction::PasteAfter {
+                workspace_id,
+                record_id,
+                beside,
+                removed,
+            } => write_queue_action(
+                out,
+                2,
+                *workspace_id,
+                record_id,
+                beside.as_ref(),
+                Some(removed),
+            ),
+            AgentQueueAction::PasteBefore {
+                workspace_id,
+                record_id,
+                beside,
+                removed,
+            } => write_queue_action(
+                out,
+                3,
+                *workspace_id,
+                record_id,
+                beside.as_ref(),
+                Some(removed),
+            ),
+            AgentQueueAction::Edit {
+                workspace_id,
+                record_id,
+                row,
+            } => write_queue_action(out, 4, *workspace_id, record_id, Some(row), None),
+            AgentQueueAction::Close {
+                workspace_id,
+                record_id,
+            } => write_queue_action(out, 5, *workspace_id, record_id, None, None),
+            AgentQueueAction::Composer {
+                workspace_id,
+                record_id,
+            } => write_queue_action(out, 6, *workspace_id, record_id, None, None),
+        }
+    }
+}
+
+/// A click inside the subagent peek. Each variant carries only what the BEAM reads for it: the displayed sibling is empty for `Started`, and only `Compose` carries a position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubagentPeekAction {
+    /// A subagent started; `target` is its (nonempty) id.
+    Started {
+        window_id: u16,
+        target: Vec<u8>,
+    },
+    /// Switch to a sibling; `displayed` and `target` are nonempty.
+    Sibling {
+        window_id: u16,
+        displayed: Vec<u8>,
+        target: Vec<u8>,
+    },
+    Brief {
+        window_id: u16,
+        displayed: Vec<u8>,
+    },
+    /// Compose at a text position.
+    Compose {
+        window_id: u16,
+        displayed: Vec<u8>,
+        row: u32,
+        column: u32,
+    },
+    Submit {
+        window_id: u16,
+        displayed: Vec<u8>,
+    },
+    Close {
+        window_id: u16,
+        displayed: Vec<u8>,
+    },
+    Inspect {
+        window_id: u16,
+        displayed: Vec<u8>,
+    },
+    /// A subagent started by key; `displayed` is at most 20 bytes.
+    StartedKey {
+        window_id: u16,
+        displayed: Vec<u8>,
+        target: Vec<u8>,
+    },
+    /// Text inserted into the displayed subagent's composer (valid UTF-8, nonempty).
+    InsertText {
+        window_id: u16,
+        displayed: Vec<u8>,
+        text: Vec<u8>,
+    },
+}
+
+fn write_peek(
+    out: &mut Vec<u8>,
+    kind: u8,
+    window_id: u16,
+    displayed: &[u8],
+    target: &[u8],
+    row: u32,
+    column: u32,
+) -> Result<(), TooLarge> {
+    out.push(kind);
+    write_u16(out, window_id);
+    check!(write_two_string16(out, displayed, target));
+    write_u32(out, row);
+    write_u32(out, column);
+    Ok(())
+}
+
+impl SubagentPeekAction {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+        match self {
+            SubagentPeekAction::Started { window_id, target } => {
+                write_peek(out, 0, *window_id, &[], target, 0, 0)
+            }
+            SubagentPeekAction::Sibling {
+                window_id,
+                displayed,
+                target,
+            } => write_peek(out, 1, *window_id, displayed, target, 0, 0),
+            SubagentPeekAction::Brief {
+                window_id,
+                displayed,
+            } => write_peek(out, 2, *window_id, displayed, &[], 0, 0),
+            SubagentPeekAction::Compose {
+                window_id,
+                displayed,
+                row,
+                column,
+            } => write_peek(out, 3, *window_id, displayed, &[], *row, *column),
+            SubagentPeekAction::Submit {
+                window_id,
+                displayed,
+            } => write_peek(out, 4, *window_id, displayed, &[], 0, 0),
+            SubagentPeekAction::Close {
+                window_id,
+                displayed,
+            } => write_peek(out, 5, *window_id, displayed, &[], 0, 0),
+            SubagentPeekAction::Inspect {
+                window_id,
+                displayed,
+            } => write_peek(out, 6, *window_id, displayed, &[], 0, 0),
+            SubagentPeekAction::StartedKey {
+                window_id,
+                displayed,
+                target,
+            } => write_peek(out, 7, *window_id, displayed, target, 0, 0),
+            SubagentPeekAction::InsertText {
+                window_id,
+                displayed,
+                text,
+            } => write_peek(out, 8, *window_id, displayed, text, 0, 0),
+        }
+    }
 }
 
 /// One `gui_action` kind with its payload. A variant exists for every kind the BEAM decodes.
@@ -455,8 +912,7 @@ pub enum GuiAction {
         generation: u64,
     },
     SemanticItemActivate {
-        surface: u8,
-        intent: u8,
+        activation: SemanticActivation,
         generation: u32,
         item_id: Vec<u8>,
     },
@@ -475,7 +931,7 @@ pub enum GuiAction {
         session_id: Vec<u8>,
         request_id: Vec<u8>,
         tool_call_id: Vec<u8>,
-        decision: u8,
+        decision: ApprovalDecision,
     },
     ScrollToVisualRank {
         window_id: u16,
@@ -493,9 +949,9 @@ pub enum GuiAction {
     },
     AgentQuestionAction {
         offer: u64,
-        step: u8,
-        action: u8,
-        index: u8,
+        step: QuestionStep,
+        action: QuestionActionId,
+        index: QuestionIndex,
     },
     AgentStopTurn {
         session_id: Vec<u8>,
@@ -505,14 +961,13 @@ pub enum GuiAction {
         prompt_generation: u64,
         /// 0 when there is no attachment offer.
         attachment_offer: u64,
-        /// 0 steering, 1 follow-up.
-        kind: u8,
+        kind: QueueKind,
         session_id: Vec<u8>,
         request_id: Vec<u8>,
         sequence: u64,
     },
     AgentStartRemedy {
-        remedy: u8,
+        remedy: StartRemedy,
     },
     PickerFit {
         generation: u32,
@@ -528,7 +983,7 @@ pub enum GuiAction {
     },
     WhichKeyPress {
         path: Vec<u8>,
-        codepoint: u32,
+        codepoint: char,
         modifiers: u8,
     },
     WhichKeyBack {
@@ -538,28 +993,13 @@ pub enum GuiAction {
         session_id: Vec<u8>,
         request_id: Vec<u8>,
     },
-    AgentQueueAction {
-        action: u8,
-        workspace_id: u32,
-        record_id: Vec<u8>,
-        row_id: u64,
-        row_revision: u64,
-        removed_id: u64,
-        removed_revision: u64,
-    },
-    SubagentPeekAction {
-        kind: u8,
-        window_id: u16,
-        displayed: Vec<u8>,
-        target: Vec<u8>,
-        row: u32,
-        column: u32,
-    },
+    AgentQueueAction(AgentQueueAction),
+    SubagentPeekAction(SubagentPeekAction),
     ActMenuAction(ActMenuAction),
     ReviewRibbonAct {
         window_id: u16,
         gutter_revision: u64,
-        kind: u8,
+        kind: RibbonUnitKind,
         unit: u64,
         source_line: u32,
         byte_column: u32,
@@ -691,8 +1131,8 @@ impl GuiAction {
             GuiAction::WhichKeyPress { .. } => op::GUI_ACTION_WHICH_KEY_PRESS,
             GuiAction::WhichKeyBack { .. } => op::GUI_ACTION_WHICH_KEY_BACK,
             GuiAction::AgentContinueTurn { .. } => op::GUI_ACTION_AGENT_CONTINUE_TURN,
-            GuiAction::AgentQueueAction { .. } => op::GUI_ACTION_AGENT_QUEUE_ACTION,
-            GuiAction::SubagentPeekAction { .. } => op::GUI_ACTION_SUBAGENT_PEEK_ACTION,
+            GuiAction::AgentQueueAction(_) => op::GUI_ACTION_AGENT_QUEUE_ACTION,
+            GuiAction::SubagentPeekAction(_) => op::GUI_ACTION_SUBAGENT_PEEK_ACTION,
             GuiAction::ActMenuAction(_) => op::GUI_ACTION_ACT_MENU_ACTION,
             GuiAction::ReviewRibbonAct { .. } => op::GUI_ACTION_REVIEW_RIBBON_ACT,
             GuiAction::ActMenuTarget(_) => op::GUI_ACTION_ACT_MENU_TARGET,
@@ -911,13 +1351,12 @@ impl GuiAction {
                 write_u64(out, *generation);
             }
             GuiAction::SemanticItemActivate {
-                surface,
-                intent,
+                activation,
                 generation,
                 item_id,
             } => {
-                out.push(*surface);
-                out.push(*intent);
+                out.push(activation.surface());
+                out.push(activation.intent());
                 write_u32(out, *generation);
                 check!(write_string16(out, item_id));
             }
@@ -949,7 +1388,7 @@ impl GuiAction {
             } => {
                 check!(write_two_string16(out, session_id, request_id));
                 check!(write_string16(out, tool_call_id));
-                out.push(*decision);
+                out.push(decision.byte());
             }
             GuiAction::ScrollToVisualRank {
                 window_id,
@@ -989,9 +1428,9 @@ impl GuiAction {
                 index,
             } => {
                 write_u64(out, *offer);
-                out.push(*step);
-                out.push(*action);
-                out.push(*index);
+                out.push(step.get());
+                out.push(action.get());
+                out.push(index.get());
             }
             GuiAction::AgentStopTurn {
                 session_id,
@@ -1011,11 +1450,11 @@ impl GuiAction {
             } => {
                 write_u64(out, *prompt_generation);
                 write_u64(out, *attachment_offer);
-                out.push(*kind);
+                out.push(kind.byte());
                 check!(write_two_string16(out, session_id, request_id));
                 write_u64(out, *sequence);
             }
-            GuiAction::AgentStartRemedy { remedy } => out.push(*remedy),
+            GuiAction::AgentStartRemedy { remedy } => out.push(remedy.byte()),
             GuiAction::PickerFit { generation, rows } => {
                 write_u32(out, *generation);
                 write_u16(out, *rows);
@@ -1044,7 +1483,7 @@ impl GuiAction {
                         codepoint,
                         modifiers,
                     } => {
-                        write_u32(out, *codepoint);
+                        write_u32(out, *codepoint as u32);
                         out.push(*modifiers);
                     }
                 }
@@ -1056,41 +1495,12 @@ impl GuiAction {
                 modifiers,
             } => {
                 check!(write_string16(out, path));
-                write_u32(out, *codepoint);
+                write_u32(out, *codepoint as u32);
                 out.push(*modifiers);
             }
             GuiAction::WhichKeyBack { path } => check!(write_string16(out, path)),
-            GuiAction::AgentQueueAction {
-                action,
-                workspace_id,
-                record_id,
-                row_id,
-                row_revision,
-                removed_id,
-                removed_revision,
-            } => {
-                out.push(*action);
-                write_u32(out, *workspace_id);
-                check!(write_string16(out, record_id));
-                write_u64(out, *row_id);
-                write_u64(out, *row_revision);
-                write_u64(out, *removed_id);
-                write_u64(out, *removed_revision);
-            }
-            GuiAction::SubagentPeekAction {
-                kind,
-                window_id,
-                displayed,
-                target,
-                row,
-                column,
-            } => {
-                out.push(*kind);
-                write_u16(out, *window_id);
-                check!(write_two_string16(out, displayed, target));
-                write_u32(out, *row);
-                write_u32(out, *column);
-            }
+            GuiAction::AgentQueueAction(action) => check!(action.encode(out)),
+            GuiAction::SubagentPeekAction(action) => check!(action.encode(out)),
             GuiAction::ActMenuAction(action) => match action {
                 ActMenuAction::Pointer {
                     offer_id,
@@ -1115,7 +1525,7 @@ impl GuiAction {
                     target_visible,
                 } => {
                     write_u64(out, *offer_id);
-                    write_u32(out, *codepoint);
+                    write_u32(out, *codepoint as u32);
                     out.push(*modifiers);
                     push_flag(out, *target_visible);
                 }
@@ -1137,7 +1547,7 @@ impl GuiAction {
             } => {
                 write_u16(out, *window_id);
                 write_u64(out, *gutter_revision);
-                out.push(*kind);
+                out.push(kind.byte());
                 write_u64(out, *unit);
                 write_u32(out, *source_line);
                 write_u32(out, *byte_column);
@@ -1282,7 +1692,7 @@ impl GuiAction {
                     modifiers,
                 } => {
                     out.push(4);
-                    write_u32(out, *codepoint);
+                    write_u32(out, *codepoint as u32);
                     out.push(*modifiers);
                 }
                 SpaceLeaderGesture::Cancel => out.push(5),

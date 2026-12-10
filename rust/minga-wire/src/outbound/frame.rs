@@ -88,18 +88,52 @@ impl ApplicationQuitRequest {
     }
 }
 
-/// `application_quit_decision` (0x0E): `decision` is 0 save, 1 discard, 2 cancel.
+/// What the user chose when asked about quitting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuitDecision {
+    Save,
+    Discard,
+    Cancel,
+}
+
+/// `application_quit_decision` (0x0E).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationQuitDecision {
     pub request_id: u32,
-    pub decision: u8,
+    pub decision: QuitDecision,
 }
 
 impl ApplicationQuitDecision {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
         write_u32(out, self.request_id);
-        out.push(self.decision);
+        match self.decision {
+            QuitDecision::Save => out.push(0),
+            QuitDecision::Discard => out.push(1),
+            QuitDecision::Cancel => out.push(2),
+        }
         Ok(())
+    }
+}
+
+/// How a native operation ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeOutcome {
+    Ready,
+    PresentationFailed,
+    Hidden,
+    Unavailable,
+    Superseded,
+}
+
+impl NativeOutcome {
+    fn byte(self) -> u8 {
+        match self {
+            NativeOutcome::Ready => 0,
+            NativeOutcome::PresentationFailed => 1,
+            NativeOutcome::Hidden => 2,
+            NativeOutcome::Unavailable => 3,
+            NativeOutcome::Superseded => 4,
+        }
     }
 }
 
@@ -111,8 +145,7 @@ pub struct OperationNativeResult {
     pub generation: u32,
     pub frame_seq: u32,
     pub window_id: u16,
-    /// 0 ready, 1 presentation failed, 2 hidden, 3 unavailable, 4 superseded.
-    pub outcome: u8,
+    pub outcome: NativeOutcome,
     pub focus_ready: bool,
     pub boundary: u8,
     pub application_revision: u32,
@@ -131,7 +164,7 @@ impl OperationNativeResult {
         write_u32(out, self.generation);
         write_u32(out, self.frame_seq);
         write_u16(out, self.window_id);
-        out.push(self.outcome);
+        out.push(self.outcome.byte());
         push_flag(out, self.focus_ready);
         out.push(self.boundary);
         write_u32(out, self.application_revision);

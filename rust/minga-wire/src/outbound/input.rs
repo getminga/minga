@@ -8,7 +8,7 @@ use crate::codec::{TooLarge, write_count_u8, write_string16, write_u16, write_u3
 /// `key_press` (0x01): a key, with the offer it answers when one is outstanding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyPress {
-    pub codepoint: u32,
+    pub codepoint: char,
     pub modifiers: u8,
     pub seq: u32,
     /// The offer this key answers. It is written as a trailing u64; `None` writes the shorter message.
@@ -17,7 +17,7 @@ pub struct KeyPress {
 
 impl KeyPress {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-        write_u32(out, self.codepoint);
+        write_u32(out, self.codepoint as u32);
         out.push(self.modifiers);
         write_u32(out, self.seq);
         if let Some(offer) = self.offer {
@@ -232,36 +232,58 @@ impl EditorTextEvent {
     }
 }
 
-/// `text_presentation_state` (0x1F): 0 discards an unused candidate, 1 activates the presentation.
+/// What a text presentation's lifetime signal says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentationLifetime {
+    /// Discards an unused candidate.
+    Discarded,
+    /// Activates the presentation used by later editor text input.
+    Active,
+}
+
+/// `text_presentation_state` (0x1F): a durable, ordered lifetime signal for a presentation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextPresentationState {
     pub window_id: u16,
     pub presentation_id: u64,
-    pub state: u8,
+    pub state: PresentationLifetime,
 }
 
 impl TextPresentationState {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
         write_u16(out, self.window_id);
         write_u64(out, self.presentation_id);
-        out.push(self.state);
+        match self.state {
+            PresentationLifetime::Discarded => out.push(0),
+            PresentationLifetime::Active => out.push(1),
+        }
         Ok(())
     }
 }
 
-/// `scroll_batch` (0x09): vertical displacement in display rows. `direction` is 0 down, 1 up.
+/// The direction of a scroll batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollDirection {
+    Down,
+    Up,
+}
+
+/// `scroll_batch` (0x09): vertical displacement in display rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScrollBatch {
     pub window_id: u16,
     pub delta_rows: i16,
-    pub direction: u8,
+    pub direction: ScrollDirection,
 }
 
 impl ScrollBatch {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
         write_u16(out, self.window_id);
         write_u16(out, self.delta_rows as u16);
-        out.push(self.direction);
+        match self.direction {
+            ScrollDirection::Down => out.push(0),
+            ScrollDirection::Up => out.push(1),
+        }
         Ok(())
     }
 }
