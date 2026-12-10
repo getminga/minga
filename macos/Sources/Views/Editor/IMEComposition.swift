@@ -6,24 +6,26 @@
 import Foundation
 
 /// Tracks the state of an active IME composition (marked text).
-struct IMEComposition {
+package struct IMEComposition {
     /// Native destinations not already handled by an exact composer or menu route.
-    enum CommitOwner {
+    package enum CommitOwner {
         case document(windowID: UInt16?, presentationID: UInt64?)
         case other
         case unknown
     }
 
-    enum CommitDisposition: Equatable {
+    package enum CommitDisposition: Equatable {
         case keys
         case ordered
         case document(windowID: UInt16, presentationID: UInt64)
         case discard
     }
 
+    package init() {}
+
     /// Multi-scalar document callbacks describe a complete string. Marked
     /// compositions additionally require authority from the original source.
-    static func commitDisposition(_ text: String, wasComposing: Bool, owner: CommitOwner) -> CommitDisposition {
+    package static func commitDisposition(_ text: String, wasComposing: Bool, owner: CommitOwner) -> CommitDisposition {
         switch owner {
         case .document(let windowID, let presentationID) where wasComposing:
             guard let windowID, windowID != 0, let presentationID, presentationID != 0 else { return .discard }
@@ -38,19 +40,19 @@ struct IMEComposition {
     }
 
     /// The current composition text, or nil if no composition is active.
-    public private(set) var markedText: String?
+    package private(set) var markedText: String?
 
     /// Selection range within the marked text.
-    public private(set) var selectedRange: NSRange = NSRange(location: NSNotFound, length: 0)
+    package private(set) var selectedRange: NSRange = NSRange(location: NSNotFound, length: 0)
 
     /// Range in the "document" being replaced by this composition.
-    public private(set) var replacementRange: NSRange = NSRange(location: NSNotFound, length: 0)
+    package private(set) var replacementRange: NSRange = NSRange(location: NSNotFound, length: 0)
 
     /// Whether a composition is currently active.
-    var hasMarkedText: Bool { markedText != nil }
+    package var hasMarkedText: Bool { markedText != nil }
 
     /// The range of the marked text. Returns (NSNotFound, 0) when no composition.
-    var markedRange: NSRange {
+    package var markedRange: NSRange {
         guard let text = markedText else {
             return NSRange(location: NSNotFound, length: 0)
         }
@@ -62,7 +64,7 @@ struct IMEComposition {
     /// Called by NSTextInputClient.setMarkedText. If text is empty,
     /// treats it as clearing the composition (some IMEs do this when
     /// the user deletes back through their composition).
-    mutating func setMarked(text: String, selectedRange: NSRange, replacementRange: NSRange) {
+    package mutating func setMarked(text: String, selectedRange: NSRange, replacementRange: NSRange) {
         if text.isEmpty {
             clear()
             return
@@ -76,14 +78,14 @@ struct IMEComposition {
     ///
     /// Returns the marked text if a composition was active, nil otherwise.
     /// After calling, hasMarkedText will be false.
-    mutating func unmark() -> String? {
+    package mutating func unmark() -> String? {
         let text = markedText
         clear()
         return text
     }
 
     /// Reset all state.
-    mutating func clear() {
+    package mutating func clear() {
         markedText = nil
         selectedRange = NSRange(location: NSNotFound, length: 0)
         replacementRange = NSRange(location: NSNotFound, length: 0)

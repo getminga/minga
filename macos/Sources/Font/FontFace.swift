@@ -19,29 +19,29 @@ import AppKit
 /// `fallbackFonts`) are not thread-safe, and all callers are on the main
 /// thread already (rendering, font commands, protocol dispatch).
 @MainActor
-final class FontFace {
+package final class FontFace {
     /// Font family or PostScript name requested by the caller.
     let requestedName: String
-    let ctFont: CTFont
+    package let ctFont: CTFont
     /// Bold variant, or nil if the font family doesn't have one.
-    let ctFontBold: CTFont?
+    package let ctFontBold: CTFont?
     /// Italic variant, or nil if the font family doesn't have one.
-    let ctFontItalic: CTFont?
+    package let ctFontItalic: CTFont?
     /// Bold-italic variant, or nil if the font family doesn't have one.
-    let ctFontBoldItalic: CTFont?
+    package let ctFontBoldItalic: CTFont?
     /// Cell dimensions in points (for grid layout).
-    let cellWidth: CGFloat
-    let cellHeight: Int
+    package let cellWidth: CGFloat
+    package let cellHeight: Int
     /// Font metrics in points.
     let ascent: CGFloat
     let descent: CGFloat
     let leading: CGFloat
     /// Backing scale factor (2.0 for Retina).
-    let scale: CGFloat
+    package let scale: CGFloat
 
     /// Whether programming ligatures are enabled. When true, CoreText
     /// shapes multi-character sequences like `->`, `!=`, `=>` as ligatures.
-    let ligaturesEnabled: Bool
+    package let ligaturesEnabled: Bool
 
     /// Cache of CTFont instances at different weights, lazily loaded via NSFontManager.
     /// Keyed by protocol weight byte (0-7). The base font's weight is pre-populated.
@@ -68,10 +68,10 @@ final class FontFace {
     ]
 
     /// The protocol weight byte used to resolve this font.
-    let protocolWeight: UInt8
+    package let protocolWeight: UInt8
 
     /// The NSFontManager weight used to resolve this font.
-    let fontWeight: Int
+    package let fontWeight: Int
 
     /// Load a font by name at the given point size.
     ///
@@ -82,7 +82,7 @@ final class FontFace {
     /// `scale` is the backing scale factor (2.0 for Retina).
     /// `ligatures` enables programming ligature shaping via CoreText.
     /// `weight` is the protocol weight byte (0-7), mapped to NSFontManager's scale.
-    init(name: String, size: CGFloat, scale: CGFloat, ligatures: Bool = true, weight: UInt8 = 2) {
+    package init(name: String, size: CGFloat, scale: CGFloat, ligatures: Bool = true, weight: UInt8 = 2) {
         let nsFontWeight = FontFace.weightMap[weight] ?? 5
         self.requestedName = name
         self.protocolWeight = weight
@@ -128,7 +128,7 @@ final class FontFace {
     }
 
     /// Returns the CTFont for the given style bits (bold=0x01, italic=0x04).
-    func fontForStyle(_ style: UInt8) -> CTFont {
+    package func fontForStyle(_ style: UInt8) -> CTFont {
         switch style & FONT_STYLE_MASK {
         case 0x05: return ctFontBoldItalic ?? ctFont
         case 0x01: return ctFontBold ?? ctFont
@@ -138,7 +138,7 @@ final class FontFace {
     }
 
     /// Returns a CTFont at the specified protocol weight (0-7).
-    func fontForWeight(_ weight: UInt8, isItalic: Bool = false) -> CTFont {
+    package func fontForWeight(_ weight: UInt8, isItalic: Bool = false) -> CTFont {
         let baseFont = weightedFont(weight)
         if isItalic {
             return FontFace.deriveVariant(baseFont, traits: .italicTrait) ?? baseFont
@@ -181,7 +181,7 @@ final class FontFace {
     }
 
     /// Configure the font fallback chain from a list of family names.
-    func setFallbackFonts(_ families: [String]) {
+    package func setFallbackFonts(_ families: [String]) {
         let size = CTFontGetSize(ctFont)
         fallbackFonts = families.compactMap { name in
             let fm = NSFontManager.shared

@@ -18,16 +18,24 @@ import AppKit
 /// rendering), and the annotation makes that contract enforceable under
 /// Swift 6 strict concurrency.
 @MainActor
-final class FontManager {
+package final class FontManager {
     /// Immutable inputs used to resolve the primary font face.
-    struct Configuration: Equatable {
-        let family: String
-        let size: CGFloat
-        let scale: CGFloat
-        let ligatures: Bool
-        let weight: UInt8
+    package struct Configuration: Equatable {
+        package let family: String
+        package let size: CGFloat
+        package let scale: CGFloat
+        package let ligatures: Bool
+        package let weight: UInt8
 
-        func withScale(_ scale: CGFloat) -> Configuration {
+        package init(family: String, size: CGFloat, scale: CGFloat, ligatures: Bool, weight: UInt8) {
+            self.family = family
+            self.size = size
+            self.scale = scale
+            self.ligatures = ligatures
+            self.weight = weight
+        }
+
+        package func withScale(_ scale: CGFloat) -> Configuration {
             Configuration(
                 family: family,
                 size: size,
@@ -39,21 +47,21 @@ final class FontManager {
     }
 
     /// Result of applying a primary-font configuration.
-    struct PrimaryUpdate {
-        let previous: FontFace
-        let current: FontFace
-        let configurationChanged: Bool
-        let metricsChanged: Bool
+    package struct PrimaryUpdate {
+        package let previous: FontFace
+        package let current: FontFace
+        package let configurationChanged: Bool
+        package let metricsChanged: Bool
     }
 
     /// Inputs that produced `primary`.
-    private(set) var configuration: Configuration
+    package private(set) var configuration: Configuration
 
     /// The primary font (ID 0). Always set after init.
-    private(set) var primary: FontFace
+    package private(set) var primary: FontFace
 
     /// Number of primary faces resolved during this manager's lifetime.
-    private(set) var primaryConstructionCount = 1
+    package private(set) var primaryConstructionCount = 1
 
     /// Secondary fonts keyed by font_id (1-255).
     private var secondaryFonts: [UInt8: FontFace] = [:]
@@ -65,14 +73,14 @@ final class FontManager {
     private var fallbackFamilies: [String] = []
 
     /// Cell dimensions from the primary font (all fonts use these for layout).
-    var cellWidth: CGFloat { primary.cellWidth }
-    var cellHeight: Int { primary.cellHeight }
-    var ascent: CGFloat { primary.ascent }
-    var descent: CGFloat { primary.descent }
-    var scale: CGFloat { primary.scale }
-    var configuredFallbackFamilies: [String] { fallbackFamilies }
+    package var cellWidth: CGFloat { primary.cellWidth }
+    package var cellHeight: Int { primary.cellHeight }
+    package var ascent: CGFloat { primary.ascent }
+    package var descent: CGFloat { primary.descent }
+    package var scale: CGFloat { primary.scale }
+    package var configuredFallbackFamilies: [String] { fallbackFamilies }
 
-    init(name: String, size: CGFloat, scale: CGFloat, ligatures: Bool = true, weight: UInt8 = 2) {
+    package init(name: String, size: CGFloat, scale: CGFloat, ligatures: Bool = true, weight: UInt8 = 2) {
         let configuration = Configuration(
             family: name,
             size: size,
@@ -92,7 +100,7 @@ final class FontManager {
 
     /// Applies one complete primary-font configuration.
     @discardableResult
-    func setPrimaryFont(_ configuration: Configuration) -> PrimaryUpdate {
+    package func setPrimaryFont(_ configuration: Configuration) -> PrimaryUpdate {
         let previous = primary
         guard configuration != self.configuration else {
             return PrimaryUpdate(
@@ -125,13 +133,13 @@ final class FontManager {
     }
 
     /// Configure the primary font fallback chain and preserve it across primary font rebuilds.
-    func setFallbackFonts(_ families: [String]) {
+    package func setFallbackFonts(_ families: [String]) {
         fallbackFamilies = families
         primary.setFallbackFonts(families)
     }
 
     /// Register a secondary font at the given ID.
-    func registerFont(id: UInt8, name: String) {
+    package func registerFont(id: UInt8, name: String) {
         guard id != 0 else {
             PortLogger.warn("Cannot register font at ID 0 (reserved for primary)")
             return
@@ -151,7 +159,7 @@ final class FontManager {
     }
 
     /// Returns the FontFace for a given font_id. Falls back to primary if not found.
-    func fontFace(for fontId: UInt8) -> FontFace {
+    package func fontFace(for fontId: UInt8) -> FontFace {
         if fontId == 0 { return primary }
         return secondaryFonts[fontId] ?? primary
     }

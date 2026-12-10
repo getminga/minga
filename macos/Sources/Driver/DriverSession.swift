@@ -9,7 +9,7 @@ import MingaUI
 ///
 /// A pointer action goes to the window under its point: an alert or sheet attached to the editor window, a popover's window, or the editor window itself (`DriverWindows`). Keys go to the window that would be key: an open sheet, else a popover that takes the keyboard, else the editor window. Input reaches the window through `NSWindow.sendEvent`, so the window's responders, hit tests and scroll handling run as they do for real input, while the shared pointer and keyboard focus stay with the user. AppKit drops a first click into a window of an inactive app, so the view a click lands on accepts the first mouse. Hover is the one exception: AppKit tracks the real pointer only, so the session delivers tracking-area events itself (`sendHover`).
 @MainActor
-final class DriverSession {
+package final class DriverSession {
     enum Failure: Error, CustomStringConvertible {
         case noWindow
         case noEditorPane
@@ -61,7 +61,7 @@ final class DriverSession {
         }
     }
 
-    init(editor: EditorNSView, quit: @escaping @MainActor () -> Void, observedPanelDirectory: @escaping (NSSavePanel) -> URL?) {
+    package init(editor: EditorNSView, quit: @escaping @MainActor () -> Void, observedPanelDirectory: @escaping (NSSavePanel) -> URL?) {
         self.editor = editor
         self.quit = quit
         self.observedPanelDirectory = observedPanelDirectory
@@ -269,7 +269,7 @@ final class DriverSession {
     /// Sends each item on its own later turn of the main run loop, in order.
     ///
     /// Each turn queues the next before it sends its own item, so when an item opens a modal loop (Quit's save prompt), the next item is sent inside that loop, in order, to whatever is key on its turn, rather than held until the loop ends. The turns are run loop blocks rather than main-queue blocks, because the main queue cannot drain inside one of its own blocks, and run in the common modes, which a modal loop also runs. Blocks queued together would not do: the run loop takes every queued block at once, so the ones after a modal item would wait until it closes.
-    static func sendInTurns<Item: Sendable>(_ items: [Item], send: @escaping @MainActor (Item) -> Void) {
+    package static func sendInTurns<Item: Sendable>(_ items: [Item], send: @escaping @MainActor (Item) -> Void) {
         guard let first = items.first else { return }
         let rest = Array(items.dropFirst())
         RunLoop.main.perform(inModes: [.common]) {
@@ -685,7 +685,7 @@ final class DriverSession {
     }
 
     /// Whether a committed frame's input sequence is the barrier's or a later one, across the u32 wrap.
-    nonisolated static func echoes(_ committed: UInt32, barrier: UInt32) -> Bool {
+    package nonisolated static func echoes(_ committed: UInt32, barrier: UInt32) -> Bool {
         committed != 0 && Int32(bitPattern: committed &- barrier) >= 0
     }
 }

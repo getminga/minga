@@ -9,6 +9,7 @@
 ///   CommandDispatcher (main thread) → updates FrameState + GUIState → triggers CoreTextMetalRenderer
 ///   EditorNSView (main thread) → keyboard/mouse → ProtocolEncoder → stdout
 
+import MingaCore
 import MingaProtocol
 import MingaUI
 import SwiftUI

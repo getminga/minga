@@ -1,3 +1,4 @@
+import MingaCore
 import MingaUI
 
 /// Bounded waits for focus tests. Each wait observes the event a test depends on instead of counting scheduler turns,

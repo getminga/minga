@@ -1,5 +1,6 @@
 /// Tests for system color integration (accent color, cursor color).
 
+import MingaCore
 import Testing
 import Foundation
 

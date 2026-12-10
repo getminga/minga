@@ -5,6 +5,7 @@
 /// the regression that desynced the Go renderer when an opcode was sized by
 /// guesswork instead of its declared framing.
 
+import MingaCore
 import Foundation
 import Testing
 

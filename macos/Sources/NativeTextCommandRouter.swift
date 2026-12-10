@@ -3,8 +3,8 @@ import MingaUI
 
 /// Keeps standard macOS editing commands local when an AppKit field editor owns focus.
 @MainActor
-enum NativeTextCommandRouter {
-    enum Command: String, CaseIterable {
+package enum NativeTextCommandRouter {
+    package enum Command: String, CaseIterable {
         case undo = "undo:"
         case redo = "redo:"
         case cut = "cut:"
@@ -21,7 +21,7 @@ enum NativeTextCommandRouter {
         }
     }
 
-    static func route(
+    package static func route(
         _ command: Command,
         to responder: NSResponder?,
         send: (Selector, NSResponder) -> Bool
@@ -62,8 +62,8 @@ enum NativeTextCommandRouter {
 
 /// Routes standard Edit menu actions to the focused native field editor or one BEAM-owned editor fallback.
 @MainActor
-enum NativeMenuTextRouter {
-    static func perform(
+package enum NativeMenuTextRouter {
+    package static func perform(
         _ command: NativeTextCommandRouter.Command,
         encoder: OutboundActionEncoding?,
         application: NSApplication = NSApp,
@@ -80,7 +80,7 @@ enum NativeMenuTextRouter {
         }
     }
 
-    static func isAvailable(
+    package static func isAvailable(
         _ command: NativeTextCommandRouter.Command,
         encoder: OutboundActionEncoding?,
         application: NSApplication = NSApp
@@ -94,7 +94,7 @@ enum NativeMenuTextRouter {
         }
     }
 
-    static func route(
+    package static func route(
         _ command: NativeTextCommandRouter.Command,
         encoder: OutboundActionEncoding?,
         responder: NSResponder?,
@@ -109,7 +109,7 @@ enum NativeMenuTextRouter {
         fallback(encoder)
     }
 
-    static func isAvailable(
+    package static func isAvailable(
         _ command: NativeTextCommandRouter.Command,
         encoder: OutboundActionEncoding?,
         responder: NSResponder?,

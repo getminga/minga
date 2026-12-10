@@ -98,6 +98,7 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: "YES"
         PRODUCT_NAME: MingaProtocol
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies: []
 
   MingaUI:
@@ -163,31 +164,23 @@ targets:
         PRODUCT_NAME: MingaUI
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES: "YES"
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies:
       - target: MingaProtocol
 
-  MingaIPC:
-    type: tool
-    platform: macOS
-    sources:
-      - path: IPC/main.swift
-        type: file
-    settings:
-      base:
-        PRODUCT_NAME: minga-ipc
-        SWIFT_VERSION: "6.0"
-        GENERATE_INFOPLIST_FILE: "YES"
-
-  Minga:
-    type: application
+  MingaCore:
+    type: framework
     platform: macOS
     sources:
       - path: Sources
         type: group
         excludes:
+          - "MingaApp.swift"
           - "PreviewHostApp.swift"
           - "PreviewRegistry.swift"
           - "PreviewRegistry+*.swift"
+          - "PreviewSnapshotPolicy.swift"
+          - "Renderer/CoreTextShaders.metal"
           - "Protocol/ProtocolTypes.swift"
           - "Protocol/StatusBarUpdate.swift"
           - "Protocol/AgentStatusTypes.swift"
@@ -247,6 +240,36 @@ targets:
       - path: .generated/protocol/ProtocolSemanticDecode.generated.swift
         name: ProtocolSemanticDecode.generated.swift
         type: file
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_NAME: MingaCore
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
+    dependencies:
+      - target: MingaProtocolCodegen
+      - target: MingaProtocol
+      - target: MingaUI
+
+  MingaIPC:
+    type: tool
+    platform: macOS
+    sources:
+      - path: IPC/main.swift
+        type: file
+    settings:
+      base:
+        PRODUCT_NAME: minga-ipc
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: "YES"
+
+  Minga:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/MingaApp.swift
+        type: file
+      - path: Sources/Renderer/CoreTextShaders.metal
+        type: file
       - path: Resources
         type: group
         excludes:
@@ -266,15 +289,16 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         COMBINE_HIDPI_IMAGES: "YES"
         MTL_LANGUAGE_REVISION: UseDeploymentTarget
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
       configs:
         Debug:
           SWIFT_OPTIMIZATION_LEVEL: "-Onone"
         Release:
           SWIFT_OPTIMIZATION_LEVEL: "-O"
     dependencies:
-      - target: MingaProtocolCodegen
       - target: MingaProtocol
       - target: MingaUI
+      - target: MingaCore
       - target: MingaIPC
     postCompileScripts:
       - name: Copy CLI launchers
@@ -320,6 +344,7 @@ targets:
     dependencies:
       - target: MingaProtocol
       - target: MingaUI
+      - target: MingaCore
 
   MingaApprovalHost:
     type: application
@@ -355,83 +380,22 @@ targets:
           - "NativePerformance/**"
           - "MingaAccessibilityTests/**"
           - "MingaHostedTests/**"
-      - path: Sources
-        type: group
-        excludes:
-          - "MingaApp.swift"
-          - "PreviewHostApp.swift"
-          - "PreviewRegistry.swift"
-          - "PreviewRegistry+*.swift"
-          - "Protocol/ProtocolTypes.swift"
-          - "Protocol/StatusBarUpdate.swift"
-          - "Protocol/AgentStatusTypes.swift"
-          - "Protocol/EditorSemanticTypes.swift"
-          - "Protocol/MessageSemanticTypes.swift"
-          - "Protocol/GUIColorSlots.swift"
-          - "Protocol/FrameResourcePolicy.swift"
-          # MingaProtocol-owned (Slice 3)
-          - "Renderer/WindowContent.swift"
-          - "Renderer/ResidentRowStore.swift"
-          - "Renderer/ResidentRenderPreparation.swift"
-          - "Protocol/DesignTokens.generated.swift"
-          - "Protocol/LatencyRecorder.swift"
-          - "Protocol/RenderPerformanceGate.swift"
-          - "Protocol/FrontendExtensionRuntimeMessage.swift"
-          - "Protocol/OperationReceiptTypes.swift"
-          # MingaUI-owned (Slice 3)
-          - "Protocol/OutboundAction.swift"
-          - "FrontendActionComposition.swift"
-          - "Protocol/PortLogger.swift"
-          - "Extensions/FrontendExtensionRuntime.swift"
-          - "Views/Editor/InlineEditField.swift"
-          - "Views/Editor/BlinkingCursor.swift"
-          - "Views/Editor/KeyPressIdentity.swift"
-          - "PreviewFixtures.swift"
-          - "ContentView.swift"
-          - "Views/Shared/EditorGeometry.swift"
-          - "Views/Shared/GridFit.swift"
-          - "Views/Agent/**"
-          - "Views/EditorChrome/**"
-          - "Views/Extensions/**"
-          - "Views/Modifiers/**"
-          - "Views/Overlays/**"
-          - "Views/Settings/**"
-          - "Views/Sidebar/**"
-          - "Views/Shared/ChromeTokens.swift"
-          - "Views/Shared/EditTimelineState.swift"
-          - "Views/Shared/EditTimelineView.swift"
-          - "Views/Shared/FrontendViewAction.swift"
-          - "Views/Shared/GUIFramePresentationMetrics.swift"
-          - "Views/Shared/GUIFrameCorrelation.swift"
-          - "Views/Shared/GUIState.swift"
-          - "Views/Shared/FocusOwnerState.swift"
-          - "Views/Shared/LocalPresentationStore.swift"
-          - "Views/Shared/SparklineView.swift"
-          - "Views/Shared/TextHighlighting.swift"
-          - "Views/Shared/ThemeColors.swift"
       - path: Sources/PreviewRegistry+StoryboardPixels.swift
         type: file
-      - path: .generated/protocol/ProtocolOpcodes.generated.swift
-        name: ProtocolOpcodes.generated.swift
+      - path: Sources/PreviewSnapshotPolicy.swift
         type: file
-      - path: .generated/protocol/ProtocolConsumers.generated.swift
-        name: ProtocolConsumers.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolCommandSize.generated.swift
-        name: ProtocolCommandSize.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolSemanticDecode.generated.swift
-        name: ProtocolSemanticDecode.generated.swift
+      - path: Sources/Renderer/CoreTextShaders.metal
         type: file
     settings:
       base:
         PRODUCT_NAME: MingaTests
         GENERATE_INFOPLIST_FILE: "YES"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MINGA_SNAPSHOT_RENDERER"
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies:
-      - target: MingaProtocolCodegen
       - target: MingaProtocol
       - target: MingaUI
+      - target: MingaCore
       - package: ViewInspector
 
   MingaHostedTests:
@@ -442,71 +406,7 @@ targets:
         type: group
       - path: Tests/SharedTestSupport
         type: group
-      - path: Sources
-        type: group
-        excludes:
-          - "MingaApp.swift"
-          - "PreviewHostApp.swift"
-          - "PreviewRegistry.swift"
-          - "PreviewRegistry+*.swift"
-          - "Protocol/ProtocolTypes.swift"
-          - "Protocol/StatusBarUpdate.swift"
-          - "Protocol/AgentStatusTypes.swift"
-          - "Protocol/EditorSemanticTypes.swift"
-          - "Protocol/MessageSemanticTypes.swift"
-          - "Protocol/GUIColorSlots.swift"
-          - "Protocol/FrameResourcePolicy.swift"
-          # MingaProtocol-owned (Slice 3)
-          - "Renderer/WindowContent.swift"
-          - "Renderer/ResidentRowStore.swift"
-          - "Renderer/ResidentRenderPreparation.swift"
-          - "Protocol/DesignTokens.generated.swift"
-          - "Protocol/LatencyRecorder.swift"
-          - "Protocol/RenderPerformanceGate.swift"
-          - "Protocol/FrontendExtensionRuntimeMessage.swift"
-          - "Protocol/OperationReceiptTypes.swift"
-          # MingaUI-owned (Slice 3)
-          - "Protocol/OutboundAction.swift"
-          - "FrontendActionComposition.swift"
-          - "Protocol/PortLogger.swift"
-          - "Extensions/FrontendExtensionRuntime.swift"
-          - "Views/Editor/InlineEditField.swift"
-          - "Views/Editor/BlinkingCursor.swift"
-          - "Views/Editor/KeyPressIdentity.swift"
-          - "PreviewFixtures.swift"
-          - "ContentView.swift"
-          - "Views/Shared/EditorGeometry.swift"
-          - "Views/Shared/GridFit.swift"
-          - "Views/Agent/**"
-          - "Views/EditorChrome/**"
-          - "Views/Extensions/**"
-          - "Views/Modifiers/**"
-          - "Views/Overlays/**"
-          - "Views/Settings/**"
-          - "Views/Sidebar/**"
-          - "Views/Shared/ChromeTokens.swift"
-          - "Views/Shared/EditTimelineState.swift"
-          - "Views/Shared/EditTimelineView.swift"
-          - "Views/Shared/FrontendViewAction.swift"
-          - "Views/Shared/GUIFramePresentationMetrics.swift"
-          - "Views/Shared/GUIFrameCorrelation.swift"
-          - "Views/Shared/GUIState.swift"
-          - "Views/Shared/FocusOwnerState.swift"
-          - "Views/Shared/LocalPresentationStore.swift"
-          - "Views/Shared/SparklineView.swift"
-          - "Views/Shared/TextHighlighting.swift"
-          - "Views/Shared/ThemeColors.swift"
-      - path: .generated/protocol/ProtocolOpcodes.generated.swift
-        name: ProtocolOpcodes.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolConsumers.generated.swift
-        name: ProtocolConsumers.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolCommandSize.generated.swift
-        name: ProtocolCommandSize.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolSemanticDecode.generated.swift
-        name: ProtocolSemanticDecode.generated.swift
+      - path: Sources/Renderer/CoreTextShaders.metal
         type: file
     settings:
       base:
@@ -514,11 +414,12 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MingaTestHost.app/Contents/MacOS/MingaTestHost"
         BUNDLE_LOADER: "$(TEST_HOST)"
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies:
-      - target: MingaProtocolCodegen
       - target: MingaTestHost
       - target: MingaProtocol
       - target: MingaUI
+      - target: MingaCore
 
   MingaAccessibilityTests:
     type: bundle.ui-testing
@@ -566,135 +467,48 @@ targets:
         type: file
       - path: Tests/NativePerformance/AgentTranscriptViewReplay.swift
         type: file
-      - path: Sources
-        type: group
-        excludes:
-          - "MingaApp.swift"
-          - "PreviewHostApp.swift"
-          - "PreviewRegistry.swift"
-          - "PreviewRegistry+*.swift"
-          - "Protocol/ProtocolTypes.swift"
-          - "Protocol/StatusBarUpdate.swift"
-          - "Protocol/AgentStatusTypes.swift"
-          - "Protocol/EditorSemanticTypes.swift"
-          - "Protocol/MessageSemanticTypes.swift"
-          - "Protocol/GUIColorSlots.swift"
-          - "Protocol/FrameResourcePolicy.swift"
-          - "Renderer/WindowContent.swift"
-          - "Renderer/ResidentRowStore.swift"
-          - "Renderer/ResidentRenderPreparation.swift"
-          - "Protocol/DesignTokens.generated.swift"
-          - "Protocol/LatencyRecorder.swift"
-          - "Protocol/RenderPerformanceGate.swift"
-          - "Protocol/FrontendExtensionRuntimeMessage.swift"
-          - "Protocol/OperationReceiptTypes.swift"
-          - "Protocol/OutboundAction.swift"
-          - "FrontendActionComposition.swift"
-          - "Protocol/PortLogger.swift"
-          - "Extensions/FrontendExtensionRuntime.swift"
-          - "Views/Editor/InlineEditField.swift"
-          - "Views/Editor/BlinkingCursor.swift"
-          - "Views/Editor/KeyPressIdentity.swift"
-          - "PreviewFixtures.swift"
-          - "ContentView.swift"
-          - "Views/Shared/EditorGeometry.swift"
-          - "Views/Shared/GridFit.swift"
-          - "Views/Agent/**"
-          - "Views/EditorChrome/**"
-          - "Views/Extensions/**"
-          - "Views/Modifiers/**"
-          - "Views/Overlays/**"
-          - "Views/Settings/**"
-          - "Views/Sidebar/**"
-          - "Views/Shared/ChromeTokens.swift"
-          - "Views/Shared/EditTimelineState.swift"
-          - "Views/Shared/EditTimelineView.swift"
-          - "Views/Shared/FrontendViewAction.swift"
-          - "Views/Shared/GUIFramePresentationMetrics.swift"
-          - "Views/Shared/GUIFrameCorrelation.swift"
-          - "Views/Shared/GUIState.swift"
-          - "Views/Shared/FocusOwnerState.swift"
-          - "Views/Shared/LocalPresentationStore.swift"
-          - "Views/Shared/SparklineView.swift"
-          - "Views/Shared/TextHighlighting.swift"
-          - "Views/Shared/ThemeColors.swift"
-      - path: .generated/protocol/ProtocolOpcodes.generated.swift
-        name: ProtocolOpcodes.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolConsumers.generated.swift
-        name: ProtocolConsumers.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolCommandSize.generated.swift
-        name: ProtocolCommandSize.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolSemanticDecode.generated.swift
-        name: ProtocolSemanticDecode.generated.swift
+      - path: Sources/Renderer/CoreTextShaders.metal
         type: file
     settings:
       base:
         PRODUCT_NAME: minga-native-render-performance
         GENERATE_INFOPLIST_FILE: "YES"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MINGA_SNAPSHOT_RENDERER"
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies:
-      - target: MingaProtocolCodegen
       - target: MingaProtocol
       - target: MingaUI
+      - target: MingaCore
 
   PreviewHost:
     type: application
     platform: macOS
     sources:
-      - path: Sources
-        type: group
-        excludes:
-          - "MingaApp.swift"
-          - "Protocol/ProtocolTypes.swift"
-          - "Protocol/StatusBarUpdate.swift"
-          - "Protocol/AgentStatusTypes.swift"
-          - "Protocol/EditorSemanticTypes.swift"
-          - "Protocol/MessageSemanticTypes.swift"
-          - "Protocol/GUIColorSlots.swift"
-          - "Protocol/FrameResourcePolicy.swift"
-          # MingaProtocol-owned (Slice 3)
-          - "Renderer/WindowContent.swift"
-          - "Renderer/ResidentRowStore.swift"
-          - "Renderer/ResidentRenderPreparation.swift"
-          - "Protocol/DesignTokens.generated.swift"
-          - "Protocol/LatencyRecorder.swift"
-          - "Protocol/RenderPerformanceGate.swift"
-          - "Protocol/FrontendExtensionRuntimeMessage.swift"
-          - "Protocol/OperationReceiptTypes.swift"
-          # MingaUI-owned (Slice 3)
-          - "Protocol/OutboundAction.swift"
-          - "FrontendActionComposition.swift"
-          - "Protocol/PortLogger.swift"
-          - "Extensions/FrontendExtensionRuntime.swift"
-          - "Views/Editor/InlineEditField.swift"
-          - "Views/Editor/BlinkingCursor.swift"
-          - "Views/Editor/KeyPressIdentity.swift"
-          - "PreviewFixtures.swift"
-          - "ContentView.swift"
-          - "Views/Shared/EditorGeometry.swift"
-          - "Views/Shared/GridFit.swift"
-          - "Views/Agent/**"
-          - "Views/EditorChrome/**"
-          - "Views/Extensions/**"
-          - "Views/Modifiers/**"
-          - "Views/Overlays/**"
-          - "Views/Settings/**"
-          - "Views/Sidebar/**"
-          - "Views/Shared/ChromeTokens.swift"
-          - "Views/Shared/EditTimelineState.swift"
-          - "Views/Shared/EditTimelineView.swift"
-          - "Views/Shared/FrontendViewAction.swift"
-          - "Views/Shared/GUIFramePresentationMetrics.swift"
-          - "Views/Shared/GUIFrameCorrelation.swift"
-          - "Views/Shared/GUIState.swift"
-          - "Views/Shared/FocusOwnerState.swift"
-          - "Views/Shared/LocalPresentationStore.swift"
-          - "Views/Shared/SparklineView.swift"
-          - "Views/Shared/TextHighlighting.swift"
-          - "Views/Shared/ThemeColors.swift"
+      - path: Sources/PreviewHostApp.swift
+        type: file
+      - path: Sources/PreviewRegistry.swift
+        type: file
+      - path: Sources/PreviewRegistry+AgentChat.swift
+        type: file
+      - path: Sources/PreviewRegistry+Chrome.swift
+        type: file
+      - path: Sources/PreviewRegistry+ChromeMigration.swift
+        type: file
+      - path: Sources/PreviewRegistry+FileTree.swift
+        type: file
+      - path: Sources/PreviewRegistry+GitStatus.swift
+        type: file
+      - path: Sources/PreviewRegistry+Overlays.swift
+        type: file
+      - path: Sources/PreviewRegistry+Storyboard.swift
+        type: file
+      - path: Sources/PreviewRegistry+StoryboardPixels.swift
+        type: file
+      - path: Sources/PreviewSnapshotPolicy.swift
+        type: file
+      - path: Sources/Renderer/CoreTextShaders.metal
+        type: file
       # The launchpad watermark (MingaLogo) and other catalog assets must be
       # bundled for previews; the app target gets them via `path: Resources`.
       - path: Resources/Assets.xcassets
@@ -702,28 +516,17 @@ targets:
       - path: Resources/Fonts
         type: folder
         buildPhase: resources
-      - path: .generated/protocol/ProtocolOpcodes.generated.swift
-        name: ProtocolOpcodes.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolConsumers.generated.swift
-        name: ProtocolConsumers.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolCommandSize.generated.swift
-        name: ProtocolCommandSize.generated.swift
-        type: file
-      - path: .generated/protocol/ProtocolSemanticDecode.generated.swift
-        name: ProtocolSemanticDecode.generated.swift
-        type: file
     settings:
       base:
         PRODUCT_NAME: PreviewHost
         PRODUCT_BUNDLE_IDENTIFIER: com.minga.preview-host
         GENERATE_INFOPLIST_FILE: "YES"
         SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+        OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies:
-      - target: MingaProtocolCodegen
       - target: MingaProtocol
       - target: MingaUI
+      - target: MingaCore
 
 schemes:
   Minga:

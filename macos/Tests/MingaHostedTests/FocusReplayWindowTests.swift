@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
+import MingaCore
 import MingaProtocol
 @testable import MingaUI
 

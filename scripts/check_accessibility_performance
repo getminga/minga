@@ -26,5 +26,6 @@ xcodebuild build \
 mkdir -p "$BUILD_DIR/Build/Products/Frameworks"
 ln -sfn ../Release/MingaProtocol.framework "$BUILD_DIR/Build/Products/Frameworks/MingaProtocol.framework"
 ln -sfn ../Release/MingaUI.framework "$BUILD_DIR/Build/Products/Frameworks/MingaUI.framework"
+ln -sfn ../Release/MingaCore.framework "$BUILD_DIR/Build/Products/Frameworks/MingaCore.framework"
 
 "$BUILD_DIR/Build/Products/Release/minga-native-render-performance" --accessibility-measurement-output "$OUTPUT"

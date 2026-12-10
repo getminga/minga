@@ -9,75 +9,79 @@ import AppKit
 import Darwin
 import Foundation
 
-struct OutboundConnectionState {
-    private(set) var currentID: UInt64?
+package struct OutboundConnectionState {
+    package private(set) var currentID: UInt64?
     private var nextID: UInt64 = 0
     private var failedCurrentConnection = false
 
-    mutating func issueID() -> UInt64 {
+    package init() {}
+
+    package mutating func issueID() -> UInt64 {
         nextID &+= 1
         return nextID
     }
 
-    mutating func install(id: UInt64) {
+    package mutating func install(id: UInt64) {
         currentID = id
         failedCurrentConnection = false
     }
 
     /// Retires callbacks from a terminal connection without accepting them as new failures.
-    mutating func retire() {
+    package mutating func retire() {
         currentID = nil
         failedCurrentConnection = true
     }
 
-    mutating func acceptFailure(for id: UInt64) -> Bool {
+    package mutating func acceptFailure(for id: UInt64) -> Bool {
         guard currentID == id, !failedCurrentConnection else { return false }
         failedCurrentConnection = true
         return true
     }
 
-    func isCurrent(_ id: UInt64) -> Bool {
+    package func isCurrent(_ id: UInt64) -> Bool {
         currentID == id
     }
 }
 
 @MainActor
-final class RecoveryManager {
-    enum TransportFailureDecision: Equatable {
+package final class RecoveryManager {
+    package enum TransportFailureDecision: Equatable {
         case restart
         case quit
     }
 
-    typealias TransportFailurePresenter = @MainActor (
+    package typealias TransportFailurePresenter = @MainActor (
         _ message: String,
         _ canRestart: Bool,
         _ completion: @escaping @MainActor (TransportFailureDecision) -> Void
     ) -> @MainActor () -> Void
 
     @MainActor
-    final class TransportFailureAlertPresentation {
+    package final class TransportFailureAlertPresentation {
         private enum State: Equatable {
             case pending
             case presenting
             case finished
         }
 
-        let alert = NSAlert()
+        package let alert = NSAlert()
         private var state = State.pending
 
-        func beginPresentation() -> Bool {
+        package init() {}
+
+        package func beginPresentation() -> Bool {
             guard state == .pending else { return false }
             state = .presenting
             return true
         }
 
-        func finish() -> Bool {
+        package func finish() -> Bool {
             guard state == .presenting else { return false }
             state = .finished
             return true
         }
 
-        func dismiss() {
+        package func dismiss() {
             switch state {
             case .pending:
                 state = .finished
@@ -97,13 +101,13 @@ final class RecoveryManager {
     private let quitAction: @MainActor () -> Void
 
     private(set) var lastFramePresentedTime: CFAbsoluteTime
-    private(set) var keysSinceLastRender: Int = 0
-    private(set) var isShowingAlert: Bool = false
-    private(set) var transportFailureMessage: String?
+    package private(set) var keysSinceLastRender: Int = 0
+    package private(set) var isShowingAlert: Bool = false
+    package private(set) var transportFailureMessage: String?
     private var isShowingTransportFailure = false
     private var dismissTransportFailurePresentation: (@MainActor () -> Void)?
 
-    init(
+    package init(
         timeoutSeconds: CFTimeInterval = 3.0,
         restartAction: @escaping @MainActor () -> Void = RecoveryManager.sendRestartSignalToParent,
         transportFailurePresenter: @escaping TransportFailurePresenter = RecoveryManager.presentTransportFailureAlert,
@@ -117,19 +121,19 @@ final class RecoveryManager {
     }
 
     /// Records that a frame committed (`commit_frame`) and presented.
-    func onRenderReceived() {
+    package func onRenderReceived() {
         lastFramePresentedTime = CFAbsoluteTimeGetCurrent()
         keysSinceLastRender = 0
         isShowingAlert = false
     }
 
     /// Records that a key event was sent to the BEAM.
-    func onKeySent() {
+    package func onKeySent() {
         keysSinceLastRender += 1
     }
 
     /// Returns true when user input is pending and the BEAM has not rendered within the timeout.
-    func isUnresponsive(now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> Bool {
+    package func isUnresponsive(now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> Bool {
         keysSinceLastRender > 0 && now - lastFramePresentedTime > timeoutSeconds
     }
 
@@ -149,7 +153,7 @@ final class RecoveryManager {
     /// turn, so the caller (the process manager's termination handler) returns
     /// immediately and the main actor is never blocked by the termination path
     /// (#2698). The alert itself remains fully interactive and quittable.
-    func presentEditorCoreStopped(onRestart: @escaping @MainActor () -> Void) {
+    package func presentEditorCoreStopped(onRestart: @escaping @MainActor () -> Void) {
         guard !isShowingAlert else { return }
         isShowingAlert = true
 
@@ -174,7 +178,7 @@ final class RecoveryManager {
 
     /// Presents one actionable recovery choice for a terminal outbound transport.
     /// The failure stays latched until AppDelegate installs a replacement connection.
-    func presentTransportFailure(
+    package func presentTransportFailure(
         message: String,
         restartAction: (@MainActor () -> Void)?
     ) {
@@ -205,7 +209,7 @@ final class RecoveryManager {
     }
 
     /// Clears only recoverable transport state after a replacement connection is installed.
-    func transportDidReconnect() {
+    package func transportDidReconnect() {
         dismissTransportFailurePresentation?()
         dismissTransportFailurePresentation = nil
         transportFailureMessage = nil
@@ -216,7 +220,7 @@ final class RecoveryManager {
     }
 
     /// Test helper for deterministic timeout checks.
-    func setLastFramePresentedTimeForTesting(_ time: CFAbsoluteTime) {
+    package func setLastFramePresentedTimeForTesting(_ time: CFAbsoluteTime) {
         lastFramePresentedTime = time
     }
 
@@ -242,13 +246,13 @@ final class RecoveryManager {
         }
     }
 
-    private static func sendRestartSignalToParent() {
+    package static func sendRestartSignalToParent() {
         let parentPid = getppid()
         guard parentPid > 1 else { return }
         kill(parentPid, SIGUSR2)
     }
 
-    private static func presentTransportFailureAlert(
+    package static func presentTransportFailureAlert(
         message: String,
         canRestart: Bool,
         completion: @escaping @MainActor (TransportFailureDecision) -> Void
@@ -277,7 +281,7 @@ final class RecoveryManager {
         return { presentation.dismiss() }
     }
 
-    nonisolated static func transportFailureInformativeText(
+    package nonisolated static func transportFailureInformativeText(
         message: String,
         canRestart: Bool
     ) -> String {

@@ -23,36 +23,36 @@ private enum DividerCursorState: Equatable {
 
 /// The main editor view. Uses MTKView's built-in display link for
 /// vsync-driven rendering with automatic frame coalescing.
-final class EditorNSView: MTKView {
-    var encoder: OutboundActionEncoding
+package final class EditorNSView: MTKView {
+    package var encoder: OutboundActionEncoding
 
     /// Command dispatcher owning frame metadata.
-    let dispatcher: CommandDispatcher
+    package let dispatcher: CommandDispatcher
 
     /// CoreText-based renderer.
-    let coreTextRenderer: CoreTextMetalRenderer
+    package let coreTextRenderer: CoreTextMetalRenderer
 
     /// Narrow drawable acquisition seam. Production leaves this nil and uses
     /// MTKView.currentDrawable; tests may inject nil without retaining a drawable.
-    var drawableProvider: (() -> CAMetalDrawable?)?
+    package var drawableProvider: (() -> CAMetalDrawable?)?
 
     /// Sole owner of the primary font and per-span font families.
-    let fontManager: FontManager
+    package let fontManager: FontManager
 
     /// Editor-scoped backing references for semantic content and theme.
-    var editorInput: EditorHostInput?
+    package var editorInput: EditorHostInput?
 
     /// Notifies SwiftUI app state when the NSWindow enters or exits full-screen mode.
-    var onFullScreenChanged: ((Bool) -> Void)?
+    package var onFullScreenChanged: ((Bool) -> Void)?
 
     /// Called when the view moves to a display with a different backing scale factor.
-    var onScaleFactorChanged: ((CGFloat) -> Void)?
+    package var onScaleFactorChanged: ((CGFloat) -> Void)?
 
     /// Notifies SwiftUI of the native title extent and the window controls' frame.
-    var onTitleBarMeasured: ((NativeTitleBarGeometry) -> Void)?
+    package var onTitleBarMeasured: ((NativeTitleBarGeometry) -> Void)?
 
     /// Tracks BEAM responsiveness and handles Ctrl-G recovery.
-    var recoveryManager: RecoveryManager?
+    package var recoveryManager: RecoveryManager?
 
     private var trackingArea: NSTrackingArea?
 
@@ -112,11 +112,11 @@ final class EditorNSView: MTKView {
     var presentedActMenuGeometry: PresentedEditorGeometry? { editorPresentation?.geometry }
 
     /// Controlled NSTextInputContext seam for native input-routing tests.
-    var inputMethodEventHandlerForTesting: ((NSEvent) -> Bool)?
+    package var inputMethodEventHandlerForTesting: ((NSEvent) -> Bool)?
 
     /// Cell dimensions in points (used for mouse → cell coordinate mapping).
-    var cellWidth: CGFloat { fontManager.cellWidth }
-    var cellHeight: CGFloat { CGFloat(fontManager.cellHeight) }
+    package var cellWidth: CGFloat { fontManager.cellWidth }
+    package var cellHeight: CGFloat { CGFloat(fontManager.cellHeight) }
 
     /// Track last reported cell position to avoid flooding the Port with
     /// redundant mouse move events.
@@ -174,13 +174,13 @@ final class EditorNSView: MTKView {
     /// per resize event. The state machine is a pure value type for testability; the field is
     /// internal (not private) so integration tests can seed a pending grid and pin the
     /// exactly-once flush behavior of the wiring.
-    var resizeBookkeeping = LiveResizeBookkeeping()
+    package var resizeBookkeeping = LiveResizeBookkeeping()
 
     /// Trailing-edge flush scheduled during a live resize. Cancelled/rescheduled on each resize
     /// frame and flushed immediately at `viewDidEndLiveResize`. Structured concurrency (not a
     /// `DispatchWorkItem`) so the closure is provably main-actor isolated (macOS AGENTS.md).
     /// Internal for the same test-seam reason as `resizeBookkeeping`.
-    var resizeDebounceTask: Task<Void, Never>?
+    package var resizeDebounceTask: Task<Void, Never>?
 
     private static let resizeDebounceConfig = LiveResizeDebounce.Config.liveResize
 
@@ -191,10 +191,10 @@ final class EditorNSView: MTKView {
     /// One coalesced request to redraw the latest committed snapshot after native
     /// presentation capacity becomes available. It deliberately retains no
     /// snapshot, drawable, encoder, or input correlation.
-    private(set) var hasPendingCapacityRedraw = false
-    private(set) var capacityRetryScheduleCount = 0
+    package private(set) var hasPendingCapacityRedraw = false
+    package private(set) var capacityRetryScheduleCount = 0
     /// Draws that requested the next cursor animation step. Redraw-loop tests read this because AppKit does not report `needsDisplay` reliably outside its display cycle.
-    private(set) var cursorAnimationRedrawRequestCount = 0
+    package private(set) var cursorAnimationRedrawRequestCount = 0
     private var pendingCapacityRedrawStartedAt: CFTimeInterval?
     private var capacityRetryTask: Task<Void, Never>?
     private var presentationAvailabilityEpoch: UInt64 = 0
@@ -215,20 +215,20 @@ final class EditorNSView: MTKView {
     }
 
     /// View-owned AppKit focus and overlay key-routing policy.
-    private(set) lazy var focusPolicy = EditorFocusPolicy(editorView: self)
+    package private(set) lazy var focusPolicy = EditorFocusPolicy(editorView: self)
 
     /// Window currently registered for key/resign notifications.
     private weak var observedWindow: NSWindow?
 
     /// Chat chrome leaves a transparent aperture over this same input/render surface.
     var agentChatVisible: Bool { focusPolicy.agentOverlayVisible }
-    private(set) var agentPromptPlacement: AgentPromptPlacement?
+    package private(set) var agentPromptPlacement: AgentPromptPlacement?
     private var agentPromptPlacementOwner: ObjectIdentifier?
     private var lastPromptFit: OutboundAction?
     private var promptScrollAccumulator = ScrollAccumulator()
 
     /// Installs discardable physical placement; no draft or responder ownership moves.
-    func setAgentPromptPlacement(_ placement: AgentPromptPlacement?, owner: ObjectIdentifier) {
+    package func setAgentPromptPlacement(_ placement: AgentPromptPlacement?, owner: ObjectIdentifier) {
         if placement == nil, agentPromptPlacementOwner != owner { return }
         agentPromptPlacementOwner = placement == nil ? nil : owner
         guard placement != agentPromptPlacement else { return }
@@ -252,7 +252,7 @@ final class EditorNSView: MTKView {
     var inlineObjectState = EditorInlineObjectState()
 
     /// Status bar state from the BEAM. Used by the space leader key-chord logic to decide whether SPC is typed text or a leader key.
-    var statusBarState: StatusBarState?
+    package var statusBarState: StatusBarState?
 
     /// Short-lived local prediction that the BEAM is about to enter a text-input mode.
     /// The status bar update is authoritative, but it arrives asynchronously after Vim-normal keys that enter insert-like input.
@@ -301,9 +301,9 @@ final class EditorNSView: MTKView {
     /// Task observing system scroller style changes.
     private var scrollerStyleTask: Task<Void, Never>?
 
-    var savesFrameInApplicationPreferences = true
+    package var savesFrameInApplicationPreferences = true
 
-    init(encoder: OutboundActionEncoding, dispatcher: CommandDispatcher,
+    package init(encoder: OutboundActionEncoding, dispatcher: CommandDispatcher,
          coreTextRenderer: CoreTextMetalRenderer, fontManager: FontManager,
          reduceMotionEnabled: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
         self.encoder = encoder
@@ -378,8 +378,8 @@ final class EditorNSView: MTKView {
         accessibilityElementsSnapshot.writeLabels([])
     }
 
-    override var acceptsFirstResponder: Bool { true }
-    override var isFlipped: Bool { true }
+    package override var acceptsFirstResponder: Bool { true }
+    package override var isFlipped: Bool { true }
 
     // MARK: - Cursor blink control
 
@@ -418,7 +418,7 @@ final class EditorNSView: MTKView {
     }
 
     /// Enables or disables editor cursor blinking from Minga config.
-    func setCursorBlinkEnabled(_ enabled: Bool) {
+    package func setCursorBlinkEnabled(_ enabled: Bool) {
         cursorBlinkEnabled = enabled
         if enabled {
             resetCursorBlink()
@@ -437,7 +437,7 @@ final class EditorNSView: MTKView {
     }
 
     /// Pauses Metal rendering and cursor blinking while the screens are asleep.
-    func pauseForScreenSleep() {
+    package func pauseForScreenSleep() {
         isScreenAsleep = true
         dispatcher.discardPendingPresentation(reason: .screenSleep)
         blinkTask?.cancel()
@@ -445,14 +445,14 @@ final class EditorNSView: MTKView {
     }
 
     /// Resumes Metal rendering after screen wake and forces one fresh frame.
-    func resumeAfterScreenWake() {
+    package func resumeAfterScreenWake() {
         isScreenAsleep = false
         resetCursorBlink()
         renderFrame()
     }
 
     /// Applies the current macOS low power and thermal policy to cursor blinking.
-    func applyPowerThermalPolicy(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) {
+    package func applyPowerThermalPolicy(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) {
         let policy = PowerThermalPolicy.policy(lowPowerMode: lowPowerMode, thermalState: thermalState)
         cursorBlinkMultiplier = policy.cursorBlinkMultiplier
         resetCursorBlink()
@@ -518,7 +518,7 @@ final class EditorNSView: MTKView {
     private var scrollElasticWindowId: UInt16?
 
     /// One immutable snapshot of the pane and effective offset used by both drawing and pointer normalization.
-    typealias LocalScrollPresentation = EditorLocalPresentationTransform
+    package typealias LocalScrollPresentation = EditorLocalPresentationTransform
 
     /// The editor presentation visible to interaction and accessibility code. Metal promotes the exact presentation after presentation; committed-but-unpresented values are draw inputs only.
     private var editorPresentation: VisibleEditorPresentation? {
@@ -561,12 +561,12 @@ final class EditorNSView: MTKView {
     /// spring-back window. Trackpad and thumb-drag are mutually exclusive (a thumb drag holds
     /// the mouse button, a trackpad gesture does not), so their order relative to each other is
     /// immaterial; both must win over settle/elastic. Pure for testability.
-    nonisolated static func presentationScrollWindowId(targetWindowId: UInt16?, thumbDragWindowId: UInt16?, settleWindowId: UInt16?, elasticWindowId: UInt16?) -> UInt16? {
+    package nonisolated static func presentationScrollWindowId(targetWindowId: UInt16?, thumbDragWindowId: UInt16?, settleWindowId: UInt16?, elasticWindowId: UInt16?) -> UInt16? {
         targetWindowId ?? thumbDragWindowId ?? settleWindowId ?? elasticWindowId
     }
 
     /// Resolves the exact owner and effective offset shared by drawing and pointer normalization.
-    nonisolated static func localScrollPresentation(
+    package nonisolated static func localScrollPresentation(
         targetWindowId: UInt16?,
         thumbDragWindowId: UInt16?,
         settleWindowId: UInt16?,
@@ -591,7 +591,7 @@ final class EditorNSView: MTKView {
     private var scrollAnimationsReduceMotionDisabled = false
 
     /// The fold opening or closing in one window, or nil. Frontend-local and discardable: ending it shows the committed frame.
-    private(set) var foldTransition: FoldTransition?
+    package private(set) var foldTransition: FoldTransition?
 
     /// The content each window drew last, which a newly committed content is compared with to find a fold that opened or closed.
     private var foldWatchedContents: [UInt16: GUIWindowContent] = [:]
@@ -673,13 +673,13 @@ final class EditorNSView: MTKView {
 
     /// Schedule a render on the next vsync. Multiple calls between vsyncs
     /// are coalesced by MTKView into a single draw() call.
-    func renderFrame() {
+    package func renderFrame() {
         guard !isScreenAsleep else { return }
         needsDisplay = true
     }
 
     /// Discards every local interaction tied to the replaced BEAM and disables input.
-    func invalidateConnection() {
+    package func invalidateConnection() {
         invalidatePresentationAvailability()
         cancelPendingCapacityRedraw()
         self.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
@@ -726,13 +726,13 @@ final class EditorNSView: MTKView {
     }
 
     /// Enables input only after replacement transport construction succeeds.
-    func installConnectionEncoder(_ encoder: OutboundActionEncoding) {
+    package func installConnectionEncoder(_ encoder: OutboundActionEncoding) {
         self.encoder = encoder
         inputEnabled = true
     }
 
     /// Atomically replaces the input connection for callers that already own a valid encoder.
-    func replaceConnection(encoder: OutboundActionEncoding) {
+    package func replaceConnection(encoder: OutboundActionEncoding) {
         invalidateConnection()
         installConnectionEncoder(encoder)
     }
@@ -742,7 +742,7 @@ final class EditorNSView: MTKView {
     private var lastAccessibilityCursorCol: UInt16 = 0
 
     /// Called by MTKView's display link at vsync when needsDisplay is true.
-    override func draw(_ dirtyRect: NSRect) {
+    package override func draw(_ dirtyRect: NSRect) {
         // Reject known non-presentable states before claiming an input sequence.
         // The renderer acquires a drawable only after its offscreen candidate completes.
         if let reason = presentationPreflightDiscardReason() {
@@ -911,8 +911,8 @@ final class EditorNSView: MTKView {
         presentationAvailabilityEpoch &+= 1
     }
 
-    var hasCapacityRetryTaskForTesting: Bool { capacityRetryTask != nil }
-    var inFlightNativePresentationCountForTesting: Int { coreTextRenderer.inFlightPresentationCount }
+    package var hasCapacityRetryTaskForTesting: Bool { capacityRetryTask != nil }
+    package var inFlightNativePresentationCountForTesting: Int { coreTextRenderer.inFlightPresentationCount }
 
     private func promotePresentedSnapshot(
         _ snapshot: CommittedEditorSnapshot,
@@ -1029,14 +1029,14 @@ final class EditorNSView: MTKView {
 
     /// The editor grid this view reports for its current size and font (ADR-0001).
     /// The storyboard renderer checks it against the grid a transcript was laid out in.
-    var reportedGrid: (cols: UInt16, rows: UInt16) {
+    package var reportedGrid: (cols: UInt16, rows: UInt16) {
         let grid = currentGridDimensions()
         return (grid.cols, grid.rows)
     }
 
     /// The composer fit this view reports for its current placement and font, or nil when no composer is placed (ADR-0001).
     /// The storyboard renderer checks it against the fit a transcript was laid out in.
-    var reportedPromptFit: (cols: UInt16, rows: UInt16)? {
+    package var reportedPromptFit: (cols: UInt16, rows: UInt16)? {
         guard let placement = agentPromptPlacement,
               let snapshot = dispatcher.committedEditorSnapshot,
               case let .agentPromptFit(_, _, columns, maxRows)? = placement.fit(
@@ -1070,7 +1070,7 @@ final class EditorNSView: MTKView {
 
     /// Called after FontManager applies a set_font command or display scale change.
     /// Resizes the grid from the manager-owned metrics and requests a fresh frame.
-    func fontConfigurationChanged(metricsChanged: Bool) {
+    package func fontConfigurationChanged(metricsChanged: Bool) {
         dispatcher.refreshConversationPaneGeometry()
         guard metricsChanged else {
             renderFrame()
@@ -1094,14 +1094,14 @@ final class EditorNSView: MTKView {
 
     // MARK: - Window lifecycle
 
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
+    package override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow !== window {
             cleanupWindowResources()
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
-    override func viewDidMoveToWindow() {
+    package override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window = window else {
             cleanupWindowResources()
@@ -1134,13 +1134,13 @@ final class EditorNSView: MTKView {
         resetCursorBlink()
     }
 
-    override func viewDidChangeBackingProperties() {
+    package override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         guard let window else { return }
         displayConfigurationChanged(newScale: window.backingScaleFactor)
     }
 
-    override func viewDidHide() {
+    package override func viewDidHide() {
         super.viewDidHide()
         invalidatePresentationAvailability()
         cancelPendingCapacityRedraw()
@@ -1148,7 +1148,7 @@ final class EditorNSView: MTKView {
     }
 
     /// Applies a live display configuration update to the Metal surface.
-    func displayConfigurationChanged(newScale: CGFloat, forceResizeEvent: Bool = false, sendDimensions: Bool = true) {
+    package func displayConfigurationChanged(newScale: CGFloat, forceResizeEvent: Bool = false, sendDimensions: Bool = true) {
         updateMetalBackingScale(newScale)
         let scaleChanged = abs(fontManager.scale - newScale) > 0.001
 
@@ -1174,7 +1174,7 @@ final class EditorNSView: MTKView {
     }
 
     /// Sends ready once when a replacement connects after the window already has dimensions.
-    func announceReadyIfLaidOut() {
+    package func announceReadyIfLaidOut() {
         guard !readySent else { return }
         sendCurrentGridSize(reason: "Window ready")
     }
@@ -1322,7 +1322,7 @@ final class EditorNSView: MTKView {
     }
 
     /// Notifies the AppKit focus owner that SwiftUI updated the hosted editor view.
-    func swiftUIUpdateDidOccur() {
+    package func swiftUIUpdateDidOccur() {
         focusPolicy.swiftUIUpdateDidOccur()
     }
 
@@ -1385,7 +1385,7 @@ final class EditorNSView: MTKView {
         )
     }
 
-    override func becomeFirstResponder() -> Bool {
+    package override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
         if result {
             refreshAccessibilityNativeFocus()
@@ -1394,7 +1394,7 @@ final class EditorNSView: MTKView {
         return result
     }
 
-    override func resignFirstResponder() -> Bool {
+    package override func resignFirstResponder() -> Bool {
         cancelIMEComposition()
         let result = super.resignFirstResponder()
         if result {
@@ -1405,7 +1405,7 @@ final class EditorNSView: MTKView {
         return result
     }
 
-    override func setFrameSize(_ newSize: NSSize) {
+    package override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         endFoldTransition()
 
@@ -1441,7 +1441,7 @@ final class EditorNSView: MTKView {
     /// A resize is an authoritative layout change, so discard any in-flight presentation
     /// scroll animation (settle, rubber-band) and scroll-thumb drag state: they were
     /// computed against the old geometry and must not fight the resize.
-    override func viewWillStartLiveResize() {
+    package override func viewWillStartLiveResize() {
         super.viewWillStartLiveResize()
         // The crop presented during the drag relies on the drawable auto-tracking the
         // view (see handleLiveResize); catch a future autoResizeDrawable flip loudly
@@ -1475,7 +1475,7 @@ final class EditorNSView: MTKView {
 
     /// The drag ended. Flush any deferred resize immediately so the view snaps once to a
     /// fresh committed layout at the final size (AC2) instead of waiting for the trailing timer.
-    override func viewDidEndLiveResize() {
+    package override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
         flushPendingResize()
     }
@@ -1532,7 +1532,7 @@ final class EditorNSView: MTKView {
     /// debounce bookkeeping. Idempotent: a no-op when nothing is pending or the pending grid
     /// already matches the committed frame (the drag-away-and-back guard, re-applied here).
     /// Internal so integration tests can pin the exactly-once/idempotent contract.
-    func flushPendingResize() {
+    package func flushPendingResize() {
         cancelResizeFlushTask()
         let committed = LiveResizeBookkeeping.Grid(cols: dispatcher.frameState.cols, rows: dispatcher.frameState.rows)
         guard let target = resizeBookkeeping.takeFlush(committed: committed) else { return }
@@ -1779,7 +1779,7 @@ final class EditorNSView: MTKView {
     /// Pixel offset that shifts resident rows so `targetLine` renders at the viewport top, given
     /// the BEAM's committed `anchorTop`. Positive shifts content up (scrolled toward the end),
     /// matching `scrollPixelOffset.y`. Pure for testability.
-    nonisolated static func thumbDragPresentationOffsetY(targetLine: UInt32, committedAnchorTop: UInt32, cellHeight: CGFloat) -> CGFloat {
+    package nonisolated static func thumbDragPresentationOffsetY(targetLine: UInt32, committedAnchorTop: UInt32, cellHeight: CGFloat) -> CGFloat {
         CGFloat(Int64(targetLine) - Int64(committedAnchorTop)) * cellHeight
     }
 
@@ -1791,7 +1791,7 @@ final class EditorNSView: MTKView {
     /// if it changed, send an ordinary resize. The BEAM re-lays-out in the given
     /// rows without any spacing math of its own. A resize never re-triggers 0x92
     /// (the emit is fingerprint-gated on the spacing value), so there is no loop.
-    func lineSpacingChanged(_ spacing: Float) {
+    package func lineSpacingChanged(_ spacing: Float) {
         guard frame.width > 0, frame.height > 0 else { return }
         let grid = currentGridDimensions()
 
@@ -1820,7 +1820,7 @@ final class EditorNSView: MTKView {
     // MARK: - Agent chat key forwarding
 
     /// Publishes overlay presence to the sole responder policy.
-    func setAgentChatVisible(_ visible: Bool) {
+    package func setAgentChatVisible(_ visible: Bool) {
         guard agentChatVisible != visible else { return }
         focusPolicy.agentOverlayVisibilityDidChange(visible)
         layer?.isOpaque = !visible
@@ -1843,7 +1843,7 @@ final class EditorNSView: MTKView {
     /// instead of being sent directly to the BEAM. The menu action sends
     /// the appropriate command to the BEAM, so the end result is the same
     /// but the menu item highlights visually.
-    static func shouldYieldSystemCommandShortcut(_ event: NSEvent) -> Bool {
+    package static func shouldYieldSystemCommandShortcut(_ event: NSEvent) -> Bool {
         EditorFocusPolicy.shouldYieldSystemCommandShortcut(event)
     }
 
@@ -1854,7 +1854,7 @@ final class EditorNSView: MTKView {
     /// to the system so macOS platform conventions work as expected.
     /// Modified variants (Cmd+Shift+M, Cmd+Option+Q, etc.) still route
     /// to the BEAM so user keybindings work.
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    package override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // When a field editor (NSTextView) is active (e.g., workspace rename
         // TextField, or any SwiftUI text input), yield so the field editor
         // handles Cmd+A, Cmd+C, Cmd+Z, etc. through the normal responder chain.
@@ -1870,7 +1870,7 @@ final class EditorNSView: MTKView {
         return true
     }
 
-    override func keyDown(with event: NSEvent) {
+    package override func keyDown(with event: NSEvent) {
         // A key acts on the layout the BEAM committed, so a fold in motion shows its final state first, as in the terminal.
         endFoldTransition()
         resetCursorBlink()
@@ -2048,7 +2048,7 @@ final class EditorNSView: MTKView {
         handleInputMethodEvent(event)
     }
 
-    override func keyUp(with event: NSEvent) {
+    package override func keyUp(with event: NSEvent) {
         heldReviewKeys.remove(event.keyCode)
         heldTasksKeys.remove(event.keyCode)
         // Key-up uses physical identity, even if modifiers changed while held.
@@ -2057,7 +2057,7 @@ final class EditorNSView: MTKView {
         }
     }
 
-    override func flagsChanged(with event: NSEvent) {
+    package override func flagsChanged(with event: NSEvent) {
         // Cmd press/release while the pointer is stationary still needs to update
         // the go-to-definition link preview (#2630): pressing Cmd over a symbol
         // should underline it and show the hand cursor, and releasing Cmd should
@@ -2073,7 +2073,7 @@ final class EditorNSView: MTKView {
     /// Shows or hides the pointing-hand cursor for a navigable Cmd+hover symbol
     /// (#2630). Driven by the BEAM's `set_link_cursor` command via the dispatcher.
     /// Uses the same guarded push/pop discipline as the split-divider cursor.
-    func setLinkCursorActive(_ active: Bool) {
+    package func setLinkCursorActive(_ active: Bool) {
         if active {
             guard sentCommandHover else { return }
             if let point = lastPointerPoint, fileLabel(at: point) != nil { return }
@@ -2106,7 +2106,7 @@ final class EditorNSView: MTKView {
     // MARK: - Space leader helpers
 
     /// Deferred spaces and text composition from the prior surface must not filter a newly opened offer.
-    func keyboardOwnerDidChange() {
+    package func keyboardOwnerDidChange() {
         applySpaceLeader(spaceLeader.cancel())
         cancelIMECompositionIfTargetChanged()
     }
@@ -2183,7 +2183,7 @@ final class EditorNSView: MTKView {
 
     // MARK: - Mouse
 
-    override func mouseDown(with event: NSEvent) {
+    package override func mouseDown(with event: NSEvent) {
         // Drop pointer input while a live resize is in flight (#2655, AC5): the view
         // geometry is changing and the on-screen content is a crop of the last committed
         // frame, so a hit-test would map against stale, in-flux geometry. Events are
@@ -2275,7 +2275,7 @@ final class EditorNSView: MTKView {
         }
     }
 
-    override func mouseUp(with event: NSEvent) {
+    package override func mouseUp(with event: NSEvent) {
         if controlClickIsSecondary {
             controlClickIsSecondary = false
             secondaryMouseUp(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags.subtracting(.control)))
@@ -2314,13 +2314,13 @@ final class EditorNSView: MTKView {
         }
     }
 
-    override func rightMouseDown(with event: NSEvent) {
+    package override func rightMouseDown(with event: NSEvent) {
         // Hit-tested against the frame on screen first, as in mouseDown.
         defer { endFoldTransition() }
         secondaryMouseDown(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags))
     }
 
-    override func rightMouseUp(with event: NSEvent) {
+    package override func rightMouseUp(with event: NSEvent) {
         secondaryMouseUp(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags))
     }
 
@@ -2378,7 +2378,7 @@ final class EditorNSView: MTKView {
         }
     }
 
-    override func otherMouseDown(with event: NSEvent) {
+    package override func otherMouseDown(with event: NSEvent) {
         if reviewPane(at: convert(event.locationInWindow, from: nil)) != nil {
             consumeMiddleGestureTail = true
             return
@@ -2409,7 +2409,7 @@ final class EditorNSView: MTKView {
         }
     }
 
-    override func otherMouseUp(with event: NSEvent) {
+    package override func otherMouseUp(with event: NSEvent) {
         if consumeMiddleGestureTail {
             consumeMiddleGestureTail = false
             middleMousePressActive = false
@@ -2422,7 +2422,7 @@ final class EditorNSView: MTKView {
         }
     }
 
-    override func mouseDragged(with event: NSEvent) {
+    package override func mouseDragged(with event: NSEvent) {
         guard !consumeLeftGestureTail, !controlClickIsSecondary else { return }
         guard !inLiveResize else { return }
         if continueInlineObjectPress(event) { return }
@@ -2444,7 +2444,7 @@ final class EditorNSView: MTKView {
         }
     }
 
-    override func mouseMoved(with event: NSEvent) {
+    package override func mouseMoved(with event: NSEvent) {
         guard !inLiveResize else { return }
         if dispatcher.guiState.hoverPopupState.capturesPointer(at: event.locationInWindow, window: window) {
             // An AppKit tracking area still receives motion under a SwiftUI overlay.
@@ -2501,7 +2501,7 @@ final class EditorNSView: MTKView {
         encoder.send(.mouse(row: row, column: col, button: MOUSE_BUTTON_NONE, modifiers: modifiers, eventType: MOUSE_MOTION, clickCount: 1))
     }
 
-    override func mouseExited(with event: NSEvent) {
+    package override func mouseExited(with event: NSEvent) {
         clearCommandHoverOnLeave()
         clearMotionHistory()
         lastPointerPoint = nil
@@ -2525,17 +2525,17 @@ final class EditorNSView: MTKView {
     private var scrollFadeTask: Task<Void, Never>?
 
     /// Clock for the scroll indicator idle delay and fade steps. Tests inject a manual clock.
-    var scrollFadeClock: any Clock<Duration> = ContinuousClock()
+    package var scrollFadeClock: any Clock<Duration> = ContinuousClock()
 
     /// The current fade animation, so tests can wait for a cancelled fade to finish.
-    var scrollFadeTaskForTesting: Task<Void, Never>? { scrollFadeTask }
+    package var scrollFadeTaskForTesting: Task<Void, Never>? { scrollFadeTask }
 
     /// Whether the system prefers always-visible scrollers.
     private var alwaysShowScrollbar: Bool = false
 
     /// Shows the scroll indicator and starts a fade timer.
     /// Called on scroll events and when viewport position changes.
-    func flashScrollIndicator() {
+    package func flashScrollIndicator() {
         coreTextRenderer.scrollIndicatorAlpha = 1.0
         setNeedsDisplay(bounds)
 
@@ -2599,7 +2599,7 @@ final class EditorNSView: MTKView {
 
     /// Applies a system scroller style change. Always-visible scrollers stop any
     /// fade at full opacity; overlay scrollers flash and fade again.
-    func scrollerStyleDidChange(alwaysShowsScrollbar: Bool) {
+    package func scrollerStyleDidChange(alwaysShowsScrollbar: Bool) {
         alwaysShowScrollbar = alwaysShowsScrollbar
         if alwaysShowsScrollbar {
             scrollFadeTask?.cancel()
@@ -2611,7 +2611,7 @@ final class EditorNSView: MTKView {
         }
     }
 
-    override func scrollWheel(with event: NSEvent) {
+    package override func scrollWheel(with event: NSEvent) {
         // Dropped during a live resize like the left-mouse family (see mouseDown): a wheel
         // event mid-resize would hit-test in-flux geometry and re-establish the scroll
         // offset the resize discard just cleared.
@@ -2696,19 +2696,19 @@ final class EditorNSView: MTKView {
         )
     }
 
-    nonisolated static func isSelectionDragActive(hasMouseDownPoint: Bool, isDividerDragActive: Bool, isDraggingScrollIndicator: Bool) -> Bool {
+    package nonisolated static func isSelectionDragActive(hasMouseDownPoint: Bool, isDividerDragActive: Bool, isDraggingScrollIndicator: Bool) -> Bool {
         hasMouseDownPoint && !isDividerDragActive && !isDraggingScrollIndicator
     }
 
 #if DEBUG
     /// Set by the debug control socket (#4656): draw and present while other windows cover this one.
-    var presentsWhileOccluded = false
+    package var presentsWhileOccluded = false
 
     /// The row height the editor scrolls by: the cell height times the committed line spacing.
     var scrollRowHeightForDriver: CGFloat { effectiveCellHeight }
 
     /// The split dividers of the frame on screen, each as the band (view points) a press inside starts a divider drag from, as `dividerHitState` tests it (#4742).
-    var dividerFramesForDriver: [(frame: CGRect, vertical: Bool)] {
+    package var dividerFramesForDriver: [(frame: CGRect, vertical: Bool)] {
         guard let snapshot = editorPresentationSnapshot else { return [] }
         let tolerance = dividerHitHalfTolerance
         var dividers: [(frame: CGRect, vertical: Bool)] = []
@@ -2755,24 +2755,24 @@ final class EditorNSView: MTKView {
         return encoder.send(.inputBarrier(sequence: sequence)).wasAccepted ? sequence : nil
     }
 
-    struct InteractionSnapshot {
-        let hasMarkedText: Bool
-        let markedRange: NSRange
-        let hoverRow: Int16
-        let hoverCol: Int16
-        let selectionDragActive: Bool
-        let selectionDragStarted: Bool
-        let scrollWindowId: UInt16?
-        let scrollOffset: CGPoint
-        let inputConnectionGeneration: UInt64
-        let consumesLeftGestureTail: Bool
-        let consumesRightGestureTail: Bool
-        let consumesMiddleGestureTail: Bool
-        let inputEnabled: Bool
+    package struct InteractionSnapshot {
+        package let hasMarkedText: Bool
+        package let markedRange: NSRange
+        package let hoverRow: Int16
+        package let hoverCol: Int16
+        package let selectionDragActive: Bool
+        package let selectionDragStarted: Bool
+        package let scrollWindowId: UInt16?
+        package let scrollOffset: CGPoint
+        package let inputConnectionGeneration: UInt64
+        package let consumesLeftGestureTail: Bool
+        package let consumesRightGestureTail: Bool
+        package let consumesMiddleGestureTail: Bool
+        package let inputEnabled: Bool
     }
 
     /// Read-only test seam for native interaction ownership across SwiftUI publication.
-    var interactionSnapshot: InteractionSnapshot {
+    package var interactionSnapshot: InteractionSnapshot {
         InteractionSnapshot(
             hasMarkedText: imeComposition.hasMarkedText,
             markedRange: imeComposition.markedRange,
@@ -2790,20 +2790,20 @@ final class EditorNSView: MTKView {
         )
     }
 
-    func scrollTrackTargetForTesting(y: CGFloat) -> UInt32 {
+    package func scrollTrackTargetForTesting(y: CGFloat) -> UInt32 {
         guard let surface = editorPresentationSnapshot?.activeSurface,
               let metrics = scrollTrackMetrics(for: surface) else { return 0 }
         return scrollTrackTarget(atY: y, metrics: metrics, content: surface.content)
     }
 
-    struct ScrollDrawSnapshot {
-        let presentation: LocalScrollPresentation?
-        let unconfirmedLines: Int
-        let lastConfirmedAnchorTop: UInt32?
-        let cellHeight: CGFloat
+    package struct ScrollDrawSnapshot {
+        package let presentation: LocalScrollPresentation?
+        package let unconfirmedLines: Int
+        package let lastConfirmedAnchorTop: UInt32?
+        package let cellHeight: CGFloat
     }
 
-    func seedTrackpadReconciliationForTesting(windowId: UInt16, unconfirmedLines: Int, confirmedAnchorTop: UInt32, settling: Bool) {
+    package func seedTrackpadReconciliationForTesting(windowId: UInt16, unconfirmedLines: Int, confirmedAnchorTop: UInt32, settling: Bool) {
         scrollTargetWindowId = settling ? nil : windowId
         scrollSettleWindowId = settling ? windowId : nil
         scrollUnconfirmedLines = unconfirmedLines
@@ -2815,7 +2815,7 @@ final class EditorNSView: MTKView {
         }
     }
 
-    func seedThumbDragReconciliationForTesting(windowId: UInt16, targetLine: UInt32, committedAnchorTop: UInt32) {
+    package func seedThumbDragReconciliationForTesting(windowId: UInt16, targetLine: UInt32, committedAnchorTop: UInt32) {
         var session = ThumbDragSession(windowId: windowId, targetLine: targetLine)
         _ = session.takeIntent()
         _ = session.release(
@@ -2829,7 +2829,7 @@ final class EditorNSView: MTKView {
         )
     }
 
-    func prepareLocalScrollPresentationForTesting(committedSnapshot: CommittedEditorSnapshot) -> ScrollDrawSnapshot {
+    package func prepareLocalScrollPresentationForTesting(committedSnapshot: CommittedEditorSnapshot) -> ScrollDrawSnapshot {
         let presentation = prepareLocalScrollPresentationForDraw(committedSnapshot: committedSnapshot)
         return ScrollDrawSnapshot(
             presentation: presentation,
@@ -3137,7 +3137,7 @@ final class EditorNSView: MTKView {
     /// Rows the committed anchor moved from `previous` to `next`, measured in `content`'s store, or nil when the store cannot measure it.
     ///
     /// An unwrapped resident store resolves both anchors in the new store and measures them in visible ranks, so rows a commit adds, removes, hides or shows above the anchor, such as a fold that opens or closes there, do not count as scrolling and the pending offset keeps its place. When a fold in the new store hides either anchor's row, or both anchors land on one row, the movement is lost inside the fold and the result is nil. An old anchor the new store cannot place falls back to the line difference. A windowed pane counts lines. A change between rank and source anchors moves nothing, because that change resets the presentation.
-    nonisolated static func wheelAnchorDelta(
+    package nonisolated static func wheelAnchorDelta(
         from previous: ConfirmedWheelAnchor, to next: ConfirmedWheelAnchor, in content: GUIWindowContent
     ) -> Int? {
         switch (previous, next) {
@@ -3346,7 +3346,7 @@ final class EditorNSView: MTKView {
     }
 
     /// Discards local prediction when its pane receives an authoritative reset.
-    func resetScrollPresentation(windowId: UInt16) {
+    package func resetScrollPresentation(windowId: UInt16) {
         pendingHorizontalPans.removeValue(forKey: windowId)
         if let target = scrollIndicatorTarget, target.windowID == windowId, target.visualBasis != nil {
             scrollIndicatorTarget = nil
@@ -3401,7 +3401,7 @@ final class EditorNSView: MTKView {
 
     /// Returns true when any non-nil presentation window is no longer available (frame missing or
     /// content dropped), so the caller can clear stale offset/animation state. Pure for testability.
-    nonisolated static func missingPresentationWindow(candidateWindowIds: [UInt16?], availableWindowIds: Set<UInt16>) -> Bool {
+    package nonisolated static func missingPresentationWindow(candidateWindowIds: [UInt16?], availableWindowIds: Set<UInt16>) -> Bool {
         candidateWindowIds.compactMap { $0 }.contains { !availableWindowIds.contains($0) }
     }
 
@@ -3421,7 +3421,7 @@ final class EditorNSView: MTKView {
     }
 
     /// The committed anchor that wheel reconciliation last confirmed.
-    nonisolated enum ConfirmedWheelAnchor: Equatable, Sendable {
+    package nonisolated enum ConfirmedWheelAnchor: Equatable, Sendable {
         /// An absolute rank, used by wrapped residence. Its basis changes only through a reset.
         case rank(UInt32)
         /// A source line and the row offset inside its group. Each commit places it in the new store again.
@@ -3437,18 +3437,18 @@ final class EditorNSView: MTKView {
     }
 
     /// Result of classifying a vertical scroll delta against the pane's content and boundaries.
-    enum ScrollTranslation: Equatable {
+    package enum ScrollTranslation: Equatable {
         case content(offsetY: CGFloat)
         case elastic(pullDelta: CGFloat)
     }
 
-    struct PresentationScrollBounds: Equatable {
-        let payloadBefore: Int
-        let payloadAfter: Int
-        let boundaryBefore: Int
-        let boundaryAfter: Int
+    package struct PresentationScrollBounds: Equatable {
+        package let payloadBefore: Int
+        package let payloadAfter: Int
+        package let boundaryBefore: Int
+        package let boundaryAfter: Int
 
-        static let zero = PresentationScrollBounds(payloadBefore: 0, payloadAfter: 0, boundaryBefore: 0, boundaryAfter: 0)
+        package static let zero = PresentationScrollBounds(payloadBefore: 0, payloadAfter: 0, boundaryBefore: 0, boundaryAfter: 0)
     }
 
     /// Classifies a vertical scroll delta as in-content or overscroll (rubber band).
@@ -3456,7 +3456,7 @@ final class EditorNSView: MTKView {
     /// The rubber-band magnitude is no longer computed here: the caller maps accumulated pull
     /// through `PresentationScrollAnimator.rubberBandOffset` so the curve is asymptotic and the
     /// spring-back animation can own the offset on release (AC2).
-    nonisolated static func presentationScrollTranslation(
+    package nonisolated static func presentationScrollTranslation(
         scrollPresentation: GUIScrollPresentation?,
         scrollOffsetY: CGFloat,
         scrollDeltaY: CGFloat,
@@ -3490,7 +3490,7 @@ final class EditorNSView: MTKView {
     ///
     /// Subtracts the delta and clamps to 0 when the confirmation overshoots (sign flip), which
     /// keeps the presentation from fighting an authoritative anchor jump. Pure for testability.
-    nonisolated static func reconciledUnconfirmedLines(current: Int, anchorDelta: Int) -> Int {
+    package nonisolated static func reconciledUnconfirmedLines(current: Int, anchorDelta: Int) -> Int {
         guard anchorDelta != 0 else { return current }
         let next = current - anchorDelta
         if current >= 0 && next < 0 { return 0 }
@@ -3498,7 +3498,7 @@ final class EditorNSView: MTKView {
         return next
     }
 
-    nonisolated static func presentationScrollBounds(
+    package nonisolated static func presentationScrollBounds(
         for windowContent: GUIWindowContent?,
         scrollPresentation: GUIScrollPresentation?
     ) -> PresentationScrollBounds {
@@ -3582,7 +3582,7 @@ final class EditorNSView: MTKView {
         return (top, max(lastLine, count - visibleRows, top))
     }
 
-    nonisolated static func presentationScrollBoundaryAvailability(
+    package nonisolated static func presentationScrollBoundaryAvailability(
         for windowContent: GUIWindowContent?,
         scrollPresentation: GUIScrollPresentation?
     ) -> (before: Int, after: Int) {
@@ -3590,7 +3590,7 @@ final class EditorNSView: MTKView {
         return (bounds.boundaryBefore, bounds.boundaryAfter)
     }
 
-    nonisolated static func presentationScrollPayloadOverscanBounds(
+    package nonisolated static func presentationScrollPayloadOverscanBounds(
         for windowContent: GUIWindowContent?,
         scrollPresentation: GUIScrollPresentation?
     ) -> (before: Int, after: Int) {
@@ -3617,7 +3617,7 @@ final class EditorNSView: MTKView {
         presentationScrollBoundaryAvailability(for: windowContent, scrollPresentation: scrollPresentation)
     }
 
-    nonisolated static func smoothScrollTargetWindowId(row: Int16, col: Int16, windowGutters: [UInt16: Wire.WindowGutter]) -> UInt16? {
+    package nonisolated static func smoothScrollTargetWindowId(row: Int16, col: Int16, windowGutters: [UInt16: Wire.WindowGutter]) -> UInt16? {
         guard row >= 0, col >= 0 else { return nil }
         let rowValue = Int(row)
         let colValue = Int(col)
@@ -3679,7 +3679,7 @@ final class EditorNSView: MTKView {
     /// Lines (or columns) one notched-wheel event moves, signed like the AppKit delta. A notch always
     /// moves at least one line, so a slow fractional notch is never swallowed; larger accelerated
     /// deltas round to the nearest whole line.
-    nonisolated static func discreteWheelLines(_ delta: CGFloat) -> Int {
+    package nonisolated static func discreteWheelLines(_ delta: CGFloat) -> Int {
         guard delta != 0, delta.isFinite else { return 0 }
         let lines = max(1, Int(min(abs(delta), 32767).rounded(.toNearestOrAwayFromZero)))
         return delta > 0 ? lines : -lines
@@ -3692,7 +3692,7 @@ final class EditorNSView: MTKView {
     /// with the committed frame. A line into a document edge is never predicted, because the BEAM
     /// can never commit it and the residual would park content off-grid. The scroll intent always
     /// sends in full.
-    nonisolated static func discreteTickPrediction(lineDelta: Int, boundaryBefore: Int, boundaryAfter: Int) -> Int {
+    package nonisolated static func discreteTickPrediction(lineDelta: Int, boundaryBefore: Int, boundaryAfter: Int) -> Int {
         if lineDelta < 0 { return -min(-lineDelta, max(boundaryBefore, 0)) }
         if lineDelta > 0 { return min(lineDelta, max(boundaryAfter, 0)) }
         return 0
@@ -3766,7 +3766,7 @@ final class EditorNSView: MTKView {
     private let fontSizeIncrease: UInt8 = 0x01
     private let fontSizeReset: UInt8 = 0x02
 
-    override func magnify(with event: NSEvent) {
+    package override func magnify(with event: NSEvent) {
         // Dropped during a live resize (see mouseDown): font-size changes mid-resize
         // would invalidate the committed grid the crop is presenting.
         guard !inLiveResize else { return }
@@ -3942,7 +3942,7 @@ final class EditorNSView: MTKView {
     }
 
     /// Sends a key owned by the committed picker through the same sequenced path as editor keys.
-    func sendPickerKey(codepoint: UInt32, modifiers: UInt8) {
+    package func sendPickerKey(codepoint: UInt32, modifiers: UInt8) {
         guard focusPolicy.focusOwnerState.decodedOwner?.ownsPicker == true else { return }
         sendKeyPress(codepoint: codepoint, modifiers: modifiers)
     }
@@ -4065,7 +4065,7 @@ final class EditorNSView: MTKView {
     }
 
     /// Clears stale local text-input prediction when the authoritative BEAM mode changes.
-    func statusBarModeDidChange() {
+    package func statusBarModeDidChange() {
         if !Self.statusModeUsesLiteralSpace(statusMode: statusBarState?.mode) {
             clearOptimisticTextInputMode()
         }
@@ -4082,7 +4082,7 @@ final class EditorNSView: MTKView {
 
     /// Returns true for BEAM modes where SPC is typed text, not a leader chord.
     /// CUA is encoded as normal mode, so it intentionally stays false here.
-    nonisolated static func statusModeUsesLiteralSpace(statusMode: EditorMode?) -> Bool {
+    package nonisolated static func statusModeUsesLiteralSpace(statusMode: EditorMode?) -> Bool {
         switch statusMode {
         case .insert, .command, .search, .replace:
             return true
@@ -4109,7 +4109,7 @@ final class EditorNSView: MTKView {
 
     /// Returns true for Vim-normal keys that immediately enter insert-like text input.
     /// The cursor-shape gate avoids applying Vim assumptions while CUA mode is active.
-    nonisolated static func shouldOptimisticallyEnterTextInputMode(codepoint: UInt32, statusMode: EditorMode?, cursorShape: CursorShape) -> Bool {
+    package nonisolated static func shouldOptimisticallyEnterTextInputMode(codepoint: UInt32, statusMode: EditorMode?, cursorShape: CursorShape) -> Bool {
         guard statusMode == .normal, cursorShape == .block else { return false }
 
         switch codepoint {
@@ -4329,7 +4329,7 @@ final class EditorNSView: MTKView {
     }
 
     /// Whether a text press at the start of `row` only places the cursor, as a gutter press does: a virtual, block or wrapped row has no line start there, and a fold header that begins with its capsule would open the fold.
-    static func rowStartPressPlacesCursor(_ row: GUIVisualRow?) -> Bool {
+    package static func rowStartPressPlacesCursor(_ row: GUIVisualRow?) -> Bool {
         guard let row else { return false }
         switch row.kind {
         case .normal:
@@ -4397,7 +4397,7 @@ final class EditorNSView: MTKView {
     }
 
     /// Maps a raw pointer point through the exact local transform used to draw its pane.
-    nonisolated static func presentationNormalizedPoint(
+    package nonisolated static func presentationNormalizedPoint(
         _ point: NSPoint,
         rawPointWindowId: UInt16?,
         presentation: LocalScrollPresentation?,
@@ -4414,16 +4414,16 @@ final class EditorNSView: MTKView {
         return clampPresentationPoint(normalized, to: targetContentRect, cellWidth: cellWidth, cellHeight: cellHeight)
     }
 
-    nonisolated static func hasActivePresentationOffset(scrollPixelOffset: CGPoint, scrollElasticOffsetY: CGFloat) -> Bool {
+    package nonisolated static func hasActivePresentationOffset(scrollPixelOffset: CGPoint, scrollElasticOffsetY: CGFloat) -> Bool {
         scrollPixelOffset.x != 0 || scrollPixelOffset.y != 0 || scrollElasticOffsetY != 0
     }
 
-    nonisolated static func presentationScrollOffset(scrollLeft: UInt16, scrollOffset: CGPoint) -> CGPoint {
+    package nonisolated static func presentationScrollOffset(scrollLeft: UInt16, scrollOffset: CGPoint) -> CGPoint {
         let x = scrollLeft == 0 && scrollOffset.x < 0 ? 0 : scrollOffset.x
         return CGPoint(x: x, y: scrollOffset.y)
     }
 
-    nonisolated static func clampPresentationPoint(_ point: NSPoint, to rect: GUICellRect, cellWidth: CGFloat, cellHeight: CGFloat) -> NSPoint {
+    package nonisolated static func clampPresentationPoint(_ point: NSPoint, to rect: GUICellRect, cellWidth: CGFloat, cellHeight: CGFloat) -> NSPoint {
         guard rect.width > 0, rect.height > 0, cellWidth > 0, cellHeight > 0 else { return point }
         let minX = CGFloat(rect.col) * cellWidth
         let maxX = CGFloat(Int(rect.col) + Int(rect.width)) * cellWidth - 0.001
@@ -4722,7 +4722,7 @@ final class EditorNSView: MTKView {
 @MainActor
 extension EditorNSView: @MainActor NSTextInputClient {
     /// Called when the input method commits text (final result of composition).
-    func insertText(_ string: Any, replacementRange: NSRange) {
+    package func insertText(_ string: Any, replacementRange: NSRange) {
         let text: String
         if let attrStr = string as? NSAttributedString {
             text = attrStr.string
@@ -4747,7 +4747,7 @@ extension EditorNSView: @MainActor NSTextInputClient {
     }
 
     /// Called during IME composition to show intermediate text.
-    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+    package func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         let text: String
         if let attrStr = string as? NSAttributedString {
             text = attrStr.string
@@ -4772,7 +4772,7 @@ extension EditorNSView: @MainActor NSTextInputClient {
     }
 
     /// Called to finalize/clear the composition.
-    func unmarkText() {
+    package func unmarkText() {
         let targetIsCurrent = imeCommitTargetIsCurrent
         if !textInputCallbacksSuppressed, targetIsCurrent,
            let text = imeComposition.unmark()
@@ -4788,22 +4788,22 @@ extension EditorNSView: @MainActor NSTextInputClient {
     }
 
     /// Returns the range of the current composition text.
-    func markedRange() -> NSRange {
+    package func markedRange() -> NSRange {
         return imeComposition.markedRange
     }
 
     /// Returns the range of the current selection (cursor position as zero-length range).
-    func selectedRange() -> NSRange {
+    package func selectedRange() -> NSRange {
         return NSRange(location: accessibilityCursorOffset(), length: 0)
     }
 
-    func hasMarkedText() -> Bool {
+    package func hasMarkedText() -> Bool {
         return imeComposition.hasMarkedText
     }
 
     /// Returns the screen rect for the given character range.
     /// Used by the IME to position the candidate window.
-    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+    package func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         actualRange?.pointee = range
 
         let localRect = visibleCursorRect()
@@ -4815,7 +4815,7 @@ extension EditorNSView: @MainActor NSTextInputClient {
     }
 
     /// Returns the character index closest to a screen point.
-    func characterIndex(for point: NSPoint) -> Int {
+    package func characterIndex(for point: NSPoint) -> Int {
         guard let window else { return 0 }
         let windowPoint = window.convertPoint(fromScreen: point)
         let localPoint = convert(windowPoint, from: nil)
@@ -4834,14 +4834,14 @@ extension EditorNSView: @MainActor NSTextInputClient {
 
     /// Returns the attributed substring for the given range.
     /// Used by the IME to inspect surrounding text context.
-    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+    package func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
         // We don't have a local text model. Return nil gracefully.
         actualRange?.pointee = NSRange(location: NSNotFound, length: 0)
         return nil
     }
 
     /// Attributes that can be applied to marked text.
-    func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+    package func validAttributesForMarkedText() -> [NSAttributedString.Key] {
         return [.underlineStyle, .underlineColor]
     }
 
@@ -4922,35 +4922,35 @@ private final class AccessibilityElementsSnapshot: @unchecked Sendable {
 }
 
 extension EditorNSView {
-    override func accessibilityRole() -> NSAccessibility.Role? {
+    package override func accessibilityRole() -> NSAccessibility.Role? {
         return .group
     }
 
-    override func accessibilityRoleDescription() -> String? {
+    package override func accessibilityRoleDescription() -> String? {
         return "editor panes"
     }
 
-    override func accessibilityValue() -> Any? {
+    package override func accessibilityValue() -> Any? {
         return nil
     }
 
-    override func accessibilityNumberOfCharacters() -> Int {
+    package override func accessibilityNumberOfCharacters() -> Int {
         return 0
     }
 
-    override func accessibilityInsertionPointLineNumber() -> Int {
+    package override func accessibilityInsertionPointLineNumber() -> Int {
         return NSNotFound
     }
 
-    override func accessibilitySelectedText() -> String? {
+    package override func accessibilitySelectedText() -> String? {
         return nil
     }
 
-    override func accessibilitySelectedTextRange() -> NSRange {
+    package override func accessibilitySelectedTextRange() -> NSRange {
         return NSRange(location: NSNotFound, length: 0)
     }
 
-    override func accessibilityChildren() -> [Any]? {
+    package override func accessibilityChildren() -> [Any]? {
         let panes = accessibilityPaneElements()
         _ = updateAccessibilityFileLabels()
         var children: [Any] = []
@@ -4962,20 +4962,20 @@ extension EditorNSView {
         return children
     }
 
-    nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+    package nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
         if let label = accessibilityElementsSnapshot.label(at: point) { return label }
         return super.accessibilityHitTest(point)
     }
 
-    nonisolated override var accessibilityFocusedUIElement: Any? {
+    package nonisolated override var accessibilityFocusedUIElement: Any? {
         accessibilityElementsSnapshot.readFocus()
     }
 
-    override func isAccessibilityElement() -> Bool {
+    package override func isAccessibilityElement() -> Bool {
         return true
     }
 
-    override func isAccessibilityEnabled() -> Bool {
+    package override func isAccessibilityEnabled() -> Bool {
         return true
     }
 
@@ -4988,7 +4988,7 @@ extension EditorNSView {
         return accessibilityProjections.first { $0.identity == identity }
     }
 
-    func accessibilityScreenRect(for localRect: CGRect) -> NSRect {
+    package func accessibilityScreenRect(for localRect: CGRect) -> NSRect {
         guard let window else { return localRect }
         return window.convertToScreen(convert(localRect, to: nil))
     }

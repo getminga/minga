@@ -1,5 +1,6 @@
 /// Font loading, resolution, and variant tests.
 
+import MingaCore
 import Testing
 import Foundation
 import CoreText

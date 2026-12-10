@@ -1,3 +1,4 @@
+import MingaCore
 import Foundation
 import Metal
 @testable import MingaUI

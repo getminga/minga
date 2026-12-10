@@ -56,7 +56,7 @@ private enum CompletionNavigationCodepoints {
 ///
 /// The dispatcher preserves these values until the app boundary so adding a case
 /// requires one explicit handling decision in `AppDelegate`.
-enum ApplicationCommitEffect: Equatable {
+package enum ApplicationCommitEffect: Equatable {
     case fontChanged(family: String, size: UInt16, ligatures: Bool, weight: UInt8)
     case scrollPresentationReset(windowID: UInt16)
     case titleChanged(String)
@@ -89,40 +89,40 @@ private enum CommitEffect {
 
 /// Dispatches render commands to FrameState (metadata) and GUIState (chrome).
 @MainActor
-final class CommandDispatcher {
-    typealias ApplicationEffectSink = @MainActor (ApplicationCommitEffect) -> Void
+package final class CommandDispatcher {
+    package typealias ApplicationEffectSink = @MainActor (ApplicationCommitEffect) -> Void
 
     /// Per-frame metadata for the Metal render pass.
-    var frameState: FrameState
+    package var frameState: FrameState
 
     /// Font manager for per-span font family support.
-    var fontManager: FontManager?
+    package var fontManager: FontManager?
 
     /// Called after each `commit_frame` command promotes its staged transaction.
     /// The renderer hooks into this to trigger a GPU frame.
-    var onFrameReady: (() -> Void)?
+    package var onFrameReady: (() -> Void)?
 
     /// Called after each `commit_frame` command so recovery logic knows the
     /// BEAM is still responding to input (formerly `onBatchEnd`, renamed for the
     /// frame-transaction model in #2219 child D).
-    var onFramePresented: (() -> Void)?
+    package var onFramePresented: (() -> Void)?
 
     /// Called on any frame-transaction invalidation (#2219 child D). The
     /// parameter is `last_good_frame_seq`: the most recent frame_seq this
     /// dispatcher committed cleanly, or 0 if it has none. The app wires this to
     /// `ProtocolEncoder.send(.requestKeyframe(...))` so the BEAM re-sends the next
     /// frame as a full keyframe.
-    var onRequestKeyframe: ((UInt32) -> Void)?
+    package var onRequestKeyframe: ((UInt32) -> Void)?
 
     /// Delivers the BEAM-owned result for one correlated AppKit quit request.
-    var onApplicationQuitResponse: ((ApplicationQuitResponse) -> Void)?
+    package var onApplicationQuitResponse: ((ApplicationQuitResponse) -> Void)?
 
     /// Presents one correlated BEAM-owned native file-dialog request.
-    var onFileDialogRequest: ((NativeFileDialogRequest) -> Void)?
+    package var onFileDialogRequest: ((NativeFileDialogRequest) -> Void)?
 
     /// Called once after the first `commit_frame` is received from the BEAM.
     /// Used in bundle mode to flush pending file URLs after the BEAM is ready.
-    var onFirstRender: (() -> Void)?
+    package var onFirstRender: (() -> Void)?
 
     /// Tracks the last mode to detect changes.
     private var lastMode: EditorMode = .normal
@@ -141,25 +141,25 @@ final class CommandDispatcher {
 
     /// All GUI chrome sub-states. Injected at init from AppDelegate.
     /// Non-optional: forgetting to wire this is a compile-time error.
-    let guiState: GUIState
+    package let guiState: GUIState
     private let resourcePolicy: FrameResourcePolicy
     private let applicationEffectSink: ApplicationEffectSink
 
     /// Local identity of the BEAM connection whose decoded work may mutate this dispatcher.
-    private(set) var connectionID: UInt64 = 0
+    package private(set) var connectionID: UInt64 = 0
 
     /// Records input-to-apply and input-to-presentation as separate milestones.
     /// A committed transaction marks apply only; Metal owns submission/completion.
-    let latency = LatencyRecorder()
+    package let latency = LatencyRecorder()
 
     /// Correlates exact presentation postconditions without depending on telemetry.
-    let operationReadiness = OperationReadinessTracker()
+    package let operationReadiness = OperationReadinessTracker()
 
     /// Input sequence attached to the newest applied frame awaiting a draw.
     private var pendingPresentationInputSeq: UInt32 = 0
 
     /// The newest complete committed editor snapshot available for Metal submission.
-    private(set) var committedEditorSnapshot: CommittedEditorSnapshot?
+    package private(set) var committedEditorSnapshot: CommittedEditorSnapshot?
 
     /// Whether the last committed editor reserves gutter padding, an input to the
     /// frontend-owned grid fit (ADR-0001). Like `frameState.lineSpacing`, it survives
@@ -168,40 +168,40 @@ final class CommandDispatcher {
     private(set) var gridFitReservesGutter = false
 
     /// The exact editor presentation associated with the last successful Metal presentation.
-    private(set) var visibleEditorPresentation: VisibleEditorPresentation?
-    let textPresentationLeases = TextPresentationLeases()
+    package private(set) var visibleEditorPresentation: VisibleEditorPresentation?
+    package let textPresentationLeases = TextPresentationLeases()
 
     /// Backward-compatible view of the visible semantic snapshot.
-    var visibleEditorSnapshot: CommittedEditorSnapshot? { visibleEditorPresentation?.snapshot }
+    package var visibleEditorSnapshot: CommittedEditorSnapshot? { visibleEditorPresentation?.snapshot }
 
     /// The committed editor frame identity awaiting Metal presentation, owned by the editor lifecycle rather than telemetry.
     private var pendingEditorPresentationFrame: GUICommittedFrame?
     private var openPresentationTarget: PresentationTarget?
 
-    var onOperationNativeResult: ((NativeOperationResult) -> Void)? {
+    package var onOperationNativeResult: ((NativeOperationResult) -> Void)? {
         get { operationReadiness.onResult }
         set { operationReadiness.onResult = newValue }
     }
-    var onNativePresentationObservation: ((NativePresentationEvidence) -> Void)?
-    var requestPresentationFocus: (() -> Bool)?
+    package var onNativePresentationObservation: ((NativePresentationEvidence) -> Void)?
+    package var requestPresentationFocus: (() -> Bool)?
 
     /// Captures the newest applied input sequence without consuming it.
-    func capturePresentationInputSeq() -> UInt32 { pendingPresentationInputSeq }
+    package func capturePresentationInputSeq() -> UInt32 { pendingPresentationInputSeq }
 
     /// Consumes only the correlation captured by an actual Metal submission.
     /// A newer committed input sequence remains pending for its own submission.
-    func acknowledgePresentationSubmission(inputSeq: UInt32) {
+    package func acknowledgePresentationSubmission(inputSeq: UInt32) {
         guard inputSeq != 0, pendingPresentationInputSeq == inputSeq else { return }
         pendingPresentationInputSeq = 0
     }
 
     /// Returns the committed editor frame waiting for native Metal presentation.
-    func pendingPresentationFrame() -> GUICommittedFrame? {
+    package func pendingPresentationFrame() -> GUICommittedFrame? {
         pendingEditorPresentationFrame
     }
 
     /// Promotes the exact captured presentation after its drawable presents successfully.
-    func promoteVisibleEditorPresentation(snapshot: CommittedEditorSnapshot, localTransform: EditorLocalPresentationTransform?) {
+    package func promoteVisibleEditorPresentation(snapshot: CommittedEditorSnapshot, localTransform: EditorLocalPresentationTransform?) {
         promoteVisibleEditorPresentation(
             snapshot: snapshot,
             localTransform: localTransform,
@@ -210,7 +210,7 @@ final class CommandDispatcher {
     }
 
     /// Promotes a presentation only when its asynchronous submission belongs to the live connection.
-    func promoteVisibleEditorPresentation(
+    package func promoteVisibleEditorPresentation(
         snapshot: CommittedEditorSnapshot,
         localTransform: EditorLocalPresentationTransform?,
         geometry: PresentedEditorGeometry? = nil,
@@ -233,7 +233,7 @@ final class CommandDispatcher {
     }
 
     /// Test and compatibility seam for callers that have no frontend-local transform.
-    func promoteVisibleEditorSnapshot(_ snapshot: CommittedEditorSnapshot) {
+    package func promoteVisibleEditorSnapshot(_ snapshot: CommittedEditorSnapshot) {
         promoteVisibleEditorPresentation(snapshot: snapshot, localTransform: nil)
     }
 
@@ -251,7 +251,7 @@ final class CommandDispatcher {
     }
 
     /// Discards an applied frame that cannot acquire a drawable/presentation path.
-    func discardPendingPresentation(reason: LatencyRecorder.DiscardReason) {
+    package func discardPendingPresentation(reason: LatencyRecorder.DiscardReason) {
         discardPendingPresentationSample(reason: reason)
         let outcome: GUIFramePresentationMetrics.Outcome = reason == .hidden ? .hidden : .unavailable
         guiState.presentationMetrics.discard(domain: .editor, outcome: outcome, frame: pendingEditorPresentationFrame)
@@ -263,7 +263,7 @@ final class CommandDispatcher {
     }
 
     /// Drops latency telemetry while retaining the exact committed frame for an event-driven occlusion retry.
-    func deferOccludedPresentation() {
+    package func deferOccludedPresentation() {
         discardPendingPresentationSample(reason: .occluded)
     }
 
@@ -306,7 +306,7 @@ final class CommandDispatcher {
 
     /// frame_seq of the currently open `begin_frame`, or nil when no transaction
     /// is open. Set on `begin_frame`, cleared on `commit_frame` or invalidation.
-    private(set) var openFrameSeq: UInt32?
+    package private(set) var openFrameSeq: UInt32?
 
     /// base_frame_seq and BEAM-owned generation of the open transaction.
     private var openBaseFrameSeq: UInt32 = 0
@@ -324,22 +324,22 @@ final class CommandDispatcher {
     private var registeredFontIds: Set<UInt8> = [0]
 
     /// Typed result boundary consumed by the frame acknowledgement work in #2739.
-    var onTransactionResult: ((FrameTransactionResult) -> Void)?
+    package var onTransactionResult: ((FrameTransactionResult) -> Void)?
 
     /// Number of focused publication-boundary entries, exposed for instrumentation.
-    private(set) var publicationCount = 0
+    package private(set) var publicationCount = 0
 
     /// Cost of the most recently published frame in changed-domain operations.
-    private(set) var lastPublicationOperationCounts: PreparedFrameOperationCounts?
+    package private(set) var lastPublicationOperationCounts: PreparedFrameOperationCounts?
 
     /// Transcript accounting work performed by the most recently published frame.
-    private(set) var lastTranscriptAccountingCounters: AgentTranscriptAccountingCounters?
+    package private(set) var lastTranscriptAccountingCounters: AgentTranscriptAccountingCounters?
 
     /// frame_seq of the last transaction this dispatcher committed cleanly.
     /// Doubles as the delta base validator and the `last_good_frame_seq` carried
     /// by `request_keyframe` on invalidation. 0 until the first clean commit.
-    private(set) var lastCommittedFrameSeq: UInt32 = 0
-    private(set) var lastCommittedGeneration: UInt32 = 0
+    package private(set) var lastCommittedFrameSeq: UInt32 = 0
+    package private(set) var lastCommittedGeneration: UInt32 = 0
     /// The input correlation sequence the last cleanly committed frame echoed (0 for none). A frame that echoes an `input_barrier` sequence reflects every event sent before that barrier.
     private(set) var lastCommittedInputSeq: UInt32 = 0
     private var lastTerminalRejection: TerminalRejectionSignature?
@@ -360,7 +360,7 @@ final class CommandDispatcher {
     private var resyncRecoveryState: ResyncRecoveryState = .clean
 
     /// gui_theme must carry the full slot set the frontends rely on. Missing slots are a protocol bug, not a theme fallback case.
-    static let requiredThemeSlots: [UInt8] = [
+    package static let requiredThemeSlots: [UInt8] = [
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
         0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
         0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
@@ -373,7 +373,7 @@ final class CommandDispatcher {
         0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE,
     ]
 
-    init(
+    package init(
         cols: UInt16, rows: UInt16, guiState: GUIState,
         resourcePolicy: FrameResourcePolicy = .default,
         applicationEffectSink: @escaping ApplicationEffectSink
@@ -385,7 +385,7 @@ final class CommandDispatcher {
     }
 
     /// Installs a replacement BEAM connection and clears every identity-bound protocol authority.
-    func replaceConnection(with connectionID: UInt64) {
+    package func replaceConnection(with connectionID: UInt64) {
         guard self.connectionID != connectionID else { return }
 
         latency.replaceConnection()
@@ -459,7 +459,7 @@ final class CommandDispatcher {
     /// application of the command.
     /// Stages every immutable command from one decoded packet through the same
     /// prepared-transaction builder. Packet decoding itself remains off-main.
-    func dispatch(_ frame: DecodedFrame) {
+    package func dispatch(_ frame: DecodedFrame) {
         for decoded in frame.commands {
             dispatch(
                 decoded.command, opcode: decoded.opcode,
@@ -470,12 +470,12 @@ final class CommandDispatcher {
     }
 
     /// Dispatches one queued packet only when its handoff belongs to the live connection.
-    func dispatch(_ frame: DecodedFrame, connectionID: UInt64) {
+    package func dispatch(_ frame: DecodedFrame, connectionID: UInt64) {
         guard isCurrentConnection(connectionID) else { return }
         dispatch(frame)
     }
 
-    func dispatch(_ command: RenderCommand, opcode: UInt8? = nil) {
+    package func dispatch(_ command: RenderCommand, opcode: UInt8? = nil) {
         let measured = (try? FrameResourceWeight.measuringOwnedPayload(command))
             ?? FrameResourceWeight()
         let resourceWeight = (try? measured.adding(FrameResourceWeight(commands: 1)))
@@ -949,7 +949,7 @@ final class CommandDispatcher {
     /// Classifies one packet failure. A trustworthy leading frame envelope is
     /// sufficient to reject the decoded packet without partially dispatching its
     /// begin-frame command or requiring a main-actor transaction to be open.
-    func decodedFrameFailed(_ failure: DecodedFrameFailure) {
+    package func decodedFrameFailed(_ failure: DecodedFrameFailure) {
         if failure.error.isResourceFailure {
             if let envelope = failure.envelope {
                 resourcePolicyRejected(envelope: envelope)
@@ -967,7 +967,7 @@ final class CommandDispatcher {
     }
 
     /// Applies one queued decode failure only when it belongs to the live connection.
-    func decodedFrameFailed(_ failure: DecodedFrameFailure, connectionID: UInt64) {
+    package func decodedFrameFailed(_ failure: DecodedFrameFailure, connectionID: UInt64) {
         guard isCurrentConnection(connectionID) else { return }
         decodedFrameFailed(failure)
     }
@@ -978,7 +978,7 @@ final class CommandDispatcher {
     /// boundaries are no longer trustworthy, so we invalidate and resync. Outside
     /// a transaction there is nothing staged to discard, so the reader keeps its
     /// existing log-and-continue behavior.
-    func decodeFailed() {
+    package func decodeFailed() {
         guard let openFrameSeq else { return }
         reject(
             .decodeFailure(frameSeq: openFrameSeq),
@@ -1003,7 +1003,7 @@ final class CommandDispatcher {
     /// Rejects the open frame under the deterministic hard resource policy.
     /// The last-good semantic publication remains active and no keyframe is requested.
     @discardableResult
-    func resourcePolicyRejected() -> Bool {
+    package func resourcePolicyRejected() -> Bool {
         guard let openFrameSeq else { return false }
         reject(
             .resourcePolicy,
@@ -1015,7 +1015,7 @@ final class CommandDispatcher {
 
     /// Publishes a correlated terminal result when decode failed before the
     /// transaction crossed actor isolation. Last-good semantic state is untouched.
-    func resourcePolicyRejected(envelope: FrameEnvelope) {
+    package func resourcePolicyRejected(envelope: FrameEnvelope) {
         guard admitCorrelatedFailure(envelope) else { return }
         reject(
             .resourcePolicy,
@@ -1047,7 +1047,7 @@ final class CommandDispatcher {
     /// bypassing the frame-transaction machinery. Production code never calls
     /// this; it routes through `dispatch`. Routing/setup tests use it to assert a
     /// command's mutation without bracketing every call in begin/commit.
-    func applyForTesting(_ command: RenderCommand) {
+    package func applyForTesting(_ command: RenderCommand) {
         if case .guiAgentTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages) = command {
             _ = guiState.agentChatState.applyTranscript(
                 mode: mode,
@@ -1072,7 +1072,7 @@ final class CommandDispatcher {
     /// one place to add logging, ordering checks, or BEAM coordination. The view
     /// still sends the `sendResize`/`sendReady` event itself, since that is a
     /// view-to-BEAM event, not state.
-    func applyViewportResize(newCols: UInt16, newRows: UInt16) {
+    package func applyViewportResize(newCols: UInt16, newRows: UInt16) {
         frameState.resize(newCols: newCols, newRows: newRows)
     }
 
@@ -1085,7 +1085,7 @@ final class CommandDispatcher {
     /// Applies a zero-latency local file-tree navigation preview when the BEAM marks the current tree model as eligible.
     /// The key still goes to the BEAM; this only moves the transient selection highlight until the next authoritative file-tree payload reconciles it.
     @discardableResult
-    func previewFileTreeNavigation(codepoint: UInt32, modifiers: UInt8) -> Bool {
+    package func previewFileTreeNavigation(codepoint: UInt32, modifiers: UInt8) -> Bool {
         guard modifiers == 0, !guiState.agentHelpState.visible else { return false }
 
         let delta: Int
@@ -1101,7 +1101,7 @@ final class CommandDispatcher {
     }
 
     @discardableResult
-    func previewCompletionNavigation(codepoint: UInt32, modifiers: UInt8) -> Bool {
+    package func previewCompletionNavigation(codepoint: UInt32, modifiers: UInt8) -> Bool {
         let delta: Int
         if modifiers == CompletionNavigationCodepoints.ctrlModifier {
             switch codepoint {
@@ -1130,7 +1130,7 @@ final class CommandDispatcher {
     /// Moves the local picker highlight for a key press that is also sent to the BEAM.
     /// It moves only for a key the BEAM listed as picker movement, so the preview cannot disagree with the picker keymap scope: every other key edits the query or runs another command there.
     @discardableResult
-    func previewPickerNavigation(codepoint: UInt32, modifiers: UInt8, sequence: UInt32) -> Bool {
+    package func previewPickerNavigation(codepoint: UInt32, modifiers: UInt8, sequence: UInt32) -> Bool {
         guiState.pickerState.previewNavigation(codepoint: codepoint, modifiers: modifiers, sequence: sequence)
     }
 

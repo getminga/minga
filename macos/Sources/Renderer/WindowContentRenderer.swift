@@ -21,7 +21,7 @@ import AppKit
 /// Each row's text + spans produce an `NSAttributedString` → `CTLine` →
 /// bitmap → `MTLTexture`, cached by stable row identity plus content hash.
 @MainActor
-final class WindowContentRenderer {
+package final class WindowContentRenderer {
     /// Metal device for texture creation.
     private let device: MTLDevice
     private let makeTexture: (MTLDevice, MTLTextureDescriptor) -> MTLTexture?
@@ -35,7 +35,7 @@ final class WindowContentRenderer {
 
     /// First typed raster/context failure in this frame. Callers discard the
     /// whole candidate generation rather than treating a missing row as success.
-    private(set) var nativePresentationFailure: NativePresentationFailure?
+    package private(set) var nativePresentationFailure: NativePresentationFailure?
 
     private struct CachedLayout {
         let contentHash: Int
@@ -60,7 +60,7 @@ final class WindowContentRenderer {
     let cellHeight: CGFloat
 
     /// Line height in pixels at backing scale.
-    let linePixelHeight: Int
+    package let linePixelHeight: Int
 
     /// Font ascent in points.
     let ascent: CGFloat
@@ -74,6 +74,11 @@ final class WindowContentRenderer {
     /// Default foreground color (24-bit RGB) for text between spans.
     /// Updated from theme's editor_fg color slot each frame.
     var defaultFgRGB: UInt32 = 0xBBC2CF
+
+    package var defaultForegroundRGB: UInt32 {
+        get { defaultFgRGB }
+        set { defaultFgRGB = newValue }
+    }
 
     /// Small cache for repeated syntax color conversions.
     private var nsColorCache: [UInt32: NSColor] = [:]
@@ -99,7 +104,7 @@ final class WindowContentRenderer {
     /// Gap between consecutive annotations (points).
     let annotationSpacing: CGFloat = 4.0
 
-    init(device: MTLDevice, fontManager: FontManager, rasterizer: BitmapRasterizer,
+    package init(device: MTLDevice, fontManager: FontManager, rasterizer: BitmapRasterizer,
          resourcePolicy: FrameResourcePolicy.NativeRendererLimits = .default,
          makeTexture: @escaping (MTLDevice, MTLTextureDescriptor) -> MTLTexture? = {
              $0.makeTexture(descriptor: $1)
@@ -165,7 +170,7 @@ final class WindowContentRenderer {
     }
 
     /// The text layout is retained beside the raster cache so input never reshapes a displayed line.
-    func textLayout(row: GUIVisualRow, windowId: UInt16, contentEpoch: UInt32) -> CTLine {
+    package func textLayout(row: GUIVisualRow, windowId: UInt16, contentEpoch: UInt32) -> CTLine {
         let key = AtlasKey.bufferRow(windowId: windowId, rowId: row.rowId)
         let hash = epochContentHash(row.contentHash, contentEpoch)
         if var cached = lineLayoutCache[key], cached.contentHash == hash {
@@ -285,7 +290,7 @@ final class WindowContentRenderer {
     }
 
     /// Rasterization and pointer mapping consume the same shaped line.
-    func renderRowToAtlas(displayRow _: UInt16, row: GUIVisualRow, windowId: UInt16, contentEpoch: UInt32 = 0,
+    package func renderRowToAtlas(displayRow _: UInt16, row: GUIVisualRow, windowId: UInt16, contentEpoch: UInt32 = 0,
                           atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
         let ctLine = textLayout(row: row, windowId: windowId, contentEpoch: contentEpoch)
         let hash = epochContentHash(row.contentHash, contentEpoch)
@@ -400,7 +405,7 @@ final class WindowContentRenderer {
     }
 
     /// Fits the chrome face to the reserved editor row and centers its actual ascent and descent, including fallback glyphs.
-    static func fileLabelLayout(_ identity: GUIFileIdentity, width: CGFloat, rowHeight: CGFloat, editorFontSize: CGFloat,
+    package static func fileLabelLayout(_ identity: GUIFileIdentity, width: CGFloat, rowHeight: CGFloat, editorFontSize: CGFloat,
                                 primary: NSColor, secondary: NSColor, source: GUIReviewSource? = nil,
                                 reviewInk: NSColor? = nil) -> (line: CTLine, baseline: CGFloat) {
         var size = min(Typography.Step.body.rawValue, editorFontSize)
@@ -424,7 +429,7 @@ final class WindowContentRenderer {
     }
 
     /// The shortest distinguishing directory takes precedence over general path at compact widths.
-    static func fileLabelLine(_ identity: GUIFileIdentity, width: CGFloat, nameFont: CTFont, directoryFont: CTFont,
+    package static func fileLabelLine(_ identity: GUIFileIdentity, width: CGFloat, nameFont: CTFont, directoryFont: CTFont,
                               primary: NSColor, secondary: NSColor,
                               source: GUIReviewSource? = nil, reviewInk: NSColor? = nil) -> CTLine {
         let nameStyle: [NSAttributedString.Key: Any] = [.font: nameFont, .foregroundColor: primary]
@@ -772,7 +777,7 @@ final class WindowContentRenderer {
     }
 
     /// Renders a line annotation (pill or inline text) into the atlas.
-    func renderAnnotationToAtlas(annotation: GUILineAnnotation,
+    package func renderAnnotationToAtlas(annotation: GUILineAnnotation,
                                  key: AtlasKey, atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
         let contentHash = annotationContentHash(annotation)
 
@@ -809,7 +814,7 @@ final class WindowContentRenderer {
     /// Drops `scrollLeft` display columns from the start and keeps at most
     /// `viewportCols` display columns. Span boundaries are adjusted to
     /// the clipped coordinate system (0-based from the visible left edge).
-    func clipRowToViewport(_ row: GUIVisualRow, scrollLeft: Int, viewportCols: Int) -> GUIVisualRow {
+    package func clipRowToViewport(_ row: GUIVisualRow, scrollLeft: Int, viewportCols: Int) -> GUIVisualRow {
         ResidentRenderPreparation.clip(
             row: row, scrollLeft: scrollLeft, viewportCols: viewportCols
         )
@@ -852,7 +857,7 @@ final class WindowContentRenderer {
     ///
     /// Unlike the LineBuffer path, no gap-filling transparent spaces are needed
     /// because the BEAM sends composed text with virtual text already spliced.
-    func buildAttributedString(text: String, spans: [GUIHighlightSpan]) -> NSAttributedString {
+    package func buildAttributedString(text: String, spans: [GUIHighlightSpan]) -> NSAttributedString {
         let result = NSMutableAttributedString()
 
         guard !text.isEmpty else { return result }
@@ -1012,7 +1017,7 @@ final class WindowContentRenderer {
     /// the String.Index at that display column. A two-column grapheme occupies
     /// two entries, and zero-width graphemes stay in the text without adding entries.
     /// Built once per line in O(n), enabling O(1) span boundary lookups.
-    func buildDisplayColumnMap(for text: String) -> [String.Index] {
+    package func buildDisplayColumnMap(for text: String) -> [String.Index] {
         var map: [String.Index] = []
         // Reserve a reasonable estimate (most chars are 1 column)
         map.reserveCapacity(text.count + text.count / 4)

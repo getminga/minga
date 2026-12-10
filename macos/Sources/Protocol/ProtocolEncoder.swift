@@ -18,13 +18,13 @@ import MingaUI
 /// ObjC exceptions cannot be caught from Swift, so `FileHandle.write()`
 /// to a dead pipe zombifies the app (beachball). POSIX `write()` returns
 /// -1 with `errno = EPIPE`, which becomes one terminal transport failure.
-enum OutboundTransportFailure: Equatable, Sendable {
+package enum OutboundTransportFailure: Equatable, Sendable {
     case capacityExhausted(limit: Int, attemptedFrameBytes: Int)
     case frameTooLarge(limit: Int, payloadBytes: Int)
     case peerDisconnected
     case writeFailed(errorCode: Int32)
 
-    var userFacingMessage: String {
+    package var userFacingMessage: String {
         switch self {
         case .capacityExhausted(let limit, let attemptedFrameBytes):
             let cause = "The \(attemptedFrameBytes)-byte frame did not fit in the configured \(limit)-byte queue."
@@ -42,12 +42,22 @@ enum OutboundTransportFailure: Equatable, Sendable {
     }
 }
 
-struct OutboundTransportFailureReport: Equatable, Sendable {
-    let failure: OutboundTransportFailure
-    let undeliveredDurableFrameCount: Int
-    let undeliveredDurableByteCount: Int
+package struct OutboundTransportFailureReport: Equatable, Sendable {
+    package let failure: OutboundTransportFailure
+    package let undeliveredDurableFrameCount: Int
+    package let undeliveredDurableByteCount: Int
 
-    var userFacingMessage: String {
+    package init(
+        failure: OutboundTransportFailure,
+        undeliveredDurableFrameCount: Int,
+        undeliveredDurableByteCount: Int
+    ) {
+        self.failure = failure
+        self.undeliveredDurableFrameCount = undeliveredDurableFrameCount
+        self.undeliveredDurableByteCount = undeliveredDurableByteCount
+    }
+
+    package var userFacingMessage: String {
         guard undeliveredDurableFrameCount > 0 else { return failure.userFacingMessage }
         let summary = "Undelivered accepted input: \(undeliveredDurableFrameCount) durable frames, "
             + "\(undeliveredDurableByteCount) bytes."
@@ -56,10 +66,10 @@ struct OutboundTransportFailureReport: Equatable, Sendable {
 }
 
 /// An input action rejected before transport admission; the connection remains usable.
-enum OutboundInputRejection: Equatable, Sendable {
+package enum OutboundInputRejection: Equatable, Sendable {
     case pasteTooLarge(limitBytes: Int, attemptedBytes: Int)
 
-    var userFacingMessage: String {
+    package var userFacingMessage: String {
         switch self {
         case .pasteTooLarge(let limitBytes, let attemptedBytes):
             return "Minga did not insert the clipboard text. Its UTF-8 encoding is \(attemptedBytes) bytes; the current limit is \(limitBytes) bytes."
@@ -67,10 +77,10 @@ enum OutboundInputRejection: Equatable, Sendable {
     }
 }
 
-enum OutboundTransportInitializationError: Error, Equatable {
+package enum OutboundTransportInitializationError: Error, Equatable {
     case nonBlockingSetupFailed(errorCode: Int32)
 
-    var userFacingMessage: String {
+    package var userFacingMessage: String {
         switch self {
         case .nonBlockingSetupFailed(let errorCode):
             return "Minga could not configure nonblocking input transport (error \(errorCode))."
@@ -78,9 +88,9 @@ enum OutboundTransportInitializationError: Error, Equatable {
     }
 }
 
-final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
+package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
     // @unchecked: mutable transport state is confined to the serial `writeQueue`, which the compiler cannot see.
-    enum DisconnectReason: Sendable {
+    package enum DisconnectReason: Sendable {
         case expectedTeardown
         case unexpectedPeerClosure
     }
@@ -104,8 +114,8 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
         var remainingByteCount: Int { bytes.count - writeOffset }
     }
 
-    typealias WriteOperation = @Sendable (Int32, UnsafeRawPointer, Int) -> Int
-    typealias NonBlockingSetupOperation = @Sendable (Int32) -> Int32?
+    package typealias WriteOperation = @Sendable (Int32, UnsafeRawPointer, Int) -> Int
+    package typealias NonBlockingSetupOperation = @Sendable (Int32) -> Int32?
 
     private let fd: Int32
     private let writeQueue = DispatchQueue(label: "minga.encoder.write", qos: .userInteractive)
@@ -130,7 +140,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
 
     /// Creates an encoder. Defaults to stdout for production use.
     /// Pass a pipe's write handle for testing binary layout.
-    init(
+    package init(
         output: FileHandle = .standardOutput,
         maxBufferSize: Int = Int(RESOURCE_MAX_FRAME_BYTES) + 4,
         maximumPayloadSize: Int = Int(RESOURCE_MAX_FRAME_BYTES),
@@ -157,7 +167,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
 
     /// Encode and admit one typed outbound action.
     @discardableResult
-    func send(_ action: OutboundAction) -> OutboundActionResult {
+    package func send(_ action: OutboundAction) -> OutboundActionResult {
         if let rejection = preflight(action) {
             if case .paste = action,
                case .payloadTooLarge(let limitBytes, let attemptedBytes) = rejection {
@@ -702,7 +712,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
     /// Mark the encoder as disconnected. Called by the reader's
     /// `onDisconnect` callback so writes stop immediately without
     /// waiting for the next EPIPE.
-    func disconnect(
+    package func disconnect(
         reason: DisconnectReason,
         afterRetirement: @escaping @Sendable () -> Void = {}
     ) {
@@ -720,7 +730,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
     }
 
     /// Snapshot of buffered bytes for diagnostics and tests.
-    var bufferedByteCount: Int {
+    package var bufferedByteCount: Int {
         if DispatchQueue.getSpecific(key: writeQueueKey) != nil {
             return bufferSize
         }
@@ -728,7 +738,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
     }
 
     /// Snapshot of currently buffered framed bytes for unit tests.
-    func bufferedDataForTesting() -> Data {
+    package func bufferedDataForTesting() -> Data {
         if DispatchQueue.getSpecific(key: writeQueueKey) != nil {
             return bufferedData()
         }
@@ -736,7 +746,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
     }
 
     /// Snapshot of the partially written head offset for unit tests.
-    var headWriteOffsetForTesting: Int? {
+    package var headWriteOffsetForTesting: Int? {
         if DispatchQueue.getSpecific(key: writeQueueKey) != nil {
             return headWriteOffset()
         }
@@ -744,14 +754,14 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
     }
 
     /// Admits an arbitrary legal payload through the production framing path for boundary tests.
-    func writePayloadForTesting(_ payload: Data) {
+    package func writePayloadForTesting(_ payload: Data) {
         writeFrame(payload)
     }
 
     /// Blocks until previously enqueued writes have had a chance to drain.
     /// This is for unit tests only; production callers must not use it.
     @discardableResult
-    func waitForPendingWritesForTesting(timeout: TimeInterval = 1.0) -> Bool {
+    package func waitForPendingWritesForTesting(timeout: TimeInterval = 1.0) -> Bool {
         if DispatchQueue.getSpecific(key: writeQueueKey) != nil {
             return true
         }
@@ -1990,7 +2000,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
         bufferSize = 0
     }
 
-    private static func configureNonBlocking(fileDescriptor: Int32) -> Int32? {
+    package static func configureNonBlocking(fileDescriptor: Int32) -> Int32? {
         let flags = fcntl(fileDescriptor, F_GETFL, 0)
         guard flags >= 0 else { return errno }
         guard fcntl(fileDescriptor, F_SETFL, flags | O_NONBLOCK) >= 0 else { return errno }

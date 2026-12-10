@@ -1,5 +1,6 @@
 /// Tests for the ScrollAccumulator used in smooth trackpad scrolling.
 
+import MingaCore
 import Testing
 import Foundation
 

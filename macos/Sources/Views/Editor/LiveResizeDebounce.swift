@@ -19,16 +19,16 @@ import Foundation
 /// guarantees that even a pathological never-pausing drag still re-lays out at a rate
 /// bounded by `maxWait` (AC3: bumps bounded by the debounce rate, not the event rate)
 /// rather than cropping a stale frame indefinitely.
-enum LiveResizeDebounce {
+package enum LiveResizeDebounce {
     /// Tuning for the trailing-edge debounce. Times are in seconds (`CACurrentMediaTime` units).
-    struct Config: Equatable {
+    package struct Config: Equatable {
         /// Trailing quiescence window: flush this long after the last resize event.
-        var interval: TimeInterval
+        package var interval: TimeInterval
         /// Cap measured from the first unflushed event in a burst. Bounds re-layout
         /// rate during a continuous drag so the crop can't go stale forever.
-        var maxWait: TimeInterval
+        package var maxWait: TimeInterval
 
-        init(interval: TimeInterval, maxWait: TimeInterval) {
+        package init(interval: TimeInterval, maxWait: TimeInterval) {
             self.interval = interval
             self.maxWait = maxWait
         }
@@ -36,11 +36,11 @@ enum LiveResizeDebounce {
         /// The one production tuning for window live-resize (75ms trailing, 250ms cap).
         /// Tests reference this same value so a retune can never silently desync the
         /// suite from what ships.
-        static let liveResize = Config(interval: 0.075, maxWait: 0.25)
+        package static let liveResize = Config(interval: 0.075, maxWait: 0.25)
     }
 
     /// What to do with a resize event observed at a given time.
-    enum Decision: Equatable {
+    package enum Decision: Equatable {
         /// The `maxWait` cap has been reached; send the resize immediately.
         case flushNow
         /// Defer the resize; (re)schedule the trailing flush for this absolute deadline.
@@ -56,7 +56,7 @@ enum LiveResizeDebounce {
     ///   - config: trailing interval and max-wait cap.
     /// - Returns: `.flushNow` when the cap is already reached, otherwise `.deferUntil(deadline)`
     ///   where `deadline` is the trailing edge clamped to the burst's max-wait cap.
-    static func onResize(now: TimeInterval, firstPendingAt: TimeInterval?, config: Config) -> Decision {
+    package static func onResize(now: TimeInterval, firstPendingAt: TimeInterval?, config: Config) -> Decision {
         guard let start = firstPendingAt else {
             // First event of a burst: pure trailing edge.
             return .deferUntil(now + config.interval)
@@ -80,12 +80,12 @@ enum LiveResizeDebounce {
 /// grid G0 while the drag is deferred. If the drag moves to G1 (pending = G1) and then returns
 /// so the live grid equals G0 again, the pending G1 must be dropped. Otherwise a later flush
 /// would send G1 for a window that is really G0, committing the wrong row/col count.
-struct LiveResizeBookkeeping: Equatable {
+package struct LiveResizeBookkeeping: Equatable {
     /// A viewport grid in cells. Kept tiny and value-typed so it is trivially comparable.
-    struct Grid: Equatable {
-        var cols: UInt16
-        var rows: UInt16
-        init(cols: UInt16, rows: UInt16) {
+    package struct Grid: Equatable {
+        package var cols: UInt16
+        package var rows: UInt16
+        package init(cols: UInt16, rows: UInt16) {
             self.cols = cols
             self.rows = rows
         }
@@ -103,22 +103,22 @@ struct LiveResizeBookkeeping: Equatable {
     private var state: State = .idle
 
     /// The latest live grid awaiting a flush, or nil when nothing is pending.
-    var pending: Grid? {
+    package var pending: Grid? {
         guard case .pending(let grid, _) = state else { return nil }
         return grid
     }
 
     /// When the current unflushed burst began (`CACurrentMediaTime`), or nil when idle.
-    var firstPendingAt: TimeInterval? {
+    package var firstPendingAt: TimeInterval? {
         guard case .pending(_, let since) = state else { return nil }
         return since
     }
 
-    init() {}
+    package init() {}
 
     /// Side effect the caller should perform after observing one live-resize frame.
     /// The caller always repaints (crop) regardless of which case is returned.
-    enum Frame: Equatable {
+    package enum Frame: Equatable {
         /// Max-wait cap reached: send this grid immediately (and cancel any pending timer).
         case flushNow(Grid)
         /// (Re)schedule the trailing flush for this absolute deadline.
@@ -132,7 +132,7 @@ struct LiveResizeBookkeeping: Equatable {
     /// Observe one live-resize frame: the freshly measured `live` grid against the currently
     /// committed `committed` grid (i.e. `frameState`). Mutates the pending bookkeeping and
     /// returns the side effect to run.
-    mutating func onFrame(live: Grid, committed: Grid, now: TimeInterval, config: LiveResizeDebounce.Config) -> Frame {
+    package mutating func onFrame(live: Grid, committed: Grid, now: TimeInterval, config: LiveResizeDebounce.Config) -> Frame {
         guard live != committed else {
             // Drag returned to the committed size: there is nothing to commit. Drop any pending
             // resize so a later flush can't send a stale (dragged-away) grid for the committed one.
@@ -155,7 +155,7 @@ struct LiveResizeBookkeeping: Equatable {
     /// Take the pending grid to flush against the current `committed` grid, clearing all state.
     /// Returns nil when there is nothing to send: no pending grid, or the pending grid already
     /// matches the committed grid (the drag-away-and-back guard, applied again at flush time).
-    mutating func takeFlush(committed: Grid) -> Grid? {
+    package mutating func takeFlush(committed: Grid) -> Grid? {
         guard case .pending(let grid, _) = state else { return nil }
         state = .idle
         guard grid != committed else { return nil }

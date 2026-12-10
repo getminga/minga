@@ -10,6 +10,7 @@
 /// Run it through `scripts/storyboard render-macos`, which builds PreviewHost and passes `PREVIEW_VIEW=Storyboard` and `PREVIEW_STORYBOARD_JOBS`.
 
 import AppKit
+import MingaCore
 import MingaProtocol
 import ScreenCaptureKit
 import os

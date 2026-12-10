@@ -16,11 +16,11 @@ import MingaUI
 private let pipelineLog = Logger(subsystem: PortLogger.subsystem, category: "PipelineCache")
 
 /// Manages loading and saving of Metal binary archives for pipeline state caching.
-struct PipelineCache {
+package struct PipelineCache {
 
     /// Directory where pipeline caches are stored.
     /// Tests can override by passing a custom directory to load/save/clean methods.
-    static let cacheDirectory: URL = {
+    package static let cacheDirectory: URL = {
         let bundle = Bundle.main
         let bundleIdentifier = (bundle.bundleURL.pathExtension == "app" ? bundle.bundleIdentifier : nil)
             ?? "com.minga.editor.dev"
@@ -32,7 +32,7 @@ struct PipelineCache {
         return cacheDirectory(base: .cachesDirectory, bundleIdentifier: bundleIdentifier, xdgCacheHome: xdgCacheHome)
     }()
 
-    static func cacheDirectory(base: @autoclosure () -> URL, bundleIdentifier: String, xdgCacheHome: String?) -> URL {
+    package static func cacheDirectory(base: @autoclosure () -> URL, bundleIdentifier: String, xdgCacheHome: String?) -> URL {
         let root: URL
         if let xdgCacheHome, xdgCacheHome.hasPrefix("/") {
             root = URL(fileURLWithPath: xdgCacheHome, isDirectory: true)
@@ -50,7 +50,7 @@ struct PipelineCache {
     /// added, removed, or renamed, which is the relevant invalidation signal.
     ///
     /// `internal` visibility so `@testable import` can verify hash determinism.
-    static func libraryHash(library: MTLLibrary, device: MTLDevice) -> String {
+    package static func libraryHash(library: MTLLibrary, device: MTLDevice) -> String {
         var hasher = SHA256()
         // Include device name to invalidate across GPU changes.
         if let deviceData = device.name.data(using: .utf8) {
@@ -69,7 +69,7 @@ struct PipelineCache {
     /// Returns the cache file URL for a given library hash.
     ///
     /// `internal` visibility so `@testable import` can verify path construction.
-    static func cacheURL(hash: String, in directory: URL? = nil) -> URL {
+    package static func cacheURL(hash: String, in directory: URL? = nil) -> URL {
         let dir = directory ?? cacheDirectory
         return dir.appendingPathComponent("pipelines-\(hash).metalarchive")
     }
@@ -83,7 +83,7 @@ struct PipelineCache {
     /// `binaryArchives` is cleared so callers can safely fall back to runtime compilation.
     ///
     /// Pass a custom `directory` to override the default cache location (used in tests).
-    static func loadCachedPipelines(
+    package static func loadCachedPipelines(
         device: MTLDevice,
         library: MTLLibrary,
         bgDescriptor: MTLRenderPipelineDescriptor,
@@ -131,7 +131,7 @@ struct PipelineCache {
     /// don't affect the running app (the pipelines are already compiled).
     ///
     /// Pass a custom `directory` to override the default cache location (used in tests).
-    static func savePipelineCache(
+    package static func savePipelineCache(
         device: MTLDevice,
         library: MTLLibrary,
         bgDescriptor: MTLRenderPipelineDescriptor,
@@ -167,7 +167,7 @@ struct PipelineCache {
     /// This prevents stale caches from accumulating across app updates.
     ///
     /// Pass a custom `directory` to override the default cache location (used in tests).
-    static func cleanStaleCaches(currentHash: String, in directory: URL? = nil) {
+    package static func cleanStaleCaches(currentHash: String, in directory: URL? = nil) {
         let dir = directory ?? cacheDirectory
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: nil

@@ -14,7 +14,7 @@ import Synchronization
 ///
 /// Defaults to stdin (BEAM is parent, spawned us). In bundle mode, the
 /// BEAMProcessManager passes the child process's stdout pipe instead.
-final class ProtocolReader: @unchecked Sendable {
+package final class ProtocolReader: @unchecked Sendable {
     // @unchecked: `thread` is a mutable var, written only by start() after the `running` Mutex admits it, and never read.
     private static let defaultMaxPayloadLength = FrameResourcePolicy.default.wire.payloadBytes
 
@@ -31,7 +31,7 @@ final class ProtocolReader: @unchecked Sendable {
 
     /// Creates a reader that decodes complete packets on its background thread.
     /// Only one immutable `DecodedFrame` is delivered for each successful packet.
-    init(
+    package init(
         input: FileHandle = .standardInput,
         maxPayloadLength: Int = ProtocolReader.defaultMaxPayloadLength,
         decoder: @escaping @Sendable (Data) throws -> DecodedFrame = { data in try decodeFrame(from: data) },
@@ -52,7 +52,7 @@ final class ProtocolReader: @unchecked Sendable {
     }
 
     /// Start reading on a background thread.
-    func start() {
+    package func start() {
         let alreadyRunning = running.withLock { val -> Bool in
             if val { return true }
             val = true
@@ -71,7 +71,7 @@ final class ProtocolReader: @unchecked Sendable {
 
     /// Stop the reader. Note: the thread blocks on read(), so this
     /// only takes effect after the current read completes or stdin closes.
-    func stop() {
+    package func stop() {
         running.withLock { $0 = false }
         cancelAdmission()
     }

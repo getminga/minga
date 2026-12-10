@@ -15,7 +15,12 @@ if ! otool -l "$executable" | grep -A2 LC_RPATH | grep -q 'path @executable_path
   exit 1
 fi
 
-for framework in MingaProtocol MingaUI; do
+link_target="$executable"
+if [[ -f "$app_bundle/Contents/MacOS/Minga.debug.dylib" ]]; then
+  link_target="$app_bundle/Contents/MacOS/Minga.debug.dylib"
+fi
+
+for framework in MingaProtocol MingaUI MingaCore; do
   framework_binary="$frameworks_dir/$framework.framework/Versions/A/$framework"
 
   if [[ ! -f "$framework_binary" ]]; then
@@ -31,14 +36,14 @@ for framework in MingaProtocol MingaUI; do
     exit 1
   fi
 
-  if ! otool -L "$executable" | grep -Fq "$expected_name"; then
+  if ! otool -L "$link_target" | grep -Fq "$expected_name"; then
     echo "error: Minga executable does not link $framework through @rpath" >&2
-    otool -L "$executable" >&2
+    otool -L "$link_target" >&2
     exit 1
   fi
 done
 
-if otool -L "$executable" "$frameworks_dir/MingaUI.framework/Versions/A/MingaUI" | grep -Eq '/Library/Frameworks/Minga(Protocol|UI)\.framework'; then
+if otool -L "$executable" "$link_target" "$frameworks_dir/MingaUI.framework/Versions/A/MingaUI" "$frameworks_dir/MingaCore.framework/Versions/A/MingaCore" | grep -Eq '/Library/Frameworks/Minga(Protocol|UI|Core)\.framework'; then
   echo "error: Minga bundle contains an absolute /Library/Frameworks dependency" >&2
   exit 1
 fi

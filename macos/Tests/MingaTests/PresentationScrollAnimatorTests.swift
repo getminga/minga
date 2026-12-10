@@ -1,5 +1,6 @@
 /// Tests for the shared presentation scroll animation ticker and its pure math (issue #2664).
 
+import MingaCore
 import Testing
 import Foundation
 import CoreGraphics

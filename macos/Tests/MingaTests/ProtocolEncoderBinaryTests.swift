@@ -5,6 +5,7 @@
 /// Each test creates a fresh encoder, calls one method, reads the
 /// {:packet, 4} framed output, and asserts the payload bytes.
 
+import MingaCore
 import Testing
 import Foundation
 import MingaUI

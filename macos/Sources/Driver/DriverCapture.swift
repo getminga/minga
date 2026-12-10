@@ -8,7 +8,7 @@ import ScreenCaptureKit
 ///
 /// The PNG is the window as the compositor draws it, Metal editor included, captured from this process's own window with ScreenCaptureKit, so it works while other windows cover it and needs no Screen Recording permission. An alert, sheet or popover over the editor window is captured from its own window and drawn over it where it sits (#4742), so the PNG shows what a user sees; a part of a popover outside the editor window is cut off. The JSON carries the anatomy parts and accessibility tree the storyboard export carries (`AnatomyExport`), plus the editor panes as the last presented frame drew them: the committed scroll anchor, the local scroll offset, and the text of every visible row with its buffer line.
 @MainActor
-enum DriverCapture {
+package enum DriverCapture {
     static func write(editor: EditorNSView, window: NSWindow, to path: String) async throws -> [String: Any] {
         guard let host = window.contentView else { throw DriverSession.Failure.noWindow }
         let scale = window.backingScaleFactor
@@ -42,7 +42,7 @@ enum DriverCapture {
                 "editor": editorState]
     }
 
-    static func summary(editor: EditorNSView, window: NSWindow) -> [String: Any] {
+    package static func summary(editor: EditorNSView, window: NSWindow) -> [String: Any] {
         let layers = DriverWindows.layers(of: window)
         let key = DriverWindows.keyLayer(layers)
         var focus: [String: Any] = ["window": key.kind.rawValue]
@@ -79,7 +79,7 @@ enum DriverCapture {
     // MARK: - Accessibility
 
     /// The elements that say something, in document order, as `AnatomyExport.elements` writes them, plus the identifier and the index of the parent element listed here. SwiftUI's own elements are included (`DriverAccessibility`).
-    static func elements(_ nodes: [DriverNode]) -> [[String: Any]] {
+    package static func elements(_ nodes: [DriverNode]) -> [[String: Any]] {
         var listed: [Int: Int] = [:]
         var elements: [[String: Any]] = []
         for (index, node) in nodes.enumerated() {
@@ -104,7 +104,7 @@ enum DriverCapture {
     // MARK: - Editor panes
 
     /// Every editor pane in the last presented frame, as the user sees it.
-    static func editorPanes(editor: EditorNSView, includingRows: Bool = true) -> [String: Any] {
+    package static func editorPanes(editor: EditorNSView, includingRows: Bool = true) -> [String: Any] {
         guard let visible = editor.dispatcher.visibleEditorPresentation else { return ["presented": false] }
         let snapshot = visible.snapshot
         let rowHeight = editor.scrollRowHeightForDriver

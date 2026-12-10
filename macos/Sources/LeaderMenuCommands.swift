@@ -6,8 +6,12 @@ import MingaUI
 ///
 /// Like `MingaMenuCommands`, it reads the app state in its body, so SwiftUI re-runs it when the items or the
 /// connection change.
-struct LeaderMenuCommands: Commands {
-    let appState: AppState
+package struct LeaderMenuCommands: Commands {
+    package let appState: AppState
+
+    package init(appState: AppState) {
+        self.appState = appState
+    }
 
     private var state: MenuBarState { appState.gui.menuBarState }
     private var connected: Bool { appState.encoder != nil }
@@ -16,7 +20,7 @@ struct LeaderMenuCommands: Commands {
         appState.encoder?.send(.executeCommand(name: command))
     }
 
-    var body: some Commands {
+    package var body: some Commands {
         CommandGroup(after: .appInfo) { items(.app) }
         CommandGroup(after: .saveItem) { items(.file) }
         CommandGroup(after: .toolbar) { items(.view) }

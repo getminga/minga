@@ -9,26 +9,26 @@ import MingaProtocol
 /// packet instead of materializing the unconsumed tail. Owned values are only
 /// created by operations such as `readString(count:)` that publish a final
 /// immutable value beyond the decode call.
-struct ByteCursor: Sendable {
-    struct BoundsError: Error, Equatable, Sendable {
-        let offset: Int
-        let required: Int
-        let remaining: Int
+package struct ByteCursor: Sendable {
+    package struct BoundsError: Error, Equatable, Sendable {
+        package let offset: Int
+        package let required: Int
+        package let remaining: Int
     }
 
     private let data: Data
     private let bounds: Range<Data.Index>
-    private(set) var index: Data.Index
-    private(set) var bytesCopied = 0
-    private(set) var allocations = 0
+    package private(set) var index: Data.Index
+    package private(set) var bytesCopied = 0
+    package private(set) var allocations = 0
 
-    init(_ data: Data) {
+    package init(_ data: Data) {
         self.data = data
         self.bounds = data.startIndex..<data.endIndex
         self.index = data.startIndex
     }
 
-    init(_ data: Data, range: Range<Data.Index>) throws {
+    package init(_ data: Data, range: Range<Data.Index>) throws {
         guard range.lowerBound >= data.startIndex,
               range.upperBound >= range.lowerBound,
               range.upperBound <= data.endIndex else {
@@ -50,45 +50,45 @@ struct ByteCursor: Sendable {
         self.index = bounds.lowerBound
     }
 
-    var offset: Int { data.distance(from: data.startIndex, to: index) }
-    var remaining: Int { data.distance(from: index, to: bounds.upperBound) }
-    var isAtEnd: Bool { index == bounds.upperBound }
+    package var offset: Int { data.distance(from: data.startIndex, to: index) }
+    package var remaining: Int { data.distance(from: index, to: bounds.upperBound) }
+    package var isAtEnd: Bool { index == bounds.upperBound }
 
-    mutating func readUInt8() throws -> UInt8 {
+    package mutating func readUInt8() throws -> UInt8 {
         try require(1)
         let value = data[index]
         data.formIndex(after: &index)
         return value
     }
 
-    mutating func readUInt16() throws -> UInt16 {
+    package mutating func readUInt16() throws -> UInt16 {
         let high = UInt16(try readUInt8())
         return high << 8 | UInt16(try readUInt8())
     }
 
-    mutating func readUInt32() throws -> UInt32 {
+    package mutating func readUInt32() throws -> UInt32 {
         let high = UInt32(try readUInt16())
         return high << 16 | UInt32(try readUInt16())
     }
 
-    mutating func readUInt64() throws -> UInt64 {
+    package mutating func readUInt64() throws -> UInt64 {
         let high = UInt64(try readUInt32())
         return high << 32 | UInt64(try readUInt32())
     }
 
     /// Returns a bounded packet view without copying its bytes.
-    mutating func readSlice(count: Int) throws -> Data.SubSequence {
+    package mutating func readSlice(count: Int) throws -> Data.SubSequence {
         let range = try consumeRange(count: count)
         return data[range]
     }
 
     /// Returns a checked cursor restricted to the next `count` bytes.
-    mutating func readSubcursor(count: Int) throws -> ByteCursor {
+    package mutating func readSubcursor(count: Int) throws -> ByteCursor {
         ByteCursor(data: data, bounds: try consumeRange(count: count))
     }
 
     /// Decodes one final immutable UTF-8 value and accounts for its owned bytes.
-    mutating func readString(count: Int) throws -> String {
+    package mutating func readString(count: Int) throws -> String {
         // Reserve before creating the owned String backing storage.
         try FrameDecodeAccounting.reserve(.ownedUTF8Bytes, count)
         let slice = try readSlice(count: count)
@@ -100,7 +100,7 @@ struct ByteCursor: Sendable {
         return value
     }
 
-    mutating func advance(by count: Int) throws {
+    package mutating func advance(by count: Int) throws {
         _ = try consumeRange(count: count)
     }
 

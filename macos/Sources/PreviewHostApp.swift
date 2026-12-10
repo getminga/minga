@@ -4,6 +4,7 @@
 
 import AppKit
 import CoreText
+import MingaCore
 import MingaUI
 import ScreenCaptureKit
 import SwiftUI

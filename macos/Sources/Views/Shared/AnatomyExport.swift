@@ -5,9 +5,9 @@ import MingaUI
 ///
 /// The storyboard renderer (`PreviewRegistry+Storyboard.swift`) writes them as the macOS baseline. A driven instance's capture (#4656) writes the same parts, and reads its accessibility tree through `DriverAccessibility`, which also sees SwiftUI's own elements once the instance has asked for accessibility; this walk sees AppKit elements only.
 @MainActor
-enum AnatomyExport {
+package enum AnatomyExport {
     /// One entry per tagged part instance. The picker's panel is a container, not a measured part.
-    static func parts(_ frames: [AnatomyPartFrame]) -> [[String: Any]] {
+    package static func parts(_ frames: [AnatomyPartFrame]) -> [[String: Any]] {
         frames.filter { $0.name != "picker.panel" }.map { part in
             var entry: [String: Any] = [
                 "part": part.name,
@@ -20,13 +20,13 @@ enum AnatomyExport {
     }
 
     /// The accessibility tree under `host` as a flat list in document order.
-    static func elements(of host: NSView, in window: NSWindow) -> [[String: Any]] {
+    package static func elements(of host: NSView, in window: NSWindow) -> [[String: Any]] {
         var elements: [[String: Any]] = []
         walk(host, depth: 0, window: window, into: &elements)
         return elements
     }
 
-    static func half(_ value: CGFloat) -> Double { (Double(value) * 2).rounded() / 2 }
+    package static func half(_ value: CGFloat) -> Double { (Double(value) * 2).rounded() / 2 }
 
     private static func walk(_ element: Any, depth: Int, window: NSWindow, into elements: inout [[String: Any]]) {
         guard depth < 64, let node = element as? NSAccessibilityProtocol else { return }
