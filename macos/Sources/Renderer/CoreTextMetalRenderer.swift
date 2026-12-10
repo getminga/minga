@@ -986,6 +986,11 @@ package final class CoreTextMetalRenderer {
             separatorColor: colorFromU24(frameState.gutterSeparatorColor,
                                          default: SIMD3<Float>(0.3, 0.3, 0.3))
         )
+        let paneLabelFillQuads = paneLabelFillQuads(
+            surfaces: surfaces, themeColors: themeColors,
+            cellW: cellW, cellH: displayCellH, scale: scale,
+            sourceClipExtentPx: sourceClipExtentPx
+        )
         let guidePassCounts = indentGuideQuadCounts(
             frameState: frameState, preparedSurfaces: preparedSurfaces,
             cellW: cellW, displayCellH: displayCellH, scale: scale,
@@ -995,7 +1000,7 @@ package final class CoreTextMetalRenderer {
         )
         let quadPassCounts = [bgQuads.count] + guidePassCounts
             + [semanticOverlayQuads.count, foldCapsuleQuads.count, inlineObjectQuads.count, textMarkQuads.count, gutterChromeQuads.count]
-            + [gutterMarkQuads.count]
+            + [gutterMarkQuads.count, paneLabelFillQuads.count]
         let bufferDemand: NativeDrawBufferDemand
         do {
             bufferDemand = try NativeDrawBufferDemand.checked(
@@ -1201,6 +1206,7 @@ package final class CoreTextMetalRenderer {
             candidateInstanceBuffer: candidateInstanceBuffer,
             candidateQuadBuffer: candidateQuadBuffer,
             gutterChromeQuads: gutterChromeQuads,
+            paneLabelFillQuads: paneLabelFillQuads,
             preparedSurfaces: preparedSurfaces,
             surfaces: surfaces,
             frameState: frameState,
@@ -1275,6 +1281,7 @@ package final class CoreTextMetalRenderer {
             candidateInstanceBuffer: candidateInstanceBuffer,
             candidateQuadBuffer: candidateQuadBuffer,
             gutterChromeQuads: gutterChromeQuads,
+            paneLabelFillQuads: paneLabelFillQuads,
             preparedSurfaces: preparedSurfaces,
             surfaces: surfaces,
             frameState: frameState,

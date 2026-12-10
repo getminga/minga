@@ -364,4 +364,34 @@ extension CoreTextMetalRenderer {
         return lineGPU
     }
 
+    /// Builds the background fill quads for pane labels so their count can be included in the frame's quad buffer demand before encoding.
+    func paneLabelFillQuads(
+        surfaces: [PresentedWindowSurface],
+        themeColors: ThemeColors?,
+        cellW: Float,
+        cellH: Float,
+        scale: Float,
+        sourceClipExtentPx: CGSize
+    ) -> [QuadGPU] {
+        let barFill = themeColors?.sentRoleColorRGB(.surfaceBar)
+        let focusTint = themeColors?.sentRoleColorRGB(.focus)
+        var fills: [QuadGPU] = []
+        for surface in surfaces {
+            guard let label = surface.fileLabel, surface.content.reviewSource == nil else { continue }
+            let rect = label.rect(cellWidth: CGFloat(cellW * scale), rowPitch: CGFloat(cellH * scale))
+                .intersection(CGRect(origin: .zero, size: sourceClipExtentPx))
+            guard !rect.isNull, !rect.isEmpty else { continue }
+            let (rgb, alpha): (UInt32?, Float) = label.identity.isFocused
+                ? (focusTint, Float(PaneLabelMetrics.focusTint)) : (barFill, 1)
+            guard let rgb else { continue }
+            var quad = QuadGPU()
+            quad.position = SIMD2<Float>(Float(rect.minX), Float(rect.minY))
+            quad.size = SIMD2<Float>(Float(rect.width), Float(rect.height))
+            quad.color = colorFromU24(rgb, default: SIMD3<Float>(0, 0, 0))
+            quad.alpha = alpha
+            fills.append(quad)
+        }
+        return fills
+    }
+
 }

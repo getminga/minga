@@ -112,6 +112,7 @@ struct RenderPassEncodingContext {
     let candidateInstanceBuffer: MTLBuffer?
     let candidateQuadBuffer: MTLBuffer?
     let gutterChromeQuads: [QuadGPU]
+    let paneLabelFillQuads: [QuadGPU]
     let preparedSurfaces: [PreparedPresentedSurface]
     let surfaces: [PresentedWindowSurface]
     let frameState: FrameState
@@ -1125,29 +1126,9 @@ extension CoreTextMetalRenderer {
 
         // The label belongs to the pane, not the divider or the scrolled document. Its whole row carries a soft fill
         // with no rule under it: the bar surface, or a tint of the focus role on the focused pane.
-        do {
-            let barFill = themeColors?.sentRoleColorRGB(.surfaceBar)
-            let focusTint = themeColors?.sentRoleColorRGB(.focus)
-            var fills: [QuadGPU] = []
-            for surface in surfaces {
-                guard let label = surface.fileLabel, surface.content.reviewSource == nil else { continue }
-                let rect = label.rect(cellWidth: CGFloat(cellW * scale), rowPitch: CGFloat(displayCellH * scale))
-                    .intersection(CGRect(origin: .zero, size: sourceClipExtentPx))
-                guard !rect.isNull, !rect.isEmpty else { continue }
-                let (rgb, alpha): (UInt32?, Float) = label.identity.isFocused
-                    ? (focusTint, Float(PaneLabelMetrics.focusTint)) : (barFill, 1)
-                guard let rgb else { continue }
-                var quad = QuadGPU()
-                quad.position = SIMD2<Float>(Float(rect.minX), Float(rect.minY))
-                quad.size = SIMD2<Float>(Float(rect.width), Float(rect.height))
-                quad.color = colorFromU24(rgb, default: SIMD3<Float>(0, 0, 0))
-                quad.alpha = alpha
-                fills.append(quad)
-            }
-            if !fills.isEmpty {
-                encoder.setRenderPipelineState(bgPipeline)
-                drawQuadBatches(fills, buffer: candidateQuadBuffer, writeOffset: &quadWriteOffset, encoder: encoder, uniforms: &uniforms)
-            }
+        if !ctx.paneLabelFillQuads.isEmpty {
+            encoder.setRenderPipelineState(bgPipeline)
+            drawQuadBatches(ctx.paneLabelFillQuads, buffer: candidateQuadBuffer, writeOffset: &quadWriteOffset, encoder: encoder, uniforms: &uniforms)
         }
         do {
             let primary = themeColors?.roleColorRGB(.text) ?? candidateWindowRenderer.defaultFgRGB
