@@ -1225,12 +1225,14 @@ func approvalActionWidth(width int) int {
 	return max(width-2, 1) - 1
 }
 
-// approvalActionRowCount is how many rows the card's controls take at the given outer width.
+// approvalActionRowCount is how many rows the card's controls take at the given outer width, with the key hint's
+// row while the composer holds the keys.
 func approvalActionRowCount(msg protocol.AgentChatMessage, width int) int {
 	if msg.Status != 0 || !msg.ApprovalTarget.Valid() || len(msg.ApprovalActions) == 0 {
 		return 1
 	}
-	return len(approvalActionRows(msg.ApprovalActions, approvalActionWidth(width)))
+	keyed := msg.ApprovalKeyHint.Keys == ""
+	return len(approvalActionRows(msg.ApprovalActions, approvalActionWidth(width), keyed)) + boolInt(!keyed)
 }
 
 func (m Model) renderApprovalCardLine(content string, innerWidth int, border lipgloss.Style, innerBG color.Color) string {

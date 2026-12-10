@@ -35,6 +35,22 @@ defmodule Minga.Extension.Instance.Contributions do
     end
   end
 
+  @doc """
+  Registers a running extension's options, commands and keybindings again.
+
+  A config reload resets the option, command and keymap registries while an extension it could not stop keeps running. Every other runtime contribution lives in a registry the reload does not reset, and its code-lease source stays active.
+  """
+  @spec restore_after_config_reset(atom(), Artifact.t(), keyword(), keyword()) :: result()
+  def restore_after_config_reset(name, artifact, config, opts) do
+    command_registry = Keyword.get(opts, :command_registry, Minga.Command.Registry)
+    keymap = Keyword.get(opts, :keymap, Minga.Keymap.Active)
+
+    with :ok <- register_options(name, artifact.module, config),
+         :ok <- register_commands(artifact.module, name, command_registry, opts) do
+      register_keybinds(artifact.module, name, keymap)
+    end
+  end
+
   @doc "Registers lazy command/key stubs which activate through the captured Instance."
   @spec register_stub(
           GenServer.server(),

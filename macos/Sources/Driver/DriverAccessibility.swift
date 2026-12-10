@@ -8,7 +8,7 @@ import os
 ///
 /// SwiftUI builds its accessibility elements only once something asks the app for accessibility, and its elements (`AccessibilityNode`) answer the NSAccessibility methods without adopting `NSAccessibilityProtocol` in Swift. So a driven instance asks once at startup (`enable()`), and the walk reads every element through Objective-C dynamic dispatch.
 @MainActor
-enum DriverAccessibility {
+package enum DriverAccessibility {
     /// The elements of the editor window and every window over it (`DriverWindows`), front window first, in document order within each window, and the objects they were read from, index for index. Frames are in the editor window's points.
     struct Tree {
         let nodes: [DriverNode]
@@ -33,7 +33,7 @@ enum DriverAccessibility {
     private(set) static var enableResult: Int32?
 
     /// Asks this process for accessibility the way an assistive app does, so SwiftUI builds its elements. Needs no Accessibility permission: the request never leaves the process, and an untrusted test host gets SwiftUI's elements too. The attribute is the one Chromium and Electron honour; AppKit answers `kAXErrorAttributeUnsupported` (-25205) and SwiftUI builds its tree all the same, so the code is logged, and a tree without SwiftUI's elements is reported where targets are listed (`Tree.swiftUIProblem`).
-    static func enable() {
+    package static func enable() {
         let result = AXUIElementSetAttributeValue(AXUIElementCreateApplication(getpid()), "AXManualAccessibility" as CFString, kCFBooleanTrue)
         enableResult = result.rawValue
         logger.info("driver accessibility request returned AXError \(result.rawValue), trusted \(AXIsProcessTrusted())")

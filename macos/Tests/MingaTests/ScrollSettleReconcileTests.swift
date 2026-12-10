@@ -1,5 +1,6 @@
 /// Tests for gesture-end settle / discrete-tick reconciliation math (issue #2664).
 
+import MingaCore
 import Testing
 import Foundation
 import CoreGraphics

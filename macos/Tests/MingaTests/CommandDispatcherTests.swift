@@ -4,6 +4,7 @@
 /// sub-state when dispatched. Catches wiring bugs where a command is
 /// routed to the wrong state or not routed at all.
 
+import MingaCore
 import MingaUI
 import Observation
 import SwiftUI
@@ -1945,7 +1946,7 @@ struct CommandDispatcherRoutingTests {
 
         // Check frameState got the RGB value synced
         let expected: UInt32 = (0xAA << 16) | (0xBB << 8) | 0xCC
-        #expect(dispatcher.frameState.gutterColors.fg == expected)
+        #expect(dispatcher.frameState.gutterColors.fgRGB == expected)
         #expect(gui.themeColors.gutterFgRGB == expected)
         #expect(gui.themeColors.hasAppliedTheme)
     }
@@ -1969,8 +1970,8 @@ struct CommandDispatcherRoutingTests {
         )))
         dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
 
-        #expect(dispatcher.committedEditorSnapshot?.frameState.gutterColors.fg == expected)
-        #expect(dispatcher.frameState.gutterColors.fg == expected)
+        #expect(dispatcher.committedEditorSnapshot?.frameState.gutterColors.fgRGB == expected)
+        #expect(dispatcher.frameState.gutterColors.fgRGB == expected)
     }
 
     @Test("staged window background is frozen into the committed editor snapshot")
@@ -2876,13 +2877,13 @@ struct CommandDispatcherStagingTests {
         // The non-source row gets only paint, not a source-number entry.
         #expect(before.gutterEntry(atRowIndex: 1) == nil)
         let removed = try #require(try paint(before, index: 1))
-        #expect(removed.text == "−" && removed.fg == colors.gitDeletedFg && !removed.bold)
+        #expect(removed.text == "−" && removed.fg == colors.gitDeletedFgRGB && !removed.bold)
         // The added row is outside the two-row viewport, but stays marked in the resident store.
         let added = try #require(try paint(before, index: 2))
-        #expect(added.text == "2" && added.fg == colors.gitAddedFg && added.bold)
+        #expect(added.text == "2" && added.fg == colors.gitAddedFgRGB && added.bold)
         #expect(try paint(before, index: 3) == nil)
         let ordinary = try #require(try paint(before, index: 4))
-        #expect(ordinary.text == "1" && ordinary.fg == colors.fg && !ordinary.bold)
+        #expect(ordinary.text == "1" && ordinary.fg == colors.fgRGB && !ordinary.bold)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiGutter(data: update(.retainResident(identity), authorship: .retain(revision: 4))))
@@ -2891,7 +2892,7 @@ struct CommandDispatcherStagingTests {
         #expect(before.content.rowStore.version === after.content.rowStore.version)
         #expect(try paint(after, index: 1) == nil)
         let kept = try #require(try paint(after, index: 2))
-        #expect(kept.text == "2" && kept.fg == colors.currentFg && kept.bold)
+        #expect(kept.text == "2" && kept.fg == colors.currentFgRGB && kept.bold)
         #expect(after.renderGutter.authorship?.region(at: 1, pin: false, continuation: false)?.region.role == .kept)
     }
 

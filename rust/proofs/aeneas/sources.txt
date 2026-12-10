@@ -1,0 +1,4 @@
+# The Aeneas trial proves its own spike crates, which live inside this unit, not the frontend crates under rust/.
+# A ticket that points these proofs at a real crate lists that crate's sources here, in a PR of its own.
+rust/proofs/aeneas/trial/src/*.rs
+rust/proofs/aeneas/imbl_trial/src/*.rs

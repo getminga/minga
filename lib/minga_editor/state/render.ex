@@ -165,6 +165,18 @@ defmodule MingaEditor.State.Render do
     %{render | message_store: message_store}
   end
 
+  @doc "Remembers backfilled log event ids whose live copies the message store should drop."
+  @spec await_live_messages(t(), [pos_integer()]) :: t()
+  def await_live_messages(%__MODULE__{} = render, ids),
+    do: %{render | message_store: MessageStore.await_live(render.message_store, ids)}
+
+  @doc "Reports whether a live log event was already backfilled into the message store."
+  @spec take_awaited_message(t(), pos_integer() | nil) :: {boolean(), t()}
+  def take_awaited_message(%__MODULE__{} = render, id) do
+    {backfilled?, store} = MessageStore.take_awaited(render.message_store, id)
+    {backfilled?, %{render | message_store: store}}
+  end
+
   @doc "Assigns a stream instance before an empty store is offered to a frontend."
   @spec ensure_message_stream(t()) :: t()
   def ensure_message_stream(%__MODULE__{} = render),

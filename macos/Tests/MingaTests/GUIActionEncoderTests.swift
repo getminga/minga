@@ -1,5 +1,6 @@
 /// Tests that the canonical outbound values preserve action identity and order.
 
+import MingaCore
 import MingaUI
 import Testing
 import Foundation

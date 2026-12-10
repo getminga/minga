@@ -10,6 +10,7 @@
 /// this runner never hand-builds wire bytes. Focus and recovery frames use the
 /// production transaction path; only legacy unframed fixtures use `applyForTesting`.
 
+import MingaCore
 @testable import MingaUI
 import Testing
 import Foundation

@@ -94,6 +94,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
     |> Writer.string16(:rule_text, approval.rule_text)
     |> Writer.uint8(:action_count, Enum.count(approval.actions))
     |> Writer.append(Enum.map(approval.actions, &encode_approval_action/1))
+    |> encode_approval_key_hint(approval.key_hint)
     |> Writer.finish()
   end
 
@@ -224,6 +225,15 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
     |> Writer.string16(:action_label, label)
     |> Writer.finish()
   end
+
+  # Both strings are empty while the card's keys answer it; otherwise the card shows how to leave the composer.
+  @spec encode_approval_key_hint(Writer.t(), {String.t(), String.t()} | nil) :: Writer.t()
+  defp encode_approval_key_hint(writer, nil),
+    do: writer |> Writer.string16(:key_hint_keys, "") |> Writer.string16(:key_hint_action, "")
+
+  defp encode_approval_key_hint(writer, {keys, action}),
+    do:
+      writer |> Writer.string16(:key_hint_keys, keys) |> Writer.string16(:key_hint_action, action)
 
   # The `agent_approval_decision` wire enum: the byte a frontend sends back in `agent_tool_approval`.
   @spec approval_decision_byte(ApprovalView.decision()) :: 1..6

@@ -101,3 +101,7 @@ config :minga,
 # headless test harness. Setting :infinity prevents the timer from firing
 # while still allowing the which-key popup to render via explicit tests.
 config :minga, whichkey_timeout_ms: :infinity
+
+# Show message times in UTC so drawer rows, `*Messages*` stamps and Storyboard renders do not depend on the host's zone.
+# Production shows the host's local time, as `minga.log` does.
+config :minga, message_utc_offset: 0

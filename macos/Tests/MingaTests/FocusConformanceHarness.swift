@@ -1,3 +1,4 @@
+import MingaCore
 import AppKit
 import MingaProtocol
 import MingaUI
@@ -146,7 +147,7 @@ struct FocusLifecycleConformanceTests {
         let source = try String(contentsOf: root.appendingPathComponent("Sources/Views/Editor/EditorFocusPolicy.swift"), encoding: .utf8)
         // Stop at the policy's top-level closing brace, not the diagnostic helper that follows it.
         let policySource = source.components(separatedBy: "\n}").first ?? source
-        let pattern = try NSRegularExpression(pattern: #"(?m)^    (?:(?:public|internal|static|final|nonisolated)\s+)*func (\w+)\("#)
+        let pattern = try NSRegularExpression(pattern: #"(?m)^    (?:(?:public|package|internal|static|final|nonisolated)\s+)*func (\w+)\("#)
         let text = policySource as NSString
         let methods = Set(pattern.matches(in: policySource, range: NSRange(location: 0, length: text.length)).map { text.substring(with: $0.range(at: 1)) })
         // Queries, attachment lifetime, key routing, and committed-frame input have separate contracts.

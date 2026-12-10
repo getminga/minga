@@ -49,7 +49,7 @@ if [ "$purpose" = mcp ]; then
     exit 1
   fi
 
-  exec "$mcp_bin" "${mcp_args[@]}"
+  exec "$mcp_bin" ${mcp_args[@]+"${mcp_args[@]}"}
 fi
 
 platform=$(uname -s)

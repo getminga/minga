@@ -1,3 +1,4 @@
+import MingaCore
 import AppKit
 import MingaProtocol
 import MingaUI

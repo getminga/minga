@@ -24,13 +24,15 @@ import MingaProtocol
 private let rendererLog = Logger(subsystem: PortLogger.subsystem, category: "Renderer")
 
 /// GPU quad instance for background fills and cursor (must match QuadInstance in CoreTextShaders.metal).
-struct QuadGPU {
-    var position: SIMD2<Float> = .zero
-    var size: SIMD2<Float> = .zero
-    var color: SIMD3<Float> = .zero
-    var alpha: Float = 1.0
+package struct QuadGPU {
+    package var position: SIMD2<Float> = .zero
+    package var size: SIMD2<Float> = .zero
+    package var color: SIMD3<Float> = .zero
+    package var alpha: Float = 1.0
     var paint: UInt32 = QuadPaint.solid.rawValue
     var paintOffset: SIMD2<Float> = .zero
+
+    package init() {}
 }
 
 // Shared with QuadPaint in CoreTextShaders.metal.
@@ -39,13 +41,15 @@ private enum QuadPaint: UInt32 {
 }
 
 /// GPU line instance for texture blitting (must match LineInstance in CoreTextShaders.metal).
-struct LineGPU {
-    var position: SIMD2<Float> = .zero
-    var size: SIMD2<Float> = .zero
-    var uvOrigin: SIMD2<Float> = .zero
-    var uvSize: SIMD2<Float> = SIMD2<Float>(1, 1)
+package struct LineGPU {
+    package var position: SIMD2<Float> = .zero
+    package var size: SIMD2<Float> = .zero
+    package var uvOrigin: SIMD2<Float> = .zero
+    package var uvSize: SIMD2<Float> = SIMD2<Float>(1, 1)
     /// Opacity of the texture; below 1 only while a fold's capsule and count fade.
-    var alpha: Float = 1
+    package var alpha: Float = 1
+
+    package init() {}
 }
 
 /// Uniforms for the CoreText renderer (must match CTUniforms in CoreTextShaders.metal).
@@ -61,13 +65,13 @@ struct BgParamsGPU {
 }
 
 /// Cursor geometry in device pixels for the current render frame.
-struct RenderCursor: Equatable {
-    let x: Float
-    let y: Float
-    let shape: CursorShape
-    let windowId: UInt16?
+package struct RenderCursor: Equatable {
+    package let x: Float
+    package let y: Float
+    package let shape: CursorShape
+    package let windowId: UInt16?
 
-    init(x: Float, y: Float, shape: CursorShape, windowId: UInt16? = nil) {
+    package init(x: Float, y: Float, shape: CursorShape, windowId: UInt16? = nil) {
         self.x = x
         self.y = y
         self.shape = shape
@@ -83,14 +87,14 @@ struct RenderCursor: Equatable {
 /// products through metrics, atlas demand, content, gutter, indent-guide,
 /// cursor, and scroll-indicator passes. No pass rejoins per-window state from
 /// separate keyed collections after the transaction freeze.
-struct PreparedPresentedSurface {
+package struct PreparedPresentedSurface {
     let surface: PresentedWindowSurface
     let prepared: ResidentRenderPreparationResult
-    let slice: RendererRowSlice
-    let residentSemanticSlice: ResidentSemanticSlice?
-    let residentSemanticRows: [PreparedResidentSemanticRow]
+    package let slice: RendererRowSlice
+    package let residentSemanticSlice: ResidentSemanticSlice?
+    package let residentSemanticRows: [PreparedResidentSemanticRow]
 
-    init(surface: PresentedWindowSurface, prepared: ResidentRenderPreparationResult) {
+    package init(surface: PresentedWindowSurface, prepared: ResidentRenderPreparationResult) {
         self.surface = surface
         self.prepared = prepared
         self.slice = RendererSignposts.rowSlice(for: prepared)
@@ -115,16 +119,16 @@ struct PreparedPresentedSurface {
     var windowId: UInt16 { surface.windowId }
 }
 
-struct PreparedResidentSemanticRow: Sendable {
-    let absoluteRow: UInt32
-    let presentationRow: Int
-    let guideLevel: UInt16?
-    let annotations: [GUIResidentAnnotation]
-    let diagnostics: [GUIResidentDiagnostic]
+package struct PreparedResidentSemanticRow: Sendable {
+    package let absoluteRow: UInt32
+    package let presentationRow: Int
+    package let guideLevel: UInt16?
+    package let annotations: [GUIResidentAnnotation]
+    package let diagnostics: [GUIResidentDiagnostic]
 }
 
 /// Selection ranges indexed by presentation row once per prepared surface and frame.
-struct AccessibilitySelectionOverlay {
+package struct AccessibilitySelectionOverlay {
     /// Shares the decoded array when its ranges already follow presentation-row order.
     private let ranges: [GUIAccessibilityRange]
     /// Characterwise rows above this row extend to the right clip edge to show the selected newline.
@@ -133,7 +137,7 @@ struct AccessibilitySelectionOverlay {
 
     /// Linewise selection ranges are painted by the cell-geometry pass, not this overlay.
     /// A nil selection still paints its ranges.
-    init(ranges: [GUIAccessibilityRange], selection: GUISelectionOverlay?, color: SIMD3<Float>) {
+    package init(ranges: [GUIAccessibilityRange], selection: GUISelectionOverlay?, color: SIMD3<Float>) {
         if selection?.type == .line {
             self.ranges = []
         } else if zip(ranges, ranges.dropFirst()).allSatisfy({ $0.row <= $1.row }) {
@@ -148,7 +152,7 @@ struct AccessibilitySelectionOverlay {
     }
 
     /// Appends one quad per range on `textRow`, in input order, clipped to the content rect.
-    func appendQuads(
+    package func appendQuads(
         for textRow: PresentedTextLayout.Row,
         y: Float, height: Float, scale: Float,
         clipLeft: Float, clipRight: Float, clipTop: Float, clipBottom: Float,
@@ -237,15 +241,15 @@ private extension PreparedPresentedSurface {
 /// Linear equivalents of sRGB (0.12, 0.12, 0.14).
 private let ctBgClearColorDefault = MTLClearColor(red: 0.01298, green: 0.01298, blue: 0.01681, alpha: 1.0)
 
-struct NativeActiveResourceSnapshot: Equatable {
-    let atlas: ObjectIdentifier?
-    let allocator: SlotAllocator?
-    let texture: ObjectIdentifier?
-    let windowRenderer: ObjectIdentifier?
-    let rasterizer: ObjectIdentifier?
-    let lineBuffer: ObjectIdentifier?
-    let quadBuffers: [ObjectIdentifier]
-    let completedGeneration: UInt64
+package struct NativeActiveResourceSnapshot: Equatable {
+    package let atlas: ObjectIdentifier?
+    package let allocator: SlotAllocator?
+    package let texture: ObjectIdentifier?
+    package let windowRenderer: ObjectIdentifier?
+    package let rasterizer: ObjectIdentifier?
+    package let lineBuffer: ObjectIdentifier?
+    package let quadBuffers: [ObjectIdentifier]
+    package let completedGeneration: UInt64
 }
 
 /// Renders the editor using CoreText line textures instead of cell-grid instanced drawing.
@@ -253,35 +257,35 @@ struct NativeActiveResourceSnapshot: Equatable {
 /// `@MainActor` because it accesses `FontManager` (main-actor-isolated)
 /// in the render path, and all callers are on the main thread already.
 @MainActor
-final class CoreTextMetalRenderer {
+package final class CoreTextMetalRenderer {
     /// Left margin before the gutter (breathing room from the window edge).
-    static let gutterLeftMarginPt: CGFloat = 6.0
+    package static let gutterLeftMarginPt: CGFloat = 6.0
     /// Right gap between gutter and content (separator breathing room).
-    static let gutterRightGapPt: CGFloat = 14.0
+    package static let gutterRightGapPt: CGFloat = 14.0
     /// Total gutter pixel padding in points (left margin + right separator gap).
     /// Subtracted from the view width when computing cols for the BEAM so
     /// `content_w` accurately reflects the visible content area.
-    static let gutterPixelPaddingPt: CGFloat = gutterLeftMarginPt + gutterRightGapPt
+    package static let gutterPixelPaddingPt: CGFloat = gutterLeftMarginPt + gutterRightGapPt
 
-    let device: MTLDevice
-    let commandQueue: MTLCommandQueue
+    package let device: MTLDevice
+    package let commandQueue: MTLCommandQueue
     private let resourcePolicy: FrameResourcePolicy.NativeRendererLimits
     private let factories: NativeRenderFactories
     private var presentationGeneration = NativePresentationGeneration()
     /// Advances whenever font/scale-dependent renderer resources are rebuilt.
     private var configurationEpoch: UInt64 = 0
     /// Most recent renderer-local presentation failure. Semantic publication is unaffected.
-    private(set) var lastNativePresentationFailure: NativePresentationFailure?
+    package private(set) var lastNativePresentationFailure: NativePresentationFailure?
     /// Domain-frame presentation telemetry owned by the GUI state.
-    weak var presentationMetrics: GUIFramePresentationMetrics?
+    package weak var presentationMetrics: GUIFramePresentationMetrics?
     /// Correctness callback for an exact committed frame that failed before the Metal completion boundary.
-    var onNativePresentationFailure: ((GUICommittedFrame, NativeOperationResult.Outcome) -> Void)?
+    package var onNativePresentationFailure: ((GUICommittedFrame, NativeOperationResult.Outcome) -> Void)?
     /// Notifies the view asynchronously when saturation clears and a deferred redraw may retry.
-    var onPresentationCapacityAvailable: (@MainActor () -> Void)?
+    package var onPresentationCapacityAvailable: (@MainActor () -> Void)?
     /// Number of nonblocking submissions deferred because all native slots were occupied.
-    private(set) var capacityDeferralCount = 0
+    package private(set) var capacityDeferralCount = 0
     /// Generation of the last GPU-completed presentation whose candidate resources were promoted.
-    private(set) var lastCompletedPresentationGeneration: UInt64 = 0
+    package private(set) var lastCompletedPresentationGeneration: UInt64 = 0
     private var lastDisplayedInteractionGeneration: UInt64 = 0
     private let bgPipeline: MTLRenderPipelineState
     private let linePipeline: MTLRenderPipelineState
@@ -296,16 +300,16 @@ final class CoreTextMetalRenderer {
     /// in System Settings). Note: these are sRGB values, not linear. The
     /// `.bgra8Unorm_srgb` framebuffer handles the sRGB→linear conversion
     /// for blending, so passing sRGB here is correct for visual accuracy.
-    private(set) var cursorColor: SIMD3<Float>
+    package private(set) var cursorColor: SIMD3<Float>
 
     /// Whether the cursor is currently gliding toward a new renderer-side target.
-    private(set) var cursorAnimating: Bool = false
+    package private(set) var cursorAnimating: Bool = false
 
     /// Incremented each time a new cursor animation starts so the view can keep blink visible during movement.
-    private(set) var cursorAnimationGeneration: UInt64 = 0
+    package private(set) var cursorAnimationGeneration: UInt64 = 0
 
     /// Effective cursor animation setting after combining user config and Reduce Motion.
-    private(set) var cursorAnimateEnabled: Bool = true
+    package private(set) var cursorAnimateEnabled: Bool = true
 
     /// User-configured cursor animation preference received from the BEAM.
     private var cursorAnimateConfigEnabled: Bool = true
@@ -328,7 +332,7 @@ final class CoreTextMetalRenderer {
 
     /// Scroll indicator opacity (0.0 = hidden, 1.0 = fully visible).
     /// Set by EditorNSView based on scroll activity and fade timer.
-    var scrollIndicatorAlpha: Float = 0.0
+    package var scrollIndicatorAlpha: Float = 0.0
 
     /// The last placed overview. Placing reads the resident store once per mark, so it is redone only when its key changes.
     private var overviewPlacement: (key: EditorScrollTrack.OverviewPlacementKey, marks: [EditorScrollTrack.OverviewMark])?
@@ -356,9 +360,9 @@ final class CoreTextMetalRenderer {
     /// colors without threading the parameter through every call.
     private var currentThemeColors: ThemeColors?
 
-    init?(device: MTLDevice? = MTLCreateSystemDefaultDevice(),
-          resourcePolicy: FrameResourcePolicy.NativeRendererLimits = .default,
-          factories: NativeRenderFactories = .production) {
+    package init?(device: MTLDevice? = MTLCreateSystemDefaultDevice(),
+                  resourcePolicy: FrameResourcePolicy.NativeRendererLimits = .default,
+                  factories: NativeRenderFactories = .production) {
         guard let device else { return nil }
         self.device = device
         self.resourcePolicy = resourcePolicy
@@ -447,7 +451,7 @@ final class CoreTextMetalRenderer {
     /// Returns sRGB components (not linear). This is correct because the
     /// `.bgra8Unorm_srgb` framebuffer applies sRGB↔linear conversion
     /// during blending, so sRGB input produces accurate output.
-    static func readAccentColor() -> SIMD3<Float> {
+    package static func readAccentColor() -> SIMD3<Float> {
         guard let rgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) else {
             return SIMD3<Float>(0.8, 0.8, 0.8)
         }
@@ -464,7 +468,7 @@ final class CoreTextMetalRenderer {
     private var bitmapRasterizer: BitmapRasterizer?
 
     /// Line texture atlas for batched instanced drawing.
-    private(set) var atlas: LineTextureAtlas?
+    package private(set) var atlas: LineTextureAtlas?
 
     /// Per-frame render metrics emitted through os_signpost.
     private var frameMetrics = FrameMetrics()
@@ -478,7 +482,7 @@ final class CoreTextMetalRenderer {
     private var maxInstanceSlots: Int = 0
 
     /// Number of renderer-owned reusable slots, matching the maximum allowed native generations in flight.
-    static let nativeFrameSlotCount = LineTextureAtlas.textureGenerationCount
+    package static let nativeFrameSlotCount = LineTextureAtlas.textureGenerationCount
     private static let quadBufferFrameCount = nativeFrameSlotCount
 
     /// Reusable line-instance buffers, one per native frame slot. Slots grow on demand and are reused after warm-up.
@@ -510,7 +514,7 @@ final class CoreTextMetalRenderer {
     private static let quadBufferOffsetAlignment = 256
 
     /// Set up the window content renderer and texture atlas. Called once the FontManager is available.
-    func setupRenderers(fontManager: FontManager) {
+    package func setupRenderers(fontManager: FontManager) {
         configurationEpoch &+= 1
         let rasterizer = factories.makeRasterizer()
         self.bitmapRasterizer = rasterizer
@@ -529,7 +533,7 @@ final class CoreTextMetalRenderer {
     ///
     /// Buffer windows with semantic content are rendered via their already-paired snapshot surfaces. The renderer must not accept independently read `FrameState` and window-content dictionaries from production call sites.
     @discardableResult
-    func render(snapshot: CommittedEditorSnapshot, fontManager: FontManager,
+    package func render(snapshot: CommittedEditorSnapshot, fontManager: FontManager,
                 cursorBlinkVisible: Bool = true,
                 isMouseInGutter: Bool = false,
                 gutterHoverWindowId: UInt16? = nil,
@@ -1850,6 +1854,9 @@ final class CoreTextMetalRenderer {
         }
         let cursorSurface = resolvedCursor?.windowId.flatMap { id in surfaces.first { $0.windowId == id } }
         let caretTransform = cursorSurface?.windowId == 65534 ? promptTransform : nil
+        // The composer is drawn without the editor's gutter spacing, so its caret must not be clipped to that spacing either.
+        let caretGutterLeftMarginPx = caretTransform == nil ? gutterLeftMarginPx : 0
+        let caretGutterPaddingPx = caretTransform == nil ? gutterPaddingPx : 0
         rebaseCursorAnimation(scrollX: Float(cursorSurface?.content.scrollLeft ?? 0) * cellW * scale, windowId: resolvedCursor?.windowId)
         let presentedCellSize = CGSize(width: CGFloat(cellW), height: CGFloat(displayCellH))
         let presentedCaret = resolvedCursor.flatMap { cursor -> CGRect? in
@@ -1893,8 +1900,8 @@ final class CoreTextMetalRenderer {
                     frameCols: frameState.cols,
                     cellW: cellW,
                     scale: scale,
-                    gutterLeftMarginPx: gutterLeftMarginPx,
-                    gutterPaddingPx: gutterPaddingPx,
+                    gutterLeftMarginPx: caretGutterLeftMarginPx,
+                    gutterPaddingPx: caretGutterPaddingPx,
                     viewportWidth: Float(sourceClipExtentPx.width)
                 )
             }
@@ -2077,8 +2084,8 @@ final class CoreTextMetalRenderer {
                     frameCols: frameState.cols,
                     cellW: cellW,
                     scale: scale,
-                    gutterLeftMarginPx: gutterLeftMarginPx,
-                    gutterPaddingPx: gutterPaddingPx,
+                    gutterLeftMarginPx: caretGutterLeftMarginPx,
+                    gutterPaddingPx: caretGutterPaddingPx,
                     viewportWidth: Float(sourceClipExtentPx.width)
                 )
             }
@@ -2464,7 +2471,7 @@ final class CoreTextMetalRenderer {
         return .submitted
     }
 
-    func activeResourceSnapshot() -> NativeActiveResourceSnapshot {
+    package func activeResourceSnapshot() -> NativeActiveResourceSnapshot {
         NativeActiveResourceSnapshot(
             atlas: atlas.map(ObjectIdentifier.init), allocator: atlas?.allocator,
             texture: atlas?.texture.map(ObjectIdentifier.init),
@@ -2476,7 +2483,7 @@ final class CoreTextMetalRenderer {
         )
     }
 
-    var inFlightPresentationCount: Int { presentationGeneration.inFlightCount }
+    package var inFlightPresentationCount: Int { presentationGeneration.inFlightCount }
 
     private func retirePresentationGeneration(_ generation: UInt64) {
         let priorCount = presentationGeneration.inFlightCount
@@ -2888,13 +2895,13 @@ final class CoreTextMetalRenderer {
     /// Offset of the row the cursor diagnostic follows: the last row of the cursor line, or of the fold header that hides it.
     ///
     /// A hidden cursor line first resolves to its header's line, so the header's wrap continuations count as that line. A resident store holds the hidden line's own row, so its caller passes the line `GUIWindowContent.shownSourceLine(_:)` resolves to.
-    nonisolated static func cursorDiagnosticRowOffset(in rows: [GUIVisualRow], cursorLine: UInt32) -> Int? {
+    package nonisolated static func cursorDiagnosticRowOffset(in rows: [GUIVisualRow], cursorLine: UInt32) -> Int? {
         guard let line = rows.first(where: { $0.showsSource(line: cursorLine) })?.bufLine else { return nil }
         return rows.lastIndex { $0.showsSourceText && $0.bufLine == line }
     }
 
     /// Where an open fold's range highlight ends: the top of the first row after its `rowsInRange` rows, as this frame draws it. For the fold in motion that is the gap's bottom edge.
-    nonisolated static func foldRangeBottomPx(
+    package nonisolated static func foldRangeBottomPx(
         headerRow: Int, rowsInRange: Int, originPx: Float, cellHeight: Float, scale: Float, motion: FoldMotionFrame?
     ) -> Float {
         viewportLocalRowY(localRow: headerRow + rowsInRange, origin: originPx, cellHeight: cellHeight, scale: scale, motion: motion)
@@ -2903,7 +2910,7 @@ final class CoreTextMetalRenderer {
     /// Rows an open fold's range highlight covers, from its header at store index `headerIndex` through the last row of `foldEndLine`.
     ///
     /// A resident store counts visible rows, so a nested closed fold, a wrap continuation or a virtual row inside the range is measured as drawn. A windowed store counts lines.
-    nonisolated static func foldRangeRowCount(
+    package nonisolated static func foldRangeRowCount(
         headerLine: UInt32, foldEndLine: UInt32, headerIndex: Int, store: ResidentRowStore, hiddenRows: HiddenRowRanges
     ) -> Int {
         guard store.mode.isResident else { return Int(foldEndLine) - Int(headerLine) + 1 }
@@ -2915,16 +2922,16 @@ final class CoreTextMetalRenderer {
 
     /// The gutter cell, counted from the gutter's left edge, that holds the fold mark: the last of the three
     /// sign-and-fold cells after the line numbers, so the mark sits clear of the digits and of the sign.
-    static func foldColumnOffset(_ gutter: Wire.WindowGutter) -> Int {
+    package static func foldColumnOffset(_ gutter: Wire.WindowGutter) -> Int {
         Int(gutter.lineNumberWidth) + max(Int(gutter.signColWidth) - 1, 0)
     }
 
     /// The fold triangle's long side as a fraction of the row height.
-    nonisolated static let foldTriangleHeightRatio: Float = 0.36
+    package nonisolated static let foldTriangleHeightRatio: Float = 0.36
     /// The fold triangle's short side over its long side; matches `foldTriangleAspect` in the shader.
-    nonisolated static let foldTriangleAspect: Float = 0.75
+    package nonisolated static let foldTriangleAspect: Float = 0.75
     /// Transparent margin around the fold mark in its quad, in points; matches `foldTriangleInset` in the shader.
-    nonisolated static let foldTriangleInsetPt: Float = 1.0
+    package nonisolated static let foldTriangleInsetPt: Float = 1.0
     /// Distance from the fold mark's turning point to its farthest corner over its long side; matches `foldMarkReach`
     /// in the shader. With the turning point 0.1 of the short side behind ▸'s box centre, the base corners are farthest.
     nonisolated static let foldMarkReach: Float = ((0.4 * foldTriangleAspect) * (0.4 * foldTriangleAspect) + 0.25).squareRoot()
@@ -2988,7 +2995,7 @@ final class CoreTextMetalRenderer {
     /// triangle's mass sits toward its base, and snap it to the pixel grid. The turning point of each is 0.1 of the short
     /// side behind its box centre; turning ▸ a quarter turn about its point gives ▾ about the same point, up to snapping,
     /// so the point slides from one to the other with the turn and both ends land exactly on the resting marks.
-    nonisolated static func foldMarkQuad(
+    package nonisolated static func foldMarkQuad(
         turn: Float, cellX: Float, rowY: Float, cellW: Float, rowH: Float, textH: Float, scale: Float
     ) -> (origin: SIMD2<Float>, side: Float) {
         let inset = foldTriangleInsetPt
@@ -3033,7 +3040,7 @@ final class CoreTextMetalRenderer {
     /// The capsule span of a closed fold's header: the tinted span that holds the row's last `⋯`. The BEAM ends a window fold's
     /// row with the capsule or with the fold's closing word after it, and a decoration fold's with its count; neither holds an ellipsis, so a `⋯` in the line's own
     /// text comes first (`FoldSummary.capsule_column/1`).
-    nonisolated static func foldCapsuleSpan(of row: GUIVisualRow) -> GUIHighlightSpan? {
+    package nonisolated static func foldCapsuleSpan(of row: GUIVisualRow) -> GUIHighlightSpan? {
         guard row.rowType == .foldStart, let ellipsis = row.text.range(of: "⋯", options: .backwards) else { return nil }
         let utf16 = row.text.utf16.distance(from: row.text.utf16.startIndex, to: ellipsis.lowerBound)
         let column = GUIDisplayColumnMap(row.text).displayColumn(atUTF16Offset: utf16)
@@ -3043,7 +3050,7 @@ final class CoreTextMetalRenderer {
     /// The parts of a closed fold's tail after its capsule: the closing word's cells when a window fold has one, and the count's span
     /// on a decoration fold's row. The count is the last span when its text is a count ("6 lines"); every other span after the capsule
     /// is the closer's.
-    nonisolated static func foldTailParts(of row: GUIVisualRow, after capsule: GUIHighlightSpan) -> (closer: Range<Int>?, count: Range<Int>?) {
+    package nonisolated static func foldTailParts(of row: GUIVisualRow, after capsule: GUIHighlightSpan) -> (closer: Range<Int>?, count: Range<Int>?) {
         var after = row.spans.filter { $0.startCol >= capsule.endCol && $0.endCol > $0.startCol }
         var count: Range<Int>?
         if let last = after.last, isFoldCount(columnText(row.text, Int(last.startCol)..<Int(last.endCol))) {
@@ -3107,7 +3114,7 @@ final class CoreTextMetalRenderer {
     /// A hovered capsule's fill: the capsule's own tint carried further from the editor background, which is muted text
     /// over `surface` at `foldCapsuleHoverMix` instead of `foldCapsuleRestMix`. It needs only the two colours every frame
     /// has, so no theme slot or wire field is added for it.
-    nonisolated static func foldCapsuleHoverFill(_ fill: SIMD3<Float>, surface: SIMD3<Float>) -> SIMD3<Float> {
+    package nonisolated static func foldCapsuleHoverFill(_ fill: SIMD3<Float>, surface: SIMD3<Float>) -> SIMD3<Float> {
         let mixed = surface + (fill - surface) * (foldCapsuleHoverMix / foldCapsuleRestMix)
         return mixed.clamped(lowerBound: SIMD3<Float>(repeating: 0), upperBound: SIMD3<Float>(repeating: 1))
     }
@@ -3119,7 +3126,7 @@ final class CoreTextMetalRenderer {
     /// (the closer, or the count when there is none) moves left by the width the margins and the capsule gave up, so at 0
     /// it meets the line's text. A decoration fold's row starts with its capsule and has no left margin. Nothing here moves
     /// a hit column: the row's text and cells stay as the BEAM sent them.
-    nonisolated static func foldTailMotion(
+    package nonisolated static func foldTailMotion(
         of row: GUIVisualRow, capsule: GUIHighlightSpan, widthFactor: Float
     ) -> (capsuleLeft: Float, capsuleWidth: Float, tailStart: Int, tailShift: Float) {
         let parts = foldTailParts(of: row, after: capsule)
@@ -3408,7 +3415,7 @@ final class CoreTextMetalRenderer {
     }
 
     /// Resolves number-column paint without manufacturing a source gutter entry for a virtual row.
-    nonisolated static func gutterNumberPaint(
+    package nonisolated static func gutterNumberPaint(
         row: GUIVisualRow, entry: Wire.GutterEntry?, gutter: Wire.WindowGutter,
         shownCursorLine: UInt32, colors: GutterThemeColors
     ) -> (text: String, fg: UInt32, bold: Bool)? {
@@ -3484,7 +3491,7 @@ final class CoreTextMetalRenderer {
 
     /// Invalidates one newly presented full-refresh value once, not on every local redraw of the same immutable content.
     @MainActor
-    static func invalidateFullRefreshWindows(
+    package static func invalidateFullRefreshWindows(
         in atlas: LineTextureAtlas,
         surfaces: [PresentedWindowSurface],
         lastIdentities: inout [UInt16: UUID]
@@ -3497,7 +3504,7 @@ final class CoreTextMetalRenderer {
         }
     }
 
-    nonisolated static func atlasSlotDemand(
+    package nonisolated static func atlasSlotDemand(
         frameState: FrameState,
         showsFileLabels: Bool = true,
         preparedSurfaces: [PreparedPresentedSurface]
@@ -3531,54 +3538,7 @@ final class CoreTextMetalRenderer {
         return max(demand + slack, 1)
     }
 
-    #if MINGA_SNAPSHOT_RENDERER
-    nonisolated static func atlasSlotDemand(
-        frameState: FrameState,
-        windowContents: [UInt16: GUIWindowContent],
-        gutters: [UInt16: Wire.WindowGutter],
-        preparedRows: [UInt16: ResidentRenderPreparationResult]
-    ) -> Int {
-        let slices = Dictionary(uniqueKeysWithValues: preparedRows.map { windowID, prepared in
-            (windowID, RendererSignposts.rowSlice(for: prepared))
-        })
-        return atlasSlotDemand(frameState: frameState, windowContents: windowContents, gutters: gutters, visibleSlices: slices)
-    }
-
-    nonisolated static func atlasSlotDemand(
-        frameState: FrameState,
-        windowContents: [UInt16: GUIWindowContent],
-        gutters: [UInt16: Wire.WindowGutter],
-        visibleSlices: [UInt16: RendererRowSlice]
-    ) -> Int {
-        let bufferRows = visibleSlices.values.reduce(0) { $0 + $1.rows.count }
-
-        let lineAnnotations = windowContents.values.reduce(0 as Int) { total, content in
-            guard let slice = visibleSlices[content.windowId] else { return total }
-            let fallback = max(slice.rows.count - slice.overscanBeforeRows, 0)
-            let paneRows = Int(content.paneGeometry?.textRect.height ?? 0)
-            let visibleRows = paneRows > 0 ? paneRows : fallback
-            return total + content.lineAnnotations.filter {
-                $0.kind != .gutterIcon && Int($0.row) < visibleRows
-            }.count
-        }
-
-        let gutterTextures = gutters.values.reduce(0 as Int) { total, gutter in
-            guard let slice = visibleSlices[gutter.windowId] else { return total }
-            return total + gutterTextureDemand(gutter, slice: slice)
-        }
-
-        let labels = windowContents.values.reduce(0) { total, content in
-            guard visibleSlices[content.windowId] != nil, let geometry = content.paneGeometry else { return total }
-            return total + (PresentedWindowSurface.fileLabel(in: content, geometry: geometry) == nil ? 0 : 1)
-        }
-        let demand = bufferRows + lineAnnotations + gutterTextures + labels
-        let slack = max(Int(frameState.rows), 32)
-        return max(demand + slack, 1)
-    }
-
-    #endif
-
-    private nonisolated static func gutterTextureDemand(
+    package nonisolated static func gutterTextureDemand(
         _ gutter: Wire.WindowGutter,
         slice: RendererRowSlice
     ) -> Int {
@@ -3625,13 +3585,13 @@ final class CoreTextMetalRenderer {
     // MARK: - Private
 
     /// Updates the user-configured cursor animation preference.
-    func setCursorAnimateConfigEnabled(_ enabled: Bool) {
+    package func setCursorAnimateConfigEnabled(_ enabled: Bool) {
         cursorAnimateConfigEnabled = enabled
         refreshCursorAnimateEnabled()
     }
 
     /// Updates the Reduce Motion override for cursor animation.
-    func setCursorAnimationReduceMotionDisabled(_ disabled: Bool) {
+    package func setCursorAnimationReduceMotionDisabled(_ disabled: Bool) {
         cursorAnimationReduceMotionDisabled = disabled
         refreshCursorAnimateEnabled()
     }
@@ -3662,7 +3622,7 @@ final class CoreTextMetalRenderer {
         return resolvedCursor
     }
 
-    func animatedCursor(for resolvedCursor: RenderCursor?, teleportLineThresholdPx: Float) -> RenderCursor? {
+    package func animatedCursor(for resolvedCursor: RenderCursor?, teleportLineThresholdPx: Float) -> RenderCursor? {
         guard let resolvedCursor else {
             cursorAnimating = false
             hasCursorAnimationPosition = false
@@ -3710,7 +3670,7 @@ final class CoreTextMetalRenderer {
     }
 
     @discardableResult
-    func updateCursorAnimation(now: CFTimeInterval = CACurrentMediaTime()) -> RenderCursor? {
+    package func updateCursorAnimation(now: CFTimeInterval = CACurrentMediaTime()) -> RenderCursor? {
         guard hasCursorAnimationPosition else { return nil }
         guard cursorAnimating else {
             currentCursorX = targetCursorX
@@ -3731,7 +3691,7 @@ final class CoreTextMetalRenderer {
         return RenderCursor(x: currentCursorX, y: currentCursorY, shape: targetCursorShape, windowId: targetCursorWindowId)
     }
 
-    nonisolated static func cursorAnimationProgress(now: CFTimeInterval, startTime: CFTimeInterval, duration: CFTimeInterval) -> Float {
+    package nonisolated static func cursorAnimationProgress(now: CFTimeInterval, startTime: CFTimeInterval, duration: CFTimeInterval) -> Float {
         guard duration > 0 else { return 1.0 }
         return min(max(Float((now - startTime) / duration), 0.0), 1.0)
     }
@@ -3740,12 +3700,12 @@ final class CoreTextMetalRenderer {
         start + (end - start) * progress
     }
 
-    nonisolated static func smoothScrollOffset(for windowId: UInt16?, targetWindowId: UInt16?, scrollOffsetPx: SIMD2<Float>) -> SIMD2<Float> {
+    package nonisolated static func smoothScrollOffset(for windowId: UInt16?, targetWindowId: UInt16?, scrollOffsetPx: SIMD2<Float>) -> SIMD2<Float> {
         guard let windowId, let targetWindowId, windowId == targetWindowId else { return .zero }
         return scrollOffsetPx
     }
 
-    nonisolated static func presentationScrollOffset(scrollLeft: UInt16, scrollOffsetPx: SIMD2<Float>) -> SIMD2<Float> {
+    package nonisolated static func presentationScrollOffset(scrollLeft: UInt16, scrollOffsetPx: SIMD2<Float>) -> SIMD2<Float> {
         let x = scrollLeft == 0 && scrollOffsetPx.x < 0 ? 0 : scrollOffsetPx.x
         return SIMD2<Float>(x, scrollOffsetPx.y)
     }
@@ -3756,7 +3716,7 @@ final class CoreTextMetalRenderer {
     }
 
     /// Visible rows a local scroll may move up before the committed origin: the origin's visible rank.
-    nonisolated static func presentationOverscanBeforeRows(_ content: GUIWindowContent) -> Int {
+    package nonisolated static func presentationOverscanBeforeRows(_ content: GUIWindowContent) -> Int {
         content.presentationRowOrigin
     }
 
@@ -3779,62 +3739,7 @@ final class CoreTextMetalRenderer {
         return low
     }
 
-    #if MINGA_SNAPSHOT_RENDERER
-    nonisolated static func gutterChromeRects(
-        frameState: FrameState,
-        metadata: EditorSnapshotMetadata = .empty,
-        gutters: [UInt16: Wire.WindowGutter],
-        cellW: Float,
-        cellH: Float,
-        scale: Float,
-        gutterLeftMarginPx: Float,
-        gutterPaddingPx: Float,
-        viewportHeight: Float
-    ) -> (leftFills: [(x: Float, y: Float, width: Float, height: Float)], rightFills: [(x: Float, y: Float, width: Float, height: Float)], separators: [(x: Float, y: Float, width: Float, height: Float)]) {
-        guard gutterLeftMarginPx > 0 || gutterPaddingPx > 0 || frameState.gutterSeparatorColor != 0 else { return ([], [], []) }
-        var leftFills: [(x: Float, y: Float, width: Float, height: Float)] = []
-        var rightFills: [(x: Float, y: Float, width: Float, height: Float)] = []
-        var separators: [(x: Float, y: Float, width: Float, height: Float)] = []
-
-        if !gutters.isEmpty {
-            for gutter in gutters.values.sorted(by: { $0.windowId < $1.windowId }) {
-                let gutterWidthCols = Int(gutter.lineNumberWidth) + Int(gutter.signColWidth)
-                guard gutterWidthCols > 0 else { continue }
-                let top = Float(gutter.contentRow) * cellH * scale
-                let height = Float(gutter.contentHeight) * cellH * scale
-                guard let vertical = clipVerticalQuad(y: top, height: height, top: 0, bottom: viewportHeight) else { continue }
-                let gutterLeftX = Float(gutter.contentCol) * cellW * scale
-                if gutterLeftMarginPx > 0 {
-                    leftFills.append((x: gutterLeftX, y: vertical.y, width: gutterLeftMarginPx, height: vertical.height))
-                }
-                let gutterRightX = Float(Int(gutter.contentCol) + gutterWidthCols) * cellW * scale + gutterLeftMarginPx
-                if gutterPaddingPx > 0 {
-                    rightFills.append((x: gutterRightX, y: vertical.y, width: gutterPaddingPx, height: vertical.height))
-                }
-                if frameState.gutterSeparatorColor != 0 {
-                    separators.append((x: gutterRightX + gutterPaddingPx * 0.5, y: vertical.y, width: 1.0, height: vertical.height))
-                }
-            }
-            return (leftFills, rightFills, separators)
-        }
-
-        guard metadata.gutterCol > 0 else { return ([], [], []) }
-        if gutterLeftMarginPx > 0 {
-            leftFills.append((x: 0, y: 0, width: gutterLeftMarginPx, height: viewportHeight))
-        }
-        if gutterPaddingPx > 0 {
-            rightFills.append((x: Float(metadata.gutterCol) * cellW * scale + gutterLeftMarginPx, y: 0, width: gutterPaddingPx, height: viewportHeight))
-        }
-        if frameState.gutterSeparatorColor != 0 {
-            let gutterRightX = Float(metadata.gutterCol) * cellW * scale + gutterLeftMarginPx
-            separators.append((x: gutterRightX + gutterPaddingPx * 0.5, y: 0, width: 1.0, height: viewportHeight))
-        }
-        return (leftFills, rightFills, separators)
-    }
-
-    #endif
-
-    nonisolated static func gutterChromeRects(
+    package nonisolated static func gutterChromeRects(
         frameState: FrameState,
         metadata: EditorSnapshotMetadata = .empty,
         surfaces: [PresentedWindowSurface],
@@ -3932,7 +3837,7 @@ final class CoreTextMetalRenderer {
     }
 
     /// Converts a wire-contract viewport-local display row to its draw origin, moved by a fold in motion when there is one.
-    nonisolated static func viewportLocalRowY(
+    package nonisolated static func viewportLocalRowY(
         localRow: Int,
         origin: Float,
         cellHeight: Float,
@@ -3949,7 +3854,7 @@ final class CoreTextMetalRenderer {
         return min(pitch, max(gapBelow, 0))
     }
 
-    nonisolated static func committedVisibleRows(paneGeometry: GUIPaneGeometry?, gutter: Wire.WindowGutter, fallback: Int) -> Int {
+    package nonisolated static func committedVisibleRows(paneGeometry: GUIPaneGeometry?, gutter: Wire.WindowGutter, fallback: Int) -> Int {
         if let paneGeometry {
             let rows = Int(paneGeometry.textRect.height)
             if rows > 0 { return rows }
@@ -3960,7 +3865,7 @@ final class CoreTextMetalRenderer {
         return fallback
     }
 
-    nonisolated static func paneVerticalBounds(
+    package nonisolated static func paneVerticalBounds(
         geometry: GUIPaneGeometry,
         displayCellH: Float,
         scale: Float,
@@ -3971,35 +3876,6 @@ final class CoreTextMetalRenderer {
         let bottom = min(top + Float(rows) * displayCellH * scale, viewportHeight)
         return bottom > top ? (top, bottom) : nil
     }
-
-    #if MINGA_SNAPSHOT_RENDERER
-    nonisolated static func paneVerticalBounds(
-        for windowId: UInt16?,
-        windowContents: [UInt16: GUIWindowContent],
-        gutters: [UInt16: Wire.WindowGutter],
-        displayCellH: Float,
-        scale: Float,
-        viewportHeight: Float
-    ) -> (top: Float, bottom: Float)? {
-        guard let windowId else { return nil }
-        if let geometry = windowContents[windowId]?.paneGeometry {
-            return paneVerticalBounds(
-                geometry: geometry,
-                displayCellH: displayCellH,
-                scale: scale,
-                viewportHeight: viewportHeight
-            )
-        }
-        if let gutter = gutters[windowId] {
-            let top = Float(gutter.contentRow) * displayCellH * scale
-            let rows = max(Int(gutter.contentHeight), 0)
-            let bottom = min(top + Float(rows) * displayCellH * scale, viewportHeight)
-            return bottom > top ? (top, bottom) : nil
-        }
-        return nil
-    }
-
-    #endif
 
     /// Vertical span (in device pixels) of a window's editor-background fill.
     ///
@@ -4020,7 +3896,7 @@ final class CoreTextMetalRenderer {
     ///   - scale: Backing scale factor.
     ///   - viewportHeight: Drawable height in device pixels.
     /// - Returns: The fill's `(top, bottom)` in device pixels, or nil when empty.
-    nonisolated static func windowBackgroundFillBounds(
+    package nonisolated static func windowBackgroundFillBounds(
         paneTopRow: Int,
         paneRows: Int,
         totalRows: Int,
@@ -4049,7 +3925,7 @@ final class CoreTextMetalRenderer {
         return max(Int(frameCols) - Int(gutter.contentCol), 1)
     }
 
-    nonisolated static func visibleTextCols(
+    package nonisolated static func visibleTextCols(
         geometry: GUIPaneGeometry?,
         gutter: Wire.WindowGutter,
         frameCols: UInt16,
@@ -4090,7 +3966,7 @@ final class CoreTextMetalRenderer {
         return (x: left, width: max(right - left, 0))
     }
 
-    nonisolated static func textHorizontalBounds(
+    package nonisolated static func textHorizontalBounds(
         geometry: GUIPaneGeometry?,
         gutter: Wire.WindowGutter,
         frameCols: UInt16,
@@ -4144,21 +4020,21 @@ final class CoreTextMetalRenderer {
         line.size = bounds.size
     }
 
-    nonisolated static func clipVerticalQuad(y: Float, height: Float, top: Float, bottom: Float) -> (y: Float, height: Float)? {
+    package nonisolated static func clipVerticalQuad(y: Float, height: Float, top: Float, bottom: Float) -> (y: Float, height: Float)? {
         let clippedTop = max(y, top)
         let clippedBottom = min(y + height, bottom)
         guard clippedBottom > clippedTop else { return nil }
         return (clippedTop, clippedBottom - clippedTop)
     }
 
-    nonisolated static func clipHorizontalRect(x: Float, width: Float, left: Float, right: Float) -> (x: Float, width: Float)? {
+    package nonisolated static func clipHorizontalRect(x: Float, width: Float, left: Float, right: Float) -> (x: Float, width: Float)? {
         let clippedLeft = max(x, left)
         let clippedRight = min(x + width, right)
         guard clippedRight > clippedLeft else { return nil }
         return (clippedLeft, clippedRight - clippedLeft)
     }
 
-    nonisolated static func clippedHorizontalLineGPU(
+    package nonisolated static func clippedHorizontalLineGPU(
         x: Float,
         y: Float,
         width: Float,
@@ -4180,7 +4056,7 @@ final class CoreTextMetalRenderer {
         return lineGPU
     }
 
-    nonisolated static func interpolateCursor(start: RenderCursor, target: RenderCursor, progress: Float) -> RenderCursor {
+    package nonisolated static func interpolateCursor(start: RenderCursor, target: RenderCursor, progress: Float) -> RenderCursor {
         let clamped = min(max(progress, 0.0), 1.0)
         return RenderCursor(x: lerp(start.x, target.x, clamped), y: lerp(start.y, target.y, clamped), shape: target.shape, windowId: target.windowId)
     }
@@ -4207,7 +4083,7 @@ final class CoreTextMetalRenderer {
 
     /// Resolve the cursor position in the same coordinate system as the text renderer.
     /// Cursor authority lives in the active presented window surface. There is no legacy `FrameState` fallback because drawing a cursor from a different semantic source would recreate the #2999 split-brain presentation bug.
-    nonisolated static func resolveCursor(
+    package nonisolated static func resolveCursor(
         preparedSurfaces: [PreparedPresentedSurface],
         activeWindowId: UInt16? = nil,
         cellW: Float,
@@ -4260,7 +4136,7 @@ final class CoreTextMetalRenderer {
         return nil
     }
 
-    nonisolated static func resolveCursor(
+    package nonisolated static func resolveCursor(
         surfaces: [PresentedWindowSurface],
         activeWindowId: UInt16? = nil,
         cellW: Float,
@@ -4300,73 +4176,13 @@ final class CoreTextMetalRenderer {
         return nil
     }
 
-    #if MINGA_SNAPSHOT_RENDERER
-    nonisolated static func resolveCursor(
-        windowContents: [UInt16: GUIWindowContent],
-        gutters: [UInt16: Wire.WindowGutter],
-        activeWindowId: UInt16? = nil,
-        cellW: Float,
-        displayCellH: Float,
-        scale: Float,
-        gutterLeftMarginPx: Float,
-        gutterPaddingPx: Float
-    ) -> RenderCursor? {
-        for windowId in semanticCursorWindowIds(gutters, windowContents: windowContents, activeWindowId: activeWindowId) {
-            guard let content = windowContents[windowId] else { continue }
-            guard content.cursorVisible else { continue }
-
-            let gutter = gutters[windowId]
-            let textCol = content.paneGeometry?.textRect.col ?? gutter.map { UInt16(Int($0.contentCol) + Int($0.lineNumberWidth) + Int($0.signColWidth)) } ?? 0
-            let contentColOffset = Float(textCol) * cellW * scale + gutterLeftMarginPx + gutterPaddingPx
-            let hScrollPx = Float(content.scrollLeft) * cellW * scale
-            let cursorCol = resolvedSemanticCursorCol(content)
-            let x = contentColOffset + Float(cursorCol) * cellW * scale - hScrollPx
-            let textRow = content.paneGeometry?.textRect.row ?? gutter?.contentRow ?? 0
-            let y = viewportLocalRowY(
-                localRow: Int(content.cursorRow),
-                origin: Float(textRow) * displayCellH * scale,
-                cellHeight: displayCellH,
-                scale: scale
-            )
-            return RenderCursor(x: x, y: y, shape: content.cursorShape, windowId: windowId)
-        }
-        return nil
-    }
-
-    /// Returns active semantic cursor owners in deterministic priority order. The agent prompt uses a reserved window id and must win over the retained chat content when both are active during focus transitions.
-    nonisolated static func semanticCursorWindowIds(
-        _ gutters: [UInt16: Wire.WindowGutter],
-        windowContents: [UInt16: GUIWindowContent] = [:],
-        activeWindowId: UInt16? = nil
-    ) -> [UInt16] {
-        if let activeWindowId, windowContents[activeWindowId] != nil {
-            return [activeWindowId]
-        }
-
-        let activeGutterWindowIds = gutters.values
-            .filter(\.isActive)
-            .map(\.windowId)
-            .sorted { lhs, rhs in
-                let leftPriority = semanticCursorPriority(windowId: lhs)
-                let rightPriority = semanticCursorPriority(windowId: rhs)
-                if leftPriority == rightPriority { return lhs < rhs }
-                return leftPriority < rightPriority
-            }
-
-        if !activeGutterWindowIds.isEmpty { return activeGutterWindowIds }
-
-        return windowContents.keys.sorted()
-    }
-
-    #endif
-
-    nonisolated static func semanticCursorPriority(windowId: UInt16) -> Int {
+    package nonisolated static func semanticCursorPriority(windowId: UInt16) -> Int {
         windowId == 65_534 ? 0 : 1
     }
 
     /// Converts the semantic cursor column into the rendered column for the active cursor shape.
     /// Insert-mode beam cursors use the insertion point exactly. Normal-mode block cursors render over a character cell, so an end-of-line insertion point must draw over the final rendered character instead of the next empty cell.
-    nonisolated static func resolvedSemanticCursorCol(_ content: GUIWindowContent) -> UInt16 {
+    package nonisolated static func resolvedSemanticCursorCol(_ content: GUIWindowContent) -> UInt16 {
         guard content.cursorShape == .block else { return content.cursorCol }
         // The cursor row counts visible rows from the presentation origin; the lookup converts it to a store index.
         guard let row = content.row(atPresentationRow: Int(content.cursorRow))?.row else { return content.cursorCol }
@@ -4391,15 +4207,15 @@ final class CoreTextMetalRenderer {
         )
     }
 
-    struct SelectionSlice {
-        let type: GUISelectionType
-        let startRow: Int
-        let endRow: Int
+    package struct SelectionSlice {
+        package let type: GUISelectionType
+        package let startRow: Int
+        package let endRow: Int
         /// `nil` is a character selection continuing from outside the visible rows.
-        let startCol: UInt16?
-        let endCol: UInt16?
+        package let startCol: UInt16?
+        package let endCol: UInt16?
 
-        nonisolated init(type: GUISelectionType, startRow: Int, endRow: Int, startCol: UInt16?, endCol: UInt16?) {
+        package nonisolated init(type: GUISelectionType, startRow: Int, endRow: Int, startCol: UInt16?, endCol: UInt16?) {
             self.type = type
             self.startRow = startRow
             self.endRow = endRow
@@ -4407,7 +4223,7 @@ final class CoreTextMetalRenderer {
             self.endCol = endCol
         }
 
-        nonisolated init(_ selection: GUISelectionOverlay) {
+        package nonisolated init(_ selection: GUISelectionOverlay) {
             self.init(type: selection.type, startRow: Int(selection.startRow), endRow: Int(selection.endRow),
                       startCol: selection.startCol, endCol: selection.endCol)
         }
@@ -4416,7 +4232,7 @@ final class CoreTextMetalRenderer {
     /// Projects a resident selection, whose rows are store indices, onto the `visibleRows` rows from visible rank `visibleStart`.
     ///
     /// An end on a row a closed fold hides moves to the nearest row that shows inside the selection, and a character selection then continues across that row's edge. A selection that covers only hidden rows shows nothing.
-    nonisolated static func projectedSelection(
+    package nonisolated static func projectedSelection(
         _ selection: GUIResidentSelection?, hiddenRows: HiddenRowRanges, visibleStart: Int, visibleRows: Int
     ) -> SelectionSlice? {
         guard let selection, visibleRows > 0 else { return nil }
@@ -4515,7 +4331,7 @@ final class CoreTextMetalRenderer {
 // MARK: - Inline objects (#5297)
 
 /// The pointer on an inline object capsule: which object, and whether it is on the remove button in the icon slot.
-struct InlineObjectHover: Equatable, Sendable {
+package struct InlineObjectHover: Equatable, Sendable {
     let windowID: UInt16
     let objectID: UInt32
     let onRemove: Bool

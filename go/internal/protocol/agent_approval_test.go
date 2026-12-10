@@ -60,7 +60,7 @@ func TestDecodeApprovalRequiresVersion32IdentityBeforePreview(t *testing.T) {
 	body = append(body, string16("request:old")...)
 	body = append(body, 2, 0, 1)
 	body = append(body, string16("echo safe")...)
-	body = append(body, 0, 0, 0, 0, 0)
+	body = append(body, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 	message, ok := decodeAgentMessageBody(99, body)
 	if !ok || message.ID != 99 || message.ApprovalTarget != (AgentApprovalTarget{SessionID: "session:old", RequestID: "request:old", ToolCallID: "tool:old"}) || message.PreviewKind != 2 || len(message.PreviewLines) != 1 || message.PreviewLines[0] != "echo safe" || message.Result != "" {
 		t.Fatalf("approval identity/preview = %+v, ok=%t", message, ok)
@@ -100,10 +100,15 @@ func TestDecodeApprovalCarriesTheBEAMAuthoredOffer(t *testing.T) {
 		body = append(body, byte(action.Decision))
 		body = append(body, string16(action.Label)...)
 	}
+	body = append(body, string16("esc esc")...)
+	body = append(body, string16("answer with keys")...)
 
 	message, ok := decodeAgentMessageBody(1, body)
 	if !ok {
 		t.Fatalf("offer not decoded: %+v", message)
+	}
+	if message.ApprovalKeyHint != (generated.ComposerHint{Keys: "esc esc", Action: "answer with keys"}) {
+		t.Fatalf("key hint = %+v", message.ApprovalKeyHint)
 	}
 	if strings.Join(message.ApprovalAccessLines, "|") != "Network access|Why: read the PR" || message.ApprovalRuleText != "`gh pr` with network" {
 		t.Fatalf("access/rule = %q %q", message.ApprovalAccessLines, message.ApprovalRuleText)
@@ -123,7 +128,7 @@ func TestDecodeApprovalCarriesTheBEAMAuthoredOffer(t *testing.T) {
 	}
 
 	unknown := append([]byte(nil), body...)
-	unknown[len(unknown)-len(string16("Deny"))-1] = 7
+	unknown[len(unknown)-len(string16("answer with keys"))-len(string16("esc esc"))-len(string16("Deny"))-1] = 7
 	if _, ok := decodeAgentMessageBody(1, unknown); ok {
 		t.Fatal("accepted an action with an unknown decision byte")
 	}

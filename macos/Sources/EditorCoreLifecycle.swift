@@ -2,7 +2,7 @@ import Foundation
 
 /// Resolves process death, ordered protocol closure, and the application quit handshake for one connection.
 @MainActor
-final class EditorCoreLifecycle {
+package final class EditorCoreLifecycle {
     private enum State: Equatable {
         case connected
         case awaitingFirstFrame
@@ -13,7 +13,7 @@ final class EditorCoreLifecycle {
         case terminated
     }
 
-    enum FirstFrameDisposition {
+    package enum FirstFrameDisposition {
         case committed
         case recovered
         case ignored
@@ -31,7 +31,7 @@ final class EditorCoreLifecycle {
     private var deadlineToken: UInt64?
     private var nextDeadlineToken: UInt64 = 0
 
-    init(
+    package init(
         quitCoordinator: ApplicationQuitCoordinator,
         processManager: BEAMProcessManager?,
         closureTimeout: TimeInterval = 2,
@@ -51,8 +51,8 @@ final class EditorCoreLifecycle {
         self.terminateApplication = terminateApplication
     }
 
-    var isAwaitingFirstFrame: Bool { state == .awaitingFirstFrame }
-    var startupHasTimedOut: Bool {
+    package var isAwaitingFirstFrame: Bool { state == .awaitingFirstFrame }
+    package var startupHasTimedOut: Bool {
         state == .startupTimedOut || state == .awaitingProcessExitDuringStartup(timedOut: true)
     }
 
@@ -66,7 +66,7 @@ final class EditorCoreLifecycle {
     }
 
     /// Keeps the startup wait bounded even if the peer leaves both pipes open.
-    func waitForFirstFrame(onTimeout: @escaping @MainActor @Sendable () -> Void) {
+    package func waitForFirstFrame(onTimeout: @escaping @MainActor @Sendable () -> Void) {
         guard state == .connected else { return }
         state = .awaitingFirstFrame
         scheduleDeadline(after: startupTimeout) { lifecycle in
@@ -77,7 +77,7 @@ final class EditorCoreLifecycle {
     }
 
     /// Does not complete startup when a transport failure has already won the race.
-    func firstFrameDidCommit() -> FirstFrameDisposition {
+    package func firstFrameDidCommit() -> FirstFrameDisposition {
         switch state {
         case .awaitingFirstFrame, .startupTimedOut:
             let recovered = startupHasTimedOut
@@ -91,7 +91,7 @@ final class EditorCoreLifecycle {
     }
 
     /// Retires a startup connection before an explicit Quit or Retry.
-    func abandonStartup() {
+    package func abandonStartup() {
         guard isStarting else { return }
         quitCoordinator.startupDidFail()
         stop()
@@ -99,7 +99,7 @@ final class EditorCoreLifecycle {
     }
 
     /// Drains a final response even when the independent process callback arrived first.
-    func receive(_ response: ApplicationQuitResponse) {
+    package func receive(_ response: ApplicationQuitResponse) {
         guard state != .terminated else { return }
         if let disposition = quitCoordinator.receive(response) {
             finishCoreTermination(disposition)
@@ -107,13 +107,13 @@ final class EditorCoreLifecycle {
     }
 
     /// Stops neither final reader delivery nor a pending quit when a writer fails before EOF.
-    func transportDidFail(message: String) {
+    package func transportDidFail(message: String) {
         guard state != .terminated, state != .awaitingQuitConfirmation else { return }
         waitForProcessExit(message: message)
     }
 
     /// EOF follows final response delivery. Bundle mode also waits for owned process death; dev mode has no separate process observer.
-    func readerDidClose() {
+    package func readerDidClose() {
         guard state != .terminated else { return }
         if let disposition = quitCoordinator.transportDidDisconnect() {
             finishCoreTermination(disposition)
@@ -129,7 +129,7 @@ final class EditorCoreLifecycle {
     }
 
     /// Claims startup failures and pending quits before the process manager applies its restart policy.
-    func coreDidExit() -> Bool {
+    package func coreDidExit() -> Bool {
         guard state != .terminated else { return false }
         if isStarting {
             failStartup(message: "The editor core exited before the first frame.")
@@ -147,14 +147,14 @@ final class EditorCoreLifecycle {
     }
 
     /// Retires deadline callbacks and quit identity before the replacement starts delivering events.
-    func replaceConnection() {
+    package func replaceConnection() {
         deadlineToken = nil
         state = .connected
         quitCoordinator.replaceConnection()
     }
 
     /// Prevents queued deadlines or failures from reviving recovery during application termination.
-    func stop() {
+    package func stop() {
         deadlineToken = nil
         state = .terminated
     }

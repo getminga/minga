@@ -5,6 +5,7 @@
 /// regression where `FileHandle.write()` to a dead pipe raised an
 /// uncatchable ObjC `NSFileHandleOperationException`, zombifying the app.
 
+import MingaCore
 import Testing
 import Foundation
 

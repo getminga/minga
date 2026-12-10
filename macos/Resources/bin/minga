@@ -292,7 +292,7 @@ if [ "$first_command" = "mcp" ]; then
     fi
     mcp_args+=("$arg")
   done
-  exec "$mcp_bin" "${mcp_args[@]}"
+  exec "$mcp_bin" ${mcp_args[@]+"${mcp_args[@]}"}
 fi
 
 case "$first_command" in
@@ -319,7 +319,7 @@ if $force_standalone || $terminal_only; then
     fi
   done
 
-  exec "$standalone" "${standalone_args[@]}"
+  exec "$standalone" ${standalone_args[@]+"${standalone_args[@]}"}
 fi
 
 case "${1:-}" in

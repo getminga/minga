@@ -35,6 +35,9 @@ defmodule Minga.Keymap.Scope.Agent do
   # Special codepoints
   @enter 13
 
+  # What leaving the composer lets you do while an approval waits.
+  @approval_hint_action "answer with keys"
+
   # Group specs for each vim state.
   @insert_groups [:ctrl_agent_common, :newline_variants]
   @input_normal_groups [:ctrl_agent_common]
@@ -184,6 +187,19 @@ defmodule Minga.Keymap.Scope.Agent do
     if Keyword.get(opts, :remedy, false),
       do: remedy_key_hints(focus, Keyword.get(opts, :enter_sends, true)),
       else: send_key_hints(focus, opts)
+  end
+
+  @doc """
+  The hint an approval card shows while the composer has focus, as a `{keys, action}` pair: the keys that leave the composer so the card's own keys answer it.
+
+  The card's letter keys answer only once the composer has lost focus (`MingaEditor.Input.ToolApproval`), so a draft never turns into a decision. From Vim Insert, or another Vim mode such as Visual, `esc` returns to Normal and a second `esc` leaves the composer; from Normal, and in the CUA composer, one `esc` leaves it.
+
+  `closers` counts what sits above the composer and closes on its own `esc` first, keeping the composer focused: an open @-mention or slash completion popup, and a picker or Insert completion that holds the keys. An overlay that brings its own editing mode, such as `:` command completion, is counted by `focus` instead. Each adds a leading `esc`.
+  """
+  @spec approval_key_hint(composer_focus(), non_neg_integer()) :: {String.t(), String.t()}
+  def approval_key_hint(focus, closers \\ 0) when is_integer(closers) and closers >= 0 do
+    leave = if focus in [:normal, :cua], do: 1, else: 2
+    {Enum.map_join(1..(closers + leave), " ", fn _ -> "esc" end), @approval_hint_action}
   end
 
   # With Enter sending, ↩ in Insert runs the remedy as it does in Normal, and the chat shows that key.

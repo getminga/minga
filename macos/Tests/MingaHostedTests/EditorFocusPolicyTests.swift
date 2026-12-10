@@ -1,4 +1,5 @@
 import AppKit
+import MingaCore
 import MingaProtocol
 @testable import MingaUI
 import SwiftUI

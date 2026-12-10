@@ -18,15 +18,15 @@ import QuartzCore
 /// easing on a timer. The BEAM echo-marks the drag's own commits, so the committed anchor lands
 /// exactly on the target; easing a residual to zero would fight the authoritative-interrupt
 /// discriminator (an eased offset would diverge from `target - anchorTop` and look like a jump).
-struct ThumbDragSession {
+package struct ThumbDragSession {
     /// Committed scroll presentation observed for the dragged pane on a given frame.
-    struct Committed: Equatable {
-        let anchorTop: UInt32
-        let scrollSeq: UInt32
-        let contentEpoch: UInt32
-        let layoutGeneration: UInt32
+    package struct Committed: Equatable {
+        package let anchorTop: UInt32
+        package let scrollSeq: UInt32
+        package let contentEpoch: UInt32
+        package let layoutGeneration: UInt32
 
-        init(anchorTop: UInt32, scrollSeq: UInt32, contentEpoch: UInt32, layoutGeneration: UInt32) {
+        package init(anchorTop: UInt32, scrollSeq: UInt32, contentEpoch: UInt32, layoutGeneration: UInt32) {
             self.anchorTop = anchorTop
             self.scrollSeq = scrollSeq
             self.contentEpoch = contentEpoch
@@ -41,18 +41,18 @@ struct ThumbDragSession {
     }
 
     /// The per-frame decision the owner applies.
-    struct Outcome: Equatable {
+    package struct Outcome: Equatable {
         /// An absolute line or rank to send this frame (throttled), or nil.
-        var intent: UInt32?
+        package var intent: UInt32?
         /// Signed row offset to present (multiplied by row pitch by the owner).
-        var offsetLines: Int64
+        package var offsetLines: Int64
         /// The session is done: the owner drops it and zeroes the offset.
-        var finished: Bool
+        package var finished: Bool
         /// The owner should schedule another frame.
-        var needsRedraw: Bool
+        package var needsRedraw: Bool
     }
 
-    enum Phase: Equatable {
+    package enum Phase: Equatable {
         /// Button held; the user is driving the target.
         case dragging
         /// Released; the local offset drains as the committed anchor catches up to the target.
@@ -63,13 +63,13 @@ struct ThumbDragSession {
     /// deliberately generous; it only fires when a stranding path stalls the reconcile (a dropped
     /// final flush under backpressure / disconnect, a vanished presentation) so the gate cannot stay
     /// open forever after progress stops.
-    static let watchdogDeadline: CFTimeInterval = 0.5
+    package static let watchdogDeadline: CFTimeInterval = 0.5
 
-    let windowId: UInt16
-    private(set) var phase: Phase = .dragging
-    private(set) var targetLine: UInt32
-    private(set) var lastSentLine: UInt32?
-    private(set) var pendingLine: UInt32?
+    package let windowId: UInt16
+    package private(set) var phase: Phase = .dragging
+    package private(set) var targetLine: UInt32
+    package private(set) var lastSentLine: UInt32?
+    package private(set) var pendingLine: UInt32?
 
     private var baselineScrollSeq: UInt32 = 0
     private var baselineContentEpoch: UInt32 = 0
@@ -81,18 +81,18 @@ struct ThumbDragSession {
     /// While the button is held the drag owns scroll presentation: the owner ignores concurrent
     /// wheel input so the two do not fight over the offset. A post-release reconcile does not (the
     /// button is up, so a fresh wheel gesture supersedes it).
-    var ownsScrollInput: Bool { phase == .dragging }
+    package var ownsScrollInput: Bool { phase == .dragging }
 
     /// Begins a drag. The first intent is `targetLine`, pending until the owner flushes it (either
     /// immediately for a responsive click via `takeIntent`, or on the next frame via `advance`).
-    init(windowId: UInt16, targetLine: UInt32) {
+    package init(windowId: UInt16, targetLine: UInt32) {
         self.windowId = windowId
         self.targetLine = targetLine
         self.pendingLine = targetLine
     }
 
     /// Updates the drag target (mouse moved). No-op once reconciling.
-    mutating func updateTarget(_ line: UInt32) {
+    package mutating func updateTarget(_ line: UInt32) {
         guard phase == .dragging else { return }
         targetLine = line
         pendingLine = line
@@ -100,7 +100,7 @@ struct ThumbDragSession {
 
     /// Throttle flush: returns the pending target when it differs from the last sent, at most once
     /// per call, and records it as sent. Coalesces multiple updates per frame into one intent (AC4).
-    mutating func takeIntent() -> UInt32? {
+    package mutating func takeIntent() -> UInt32? {
         guard let pending = pendingLine, pending != lastSentLine else {
             pendingLine = nil
             return nil
@@ -112,7 +112,7 @@ struct ThumbDragSession {
 
     /// Releases the drag: flushes any un-sent final target, captures the authority baselines from
     /// the committed frame, and enters the reconcile phase. Returns the final intent to send, if any.
-    mutating func release(committed: Committed?, now: CFTimeInterval) -> UInt32? {
+    package mutating func release(committed: Committed?, now: CFTimeInterval) -> UInt32? {
         let intent = takeIntent()
         phase = .reconciling
         if let c = committed {
@@ -132,14 +132,14 @@ struct ThumbDragSession {
     /// the BEAM still commits it, then the owner drops the session. If the button is still held the
     /// remainder of the gesture degrades to the round-trip path (the owner sees no session). Used by
     /// mid-hold reset paths that must discard local presentation (Reduce Motion, window resign-key).
-    mutating func cancelWithFlush() -> UInt32? {
+    package mutating func cancelWithFlush() -> UInt32? {
         takeIntent()
     }
 
     /// Advances one frame. `buttonHeld` guards a lost mouseUp (button physically up, no event): a
     /// gesture stuck in `.dragging` with the button released is treated as a release this frame so
     /// the reconcile and watchdog can run.
-    mutating func advance(committed: Committed?, now: CFTimeInterval, buttonHeld: Bool) -> Outcome {
+    package mutating func advance(committed: Committed?, now: CFTimeInterval, buttonHeld: Bool) -> Outcome {
         if phase == .dragging {
             if !buttonHeld {
                 let intent = release(committed: committed, now: now)
@@ -188,7 +188,7 @@ struct ThumbDragSession {
     /// Whether the post-release reconcile has landed: the committed anchor reached the target
     /// (offset 0) or crossed it (sign flipped away from the release direction). The cross case
     /// guards against a frontend/BEAM clamp mismatch stranding a non-zero offset. Pure.
-    nonisolated static func reconciled(offsetLines: Int64, releaseSign: Int) -> Bool {
+    package nonisolated static func reconciled(offsetLines: Int64, releaseSign: Int) -> Bool {
         if offsetLines == 0 { return true }
         if releaseSign > 0 { return offsetLines < 0 }
         if releaseSign < 0 { return offsetLines > 0 }
@@ -203,7 +203,7 @@ struct ThumbDragSession {
     /// generation. Anything else — a `scrollSeq` bump (jump / cursor re-anchor), a content-epoch or
     /// layout-generation change (edit / resize / full refresh), or an anchor move away from the
     /// target is an out-of-band jump that must discard the local offset immediately. Pure.
-    nonisolated static func authoritativeInterrupt(
+    package nonisolated static func authoritativeInterrupt(
         baselineScrollSeq: UInt32, nextScrollSeq: UInt32,
         baselineContentEpoch: UInt32, nextContentEpoch: UInt32,
         baselineLayoutGeneration: UInt32, nextLayoutGeneration: UInt32,
@@ -224,7 +224,7 @@ struct ThumbDragSession {
 
     /// Whether the committed anchor stepped toward the target this frame (an echo commit landing).
     /// Used to keep the reconcile watchdog alive while the BEAM is still catching up. Pure.
-    nonisolated static func madeProgress(previousAnchorTop: UInt32, nextAnchorTop: UInt32, targetLine: UInt32) -> Bool {
+    package nonisolated static func madeProgress(previousAnchorTop: UInt32, nextAnchorTop: UInt32, targetLine: UInt32) -> Bool {
         let toTarget = Int64(targetLine) - Int64(previousAnchorTop)
         let step = Int64(nextAnchorTop) - Int64(previousAnchorTop)
         if step == 0 || toTarget == 0 { return false }
@@ -232,7 +232,7 @@ struct ThumbDragSession {
     }
 
     /// Whether the reconcile watchdog deadline has elapsed since the last progress. Pure.
-    nonisolated static func watchdogExpired(now: CFTimeInterval, lastProgress: CFTimeInterval, deadline: CFTimeInterval) -> Bool {
+    package nonisolated static func watchdogExpired(now: CFTimeInterval, lastProgress: CFTimeInterval, deadline: CFTimeInterval) -> Bool {
         now - lastProgress > deadline
     }
 }

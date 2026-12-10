@@ -1,3 +1,4 @@
+import MingaCore
 import AppKit
 import CoreText
 import Metal
@@ -113,7 +114,7 @@ struct AgentPromptPresentationTests {
         )
     }
 
-    private func commit(_ content: GUIWindowContent, dispatcher: CommandDispatcher, frame: UInt32 = 1, alongside source: GUIWindowContent? = nil, conversationRect: GUICellRect? = nil) throws -> CommittedEditorSnapshot {
+    private func commit(_ content: GUIWindowContent, dispatcher: CommandDispatcher, frame: UInt32 = 1, alongside source: GUIWindowContent? = nil, gutter: Wire.WindowGutter? = nil, conversationRect: GUICellRect? = nil) throws -> CommittedEditorSnapshot {
         dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
         if frame == 1 {
             dispatcher.dispatch(.guiTheme(slots: PreviewFixtures.themeSlots))
@@ -123,6 +124,7 @@ struct AgentPromptPresentationTests {
             dispatcher.dispatch(.guiWindowContent(data: source))
             dispatcher.dispatch(.guiTextPresentation(windowID: source.windowId, presentationID: 39))
         }
+        if let gutter { dispatcher.dispatch(.guiGutter(data: gutter)) }
         dispatcher.dispatch(.guiWindowContent(data: content))
         dispatcher.dispatch(.guiTextPresentation(windowID: 65534, presentationID: generation + UInt64(frame - 1)))
         dispatcher.dispatch(.guiAgentChat(
@@ -274,6 +276,56 @@ struct AgentPromptPresentationTests {
         #expect(gui.agentChatState.promptRowPitch == CGFloat(font.cellHeight) * 1.25)
     }
 
+
+    @Test("composer caret stays visible at column zero beside a pane with line numbers")
+    func caretVisibleBesideGutteredPane() async throws {
+        _ = NSApplication.shared
+        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        let dispatcher = CommandDispatcher(cols: 60, rows: 30, guiState: GUIState())
+        let source = try content(["source"], sourceRow: 0, windowID: 2)
+        let gutter = Wire.WindowGutter(
+            windowId: 2, contentRow: 0, contentCol: 0, contentHeight: 1, isActive: false,
+            contentWidth: 24, cursorLine: 0, lineNumberStyle: .absolute, lineNumberWidth: 0, signColWidth: 0,
+            // One entry is enough for the editor to add gutter spacing, and the widths still match the fixture pane.
+            entries: [Wire.GutterEntry(bufLine: 0, displayType: .normal, signType: .none)]
+        )
+        let snapshot = try commit(content([""]), dispatcher: dispatcher, alongside: source, gutter: gutter)
+        let waiter = PresentationWaiter()
+        var factories = offscreenNativeTestFactories()
+        factories.reportFailure = { waiter.fail($0) }
+        let renderer = try #require(makeOffscreenRenderer(factories: factories, fontManager: font))
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let queue = try #require(device.makeCommandQueue())
+        let pitch = CGFloat(font.cellHeight) * 1.25
+        let placement = AgentPromptPlacement(rect: CGRect(x: 50, y: 250, width: font.cellWidth * 24, height: pitch), maximumHeight: pitch * 8)
+
+        var images: [ReadbackImage] = []
+        for blinkVisible in [true, false] {
+            let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: 640, height: 480))
+            let drawable = ReadbackDrawable(texture: texture, drawableID: images.count + 1)
+            let outcome = await waiter.awaitOutcome {
+                renderer.render(snapshot: snapshot, fontManager: font, cursorBlinkVisible: blinkVisible,
+                    drawableProvider: { drawable }, viewportSize: CGSize(width: 640, height: 480), contentScale: 1,
+                    promptPlacement: placement,
+                    onInteractionPresented: { snapshot, _, _ in waiter.succeed(snapshot) })
+            }
+            guard case .presented = outcome else {
+                Issue.record("Composer frame did not reach the Metal surface: \(outcome)")
+                return
+            }
+            images.append(try #require(await OffscreenReadback.read(texture: texture, queue: queue)))
+        }
+
+        var caretPixels = 0
+        for y in 250..<Int(placement.rect.maxY) {
+            for x in 50..<54 {
+                let shown = images[0].pixel(x: x, y: y)
+                let hidden = images[1].pixel(x: x, y: y)
+                if abs(shown.r - hidden.r) + abs(shown.g - hidden.g) + abs(shown.b - hidden.b) > 0.1 { caretPixels += 1 }
+            }
+        }
+        #expect(caretPixels > 0, "The caret at column zero must be drawn inside the composer aperture")
+    }
 
     @Test("production Metal draws retained source panes through the aperture after a drawable shrink", arguments: [UInt16(2), UInt16(26)])
     func productionPlacementAndInput(sourceRow: UInt16) async throws {

@@ -19,19 +19,21 @@ import UniformTypeIdentifiers
 ///
 /// Only an object that appears while the composer was already showing the same presentation fades: a draft restored into the
 /// composer, or the first frame, shows its objects at once, and so does Reduce Motion.
-struct InlineObjectFade: Equatable {
+package struct InlineObjectFade: Equatable {
     static let duration: CFTimeInterval = 0.16
 
     private var known: Set<UInt32> = []
     private var knownPresentation: UInt64?
     private var starts: [UInt32: CFTimeInterval] = [:]
 
+    package init() {}
+
     /// Whether any object is still fading, so the view draws again on the next vsync.
-    var isAnimating: Bool { !starts.isEmpty }
+    package var isAnimating: Bool { !starts.isEmpty }
 
     /// Records the composer's objects in the frame about to draw and returns the opacity of each object still fading.
     /// `presentation` is the composer's text presentation, or nil when the composer is not showing.
-    mutating func opacities(objects: Set<UInt32>, presentation: UInt64?, now: CFTimeInterval, reduceMotion: Bool) -> [UInt32: Float] {
+    package mutating func opacities(objects: Set<UInt32>, presentation: UInt64?, now: CFTimeInterval, reduceMotion: Bool) -> [UInt32: Float] {
         if let presentation, presentation == knownPresentation, !reduceMotion {
             for object in objects.subtracting(known) { starts[object] = now }
         }
@@ -105,23 +107,23 @@ extension EditorNSView {
 
     // MARK: Drag destination
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    package override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         updateDrag(sender)
     }
 
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    package override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         updateDrag(sender)
     }
 
-    override func draggingExited(_ sender: NSDraggingInfo?) {
+    package override func draggingExited(_ sender: NSDraggingInfo?) {
         endDragFeedback()
     }
 
-    override func draggingEnded(_ sender: NSDraggingInfo) {
+    package override func draggingEnded(_ sender: NSDraggingInfo) {
         endDragFeedback()
     }
 
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    package override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let files = Self.draggedFiles(sender.draggingPasteboard)
         let zone = dropZone(at: convert(sender.draggingLocation, from: nil))
         endDragFeedback()
@@ -175,7 +177,7 @@ extension EditorNSView {
 
     /// For the storyboard: shows the feedback a drag of `files` gives over the middle of the composer or of the transcript,
     /// through the same hit test a real drag uses. Returns false when the conversation is not on screen.
-    func showStoryboardDrag(_ files: [DroppedFileCandidate], overComposer: Bool) -> Bool {
+    package func showStoryboardDrag(_ files: [DroppedFileCandidate], overComposer: Bool) -> Bool {
         guard let conversation = conversationFrame() else { return false }
         let point: CGPoint
         if overComposer {
@@ -347,7 +349,7 @@ extension EditorNSView {
     }
 
     /// The BEAM answered a drop: VoiceOver speaks the result, and a refusal the preview did not foresee flashes the outline once.
-    func dropDidFinish(_ result: DropResult) {
+    package func dropDidFinish(_ result: DropResult) {
         let acceptable = inlineObjectState.acceptableDrops.remove(result.dropID) != nil
         if acceptable, result.outcome == .refused {
             dispatcher.guiState.conversationDropState.flashRefusal()
@@ -546,7 +548,7 @@ final class EditorInlineObjectAccessibilityElement: NSAccessibilityElement {
     }
 
     /// Pressing the button opens the image, as a click on the capsule does.
-    override func accessibilityPerformPress() -> Bool {
+    package override func accessibilityPerformPress() -> Bool {
         let perform = perform
         Task { @MainActor in perform(.open) }
         return true

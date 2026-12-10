@@ -42,6 +42,7 @@ build_harness() {
   mkdir -p "$framework_dir"
   ln -sfn ../Release/MingaProtocol.framework "$framework_dir/MingaProtocol.framework"
   ln -sfn ../Release/MingaUI.framework "$framework_dir/MingaUI.framework"
+  ln -sfn ../Release/MingaCore.framework "$framework_dir/MingaCore.framework"
   swiftc -O \
     "$ROOT/macos/Sources/Protocol/RenderPerformanceGate.swift" \
     "$ROOT/macos/Tests/Performance/NativeCompare/main.swift" \

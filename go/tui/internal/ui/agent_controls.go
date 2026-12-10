@@ -201,8 +201,9 @@ func (m Model) renderAgentApprovalActions(message protocol.AgentChatMessage, wid
 	if !message.ApprovalTarget.Valid() || len(message.ApprovalActions) == 0 {
 		return []string{muted.Render("Approval unavailable")}
 	}
-	rows := approvalActionRows(message.ApprovalActions, width)
-	lines := make([]string, len(rows))
+	keyed := message.ApprovalKeyHint.Keys == ""
+	rows := approvalActionRows(message.ApprovalActions, width, keyed)
+	lines := make([]string, len(rows), len(rows)+1)
 	for rowIndex, row := range rows {
 		for index, placed := range row {
 			if index != 0 {
@@ -213,7 +214,18 @@ func (m Model) renderAgentApprovalActions(message protocol.AgentChatMessage, wid
 			lines[rowIndex] += rendered
 		}
 	}
+	if !keyed {
+		lines = append(lines, m.renderApprovalKeyHint(message.ApprovalKeyHint, background))
+	}
 	return lines
+}
+
+// renderApprovalKeyHint says how to reach the card's keys while the composer holds them, exactly as the BEAM wrote it:
+// the keys, then what they let you do ("esc esc answer with keys"). The card line cuts it to the card.
+func (m Model) renderApprovalKeyHint(hint generated.ComposerHint, background color.Color) string {
+	keys := lipgloss.NewStyle().Bold(true).Foreground(m.palette().AgentText()).Background(background)
+	muted := lipgloss.NewStyle().Foreground(m.palette().Muted()).Background(background)
+	return keys.Render(sanitizeTerminalText(hint.Keys)) + muted.Render(" "+sanitizeTerminalText(hint.Action))
 }
 
 // placedApprovalAction is one control as drawn: its decision and its label, already fitted to the row.
@@ -222,14 +234,18 @@ type placedApprovalAction struct {
 	label    string
 }
 
-// approvalActionRows lays the card's BEAM-authored actions out in their order, as "[key] label",
-// filling each row before starting the next. A label wider than the card is cut to fit a row of its own.
-func approvalActionRows(actions []protocol.AgentApprovalAction, width int) [][]placedApprovalAction {
+// approvalActionRows lays the card's BEAM-authored actions out in their order, filling each row before
+// starting the next. Each is drawn as "[key] label" while its key answers the card (keyed), and as its label
+// alone while the composer holds the keys. A label wider than the card is cut to fit a row of its own.
+func approvalActionRows(actions []protocol.AgentApprovalAction, width int, keyed bool) [][]placedApprovalAction {
 	width = max(width, 3)
 	var rows [][]placedApprovalAction
 	used := 0
 	for _, action := range actions {
-		label := "[" + action.Key + "] " + sanitizeTerminalText(action.Label)
+		label := sanitizeTerminalText(action.Label)
+		if keyed {
+			label = "[" + action.Key + "] " + label
+		}
 		if lipgloss.Width(label) > width {
 			label = ansi.Truncate(label, width, "…")
 		}

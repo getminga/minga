@@ -3,6 +3,8 @@
 \*
 \* Four parties exchange frames and statuses over three lossless FIFO channels. The Editor produces render intents (a counter here, because only the latest intent matters to the protocol). The renderer (MingaEditor.Renderer.Server) owns the frame credit, the recovery generation, the acknowledged base and the next frame_seq. The frontend manager (MingaEditor.Frontend.Manager) admits frames into the Port with back-pressure and filters acknowledgements against its admission and acknowledgement watermarks. The frontend (the macOS CommandDispatcher or the shared Go frame.State used by the TUI) stages, validates and commits each frame, then reports it applied or rejected.
 \*
+\* The Rust frontend is modelled before it is built (#5401), so its code is written against a design TLC has already checked. It is a third frontend kind, "rust", whose steps between the pipe and the committed model are separate actions: a reader thread, a one-slot handoff, the apply and the acknowledgement on the main loop, and a writer thread. checks/rust-client.cfg checks it. Its rows in the table below name planned functions, not paths; the pull request that builds the state crate replaces each "planned" name with the real path and adds the files to sources.txt.
+\*
 \* toF carries frames from the manager to the frontend (the Port pipe). fToM carries frontend events to the manager. mToR carries what the manager broadcasts, which the Editor forwards to the renderer in order, so those two hops collapse into one FIFO.
 \*
 \* Action to code map. BEAM paths are under lib/minga_editor/; sources.txt lists every file named here.
@@ -25,6 +27,12 @@
 \*   RendererRestart: supervisor.ex (rest_for_one); renderer/server.ex init/1; frontend/manager.ex handle_call(:reserve_recovery_context, _, _), and handle_call({:subscribe, _}, _, _) replaying ready to the new Editor
 \*   FreshConnection: frontend/manager.ex init/1 and terminate_transport_*; macos/Sources/Renderer/CommandDispatcher.swift replaceConnection(with:); macos/Sources/MingaApp.swift connectProtocol; a new Go TUI process starts from zero
 \*   MacManagerRestartAction: supervisor.ex restarts the manager, renderer and Editor; in connected mode the macOS process keeps its pipes and its committed watermarks
+\*   ClientRead (planned): minga_gtk::port::handoff::Slot::acquire blocks the reader until it owns the slot, before each read; minga_gtk::port::reader::read_transaction then reads one whole transaction on the reader thread; minga_wire::decode_transaction decodes it into an immutable frame before anything reaches the main loop
+\*   ClientHandoff (planned): minga_gtk::port::handoff::Slot::offer puts the frame in the slot the reader already owns; the slot is released to the reader only when the main loop's handler for the frame returns
+\*   ClientApply (planned): minga_gtk::port::handoff::Slot::take on the main loop; minga_model::frame::validate checks the whole transaction against the committed model (Outcome and ContentValid here; a keyframe starts from empty retained state); minga_model::Model::publish installs the result in one swap (Publish here). ClientApply("reject") and ClientApply("refmiss") are the decode failure and the missing retained window that validate reports
+\*   ClientAcknowledge (planned): minga_model::frame::status builds frame_applied, frame_rejected or window_ref_miss from the result of the apply; minga_gtk::port::writer::Outbox::push queues it after publish returns and before the frame's effects run
+\*   ClientWrite (planned): minga_gtk::port::writer::run, the writer thread's loop
+\*   FreshConnection for the Rust client (planned): the process exits on stdin EOF or a failed write and the manager starts a new one. minga_gtk::port::Connection::open builds the one value that owns the reader thread, the slot and the writer queue of a connection generation; minga_model::Model::new starts with empty retained state; ready is the first message queued
 \*   DuplicateReady: a deliberate over-approximation with no code path today. macos/Sources/Views/Editor/EditorNSView.swift sends ready from setFrameSize and announceReadyIfLaidOut, but both check readySent, which only invalidateConnection resets. The model lets a second ready arrive anyway so a future change that sends one is already covered.
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -38,8 +46,12 @@ CONSTANTS
     RendererReservesContext,  \* FALSE reintroduces #3274
     RequestsCorrelated,       \* FALSE reintroduces #3278
     KeyframeStartsEmpty,      \* FALSE reintroduces #3886
-    SlowReaderIsBackPressure, \* TRUE is the back-pressure rule of #4695
-    MacManagerRestart         \* TRUE lets a connected-mode manager restart
+    SlowReaderIsBackPressure, \* TRUE is the back-pressure rule of #4695, today's design; FALSE is the old rule (#4666)
+    MacManagerRestart,        \* TRUE lets a connected-mode manager restart
+    SlotPolicy,               \* how the Rust reader treats a full slot: "admit" (the design: it never is, because the reader takes the slot before it reads), "read-ahead" (a bug) or "drop-newest" (a bug)
+    AckAfterPublish,          \* FALSE makes the Rust client acknowledge at the handoff, before the main loop publishes (a bug)
+    ConnectionOwned,          \* FALSE lets the Rust reader, slot and writer of an old connection deliver into the new one (a bug)
+    RejectPublishesNothing    \* FALSE lets the Rust client record a rejected frame's frame_seq as committed (a bug)
 
 VARIABLES
     \* Editor and environment
@@ -50,18 +62,21 @@ VARIABLES
     mReady, mMinAck, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl, mCtl, pipeOpen,
     \* Frontend
     feKind, fHas, fGen, fSeq, fIid, fResync, fResyncGen,
+    \* Rust client: the reader's decoded frame, the one-slot handoff, the status the main loop owes, and the writer's queue
+    cHeld, cSlot, cAck, cOut,
     \* Channels
     toF, fToM, mToR,
     \* Ghost state that only the properties read
-    lastWritten, rewound, wrongBase, ackMismatch, stallResets
+    lastWritten, rewound, wrongBase, ackMismatch, stallResets, lastRead
 
 editor   == <<nextIntent, faults, stallTime>>
 renderer == <<rGen, rBase, rBaseIid, rNext, rCredit, rAttempt, rLease, rSucc>>
 manager  == <<mReady, mMinAck, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl, mCtl, pipeOpen>>
 frontend == <<feKind, fHas, fGen, fSeq, fIid, fResync, fResyncGen>>
+client   == <<cHeld, cSlot, cAck, cOut>>
 channels == <<toF, fToM, mToR>>
-ghosts   == <<lastWritten, rewound, wrongBase, ackMismatch, stallResets>>
-vars == <<editor, renderer, manager, frontend, channels, ghosts>>
+ghosts   == <<lastWritten, rewound, wrongBase, ackMismatch, stallResets, lastRead>>
+vars == <<editor, renderer, manager, frontend, client, channels, ghosts>>
 
 Max(a, b) == IF a > b THEN a ELSE b
 
@@ -76,6 +91,7 @@ Rejected(g, s, l)    == [t |-> "rejected", g |-> g, s |-> s, last |-> l]
 RefMiss(g, s, l)     == [t |-> "refmiss", g |-> g, s |-> s, last |-> l]
 RequestKf(g, l)      == [t |-> "reqkf", g |-> g, s |-> 0, last |-> l]
 Ready                == [t |-> "ready", g |-> 0, s |-> 0, last |-> 0]
+NoStatus             == [t |-> "none", g |-> 0, s |-> 0, last |-> 0]
 
 \* Whether an intent's windows have the second kind (buffer vs review).
 Shape(i) == Cardinality({j \in ShapeChanges : j <= i}) % 2
@@ -169,8 +185,11 @@ Init ==
     /\ feKind \in Frontends
     /\ fHas = FALSE /\ fGen = 0 /\ fSeq = 0 /\ fIid = 0
     /\ fResync = FALSE /\ fResyncGen = 0
-    /\ toF = <<>> /\ fToM = <<Ready>> /\ mToR = <<>>
-    /\ lastWritten = NoFrame
+    \* The Rust client's ready is queued for its writer thread like every other outbound message.
+    /\ cHeld = NoFrame /\ cSlot = NoFrame /\ cAck = NoStatus
+    /\ cOut = IF feKind = "rust" THEN <<Ready>> ELSE <<>>
+    /\ toF = <<>> /\ fToM = (IF feKind = "rust" THEN <<>> ELSE <<Ready>>) /\ mToR = <<>>
+    /\ lastWritten = NoFrame /\ lastRead = NoFrame
     /\ rewound = FALSE /\ wrongBase = FALSE /\ ackMismatch = FALSE /\ stallResets = 0
 
 -----------------------------------------------------------------------------
@@ -186,7 +205,7 @@ NewIntent ==
                /\ UNCHANGED rSucc
           ELSE /\ rSucc' = [iid |-> nextIntent + 1, seq |-> rNext]
                /\ UNCHANGED <<rCredit, rAttempt>>
-    /\ UNCHANGED <<faults, stallTime, rGen, rBase, rBaseIid, rLease, manager, frontend, channels, ghosts>>
+    /\ UNCHANGED <<faults, stallTime, rGen, rBase, rBaseIid, rLease, manager, frontend, client, channels, ghosts>>
 
 -----------------------------------------------------------------------------
 (* Renderer *)
@@ -208,7 +227,7 @@ RendererRender ==
                                             /\ UNCHANGED <<mReady, mMinAck, mAdmG, mAdmS, mAppG, mAppS, mRepl, mCtl, pipeOpen>>
                        [] OTHER          -> /\ mRepl' = f
                                             /\ UNCHANGED <<mReady, mMinAck, mAdmG, mAdmS, mAppG, mAppS, mCur, mCtl, pipeOpen>>
-    /\ UNCHANGED <<editor, rGen, rBase, rBaseIid, rNext, frontend, channels, ghosts>>
+    /\ UNCHANGED <<editor, rGen, rBase, rBaseIid, rNext, frontend, client, channels, ghosts>>
 
 \* Whether the status for the outstanding lease can still reach the renderer.
 LeaseFrame(f) == f.g = rLease.g /\ f.s = rLease.s
@@ -218,6 +237,9 @@ AckCanArrive ==
     \/ \E i \in 1..Len(toF) : LeaseFrame(toF[i])
     \/ \E i \in 1..Len(fToM) : LeaseStatus(fToM[i])
     \/ \E i \in 1..Len(mToR) : LeaseStatus(mToR[i])
+    \* Inside the Rust client: decoded, waiting in the slot, owed by the main loop, or queued for the writer.
+    \/ LeaseFrame(cHeld) \/ LeaseFrame(cSlot) \/ LeaseStatus(cAck)
+    \/ \E i \in 1..Len(cOut) : LeaseStatus(cOut[i])
 
 \* The acknowledgement timer fires when no status can come ("justified"), when a stall lasts long enough ("stall", one tick of the stall), or early because the BEAM was slow, which is a fault ("spurious").
 Timeout(kind) ==
@@ -229,7 +251,7 @@ Timeout(kind) ==
                                   /\ faults < MaxFaults /\ faults' = faults + 1
                                   /\ UNCHANGED stallTime
     /\ RecoverLease
-    /\ UNCHANGED <<nextIntent, frontend, channels, ghosts>>
+    /\ UNCHANGED <<nextIntent, frontend, client, channels, ghosts>>
 
 \* Whether a status is about the renderer's outstanding work.
 Current(m) ==
@@ -287,7 +309,7 @@ RendererReceive ==
                    [] m.t = "reqkf"    -> RecvRequest(m)
                    [] m.t = "ready"    -> ResetConnection
               /\ UNCHANGED ackMismatch
-    /\ UNCHANGED <<editor, frontend, toF, fToM, lastWritten, rewound, wrongBase, stallResets>>
+    /\ UNCHANGED <<editor, frontend, client, toF, fToM, lastWritten, rewound, wrongBase, stallResets, lastRead>>
 
 -----------------------------------------------------------------------------
 (* Frontend manager *)
@@ -315,8 +337,8 @@ ManagerWrite ==
                      ELSE /\ mCur' = mRepl
                           /\ mRepl' = NoFrame
                           /\ UNCHANGED <<mMinAck, mToR>>
-    /\ UNCHANGED <<editor, renderer, mReady, mAppG, mAppS, pipeOpen, frontend, fToM,
-                   wrongBase, ackMismatch, stallResets>>
+    /\ UNCHANGED <<editor, renderer, mReady, mAppG, mAppS, pipeOpen, frontend, client, fToM,
+                   wrongBase, ackMismatch, stallResets, lastRead>>
 
 ManagerReceive ==
     /\ fToM # <<>>
@@ -336,7 +358,7 @@ ManagerReceive ==
                  /\ mToR' = Append(mToR, m)
                  /\ UNCHANGED <<mAppG, mAppS, mReady>>
     /\ UNCHANGED <<editor, renderer, mMinAck, mAdmG, mAdmS, mCur, mRepl, mCtl, pipeOpen,
-                   frontend, toF, ghosts>>
+                   frontend, client, toF, ghosts>>
 
 -----------------------------------------------------------------------------
 (* Frontend *)
@@ -347,37 +369,50 @@ ContentValid(f) ==
     \/ ~fHas
     \/ f.b = 0 /\ KeyframeStartsEmpty
 
-\* Swift drops a frame from an older generation without a status, and rejects a non-increasing frame_seq. The Go TUI drops the same frames but has no sequence check. Both reject a delta whose base is not the committed frame.
+\* Swift drops a frame from an older generation without a status, and rejects a non-increasing frame_seq. The Go TUI drops the same frames but has no sequence check. Both reject a delta whose base is not the committed frame. The Rust client follows Swift.
 Outcome(f) ==
     CASE fHas /\ f.g < fGen -> "drop"
-      [] feKind = "macos" /\ fHas /\ f.s <= fSeq -> "reject"
+      [] feKind \in {"macos", "rust"} /\ fHas /\ f.s <= fSeq -> "reject"
       [] f.b # 0 /\ ~(fHas /\ f.b = fSeq) -> "reject"
       [] ~ContentValid(f) -> "reject"
       [] OTHER -> "apply"
 
-Apply(f) ==
+\* Publishing replaces the whole committed frame in one step. A rejection leaves the committed frame as it was.
+Publish(f) ==
     /\ fHas' = TRUE /\ fGen' = f.g /\ fSeq' = f.s /\ fIid' = f.iid
     /\ fResync' = (fResync /\ f.b # 0)
     /\ wrongBase' = (wrongBase \/ (f.b # 0 /\ f.biid # fIid))
-    /\ fToM' = Append(fToM, Applied(f.g, f.s, f.iid))
     /\ UNCHANGED <<feKind, fResyncGen>>
 
-Reject(f) ==
+MarkRejected(f) ==
     /\ fResync' = TRUE /\ fResyncGen' = f.g
-    /\ fToM' = Append(fToM, Rejected(f.g, f.s, fSeq))
     /\ UNCHANGED <<feKind, fHas, fGen, fSeq, fIid, wrongBase>>
 
+\* A Rust client that installs part of a frame before it has validated all of it: a rejected frame still moves the committed frame_seq.
+RustMarkRejected(f) ==
+    IF RejectPublishesNothing
+       THEN MarkRejected(f)
+       ELSE /\ fResync' = TRUE /\ fResyncGen' = f.g /\ fSeq' = f.s
+            /\ UNCHANGED <<feKind, fHas, fGen, fIid, wrongBase>>
+
+\* The macOS and Go frontends report the status in the same step.
+Apply(f) == Publish(f) /\ fToM' = Append(fToM, Applied(f.g, f.s, f.iid))
+
+Reject(f) == MarkRejected(f) /\ fToM' = Append(fToM, Rejected(f.g, f.s, fSeq))
+
 FrontendReceive ==
+    /\ feKind # "rust"
     /\ toF # <<>>
     /\ toF' = Tail(toF)
     /\ LET f == Head(toF) IN
          CASE Outcome(f) = "drop" -> UNCHANGED <<frontend, fToM, wrongBase>>
            [] Outcome(f) = "reject" -> Reject(f)
            [] Outcome(f) = "apply" -> Apply(f)
-    /\ UNCHANGED <<editor, renderer, manager, mToR, lastWritten, rewound, ackMismatch, stallResets>>
+    /\ UNCHANGED <<editor, renderer, manager, client, mToR, lastWritten, rewound, ackMismatch, stallResets, lastRead>>
 
 \* A frame that would apply fails for another reason: a decode failure (a retryable rejection) or a missing retained window (window_ref_miss).
 FrontendFault ==
+    /\ feKind # "rust"
     /\ faults < MaxFaults /\ faults' = faults + 1
     /\ toF # <<>>
     /\ toF' = Tail(toF)
@@ -387,7 +422,7 @@ FrontendFault ==
             \/ /\ f.b # 0
                /\ fToM' = Append(fToM, RefMiss(f.g, f.s, fSeq))
                /\ UNCHANGED <<frontend, wrongBase>>
-    /\ UNCHANGED <<nextIntent, stallTime, renderer, manager, mToR, lastWritten, rewound, ackMismatch, stallResets>>
+    /\ UNCHANGED <<nextIntent, stallTime, renderer, manager, client, mToR, lastWritten, rewound, ackMismatch, stallResets, lastRead>>
 
 \* The user presses retry on the macOS resync overlay.
 FrontendManualRetry ==
@@ -395,7 +430,79 @@ FrontendManualRetry ==
     /\ faults < MaxFaults /\ faults' = faults + 1
     /\ fResync
     /\ fToM' = Append(fToM, RequestKf(fResyncGen, fSeq))
-    /\ UNCHANGED <<nextIntent, stallTime, renderer, manager, frontend, toF, mToR, ghosts>>
+    /\ UNCHANGED <<nextIntent, stallTime, renderer, manager, frontend, client, toF, mToR, ghosts>>
+
+-----------------------------------------------------------------------------
+(* Rust client *)
+
+\* The Rust frontend takes five steps where the other frontends take one. Its reader thread decodes a whole transaction into an immutable frame (ClientRead) and puts it in a slot that holds one unread frame (ClientHandoff). Its main loop takes the frame, validates the whole transaction and publishes it in one swap (ClientApply), then queues the status (ClientAcknowledge). Its writer thread writes queued messages in order (ClientWrite). The unit that crosses the slot is a whole transaction, from begin_frame to commit_frame.
+
+\* The reader owns the slot before it reads, as the macOS reader does (#2824, #3466). It gets the slot back only when the main loop has taken the frame and finished handling it, so at most one decoded frame exists at a time, nothing is ever replaced, and a main loop that is behind shows up to the BEAM as a pipe that is not being read. findings/rust-slot-replace-or-wait.md records why. The two bug policies drop this rule: "read-ahead" reads while the slot is in use and then waits with its frame, and "drop-newest" reads and then throws its frame away.
+ReaderAdmitted == cSlot = NoFrame /\ cAck = NoStatus
+
+ClientRead ==
+    /\ feKind = "rust"
+    /\ toF # <<>> /\ cHeld = NoFrame
+    /\ SlotPolicy = "admit" => ReaderAdmitted
+    /\ toF' = Tail(toF)
+    /\ cHeld' = Head(toF)
+    /\ lastRead' = Head(toF)
+    /\ UNCHANGED <<editor, renderer, manager, frontend, cSlot, cAck, cOut, fToM, mToR,
+                   lastWritten, rewound, wrongBase, ackMismatch, stallResets>>
+
+\* The reader puts its frame in the empty slot. A full slot must never cost the frame the reader holds, which is the newest. With AckAfterPublish = FALSE the reader reports the frame applied here, before the main loop has seen it.
+ClientHandoff ==
+    /\ feKind = "rust"
+    /\ cHeld # NoFrame
+    /\ cHeld' = NoFrame
+    /\ \/ /\ cSlot = NoFrame
+          /\ cSlot' = cHeld
+          /\ cOut' = IF AckAfterPublish THEN cOut ELSE Append(cOut, Applied(cHeld.g, cHeld.s, cHeld.iid))
+       \/ /\ cSlot # NoFrame /\ SlotPolicy = "drop-newest"
+          /\ UNCHANGED <<cSlot, cOut>>
+    /\ UNCHANGED <<editor, renderer, manager, frontend, cAck, channels, ghosts>>
+
+\* The main loop takes the unread frame and decides it whole: publish it, reject it, or drop it. It takes no second frame until the status for this one is queued (cAck is empty again), which is the rule that a nested main loop never applies a frame inside another apply (#3466). A fault is a frame that would apply but fails to decode or misses a retained window.
+ClientApply(fault) ==
+    /\ feKind = "rust"
+    /\ cSlot # NoFrame /\ cAck = NoStatus
+    /\ cSlot' = NoFrame
+    /\ lastRead' = IF lastRead = cSlot THEN NoFrame ELSE lastRead
+    /\ LET f == cSlot IN
+         CASE fault = "none" ->
+                 /\ UNCHANGED faults
+                 /\ (CASE Outcome(f) = "drop" -> UNCHANGED <<frontend, wrongBase, cAck>>
+                       [] Outcome(f) = "reject" -> RustMarkRejected(f) /\ cAck' = Rejected(f.g, f.s, fSeq)
+                       [] Outcome(f) = "apply" ->
+                             /\ Publish(f)
+                             /\ cAck' = IF AckAfterPublish THEN Applied(f.g, f.s, f.iid) ELSE NoStatus)
+           [] fault = "reject" ->
+                 /\ faults < MaxFaults /\ faults' = faults + 1
+                 /\ Outcome(f) = "apply"
+                 /\ RustMarkRejected(f) /\ cAck' = Rejected(f.g, f.s, fSeq)
+           [] fault = "refmiss" ->
+                 /\ faults < MaxFaults /\ faults' = faults + 1
+                 /\ Outcome(f) = "apply" /\ f.b # 0
+                 /\ cAck' = RefMiss(f.g, f.s, fSeq)
+                 /\ UNCHANGED <<frontend, wrongBase>>
+    /\ UNCHANGED <<nextIntent, stallTime, renderer, manager, cHeld, cOut, channels,
+                   lastWritten, rewound, ackMismatch, stallResets>>
+
+\* The status is queued after the committed model is installed, and before anything is drawn. Effects of the frame run after this step.
+ClientAcknowledge ==
+    /\ feKind = "rust"
+    /\ cAck # NoStatus
+    /\ cOut' = Append(cOut, cAck)
+    /\ cAck' = NoStatus
+    /\ UNCHANGED <<editor, renderer, manager, frontend, cHeld, cSlot, channels, ghosts>>
+
+\* The writer thread writes the oldest queued message. Nothing queued is dropped or reordered, and the main loop never waits for the pipe.
+ClientWrite ==
+    /\ feKind = "rust"
+    /\ cOut # <<>>
+    /\ fToM' = Append(fToM, Head(cOut))
+    /\ cOut' = Tail(cOut)
+    /\ UNCHANGED <<editor, renderer, manager, frontend, cHeld, cSlot, cAck, toF, mToR, ghosts>>
 
 -----------------------------------------------------------------------------
 (* Crashes, reconnects and back-pressure *)
@@ -410,9 +517,9 @@ RendererRestart ==
           ELSE /\ RendererInit(1, 1)
                /\ UNCHANGED manager
     /\ mToR' = IF mReady THEN <<Ready>> ELSE <<>>
-    /\ UNCHANGED <<nextIntent, stallTime, frontend, toF, fToM, ghosts>>
+    /\ UNCHANGED <<nextIntent, stallTime, frontend, client, toF, fToM, ghosts>>
 
-\* Everything on the BEAM side starts again against a frontend that starts again from zero and sends ready.
+\* Everything on the BEAM side starts again against a frontend that starts again from zero and sends ready. For the Rust client this is a new connection generation: the process exits when its transport ends and the manager starts a new one, with empty retained state and ready as the first message queued for its writer. The reader, the slot and the writer queue belong to one connection, so whatever the old ones hold dies with it (findings/rust-connection-lifetime.md). With ConnectionOwned = FALSE they outlive it, and the old connection's frame and statuses are delivered into the new one.
 FreshConnectionState ==
     /\ RendererInit(1, 1)
     /\ mReady' = FALSE /\ mMinAck' = 1
@@ -420,12 +527,18 @@ FreshConnectionState ==
     /\ mCur' = NoFrame /\ mRepl' = NoFrame /\ mCtl' = FALSE /\ pipeOpen' = TRUE
     /\ fHas' = FALSE /\ fGen' = 0 /\ fSeq' = 0 /\ fIid' = 0
     /\ fResync' = FALSE /\ fResyncGen' = 0
-    /\ toF' = <<>> /\ fToM' = <<Ready>> /\ mToR' = <<>>
-    /\ lastWritten' = NoFrame
+    /\ toF' = <<>> /\ mToR' = <<>>
+    /\ IF feKind = "rust"
+          THEN /\ fToM' = <<>>
+               /\ IF ConnectionOwned
+                     THEN cHeld' = NoFrame /\ cSlot' = NoFrame /\ cAck' = NoStatus /\ cOut' = <<Ready>>
+                     ELSE UNCHANGED <<cHeld, cSlot, cAck>> /\ cOut' = Append(cOut, Ready)
+          ELSE fToM' = <<Ready>> /\ UNCHANGED client
+    /\ lastWritten' = NoFrame /\ lastRead' = NoFrame
     /\ stallTime' = 0
     /\ UNCHANGED <<nextIntent, feKind, rewound, wrongBase, ackMismatch>>
 
-\* The 50 ms unwritable budget runs out while the reader is behind. Today a retained control ends the transport, which restarts the connection. Under #4695 controls keep waiting, and only a frame-only stall asks for recovery.
+\* The 50 ms unwritable budget runs out while the reader is behind. Since #4695 controls keep waiting, and only a frame-only stall asks for recovery. Controls still wait only until the 10 s unresponsive limit (output_unresponsive_ms); that cutoff is modelled as an ordinary fault through FreshConnection, not here. Under the old rule (#4666) a retained control ended the transport, which restarted the connection.
 OutputBudgetExpires ==
     /\ ~pipeOpen /\ stallTime > 0
     /\ IF mCtl
@@ -440,7 +553,7 @@ OutputBudgetExpires ==
                /\ mToR' = Append(mToR, RequestKf(mCur.g, mAppS))
                /\ stallTime' = stallTime - 1
                /\ UNCHANGED <<nextIntent, faults, renderer, mReady, mAdmG, mAdmS, mAppG, mAppS, mCtl, pipeOpen,
-                              frontend, toF, fToM, ghosts>>
+                              frontend, client, toF, fToM, ghosts>>
 
 \* The Go TUI's manager restarts with the renderer and Editor (spawn mode, a new TUI process), or the whole BEAM restarts while macOS survives.
 FreshConnection ==
@@ -449,23 +562,25 @@ FreshConnection ==
     /\ faults' = faults + 1
     /\ UNCHANGED stallResets
 
-\* The manager, renderer and Editor restart in connected mode. The macOS process keeps the same pipes, its committed watermarks and its frames in flight, and it does not send ready again.
+\* The manager, renderer and Editor restart in connected mode. The macOS process keeps the same pipes, its committed watermarks and its frames in flight, and it does not send ready again. A Rust client that kept its pipes across the restart would be in the same position.
 MacManagerRestartAction ==
-    /\ MacManagerRestart /\ feKind = "macos"
+    /\ MacManagerRestart /\ feKind \in {"macos", "rust"}
     /\ faults < MaxFaults /\ faults' = faults + 1
     /\ RendererInit(1, 1)
     /\ mReady' = FALSE /\ mMinAck' = 1
     /\ mAdmG' = 0 /\ mAdmS' = 0 /\ mAppG' = 0 /\ mAppS' = 0
     /\ mCur' = NoFrame /\ mRepl' = NoFrame /\ mCtl' = FALSE
     /\ mToR' = <<>>
-    /\ UNCHANGED <<nextIntent, stallTime, pipeOpen, frontend, toF, fToM, ghosts>>
+    /\ UNCHANGED <<nextIntent, stallTime, pipeOpen, frontend, client, toF, fToM, ghosts>>
 
-\* A second ready on the same macOS connection. Today's code cannot send one (EditorNSView's readySent guard); this is a deliberate over-approximation.
+\* A second ready on the same macOS or Rust connection. Today's macOS code cannot send one (EditorNSView's readySent guard), and the Rust client is planned to send one per connection; this is a deliberate over-approximation.
 DuplicateReady ==
-    /\ feKind = "macos"
+    /\ feKind \in {"macos", "rust"}
     /\ faults < MaxFaults /\ faults' = faults + 1
-    /\ fToM' = Append(fToM, Ready)
-    /\ UNCHANGED <<nextIntent, stallTime, renderer, manager, frontend, toF, mToR, ghosts>>
+    /\ IF feKind = "rust"
+          THEN cOut' = Append(cOut, Ready) /\ UNCHANGED fToM
+          ELSE fToM' = Append(fToM, Ready) /\ UNCHANGED cOut
+    /\ UNCHANGED <<nextIntent, stallTime, renderer, manager, frontend, cHeld, cSlot, cAck, toF, mToR, ghosts>>
 
 \* The frontend falls behind reading, so the pipe stops taking writes.
 StallBegins ==
@@ -474,21 +589,21 @@ StallBegins ==
     /\ pipeOpen' = FALSE
     /\ stallTime' = StallTicks
     /\ UNCHANGED <<nextIntent, renderer, mReady, mMinAck, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl, mCtl,
-                   frontend, channels, ghosts>>
+                   frontend, client, channels, ghosts>>
 
 PipeDrains ==
     /\ ~pipeOpen
     /\ pipeOpen' = TRUE
     /\ stallTime' = 0
     /\ UNCHANGED <<nextIntent, faults, renderer, mReady, mMinAck, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl, mCtl,
-                   frontend, channels, ghosts>>
+                   frontend, client, channels, ghosts>>
 
 \* A title or clipboard write arrives while the pipe is full and is retained.
 RetainControl ==
     /\ ~pipeOpen /\ ~mCtl
     /\ mCtl' = TRUE
     /\ UNCHANGED <<editor, renderer, mReady, mMinAck, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl, pipeOpen,
-                   frontend, channels, ghosts>>
+                   frontend, client, channels, ghosts>>
 
 -----------------------------------------------------------------------------
 
@@ -503,6 +618,11 @@ Next ==
     \/ FrontendReceive
     \/ FrontendFault
     \/ FrontendManualRetry
+    \/ ClientRead
+    \/ ClientHandoff
+    \/ ClientApply("none") \/ ClientApply("reject") \/ ClientApply("refmiss")
+    \/ ClientAcknowledge
+    \/ ClientWrite
     \/ RendererRestart
     \/ FreshConnection
     \/ MacManagerRestartAction
@@ -519,6 +639,11 @@ ProtocolStep ==
     \/ ManagerWrite
     \/ ManagerReceive
     \/ FrontendReceive
+    \/ ClientRead
+    \/ ClientHandoff
+    \/ ClientApply("none")
+    \/ ClientAcknowledge
+    \/ ClientWrite
     \/ PipeDrains
 
 \* Weak fairness on the protocol's steps taken together: while any of them can run, one eventually does. This assumes less than fairness on each step, so it can only make Progress harder to satisfy, and it is much cheaper to check.
@@ -541,7 +666,7 @@ IdentityMovesForward == ~rewound
 \* Recovery terminates: every recovery starts a new generation, so a bounded run that needs more generations than its faults explain is looping.
 NoRecoveryLoop == rGen <= MaxGeneration
 
-\* A slow reader is back-pressure: a stall alone never ends the connection. Checked for #4695; today's design fails it, which is #4666.
+\* A slow reader is back-pressure: a stall alone never ends the connection. Today's design holds it since #4695; the old rule fails it, which is #4666.
 SlowReaderKeepsConnection == stallResets = 0
 
 \* Restarts (which count a fault or a stall reset) are not status handling.
@@ -573,9 +698,42 @@ Converged ==
 
 Progress == <>[]Converged
 
+\* The frame the Rust client has committed.
+committed == <<fHas, fGen, fSeq, fIid>>
+
+\* Every status the frontend has produced that the manager has not consumed yet.
+StatusesInFlight ==
+    {cAck} \cup {cOut[i] : i \in 1..Len(cOut)} \cup {fToM[i] : i \in 1..Len(fToM)}
+
+\* An applied status exists only for a frame the frontend has published on this connection: the status is produced after the publish, never before it, and never carried over from an earlier connection.
+AppliedMeansPublished ==
+    \A m \in StatusesInFlight :
+        m.t = "applied" => (fHas /\ (fGen > m.g \/ (fGen = m.g /\ fSeq >= m.s)))
+
+\* The newest frame the Rust reader has read on this connection is held by the reader or waiting in the slot until the main loop takes it. No handoff loses it. In the design the reader owns the slot before it reads, so this and ReaderWaitsForAdmission hold because of that one guard on ClientRead; they are here so that a client without the guard fails, as bugs/rust-full-slot-drops-newest.cfg and bugs/rust-reader-reads-ahead.cfg show.
+SlotKeepsNewest == lastRead = NoFrame \/ lastRead = cHeld \/ lastRead = cSlot
+
+\* The Rust reader holds a decoded frame only while it owns the slot: the slot is empty and the main loop has finished with the frame before. So one decoded frame exists at a time and the reader never reads ahead of the main loop (#2824, #3466).
+ReaderWaitsForAdmission == cHeld # NoFrame => ReaderAdmitted
+
+\* The Rust main loop takes the unread frame without a fault and without a reconnect.
+ClientTakes == feKind = "rust" /\ cSlot # NoFrame /\ cSlot' = NoFrame /\ NoRestart
+
+\* A keyframe the client has not already passed is published whatever the retained state holds (#3886).
+KeyframeAppliesFromEmpty ==
+    [][ (ClientTakes /\ cSlot.b = 0 /\ ~(fHas /\ (cSlot.g < fGen \/ cSlot.s <= fSeq)))
+            => committed' = <<TRUE, cSlot.g, cSlot.s, cSlot.iid>> ]_vars
+
+\* The Rust client's committed frame changes only when the main loop publishes a whole frame that passed validation, or when the connection starts again. A stale, duplicate or wrong-generation frame, a delta on the wrong base and a rejected frame change nothing.
+PublishIsWholeOrNothing ==
+    [][ (feKind = "rust" /\ committed' # committed) =>
+            \/ ~NoRestart
+            \/ ClientTakes /\ Outcome(cSlot) = "apply" /\ committed' = <<TRUE, cSlot.g, cSlot.s, cSlot.iid>> ]_vars
+
 TypeOK ==
     /\ rCredit \in {"idle", "scheduled", "awaiting"}
-    /\ feKind \in {"macos", "tui"}
+    /\ feKind \in {"macos", "tui", "rust"}
+    /\ SlotPolicy \in {"admit", "read-ahead", "drop-newest"}
     /\ nextIntent \in 1..NIntents
     /\ faults \in 0..MaxFaults
 =============================================================================

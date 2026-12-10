@@ -13,56 +13,81 @@ import MingaProtocol
 private let maximumSearchStatus: UInt8 = 3
 
 /// A correlated response from the BEAM-owned native application-quit policy.
-struct ApplicationQuitResponse: Sendable, Equatable {
-    enum Outcome: UInt8, Sendable {
+package struct ApplicationQuitResponse: Sendable, Equatable {
+    package enum Outcome: UInt8, Sendable {
         case needsDecision = 0
         case proceeding = 1
         case cancelled = 2
         case saveFailed = 3
     }
 
-    let requestID: UInt32
-    let outcome: Outcome
-    let dirtyCount: UInt16
-    let bufferName: String
-    let detail: String
+    package let requestID: UInt32
+    package let outcome: Outcome
+    package let dirtyCount: UInt16
+    package let bufferName: String
+    package let detail: String
+
+    package init(
+        requestID: UInt32,
+        outcome: Outcome,
+        dirtyCount: UInt16,
+        bufferName: String,
+        detail: String
+    ) {
+        self.requestID = requestID
+        self.outcome = outcome
+        self.dirtyCount = dirtyCount
+        self.bufferName = bufferName
+        self.detail = detail
+    }
 }
 
 /// One BEAM-owned request for AppKit's native open or save panel.
-struct NativeFileDialogRequest: Sendable, Equatable {
-    enum Kind: UInt8, Sendable {
+package struct NativeFileDialogRequest: Sendable, Equatable {
+    package enum Kind: UInt8, Sendable {
         case open = 0
         case saveAs = 1
     }
 
-    let requestID: UInt32
-    let kind: Kind
-    let suggestedPath: String
+    package let requestID: UInt32
+    package let kind: Kind
+    package let suggestedPath: String
+
+    package init(requestID: UInt32, kind: Kind, suggestedPath: String) {
+        self.requestID = requestID
+        self.kind = kind
+        self.suggestedPath = suggestedPath
+    }
 }
 
 /// An out-of-band host action approved by the BEAM after it validates a file offer.
-struct NativeFileLocationAction: Sendable, Equatable {
-    enum Kind: UInt8, Sendable {
+package struct NativeFileLocationAction: Sendable, Equatable {
+    package enum Kind: UInt8, Sendable {
         case reveal, openTerminal
     }
 
-    let kind: Kind
-    let path: String
+    package let kind: Kind
+    package let path: String
+
+    package init(kind: Kind, path: String) {
+        self.kind = kind
+        self.path = path
+    }
 }
 
 /// The BEAM's answer to one drop_files action (gui_drop_result, 0xB7).
-struct DropResult: Sendable, Equatable {
-    enum Outcome: UInt8, Sendable {
+package struct DropResult: Sendable, Equatable {
+    package enum Outcome: UInt8, Sendable {
         case attached = 0
         /// Nothing was attached or opened.
         case refused = 1
         case opened = 2
     }
 
-    let dropID: UInt32
-    let outcome: Outcome
+    package let dropID: UInt32
+    package let outcome: Outcome
     /// The sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice.
-    let announcement: String
+    package let announcement: String
 }
 
 // `StatusBarUpdate` and its nested types moved to StatusBarUpdate.swift in the
@@ -72,13 +97,13 @@ struct DropResult: Sendable, Equatable {
 
 /// The BEAM's "a task needs you" alert, or its withdrawal, by the alert's opaque identity.
 /// The BEAM decides when to alert: only when a task starts needing you while Minga is in the background.
-enum AgentDesktopNotification: Sendable, Equatable {
+package enum AgentDesktopNotification: Sendable, Equatable {
     case needsYou(UUID)
     case withdrawn(UUID)
 }
 
 /// A decoded render command from the BEAM.
-enum RenderCommand: Sendable {
+package enum RenderCommand: Sendable {
     /// Opens a frame transaction (#2219): frame_seq is the strictly monotonic
     /// global frame sequence; baseFrameSeq names the frame this transaction's
     /// deltas assume (0 means keyframe). Decoded but ignored for now; staging on
@@ -186,7 +211,7 @@ enum RenderCommand: Sendable {
     case guiEmptyState(visible: Bool, header: Wire.EmptyStateHeader, focusedId: String, sections: [Wire.EmptyStateSection])
 }
 
-extension RenderCommand {
+package extension RenderCommand {
     /// Compatibility constructor for tests and callers that already hold resolved gutter state.
     static func guiGutter(data: Wire.WindowGutter) -> RenderCommand {
         .guiGutter(data: Wire.WindowGutterUpdate(replacing: data))
@@ -213,7 +238,7 @@ extension RenderCommand {
 
 // MARK: - Decoder
 
-indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Sendable {
+package indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Sendable {
     case malformed
     case unknownOpcode(UInt8)
     case insufficientData
@@ -224,7 +249,7 @@ indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Sendable {
     /// A row's source-line count disagrees with its row type.
     case rowSourceLineMismatch(rowType: GUIVisualRowType, sourceLines: UInt32)
 
-    var description: String {
+    package var description: String {
         switch self {
         case .malformed:
             return "malformed"
@@ -245,7 +270,7 @@ indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Sendable {
         }
     }
 
-    var isResourceFailure: Bool {
+    package var isResourceFailure: Bool {
         switch self {
         case .resource: true
         case .frameFailure(let cause, _), .commandFailed(_, _, _, let cause): cause.isResourceFailure
@@ -253,7 +278,7 @@ indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Sendable {
         }
     }
 
-    var frameEnvelope: FrameEnvelope? {
+    package var frameEnvelope: FrameEnvelope? {
         if case .frameFailure(_, let envelope) = self { return envelope }
         return nil
     }
@@ -278,7 +303,7 @@ indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Sendable {
 /// Command values are accumulated locally and become observable only after the
 /// final byte succeeds. This prevents partial frame application when a later
 /// command is malformed or unknown.
-func decodeFrame(
+package func decodeFrame(
     from data: Data,
     collectOwnedMetrics: Bool = false,
     policy: FrameResourcePolicy = .default,
@@ -391,7 +416,7 @@ func decodeFrame(
 
 /// Compatibility adapter for tests and harness clients. Delivery is atomic:
 /// handlers run only after the entire packet has decoded successfully.
-func decodeCommands(from data: Data, handler: (RenderCommand) -> Void) throws {
+package func decodeCommands(from data: Data, handler: (RenderCommand) -> Void) throws {
     let frame = try decodeCompatibilityFrame(from: data)
     for decoded in frame.commands {
         handler(decoded.command)
@@ -399,7 +424,7 @@ func decodeCommands(from data: Data, handler: (RenderCommand) -> Void) throws {
 }
 
 /// Compatibility adapter that also reports command wire opcodes.
-func decodeCommands(from data: Data, handler: (RenderCommand, UInt8) -> Void) throws {
+package func decodeCommands(from data: Data, handler: (RenderCommand, UInt8) -> Void) throws {
     let frame = try decodeCompatibilityFrame(from: data)
     for decoded in frame.commands {
         handler(decoded.command, decoded.opcode)
@@ -417,7 +442,7 @@ private func decodeCompatibilityFrame(from data: Data) throws -> DecodedFrame {
 /// Decodes a single known command at the given offset.
 /// Returns the decoded command (nil for known non-rendering opcodes) and bytes consumed.
 /// Unknown commands always fail closed, including size-framed high opcodes.
-func decodeCommand(data: Data, offset: Int) throws -> (RenderCommand?, Int) {
+package func decodeCommand(data: Data, offset: Int) throws -> (RenderCommand?, Int) {
     guard offset >= data.startIndex, offset < data.endIndex else {
         throw ProtocolDecodeError.insufficientData
     }
@@ -5177,7 +5202,7 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
     }
 }
 
-/// Reads what an approval card asks for and its controls, all authored by the BEAM: access lines, the rule text, then each action's key, decision byte and label.
+/// Reads what an approval card asks for and its controls, all authored by the BEAM: access lines, the rule text, each action's key, decision byte and label, then the key hint (empty while the card's keys answer it).
 /// A missing key or a decision byte the protocol does not define is malformed, so the card never shows a control that sends nothing the BEAM accepts.
 private func decodeApprovalOffer(data: Data, pos: inout Int, end: Int) throws -> Wire.ApprovalOffer {
     guard end >= pos + 2 else { throw ProtocolDecodeError.malformed }
@@ -5204,7 +5229,10 @@ private func decodeApprovalOffer(data: Data, pos: inout Int, end: Int) throws ->
         let label = try readRequiredString16(data: data, pos: &pos, end: end)
         actions.append(Wire.ApprovalAction(key: key, decision: decision, label: label))
     }
-    return Wire.ApprovalOffer(accessLines: accessLines, ruleText: ruleText, actions: actions)
+    let hintKeys = try readString16(data: data, pos: &pos, end: end)
+    let hintAction = try readString16(data: data, pos: &pos, end: end)
+    let keyHint = hintKeys.isEmpty ? nil : AgentComposerHint(keys: hintKeys, action: hintAction)
+    return Wire.ApprovalOffer(accessLines: accessLines, ruleText: ruleText, actions: actions, keyHint: keyHint)
 }
 
 /// The semantic decision for a wire `agent_approval_decision` byte; 0 and unknown values are malformed.

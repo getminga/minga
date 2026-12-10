@@ -1,5 +1,6 @@
 /// Tests for macOS freeze recovery state detection.
 
+import MingaCore
 import Foundation
 import Testing
 

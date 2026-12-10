@@ -31,6 +31,15 @@ Two Minga tickets are not independent when they change the same contract: a prot
 
 After the last PR of a major ticket merges (a child that adds or reshapes a visible surface), run `docs/recipes/visual-review.md` once. Use a local Storyboard run of the merged revision and select the scenarios the ticket touched. The review compares those frames with the design boards in `design/boards/`. Run the two reviewers and one critic round, and post the result with the recipe's `comment` command on the merged PR. Sort the findings like any other: where the build is wrong against the board, fix it in the next relevant child's PR or in a ticket that gets approved; drop the rest. Nothing is filed as a follow-up.
 
+## Rust frontend epics
+
+For a ticket under the Rust frontend epic, point the worker at `rust/AGENTS.md` and the ticket; the rules live there, so do not retype them in the brief. Run a spec ticket before the ticket that implements against it, and give them different workers, because the implementer may not edit the spec.
+
+- A pure-crate ticket is judged by its proofs passing and its list of assumptions not growing.
+- A surface ticket is judged by every state named in its acceptance criteria being present, and anything its board shows is fixed, not dropped with a note.
+- A visual look-back's findings are fixed before another surface in the same area starts.
+- Nothing waits on a person. As an exception to the merge rule below, merge each PR once its required checks are green and one fresh review by an agent that did not write it has passed.
+
 ## Merging
 
 Merge only when the request includes merging. `main` is protected, so every change goes through a PR. Confirm a merge with `gh pr view --json mergedAt`.

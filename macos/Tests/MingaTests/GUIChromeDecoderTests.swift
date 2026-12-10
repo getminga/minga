@@ -7,6 +7,7 @@
 /// Pattern follows WindowContentTests.swift. No @testable import needed
 /// because Sources are compiled directly into the test target.
 
+import MingaCore
 import Testing
 import Foundation
 import MingaProtocol
@@ -3634,7 +3635,8 @@ struct AgentTranscriptDecoderTests {
 
     private func approvalBody(
         toolCallId: String = "tc", sessionId: String = "session-a", requestId: String = "request-a",
-        accessLines: [String] = [], ruleText: String = "", actions: [OfferAction] = Self.standardActions
+        accessLines: [String] = [], ruleText: String = "", actions: [OfferAction] = Self.standardActions,
+        keyHint: (keys: String, action: String) = ("", "")
     ) -> Data {
         var d = Data([0x09, 0])
         appendString16(&d, "edit")
@@ -3655,6 +3657,8 @@ struct AgentTranscriptDecoderTests {
             d.append(action.decision)
             appendString16(&d, action.label)
         }
+        appendString16(&d, keyHint.keys)
+        appendString16(&d, keyHint.action)
         return d
     }
 
@@ -3921,6 +3925,24 @@ struct AgentTranscriptDecoderTests {
             .init(key: "a", decision: .approveRuleProject, label: "Always for this project"),
             .init(key: "n", decision: .reject, label: "Deny"),
         ])
+    }
+
+    @Test("an approval card carries no key hint while its keys answer it, and the BEAM's hint while the composer holds them")
+    func approvalKeyHintDecodes() throws {
+        for (keyHint, expected) in [
+            (("", ""), nil),
+            (("esc esc", "answer with keys"), AgentComposerHint(keys: "esc esc", action: "answer with keys")),
+        ] as [((keys: String, action: String), AgentComposerHint?)] {
+            let data = buildFullReplace(epoch: 1, entries: [(id: 1, body: approvalBody(keyHint: keyHint))])
+            let (cmd, size) = try decodeCommand(data: data, offset: 0)
+            #expect(size == data.count)
+            guard case .guiAgentTranscript(_, _, _, _, _, let messages) = cmd,
+                  case .approvalToolCall(_, _, _, _, _, _, _, let offer) = messages[0].content else {
+                Issue.record("Expected approval"); return
+            }
+            #expect(offer.keyHint == expected)
+            #expect(offer.actions.count == 4)
+        }
     }
 
     @Test("an approval action with no key or a decision byte the protocol does not define is malformed",

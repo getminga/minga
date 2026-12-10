@@ -24,6 +24,7 @@ defmodule MingaEditor.MouseTest do
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Mouse, as: MouseState
   alias MingaEditor.Viewport
+  alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
   @shift 0x01
@@ -587,6 +588,41 @@ defmodule MingaEditor.MouseTest do
 
       assert {:split, :vertical, _left, _right, 0} = state.workspace.windows.tree
       assert state.workspace.editing.mode == :normal
+    end
+
+    test "the divider drags and resets while the focused pane is an agent chat" do
+      {state, _buffer} = start_mouse_state("hello world", width: 80)
+      state = Movement.execute(state, :split_vertical)
+      source = state.workspace.windows.active
+      [chat_id] = Map.keys(state.workspace.windows.map) -- [source]
+      chat = Window.new_agent_chat(chat_id, "conversation", Viewport.new(10, 40), source)
+
+      windows = %{
+        state.workspace.windows
+        | map: Map.put(state.workspace.windows.map, chat_id, chat)
+      }
+
+      workspace =
+        state.workspace
+        |> SessionState.set_windows(windows)
+        |> SessionState.focus_window(chat_id, nil)
+
+      state = %{state | workspace: workspace}
+      assert state.workspace.buffers.active == nil
+
+      {row, col, width, _height} = Layout.get(state).editor_area
+      separator = col + div(width - 1, 2)
+
+      state = mouse(state, row, separator, :left, :press)
+      state = mouse(state, row, separator - 5, :left, :drag)
+      state = mouse(state, row, separator - 5, :left, :release)
+
+      assert {:split, :vertical, _, _, size} = state.workspace.windows.tree
+      assert size == separator - col - 5
+      assert state.workspace.windows.active == chat_id
+
+      state = mouse(state, row, separator - 5, :left, :press, 0, 2)
+      assert {:split, :vertical, _, _, 0} = state.workspace.windows.tree
     end
 
     test "dragging a horizontal divider moves the next pane label with its content" do

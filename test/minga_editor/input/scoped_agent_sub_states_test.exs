@@ -98,6 +98,94 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       # Should have typed 'y' into input, not approved
       assert MingaEditor.Agent.PromptBuffer.input_text(new_state.workspace.agent_ui.panel) =~ "y"
     end
+
+    # The card's hint (`Minga.Keymap.Scope.Agent.approval_key_hint/1`) promises these keys reach its own,
+    # including the leading esc an open @-mention popup takes first, in both editing models.
+    test "the card's hint leaves the composer, with an esc for an open completion popup", %{
+      state: state
+    } do
+      options = start_supervised!({Minga.Config.Options, name: nil})
+
+      popup =
+        MingaEditor.Agent.MentionCompletion.new(
+          ["lib/test.ex"],
+          %MingaEditor.Agent.MentionRanking.Signals{open: ["lib/test.ex"]},
+          0,
+          0
+        )
+
+      for {model, mode, popup, focus} <- [
+            {:vim, :insert, nil, :insert},
+            {:vim, :normal, nil, :normal},
+            {:vim, :insert, popup, :insert},
+            {:vim, :normal, popup, :normal},
+            {:cua, nil, nil, :cua},
+            {:cua, nil, popup, :cua}
+          ] do
+        focused =
+          state
+          |> MingaEditor.Shell.Traditional.Workflow.install_agent_panel(%{
+            state.workspace.agent_ui.panel
+            | input_focused: true,
+              visible: true,
+              mention_completion: popup
+          })
+          # The CUA composer keeps the editor's own mode; only Vim rows set one.
+          |> then(fn s ->
+            if mode,
+              do: %{s | workspace: %{s.workspace | editing: %{s.workspace.editing | mode: mode}}},
+              else: s
+          end)
+          |> then(fn s ->
+            if model == :cua,
+              do: %{
+                s
+                | interaction:
+                    MingaEditor.State.Interaction.new(
+                      editing_model: :cua,
+                      options_server: options
+                    )
+              },
+              else: s
+          end)
+
+        {escs, _action} =
+          Minga.Keymap.Scope.Agent.approval_key_hint(focus, if(popup, do: 1, else: 0))
+
+        presses = for "esc" <- String.split(escs), do: {27, 0}
+        {last, before} = List.pop_at(presses, -1)
+        label = "#{model} #{mode} popup=#{popup != nil}"
+
+        still_focused = walk_keys(focused, before)
+        assert still_focused.workspace.agent_ui.panel.input_focused, label
+        assert {:passthrough, _} = MingaEditor.Input.ToolApproval.handle_key(still_focused, ?y, 0)
+
+        left = walk_keys(still_focused, [last])
+        refute left.workspace.agent_ui.panel.input_focused, label
+        assert {:handled, _answered} = MingaEditor.Input.ToolApproval.handle_key(left, ?y, 0)
+      end
+    end
+
+    test "from `:` in the composer, the hint's esc esc cancels the command line and then leaves the composer",
+         %{state: state} do
+      focused =
+        MingaEditor.Shell.Traditional.Workflow.install_agent_panel(
+          state,
+          %{state.workspace.agent_ui.panel | input_focused: true, visible: true}
+        )
+
+      command = walk_keys(focused, [{?:, 0}])
+      assert command.workspace.editing.mode == :command
+      assert {"esc esc", _action} = Minga.Keymap.Scope.Agent.approval_key_hint(:other_mode)
+
+      once = walk_keys(command, [{27, 0}])
+      assert once.workspace.agent_ui.panel.input_focused
+
+      left = walk_keys(once, [{27, 0}])
+      refute left.workspace.agent_ui.panel.input_focused
+      assert left.workspace.keymap_scope == :agent
+      assert {:handled, _answered} = MingaEditor.Input.ToolApproval.handle_key(left, ?y, 0)
+    end
   end
 
   test "reopening the conversation resumes the retained draft before the next character" do

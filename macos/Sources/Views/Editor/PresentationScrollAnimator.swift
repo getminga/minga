@@ -13,20 +13,22 @@ import QuartzCore
 /// eased discrete-wheel ticks) are the same shape: an offset that eases to exactly 0 (the grid).
 /// The animation is purely visual and discardable: it never changes what scroll intent the BEAM
 /// sees, and it always terminates on the grid.
-struct PresentationScrollAnimator {
+package struct PresentationScrollAnimator {
     /// True while an animation is in flight. The owner keeps redrawing while this holds.
-    private(set) var isActive = false
+    package private(set) var isActive = false
 
     private var startTime: CFTimeInterval = 0
     private var duration: CFTimeInterval = 0
     private var startOffset: CGFloat = 0
 
+    package init() {}
+
     /// Offsets smaller than this (in points) are not worth animating; snap instead.
-    static let minAnimatableOffset: CGFloat = 0.5
+    package static let minAnimatableOffset: CGFloat = 0.5
 
     /// Begins an ease-out decay from `offset` px to exactly 0 over `duration` seconds.
     /// A tiny offset or non-positive duration deactivates instead of animating.
-    mutating func start(offset: CGFloat, duration: CFTimeInterval, now: CFTimeInterval = CACurrentMediaTime()) {
+    package mutating func start(offset: CGFloat, duration: CFTimeInterval, now: CFTimeInterval = CACurrentMediaTime()) {
         guard duration > 0, abs(offset) >= Self.minAnimatableOffset else {
             isActive = false
             startOffset = 0
@@ -39,13 +41,13 @@ struct PresentationScrollAnimator {
     }
 
     /// Immediately stops the animation. The owner is responsible for snapping to the grid.
-    mutating func cancel() {
+    package mutating func cancel() {
         isActive = false
         startOffset = 0
     }
 
     /// Returns the current animated offset, deactivating and returning exactly 0 when finished.
-    mutating func offset(now: CFTimeInterval = CACurrentMediaTime()) -> CGFloat {
+    package mutating func offset(now: CFTimeInterval = CACurrentMediaTime()) -> CGFloat {
         guard isActive else { return 0 }
         let progress = Self.progress(now: now, startTime: startTime, duration: duration)
         if progress >= 1 {
@@ -59,7 +61,7 @@ struct PresentationScrollAnimator {
     // MARK: - Pure math (unit tested)
 
     /// Normalized [0, 1] animation progress, clamped to the timeline bounds.
-    nonisolated static func progress(now: CFTimeInterval, startTime: CFTimeInterval, duration: CFTimeInterval) -> CGFloat {
+    package nonisolated static func progress(now: CFTimeInterval, startTime: CFTimeInterval, duration: CFTimeInterval) -> CGFloat {
         guard duration > 0 else { return 1 }
         return min(max(CGFloat((now - startTime) / duration), 0), 1)
     }
@@ -68,7 +70,7 @@ struct PresentationScrollAnimator {
     ///
     /// Guarantees the endpoints exactly: `progress 0` returns `startOffset`, `progress 1` returns 0.
     /// This is what makes the settle land precisely on the line grid regardless of the start value.
-    nonisolated static func easedOffset(startOffset: CGFloat, progress: CGFloat) -> CGFloat {
+    package nonisolated static func easedOffset(startOffset: CGFloat, progress: CGFloat) -> CGFloat {
         let clamped = min(max(progress, 0), 1)
         let eased = 1 - pow(1 - clamped, 3) // ease-out cubic: 0 -> 1
         return startOffset * (1 - eased)    // startOffset -> 0
@@ -78,7 +80,7 @@ struct PresentationScrollAnimator {
     ///
     /// As `rawDistance` grows the returned offset approaches `±limit` but never reaches it, so a
     /// hard overscroll pull settles to roughly `limit` (about 3-4 cells) instead of a stiff clamp.
-    nonisolated static func rubberBandOffset(rawDistance: CGFloat, limit: CGFloat) -> CGFloat {
+    package nonisolated static func rubberBandOffset(rawDistance: CGFloat, limit: CGFloat) -> CGFloat {
         guard limit > 0 else { return 0 }
         let sign: CGFloat = rawDistance < 0 ? -1 : 1
         let magnitude = abs(rawDistance)
@@ -89,7 +91,7 @@ struct PresentationScrollAnimator {
     ///
     /// Used to fold a residual sub-line offset into the rubber band on the frame elastic engages,
     /// so the transition is continuous (no one-frame pop). Only valid for `|offset| < limit`.
-    nonisolated static func inverseRubberBandDistance(offset: CGFloat, limit: CGFloat) -> CGFloat {
+    package nonisolated static func inverseRubberBandDistance(offset: CGFloat, limit: CGFloat) -> CGFloat {
         guard limit > 0 else { return 0 }
         let sign: CGFloat = offset < 0 ? -1 : 1
         let magnitude = min(abs(offset), limit * 0.999)

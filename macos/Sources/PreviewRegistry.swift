@@ -1,5 +1,6 @@
 /// Maps view names to constructed SwiftUI chrome views with mock state.
 
+import MingaCore
 import MingaUI
 import AppKit
 import SwiftUI
@@ -124,6 +125,8 @@ enum PreviewRegistry {
             agentChatStreamingPreview()
         case "AgentChatApproval":
             agentChatApprovalPreview()
+        case "AgentChatApprovalComposerFocused":
+            agentChatApprovalPreview(composerFocused: true)
         case "AgentChatError":
             agentChatErrorPreview()
         case "AgentChatCompletion":
@@ -535,7 +538,7 @@ enum PreviewRegistry {
         dispatcher.frameState.cursorlineRow = cursorlineRow
         dispatcher.frameState.cursorlineBg = cursorlineBg
         dispatcher.frameState.totalLineCount = totalLineCount
-        dispatcher.frameState.scrollIndicatorColor = scrollIndicatorColor
+        dispatcher.frameState.scrollIndicatorRGB = scrollIndicatorColor
 
         PreviewFixtures.applyPreviewTheme(to: dispatcher.guiState.themeColors)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))

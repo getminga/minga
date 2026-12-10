@@ -535,7 +535,7 @@ func decodeApprovalMessage(msg AgentChatMessage, body []byte, offset int) (Agent
 	return decodeApprovalOffer(msg, body, next)
 }
 
-// decodeApprovalOffer reads what the card asks for and its controls, all authored by the BEAM.
+// decodeApprovalOffer reads what the card asks for, its controls and its key hint, all authored by the BEAM.
 func decodeApprovalOffer(msg AgentChatMessage, body []byte, offset int) (AgentChatMessage, bool) {
 	if len(body) < offset+2 {
 		return msg, false
@@ -572,6 +572,15 @@ func decodeApprovalOffer(msg AgentChatMessage, body []byte, offset int) (AgentCh
 		msg.ApprovalActions = append(msg.ApprovalActions, AgentApprovalAction{Key: key, Decision: decision, Label: label})
 		offset = next
 	}
+	hintKeys, offset, ok := readString16(body, offset)
+	if !ok {
+		return msg, false
+	}
+	hintAction, offset, ok := readString16(body, offset)
+	if !ok {
+		return msg, false
+	}
+	msg.ApprovalKeyHint = generated.ComposerHint{Keys: hintKeys, Action: hintAction}
 	return msg, offset == len(body)
 }
 

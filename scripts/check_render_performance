@@ -39,7 +39,7 @@ build_harness() {
   # Build the exact Metal-free production resident types with optimization. The
   # benchmark executable then compiles the shipping ProtocolDecoder against this
   # module and measures real A2 decode/apply plus shared renderer preparation.
-  swiftc -O -emit-library -emit-module -module-name MingaProtocol \
+  swiftc -O -package-name Minga -emit-library -emit-module -module-name MingaProtocol \
     macos/Sources/Protocol/AgentStatusTypes.swift \
     macos/Sources/Protocol/EditorSemanticTypes.swift \
     macos/Sources/Protocol/MessageSemanticTypes.swift \
@@ -59,7 +59,7 @@ build_harness() {
     -emit-module-path "${module_dir}/MingaProtocol.swiftmodule" \
     -o "${module_dir}/libMingaProtocol.dylib"
 
-  swiftc -O -I "$module_dir" -L "$module_dir" -lMingaProtocol \
+  swiftc -O -package-name Minga -I "$module_dir" -L "$module_dir" -lMingaProtocol \
     macos/.generated/protocol/ProtocolOpcodes.generated.swift \
     macos/.generated/protocol/ProtocolConsumers.generated.swift \
     macos/.generated/protocol/ProtocolCommandSize.generated.swift \

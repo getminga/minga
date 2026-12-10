@@ -178,6 +178,16 @@ defmodule Minga.Extension.Registry do
     end
   end
 
+  @doc """
+  Puts back entries taken from this registry earlier, replacing any declaration made since under the same name.
+
+  A config reload uses this for extensions it left running: they keep the declaration, resolved source and projection they are running with, whatever the re-evaluated config declared.
+  """
+  @spec restore_entries(GenServer.server(), [{atom(), entry()}]) :: :ok
+  def restore_entries(server, entries) when is_list(entries) do
+    Agent.update(server, &Map.merge(&1, Map.new(entries)))
+  end
+
   @doc "Removes all registered extensions."
   @spec reset() :: :ok
   @spec reset(GenServer.server()) :: :ok

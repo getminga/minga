@@ -9,14 +9,18 @@ import SwiftUI
 import AppKit
 
 /// SwiftUI view that wraps the Metal-backed EditorNSView.
-struct EditorView: NSViewRepresentable {
-    let editorNSView: EditorNSView
+package struct EditorView: NSViewRepresentable {
+    package let editorNSView: EditorNSView
 
-    func makeNSView(context: Context) -> EditorNSView {
+    package init(editorNSView: EditorNSView) {
+        self.editorNSView = editorNSView
+    }
+
+    package func makeNSView(context: Context) -> EditorNSView {
         return editorNSView
     }
 
-    func updateNSView(_ nsView: EditorNSView, context: Context) {
+    package func updateNSView(_ nsView: EditorNSView, context: Context) {
         // When SwiftUI updates the view hierarchy (e.g., title change triggers
         // a body re-evaluation), it can steal first responder. Reclaim it unless
         // the user is actively typing in a text field.

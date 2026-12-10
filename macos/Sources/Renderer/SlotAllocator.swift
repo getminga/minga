@@ -8,8 +8,8 @@
 import simd
 
 /// Collision-free cache key for atlas entries.
-struct AtlasKey: Hashable, CustomStringConvertible {
-    enum Namespace: String, Hashable {
+package struct AtlasKey: Hashable, CustomStringConvertible {
+    package enum Namespace: String, Hashable {
         case bufferRow
         case gutterLineNumber
         case gutterTwist
@@ -24,51 +24,58 @@ struct AtlasKey: Hashable, CustomStringConvertible {
         case inlineObjectLabel
     }
 
-    let namespace: Namespace
-    let windowId: UInt16
-    let row: UInt64
-    let subIndex: UInt16
+    package let namespace: Namespace
+    package let windowId: UInt16
+    package let row: UInt64
+    package let subIndex: UInt16
 
-    var description: String {
+    package var description: String {
         "\(namespace.rawValue)(window: \(windowId), row: \(row), sub: \(subIndex))"
     }
 
-    static func bufferRow(windowId: UInt16, rowId: UInt64) -> AtlasKey {
+    package init(namespace: Namespace, windowId: UInt16, row: UInt64, subIndex: UInt16) {
+        self.namespace = namespace
+        self.windowId = windowId
+        self.row = row
+        self.subIndex = subIndex
+    }
+
+    package static func bufferRow(windowId: UInt16, rowId: UInt64) -> AtlasKey {
         AtlasKey(namespace: .bufferRow, windowId: windowId, row: rowId, subIndex: 0)
     }
 
-    static func gutterLineNumber(windowId: UInt16, row: UInt16) -> AtlasKey {
+    package static func gutterLineNumber(windowId: UInt16, row: UInt16) -> AtlasKey {
         AtlasKey(namespace: .gutterLineNumber, windowId: windowId, row: UInt64(row), subIndex: 0)
     }
 
-    static func diagnosticSign(windowId: UInt16, row: UInt16) -> AtlasKey {
+    package static func diagnosticSign(windowId: UInt16, row: UInt16) -> AtlasKey {
         AtlasKey(namespace: .diagnosticSign, windowId: windowId, row: UInt64(row), subIndex: 0)
     }
 
-    static func annotationIcon(windowId: UInt16, row: UInt16) -> AtlasKey {
+    package static func annotationIcon(windowId: UInt16, row: UInt16) -> AtlasKey {
         AtlasKey(namespace: .annotationIcon, windowId: windowId, row: UInt64(row), subIndex: 0)
     }
 
-    static func lineAnnotation(windowId: UInt16, row: UInt16, subIndex: UInt16) -> AtlasKey {
+    package static func lineAnnotation(windowId: UInt16, row: UInt16, subIndex: UInt16) -> AtlasKey {
         AtlasKey(namespace: .lineAnnotation, windowId: windowId, row: UInt64(row), subIndex: subIndex)
     }
 
-    static func fileLabel(windowId: UInt16) -> AtlasKey {
+    package static func fileLabel(windowId: UInt16) -> AtlasKey {
         AtlasKey(namespace: .fileLabel, windowId: windowId, row: 0, subIndex: 0)
     }
 }
 
 /// Metadata for one slot in the atlas.
-struct AtlasSlot: Equatable {
-    var contentHash: Int = 0
-    var pixelWidth: Int = 0
-    var lastWrittenFrame: UInt64 = 0
+package struct AtlasSlot: Equatable {
+    package var contentHash: Int = 0
+    package var pixelWidth: Int = 0
+    package var lastWrittenFrame: UInt64 = 0
     /// The cache key that currently owns this slot, or nil if the slot is free.
-    var ownerKey: AtlasKey? = nil
+    package var ownerKey: AtlasKey? = nil
 }
 
 /// Reason an atlas key needs rasterization and upload.
-enum MissReason: Equatable {
+package enum MissReason: Equatable {
     /// The key was not present in the atlas.
     case newKey
     /// The key was present, but its content hash changed.
@@ -78,7 +85,7 @@ enum MissReason: Equatable {
 }
 
 /// Result of a slot lookup or reservation request.
-enum LookupResult: Equatable {
+package enum LookupResult: Equatable {
     /// Cache hit: the slot already contains the right content.
     case hit(slotIndex: Int)
     /// Cache miss: the slot is reserved and needs new content uploaded.
@@ -87,7 +94,7 @@ enum LookupResult: Equatable {
     case full
 }
 
-struct SlotAllocator: Equatable {
+package struct SlotAllocator: Equatable {
     /// Per-slot metadata.
     private var slots: [AtlasSlot] = []
 
@@ -101,16 +108,16 @@ struct SlotAllocator: Equatable {
     private var frameCounter: UInt64 = 0
 
     /// Current capacity.
-    private(set) var capacity: Int = 0
+    package private(set) var capacity: Int = 0
 
     /// Number of occupied slots.
-    var occupiedCount: Int { capacity - freeSlots.count }
+    package var occupiedCount: Int { capacity - freeSlots.count }
 
     /// Initialize with zero capacity. Call `ensureCapacity` before use.
-    init() {}
+    package init() {}
 
     /// Grow capacity if needed. Never shrinks. Preserves existing slots.
-    mutating func ensureCapacity(maxSlots: Int) {
+    package mutating func ensureCapacity(maxSlots: Int) {
         guard maxSlots > capacity else { return }
 
         let oldCount = capacity
@@ -121,7 +128,7 @@ struct SlotAllocator: Equatable {
     }
 
     /// Advance frame counter.
-    mutating func beginFrame() {
+    package mutating func beginFrame() {
         frameCounter += 1
     }
 
@@ -132,7 +139,7 @@ struct SlotAllocator: Equatable {
     /// - `.reserved(.newKey)`: new key took a free slot. Upload needed.
     /// - `.reserved(.evicted)`: an old key was evicted to make room. Upload needed.
     /// - `.full`: no capacity.
-    mutating func lookupOrReserve(key: AtlasKey, contentHash: Int) -> LookupResult {
+    package mutating func lookupOrReserve(key: AtlasKey, contentHash: Int) -> LookupResult {
         lookupOrReserveCountingEvictionScan(key: key, contentHash: contentHash).result
     }
 
@@ -140,7 +147,7 @@ struct SlotAllocator: Equatable {
     ///
     /// The count is 0 when no eviction was needed and the slot count when one was.
     /// Tests use it to prove that evicting from a full atlas is one linear pass.
-    mutating func lookupOrReserveCountingEvictionScan(
+    package mutating func lookupOrReserveCountingEvictionScan(
         key: AtlasKey, contentHash: Int
     ) -> (result: LookupResult, slotsScanned: Int) {
         if let slotIndex = keyToSlot[key] {
@@ -169,7 +176,7 @@ struct SlotAllocator: Equatable {
     }
 
     /// Mark a slot as successfully uploaded with the given hash and width.
-    mutating func markUploaded(slotIndex: Int, contentHash: Int, pixelWidth: Int) {
+    package mutating func markUploaded(slotIndex: Int, contentHash: Int, pixelWidth: Int) {
         guard slotIndex < slots.count else { return }
         slots[slotIndex].contentHash = contentHash
         slots[slotIndex].pixelWidth = pixelWidth
@@ -177,7 +184,7 @@ struct SlotAllocator: Equatable {
     }
 
     /// Get the pixel width of a cached slot (for UV computation).
-    func pixelWidth(forSlot slotIndex: Int) -> Int {
+    package func pixelWidth(forSlot slotIndex: Int) -> Int {
         guard slotIndex < slots.count else { return 0 }
         return slots[slotIndex].pixelWidth
     }
@@ -190,7 +197,7 @@ struct SlotAllocator: Equatable {
     ///   - slotHeight: Height of each slot in pixels.
     ///   - atlasWidth: Total atlas width in pixels.
     ///   - atlasHeight: Total atlas height in pixels.
-    static func uvForSlot(_ slotIndex: Int, pixelWidth: Int,
+    package static func uvForSlot(_ slotIndex: Int, pixelWidth: Int,
                           slotHeight: Int, atlasWidth: Int,
                           atlasHeight: Int) -> (SIMD2<Float>, SIMD2<Float>) {
         let aw = Float(atlasWidth)
@@ -206,7 +213,7 @@ struct SlotAllocator: Equatable {
     }
 
     /// Clear all slots. Capacity is preserved.
-    mutating func invalidateAll() {
+    package mutating func invalidateAll() {
         for i in 0..<slots.count {
             slots[i].contentHash = 0
             slots[i].pixelWidth = 0
@@ -217,7 +224,7 @@ struct SlotAllocator: Equatable {
     }
 
     /// Clear slots belonging to one window. Capacity and unrelated window slots are preserved.
-    mutating func invalidateWindow(_ windowId: UInt16) {
+    package mutating func invalidateWindow(_ windowId: UInt16) {
         let removed = keyToSlot.filter { key, _slotIndex in key.windowId == windowId }
         guard !removed.isEmpty else { return }
 

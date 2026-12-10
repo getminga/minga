@@ -10,14 +10,14 @@ let protocolLogger = Logger(subsystem: PortLogger.subsystem, category: "Protocol
 ///
 /// `stop()` retires delivery immediately and closes the owned handles after queued writes retire. Closing the write pipe lets the peer exit and releases a blocked reader without waiting on the main actor.
 @MainActor
-final class ProtocolConnection {
-    typealias CurrentConnection = @MainActor (UInt64) -> Bool
-    typealias Consumer = @MainActor (DecodedFrameEvent, UInt64) -> Void
-    typealias Decoder = @Sendable (Data) throws -> DecodedFrame
-    typealias EncoderFactory = @MainActor (FileHandle) throws -> ProtocolEncoder
+package final class ProtocolConnection {
+    package typealias CurrentConnection = @MainActor (UInt64) -> Bool
+    package typealias Consumer = @MainActor (DecodedFrameEvent, UInt64) -> Void
+    package typealias Decoder = @Sendable (Data) throws -> DecodedFrame
+    package typealias EncoderFactory = @MainActor (FileHandle) throws -> ProtocolEncoder
 
-    let connectionID: UInt64
-    let encoder: ProtocolEncoder
+    package let connectionID: UInt64
+    package let encoder: ProtocolEncoder
 
     private let readHandle: FileHandle
     private let writeHandle: FileHandle
@@ -27,7 +27,7 @@ final class ProtocolConnection {
     private var stopped = false
     private var loggingStarted = false
 
-    init(
+    package init(
         connectionID: UInt64,
         readHandle: FileHandle,
         writeHandle: FileHandle,
@@ -86,7 +86,7 @@ final class ProtocolConnection {
     }
 
     /// Retires the current owner before attempting construction, then reports initialization failure without reviving retired delivery.
-    static func replacing(
+    package static func replacing(
         _ current: ProtocolConnection?,
         connectionID: UInt64,
         readHandle: FileHandle,
@@ -129,21 +129,21 @@ final class ProtocolConnection {
     }
 
     /// Starts the sole reader after the application has installed all consumers.
-    func start() {
+    package func start() {
         guard !started, !stopped else { return }
         started = true
         reader.start()
     }
 
     /// Installs logging only once this connection has applied a frame from a running editor.
-    func startLogging() {
+    package func startLogging() {
         guard !loggingStarted, !stopped else { return }
         loggingStarted = true
         PortLogger.setup(encoder: encoder)
     }
 
     /// Retires admission, ordered delivery, outbound writes, and future reads. Idempotent and nonblocking.
-    func stop() {
+    package func stop() {
         guard !stopped else { return }
         stopped = true
         PortLogger.clearEncoder(encoder)
@@ -162,17 +162,17 @@ final class ProtocolConnection {
         }
     }
 
-    func waitForReaderAdmissionForTesting() {
+    package func waitForReaderAdmissionForTesting() {
         handoff.waitForAdmissionOwnershipForTesting()
     }
 
-    func waitForBlockedReaderAdmissionForTesting() {
+    package func waitForBlockedReaderAdmissionForTesting() {
         handoff.waitForBlockedAdmissionForTesting()
     }
 
-    func acquireReaderAdmissionForTesting() -> Bool {
+    package func acquireReaderAdmissionForTesting() -> Bool {
         handoff.acquireAdmission()
     }
 
-    var isStoppedForTesting: Bool { stopped }
+    package var isStoppedForTesting: Bool { stopped }
 }

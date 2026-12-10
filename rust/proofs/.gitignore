@@ -1,0 +1,4 @@
+target/
+.lake/
+# Generated from the Rust by `rust/proofs/check aeneas` on every run.
+aeneas/lean/MingaProofs/Trial/

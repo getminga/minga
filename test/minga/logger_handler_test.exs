@@ -45,6 +45,19 @@ defmodule Minga.LoggerHandlerTest do
       assert_messages_buffer_contains(tag)
     end
 
+    test "stamps the logger's event time, the second minga.log records" do
+      tag = "logger-handler-time-#{System.unique_integer([:positive])}"
+      at = ~U[2026-11-30 23:25:07.250000Z]
+      time = DateTime.to_unix(at, :microsecond)
+      Events.subscribe(:log_message)
+      on_exit(fn -> Events.unsubscribe(:log_message) end)
+
+      LoggerHandler.log(%{level: :warning, msg: {:string, tag}, meta: %{time: time}}, %{})
+
+      assert_receive {:minga_event, :log_message, %LogMessageEvent{occurred_at: ^at}}
+      assert_messages_buffer_contains("[23:25:07] [warning] " <> tag)
+    end
+
     test "preserves level prefix in the formatted text" do
       tag = "logger-handler-level-#{System.unique_integer([:positive])}"
 
@@ -109,8 +122,29 @@ defmodule Minga.LoggerHandlerTest do
       assert :ets.info(@buffer_table, :size) >= 1
 
       entries = LoggerHandler.flush_buffer()
-      assert Enum.any?(entries, fn {text, level} -> text == "test-flush" and level == :info end)
+
+      assert [%LogMessageEvent{level: :info, occurred_at: %DateTime{}}] =
+               Enum.filter(entries, &(&1.text == "test-flush"))
+
       assert :ets.info(@buffer_table, :size) == 0
+    end
+
+    test "keeps each buffered event's own time, level and subsystem, oldest first" do
+      first = %LogMessageEvent{
+        text: "early-warning",
+        level: :warning,
+        subsystem: :editor,
+        occurred_at: ~U[2026-12-01 08:15:42.123456Z]
+      }
+
+      LoggerHandler.buffer_entry("later", :info)
+      later = Enum.find(LoggerHandler.flush_buffer(), &(&1.text == "later"))
+
+      :ets.insert(@buffer_table, {System.unique_integer([:monotonic]), first})
+      :ets.insert(@buffer_table, {System.unique_integer([:monotonic]), later})
+
+      assert [^first, ^later] =
+               Enum.filter(LoggerHandler.flush_buffer(), &(&1.text in ["early-warning", "later"]))
     end
 
     test "returns empty list when buffer is empty" do

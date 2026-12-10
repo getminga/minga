@@ -16,6 +16,7 @@ Each frontend has its own AGENTS.md with architecture, coding standards, and con
 
 - **macOS (Swift/Metal):** `macos/AGENTS.md` — CoreText rendering pipeline, State+View pattern, Metal shader conventions, protocol sync rules
 - **Terminal (Go/Bubble Tea):** `docs/CHARM_TUI.md` — semantic Charm/Bubble Tea client, the only terminal frontend
+- **Linux (Rust/GTK4):** `rust/AGENTS.md` — the standing rules, spec rule and pre-PR checks for the Rust GTK frontend
 - **Parser (Zig + tree-sitter):** `zig/AGENTS.md` — the `minga-parser` Port, tree-sitter grammar registration, queries, highlighter
 
 ## Agent skills

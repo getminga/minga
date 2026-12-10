@@ -2,26 +2,26 @@ import Foundation
 import MingaProtocol
 
 /// Stable identity for one accessible pane during one core and buffer lifetime.
-struct EditorAccessibilityIdentity: Hashable, Sendable {
-    let connectionID: UInt64
-    let windowID: UInt16
-    let generation: UInt64
+package struct EditorAccessibilityIdentity: Hashable, Sendable {
+    package let connectionID: UInt64
+    package let windowID: UInt16
+    package let generation: UInt64
 }
 
 /// One immutable accessibility projection derived from the visible presentation.
-struct EditorAccessibilityProjection: Sendable {
-    struct Row: Sendable {
-        let absoluteRow: Int
-        let viewportRow: Int
-        let valueRange: NSRange
+package struct EditorAccessibilityProjection: Sendable {
+    package struct Row: Sendable {
+        package let absoluteRow: Int
+        package let viewportRow: Int
+        package let valueRange: NSRange
         let sourceDisplayRange: Range<Int>
         let sourceMap: GUIDisplayColumnMap
         let exposedUTF16Range: Range<Int>
-        let localOrigin: CGPoint
+        package let localOrigin: CGPoint
         let cellWidth: CGFloat
         let cellHeight: CGFloat
 
-        func valueRange(forSourceUTF16Range sourceRange: Range<Int>) -> NSRange? {
+        package func valueRange(forSourceUTF16Range sourceRange: Range<Int>) -> NSRange? {
             let lower = max(sourceRange.lowerBound, exposedUTF16Range.lowerBound)
             let upper = min(sourceRange.upperBound, exposedUTF16Range.upperBound)
             guard lower < upper else { return nil }
@@ -61,22 +61,22 @@ struct EditorAccessibilityProjection: Sendable {
         }
     }
 
-    let identity: EditorAccessibilityIdentity
-    let label: String
-    let value: String
-    let frameInView: CGRect
-    let rows: [Row]
-    let lineRanges: [NSRange]
-    let selectedRanges: [NSRange]
-    let hasSelection: Bool
-    let insertionRange: NSRange?
-    let insertionPointLineNumber: Int?
-    let insertionViewportRow: Int?
-    let isActivePane: Bool
-    let rowsVisited: Int
-    let utf16UnitsVisited: Int
+    package let identity: EditorAccessibilityIdentity
+    package let label: String
+    package let value: String
+    package let frameInView: CGRect
+    package let rows: [Row]
+    package let lineRanges: [NSRange]
+    package let selectedRanges: [NSRange]
+    package let hasSelection: Bool
+    package let insertionRange: NSRange?
+    package let insertionPointLineNumber: Int?
+    package let insertionViewportRow: Int?
+    package let isActivePane: Bool
+    package let rowsVisited: Int
+    package let utf16UnitsVisited: Int
 
-    var selectedText: String? {
+    package var selectedText: String? {
         guard !selectedRanges.isEmpty else { return nil }
         let string = value as NSString
         var text = ""
@@ -94,12 +94,12 @@ struct EditorAccessibilityProjection: Sendable {
     }
 
     /// AX text offsets count actual source newlines, not visual wrap boundaries.
-    func logicalLine(atUTF16Offset offset: Int) -> Int? {
+    package func logicalLine(atUTF16Offset offset: Int) -> Int? {
         guard offset >= 0, let last = lineRanges.last, offset <= NSMaxRange(last) else { return nil }
         return lineRanges.firstIndex { offset >= $0.location && offset <= NSMaxRange($0) }
     }
 
-    func localRect(for range: NSRange) -> CGRect? {
+    package func localRect(for range: NSRange) -> CGRect? {
         if range.length == 0 {
             let row: Row?
             if let insertionViewportRow, range == insertionRange {
@@ -117,7 +117,7 @@ struct EditorAccessibilityProjection: Sendable {
         return clipped.isNull ? nil : clipped
     }
 
-    static func build(
+    package static func build(
         surface: PresentedWindowSurface,
         connectionID: UInt64,
         isActivePane: Bool,

@@ -4,7 +4,7 @@ import Foundation
 /// One action of a `minga-drive` script, as the debug control socket receives it (#4656).
 ///
 /// A script is one JSON object per line. The runner (`scripts/minga-drive`) keeps `launch` and `assert` for itself and sends every other line to each instance's socket unchanged, so this parser is the one authority for the actions an instance performs. Only debug and test builds compile it.
-enum DriverCommand: Equatable, Sendable {
+package enum DriverCommand: Equatable, Sendable {
     /// Presses each key of a Vim-notation sequence, such as `gg`, `<C-u>` or `<Esc>`.
     case key([DriverKey])
     /// Holds one key down while another key is pressed and released.
@@ -41,7 +41,7 @@ enum DriverCommand: Equatable, Sendable {
 }
 
 /// Where a pointer action lands: a point in the window, a cell of the active editor pane, or a named target.
-enum DriverPoint: Equatable, Sendable {
+package enum DriverPoint: Equatable, Sendable {
     /// Window points with a top-left origin.
     case window(x: Double, y: Double)
     /// Text-area cell of the active editor pane: `row` counts visible rows from the pane's top, `col` display columns.
@@ -51,68 +51,101 @@ enum DriverPoint: Equatable, Sendable {
 }
 
 /// The phase of one scroll event, named as `NSEvent.Phase` names them.
-enum DriverPhase: String, Equatable, Sendable {
+package enum DriverPhase: String, Equatable, Sendable {
     case none, began, changed, stationary, ended, cancelled, mayBegin
 }
 
-struct DriverWheel: Equatable, Sendable {
-    var dx: Double = 0
-    var dy: Double = 0
-    var precise = true
-    var phase: DriverPhase = .none
-    var momentumPhase: DriverPhase = .none
-    var at: DriverPoint?
+package struct DriverWheel: Equatable, Sendable {
+    package var dx: Double = 0
+    package var dy: Double = 0
+    package var precise = true
+    package var phase: DriverPhase = .none
+    package var momentumPhase: DriverPhase = .none
+    package var at: DriverPoint?
+
+    package init(dx: Double = 0, dy: Double = 0, precise: Bool = true, phase: DriverPhase = .none, momentumPhase: DriverPhase = .none, at: DriverPoint? = nil) {
+        self.dx = dx
+        self.dy = dy
+        self.precise = precise
+        self.phase = phase
+        self.momentumPhase = momentumPhase
+        self.at = at
+    }
 }
 
-struct DriverScrollGesture: Equatable, Sendable {
-    enum Device: String, Equatable, Sendable { case trackpad, mouse }
+package struct DriverScrollGesture: Equatable, Sendable {
+    package enum Device: String, Equatable, Sendable { case trackpad, mouse }
     /// Rows to scroll; positive scrolls toward the end of the buffer.
-    var lines: Int
-    var device: Device = .trackpad
+    package var lines: Int
+    package var device: Device = .trackpad
     /// Adds a momentum tail after the fingers lift, carrying `momentumLines` more rows.
-    var momentumLines = 0
-    var at: DriverPoint?
+    package var momentumLines = 0
+    package var at: DriverPoint?
     /// Time between events. A trackpad reports at about 120 Hz, so the default lets frames and the BEAM's echoes interleave with the gesture as they do for a real one; 0 sends the whole gesture at once.
-    var intervalMilliseconds = 8
+    package var intervalMilliseconds = 8
+
+    package init(lines: Int, device: Device = .trackpad, momentumLines: Int = 0, at: DriverPoint? = nil, intervalMilliseconds: Int = 8) {
+        self.lines = lines
+        self.device = device
+        self.momentumLines = momentumLines
+        self.at = at
+        self.intervalMilliseconds = intervalMilliseconds
+    }
 }
 
-struct DriverClick: Equatable, Sendable {
-    enum Button: String, Equatable, Sendable { case left, right, middle }
-    var at: DriverPoint
-    var button: Button = .left
-    var count = 1
-    var modifiers: DriverModifiers = []
+package struct DriverClick: Equatable, Sendable {
+    package enum Button: String, Equatable, Sendable { case left, right, middle }
+    package var at: DriverPoint
+    package var button: Button = .left
+    package var count = 1
+    package var modifiers: DriverModifiers = []
+
+    package init(at: DriverPoint, button: Button = .left, count: Int = 1, modifiers: DriverModifiers = []) {
+        self.at = at
+        self.button = button
+        self.count = count
+        self.modifiers = modifiers
+    }
 }
 
 /// A press, a move with the button held, and a release: a split divider dragged to resize the split, or a selection dragged out.
-struct DriverDrag: Equatable, Sendable {
+package struct DriverDrag: Equatable, Sendable {
     /// Where the drag ends: another point, or an offset in window points from where it starts.
-    enum End: Equatable, Sendable {
+    package enum End: Equatable, Sendable {
         case to(DriverPoint)
         case by(dx: Double, dy: Double)
     }
 
-    var from: DriverPoint
-    var end: End
-    var button: DriverClick.Button = .left
-    var modifiers: DriverModifiers = []
+    package var from: DriverPoint
+    package var end: End
+    package var button: DriverClick.Button = .left
+    package var modifiers: DriverModifiers = []
     /// Mouse-dragged events between the press and the release, evenly spaced along the line; the last lands on the end point.
-    var steps = 10
+    package var steps = 10
     /// Time between events, about the rate a mouse reports, so frames and the BEAM's echoes interleave with the drag as they do for a real one; 0 sends the whole drag at once.
-    var intervalMilliseconds = 8
+    package var intervalMilliseconds = 8
+
+    package init(from: DriverPoint, end: End, button: DriverClick.Button = .left, modifiers: DriverModifiers = [], steps: Int = 10, intervalMilliseconds: Int = 8) {
+        self.from = from
+        self.end = end
+        self.button = button
+        self.modifiers = modifiers
+        self.steps = steps
+        self.intervalMilliseconds = intervalMilliseconds
+    }
 }
 
 /// Modifier keys held during a key or click.
-struct DriverModifiers: OptionSet, Equatable, Sendable, Hashable {
-    let rawValue: UInt8
-    static let shift = DriverModifiers(rawValue: 1)
-    static let control = DriverModifiers(rawValue: 2)
-    static let option = DriverModifiers(rawValue: 4)
-    static let command = DriverModifiers(rawValue: 8)
+package struct DriverModifiers: OptionSet, Equatable, Sendable, Hashable {
+    package let rawValue: UInt8
+    package static let shift = DriverModifiers(rawValue: 1)
+    package static let control = DriverModifiers(rawValue: 2)
+    package static let option = DriverModifiers(rawValue: 4)
+    package static let command = DriverModifiers(rawValue: 8)
 
-    init(rawValue: UInt8) { self.rawValue = rawValue }
+    package init(rawValue: UInt8) { self.rawValue = rawValue }
 
-    init(names: [String]) throws {
+    package init(names: [String]) throws {
         var value: DriverModifiers = []
         for name in names {
             switch name.lowercased() {
@@ -128,21 +161,26 @@ struct DriverModifiers: OptionSet, Equatable, Sendable, Hashable {
 }
 
 /// One key press: the character it types without modifiers, or a named key, plus the modifiers held.
-struct DriverKey: Equatable, Sendable {
-    enum Base: Equatable, Sendable {
+package struct DriverKey: Equatable, Sendable {
+    package enum Base: Equatable, Sendable {
         case character(Character)
         case named(DriverNamedKey)
     }
 
-    let base: Base
-    let modifiers: DriverModifiers
+    package let base: Base
+    package let modifiers: DriverModifiers
+
+    package init(base: Base, modifiers: DriverModifiers) {
+        self.base = base
+        self.modifiers = modifiers
+    }
 }
 
 /// Keys that type no text, with their ANSI virtual key codes.
-enum DriverNamedKey: String, CaseIterable, Equatable, Sendable {
+package enum DriverNamedKey: String, CaseIterable, Equatable, Sendable {
     case escape, enter, tab, backspace, delete, up, down, left, right, home, end, pageUp, pageDown
 
-    var keyCode: UInt16 {
+    package var keyCode: UInt16 {
         switch self {
         case .escape: 53
         case .enter: 36
@@ -161,7 +199,7 @@ enum DriverNamedKey: String, CaseIterable, Equatable, Sendable {
     }
 
     /// The character AppKit reports for the key, so responders that read `characters` see what a keyboard sends.
-    var character: String {
+    package var character: String {
         switch self {
         case .escape: "\u{1B}"
         case .enter: "\r"
@@ -199,14 +237,14 @@ enum DriverNamedKey: String, CaseIterable, Equatable, Sendable {
     }
 }
 
-enum DriverParseError: Error, Equatable, CustomStringConvertible {
+package enum DriverParseError: Error, Equatable, CustomStringConvertible {
     case notJSON
     case missingAction
     case runnerAction(String)
     case unknownAction(String)
     case invalid(String)
 
-    var description: String {
+    package var description: String {
         switch self {
         case .notJSON: "the line is not a JSON object"
         case .missingAction: "the object has no \"action\""
@@ -222,7 +260,7 @@ extension DriverCommand {
     static let runnerActions: Set<String> = ["launch", "assert"]
 
     /// Parses one script line.
-    static func parse(line: String) throws -> DriverCommand {
+    package static func parse(line: String) throws -> DriverCommand {
         guard let data = line.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw DriverParseError.notJSON
@@ -494,7 +532,7 @@ private struct Fields {
 
 extension DriverKey {
     /// Parses Vim key notation: plain characters, `<Esc>`, `<CR>`, `<C-u>`, `<S-Tab>`, `<D-s>`, `<Space>`, `<lt>`.
-    static func sequence(_ notation: String) throws -> [DriverKey] {
+    package static func sequence(_ notation: String) throws -> [DriverKey] {
         guard !notation.isEmpty else { throw DriverParseError.invalid("key: \"keys\" is empty") }
         var keys: [DriverKey] = []
         var rest = Substring(notation)

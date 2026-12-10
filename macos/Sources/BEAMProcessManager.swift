@@ -23,7 +23,7 @@ import os
 private let beamLog = Logger(subsystem: PortLogger.subsystem, category: "BEAMProcess")
 
 @MainActor
-final class BEAMProcessManager {
+package final class BEAMProcessManager {
     /// Stable identity retained across BEAM child restarts in this app process.
     private let appInstanceID = UUID().uuidString.lowercased()
 
@@ -32,15 +32,15 @@ final class BEAMProcessManager {
         from: ProcessInfo.processInfo.arguments
     )
     /// File handle for reading protocol messages from the BEAM (BEAM's stdout).
-    private(set) var readHandle: FileHandle?
+    package private(set) var readHandle: FileHandle?
 
     /// File handle for writing protocol messages to the BEAM (BEAM's stdin).
-    private(set) var writeHandle: FileHandle?
+    package private(set) var writeHandle: FileHandle?
 
     /// The running BEAM child process. Its identity decides whether a termination callback is current.
-    private(set) var process: Process?
+    package private(set) var process: Process?
     private var pendingStartupRetry: StartupRetry?
-    private(set) var isSafeMode = false
+    package private(set) var isSafeMode = false
 
     /// Elapsed time on the injected clock, used for startup stop deadlines.
     private let elapsed: @Sendable () -> Duration
@@ -56,27 +56,27 @@ final class BEAMProcessManager {
     }
 
     /// Called when the BEAM exits unexpectedly and restart limits are exceeded.
-    var onCrash: (@MainActor () -> Void)?
+    package var onCrash: (@MainActor () -> Void)?
 
     /// Lets application termination claim a process exit before automatic restart policy runs.
-    var onTermination: (@MainActor (_ status: Int32) -> Bool)?
+    package var onTermination: (@MainActor (_ status: Int32) -> Bool)?
 
     /// Called when the BEAM exits normally (exit code 0).
-    var onNormalExit: (@MainActor () -> Void)?
+    package var onNormalExit: (@MainActor () -> Void)?
 
     /// Called each time the BEAM process starts (initial or restart).
     /// Provides the new read/write handles for protocol communication.
-    var onBEAMReady: (@MainActor (_ readHandle: FileHandle, _ writeHandle: FileHandle) -> Void)?
+    package var onBEAMReady: (@MainActor (_ readHandle: FileHandle, _ writeHandle: FileHandle) -> Void)?
 
     /// Updates or clears the compilation status of the current owned startup.
-    var onStartupCompile: (@MainActor (String?) -> Void)?
+    package var onStartupCompile: (@MainActor (String?) -> Void)?
 
     // Restart backoff tracking (OTP-style: max restarts in a time window).
     private var restartTimestamps: [Date] = []
     private let maxRestarts = 3
     private let windowSeconds: TimeInterval = 5.0
 
-    enum ExitIntent: Equatable, Sendable {
+    package enum ExitIntent: Equatable, Sendable {
         case running
         case transportRestart
         case restartScheduled
@@ -84,14 +84,14 @@ final class BEAMProcessManager {
         case appShutdown
     }
 
-    private(set) var exitIntent: ExitIntent = .running
-    var isShuttingDown: Bool { exitIntent == .appShutdown }
+    package private(set) var exitIntent: ExitIntent = .running
+    package var isShuttingDown: Bool { exitIntent == .appShutdown }
 
     /// Cancellable watchdog that fires when a stopping process does not exit within the retry timeout.
     private var shutdownWatchdogTask: Task<Void, Never>?
 
     /// The current stop watchdog, so tests can wait for a woken watchdog to finish.
-    var shutdownWatchdogTaskForTesting: Task<Void, Never>? { shutdownWatchdogTask }
+    package var shutdownWatchdogTaskForTesting: Task<Void, Never>? { shutdownWatchdogTask }
 
     /// Cancellable delayed restart scheduled after a crash within the restart budget.
     private var restartDelayTask: Task<Void, Never>?
@@ -114,23 +114,23 @@ final class BEAMProcessManager {
     private var backgroundActivity: (any NSObjectProtocol)?
 
     /// Whether a BEAM child is currently running.
-    var hasLiveProcess: Bool { process?.isRunning ?? false }
+    package var hasLiveProcess: Bool { process?.isRunning ?? false }
 
     /// Creates a manager whose stop deadlines, watchdog, and restart delays use `clock`.
     /// Production uses the continuous clock; tests inject a manually advanced clock.
-    init<C: Clock<Duration>>(clock: C = ContinuousClock()) {
+    package init<C: Clock<Duration>>(clock: C = ContinuousClock()) {
         let origin = clock.now
         elapsed = { origin.duration(to: clock.now) }
         sleep = { try await clock.sleep(for: $0) }
     }
 
     /// Whether the app is responsible for launching its editor core.
-    static var isBundleMode: Bool {
+    package static var isBundleMode: Bool {
         Bundle.main.object(forInfoDictionaryKey: "MingaEmbeddedCore") as? Bool == true
             || BEAMLaunchInputAcquirer.embeddedExecutableURL() != nil
     }
 
-    enum StartupFailure: Equatable {
+    package enum StartupFailure: Equatable {
         case missingRelease
         case missingDevelopmentProfile
         case launch(String)
@@ -138,7 +138,7 @@ final class BEAMProcessManager {
     }
 
     /// Acquires current bundle inputs and spawns the owned BEAM child.
-    func start(onStartupFailure: ((StartupFailure) -> Void)? = nil) {
+    package func start(onStartupFailure: ((StartupFailure) -> Void)? = nil) {
         guard exitIntent != .appShutdown, process == nil else { return }
         let environment = ProcessInfo.processInfo.environment
         guard let configuration = launchConfiguration(environment: environment) else {
@@ -155,7 +155,7 @@ final class BEAMProcessManager {
     }
 
     /// Spawns a child from complete launch inputs and observes its termination.
-    func start(configuration: BEAMLaunchConfiguration, onStartupFailure: ((StartupFailure) -> Void)? = nil) {
+    package func start(configuration: BEAMLaunchConfiguration, onStartupFailure: ((StartupFailure) -> Void)? = nil) {
         guard exitIntent != .appShutdown, process == nil else { return }
         cancelPendingTasks()
         exitIntent = .running
@@ -242,7 +242,7 @@ final class BEAMProcessManager {
     }
 
     /// Sends SIGUSR2 to the BEAM so the Watchdog restarts the editor core while preserving buffers.
-    func sendRecoveryRestartSignal() {
+    package func sendRecoveryRestartSignal() {
         guard let proc = process, proc.isRunning else { return }
         kill(proc.processIdentifier, SIGUSR2)
     }
@@ -251,7 +251,7 @@ final class BEAMProcessManager {
     ///
     /// Called from the recovery surface (user chose "Restart Editor"). Clears
     /// the crash-backoff history so the fresh process gets a clean budget.
-    func restartAfterRecovery() {
+    package func restartAfterRecovery() {
         restartTimestamps.removeAll()
         exitIntent = .restartScheduled
         start()
@@ -264,14 +264,14 @@ final class BEAMProcessManager {
     }
 
     /// Stops a child that never received a protocol connection, while preserving explicit Retry.
-    func stopUnconnectedStartup() {
+    package func stopUnconnectedStartup() {
         suppressStartupRestart()
         closeLaunchPipes()
         if let process, process.isRunning { process.terminate() }
     }
 
     /// Replaces the startup core only after its termination callback. A slow stop never starts a second child.
-    func retryStartup(
+    package func retryStartup(
         inSafeMode: Bool = false,
         stopTimeout: TimeInterval = 3,
         onFailure: @escaping (StartupFailure) -> Void
@@ -308,20 +308,20 @@ final class BEAMProcessManager {
         start(onStartupFailure: onFailure)
     }
 
-    func beginAppShutdown() {
+    package func beginAppShutdown() {
         exitIntent = .appShutdown
         pendingStartupRetry = nil
         cancelPendingTasks()
     }
 
     /// Hands the launch pipes to a successfully constructed ProtocolConnection without closing them.
-    func transferPipeOwnership() {
+    package func transferPipeOwnership() {
         readHandle = nil
         writeHandle = nil
     }
 
     /// Aborts an owned launch without blocking the main actor or scheduling a restart.
-    func abortStartup() {
+    package func abortStartup() {
         beginAppShutdown()
         if let process, process.isRunning {
             process.terminate()
@@ -349,7 +349,7 @@ final class BEAMProcessManager {
         }
     }
 
-    enum TransportRestartDisposition: Equatable, Sendable {
+    package enum TransportRestartDisposition: Equatable, Sendable {
         case terminateForRestart
         case startImmediately
         case awaitProcessTermination
@@ -357,7 +357,7 @@ final class BEAMProcessManager {
         case rejectDuringShutdown
     }
 
-    nonisolated static func transportRestartDisposition(
+    package nonisolated static func transportRestartDisposition(
         managedProcessPresent: Bool,
         processIsRunning: Bool,
         exitIntent: ExitIntent
@@ -376,7 +376,7 @@ final class BEAMProcessManager {
     /// Retires a terminally failed bundled transport and lets the normal crash path install fresh pipes.
     /// The user explicitly confirms this action after being warned that unsaved changes may be lost.
     @discardableResult
-    func restartTransportAfterFailure() -> TransportRestartDisposition {
+    package func restartTransportAfterFailure() -> TransportRestartDisposition {
         let managedProcess = process
         let disposition = Self.transportRestartDisposition(
             managedProcessPresent: managedProcess != nil,
@@ -404,7 +404,7 @@ final class BEAMProcessManager {
     // MARK: - Termination decision (pure, testable)
 
     /// What to do when the BEAM child process exits.
-    enum TerminationOutcome: Equatable {
+    package enum TerminationOutcome: Equatable {
         /// Expected exit (graceful shutdown or user quit): let the app close.
         case normalExit
         /// Unexpected crash within the restart budget: respawn after `delay`.
@@ -416,7 +416,7 @@ final class BEAMProcessManager {
     /// Decides the termination outcome from inputs only. Pure and synchronous:
     /// it performs no I/O and never blocks, so the main actor stays free when
     /// the termination handler calls it (#2698 defect B).
-    nonisolated static func terminationOutcome(
+    package nonisolated static func terminationOutcome(
         status: Int32,
         exitIntent: ExitIntent,
         recentRestartCount: Int,
@@ -455,14 +455,14 @@ final class BEAMProcessManager {
 
     /// Applies a termination callback only when it belongs to the current child.
     /// A callback from a replaced or already handled process is stale and changes nothing.
-    func processDidTerminate(_ terminated: Process) {
+    package func processDidTerminate(_ terminated: Process) {
         guard process === terminated else { return }
         handleTermination(status: terminated.terminationStatus, reason: terminated.terminationReason)
     }
 
     /// Handles BEAM exit. Kept non-`private` so the termination path can be
     /// exercised directly in tests that assert the main actor is not blocked.
-    func handleTermination(status: Int32, reason: Process.TerminationReason) {
+    package func handleTermination(status: Int32, reason: Process.TerminationReason) {
         cancelPendingTasks()
         self.process = nil
         closeLaunchPipes()
@@ -549,23 +549,25 @@ final class BEAMProcessManager {
 
     /// Seeds the crash-backoff history so tests can drive the give-up path
     /// without spawning real processes.
-    func primeRestartHistoryForTesting(count: Int) {
+    package func primeRestartHistoryForTesting(count: Int) {
         let now = Date()
         restartTimestamps = Array(repeating: now, count: count)
     }
 }
 
 /// Bounded line decoder for compile status records mixed with the core's ordinary stderr.
-struct StartupCompileRecords {
+package struct StartupCompileRecords {
     private static let prefix = Data("MINGA_STARTUP_COMPILE\t".utf8)
     private var line = Data()
     private var skipLine = false
+
+    package init() {}
 
     private struct Record: Decodable {
         let name: String?
     }
 
-    mutating func consume(_ data: Data, deliver: (String?) -> Void) {
+    package mutating func consume(_ data: Data, deliver: (String?) -> Void) {
         for byte in data {
             if byte == 10 {
                 if !skipLine, line.starts(with: Self.prefix),

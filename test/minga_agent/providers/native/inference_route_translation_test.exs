@@ -162,7 +162,13 @@ defmodule MingaAgent.Providers.Native.InferenceRouteTranslationTest do
              )
 
       assert [%{id: "tc1", name: "echo", arguments: %{"a" => 1}}] = result.tool_calls
-      assert %{input_tokens: 3, output_tokens: 4, cache_read_input_tokens: 1} = result.usage
+      # Route input excludes the cache, as Anthropic's does.
+      assert %{
+               input_tokens: 3,
+               output_tokens: 4,
+               cache_read_input_tokens: 1,
+               input_includes_cached: false
+             } = result.usage
     end
 
     test "finish reasons map onto the native outcome" do

@@ -1,3 +1,4 @@
+import MingaCore
 import Testing
 import CoreGraphics
 import MingaProtocol

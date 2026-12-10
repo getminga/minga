@@ -8,14 +8,14 @@ private let focusLogger = Logger(subsystem: PortLogger.subsystem, category: "Foc
 
 /// Owns AppKit focus reclamation and overlay key-routing lifetime for one editor view.
 @MainActor
-final class EditorFocusPolicy: EditorFocusControlling {
+package final class EditorFocusPolicy: EditorFocusControlling {
     private static let maximumLoggedFirstResponderEvents = 32
 
     private weak var editorView: NSView?
     private weak var attachedWindow: NSWindow?
 #if DEBUG
     /// Cleared for an instance the debug control socket drives (#4656): it never activates itself or takes the key window, so the user keeps the keyboard.
-    var activatesApplication = true
+    package var activatesApplication = true
 #endif
     private let focusDiagnosticLog = EditorFocusDiagnosticLog()
     private var firstResponderTask: Task<Void, Never>?
@@ -26,30 +26,30 @@ final class EditorFocusPolicy: EditorFocusControlling {
     private var nativeModalDepth = 0
     private var presentationFocusRequested = false
     private var firstResponderEventCount = 0
-    let focusOwnerState: FocusOwnerState
-    private(set) var decodedOwner: Wire.FocusOwner?
-    private(set) var pendingOwnerApply = false
+    package let focusOwnerState: FocusOwnerState
+    package private(set) var decodedOwner: Wire.FocusOwner?
+    package private(set) var pendingOwnerApply = false
     private weak var pickerQuery: NSResponder?
     private weak var searchQuery: NSResponder?
     private weak var inlineEdit: NSResponder?
     private var applyingOwner = false
 
-    private(set) var agentOverlayVisible = false
+    package private(set) var agentOverlayVisible = false
     /// Counts deferred reclaims ever scheduled, so a waiter can tell whether new reclaim work arrived while it was settling.
-    private(set) var deferredReclaimsScheduled = 0
+    package private(set) var deferredReclaimsScheduled = 0
 
-    convenience init(editorView: EditorNSView) {
+    package convenience init(editorView: EditorNSView) {
         self.init(editorView: editorView, focusOwnerState: editorView.dispatcher.guiState.focusOwnerState)
     }
 
     /// Accepts a real NSView so offscreen-window tests exercise the AppKit responder chain.
-    init(editorView: NSView, focusOwnerState: FocusOwnerState) {
+    package init(editorView: NSView, focusOwnerState: FocusOwnerState) {
         self.editorView = editorView
         self.focusOwnerState = focusOwnerState
     }
 
     /// Records the authoritative owner only after its frame commits.
-    func focusOwnerDidChange(_ owner: Wire.FocusOwner) {
+    package func focusOwnerDidChange(_ owner: Wire.FocusOwner) {
         let ownerChanged = decodedOwner != owner && (decodedOwner != nil || owner.ownsActMenu)
         decodedOwner = owner
         focusOwnerState.publish(owner: owner)
@@ -58,7 +58,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Registers a field even when SwiftUI has not attached it to its window yet.
-    func register(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {
+    package func register(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {
         switch kind {
         case .editorView: return
         case .pickerQuery: pickerQuery = responder
@@ -71,7 +71,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
 
     /// The native hierarchy may attach a field after registration's deferred
     /// reclaim has already run. Retry causally on that real lifecycle event.
-    func nativeResponderDidAttach(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {
+    package func nativeResponderDidAttach(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {
         guard self.responder(for: kind) === responder,
               let window = attachedWindow,
               (responder as? NSView)?.window === window else { return }
@@ -80,7 +80,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Removes only this instance; dismantling an old hierarchy cannot unregister its replacement.
-    func unregister(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {
+    package func unregister(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {
         guard self.responder(for: kind) === responder else { return }
         unregister(kind: kind)
     }
@@ -96,12 +96,12 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Retries after the native field editor has finished its end-editing notification.
-    func nativeTextEditingDidEnd() {
+    package func nativeTextEditingDidEnd() {
         scheduleDeferredReclaim()
     }
 
     /// Selection is native, but hover navigation and dismissal still go to the editor's committed route.
-    func routeHoverSelectionKey(_ event: NSEvent, from document: NSView) -> Bool {
+    package func routeHoverSelectionKey(_ event: NSEvent, from document: NSView) -> Bool {
         guard nativeModalDepth == 0,
               decodedOwner?.retainsNativeHoverSelection == true,
               let window = attachedWindow, window.firstResponder === document,
@@ -131,7 +131,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Attaches the policy to the editor's current window and installs its focus hooks.
-    func attach(to window: NSWindow) {
+    package func attach(to window: NSWindow) {
         guard attachedWindow !== window else {
             reconcileAgentKeyMonitor()
             applyDecodedOwner()
@@ -170,7 +170,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Detaches all focus hooks and invalidates work queued for the old window.
-    func detach() {
+    package func detach() {
         attachedWindow?.initialFirstResponder = nil
         firstResponderTask?.cancel()
         firstResponderTask = nil
@@ -186,18 +186,18 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Rechecks editor focus after SwiftUI updates its hosted AppKit hierarchy.
-    func swiftUIUpdateDidOccur() {
+    package func swiftUIUpdateDidOccur() {
         scheduleDeferredReclaim()
     }
 
     /// Records native state when the first render frame reaches the application.
-    func firstFrameDidRender() {
+    package func firstFrameDidRender() {
         recordFocusDiagnostic(point: "first-frame")
         applyDecodedOwner()
     }
 
     /// Reclaims the decoded owner after the attached window becomes key.
-    func windowDidBecomeKey() {
+    package func windowDidBecomeKey() {
         recordFocusDiagnostic(point: "window-did-become-key")
         applyDecodedOwner()
         reconcileRequestedPresentationFocus()
@@ -205,31 +205,31 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Reapplies the decoded owner when a pointer interaction returns to the editor.
-    func pointerReturnedToEditor() {
+    package func pointerReturnedToEditor() {
         applyDecodedOwner()
     }
 
     /// Reclaims the decoded owner after AppKit completes a file-drop interaction.
-    func fileDropDidComplete() {
+    package func fileDropDidComplete() {
         scheduleDeferredReclaim()
     }
 
     /// Suspends owner application while an AppKit sheet or modal panel owns focus.
-    func beginNativeModal() {
+    package func beginNativeModal() {
         nativeModalDepth += 1
         deferredReclaimTask?.cancel()
         deferredReclaimTask = nil
     }
 
     /// Ends one native modal scope and restores the named responder when the last scope closes.
-    func endNativeModalAndRestore() {
+    package func endNativeModalAndRestore() {
         nativeModalDepth = max(0, nativeModalDepth - 1)
         guard nativeModalDepth == 0 else { return }
         restoreAfterNativeModal()
     }
 
     /// Brings the window forward and restores the decoded owner after a native modal closes.
-    func restoreAfterNativeModal() {
+    package func restoreAfterNativeModal() {
         guard let window = attachedWindow else { return }
         // Prepare an offscreen window's committed initial responder before AppKit orders it and chooses a field of its own.
         // Otherwise that incidental field editor looks like native editing and correctly blocks the subsequent owner application.
@@ -240,7 +240,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Updates overlay key routing and reapplies the decoded owner.
-    func agentOverlayVisibilityDidChange(_ visible: Bool) {
+    package func agentOverlayVisibilityDidChange(_ visible: Bool) {
         guard agentOverlayVisible != visible else { return }
         agentOverlayVisible = visible
         reconcileAgentKeyMonitor()
@@ -265,7 +265,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Activates the app and returns whether the requested editor focus postcondition now holds.
-    func requestPresentationFocus() -> Bool {
+    package func requestPresentationFocus() -> Bool {
         recordFocusDiagnostic(point: "presentation-focus-request")
         guard nativeModalDepth == 0 else {
             recordFocusDiagnostic(point: "presentation-focus-result", requestResult: false)
@@ -306,7 +306,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Routes one overlay event through the editor's existing responder methods when policy permits.
-    func routeAgentOverlayEvent(_ event: NSEvent) -> NSEvent? {
+    package func routeAgentOverlayEvent(_ event: NSEvent) -> NSEvent? {
         guard nativeModalDepth == 0,
               agentOverlayVisible,
               let window = attachedWindow,
@@ -359,7 +359,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     /// Returns true for shortcuts that AppKit or the menu bar must handle.
-    static func shouldYieldSystemCommandShortcut(_ event: NSEvent) -> Bool {
+    package static func shouldYieldSystemCommandShortcut(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
         if modifiers == .command {
@@ -390,7 +390,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Suspends until every queued deferred reclaim has run or been cancelled.
     /// A reclaim scheduled while waiting is awaited too, so callers observe the retry causally rather than by counting scheduler turns.
-    func deferredReclaimSettled() async {
+    package func deferredReclaimSettled() async {
         while let task = deferredReclaimTask {
             await task.value
             if deferredReclaimTask == task { return }

@@ -5,22 +5,22 @@ import MingaProtocol
 import MingaUI
 
 /// A single-producer/single-consumer admission handoff. The producer must own the sole slot before reading a payload. Admission stays reserved until consumption returns, so nested modal loops cannot reorder events and payload memory cannot accumulate behind the main actor.
-final class ProtocolEventHandoff: @unchecked Sendable {
+package final class ProtocolEventHandoff: @unchecked Sendable {
     // @unchecked: admission state is guarded by the NSCondition `condition`, which must wait (Mutex cannot), so the compiler cannot verify it.
-    let connectionID: UInt64
+    package let connectionID: UInt64
     private let consume: @MainActor @Sendable (DecodedFrameEvent) -> Void
     private let condition = NSCondition()
     private var slotOccupied = false
     private var blockedAdmissionCount = 0
     private var cancelled = false
 
-    init(connectionID: UInt64 = 0, consume: @escaping @MainActor @Sendable (DecodedFrameEvent) -> Void) {
+    package init(connectionID: UInt64 = 0, consume: @escaping @MainActor @Sendable (DecodedFrameEvent) -> Void) {
         self.connectionID = connectionID
         self.consume = consume
     }
 
     /// Blocks only for the one FIFO permit. Returns false after shutdown.
-    func acquireAdmission() -> Bool {
+    package func acquireAdmission() -> Bool {
         condition.lock()
         while slotOccupied && !cancelled {
             blockedAdmissionCount += 1
@@ -47,13 +47,13 @@ final class ProtocolEventHandoff: @unchecked Sendable {
     }
 
     @discardableResult
-    func deliver(_ frame: DecodedFrame) -> DecodedFrame {
+    package func deliver(_ frame: DecodedFrame) -> DecodedFrame {
         let deliveredFrame = frame.recordingActorHop()
         deliverEvent(.frame(deliveredFrame))
         return deliveredFrame
     }
 
-    func deliver(_ failure: DecodedFrameFailure) {
+    package func deliver(_ failure: DecodedFrameFailure) {
         deliverEvent(.failure(failure))
     }
 
@@ -69,7 +69,7 @@ final class ProtocolEventHandoff: @unchecked Sendable {
     }
 
     /// Wakes a blocked producer and retires queued delivery. Idempotent.
-    func cancel() {
+    package func cancel() {
         condition.lock()
         cancelled = true
         slotOccupied = false
@@ -77,7 +77,7 @@ final class ProtocolEventHandoff: @unchecked Sendable {
         condition.unlock()
     }
 
-    func finish() { cancel() }
+    package func finish() { cancel() }
 
     /// Waits until the reader owns the sole slot. Tests use this to prove teardown while the pipe read is blocked.
     func waitForAdmissionOwnershipForTesting() {

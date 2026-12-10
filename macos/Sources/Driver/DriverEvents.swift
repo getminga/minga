@@ -4,9 +4,9 @@ import AppKit
 /// Builds the AppKit events a keyboard, mouse or trackpad would deliver to one window (#4656).
 ///
 /// Every event names its window, so `NSWindow.sendEvent` routes it through the same responders, hit tests and scroll handling as real input, without moving the shared pointer or taking keyboard focus.
-enum DriverEvents {
+package enum DriverEvents {
     /// Key down and key up for one key, as a US keyboard reports them.
-    static func keyEvents(_ key: DriverKey, windowNumber: Int, timestamp: TimeInterval) -> [NSEvent] {
+    package static func keyEvents(_ key: DriverKey, windowNumber: Int, timestamp: TimeInterval) -> [NSEvent] {
         let stroke = KeyStroke(key)
         return [NSEvent.EventType.keyDown, .keyUp].compactMap { type in
             NSEvent.keyEvent(
@@ -20,7 +20,7 @@ enum DriverEvents {
     /// One scroll-wheel event at `location` (window points, bottom-left origin). Quartz holds a trackpad's point delta as a whole number, so a fractional `dy` arrives truncated.
     ///
     /// AppKit has no initializer for a scroll event, so this starts from a mouse event that carries the window and location, retypes its Quartz event, and sets the fields `NSEvent` reads: point deltas and phases for a trackpad, line deltas for a mouse wheel.
-    static func wheelEvent(_ wheel: DriverWheel, location: NSPoint, windowNumber: Int, timestamp: TimeInterval) -> NSEvent? {
+    package static func wheelEvent(_ wheel: DriverWheel, location: NSPoint, windowNumber: Int, timestamp: TimeInterval) -> NSEvent? {
         guard let carrier = NSEvent.mouseEvent(
             with: .mouseMoved, location: location, modifierFlags: [], timestamp: timestamp,
             windowNumber: windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
@@ -45,7 +45,7 @@ enum DriverEvents {
     }
 
     /// Mouse down and up for one click of a multi-click, at `location` (window points, bottom-left origin).
-    static func clickEvents(_ click: DriverClick, clickNumber: Int, location: NSPoint, windowNumber: Int,
+    package static func clickEvents(_ click: DriverClick, clickNumber: Int, location: NSPoint, windowNumber: Int,
                             timestamp: TimeInterval) -> (down: NSEvent, up: NSEvent)? {
         let types: (NSEvent.EventType, NSEvent.EventType) = switch click.button {
         case .left: (.leftMouseDown, .leftMouseUp)
@@ -64,7 +64,7 @@ enum DriverEvents {
     }
 
     /// The pointer's positions through a drag: the press point, then `steps` points evenly spaced along the line, the last on `to`.
-    static func dragPath(from: CGPoint, to: CGPoint, steps: Int) -> [CGPoint] {
+    package static func dragPath(from: CGPoint, to: CGPoint, steps: Int) -> [CGPoint] {
         let count = max(steps, 1)
         return [from] + (1...count).map { step in
             let t = CGFloat(step) / CGFloat(count)
@@ -73,7 +73,7 @@ enum DriverEvents {
     }
 
     /// A press at the first location, a mouse-dragged event at each later one, and a release at the last, for the drag's button and modifiers.
-    static func dragEvents(_ drag: DriverDrag, locations: [NSPoint], windowNumber: Int, timestamp: TimeInterval) -> [NSEvent]? {
+    package static func dragEvents(_ drag: DriverDrag, locations: [NSPoint], windowNumber: Int, timestamp: TimeInterval) -> [NSEvent]? {
         guard let first = locations.first, let last = locations.last, locations.count >= 2 else { return nil }
         let types: (down: NSEvent.EventType, dragged: NSEvent.EventType, up: NSEvent.EventType) = switch drag.button {
         case .left: (.leftMouseDown, .leftMouseDragged, .leftMouseUp)
@@ -94,7 +94,7 @@ enum DriverEvents {
     }
 
     /// The trackpad events of one gesture: began, one changed event per row, ended, then an optional momentum tail. Positive `lines` scroll toward the end of the buffer, which a trackpad reports as negative deltas.
-    static func gesture(_ gesture: DriverScrollGesture, rowHeight: CGFloat) -> [DriverWheel] {
+    package static func gesture(_ gesture: DriverScrollGesture, rowHeight: CGFloat) -> [DriverWheel] {
         let direction: Double = gesture.lines > 0 ? -1 : 1
         switch gesture.device {
         case .mouse:
@@ -120,7 +120,7 @@ enum DriverEvents {
     /// Whole-point steps, one per row, whose running sum crosses one more row boundary on each step.
     ///
     /// A Quartz scroll event carries its point delta as a whole number, so a fractional row height cannot be sent as is: truncating every step would lose a fraction of a row each time. The editor counts a row down once the offset reaches the row's end and a row up as soon as the offset passes the row's start. So after step `k` the sum is at least half a point past `k` rows going down, or at least half a point short of them going up, and less than a point and a half from them: on the side that counts the row exactly once, clear of the boundary by at least half a point, so float rounding in the editor's sum cannot count it twice.
-    static func rowSteps(_ count: Int, rowHeight: Double, down: Bool) -> [Double] {
+    package static func rowSteps(_ count: Int, rowHeight: Double, down: Bool) -> [Double] {
         let sums = [0] + (1...max(count, 1)).map { row in
             down ? (Double(row) * rowHeight + 0.5).rounded(.up) : (Double(row) * rowHeight - 0.5).rounded(.down)
         }
@@ -160,13 +160,13 @@ enum DriverEvents {
 }
 
 /// The characters, key code and modifier flags a US keyboard reports for one key.
-struct KeyStroke: Equatable {
-    let characters: String
-    let charactersIgnoringModifiers: String
-    let keyCode: UInt16
-    let flags: NSEvent.ModifierFlags
+package struct KeyStroke: Equatable {
+    package let characters: String
+    package let charactersIgnoringModifiers: String
+    package let keyCode: UInt16
+    package let flags: NSEvent.ModifierFlags
 
-    init(_ key: DriverKey) {
+    package init(_ key: DriverKey) {
         var modifiers = key.modifiers
         switch key.base {
         case .named(let named):

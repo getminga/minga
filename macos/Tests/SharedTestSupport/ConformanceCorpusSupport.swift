@@ -1,4 +1,5 @@
 import Foundation
+import MingaCore
 import MingaProtocol
 @testable import MingaUI
 import Testing

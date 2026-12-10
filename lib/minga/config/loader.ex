@@ -723,11 +723,11 @@ defmodule Minga.Config.Loader do
   @spec do_reload_unchanged_generation(GenServer.server(), state(), trusted_project()) ::
           reload_outcome()
   defp do_reload_unchanged_generation(server, %{inputs: inputs, report: report}, project) do
-    # Stop all running extensions first. If that fails, do not tear down
-    # registries or start a new load, because the old extension tree is still
-    # partially live and a reset would orphan it.
-    case stop_all_extensions(inputs.cleanup_callbacks) do
-      nil ->
+    # Stop the running extensions first, except busy ones, which keep running and keep their code in use.
+    # If one fails to stop, do not tear down registries or start a new load, because the old extension tree is still
+    # partially live and a reset would orphan it. Start again the extensions that did stop, so none is left stopped.
+    case stop_extensions_for_reload(inputs.cleanup_callbacks) do
+      {:ok, busy} ->
         # Reset all registries to defaults while preserving this VM's admitted user modules.
         maybe_reset_options(inputs.options_server)
         Hooks.reset()
@@ -745,7 +745,8 @@ defmodule Minga.Config.Loader do
             false,
             {:reuse, report.loaded_modules, report.modules_errors},
             project,
-            report.config_eval_failure
+            report.config_eval_failure,
+            busy
           )
 
         Agent.update(server, &%{&1 | report: new_report, inputs: inputs})
@@ -753,8 +754,9 @@ defmodule Minga.Config.Loader do
         {:evaluated, reload_result(new_report), new_report.config_eval_failure,
          project_config_message(new_report.project_config)}
 
-      message ->
-        reject_reload(server, message)
+      {:error, message} ->
+        restart_error = maybe_start_all_extensions(inputs.cleanup_callbacks, [])
+        reject_reload(server, merge_error_messages([message, restart_error]))
     end
   end
 
@@ -788,10 +790,18 @@ defmodule Minga.Config.Loader do
           boolean(),
           user_module_mode(),
           trusted_project(),
-          LoadFailure.t() | nil
+          LoadFailure.t() | nil,
+          [busy_extension()]
         ) ::
           load_report()
-  defp load_all(inputs, safe_mode?, user_module_mode, project, previous_failure \\ nil)
+  defp load_all(
+         inputs,
+         safe_mode?,
+         user_module_mode,
+         project,
+         previous_failure \\ nil,
+         busy \\ []
+       )
        when is_boolean(safe_mode?) do
     %{keymap_server: keymap_server, options_server: options_server} = inputs
     previous_keymap_server = Process.put(:minga_config_keymap, keymap_server)
@@ -867,11 +877,11 @@ defmodule Minga.Config.Loader do
         {project_plugins, plugin_error} =
           discover_and_register_plugins(inputs.config_home, project)
 
-        start_all_error =
-          if Process.whereis(Minga.Extension.RootSupervisor) != nil &&
-               Application.get_env(:minga, :load_extensions, true) do
-            start_all_extensions(inputs.cleanup_callbacks)
-          end
+        # A busy extension kept running, so it keeps the declaration it runs with. Whether the config declared it again,
+        # declared it differently, or failed before reaching it, the extension start must not see a missing or changed
+        # declaration: a missing one would terminate its tree mid-stream.
+        restore_busy_declarations(busy)
+        start_all_error = maybe_start_all_extensions(inputs.cleanup_callbacks, busy)
 
         StartupTimer.mark(:config_extensions_started)
 
@@ -1018,6 +1028,14 @@ defmodule Minga.Config.Loader do
   # what is read from it, refused, or absent.
   @typep trusted_project :: {:ok, Sources.t()} | {:error, project_refusal()} | :none
 
+  # An extension a reload left running because something was using its code, with the leases that showed it and the
+  # registry entry it runs with.
+  @typep busy_extension :: %{
+           extension: atom(),
+           leases: [Minga.Extension.CodeLease.summary()],
+           entry: ExtRegistry.entry()
+         }
+
   # What happened to one project-local file or folder.
   @typep project_part ::
            :absent
@@ -1122,6 +1140,26 @@ defmodule Minga.Config.Loader do
     :ok
   end
 
+  # Starts the declared extensions, then gives each busy one, which kept running through the reload, back the
+  # contributions the reload reset, and says why it was not reloaded.
+  @spec maybe_start_all_extensions(
+          %{atom() => ContributionCleanup.cleanup_fun()} | nil,
+          [busy_extension()]
+        ) :: String.t() | nil
+  defp maybe_start_all_extensions(cleanup_callbacks, busy) do
+    start_error =
+      if Process.whereis(Minga.Extension.RootSupervisor) != nil &&
+           Application.get_env(:minga, :load_extensions, true) do
+        start_all_extensions(cleanup_callbacks)
+      end
+
+    merge_error_messages([
+      start_error,
+      restore_busy_extensions(busy, cleanup_callbacks),
+      busy_extensions_message(busy)
+    ])
+  end
+
   @spec start_all_extensions(%{atom() => ContributionCleanup.cleanup_fun()} | nil) ::
           String.t() | nil
   defp start_all_extensions(cleanup_callbacks) do
@@ -1140,23 +1178,110 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @spec stop_all_extensions(%{atom() => ContributionCleanup.cleanup_fun()} | nil) ::
-          String.t() | nil
-  defp stop_all_extensions(cleanup_callbacks) do
-    case ExtSupervisor.stop_all(
+  @spec restore_busy_declarations([busy_extension()]) :: :ok
+  defp restore_busy_declarations([]), do: :ok
+
+  defp restore_busy_declarations(busy) do
+    ExtRegistry.restore_entries(
+      Minga.Extension.Registry,
+      Enum.map(busy, &{&1.extension, &1.entry})
+    )
+  end
+
+  # Busy extensions are left running, and failures to stop any other extension reject the reload.
+  @spec stop_extensions_for_reload(%{atom() => ContributionCleanup.cleanup_fun()} | nil) ::
+          {:ok, [busy_extension()]} | {:error, String.t()}
+  defp stop_extensions_for_reload(cleanup_callbacks) do
+    case ExtSupervisor.stop_all_unless_busy(
            Minga.Extension.Supervisor,
            Minga.Extension.Registry,
            cleanup_opts(cleanup_callbacks)
          ) do
       :ok ->
-        nil
+        {:ok, []}
 
       {:error, failures} ->
-        msg = "Extension stop_all failed: #{format_stop_failures(failures)}"
+        {busy, failed} = Enum.split_with(failures, &match?(%{reason: {:extension_busy, _}}, &1))
+
+        # The declaration each busy extension runs with is taken now, before the reload resets the registry.
+        busy =
+          for %{extension: name, reason: {:extension_busy, leases}} <- busy,
+              {:ok, entry} <- [ExtRegistry.get(Minga.Extension.Registry, name)],
+              do: %{extension: name, leases: leases, entry: entry}
+
+        stop_failure_result(busy, failed)
+    end
+  end
+
+  @spec stop_failure_result([busy_extension()], [ExtSupervisor.stop_failure()]) ::
+          {:ok, [busy_extension()]} | {:error, String.t()}
+  defp stop_failure_result(busy, []), do: {:ok, busy}
+
+  defp stop_failure_result(_busy, failed) do
+    msg = "Extension stop_all failed: #{format_stop_failures(failed)}"
+    Log.warning(:config, msg)
+    {:error, msg}
+  end
+
+  @spec restore_busy_extensions(
+          [busy_extension()],
+          %{atom() => ContributionCleanup.cleanup_fun()} | nil
+        ) :: String.t() | nil
+  defp restore_busy_extensions(busy, cleanup_callbacks) do
+    opts = cleanup_opts(cleanup_callbacks)
+
+    busy
+    |> Enum.flat_map(fn %{extension: name} ->
+      case ExtSupervisor.restore_contributions(Minga.Extension.Supervisor, name, opts) do
+        :ok -> []
+        {:error, reason} -> ["#{inspect(name)} reason=#{inspect(reason)}"]
+      end
+    end)
+    |> case do
+      [] ->
+        nil
+
+      failures ->
+        msg =
+          "Busy extensions kept running without their commands and keybindings: " <>
+            Enum.join(failures, "; ")
+
         Log.warning(:config, msg)
         msg
     end
   end
+
+  # Says which extensions were not reloaded, why in plain words, and how to finish reloading them.
+  @spec busy_extensions_message([busy_extension()]) :: String.t() | nil
+  defp busy_extensions_message([]), do: nil
+
+  defp busy_extensions_message(busy) do
+    reasons =
+      Enum.map_join(busy, " ", fn %{extension: name, leases: leases} ->
+        "Extension #{inspect(name)} was not reloaded because it is in use (#{lease_activity(leases)}), " <>
+          "so it keeps its previous settings."
+      end)
+
+    "#{reasons} The rest of the config was reloaded. " <>
+      "To reload #{busy_pronoun(busy)}, wait for that to finish or stop it, then reload config again."
+  end
+
+  @spec busy_pronoun([busy_extension()]) :: String.t()
+  defp busy_pronoun([_one]), do: "it"
+  defp busy_pronoun(_several), do: "them"
+
+  @spec lease_activity([Minga.Extension.CodeLease.summary()]) :: String.t()
+  defp lease_activity(leases) do
+    leases
+    |> Enum.map(&lease_reason_text(&1.reason))
+    |> Enum.uniq()
+    |> Enum.join(" and ")
+  end
+
+  @spec lease_reason_text(Minga.Extension.CodeLease.reason()) :: String.t()
+  defp lease_reason_text(:inference_route), do: "a model response is streaming"
+  defp lease_reason_text(:hook), do: "an agent hook is running"
+  defp lease_reason_text(_reason), do: "its code is running"
 
   @spec cleanup_source_owned_config_contributions(
           keymap_server(),

@@ -60,20 +60,22 @@ extension PreviewRegistry {
 
     // MARK: - AgentChatApproval
 
-    static func agentChatApprovalPreview() -> some View {
+    /// With `composerFocused`, the composer holds the keys in Insert mode, so the BEAM sends the card a key hint and the card draws its controls without their keys.
+    static func agentChatApprovalPreview(composerFocused: Bool = false) -> some View {
         let state = AgentChatState()
         state.update(
             visible: true,
             status: .executingTool,
             model: "anthropic:claude-sonnet-4",
             thinkingLevel: "medium",
-            prompt: "",
+            prompt: composerFocused ? "Also check the" : "",
             promptLineCount: 1,
             promptCursorLine: 0,
-            promptCursorCol: 0,
-            promptMode: .normal,
+            promptCursorCol: composerFocused ? 14 : 0,
+            promptMode: composerFocused ? .insert : .normal,
             promptVisibleRows: 1,
-            promptCompletion: nil
+            promptCompletion: nil,
+            promptFocused: composerFocused
         )
         state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
                 Wire.ChatMessage(beamId: 1, content: .user(text: "Run the full test suite and fix any failures.")),
@@ -88,7 +90,8 @@ extension PreviewRegistry {
                         Wire.ApprovalAction(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session"),
                         Wire.ApprovalAction(key: "a", decision: .approveRuleProject, label: "Always for this project"),
                         Wire.ApprovalAction(key: "n", decision: .reject, label: "Deny"),
-                    ]
+                    ],
+                    keyHint: composerFocused ? AgentComposerHint(keys: "esc esc", action: "answer with keys") : nil
                 ))),
             ]
         )

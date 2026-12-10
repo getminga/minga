@@ -7,39 +7,41 @@ import UserNotifications
 ///
 /// The BEAM decides when a task starts needing you while Minga is in the background; this value only decides how the
 /// app shows it. The badge needs no permission, so it still shows when macOS refuses notifications.
-struct AgentAttention: Equatable {
+package struct AgentAttention: Equatable {
     /// What macOS answered when the app asked to post notifications.
-    enum Authorization: Equatable {
+    package enum Authorization: Equatable {
         case unasked
         case granted
         case refused
     }
 
-    private(set) var authorization: Authorization = .unasked
-    private(set) var needsYouCount = 0
-    private(set) var active = true
+    package private(set) var authorization: Authorization = .unasked
+    package private(set) var needsYouCount = 0
+    package private(set) var active = true
+
+    package init() {}
 
     /// The Dock badge: the needs-you count while Minga is in the background, and nothing in front or at zero.
-    var badgeLabel: String? {
+    package var badgeLabel: String? {
         guard !active, needsYouCount > 0 else { return nil }
         return String(needsYouCount)
     }
 
     /// Whether a new alert bounces the Dock icon once: only while Minga is in the background, never in front.
-    var bounces: Bool { !active }
+    package var bounces: Bool { !active }
 
     /// Whether to ask macOS for permission before posting: only until it has answered.
-    var asksForAuthorization: Bool { authorization == .unasked }
+    package var asksForAuthorization: Bool { authorization == .unasked }
 
     /// Whether a notification may be posted: not once macOS refused.
-    var posts: Bool { authorization != .refused }
+    package var posts: Bool { authorization != .refused }
 
-    mutating func count(_ count: Int) { needsYouCount = max(count, 0) }
+    package mutating func count(_ count: Int) { needsYouCount = max(count, 0) }
 
-    mutating func activation(_ active: Bool) { self.active = active }
+    package mutating func activation(_ active: Bool) { self.active = active }
 
     /// Records macOS's answer. Returns the one line to log for a refusal; later refusals return nil, so the log stays calm.
-    mutating func authorized(_ granted: Bool) -> String? {
+    package mutating func authorized(_ granted: Bool) -> String? {
         let firstRefusal = !granted && authorization != .refused
         authorization = granted ? .granted : .refused
         guard firstRefusal else { return nil }
@@ -52,11 +54,11 @@ struct AgentAttention: Equatable {
 /// The BEAM decides when to post an alert. AppKit activation only controls the Dock badge and bounce.
 /// A click brings the editor forward and tells the BEAM which alert was clicked, so it opens the tasks drawer on that task.
 @MainActor
-final class DesktopAgentNotifications: NSObject, UNUserNotificationCenterDelegate {
+package final class DesktopAgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     private nonisolated static let identifierPrefix = "agent-needs-you-"
 
     /// What a response to one of the app's notifications asks for.
-    enum Click: Equatable {
+    package enum Click: Equatable {
         /// A dismissal or an action this class does not offer.
         case ignore
         /// A click on a notification this class did not post: bring the editor forward.
@@ -71,7 +73,7 @@ final class DesktopAgentNotifications: NSObject, UNUserNotificationCenterDelegat
     private var alerts: [UUID: Task<Void, Never>] = [:]
     private var attention = AgentAttention()
 
-    init(openEditor: @escaping @MainActor () -> Void, openAlert: @escaping @MainActor (UUID) -> Void) {
+    package init(openEditor: @escaping @MainActor () -> Void, openAlert: @escaping @MainActor (UUID) -> Void) {
         self.openEditor = openEditor
         self.openAlert = openAlert
         super.init()
@@ -80,12 +82,12 @@ final class DesktopAgentNotifications: NSObject, UNUserNotificationCenterDelegat
     }
 
     /// Shows how many tasks need you on the Dock badge while Minga is in the background.
-    func needsYouCount(_ count: Int) {
+    package func needsYouCount(_ count: Int) {
         attention.count(count)
         showBadge()
     }
 
-    func activation(_ active: Bool) {
+    package func activation(_ active: Bool) {
         attention.activation(active)
         showBadge()
     }
@@ -95,7 +97,7 @@ final class DesktopAgentNotifications: NSObject, UNUserNotificationCenterDelegat
         if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
     }
 
-    func receive(_ notification: AgentDesktopNotification) {
+    package func receive(_ notification: AgentDesktopNotification) {
         switch notification {
         case .withdrawn(let id):
             alerts.removeValue(forKey: id)?.cancel()
@@ -108,7 +110,7 @@ final class DesktopAgentNotifications: NSObject, UNUserNotificationCenterDelegat
         }
     }
 
-    func retireConnection() {
+    package func retireConnection() {
         needsYouCount(0)
         guard !alerts.isEmpty else { return }
         for task in alerts.values { task.cancel() }
@@ -164,23 +166,23 @@ final class DesktopAgentNotifications: NSObject, UNUserNotificationCenterDelegat
     }
 
     /// The notification identifier for an alert identity.
-    nonisolated static func identifier(_ id: UUID) -> String { identifierPrefix + id.uuidString }
+    package nonisolated static func identifier(_ id: UUID) -> String { identifierPrefix + id.uuidString }
 
     /// The alert identity a notification identifier names, or nil for a notification this class did not post.
-    nonisolated static func alert(fromIdentifier identifier: String) -> UUID? {
+    package nonisolated static func alert(fromIdentifier identifier: String) -> UUID? {
         guard identifier.hasPrefix(identifierPrefix) else { return nil }
         return UUID(uuidString: String(identifier.dropFirst(identifierPrefix.count)))
     }
 
     /// What a response asks for: only the default action (a click on the notification) does anything, and only an alert
     /// this class posted names a task.
-    nonisolated static func click(actionIdentifier: String, requestIdentifier: String) -> Click {
+    package nonisolated static func click(actionIdentifier: String, requestIdentifier: String) -> Click {
         guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return .ignore }
         guard let alert = alert(fromIdentifier: requestIdentifier) else { return .openEditor }
         return .openAlert(alert)
     }
 
-    nonisolated func userNotificationCenter(
+    package nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
         let click = Self.click(

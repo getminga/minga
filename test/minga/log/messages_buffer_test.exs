@@ -78,9 +78,46 @@ defmodule Minga.Log.MessagesBufferTest do
     test ":log_message broadcasts append to the shared buffer" do
       tag = unique_tag("event-broadcast")
 
-      Events.broadcast(:log_message, %LogMessageEvent{text: tag, level: :info})
+      # The test config pins message times to UTC, so the event's own time appears unshifted.
+      Events.broadcast(:log_message, %LogMessageEvent{
+        text: tag,
+        level: :info,
+        occurred_at: ~U[2026-11-30 23:25:07Z]
+      })
 
-      assert_messages_buffer_contains(tag)
+      assert_messages_buffer_contains("[23:25:07] " <> tag)
+    end
+  end
+
+  describe "history/0" do
+    test "keeps each archived event with its own time, level and broadcast id" do
+      tag = unique_tag("history-timed")
+
+      Events.broadcast(:log_message, %LogMessageEvent{
+        text: "[warning] " <> tag,
+        level: :warning,
+        subsystem: :editor,
+        occurred_at: ~U[2026-11-30 23:25:07Z]
+      })
+
+      Call.state(Minga.Log.MessagesBuffer)
+
+      assert [%LogMessageEvent{level: :warning, subsystem: :editor, id: id} = event] =
+               Enum.filter(Minga.Log.MessagesBuffer.history(), &String.ends_with?(&1.text, tag))
+
+      assert is_integer(id)
+      assert event.occurred_at == ~U[2026-11-30 23:25:07Z]
+    end
+
+    test "stamps an untimed event with the time its *Messages* line shows" do
+      tag = unique_tag("history-untimed")
+      Events.broadcast(:log_message, %LogMessageEvent{text: tag, level: :info})
+      Call.state(Minga.Log.MessagesBuffer)
+
+      assert [%LogMessageEvent{occurred_at: %DateTime{} = occurred_at}] =
+               Enum.filter(Minga.Log.MessagesBuffer.history(), &(&1.text == tag))
+
+      assert_messages_buffer_contains("[#{Minga.Log.LocalTime.format_hms(occurred_at)}] " <> tag)
     end
   end
 

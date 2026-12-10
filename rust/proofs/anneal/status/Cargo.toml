@@ -1,0 +1,13 @@
+# A leaf decision function shaped like the future `minga-model` crate's frame-status check, kept
+# only so the Anneal proof in ./proof has real Rust to verify. See rust/proofs/README.md.
+[package]
+name = "minga_status_trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+# Not part of any parent workspace.
+[workspace]

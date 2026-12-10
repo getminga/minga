@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import Metal
+import MingaCore
 import MingaProtocol
 import MingaUI
 import QuartzCore

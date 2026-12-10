@@ -1,5 +1,6 @@
 /// Tests for IMEComposition pure state tracker.
 
+import MingaCore
 import Testing
 import Foundation
 

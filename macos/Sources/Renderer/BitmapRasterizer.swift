@@ -20,11 +20,11 @@ import AppKit
 /// the bytes-per-row stride. The pointer is valid until the next
 /// `rasterize()` call (the caller must copy the data via
 /// `MTLTexture.replace` before then).
-struct RasterizeResult {
+package struct RasterizeResult {
     /// Pointer to the BGRA pixel data. Valid until next rasterize() call.
-    let pointer: UnsafeRawPointer
+    package let pointer: UnsafeRawPointer
     /// Bytes per row (width * 4).
-    let bytesPerRow: Int
+    package let bytesPerRow: Int
 }
 
 /// Owns the cached CGContext and its backing allocation as one teardown unit.
@@ -49,13 +49,23 @@ private final class BitmapRasterStorage {
 }
 
 @MainActor
-final class BitmapRasterizer {
-    struct Factories {
-        var allocate: (Int) -> UnsafeMutableRawPointer?
-        var deallocate: (UnsafeMutableRawPointer) -> Void
-        var makeContext: (UnsafeMutableRawPointer, Int, Int, Int, CGColorSpace, UInt32) -> CGContext?
+package final class BitmapRasterizer {
+    package struct Factories {
+        package var allocate: (Int) -> UnsafeMutableRawPointer?
+        package var deallocate: (UnsafeMutableRawPointer) -> Void
+        package var makeContext: (UnsafeMutableRawPointer, Int, Int, Int, CGColorSpace, UInt32) -> CGContext?
 
-        @MainActor static let production = Self(
+        package init(
+            allocate: @escaping (Int) -> UnsafeMutableRawPointer?,
+            deallocate: @escaping (UnsafeMutableRawPointer) -> Void,
+            makeContext: @escaping (UnsafeMutableRawPointer, Int, Int, Int, CGColorSpace, UInt32) -> CGContext?
+        ) {
+            self.allocate = allocate
+            self.deallocate = deallocate
+            self.makeContext = makeContext
+        }
+
+        @MainActor package static let production = Self(
             allocate: { byteCount in malloc(byteCount) },
             deallocate: { free($0) },
             makeContext: { data, width, height, bytesPerRow, colorSpace, bitmapInfo in
@@ -77,7 +87,7 @@ final class BitmapRasterizer {
     /// Bitmap info flags for BGRA premultiplied alpha.
     private let bitmapInfo: UInt32
 
-    init(factories: Factories = .production) {
+    package init(factories: Factories = .production) {
         self.factories = factories
         self.storage = BitmapRasterStorage(deallocate: factories.deallocate)
         self.colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -98,7 +108,7 @@ final class BitmapRasterizer {
     ///   - scale: Backing scale factor (2.0 for Retina).
     ///   - descent: Font descent in points (for baseline positioning).
     /// - Returns: A `RasterizeResult` with the raw pointer and bytesPerRow.
-    func rasterize(_ ctLine: CTLine, width: Int, height: Int,
+    package func rasterize(_ ctLine: CTLine, width: Int, height: Int,
                    scale: CGFloat, descent: CGFloat) throws -> RasterizeResult {
         let bytesPerRow = try checkedMultiply(width, 4)
         let byteCount = try checkedMultiply(bytesPerRow, height)

@@ -2,7 +2,7 @@
 import AppKit
 
 /// What a window over the editor window is, which also names the surface of the targets inside it (#4742).
-enum DriverWindowKind: String, Equatable, Sendable {
+package enum DriverWindowKind: String, Equatable, Sendable {
     /// The editor window itself.
     case editor
     /// An `NSAlert` shown as a sheet.
@@ -15,24 +15,24 @@ enum DriverWindowKind: String, Equatable, Sendable {
     case window
 
     /// Whether the window holds the whole editor window until it closes, as a document-modal sheet does.
-    var isModal: Bool { self == .alert || self == .sheet }
+    package var isModal: Bool { self == .alert || self == .sheet }
 }
 
 /// One window a driven instance shows: the editor window, or a window AppKit puts over it.
-struct DriverLayer {
-    let window: NSWindow
-    let kind: DriverWindowKind
+package struct DriverLayer {
+    package let window: NSWindow
+    package let kind: DriverWindowKind
 }
 
 /// The windows of a driven instance, front to back (#4742).
 ///
 /// The editor window is never the only one on screen. An `NSAlert` shown with `beginSheetModal` sits in an attached sheet window, and a popover opens a child window of its own. Target listing, hit testing, event routing and capture all walk these layers, so a target in an alert is listed, reached and clicked in the alert's own window, and a capture shows the alert.
 @MainActor
-enum DriverWindows {
+package enum DriverWindows {
     /// The editor window's layers, front to back as the window server stacks them, the editor window last: its attached sheet, its visible child windows, and theirs in turn.
     ///
     /// A sheet on current macOS is a child window, and the child list is not kept in stacking order, so the layers are ordered by the window server's own front-to-back list of on-screen windows.
-    static func layers(of editor: NSWindow) -> [DriverLayer] {
+    package static func layers(of editor: NSWindow) -> [DriverLayer] {
         var layers: [DriverLayer] = []
         collect(editor, kind: .editor, into: &layers)
         let overlays = layers.filter { $0.window !== editor }
@@ -44,12 +44,12 @@ enum DriverWindows {
     }
 
     /// Whether the window is AppKit's own decoration rather than something a user reads or clicks: the glass backdrop a sheet gets on macOS 26 is a child window of its own, larger than the sheet, which renders what lies behind it.
-    nonisolated static func isDecoration(className: String) -> Bool {
+    package nonisolated static func isDecoration(className: String) -> Bool {
         className.contains("GlassEffectWindow")
     }
 
     /// Indices of `windows` sorted by their place in the window server's front-to-back list; a window missing from it goes behind the ones in it, in its original order.
-    nonisolated static func stackingOrder(_ windows: [Int], frontToBack: [Int]) -> [Int] {
+    package nonisolated static func stackingOrder(_ windows: [Int], frontToBack: [Int]) -> [Int] {
         let rank = Dictionary(frontToBack.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         return windows.indices.sorted { lhs, rhs in
             let (a, b) = (rank[windows[lhs]] ?? Int.max, rank[windows[rhs]] ?? Int.max)
@@ -82,7 +82,7 @@ enum DriverWindows {
     }
 
     /// The window's frame in the editor window's points, top-left origin.
-    static func frame(of window: NSWindow, in editor: NSWindow) -> CGRect {
+    package static func frame(of window: NSWindow, in editor: NSWindow) -> CGRect {
         CGRect(x: window.frame.minX - editor.frame.minX, y: editor.frame.maxY - window.frame.maxY,
                width: window.frame.width, height: window.frame.height)
     }
@@ -94,7 +94,7 @@ enum DriverWindows {
     }
 
     /// The first frame, front to back, that holds `point`, or the last frame (the editor window) when none does, so a point outside every window still goes to the editor window, as a drag that leaves it does.
-    nonisolated static func frontmost(at point: CGPoint, frames: [CGRect]) -> Int {
+    package nonisolated static func frontmost(at point: CGPoint, frames: [CGRect]) -> Int {
         frames.firstIndex { $0.contains(point) } ?? max(frames.count - 1, 0)
     }
 
@@ -105,7 +105,7 @@ enum DriverWindows {
     }
 
     /// The front-most sheet or alert; else the front-most popover or child window that can become key; else the editor window, which is last.
-    nonisolated static func keyIndex(kinds: [DriverWindowKind], canBecomeKey: [Bool]) -> Int {
+    package nonisolated static func keyIndex(kinds: [DriverWindowKind], canBecomeKey: [Bool]) -> Int {
         if let sheet = kinds.firstIndex(where: \.isModal) { return sheet }
         if let child = kinds.indices.first(where: { kinds[$0] != .editor && canBecomeKey[$0] }) { return child }
         return max(kinds.count - 1, 0)

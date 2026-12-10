@@ -3,6 +3,7 @@
 /// These tests verify the critical coordinate mapping logic that converts
 /// BEAM display columns (CJK = 2 cols) to Swift String.Index positions.
 
+import MingaCore
 import MingaUI
 import Testing
 import AppKit
@@ -82,7 +83,7 @@ struct DisplayColumnMappingTests {
     @Test("buildAttributedString with no spans uses default fg color")
     @MainActor func noSpansUsesDefaultFg() throws {
         guard let renderer = makeRenderer() else { return }
-        renderer.defaultFgRGB = 0xBBC2CF
+        renderer.defaultForegroundRGB = 0xBBC2CF
 
         let attrStr = renderer.buildAttributedString(text: "hello", spans: [])
 
@@ -93,7 +94,7 @@ struct DisplayColumnMappingTests {
     @Test("buildAttributedString with spans produces correct text")
     @MainActor func spansProduceCorrectText() throws {
         guard let renderer = makeRenderer() else { return }
-        renderer.defaultFgRGB = 0xBBC2CF
+        renderer.defaultForegroundRGB = 0xBBC2CF
 
         let spans = [
             GUIHighlightSpan(startCol: 0, endCol: 3, fg: 0xFF0000, bg: 0, attrs: 0, fontWeight: 0, fontId: 0),
@@ -108,7 +109,7 @@ struct DisplayColumnMappingTests {
     @Test("buildAttributedString with CJK spans maps columns correctly")
     @MainActor func cjkSpanMapping() throws {
         guard let renderer = makeRenderer() else { return }
-        renderer.defaultFgRGB = 0xBBC2CF
+        renderer.defaultForegroundRGB = 0xBBC2CF
 
         // "ab日c" -> display cols: a=0, b=1, 日=2-3, c=4
         // Span covering "日" needs display cols 2-4
@@ -148,7 +149,7 @@ struct DisplayColumnMappingTests {
     @Test("buildAttributedString with gap between spans fills with default style")
     @MainActor func gapBetweenSpans() throws {
         guard let renderer = makeRenderer() else { return }
-        renderer.defaultFgRGB = 0xBBC2CF
+        renderer.defaultForegroundRGB = 0xBBC2CF
 
         // "hello world" with spans on "hello" (0-5) and "world" (6-11)
         // Gap at col 5 (the space) should be filled with default style

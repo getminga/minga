@@ -132,6 +132,8 @@ func transcriptMessageKey(message protocol.AgentChatMessage) string {
 		key = append(key, byte(action.Decision))
 		key = appendTranscriptString(key, action.Label)
 	}
+	key = appendTranscriptString(key, message.ApprovalKeyHint.Keys)
+	key = appendTranscriptString(key, message.ApprovalKeyHint.Action)
 	key = append(key, boolByte(message.FolderRecovery != nil))
 	if recovery := message.FolderRecovery; recovery != nil {
 		key = append(key, recovery.Offer[:]...)

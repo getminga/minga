@@ -6,7 +6,7 @@ import AppKit
 import MingaUI
 import SwiftUI
 
-extension EditorGeometry {
+package extension EditorGeometry {
     /// Reads current editor metrics off the live `EditorNSView`, falling back to
     /// the same neutral defaults `ContentView` used before this decoupling when
     /// no editor surface exists yet.
@@ -38,7 +38,7 @@ extension EditorGeometry {
     }
 }
 
-extension NativeTitleBarGeometry {
+package extension NativeTitleBarGeometry {
     @MainActor
     init?(window: NSWindow) {
         guard let close = window.standardWindowButton(.closeButton) else { return nil }
@@ -52,7 +52,7 @@ extension NativeTitleBarGeometry {
     }
 }
 
-extension WindowChrome {
+package extension WindowChrome {
     /// Snapshots the window chrome metrics off the `@Observable` `AppState`.
     @MainActor
     init(appState: AppState) {

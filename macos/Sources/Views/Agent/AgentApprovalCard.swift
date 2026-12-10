@@ -2,6 +2,7 @@ import SwiftUI
 import MingaProtocol
 
 /// The card that asks to approve one tool call. The BEAM authors everything on it: the question, the preview, what the call needs (`offer.accessLines`) and the controls (`offer.actions`). The card draws them as sent and never decides which controls exist; keys typed while it has focus go to the BEAM, which resolves them against the same offer.
+/// While the composer has focus the keys type into the draft instead; the BEAM then sends `offer.keyHint`, and the card draws its controls without their keys and says how to leave the composer.
 public struct AgentApprovalCard: View {
     public enum Action: Equatable, Sendable {
         /// A control on the card was clicked: send its BEAM-authored decision for the displayed approval.
@@ -47,6 +48,10 @@ public struct AgentApprovalCard: View {
 
             if !offer.actions.isEmpty {
                 approvalButtons
+            }
+
+            if let keyHint = offer.keyHint {
+                approvalKeyHint(keyHint)
             }
         }
         .padding(Spacing.lg)
@@ -145,7 +150,7 @@ public struct AgentApprovalCard: View {
         }
     }
 
-    /// The offer's controls in the BEAM's order, each drawn as `[key] label` and sending its own decision. The first is the card's primary control.
+    /// The offer's controls in the BEAM's order, each sending its own decision. The first is the card's primary control. Each is drawn as `[key] label` while its key answers the card, and as its label alone while the composer holds the keys.
     @ViewBuilder
     private var approvalButtonContent: some View {
         ForEach(Array(offer.actions.enumerated()), id: \.offset) { index, action in
@@ -156,7 +161,7 @@ public struct AgentApprovalCard: View {
     @ViewBuilder
     private func approvalButton(_ action: Wire.ApprovalAction, prominent: Bool) -> some View {
         // A String title is drawn verbatim; a literal would be read as a localized, Markdown-styled key and restyle the BEAM's backticks.
-        let title: String = "[\(action.key)] \(action.label)"
+        let title: String = offer.keyHint == nil ? "[\(action.key)] \(action.label)" : action.label
         let button = Button(title) {
             sendAction?(.decide(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: action.decision))
         }
@@ -165,6 +170,22 @@ public struct AgentApprovalCard: View {
         } else {
             button.buttonStyle(.bordered)
         }
+    }
+
+    // MARK: - Key hint
+
+    /// How to reach the card's keys from the composer, exactly as the BEAM wrote it: the keys, then what they let you do ("esc esc answer with keys").
+    private func approvalKeyHint(_ hint: AgentComposerHint) -> some View {
+        HStack(spacing: Spacing.xs) {
+            Text(hint.keys)
+                .font(Typography.font(.caption, weight: .medium))
+                .foregroundStyle(theme.agentTextFg)
+            Text(hint.action)
+                .font(Typography.font(.caption))
+                .foregroundStyle(theme.agentMutedFg)
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Card chrome

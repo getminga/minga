@@ -5,11 +5,11 @@
 import MingaUI
 import Foundation
 
-struct PowerThermalPolicy: Equatable {
-    let cursorBlinkMultiplier: UInt64
-    let levelName: String
+package struct PowerThermalPolicy: Equatable {
+    package let cursorBlinkMultiplier: UInt64
+    package let levelName: String
 
-    static func policy(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) -> PowerThermalPolicy {
+    package static func policy(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) -> PowerThermalPolicy {
         switch thermalState {
         case .critical:
             return PowerThermalPolicy(cursorBlinkMultiplier: 0, levelName: "critical")
@@ -24,7 +24,7 @@ struct PowerThermalPolicy: Equatable {
         }
     }
 
-    static func encodeThermalState(_ thermalState: ProcessInfo.ThermalState) -> UInt8 {
+    package static func encodeThermalState(_ thermalState: ProcessInfo.ThermalState) -> UInt8 {
         switch thermalState {
         case .nominal:
             return 0
@@ -39,7 +39,7 @@ struct PowerThermalPolicy: Equatable {
         }
     }
 
-    static func thermalStateName(_ thermalState: ProcessInfo.ThermalState) -> String {
+    package static func thermalStateName(_ thermalState: ProcessInfo.ThermalState) -> String {
         switch thermalState {
         case .nominal:
             return "nominal"
@@ -64,7 +64,7 @@ struct PowerThermalPolicy: Equatable {
 }
 
 extension SystemBlinkTiming {
-    func scaled(by multiplier: UInt64) -> SystemBlinkTiming {
+    package func scaled(by multiplier: UInt64) -> SystemBlinkTiming {
         guard multiplier > 1 else { return self }
         return SystemBlinkTiming(
             onDuration: onDuration.saturatingMultiplied(by: multiplier),
