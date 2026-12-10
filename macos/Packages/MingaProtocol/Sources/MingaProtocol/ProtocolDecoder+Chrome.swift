@@ -937,7 +937,7 @@ func decodeGUIOutputDrawerCommand(data: Data, rest: Int) throws -> (RenderComman
     let payload = try header.readSubcursor(count: length)
     let end = payload.offset + length
     let (fields, next) = try GeneratedProtocol.decodeGuiOutputDrawerFields(data, payload.offset, end)
-    guard next == end, fields.focused <= 1, fields.follow <= 1, fields.replaceRows <= 1,
+    guard next == end, fields.focused <= 1, fields.follow <= 1, fields.replaceRows <= 1, fields.filtersChanged <= 1,
           fields.anchorID == 0 || (fields.follow == 0 && fields.anchorID >= fields.firstRetainedID),
           fields.offer != 0 || (fields.rows.isEmpty && fields.anchorID == 0 &&
                                 fields.resumeGeneration == 0 && fields.scrollSequence == 0) else {
@@ -962,7 +962,8 @@ func decodeGUIOutputDrawerCommand(data: Data, rest: Int) throws -> (RenderComman
         query: fields.query, selectedID: fields.selectedID, follow: fields.follow != 0,
         heightPercent: fields.heightPercent, replaceRows: fields.replaceRows != 0,
         firstRetainedID: fields.firstRetainedID, rows: rows,
-        anchorID: fields.anchorID, resumeGeneration: fields.resumeGeneration, scrollSequence: fields.scrollSequence
+        anchorID: fields.anchorID, resumeGeneration: fields.resumeGeneration, scrollSequence: fields.scrollSequence,
+        levelLabel: fields.levelLabel, subsystemLabel: fields.subsystemLabel, filtersChanged: fields.filtersChanged != 0
     )
     return (.guiOutputDrawer(drawer), 5 + length)
 }

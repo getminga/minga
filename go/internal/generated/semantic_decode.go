@@ -4936,6 +4936,19 @@ func DecodeGuiOutputDrawerFields(data []byte, offset int, windowEnd int) (GuiOut
 	}
 	scrollSequence := decodeU32(data, pos)
 	pos += 4
+	levelLabel, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GuiOutputDrawerFields{}, offset, err
+	}
+	subsystemLabel, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GuiOutputDrawerFields{}, offset, err
+	}
+	if err := decodeRequireWindow(windowEnd, pos+1, "filters_changed"); err != nil {
+		return GuiOutputDrawerFields{}, offset, err
+	}
+	filtersChanged := data[pos]
+	pos++
 	return GuiOutputDrawerFields{
 		Offer:            offer,
 		StreamInstance:   streamInstance,
@@ -4953,6 +4966,9 @@ func DecodeGuiOutputDrawerFields(data []byte, offset int, windowEnd int) (GuiOut
 		AnchorID:         anchorID,
 		ResumeGeneration: resumeGeneration,
 		ScrollSequence:   scrollSequence,
+		LevelLabel:       levelLabel,
+		SubsystemLabel:   subsystemLabel,
+		FiltersChanged:   filtersChanged,
 	}, pos, nil
 }
 

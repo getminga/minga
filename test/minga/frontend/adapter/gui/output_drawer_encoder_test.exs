@@ -3,6 +3,7 @@ defmodule Minga.Frontend.Adapter.GUI.OutputDrawerEncoderTest do
 
   alias Minga.Frontend.Adapter.GUI.{Caches, OutputDrawerEncoder}
   alias Minga.Protocol.{Encode, Opcodes}
+  alias Minga.RenderModel.UI.OutputDrawer, as: View
   alias MingaEditor.OutputDrawer
   alias MingaEditor.UI.Panel.MessageStore
 
@@ -126,6 +127,26 @@ defmodule Minga.Frontend.Adapter.GUI.OutputDrawerEncoderTest do
     assert {nil, ^cache} = OutputDrawerEncoder.encode(resumed, cache)
   end
 
+  test "the filter words and the changed fact travel with the drawer and change it" do
+    store = MessageStore.append(MessageStore.new(), "Config failed", :error)
+    drawer = OutputDrawer.open(1, :warnings, 30, store)
+    view = OutputDrawer.view(drawer, store, true)
+
+    assert %{level_label: "Warnings and errors", subsystem_label: "All sources"} = view
+    refute view.filters_changed
+    {_, cache} = OutputDrawerEncoder.encode(view, Caches.new())
+
+    changed =
+      drawer
+      |> OutputDrawer.change(store, {:toggle_subsystem, 1})
+      |> OutputDrawer.view(store, true)
+
+    assert %{subsystem_label: "All but LSP", filters_changed: true} = changed
+    assert {command, _cache} = OutputDrawerEncoder.encode(changed, cache)
+    [row] = View.rows_since(changed, 0)
+    assert command == packet(changed, 1, [%{row | has_source: 0}])
+  end
+
   defp packet(view, replace, rows) do
     payload =
       %{
@@ -134,7 +155,7 @@ defmodule Minga.Frontend.Adapter.GUI.OutputDrawerEncoderTest do
         focused: 1,
         title: "Warnings",
         level_mask: 12,
-        subsystem_mask: 255,
+        subsystem_mask: view.subsystem_mask,
         query: view.query,
         selected_id: view.selected_id,
         follow: if(view.follow, do: 1, else: 0),
@@ -144,6 +165,9 @@ defmodule Minga.Frontend.Adapter.GUI.OutputDrawerEncoderTest do
         anchor_id: view.anchor_id,
         resume_generation: view.resume_generation,
         scroll_sequence: view.scroll_sequence,
+        level_label: view.level_label,
+        subsystem_label: view.subsystem_label,
+        filters_changed: if(view.filters_changed, do: 1, else: 0),
         rows: rows
       }
       |> Encode.encode_gui_output_drawer()

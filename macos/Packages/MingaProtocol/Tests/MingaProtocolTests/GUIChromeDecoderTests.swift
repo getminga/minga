@@ -2038,7 +2038,10 @@ struct GUIGutterDecoderTests {
 
 @Suite("GUI output drawer decoder")
 struct GUIOutputDrawerDecoderTests {
-    private func packet(offer: UInt64 = 258, validRow: Bool = true, level: UInt8 = 2, subsystem: UInt8 = 2, trailingPayloadByte: Bool = false) -> Data {
+    private func packet(
+        offer: UInt64 = 258, validRow: Bool = true, level: UInt8 = 2, subsystem: UInt8 = 2,
+        trailingPayloadByte: Bool = false, changedFlag: UInt8 = 1
+    ) -> Data {
         let visible = offer != 0
         var fields = Data()
         withUnsafeBytes(of: offer.bigEndian) { fields.append(contentsOf: $0) }
@@ -2063,6 +2066,9 @@ struct GUIOutputDrawerDecoderTests {
         appendU32(&fields, visible ? 42 : 0)
         appendU32(&fields, visible ? 3 : 0)
         appendU32(&fields, visible ? 4 : 0)
+        appendString16(&fields, visible ? "Warnings and errors" : "")
+        appendString16(&fields, visible ? "Parser only" : "")
+        fields.append(visible ? changedFlag : 0)
         if trailingPayloadByte { fields.append(0) }
         var data = Data([OP_GUI_OUTPUT_DRAWER])
         appendU32(&data, UInt32(fields.count))
@@ -2085,7 +2091,8 @@ struct GUIOutputDrawerDecoderTests {
             heightPercent: 30, replaceRows: true, firstRetainedID: 40,
             rows: [.init(id: 42, level: .warning, subsystem: .parser, tsSecs: 3661,
                          hasSource: true, text: "Échec du parseur")],
-            anchorID: 42, resumeGeneration: 3, scrollSequence: 4
+            anchorID: 42, resumeGeneration: 3, scrollSequence: 4,
+            levelLabel: "Warnings and errors", subsystemLabel: "Parser only", filtersChanged: true
         ))
     }
 
@@ -2120,7 +2127,7 @@ struct GUIOutputDrawerDecoderTests {
 
     @Test("An invalid source flag or bytes trailing the generated payload are rejected")
     func rejectInvalidRowsAndOverlongBody() {
-        for data in [packet(validRow: false), packet(trailingPayloadByte: true)] {
+        for data in [packet(validRow: false), packet(trailingPayloadByte: true), packet(changedFlag: 2)] {
             #expect(throws: ProtocolDecodeError.self) {
                 _ = try decodeCommand(data: data, offset: 0)
             }

@@ -531,12 +531,19 @@ public enum Wire {
         public let anchorID: UInt32
         public let resumeGeneration: UInt32
         public let scrollSequence: UInt32
+        /// The BEAM's words for the level filter, such as "Info and up".
+        public let levelLabel: String
+        /// The BEAM's words for the source (subsystem) filter, such as "All sources".
+        public let subsystemLabel: String
+        /// True while any filter differs from the preset's defaults, which is when Reset filters is offered.
+        public let filtersChanged: Bool
 
         public init(
             offer: UInt64, streamInstance: UInt32, focused: Bool, title: String, levelMask: UInt8,
             subsystemMask: UInt8, query: String, selectedID: UInt32, follow: Bool, heightPercent: UInt8,
             replaceRows: Bool, firstRetainedID: UInt32, rows: [OutputDrawerRow],
-            anchorID: UInt32, resumeGeneration: UInt32, scrollSequence: UInt32
+            anchorID: UInt32, resumeGeneration: UInt32, scrollSequence: UInt32,
+            levelLabel: String = "", subsystemLabel: String = "", filtersChanged: Bool = false
         ) {
             self.offer = offer
             self.streamInstance = streamInstance
@@ -554,6 +561,9 @@ public enum Wire {
             self.anchorID = anchorID
             self.resumeGeneration = resumeGeneration
             self.scrollSequence = scrollSequence
+            self.levelLabel = levelLabel
+            self.subsystemLabel = subsystemLabel
+            self.filtersChanged = filtersChanged
         }
     }
 

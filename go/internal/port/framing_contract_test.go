@@ -105,7 +105,7 @@ var minimalBodyOverrides = map[byte][]byte{
 	// gui_task_review: the clear packet has a zero window, generation, and
 	// offer, the no-selection sentinel, and empty fold and node vectors.
 	generated.OPGuiTaskReview:   {generated.OPGuiTaskReview, 0, 0, 0, 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-	generated.OPGuiOutputDrawer: append([]byte{generated.OPGuiOutputDrawer, 0, 0, 0, 44}, make([]byte, 44)...),
+	generated.OPGuiOutputDrawer: append([]byte{generated.OPGuiOutputDrawer, 0, 0, 0, 49}, make([]byte, 49)...),
 	// gui_agent_queue (len32): hidden visibility is the entire one-byte body.
 	generated.OPGuiAgentQueue: {generated.OPGuiAgentQueue, 0, 0, 0, 1, 0},
 	// gui_act_menu (len32): hidden visibility is the entire one-byte body.

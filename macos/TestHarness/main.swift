@@ -510,6 +510,8 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "first_retained_id": drawer.firstRetainedID,
             "anchor_id": drawer.anchorID, "resume_generation": drawer.resumeGeneration,
             "scroll_sequence": drawer.scrollSequence,
+            "level_label": drawer.levelLabel, "subsystem_label": drawer.subsystemLabel,
+            "filters_changed": drawer.filtersChanged,
             "rows": drawer.rows.map { row -> [String: Any] in
                 ["id": row.id, "level": row.level.rawValue, "subsystem": row.subsystem.rawValue,
                  "ts_secs": row.tsSecs, "has_source": row.hasSource, "text": row.text]

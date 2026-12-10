@@ -1255,6 +1255,9 @@ type GuiOutputDrawerFields struct {
 	AnchorID         uint32
 	ResumeGeneration uint32
 	ScrollSequence   uint32
+	LevelLabel       string
+	SubsystemLabel   string
+	FiltersChanged   uint8
 }
 
 type GuiAgentQueueFields struct {

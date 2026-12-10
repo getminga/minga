@@ -20,6 +20,15 @@
   },
   "snaps": [
     {
+      "ticket": "#5431",
+      "file": "output_drawer_view.go",
+      "lines": [],
+      "from": "filters named by verb (l Levels, s Subsystems, r Reset) and rows reading time, level, subsystem, then message",
+      "to": "filters read in the BEAM's words after their keys (l Warnings and errors, s All sources, / Search), r Reset filters only after a filter changes, and rows reading severity, message, then source and time dimmed at the right, with warnings and errors tinted and marked at the leading edge",
+      "reason": "docs/design/anatomy.md Output row: a user scans Messages for the warning or error they care about and filters with controls that say what they do.",
+      "scenario": "TestChromeTokenFrames output_drawer_80x24 (golden); output_drawer_test.go"
+    },
+    {
       "ticket": "#5414",
       "file": "notification_card.go",
       "lines": [],

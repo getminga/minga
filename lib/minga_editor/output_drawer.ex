@@ -82,6 +82,72 @@ defmodule MingaEditor.OutputDrawer do
   def title(%__MODULE__{preset: :messages}), do: "Messages"
   def title(%__MODULE__{preset: :warnings}), do: "Warnings"
 
+  @level_names ["Debug", "Info", "Warning", "Error"]
+  @level_plurals ["debug", "info", "warnings", "errors"]
+  @subsystem_names ["Editor", "LSP", "Parser", "Git", "Render", "Agent", "Zig", "GUI"]
+
+  @doc "Names each level bit, lowest first, as the level chooser lists them."
+  @spec level_names() :: [String.t()]
+  def level_names, do: @level_names
+
+  @doc "Names each subsystem bit, lowest first. The drawer calls a subsystem a source."
+  @spec subsystem_names() :: [String.t()]
+  def subsystem_names, do: @subsystem_names
+
+  @doc """
+  Says in words which levels a mask shows, such as `Info and up` or `Warnings and errors`.
+
+  Every frontend shows this label on the level filter, so they name a filter the same way.
+  """
+  @spec level_label(0..15) :: String.t()
+  def level_label(15), do: "All levels"
+  def level_label(14), do: "Info and up"
+  def level_label(12), do: "Warnings and errors"
+  def level_label(8), do: "Errors only"
+  def level_label(0), do: "No levels"
+
+  def level_label(mask) when mask in 1..15 do
+    case shown(@level_plurals, mask) do
+      [one] -> String.capitalize(one) <> " only"
+      names -> names |> join_words() |> String.capitalize()
+    end
+  end
+
+  @doc "Says in words which sources (subsystems) a mask shows, such as `All sources` or `LSP only`."
+  @spec subsystem_label(0..255) :: String.t()
+  def subsystem_label(255), do: "All sources"
+  def subsystem_label(0), do: "No sources"
+
+  def subsystem_label(mask) when mask in 1..254 do
+    case {shown(@subsystem_names, mask), shown(@subsystem_names, bxor(mask, 255))} do
+      {[one], _hidden} -> one <> " only"
+      {_shown, [hidden]} -> "All but " <> hidden
+      {[_, _] = names, _hidden} -> join_words(names)
+      {[_, _, _] = names, _hidden} -> join_words(names)
+      {names, _hidden} -> "#{length(names)} sources"
+    end
+  end
+
+  @doc "True when any filter differs from the preset's defaults, which is when Reset filters is offered."
+  @spec filters_changed?(t()) :: boolean()
+  def filters_changed?(%__MODULE__{} = drawer) do
+    drawer.level_mask != default_levels(drawer.preset) or drawer.subsystem_mask != 255 or
+      drawer.query != ""
+  end
+
+  @spec shown([String.t()], non_neg_integer()) :: [String.t()]
+  defp shown(names, mask) do
+    for {name, index} <- Enum.with_index(names), (mask &&& 1 <<< index) != 0, do: name
+  end
+
+  @spec join_words([String.t(), ...]) :: String.t()
+  defp join_words([one]), do: one
+
+  defp join_words(names) do
+    {init, [last]} = Enum.split(names, -1)
+    Enum.join(init, ", ") <> " and " <> last
+  end
+
   @doc "Projects the already-maintained selection and a source-free, shared row index."
   @spec view(t(), MessageStore.t(), boolean()) :: View.t()
   def view(%__MODULE__{} = drawer, %MessageStore{} = store, focused) do
@@ -93,6 +159,9 @@ defmodule MingaEditor.OutputDrawer do
       level_mask: drawer.level_mask,
       subsystem_mask: drawer.subsystem_mask,
       query: drawer.query,
+      level_label: level_label(drawer.level_mask),
+      subsystem_label: subsystem_label(drawer.subsystem_mask),
+      filters_changed: filters_changed?(drawer),
       selected_id: drawer.selected_id,
       follow: drawer.follow,
       anchor_id: if(drawer.follow, do: 0, else: drawer.anchor_id),

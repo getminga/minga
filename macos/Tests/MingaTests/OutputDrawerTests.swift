@@ -12,18 +12,41 @@ enum OutputDrawerFixture {
         levelMask: UInt8 = 14, subsystemMask: UInt8 = 255, query: String = "", selected: UInt32 = 0,
         follow: Bool = true, height: UInt8 = 30, replace: Bool = true,
         firstRetained: UInt32 = 1, rows: [Wire.OutputDrawerRow] = [],
-        anchor: UInt32 = 0, resume: UInt32 = 0, sequence: UInt32 = 0
+        anchor: UInt32 = 0, resume: UInt32 = 0, sequence: UInt32 = 0,
+        levelLabel: String = "Info and up", subsystemLabel: String = "All sources", filtersChanged: Bool = false
     ) -> Wire.OutputDrawer {
         .init(offer: offer, streamInstance: stream, focused: focused, title: title, levelMask: levelMask,
               subsystemMask: subsystemMask, query: query, selectedID: selected, follow: follow,
               heightPercent: height, replaceRows: replace, firstRetainedID: firstRetained, rows: rows,
-              anchorID: anchor, resumeGeneration: resume, scrollSequence: sequence)
+              anchorID: anchor, resumeGeneration: resume, scrollSequence: sequence,
+              levelLabel: levelLabel, subsystemLabel: subsystemLabel, filtersChanged: filtersChanged)
     }
 }
 
 @Suite("Output drawer state and semantic control routing")
 @MainActor
 struct OutputDrawerTests {
+    @Test("The filter words and the changed fact are presented as the BEAM sent them")
+    func filterWordsAndResetOffer() {
+        let state = OutputDrawerState()
+        state.update(OutputDrawerFixture.update())
+        #expect(state.presentation?.levelLabel == "Info and up")
+        #expect(state.presentation?.subsystemLabel == "All sources")
+        #expect(state.presentation?.filtersChanged == false)
+        state.update(OutputDrawerFixture.update(subsystemMask: 2, subsystemLabel: "LSP only", filtersChanged: true))
+        #expect(state.presentation?.subsystemLabel == "LSP only")
+        #expect(state.presentation?.filtersChanged == true)
+    }
+
+    @Test("A message's first line is the message; the lines after it are its trace")
+    func messageAndTrace() {
+        #expect(OutputDrawerText("Ready") == OutputDrawerText("Ready\n"))
+        #expect(OutputDrawerText("Ready").trace == nil)
+        let failed = OutputDrawerText("elixir-ls failed\n** (ErlangError) :enoent\n    lib/system.ex:1121\n")
+        #expect(failed.message == "elixir-ls failed")
+        #expect(failed.trace == "** (ErlangError) :enoent\n    lib/system.ex:1121")
+    }
+
     @Test("Rows are complete BEAM projections; deltas append and prune even with no new matches")
     func filterMetadataAndResidentDeltas() {
         let state = OutputDrawerState()

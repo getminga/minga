@@ -19,6 +19,9 @@ public final class OutputDrawerState {
         public let anchorID: UInt32
         public let resumeGeneration: UInt32
         public let scrollSequence: UInt32
+        public let levelLabel: String
+        public let subsystemLabel: String
+        public let filtersChanged: Bool
 
         fileprivate init(_ update: Wire.OutputDrawer) {
             offer = update.offer
@@ -34,6 +37,9 @@ public final class OutputDrawerState {
             anchorID = update.anchorID
             resumeGeneration = update.resumeGeneration
             scrollSequence = update.scrollSequence
+            levelLabel = update.levelLabel
+            subsystemLabel = update.subsystemLabel
+            filtersChanged = update.filtersChanged
         }
 
         func hasSameFilter(as other: Self) -> Bool {
