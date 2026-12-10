@@ -258,6 +258,7 @@ defmodule MingaAgent.Session do
           apple_selection_probe:
             {reference(), pid(), ConnectionTarget.t(), ModelResolver.intent()} | nil,
           queued_model_selection: ModelSelection.t() | nil,
+          switch_level: String.t() | nil,
           pending_thinking_level: String.t() | {:default, String.t() | nil} | nil,
           background_subagent: boolean(),
           hooks_enabled?: boolean(),
@@ -737,6 +738,7 @@ defmodule MingaAgent.Session do
           | :read_queue
           | :read_queue_contents
           | {:withdraw_queued_input, QueuedInputSummary.identity()}
+          | {:send_queued_input_now, QueuedInputSummary.identity()}
           | {:place_queued_input, QueuedInputSummary.identity(), TurnExecution.queue_placement()}
           | {:read_queued_input_text, QueuedInputSummary.identity()}
           | {:edit_queued_input, QueuedInputSummary.identity(), String.t()}
@@ -1517,6 +1519,23 @@ defmodule MingaAgent.Session do
     request_model_change(session, {:set_model_for_target, target, intent}, timeout)
   end
 
+  @doc """
+  Changes the model and its thinking level in one step, while its captured conversation and selection epoch remain current.
+
+  The model starts at `level`, limited to the levels it supports, instead of the level a switch would choose, and remembers `level` as its own for the next switch to it.
+  """
+  @spec set_model_and_level_for_target(
+          GenServer.server(),
+          ConnectionTarget.t(),
+          ModelResolver.intent(),
+          String.t(),
+          timeout()
+        ) :: :ok | {:error, term()}
+  def set_model_and_level_for_target(session, target, intent, level, timeout \\ 5_000)
+      when is_binary(level) do
+    request_model_change(session, {:set_model_for_target, target, intent, level}, timeout)
+  end
+
   @doc "Switches the session to a registered agent provider while idle."
   @spec set_provider(GenServer.server(), String.t(), keyword() | timeout()) ::
           :ok | {:error, term()}
@@ -1789,6 +1808,17 @@ defmodule MingaAgent.Session do
         ) :: :ok | {:ok, non_neg_integer()} | {:error, term()}
   def change_queued_input(session, record_id, identity, operation) do
     GenServer.call(session, {:change_queued_input, record_id, identity, operation}, 30_000)
+  end
+
+  @doc """
+  Sends the displayed pending entry now: Minga reads it after the running turn's current step, inside that reply.
+
+  Refused with `:turn_not_active` when no turn is running, because nothing would read it.
+  """
+  @spec send_queued_input_now(GenServer.server(), String.t(), {pos_integer(), pos_integer()}) ::
+          :ok | {:error, term()}
+  def send_queued_input_now(session, record_id, identity) do
+    GenServer.call(session, {:send_queued_input_now, record_id, identity}, 30_000)
   end
 
   @doc """
@@ -2140,6 +2170,7 @@ defmodule MingaAgent.Session do
         ),
       apple_selection_probe: nil,
       queued_model_selection: nil,
+      switch_level: nil,
       pending_thinking_level: if(model_selection, do: nil, else: initial_reasoning),
       background_subagent: Keyword.get(opts, :background_subagent, false),
       hooks_enabled?: Keyword.get(opts, :hooks_enabled?, true),
@@ -2497,6 +2528,18 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:place_queued_input, _record_id, _identity, _placement}, _from, state),
+    do: {:reply, {:error, :stale_target}, state}
+
+  defp session_call(
+         {:send_queued_input_now, record_id, {id, revision} = identity},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() and is_binary(record_id) and is_integer(id) and id > 0 and
+              is_integer(revision) and revision > 0,
+       do: send_queued_input_now_reply(state, record_id, identity)
+
+  defp session_call({:send_queued_input_now, _record_id, _identity}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
   defp session_call({:read_draft_attachment, record_id, identity}, {caller, _tag}, state)
@@ -3483,6 +3526,22 @@ defmodule MingaAgent.Session do
     case validate_connection_target(state, target) do
       :ok -> set_model_workflow(state, intent, caller)
       {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  # The chosen level holds only for this switch (`with_switch_thinking_level/2`).
+  defp session_call({:set_model_for_target, target, intent, level}, {caller, _tag}, state)
+       when is_binary(level) do
+    case validate_connection_target(state, target) do
+      :ok ->
+        {:reply, reply, switched} =
+          set_model_workflow(%{state | switch_level: level}, intent, caller)
+
+        if reply == :ok, do: remember_thinking_default(switched, next_model_selection(switched))
+        {:reply, reply, %{switched | switch_level: nil}}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -7470,10 +7529,11 @@ defmodule MingaAgent.Session do
   @spec steering_inputs([TurnExecution.content()]) :: {[ReqLLM.Message.t()], [Message.t()]}
   defp steering_inputs([]), do: {[], []}
 
+  # Steering is read only after a step of a running turn, so its message is shown as sent now, inside that reply.
   defp steering_inputs(inputs) do
     content = combine_queued_prompts(inputs)
     {display, _provider_input} = build_user_message(content)
-    {[Context.user(content)], [display]}
+    {[Context.user(content)], [Message.sent_now(display)]}
   end
 
   # Cancels only the provider work admitted for the active request.
@@ -8236,6 +8296,24 @@ defmodule MingaAgent.Session do
 
   defp place_queued_input_reply(state, _record_id, _identity, _placement),
     do: {:reply, {:error, :invalid_queue_edit}, state}
+
+  @spec send_queued_input_now_reply(state(), String.t(), {pos_integer(), pos_integer()}) ::
+          {:reply, :ok | {:error, term()}, state()}
+  defp send_queued_input_now_reply(state, record_id, identity) do
+    with :ok <- validate_composer_record(state, record_id),
+         :ok <- require_active_turn(state.turn_execution),
+         {:ok, execution} <- TurnExecution.send_queued_now(state.turn_execution, identity),
+         {:ok, committed} <- commit_effect_snapshot(state, %{state | turn_execution: execution}) do
+      {:reply, :ok, broadcast(committed, :queues_recalled)}
+    else
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  @spec require_active_turn(TurnExecution.t()) :: :ok | {:error, :turn_not_active}
+  defp require_active_turn(turn_execution) do
+    if TurnExecution.active?(turn_execution), do: :ok, else: {:error, :turn_not_active}
+  end
 
   @spec recall_composer_draft(
           state(),
@@ -11171,7 +11249,7 @@ defmodule MingaAgent.Session do
   @spec queue_thinking_change(state(), ModelSelection.t()) :: state()
   defp queue_thinking_change(state, selection) do
     effort = selection.policy.reasoning.effort
-    remember_thinking_default(state, effort)
+    remember_thinking_default(state, selection)
     queue_model_change(state, selection, "Thinking level #{effort} at the next model request.")
   end
 
@@ -11221,13 +11299,13 @@ defmodule MingaAgent.Session do
     do: "Could not switch to #{selection.route.display_name}"
 
   # pi's `_getThinkingLevelForModelSwitch`: the model's own level, then the default, then the
-  # level in use, limited to what the model supports.
+  # level in use, limited to what the model supports. A level chosen with the model comes first.
   @spec with_switch_thinking_level(state(), ModelSelection.t()) :: ModelSelection.t()
-  defp with_switch_thinking_level(state, %ModelSelection{route: route} = selection) do
+  defp with_switch_thinking_level(state, %ModelSelection{} = selection) do
     options = state.tool_authority.options
 
     model_level =
-      AgentConfig.model_thinking_level(options, "#{route.model_provider}/#{route.model_id}")
+      state.switch_level || AgentConfig.model_thinking_level(options, model_level_key(selection))
 
     # The level in use is the one the next request would use, so a queued pick carries over.
     current =
@@ -11291,17 +11369,35 @@ defmodule MingaAgent.Session do
        }) do
     Minga.Config.Writer.persist_options(writer, options, %{
       agent_model: ModelSelection.id(selection),
-      agent_thinking_level: selection.policy.reasoning.effort
+      agent_thinking_level: selection.policy.reasoning.effort,
+      agent_thinking_level_model_overrides: remembered_levels(options, selection)
     })
   end
 
   defp remember_model_defaults(_state), do: :ok
 
-  @spec remember_thinking_default(state(), String.t()) :: :ok
-  defp remember_thinking_default(%{model_defaults: {options, writer}}, effort),
-    do: Minga.Config.Writer.persist_options(writer, options, %{agent_thinking_level: effort})
+  @spec remember_thinking_default(state(), ModelSelection.t()) :: :ok
+  defp remember_thinking_default(%{model_defaults: {options, writer}}, selection) do
+    Minga.Config.Writer.persist_options(writer, options, %{
+      agent_thinking_level: selection.policy.reasoning.effort,
+      agent_thinking_level_model_overrides: remembered_levels(options, selection)
+    })
+  end
 
-  defp remember_thinking_default(_state, _effort), do: :ok
+  defp remember_thinking_default(_state, _selection), do: :ok
+
+  # A level you pick is remembered for its model, so switching back to the model starts at it.
+  @spec remembered_levels(Options.server(), ModelSelection.t()) :: %{String.t() => String.t()}
+  defp remembered_levels(options, %ModelSelection{} = selection) do
+    options
+    |> AgentConfig.thinking_level_overrides()
+    |> Map.put(model_level_key(selection), selection.policy.reasoning.effort)
+  end
+
+  # The `"provider/model"` key `:agent_thinking_level_model_overrides` names a model by.
+  @spec model_level_key(ModelSelection.t()) :: String.t()
+  defp model_level_key(%ModelSelection{route: route}),
+    do: "#{route.model_provider}/#{route.model_id}"
 
   @spec invalidate_connection(state(), :conversation | :selection) :: state()
   defp invalidate_connection(state, reason) do
@@ -11783,6 +11879,9 @@ defmodule MingaAgent.Session do
     record_critical_event(state, :user_message, %{text: text, attachments: attachments})
     state
   end
+
+  defp record_user_message_event(state, {:user, text, attachments, :sent_now}),
+    do: record_user_message_event(state, {:user, text, attachments})
 
   @spec parse_size_kb(String.t()) :: non_neg_integer()
   defp parse_size_kb(display) do
@@ -14198,6 +14297,10 @@ defmodule MingaAgent.Session do
   defp handle_remote_composer(state, record_id, {:place_queued_input, {id, revision}, placement})
        when is_integer(id) and id > 0 and is_integer(revision) and revision > 0,
        do: place_queued_input_reply(state, record_id, {id, revision}, placement)
+
+  defp handle_remote_composer(state, record_id, {:send_queued_input_now, {id, revision}})
+       when is_integer(id) and id > 0 and is_integer(revision) and revision > 0,
+       do: send_queued_input_now_reply(state, record_id, {id, revision})
 
   defp handle_remote_composer(state, record_id, {:withdraw_queued_input, {id, revision}})
        when is_integer(id) and id > 0 and is_integer(revision) and revision > 0,

@@ -295,6 +295,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     assert queue.removed == [] and queue.removed_note == ""
 
     assert queue.hints == [
+             {"s", "send now", :send_now},
              {"dd", "remove", :remove},
              {"↩", "edit", :edit},
              {"q", "close", :close}
@@ -313,6 +314,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     assert queue.removed_note == "Removed, not sent. Up to eight, until you close Minga."
 
     assert queue.hints == [
+             {"s", "send now", :send_now},
              {"dd", "remove", :remove},
              {"p", "put back after", :paste_after},
              {"P", "put back before", :paste_before},
@@ -1345,7 +1347,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           conversation_checks(:working, [
             {"⌃C", "stop"},
             {"↩", "queue"},
-            {"⌃X ⌃S", "steer"},
+            {"⌃X ⌃S", "send now"},
             {"⌥↩", "new line"},
             {"esc", "normal"}
           ])

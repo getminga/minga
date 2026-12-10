@@ -4,7 +4,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   Catalog work runs outside the Editor. Once a listed model can be used, the chooser lists the models, any setup operation in progress, and one "Connect another provider…" row that opens `AgentConnectionSource` as a child picker. Until then, and when the catalog is unavailable, the connection actions stay in this list. Every item retains its original target because the picker closes before invoking its selection callback.
 
-  Model rows are grouped by route: the route name ("ChatGPT", "Claude (subscription)") is the item's group, which frontends draw once as a section header, so the row description does not repeat it. The route name stays searchable. Connection rows follow the models in their own groups ("Setup in progress", "Connections").
+  Model rows come from `MingaEditor.Agent.ModelChoices`, the one owner of the provider-grouped model list: the provider ("ChatGPT", "Claude (subscription)") is the item's group, which frontends draw once as a section header, so the row description does not repeat it, and the description names the thinking level the model would use if chosen now. The provider stays searchable. Choosing a model that offers more than one level opens its levels (`MingaEditor.UI.Picker.AgentModelLevelSource`), and choosing a level sets both; a model with one level or none switches at once. Connection rows follow the models in their own groups ("Setup in progress", "Connections").
   """
 
   @behaviour MingaEditor.UI.Picker.Source
@@ -30,7 +30,9 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   alias MingaAgent.Provider.Status, as: ProviderStatus
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.Agent.ModelChoices
   alias MingaEditor.UI.Picker.AgentConnectionSource
+  alias MingaEditor.UI.Picker.AgentModelLevelSource
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
@@ -328,12 +330,17 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     case fetch_models(target.session, origin) do
       {:ok, models, notice, validity} when is_list(models) ->
         now = DateTime.utc_now()
+        remembered = remembered_levels(origin)
 
         items =
-          Enum.map(
-            models,
-            &with_origin(format_candidate(&1, now), origin, {:model, &1.selection})
-          )
+          Enum.map(models, fn model ->
+            choice = ModelChoices.choice(model, remembered)
+
+            model
+            |> format_candidate(choice, now)
+            |> with_origin(origin, {:model, model.selection})
+            |> put_choice(choice)
+          end)
 
         providers = external_provider_items(origin)
 
@@ -423,6 +430,13 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       |> Map.put(:connected, connected)
 
     {:stay_open, {:nested, AgentConnectionSource, context}}
+  end
+
+  def selection_disposition(%Item{meta: %{choice: %ModelChoices{} = choice}}, origin) do
+    if ModelChoices.choose_level?(choice),
+      do:
+        {:stay_open, {:nested, AgentModelLevelSource, %{target: origin.target, choice: choice}}},
+      else: :accept
   end
 
   def selection_disposition(%Item{}, _origin), do: :accept
@@ -631,6 +645,27 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     %{item | meta: %{target: origin.target, intent: intent}}
   end
 
+  @spec put_choice(Item.t(), ModelChoices.choice()) :: Item.t()
+  defp put_choice(%Item{meta: meta} = item, choice),
+    do: %{item | meta: Map.put(meta, :choice, choice)}
+
+  # The levels each model would use: the ones you picked per model and your default, read from the config, and the
+  # level the conversation uses now, from its captured connection.
+  @spec remembered_levels(map()) :: ModelChoices.remembered()
+  defp remembered_levels(%{connection: connection}) do
+    {overrides, default} = MingaAgent.Config.remembered_thinking_levels()
+    %{overrides: overrides, default: default, in_use: level_in_use(connection)}
+  end
+
+  @spec level_in_use(ConnectionSnapshot.t()) :: String.t() | nil
+  defp level_in_use(%ConnectionSnapshot{queued_model_selection: %ModelSelection{} = queued}),
+    do: queued.policy.reasoning.effort
+
+  defp level_in_use(%ConnectionSnapshot{model_selection: %ModelSelection{} = selection}),
+    do: selection.policy.reasoning.effort
+
+  defp level_in_use(_connection), do: nil
+
   @spec connection_label(ConnectionSnapshot.t()) :: String.t()
   defp connection_label(connection),
     do: connection |> ConnectionSnapshot.status() |> status_label(connection.problem)
@@ -660,12 +695,13 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   # A contributed route's readiness and plan usage live in the status chip, and its name is the row's
   # group. The description names the account, remedy or plan reset, then the model's details. `now`
   # decides which plan windows still apply and how their reset times read.
-  @spec format_candidate(ModelCandidate.t(), DateTime.t()) :: Item.t()
+  @spec format_candidate(ModelCandidate.t(), ModelChoices.choice(), DateTime.t()) :: Item.t()
   defp format_candidate(
          %ModelCandidate{
            selection: %ModelSelection{route: %{request_provider: :contributed}} = selection,
-           inference_route: %{display_name: route_name, status: status}
+           inference_route: %{status: status}
          } = candidate,
+         choice,
          now
        ) do
     route = selection.route
@@ -676,7 +712,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
         route_detail(status, policy, now),
         metered_cost(policy),
         format_context(policy.limits.context),
-        compact_thinking(selection),
+        thinking_detail(choice),
         compact_capabilities(policy.capabilities)
       ]
       |> List.flatten()
@@ -689,8 +725,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       description: description,
       annotation: if(candidate.favorite, do: "★ favorite", else: nil),
       status: route_status(status, policy, now),
-      group: route_name,
-      search_text: "#{route_name} #{route.model_provider} #{route.model_id}",
+      group: choice.provider,
+      search_text: "#{choice.provider} #{route.model_provider} #{route.model_id}",
       active: candidate.current
     }
   end
@@ -699,19 +735,19 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   # ready, or that its plan's usage limit was reached, with the reset first in the description. The
   # route is the row's group. The description shows the price and context; only a capability the
   # model lacks is named.
-  defp format_candidate(%ModelCandidate{selection: selection} = candidate, now) do
+  defp format_candidate(%ModelCandidate{selection: selection} = candidate, choice, now) do
     route = selection.route
     policy = selection.policy
     endpoint = endpoint_label(route.execution.base_url, route.execution.path)
     credential = ModelSelection.credential_id(selection.credential)
-    route_name = catalog_route_name(route.request_provider)
+    route_name = choice.provider
 
     description =
       [
         usage_limit_detail(candidate.usage_limit, now),
         metered_cost(policy),
         format_context(policy.limits.context),
-        catalog_thinking(selection),
+        catalog_thinking(selection, choice),
         catalog_limitations(selection)
       ]
       |> Enum.reject(&(&1 in [nil, ""]))
@@ -742,16 +778,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   defp usage_limit_detail(limit, now),
     do: limit |> UsageLimit.plan_window() |> window_reset_label(now)
 
-  @spec catalog_route_name(ModelSelection.Route.request_provider()) :: String.t()
-  defp catalog_route_name(:apple), do: "On device"
-  defp catalog_route_name(:openai_codex), do: "ChatGPT"
-  defp catalog_route_name(provider), do: "#{provider} API"
-
-  @spec catalog_thinking(ModelSelection.t()) :: String.t()
-  defp catalog_thinking(%ModelSelection{route: %{request_provider: :apple}}),
+  @spec catalog_thinking(ModelSelection.t(), ModelChoices.choice()) :: String.t()
+  defp catalog_thinking(%ModelSelection{route: %{request_provider: :apple}}, _choice),
     do: "no thinking controls"
 
-  defp catalog_thinking(selection), do: compact_thinking(selection)
+  defp catalog_thinking(_selection, choice), do: thinking_detail(choice)
 
   # Apple's on-device model has its own compact tool set and sends instruction files only when
   # they fit its context. Other routes name only what they lack.
@@ -878,12 +909,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   defp metered_cost(%{cost_mode: :subscription}), do: ""
   defp metered_cost(%{cost: cost}), do: format_cost(cost)
 
-  @spec compact_thinking(ModelSelection.t()) :: String.t()
-  defp compact_thinking(%ModelSelection{policy: %{reasoning: %{options: [_only]}}}),
-    do: "thinking fixed"
-
-  defp compact_thinking(%ModelSelection{policy: %{reasoning: reasoning}}),
-    do: "thinking #{reasoning.effort}"
+  # The level the model would use if chosen now; choosing a row with more than one level opens the others.
+  @spec thinking_detail(ModelChoices.choice()) :: String.t()
+  defp thinking_detail(%ModelChoices{levels: [_only]}), do: "thinking fixed"
+  defp thinking_detail(%ModelChoices{level: nil}), do: ""
+  defp thinking_detail(%ModelChoices{level: level}), do: "thinking #{level}"
 
   # Supported capabilities by name, such as "tools, images, streaming"; others say "no images" or
   # "images unknown".

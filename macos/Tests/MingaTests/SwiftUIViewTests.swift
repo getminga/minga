@@ -1211,26 +1211,32 @@ struct AgentChatViewTests {
         #expect(strings.contains("NORMAL"))
     }
 
-    @Test("Header strips provider prefix and shows thinking level")
-    @MainActor func headerModelAndThinkingControls() throws {
+    @Test("One model pill reads the model and level as the BEAM writes them, with the rest in its tooltip")
+    @MainActor func headerModelPill() throws {
         let state = AgentChatState()
         state.visible = true
-        state.model = "anthropic:claude-sonnet-4"
+        state.model = "Anthropic:Claude Sonnet 4"
         state.thinkingLevel = "high"
         state.setThinkingOptions(["low", "medium", "high"].map {
             AgentThinkingOption(level: $0, label: $0.capitalized)
         })
+        state.setModelPill("Sonnet 4 · High")
         state.status = .idle
 
-        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        let body = try AgentChatControls(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
-        let body = try sut.inspect()
-        let texts = body.findAll(ViewInspectorQuery.text)
-        let strings = texts.compactMap { try? $0.string() }
+            .inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("Sonnet 4 · High"))
+        #expect(!strings.contains("Anthropic:Claude Sonnet 4"))
 
-        #expect(strings.contains("claude-sonnet-4"))
-        #expect(!strings.contains("anthropic:claude-sonnet-4"))
-        #expect(strings.contains("High"))
+        let pill = try body.find(ViewType.Button.self) { (try? $0.accessibilityLabel().string()) == "Agent model" }
+        let help = try pill.help().string()
+        #expect(help.contains("Provider: Anthropic"))
+        #expect(help.contains("Model: Claude Sonnet 4"))
+        #expect(help.contains("Thinking: High"))
+        // The levels are chosen from the model list, so there is no separate thinking menu.
+        #expect(body.findAll(ViewType.Menu.self).allSatisfy { (try? $0.accessibilityLabel().string()) != "Agent thinking level" })
     }
 
     /// #5453: the BEAM sends the levels the model offers; a model that offers none has no thinking menu.
@@ -1347,13 +1353,10 @@ struct AgentChatViewTests {
         try helpButton.tap()
         #expect(spy.actions.contains(.executeCommand(name: "agent_toggle_help")))
 
-        let thinkingMenu = try body.find(ViewType.Menu.self)
-        let thinkingButtons = try thinkingMenu.findAll(ViewType.Button.self)
-        let highButton = try #require(thinkingButtons.first(where: {
+        // The pill chooses the thinking level with the model, so no separate thinking menu remains.
+        #expect(!headerButtons.contains(where: {
             ((try? $0.accessibilityLabel().string()) ?? "").contains("High")
         }))
-        try highButton.tap()
-        #expect(spy.actions.contains(.executeCommand(name: "agent_thinking_high")))
         #expect(spy.keyPressCalls.isEmpty)
         #expect(state.prompt == "unfinished draft")
         #expect(state.promptMode == .insert)

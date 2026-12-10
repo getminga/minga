@@ -367,6 +367,43 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert Session.model_selection(session).policy.reasoning.effort == "low"
   end
 
+  test "choosing a model and a level sets both, and the next switch to that model starts at the level",
+       context do
+    writer =
+      start_supervised!(
+        {Minga.Config.Writer, name: nil, path: Path.join(context.dir, "gui_settings.exs")}
+      )
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [model_defaults: {context.options_name, writer}]
+      )
+
+    target = Session.editor_snapshot(session).connection.target
+
+    assert :ok =
+             Session.set_model_and_level_for_target(
+               session,
+               target,
+               "openai:other-model",
+               "low",
+               Call.timeout()
+             )
+
+    assert Session.model_selection(session).route.model_id == "other-model"
+    assert Session.model_selection(session).policy.reasoning.effort == "low"
+
+    assert %{"openai/other-model" => "low"} =
+             Options.get(context.options_name, :agent_thinking_level_model_overrides)
+
+    # Away and back again: the remembered level wins over the default.
+    assert {:ok, _} = Options.set(context.options_name, :agent_thinking_level, "high")
+    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
+    assert Session.model_selection(session).policy.reasoning.effort == "low"
+  end
+
   test "a model without usable credentials is refused and the current model stays", context do
     session = start_session(context, tool_call?: false)
     before = Session.model_selection(session)

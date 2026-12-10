@@ -865,6 +865,26 @@ fn read_array_u8_act_menu_row(cursor: &mut Cursor<'_>) -> Result<Vec<ActMenuRow>
     Ok(items)
 }
 
+fn read_array_u8_agent_queue_attachment(cursor: &mut Cursor<'_>) -> Result<Vec<AgentQueueAttachment>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 2 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_agent_queue_attachment(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u8_agent_queue_hint(cursor: &mut Cursor<'_>) -> Result<Vec<AgentQueueHint>, ErrorKind> {
     let count = match cursor.read_u8() {
         Ok(v) => v as usize,
@@ -890,7 +910,7 @@ fn read_array_u8_agent_queue_row(cursor: &mut Cursor<'_>) -> Result<Vec<AgentQue
         Ok(v) => v as usize,
         Err(e) => return Err(e),
     };
-    if count > cursor.remaining() / 22 {
+    if count > cursor.remaining() / 26 {
         return Err(ErrorKind::CountExceedsWindow);
     }
     let mut items = Vec::new();
@@ -2567,6 +2587,17 @@ pub fn decode_agent_queue_hint(cursor: &mut Cursor<'_>) -> Result<AgentQueueHint
     })
 }
 
+/// Decodes one `AgentQueueAttachment`.
+pub fn decode_agent_queue_attachment(cursor: &mut Cursor<'_>) -> Result<AgentQueueAttachment, ErrorKind> {
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(AgentQueueAttachment {
+        label: f_label,
+    })
+}
+
 /// Decodes one `AgentQueueRow`.
 pub fn decode_agent_queue_row(cursor: &mut Cursor<'_>) -> Result<AgentQueueRow, ErrorKind> {
     let f_id = match cursor.read_u64() {
@@ -2593,6 +2624,18 @@ pub fn decode_agent_queue_row(cursor: &mut Cursor<'_>) -> Result<AgentQueueRow, 
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_more_lines = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_send_now = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_attachments = match read_array_u8_agent_queue_attachment(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(AgentQueueRow {
         id: f_id,
         revision: f_revision,
@@ -2600,6 +2643,9 @@ pub fn decode_agent_queue_row(cursor: &mut Cursor<'_>) -> Result<AgentQueueRow, 
         label: f_label,
         preview: f_preview,
         attachment_count: f_attachment_count,
+        more_lines: f_more_lines,
+        send_now: f_send_now,
+        attachments: f_attachments,
     })
 }
 
@@ -4439,6 +4485,17 @@ pub fn decode_gui_agent_chat_pane_label(cursor: &mut Cursor<'_>) -> Result<GuiAg
     };
     Ok(GuiAgentChatPaneLabel {
         focused: f_focused,
+    })
+}
+
+/// Decodes one `GuiAgentChatModelPill`.
+pub fn decode_gui_agent_chat_model_pill(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatModelPill, ErrorKind> {
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatModelPill {
+        label: f_label,
     })
 }
 

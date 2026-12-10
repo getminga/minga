@@ -283,7 +283,7 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
                 ?? oversizedString(target.turn.requestID, limit: Int(UInt16.max))
         case .agentQueueAction(let action, let origin, let row, let removed):
             let validTargets: Bool = switch action {
-            case .select, .remove, .edit: row?.isValid == true && removed == nil
+            case .select, .remove, .edit, .sendNow: row?.isValid == true && removed == nil
             case .pasteAfter, .pasteBefore: row?.isValid != false && removed?.isValid == true
             case .close, .composer: row == nil && removed == nil
             }

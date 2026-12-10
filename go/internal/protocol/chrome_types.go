@@ -597,6 +597,10 @@ type AgentChat struct {
 	// label the BEAM reserved above it, and whether it is the focused window
 	// (0x78 section 0x16). PaneLabelNone while the conversation fills the window.
 	PaneLabel AgentPaneLabel
+	// ModelPill is the prompt box's one model control, "Sonnet 5 · Low": the
+	// model's short name and the thinking level it runs at, authored by the BEAM
+	// (0x78 section 0x17). Empty while the chat names no model.
+	ModelPill string
 }
 
 // AgentPaneLabel is the conversation pane's window label state (ADR-0009).

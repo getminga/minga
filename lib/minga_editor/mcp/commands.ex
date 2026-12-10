@@ -51,6 +51,7 @@ defmodule MingaEditor.MCP.Commands do
     "queue_next" => :queue_next,
     "queue_previous" => :queue_previous,
     "queue_edit" => :queue_edit,
+    "queue_send_now" => :queue_send_now,
     "queue_remove" => :queue_remove,
     "queue_put_back_after" => :queue_paste_after,
     "queue_put_back_before" => :queue_paste_before,
@@ -78,7 +79,7 @@ defmodule MingaEditor.MCP.Commands do
        "Send the composer, as Enter does: sends when idle, queues while Minga works."},
     "agent_steer" =>
       {:agent_submit_or_newline,
-       "Send the composer now: starts a turn when idle, steers the running turn while Minga works."},
+       "Send the composer now: starts a turn when idle; while Minga works, it reads the message after its current step."},
     "agent_queue" =>
       {:agent_queue_follow_up, "Queue the composer as a follow-up after the current turn."}
   }

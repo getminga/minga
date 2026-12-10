@@ -96,6 +96,5 @@ defmodule MingaEditor.UI.Picker.ThinkingLevelSource do
 
   @doc "The name a thinking level is shown by, in the picker and the chat header's menu."
   @spec display_name(String.t()) :: String.t()
-  def display_name("xhigh"), do: "XHigh"
-  def display_name(level), do: String.capitalize(level)
+  def display_name(level), do: MingaEditor.Agent.ModelChoices.level_label(level)
 end

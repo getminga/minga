@@ -344,7 +344,8 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             [
                 "id": jsonUInt64(row.id), "revision": jsonUInt64(row.identity.revision),
                 "kind": Int(row.kind.rawValue), "label": row.label, "preview": row.preview,
-                "attachment_count": Int(row.attachmentCount)
+                "attachment_count": Int(row.attachmentCount), "more_lines": Int(row.moreLines),
+                "send_now": row.sendNow, "attachments": row.attachments
             ]
         }
         var result: [String: Any] = [
@@ -358,7 +359,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         if let empty = queue.empty { result["empty"] = emptyListJSON(empty) }
         return result
 
-    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel):
+    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel, let modelPill):
         let phase: String
         let reason: String
         var startRemedy: AgentStartRemedy? = nil
@@ -385,6 +386,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "pending_model_change": pendingModelChange,
             "thinking_options": thinkingOptions.map { ["level": $0.level, "label": $0.label] },
             "pane_label": paneLabel.rawValue,
+            "model_pill": modelPill,
             "model": model,
             "thinking_level": thinkingLevel,
             "prompt": prompt,

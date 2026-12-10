@@ -1486,6 +1486,21 @@ defmodule MingaAgent.SessionStoreTest do
       assert loaded.messages == [{:user, "see image", [%{filename: "chart.png", size_kb: 42}]}]
     end
 
+    test "keeps a message sent now marked as sent now, with its attachments", %{tmp_dir: dir} do
+      sent_now = {:user, "use :rand", [%{filename: "chart.png", size_kb: 42}], :sent_now}
+
+      data = %{
+        sample_data()
+        | messages: [{:user, "fix it"}, {:assistant, "on it"}, sent_now],
+          message_ids: [10, 11, 12],
+          pinned_ids: MapSet.new()
+      }
+
+      assert :ok = SessionStore.save(data, dir)
+      assert {:ok, loaded} = SessionStore.load(data.id, dir)
+      assert List.last(loaded.messages) == sent_now
+    end
+
     test "old notebook tool results remain readable as conversation history", %{tmp_dir: dir} do
       call =
         ToolCall.new("old-notebook", "notebook_read") |> ToolCall.complete("Historical notes")

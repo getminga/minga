@@ -396,13 +396,14 @@ When Minga is working, `↩` in the Vim composer adds a next-turn message, as in
 | Keys | Action |
 |---|---|
 | `j` / `k` or Down / Up | Move the selection without moving the composer |
+| `s` | Send the selected waiting message now: Minga reads it after its current step |
 | `dd` | Remove the selected message. It will not be sent |
 | `p` / `P` | Put the most recently removed message after / before the selected message in its own queue. If that queue has no other messages, put it back at the end |
 | `↩` | Move the selected message and its attachments into the local composer for editing. In a remote conversation, open its separate editor; the message stays queued |
 | `q` | Leave the queue and restore its previous focus |
 | `esc` | Cancel a partial key sequence without closing the queue |
 
-Each row is one whole message. The selected one is marked at the start of its row and shows up to four lines of the message's preview, with its attachment count. The queue's header shows `p` and `P` only when there is a removed message that can go back beside the selection; with nothing waiting, `p` or a click on put back returns it to its empty queue. Removed messages stay out of the queue until you put them back. Minga keeps up to eight removed messages in memory and tells you when an older removal is gone for good. Removed messages do not survive closing Minga.
+Each row is one whole message: its first four lines as you typed them, "N more lines" when it is longer, and its attachments by name. In the macOS app every waiting row also has buttons to send it now, edit it and remove it. In the terminal the selected row is marked at the start and shows its lines; the keys in the queue's header are clicks too. The queue's header shows `p` and `P` only when there is a removed message that can go back beside the selection; with nothing waiting, `p` or a click on put back returns it to its empty queue. Removed messages stay out of the queue until you put them back. Minga keeps up to eight removed messages in memory and tells you when an older removal is gone for good. Removed messages do not survive closing Minga.
 
 ### In the changed-file view
 
@@ -700,8 +701,8 @@ In Insert mode:
 
 | Keys | Action |
 |------|--------|
-| `↩` or `⌘↩` | Send the message. While the agent is working, queue it for after the current step instead, as Claude Code does |
-| `⌃↩` or `⌃X ⌃S` | Send now. While the agent is working, it steers the running turn. `⌃X ⌃S` works from any terminal |
+| `↩` or `⌘↩` | Send the message. While the agent is working, queue it for after the agent's turn instead, as Claude Code does. A second `↩` on the empty composer sends the first queued message now |
+| `⌃↩` or `⌃X ⌃S` | Send now: while the agent is working, it reads the message after its current step, inside its reply. `⌃X ⌃S` works from any terminal |
 | `⌥↩`, `⇧↩` or `⌃J` | Start a new line |
 | `⌘.` | Stop the agent's turn on macOS. The queue and your draft are kept |
 | Up / Down | Move within the draft. At its first or last line, recall earlier messages |
@@ -714,7 +715,7 @@ In Normal mode:
 
 | Keys | Action |
 |------|--------|
-| `↩` or `⌘↩` | Send the message. While the agent is working, it steers the running turn |
+| `↩` or `⌘↩` | Send the message. While the agent is working, queue it for after the agent's turn; on an empty composer, send the first queued message now |
 | `⌘.` | Stop the agent's turn on macOS (`SPC a s` everywhere). The queue and your draft are kept |
 | `q` | Record a macro, as in any buffer |
 | `esc` | Leave the composer for the conversation, where `q` closes the view |
@@ -722,9 +723,9 @@ In Normal mode:
 
 To attach an image, paste its file path (or drop the file on a terminal window, which pastes the path). In the macOS app, drag image files or the screenshot thumbnail onto the conversation: they land where you drop them in the composer, or at its cursor if you drop them on the transcript. It becomes a numbered marker such as `[Image 1]`, and the model sees the image at that point in the message. In Normal mode a marker is one character: `h` and `l` step over it, `x`, `d`, `c` and Visual remove it whole, `u` brings it back with its image, and `y` then `p` moves it. PNG, JPEG, GIF and WebP files up to 5 MB attach; anything else is refused with a notice, and `*Messages*` records every attempt. Click a marker to open the image in your default image app, click its × (macOS) to remove it, right-click for the Act menu, or drag it to move it.
 
-If you would rather `↩` start a new line while you type, add `set :chat_enter_sends, false` to your [configuration](CONFIGURATION.md). Then `↩` in Insert mode starts a new line, `⌥↩` queues, and you send with `↩` in Normal mode or `⌘↩`, which steer while the agent is working.
+If you would rather `↩` start a new line while you type, add `set :chat_enter_sends, false` to your [configuration](CONFIGURATION.md). Then `↩` in Insert mode starts a new line, `⌥↩` queues, and you send with `↩` in Normal mode or `⌘↩`, which send now while the agent is working.
 
-Shift with an arrow key keeps its Vim meaning here and does not start a selection. To select, press `esc`, then `v`, and use Vim motions. With desktop shortcuts, `↩` sends, `⇧↩`, `⌥↩` and `⌃J` start a new line, Up and Down recall earlier messages, and `⌘.` stops Minga while it works (macOS). To edit one waiting message, open [the queue](#in-the-queue) and press `↩` on its row.
+Shift with an arrow key keeps its Vim meaning here and does not start a selection. To select, press `esc`, then `v`, and use Vim motions. With desktop shortcuts, `↩` sends (and queues while the agent works, as in Insert), `⌃↩` sends now, `⇧↩`, `⌥↩` and `⌃J` start a new line, Up and Down recall earlier messages, and `⌘.` stops Minga while it works (macOS). To edit one waiting message, open [the queue](#in-the-queue) and press `↩` on its row.
 
 ## In the terminal
 
@@ -733,7 +734,7 @@ You are here when you run Minga in a terminal instead of the macOS app. Every ta
 - **Use `⌃` where the macOS app uses `⌘`.** The desktop shortcut tables above list both columns. In the default Vim keys nothing needs `⌘`.
 - **`⌘S` and `⌘Z` work where the terminal reports `⌘`.** With the Kitty keyboard protocol (Ghostty, kitty, WezTerm), `⌘S` saves in any mode and `⌘Z` undoes in Normal mode, unless the terminal keeps the key for itself. Everywhere else use `⌃S` and `u`.
 - **Modified Enter and Backspace need a modern terminal.** `⌃↩`, `⌃⌫` and their Shift forms reach Minga only from a terminal that reports them (the Kitty keyboard protocol, as in Ghostty, kitty and WezTerm). Elsewhere they arrive as plain Enter and Backspace, which never accept or reject a change.
-- **`⇧↩` and `⌃↩` depend on the terminal too.** `↩` sends (or queues while the agent works) and `⌥↩` and `⌃J` start a new line in the composer from any terminal. `⌃↩` steers only from a terminal that reports it (the Kitty keyboard protocol); elsewhere it arrives as `↩` and queues, so nothing is interrupted by mistake. To steer from any terminal, press `⌃X` and then `⌃S`, as in Claude Code. `⌘↩` and `⌘.` reach Minga only from a terminal that reports `⌘` and does not keep the key for itself; stop with `SPC a s` everywhere.
+- **`⇧↩` and `⌃↩` depend on the terminal too.** `↩` sends (or queues while the agent works) and `⌥↩` and `⌃J` start a new line in the composer from any terminal. `⌃↩` sends now only from a terminal that reports it (the Kitty keyboard protocol); elsewhere it arrives as `↩` and queues, so nothing is interrupted by mistake. To send now from any terminal, press `⌃X` and then `⌃S`, as in Claude Code. `⌘↩` and `⌘.` reach Minga only from a terminal that reports `⌘` and does not keep the key for itself; stop with `SPC a s` everywhere.
 - **`esc` then `↩` sends, also when you type it fast.** Without the Kitty keyboard protocol a terminal sends Esc and Alt as the same byte, so Minga reads an `esc` that arrives on its own as Esc and what follows as a separate key. Inside tmux older than 3.5, set `escape-time` to 10 so tmux does not join the two keys into `⌥↩` itself.
 - **Long Help scrolls with the keyboard.** In the agent view's Help, Up, Down, Page Up, Page Down, Home and End scroll, and so does the mouse wheel.
 - **Leader keys with desktop shortcuts.** A terminal cannot tell that Space is held, so press Space and then the leader key quickly. Minga removes the space it typed.

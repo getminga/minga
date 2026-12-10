@@ -2037,6 +2037,33 @@ func TestDecodeAgentChatPaneLabelSection(t *testing.T) {
 	}
 }
 
+func TestDecodeAgentChatModelPillSection(t *testing.T) {
+	label := "Sonnet 5 · Low"
+	body := append([]byte{byte(len(label) >> 8), byte(len(label))}, label...)
+	payload := []byte{generated.OPGuiAgentChat, 2}
+	payload = append(payload, section(0x01, []byte{1, 0})...)
+	payload = append(payload, section(0x17, body)...)
+	command, err := DecodeCommand(payload)
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	if got := command.Chrome.AgentChat.ModelPill; got != label {
+		t.Fatalf("model pill = %q; want %q", got, label)
+	}
+}
+
+func TestDecodeSentNowMessageKeepsItsKindAndText(t *testing.T) {
+	text := "use :rand\n  base"
+	body := append([]byte{0x10, 0, 0, 0, byte(len(text))}, text...)
+	message, ok := decodeAgentMessageBody(7, body)
+	if !ok || message.Kind != 0x10 || message.Text != text {
+		t.Fatalf("sent-now message decoded as %+v ok=%v", message, ok)
+	}
+	if _, ok := decodeAgentMessageBody(7, body[:len(body)-1]); ok {
+		t.Fatal("a cut sent-now message decoded")
+	}
+}
+
 func TestDecodeAgentChatThinkingOptionsSection(t *testing.T) {
 	body := []byte{2}
 	for _, value := range []string{"high", "High", "xhigh", "XHigh"} {

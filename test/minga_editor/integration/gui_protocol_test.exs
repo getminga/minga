@@ -81,11 +81,24 @@ defmodule Minga.Integration.GUIProtocolTest do
       revision: 4,
       kind: :follow_up,
       label: "1",
-      preview: "Keep café",
-      attachment_count: 2
+      preview: "Keep café\n  indented",
+      more_lines: 9,
+      attachments: ["lib/retry.ex", "Image"],
+      attachment_count: 2,
+      send_now?: true
     }
 
-    removed = %{row | id: 7, revision: 2, kind: :steering, preview: "Never sent"}
+    removed = %{
+      row
+      | id: 7,
+        revision: 2,
+        kind: :steering,
+        preview: "Never sent",
+        more_lines: 0,
+        attachments: [],
+        send_now?: false
+    }
+
     messages = %{scope | selected_id: row.id, pending: [row], removed: [removed]}
 
     assert %{
@@ -98,11 +111,16 @@ defmodule Minga.Integration.GUIProtocolTest do
                %{
                  "id" => 0x1_0000_0017,
                  "revision" => 4,
-                 "preview" => "Keep café",
+                 "preview" => "Keep café\n  indented",
+                 "more_lines" => 9,
+                 "attachments" => ["lib/retry.ex", "Image"],
+                 "send_now" => true,
                  "attachment_count" => 2
                }
              ],
-             "removed" => [%{"id" => 7, "revision" => 2, "preview" => "Never sent"}]
+             "removed" => [
+               %{"id" => 7, "revision" => 2, "preview" => "Never sent", "send_now" => false}
+             ]
            } = round_trip(harness, AgentQueueEncoder.encode_command(messages), "gui_agent_queue")
 
     empty = %EmptyList{

@@ -22,6 +22,10 @@ struct AgentQueueTests {
         #expect(queue.selectedRow?.label == "32")
         #expect(queue.selectedRow?.preview == "Preview 32 🧩")
         #expect(queue.selectedRow?.attachmentCount == 2)
+        #expect(queue.selectedRow?.moreLines == 12)
+        #expect(queue.selectedRow?.sendNow == true)
+        #expect(queue.selectedRow?.attachments == ["file 0.ex", "file 1.ex"])
+        #expect(queue.pending.first?.sendNow == false)
         #expect(queue.removed.map(\.id) == [51, 52])
         #expect(queue.hints == [.init(action: .pasteBefore, key: "P", label: "before")])
         #expect(queue.empty == nil)
@@ -102,6 +106,11 @@ struct AgentQueueTests {
         let empty = try #require(state.snapshot)
         let action = try #require(empty.empty?.actions.first)
         let composer = try #require(empty.request(forEmptyAction: action))
+        // A row's own icons act on that row; send now only where the row offers it.
+        let waiting = try #require(drawn.selectedRow)
+        #expect(drawn.request(for: .sendNow, row: waiting) == AgentQueueRequest(action: .sendNow, origin: drawn.origin, row: waiting.identity))
+        #expect(drawn.request(for: .sendNow, row: row) == nil)
+        #expect(drawn.request(for: .remove, row: row) == AgentQueueRequest(action: .remove, origin: drawn.origin, row: row.identity))
         #expect(empty.request(for: .remove) == nil)
         #expect(empty.request(for: .edit) == nil)
         #expect(empty.request(for: .pasteAfter) == nil)
@@ -176,6 +185,11 @@ struct AgentQueueTests {
             string8(String(id))
             string16("Preview \(id) 🧩")
             append(attachments)
+            // more_lines, send_now, then the attachment labels.
+            append(UInt16(kind == 1 ? 12 : 0))
+            append(UInt8(kind == 1 ? 1 : 0))
+            append(UInt8(attachments))
+            for index in 0..<Int(attachments) { string16("file \(index).ex") }
         }
         string16("récord")
         string16("*minga-queue*")

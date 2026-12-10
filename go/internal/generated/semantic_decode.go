@@ -1658,6 +1658,17 @@ func DecodeAgentQueueHint(data []byte, offset int, windowEnd int) (AgentQueueHin
 	}, pos, nil
 }
 
+func DecodeAgentQueueAttachment(data []byte, offset int, windowEnd int) (AgentQueueAttachment, int, error) {
+	pos := offset
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return AgentQueueAttachment{}, offset, err
+	}
+	return AgentQueueAttachment{
+		Label: label,
+	}, pos, nil
+}
+
 func DecodeAgentQueueRow(data []byte, offset int, windowEnd int) (AgentQueueRow, int, error) {
 	pos := offset
 	if err := decodeRequireWindow(windowEnd, pos+8, "id"); err != nil {
@@ -1688,6 +1699,33 @@ func DecodeAgentQueueRow(data []byte, offset int, windowEnd int) (AgentQueueRow,
 	}
 	attachmentCount := decodeU16(data, pos)
 	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+2, "more_lines"); err != nil {
+		return AgentQueueRow{}, offset, err
+	}
+	moreLines := decodeU16(data, pos)
+	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+1, "send_now"); err != nil {
+		return AgentQueueRow{}, offset, err
+	}
+	sendNow := data[pos]
+	pos++
+	if err := decodeRequireWindow(windowEnd, pos+1, "attachments count"); err != nil {
+		return AgentQueueRow{}, offset, err
+	}
+	attachmentsCount := int(data[pos])
+	pos += 1
+	if attachmentsCount < 0 || attachmentsCount > (windowEnd-pos)/2 {
+		return AgentQueueRow{}, offset, fmt.Errorf("attachments count exceeds decode window")
+	}
+	attachments := make([]AgentQueueAttachment, 0, attachmentsCount)
+	for i := 0; i < attachmentsCount; i++ {
+		item, nextPos, err := DecodeAgentQueueAttachment(data, pos, windowEnd)
+		if err != nil {
+			return AgentQueueRow{}, offset, err
+		}
+		pos = nextPos
+		attachments = append(attachments, item)
+	}
 	return AgentQueueRow{
 		ID:              id,
 		Revision:        revision,
@@ -1695,6 +1733,9 @@ func DecodeAgentQueueRow(data []byte, offset int, windowEnd int) (AgentQueueRow,
 		Label:           label,
 		Preview:         preview,
 		AttachmentCount: attachmentCount,
+		MoreLines:       moreLines,
+		SendNow:         sendNow,
+		Attachments:     attachments,
 	}, pos, nil
 }
 
@@ -2370,6 +2411,17 @@ func DecodeGuiAgentChatPaneLabel(data []byte, offset int, windowEnd int) (GuiAge
 	pos++
 	return GuiAgentChatPaneLabel{
 		Focused: focused,
+	}, pos, nil
+}
+
+func DecodeGuiAgentChatModelPill(data []byte, offset int, windowEnd int) (GuiAgentChatModelPill, int, error) {
+	pos := offset
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GuiAgentChatModelPill{}, offset, err
+	}
+	return GuiAgentChatModelPill{
+		Label: label,
 	}, pos, nil
 }
 

@@ -459,6 +459,12 @@ pub struct AgentQueueHint {
     pub label: Vec<u8>,
 }
 
+/// The `agent_queue_attachment` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentQueueAttachment {
+    pub label: Vec<u8>,
+}
+
 /// The `agent_queue_row` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentQueueRow {
@@ -468,6 +474,9 @@ pub struct AgentQueueRow {
     pub label: Vec<u8>,
     pub preview: Vec<u8>,
     pub attachment_count: u16,
+    pub more_lines: u16,
+    pub send_now: u8,
+    pub attachments: Vec<AgentQueueAttachment>,
 }
 
 /// The `subagent_peek_step` structure.
@@ -1064,6 +1073,12 @@ pub struct GuiAgentChatThinkingOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiAgentChatPaneLabel {
     pub focused: u8,
+}
+
+/// Section 23 (`model_pill`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatModelPill {
+    pub label: Vec<u8>,
 }
 
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.

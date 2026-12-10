@@ -36,6 +36,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
   alias MingaEditor.State.{Conversation, Conversations, Windows}
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.AgentConnectionSource
+  alias MingaEditor.UI.Picker.AgentModelLevelSource
   alias MingaEditor.UI.Picker.AgentModelSource
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Context
@@ -256,7 +257,10 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert api_row.status == ItemStatus.new(:ready, "Ready")
       assert codex_row.status == ItemStatus.new(:error, "Limit reached")
       assert codex_row.description =~ ~r/\A7d limit resets \w{3} \d{1,2}:\d{2} (AM|PM)/
-      assert AgentModelSource.selection_disposition(codex_row, ctx.picker_ui.context) == :accept
+
+      # Choosing it still works: it opens its thinking levels, as any model with more than one does.
+      assert {:stay_open, {:nested, AgentModelLevelSource, %{choice: %{levels: [_, _ | _]}}}} =
+               AgentModelSource.selection_disposition(codex_row, ctx.picker_ui.context)
 
       # A limit without a known reset names no time.
       unknown = ModelCandidate.limited_by(codex, MingaAgent.UsageLimit.unknown("ChatGPT"))
@@ -1415,6 +1419,81 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     assert Enum.map(items, & &1.label) == ["Shared Model", "Shared Model"]
     assert items |> Enum.map(& &1.id) |> Enum.uniq() |> length() == 2
     assert Enum.all?(items, &String.contains?(&1.search_text, "api.openai.example"))
+  end
+
+  defmodule RecordingSession do
+    use GenServer
+
+    @spec start_link({[ModelCandidate.t()], pid()}) :: GenServer.on_start()
+    def start_link(fixture), do: GenServer.start_link(__MODULE__, fixture)
+
+    @impl GenServer
+    def init(fixture), do: {:ok, fixture}
+
+    @impl GenServer
+    def handle_call(:inference_route_context, _from, fixture),
+      do: {:reply, {:error, :unsupported}, fixture}
+
+    def handle_call(:get_available_models, _from, {candidates, _test} = fixture),
+      do: {:reply, {:ok, candidates}, fixture}
+
+    def handle_call(
+          {:set_model_for_target, _target, _selection, _level} = call,
+          _from,
+          {_c, test} = fixture
+        ) do
+      send(test, {:session_call, call})
+      {:reply, :ok, fixture}
+    end
+  end
+
+  test "choosing a model opens its thinking levels, and choosing a level sets the model and the level together" do
+    selection =
+      ModelSelectionFixture.selection(
+        model_provider: "anthropic",
+        model_id: "claude-sonnet-5",
+        display_name: "Claude Sonnet 5",
+        reasoning: %{effort: "medium", options: ["off", "low", "medium", "high"]}
+      )
+
+    fixed =
+      ModelSelectionFixture.selection(
+        model_id: "fixed-model",
+        display_name: "Fixed",
+        reasoning: %{effort: "high", options: ["high"]}
+      )
+
+    candidates = [
+      %ModelCandidate{selection: selection, favorite: false, current: true},
+      %ModelCandidate{selection: fixed, favorite: false, current: false}
+    ]
+
+    session = start_supervised!({RecordingSession, {candidates, self()}})
+    task_supervisor = start_supervised!({Task.Supervisor, []})
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+    :ok = EffectScheduler.attach(scheduler, self())
+    connection = connection(session)
+    {state, workspace_id} = editor_state(connection, "Claude Sonnet 5", scheduler)
+    ctx = context(connection, workspace_id)
+    [sonnet, fixed_row] = model_items(ctx)
+
+    # A model with one level switches at once; a model with several opens them.
+    assert fixed_row.description =~ "thinking fixed"
+    assert AgentModelSource.selection_disposition(fixed_row, ctx.picker_ui.context) == :accept
+
+    assert {:stay_open, {:nested, AgentModelLevelSource, child}} =
+             AgentModelSource.selection_disposition(sonnet, ctx.picker_ui.context)
+
+    levels = AgentModelLevelSource.candidates(%{ctx | picker_ui: %{context: child}})
+    assert Enum.map(levels, & &1.label) == ["Off", "Low", "Medium", "High"]
+    assert Enum.all?(levels, &(&1.group == "Thinking · Claude Sonnet 5 on openai API"))
+    assert [%{label: "Medium"}] = Enum.filter(levels, & &1.active)
+
+    high = Enum.find(levels, &(&1.id == "high"))
+    _state = AgentModelLevelSource.on_select(high, state)
+
+    assert_receive {:session_call, {:set_model_for_target, target, ^selection, "high"}}
+    assert target == connection.target
   end
 
   test "rejected picker selection preserves the prior visible model" do

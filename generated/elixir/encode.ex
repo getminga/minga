@@ -243,6 +243,7 @@ defmodule Minga.Protocol.Encode do
   def encode_agent_queue_action(:edit), do: 4
   def encode_agent_queue_action(:close), do: 5
   def encode_agent_queue_action(:composer), do: 6
+  def encode_agent_queue_action(:send_now), do: 7
   def encode_agent_queue_action(:unknown), do: 255
   def encode_agent_queue_action(_), do: 255
 
@@ -898,6 +899,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_agent_queue_attachment(map()) :: iodata()
+  def encode_agent_queue_attachment(model), do: encode_agent_queue_attachment(model, :agent_queue_attachment, [])
+
+  @spec encode_agent_queue_attachment(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_agent_queue_attachment(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+    ]
+  end
+
   @spec encode_agent_queue_row(map()) :: iodata()
   def encode_agent_queue_row(model), do: encode_agent_queue_row(model, :agent_queue_row, [])
 
@@ -910,6 +921,9 @@ defmodule Minga.Protocol.Encode do
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :label)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:preview | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :preview)),
       (fn value -> validate_uint!(command, [:attachment_count | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :attachment_count)),
+      (fn value -> validate_uint!(command, [:more_lines | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :more_lines)),
+      (fn value -> validate_uint!(command, [:send_now | path], value, 255); <<value::8>> end).(Map.fetch!(model, :send_now)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:attachments | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_agent_queue_attachment(value, command, [index | [:attachments | path]]) end)] end).(Map.fetch!(model, :attachments)),
     ]
   end
 
@@ -2050,6 +2064,16 @@ defmodule Minga.Protocol.Encode do
   defp encode_gui_agent_chat_pane_label(model, command, path) do
     [
       (fn value -> validate_uint!(command, [:focused | path], value, 255); <<value::8>> end).(Map.fetch!(model, :focused)),
+    ]
+  end
+
+  @spec encode_gui_agent_chat_model_pill(map()) :: iodata()
+  def encode_gui_agent_chat_model_pill(model), do: encode_gui_agent_chat_model_pill(model, :gui_agent_chat, [:model_pill])
+
+  @spec encode_gui_agent_chat_model_pill(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_model_pill(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
     ]
   end
 

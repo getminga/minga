@@ -1845,10 +1845,11 @@ list = true
 empty_state = "minga.queue.empty"
 exits = [
   { key = "dd", click = "remove", to = "minga.queue.removed" },
+  { key = "s", click = "send now", to = "minga.queue", note = "Only on a message waiting for the turn to end while Minga works; Minga reads it after its current step, inside its reply, and the queue keeps focus on the next message." },
   { key = "↩", click = "edit", to = "minga.conversation" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret. The selected message is marked at the start of its row and wraps its preview and attachment count over up to four lines. Nothing has been removed, so the header offers no put-back keys."
+notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret. Each row shows the message's first four lines as typed, then \"N more lines\" when it is longer, and its attachments by name. On macOS each waiting row has send now (↑, only while it can be sent now), edit (pencil) and remove (×) icon buttons with tooltips, on a subtle fill rather than between lines; in the terminal the selected message is marked at the start of its row and shows its lines, and the header's keys are clicks. Nothing has been removed, so the header offers no put-back keys. With the composer empty, ↩ sends the first queued message now (#5433)."
 
 [[scenario]]
 id = "minga.queue.removed"
@@ -2253,13 +2254,13 @@ frontends = ["macos", "tui"]
 status = "existing-only"
 reached_by = "a model or thinking change made while Minga works"
 exits = [
-  { key = "esc esc SPC a S m", click = "model name at the composer's foot", to = "minga.model_picker" },
-  { key = "esc esc SPC a S t", click = "", to = "minga.thinking_picker", note = "On macOS the thinking level at the composer's foot opens a menu in place rather than this picker; the terminal's thinking label is not a click target." },
+  { key = "esc esc SPC a S m", click = "model pill at the composer's foot", to = "minga.model_picker" },
+  { key = "esc esc SPC a S t", click = "", to = "minga.thinking_picker", note = "The model pill chooses the level with the model (#5433), so there is no separate thinking control to click." },
   { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
-notes = "A real Native turn holds its model request, and the thinking level changes to high while it runs. The controls still name the model and thinking level in use, and \"Next request: thinking high\" appears below them at the composer's foot (macOS) or after the thinking level on the summary row (terminal). The line goes when the change applies at the next model request. A model switch made during the turn shows the same line with the new model's name. The conversation board does not draw the line yet; it follows the rule in surfaces.md."
+notes = "A real Native turn holds its model request, and the thinking level changes to high while it runs. The model pill still names the model and thinking level in use, and \"Next request: thinking high\" appears below them at the composer's foot (macOS) or after the thinking level on the summary row (terminal). The line goes when the change applies at the next model request. A model switch made during the turn shows the same line with the new model's name. The conversation board does not draw the line yet; it follows the rule in surfaces.md."
 
 [[scenario]]
 id = "minga.conversation.folder_recovery"
@@ -2323,10 +2324,10 @@ transient = true
 list = true
 empty_state = "files.switcher.no_match"
 exits = [
-  { key = "↩", click = "row", to = "edit.plain" },
+  { key = "↩", click = "row", to = "edit.plain", note = "A model with more than one thinking level opens its levels in a nested list titled \"Thinking · model on provider\"; choosing a level sets the model and the level together and remembers the level for that model (#5433). A model with one level switches at once." },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "The TUI wraps the selected unavailable model's full remedy above the key hints at 60 and 80 columns, with Shift+Up/Down and clickable paging controls when the terminal is short. Rows keep their current-value mark column when the current model scrolls out of view."
+notes = "Models are grouped under their providers, and each row names the thinking level the model would start at. The same provider-grouped list serves /model. The TUI wraps the selected unavailable model's full remedy above the key hints at 60 and 80 columns, with Shift+Up/Down and clickable paging controls when the terminal is short. Rows keep their current-value mark column when the current model scrolls out of view."
 
 [[scenario]]
 id = "minga.thinking_picker"

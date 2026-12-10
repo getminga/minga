@@ -2535,6 +2535,10 @@ defmodule MingaAgent.SessionStore do
     %{"type" => "user", "text" => text, "attachments" => attachments}
   end
 
+  defp serialize_message({:user, text, attachments, :sent_now}) do
+    %{"type" => "user", "text" => text, "attachments" => attachments, "sent_now" => true}
+  end
+
   defp serialize_message({:user, text}), do: %{"type" => "user", "text" => text}
   defp serialize_message({:assistant, text}), do: %{"type" => "assistant", "text" => text}
 
@@ -2817,6 +2821,14 @@ defmodule MingaAgent.SessionStore do
   defp deserialize_pinned_ids(_), do: MapSet.new()
 
   @spec deserialize_message(map(), map() | nil) :: MingaAgent.Message.t()
+  defp deserialize_message(
+         %{"type" => "user", "text" => text, "attachments" => attachments, "sent_now" => true},
+         _paths
+       )
+       when is_list(attachments) do
+    {:user, text, Enum.map(attachments, &deserialize_attachment/1), :sent_now}
+  end
+
   defp deserialize_message(
          %{"type" => "user", "text" => text, "attachments" => attachments},
          _paths

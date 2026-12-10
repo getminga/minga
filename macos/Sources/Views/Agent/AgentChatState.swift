@@ -6,6 +6,8 @@ import MingaProtocol
 /// A displayable chat message for SwiftUI rendering.
 public enum ChatMessageEntry: Identifiable {
     case user(id: Int, text: String)
+    /// A message sent into a working turn, which Minga read after a step: drawn inside that reply, marked sent now.
+    case sentNow(id: Int, text: String)
     case assistant(id: Int, text: String)
     /// Assistant message with pre-styled text runs from the BEAM (tree-sitter or markdown parser).
     case styledAssistant(id: Int, lines: [[Wire.StyledTextRun]])
@@ -20,7 +22,7 @@ public enum ChatMessageEntry: Identifiable {
 
     public var id: Int {
         switch self {
-        case .user(let id, _), .assistant(let id, _), .styledAssistant(let id, _),
+        case .user(let id, _), .sentNow(let id, _), .assistant(let id, _), .styledAssistant(let id, _),
              .assistantMarkdown(let id, _),
              .thinking(let id, _, _),
              .toolCall(let id, _, _, _, _, _, _, _, _, _, _, _, _, _),
@@ -36,7 +38,7 @@ public enum ChatMessageEntry: Identifiable {
     public func resourceWeight() throws -> FrameResourceWeight {
         var tally = FrameOwnedPayloadTally()
         switch self {
-        case .user(_, let text), .assistant(_, let text), .thinking(_, let text, _), .system(_, let text, _):
+        case .user(_, let text), .sentNow(_, let text), .assistant(_, let text), .thinking(_, let text, _), .system(_, let text, _):
             try tally.add(text)
         case .styledAssistant(_, let lines):
             try Wire.StyledTextRun.measureOwnedPayload(lines: lines, into: &tally)
@@ -812,6 +814,13 @@ public final class AgentChatState {
     public func setPaneLabel(_ label: AgentPaneLabel) {
         if paneLabel != label { paneLabel = label }
     }
+
+    /// The model pill's label, "Sonnet 5 · Low", as the BEAM authors it; empty when the chat names no model yet.
+    public private(set) var modelPill: String = ""
+
+    public func setModelPill(_ label: String) {
+        if modelPill != label { modelPill = label }
+    }
     public private(set) var conversationRect: GUICellRect?
 
     public func placeConversation(_ rect: GUICellRect?) {
@@ -1104,6 +1113,8 @@ public final class AgentChatState {
         switch msg.content {
         case .user(let text):
             return .user(id: id, text: text)
+        case .sentNow(let text):
+            return .sentNow(id: id, text: text)
         case .assistant(let text):
             return .assistant(id: id, text: text)
         case .styledAssistant(let lines):

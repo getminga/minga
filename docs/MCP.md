@@ -61,7 +61,7 @@ A tool runs a command with `run_command`, naming the command and its arguments. 
 | `completion_accept` | `index` (optional) | Accepts a row of the composer's completion list, the selected one by default, as Enter or a click does. |
 | `completion_dismiss` | | Closes the completion list, as Escape does. |
 | `agent_send` | | Sends the composer as Enter does: sends when Minga is idle and queues while it works. Like the next two, it needs the composer focused. |
-| `agent_steer` | | Sends the composer now: starts a turn when idle and steers the running turn while Minga works. |
+| `agent_steer` | | Sends the composer now: starts a turn when idle; while Minga works, Minga reads it after its current step. |
 | `agent_queue` | | Queues the composer as a follow-up after the current turn. |
 | `agent_stop` | | Stops the current turn. |
 | `agent_pick_model`, `agent_pick_thinking` | | Opens the model or thinking level picker; choose with `picker_accept`. |
@@ -73,6 +73,7 @@ A tool runs a command with `run_command`, naming the command and its arguments. 
 | `queue_open` | | Opens and focuses the conversation's queue. |
 | `queue_next`, `queue_previous` | | Moves the queue selection. |
 | `queue_edit` | | Takes the selected queued input back into the composer to edit. |
+| `queue_send_now` | | Sends the selected queued input now, so Minga reads it after its current step. Does nothing when no turn is running. |
 | `queue_remove` | | Removes the selected queued input. |
 | `queue_put_back_after`, `queue_put_back_before` | | Puts the last removed input back after or before the selection. |
 | `queue_close` | | Closes the queue. |

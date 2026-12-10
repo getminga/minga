@@ -116,6 +116,19 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       assert built_model_name(selection) == "Anthropic:Claude Sonnet 4.5"
     end
 
+    test "the model pill reads the short model name and the level it runs at" do
+      selection =
+        ModelSelectionFixture.selection(
+          request_provider: :anthropic,
+          model_id: "claude-sonnet-5",
+          display_name: "Claude Sonnet 5",
+          provider_label: "Anthropic",
+          reasoning: %{effort: "low", options: ["off", "low", "high"]}
+        )
+
+      assert built(selection).model_pill == "Sonnet 5 · Low"
+    end
+
     test "a route display name containing the frontend separator is not split" do
       selection =
         ModelSelectionFixture.selection(
@@ -269,7 +282,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     {model.model_name, model.thinking_level, model.pending_model_change}
   end
 
-  defp built_model_name(selection) do
+  defp built_model_name(selection), do: built(selection).model_name
+
+  defp built(selection) do
     session = fake_session_pid()
 
     connection = %ConnectionSnapshot{
@@ -281,9 +296,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       problem: nil
     }
 
-    context(session, synced_panel([]), connection: connection)
-    |> AgentChatBuilder.build()
-    |> Map.fetch!(:model_name)
+    AgentChatBuilder.build(context(session, synced_panel([]), connection: connection))
   end
 
   describe "a failed start" do

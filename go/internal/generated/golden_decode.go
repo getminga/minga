@@ -34,6 +34,9 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 	case "GuiAgentChatLifecycle":
 		v, n, err := DecodeGuiAgentChatLifecycle(payload, 0, len(payload))
 		return v, n, err
+	case "GuiAgentChatModelPill":
+		v, n, err := DecodeGuiAgentChatModelPill(payload, 0, len(payload))
+		return v, n, err
 	case "GuiAgentChatPaneLabel":
 		v, n, err := DecodeGuiAgentChatPaneLabel(payload, 0, len(payload))
 		return v, n, err

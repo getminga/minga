@@ -114,4 +114,14 @@ defmodule MingaAgent.MessageTest do
       assert {:system, "Connection failed", :error} = msg
     end
   end
+
+  describe "sent_now/1" do
+    test "marks a user message as sent now, keeping its text and attachments" do
+      image = %{filename: "chart.png", size_kb: 42}
+
+      assert Message.sent_now({:user, "use :rand"}) == {:user, "use :rand", [], :sent_now}
+      assert Message.sent_now({:user, "see", [image]}) == {:user, "see", [image], :sent_now}
+      assert Message.text(Message.sent_now({:user, "use :rand"})) == "use :rand"
+    end
+  end
 end

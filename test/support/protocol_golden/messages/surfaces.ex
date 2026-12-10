@@ -956,11 +956,24 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       revision: 3,
       kind: :follow_up,
       label: "1",
-      preview: "Review café λ",
-      attachment_count: 12
+      preview: "Review café λ\n  then λ",
+      attachment_count: 12,
+      more_lines: 300,
+      attachments: ["lib/retry.ex", "Image"],
+      send_now?: true
     }
 
-    removed = %{row | id: 7, kind: :steering, preview: @invalid_utf8}
+    removed = %{row | id: 7, kind: :steering, preview: @invalid_utf8, send_now?: false}
+
+    wire_row = fn row, kind ->
+      row
+      |> Map.drop([:send_now?])
+      |> Map.merge(%{
+        kind: kind,
+        send_now: if(row.send_now?, do: 1, else: 0),
+        attachments: Enum.map(row.attachments, &%{label: &1})
+      })
+    end
 
     scope = %Queue{
       visible?: true,
@@ -1009,8 +1022,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
          | summary: "1 queued",
            removed_note: "Not sent.",
            selected_id: row.id,
-           pending: [%{row | kind: 1}],
-           removed: [%{removed | kind: 0}]
+           pending: [wire_row.(row, 1)],
+           removed: [wire_row.(removed, 0)]
        }}
     ]
 

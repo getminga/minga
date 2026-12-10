@@ -560,6 +560,27 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     assert TurnExecution.queues(cleared) == {[], []}
   end
 
+  test "sending a waiting follow-up now moves it after the queued steering at a new revision" do
+    source = state(:exec, :thinking)
+    {:queued, first} = TurnExecution.admit_prompt(source, :steering, "steer")
+    {:queued, second} = TurnExecution.admit_prompt(first, :follow_up, "later")
+    {:queued, queued} = TurnExecution.admit_prompt(second, :follow_up, "last")
+
+    [{steer_id, steer_rev, _, _, _}] = queued.steering_queue
+    [{later_id, later_rev, _, _, _}, _last] = queued.follow_up_queue
+
+    assert {:ok, sent} = TurnExecution.send_queued_now(queued, {later_id, later_rev})
+    assert TurnExecution.queues(sent) == {["steer", "later"], ["last"]}
+    assert [_, {^later_id, moved_rev, _, _, _}] = sent.steering_queue
+    assert moved_rev == later_rev + 1
+
+    assert {:error, :stale_queue_revision} =
+             TurnExecution.send_queued_now(sent, {later_id, later_rev})
+
+    assert {:ok, ^sent} = TurnExecution.send_queued_now(sent, {steer_id, steer_rev})
+    assert {:error, :queued_input_not_found} = TurnExecution.send_queued_now(sent, {999, 1})
+  end
+
   test "plan mode remains independent from every active runtime phase" do
     for phase <- @phases do
       exec = state(:exec, phase)

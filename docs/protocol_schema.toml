@@ -150,7 +150,8 @@ version = "2.0.0"
 # protocol_version 106 (#5431) appends level_label(string16), subsystem_label(string16) and filters_changed(u8) to gui_output_drawer: the BEAM's words for the level and source filters, such as "Info and up" and "All sources", and whether any filter differs from the preset's defaults, which is when Reset filters is offered.
 # protocol_version 107 (#5432) adds gui_agent_chat section 0x16 (pane_label): sent while the conversation's pane carries the one-row window label because another window is beside it, with whether the conversation is the focused window. Omitted when the conversation fills the window, which then has no header.
 # protocol_version 108 (#5434) appends a group heading (string16) and the matched grapheme indices of the name (match_count u8, then u16 each) to each gui_agent_chat prompt completion candidate.
-protocol_version = 108
+# protocol_version 109 (#5433) adds gui_agent_chat section 0x17 (model_pill: the prompt box's "Sonnet 5 · Low" label), appends more_lines(u16), send_now(u8) and attachments (u8 count of string16 labels) to each gui_agent_queue row, adds agent_queue_action 7 (send now), and adds gui_agent_transcript message kind 0x10 (a message sent now, drawn inside the reply that read it; same layout as 0x01).
+protocol_version = 109
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1709,7 +1710,7 @@ value = 0x75
 
 # action(u8) + workspace_id(u32) + record_id(string16) + row_id(u64) + row_revision(u64)
 # + removed_id(u64) + removed_revision(u64). Absent pairs are all zero; paste requires both pairs.
-# Actions: select 0, remove 1, paste after 2, paste before 3, edit 4, close 5, back to composer 6.
+# Actions: select 0, remove 1, paste after 2, paste before 3, edit 4, close 5, back to composer 6, send now 7.
 [[gui_actions]]
 name = "agent_queue_action"
 value = 0x76
@@ -2655,6 +2656,7 @@ values = [
   { name = "edit", value = 4 },
   { name = "close", value = 5 },
   { name = "composer", value = 6 },
+  { name = "send_now", value = 7 },
   { name = "unknown", value = 255 },
 ]
 
@@ -2666,6 +2668,16 @@ fields = [
   { name = "label", type = "string16" },
 ]
 
+# One attachment of a queued message, named as the queue lists it ("lib/retry.ex", "Image").
+[[structures]]
+name = "agent_queue_attachment"
+fields = [
+  { name = "label", type = "string16" },
+]
+
+# `preview` keeps the message's line breaks and indentation, up to its first few lines; `more_lines` counts the
+# lines left out. `send_now` is 1 when the row offers Send now (Minga works and the message waits for the turn
+# to end). `attachments` names what goes with the message, in order; `attachment_count` is their number.
 [[structures]]
 name = "agent_queue_row"
 fields = [
@@ -2675,6 +2687,9 @@ fields = [
   { name = "label", type = "string8" },
   { name = "preview", type = "string16" },
   { name = "attachment_count", type = "u16" },
+  { name = "more_lines", type = "u16" },
+  { name = "send_now", type = "u8" },
+  { name = "attachments", type = "counted_array", count_type = "u8", element = "agent_queue_attachment" },
 ]
 
 [[structures]]
@@ -3666,6 +3681,17 @@ id = 0x16
 name = "pane_label"
 fields = [
   { name = "focused", type = "u8" },
+]
+
+# The prompt box's model pill: the model's short name and the thinking level it runs at ("Sonnet 5 · Low"),
+# authored by the BEAM. The pill's tooltip names the provider and full model from section 0x02 and the context
+# from section 0x13. Omitted when the chat has no model label.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x17
+name = "model_pill"
+fields = [
+  { name = "label", type = "string16" },
 ]
 
 # ── Command field layouts for custom-framed commands ───────────────────────

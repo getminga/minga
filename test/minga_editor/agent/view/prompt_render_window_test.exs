@@ -31,11 +31,11 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
       assert PromptRenderWindow.visible_rows(panel, 40) == 3
     end
 
-    test "clamps to max 8 visible rows" do
+    test "clamps to max 10 visible rows" do
       lines = Enum.map_join(1..20, "\n", fn i -> "line #{i}" end)
       {:ok, buf} = Buffer.start_link(content: lines)
       panel = %UIState.Panel{prompt_buffer: buf}
-      assert PromptRenderWindow.visible_rows(panel, 40) == 8
+      assert PromptRenderWindow.visible_rows(panel, 40) == 10
     end
 
     test "accounts for word wrap at narrow widths" do

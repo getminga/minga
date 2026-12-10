@@ -779,6 +779,7 @@ defmodule MingaAgent.Subagent.Runner do
   @spec user_message?(term()) :: boolean()
   defp user_message?({:user, _text}), do: true
   defp user_message?({:user, _text, _images}), do: true
+  defp user_message?({:user, _text, _images, :sent_now}), do: true
   defp user_message?(_message), do: false
 
   @spec busy?(state()) :: boolean()

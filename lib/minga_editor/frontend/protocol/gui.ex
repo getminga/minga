@@ -1460,6 +1460,9 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp decode_queue_intent(4, {id, revision} = row, {0, 0}) when id > 0 and revision > 0,
     do: {:ok, :edit, row, nil}
 
+  defp decode_queue_intent(7, {id, revision} = row, {0, 0}) when id > 0 and revision > 0,
+    do: {:ok, :send_now, row, nil}
+
   defp decode_queue_intent(action, {id, revision} = row, {removed, removed_revision} = source)
        when action in [2, 3] and id > 0 and revision > 0 and removed > 0 and removed_revision > 0,
        do: {:ok, if(action == 2, do: :paste_after, else: :paste_before), row, source}

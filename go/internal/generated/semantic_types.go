@@ -304,6 +304,7 @@ const (
 	AgentQueueActionEdit        AgentQueueAction = 4
 	AgentQueueActionClose       AgentQueueAction = 5
 	AgentQueueActionComposer    AgentQueueAction = 6
+	AgentQueueActionSendNow     AgentQueueAction = 7
 	AgentQueueActionUnknown     AgentQueueAction = 255
 )
 
@@ -665,6 +666,10 @@ type AgentQueueHint struct {
 	Label  string
 }
 
+type AgentQueueAttachment struct {
+	Label string
+}
+
 type AgentQueueRow struct {
 	ID              uint64
 	Revision        uint64
@@ -672,6 +677,9 @@ type AgentQueueRow struct {
 	Label           string
 	Preview         string
 	AttachmentCount uint16
+	MoreLines       uint16
+	SendNow         uint8
+	Attachments     []AgentQueueAttachment
 }
 
 type SubagentPeekStep struct {
@@ -1150,6 +1158,10 @@ type GuiAgentChatThinkingOptions struct {
 
 type GuiAgentChatPaneLabel struct {
 	Focused uint8
+}
+
+type GuiAgentChatModelPill struct {
+	Label string
 }
 
 type GuiThemeFields struct {

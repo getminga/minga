@@ -473,6 +473,12 @@ pub fn golden_agent_queue_hint(value: &AgentQueueHint) -> GoldenValue {
     ])
 }
 
+pub fn golden_agent_queue_attachment(value: &AgentQueueAttachment) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+    ])
+}
+
 pub fn golden_agent_queue_row(value: &AgentQueueRow) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Int(value.id)),
@@ -481,6 +487,9 @@ pub fn golden_agent_queue_row(value: &AgentQueueRow) -> GoldenValue {
         ("Label", GoldenValue::Bytes(value.label.clone())),
         ("Preview", GoldenValue::Bytes(value.preview.clone())),
         ("AttachmentCount", GoldenValue::Int(u64::from(value.attachment_count))),
+        ("MoreLines", GoldenValue::Int(u64::from(value.more_lines))),
+        ("SendNow", GoldenValue::Int(u64::from(value.send_now))),
+        ("Attachments", GoldenValue::List(value.attachments.iter().map(golden_agent_queue_attachment).collect())),
     ])
 }
 
@@ -1080,6 +1089,12 @@ pub fn golden_gui_agent_chat_pane_label(value: &GuiAgentChatPaneLabel) -> Golden
     ])
 }
 
+pub fn golden_gui_agent_chat_model_pill(value: &GuiAgentChatModelPill) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+    ])
+}
+
 pub fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ColorCount", GoldenValue::Int(u64::from(value.color_count))),
@@ -1466,6 +1481,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatDraftAttachments" => decode_gui_agent_chat_draft_attachments(&mut cursor).map(|v| golden_gui_agent_chat_draft_attachments(&v)),
         "GuiAgentChatHeader" => decode_gui_agent_chat_header(&mut cursor).map(|v| golden_gui_agent_chat_header(&v)),
         "GuiAgentChatLifecycle" => decode_gui_agent_chat_lifecycle(&mut cursor).map(|v| golden_gui_agent_chat_lifecycle(&v)),
+        "GuiAgentChatModelPill" => decode_gui_agent_chat_model_pill(&mut cursor).map(|v| golden_gui_agent_chat_model_pill(&v)),
         "GuiAgentChatPaneLabel" => decode_gui_agent_chat_pane_label(&mut cursor).map(|v| golden_gui_agent_chat_pane_label(&v)),
         "GuiAgentChatPendingModelChange" => decode_gui_agent_chat_pending_model_change(&mut cursor).map(|v| golden_gui_agent_chat_pending_model_change(&v)),
         "GuiAgentChatPromptPresentation" => decode_gui_agent_chat_prompt_presentation(&mut cursor).map(|v| golden_gui_agent_chat_prompt_presentation(&v)),
@@ -1670,6 +1686,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_lifecycle(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatModelPill" => Some(match decode_gui_agent_chat_model_pill(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_model_pill(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_model_pill(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

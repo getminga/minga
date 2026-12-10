@@ -56,6 +56,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_pending_model_change 0x14
   @section_chat_thinking_options 0x15
   @section_chat_pane_label 0x16
+  # The model pill's label ("Sonnet 5 · Low"), as the BEAM authors it; omitted when empty.
+  @section_chat_model_pill 0x17
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -140,6 +142,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_pending_model_change_section(model.pending_model_change)
       |> add_thinking_options_section(model.thinking_options)
       |> add_pane_label_section(model.pane_label)
+      |> add_model_pill_section(model.model_pill)
 
     sections =
       case model.prompt_presentation do
@@ -220,6 +223,18 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_pane_label, payload) | sections]
+  end
+
+  @spec add_model_pill_section([binary()], String.t() | nil) :: [binary()]
+  defp add_model_pill_section(sections, label) when label in [nil, ""], do: sections
+
+  defp add_model_pill_section(sections, label) do
+    payload =
+      %{label: label}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_model_pill()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_model_pill, payload) | sections]
   end
 
   @spec add_composer_hints_section([binary()], [AgentChat.composer_hint()]) :: [binary()]

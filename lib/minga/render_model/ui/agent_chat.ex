@@ -26,6 +26,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
   core message forms produced by the editor builder:
 
     * `{:user, text}` / `{:user, text, attachments}`
+    * `{:user, text, attachments, :sent_now}`: a message Minga read after a step of the running turn, drawn inside that reply
     * `{:assistant, text}`
     * `{:styled_assistant, styled_lines}`
     * `{:assistant_markdown, markdown_blocks}`
@@ -42,6 +43,10 @@ defmodule Minga.RenderModel.UI.AgentChat do
   ## Composer hints
 
   `composer_hints` are the keys the focused composer answers to, in the order the composer's border shows them. The editor builder takes them from `Minga.Keymap.Scope.Agent.composer_key_hints/2`, so they always name a bound key; frontends render them exactly as sent and show them only while the composer has focus.
+
+  ## Model pill
+
+  `model_pill` is the label of the prompt box's one model control, authored by the editor builder: the model's short name and the thinking level it runs at, as "Sonnet 5 · Low". Frontends draw it exactly as sent; its tooltip names the provider and the full model from `model_name`, and the context from `context_usage`.
 
   ## Lifecycle notice
 
@@ -78,6 +83,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @type message_body ::
           {:user, String.t()}
           | {:user, String.t(), term()}
+          | {:user, String.t(), term(), :sent_now}
           | {:assistant, String.t()}
           | {:styled_assistant, [styled_line()]}
           | {:assistant_markdown, [MarkdownBlock.t()]}
@@ -138,6 +144,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           # fallbacks for directly-constructed structs (tests do this), so the types
           # reflect what the encoder actually tolerates rather than builder guarantees.
           model_name: String.t() | nil,
+          model_pill: String.t(),
           thinking_level: String.t() | nil,
           thinking_options: [thinking_option()],
           pending_model_change: String.t() | nil,
@@ -171,6 +178,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
             draft_note: "",
             status: :idle,
             model_name: "",
+            model_pill: "",
             thinking_level: "",
             thinking_options: [],
             pending_model_change: nil,

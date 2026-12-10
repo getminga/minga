@@ -35,6 +35,11 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
   @spec encode_message_body(AgentChat.message_body()) :: binary()
   def encode_message_body({:user, text}), do: encode_text_message(0x01, text)
   def encode_message_body({:user, text, _attachments}), do: encode_text_message(0x01, text)
+
+  # A message sent now (0x10) has the user message's layout; frontends draw it inside the reply it joined.
+  def encode_message_body({:user, text, _attachments, :sent_now}),
+    do: encode_text_message(0x10, text)
+
   def encode_message_body({:assistant, text}), do: encode_text_message(0x02, text)
 
   def encode_message_body({:styled_assistant, styled_lines}) do

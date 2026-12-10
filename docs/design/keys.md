@@ -335,12 +335,13 @@ Special buffers (git status, the file tree, blame) follow the same rule as Minga
 
 ## Composer
 
-The composer is a buffer with Vim editing that opens in Insert when `SPC a v` opens the conversation. It sends like a chat input with Claude Code's keys: `↩` sends from Insert as well as Normal, and while Minga works it queues the draft for after the current step rather than interrupting; `⌃↩` sends now. Vim editing is a layer over sending, not a reason for `↩` to add a line. A terminal without the Kitty keyboard protocol sends `⌃↩` as `↩`, which queues, so the key that degrades never interrupts. `set :chat_enter_sends, false` restores the #4055 keys: `↩` in Insert is a newline, `⌥↩` queues, and Normal-mode `↩` or ⌘↩ sends and steers.
+The composer is a buffer with Vim editing that opens in Insert when `SPC a v` opens the conversation. It sends like a chat input with Claude Code's keys: `↩` sends from Insert as well as Normal, and while Minga works it queues the draft for after the turn rather than interrupting; a second `↩` on the emptied composer sends the first queued message now, so Minga reads it after its current step. `⌃↩` sends the draft now in one step. Desktop shortcuts (CUA) use the same `↩` and `⌃↩`. Vim editing is a layer over sending, not a reason for `↩` to add a line. A terminal without the Kitty keyboard protocol sends `⌃↩` as `↩`, which queues, so the key that degrades never interrupts. `set :chat_enter_sends, false` restores the #4055 keys: `↩` in Insert is a newline, `⌥↩` queues, and Normal-mode `↩` or ⌘↩ sends and steers.
 
 | Keys | Action | Status |
 |---|---|---|
 | `↩` in Insert or Normal, ⌘↩ | Send; queues the next message while Minga works (`SPC a q f` from Normal too) | shipped (#5242); `↩` in Insert was newline and Normal `↩` steered (#4055) |
-| `⌃↩` in Insert | Send now; steers while Minga works. Hinted only where the frontend can send it | shipped (#5242) |
+| `↩` on an empty composer while a message waits | Send the first queued message now: Minga reads it after its current step. The hint reads "↩ send queued now" | new (#5433) |
+| `⌃↩` in Insert, and with desktop shortcuts | Send now: Minga reads the draft after its current step. Hinted only where the frontend can send it | shipped (#5242); hinted "steer" until #5433; desktop shortcuts new (#5433) |
 | `⌃X ⌃S` in Insert | Send now from any terminal, as in Claude Code; the hint names it where `⌃↩` arrives as `↩` | shipped (#5242) |
 | `⌥↩` in Insert | Newline (`⇧↩` and `⌃J` too) | shipped (#5242); was queue (#4055) |
 | `⌘.` | Stop; the queue is kept (`SPC a s` in the terminal) | shipped (#4055) |
@@ -381,9 +382,10 @@ In the typed answer, typing edits and the readline keys work as in every prompt;
 | Keys | Action |
 |---|---|
 | `j` / `k`, Down / Up | Select the next / previous waiting message |
-| `dd` | Remove the selected message so it will not be sent |
+| `s` | Send the selected waiting message now, so Minga reads it after its current step (each row's ↑ button does the same) |
+| `dd` | Remove the selected message so it will not be sent (each row's × button does the same) |
 | `p` / `P` | Put the newest removed message back after / before the selected message in its own queue |
-| `↩` | Recall the selected message to the local composer, or edit it in a separate buffer on a remote Session. With nothing queued or removed, focus the composer |
+| `↩` | Recall the selected message to the local composer, or edit it in a separate buffer on a remote Session (each row's pencil button does the same). With nothing queued or removed, focus the composer |
 | `q` | Leave queue focus and return to the composer or transcript |
 | `esc` | Cancel a partial sequence. It does not close this special buffer |
 

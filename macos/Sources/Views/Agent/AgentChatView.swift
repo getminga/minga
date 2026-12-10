@@ -441,6 +441,8 @@ struct AgentConversationList: View {
         switch msg {
         case .user(_, let text):
             userMessage(text)
+        case .sentNow(_, let text):
+            sentNowMessage(text)
         case .assistant(_, let text):
             assistantMessage { assistantBlock(text) }
         case .styledAssistant(_, let lines):
@@ -478,6 +480,46 @@ struct AgentConversationList: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityLabel("You: \(text)")
+    }
+
+    // A message sent into a working turn stays inside Minga's reply, where Minga read it, under a small "You ↑ sent now" header.
+    private func sentNowMessage(_ text: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md)
+        return VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.sm) {
+                Text("You")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.you))
+                Spacer(minLength: Spacing.sm)
+                HStack(spacing: Spacing.hairline) {
+                    Image(systemName: "arrow.up")
+                        .font(Typography.font(.caption))
+                    Text("sent now")
+                        .font(Typography.font(.small))
+                }
+                .foregroundStyle(theme.roleColor(.warning))
+            }
+            .accessibilityHidden(true)
+            Text(text)
+                .font(Typography.font(.emphasis))
+                .foregroundStyle(theme.agentTextFg)
+                .textSelection(.enabled)
+        }
+        .padding(.vertical, Spacing.sm)
+        .padding(.leading, Spacing.md)
+        .padding(.trailing, Spacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            shape.fill(theme.roleColor(.you).opacity(Self.youFill))
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(theme.roleColor(.you)).frame(width: Self.turnEdgeWidth)
+                }
+                .clipShape(shape)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("You, sent now: \(text)")
     }
 
     @ViewBuilder

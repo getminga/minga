@@ -79,26 +79,15 @@ public struct AgentChatControls: View {
     @Environment(\.themeColors) private var theme
 
     @State private var isModelHovered: Bool = false
-    @State private var isThinkingHovered: Bool = false
 
     public var body: some View {
-        // Every control stays reachable in a narrow pane: the model name truncates first and the thinking menu drops its word.
-        ViewThatFits(in: .horizontal) {
-            row(compactThinking: false)
-            row(compactThinking: true)
-        }
-        .background { Color.clear.anatomyPart("conversation.controls").accessibilityHidden(true).allowsHitTesting(false) }
-    }
-
-    private func row(compactThinking: Bool) -> some View {
+        // Every control stays reachable in a narrow pane: the model pill truncates first.
         HStack(spacing: Spacing.xs) {
-            modelPickerButton
+            modelPill
                 .layoutPriority(-1)
-            if !state.thinkingOptions.isEmpty {
-                thinkingLevelMenu(compact: compactThinking)
-            }
             overflowMenu
         }
+        .background { Color.clear.anatomyPart("conversation.controls").accessibilityHidden(true).allowsHitTesting(false) }
     }
 
     private var overflowMenu: some View {
@@ -184,105 +173,72 @@ public struct AgentChatControls: View {
         }
     }
 
-    // MARK: - Model picker
+    // MARK: - Model pill
 
-    private var modelPickerButton: some View {
-        let modelDisplayName: String = state.displayModel.isEmpty ? "Agent" : state.displayModel
+    /// The one model control: the model's short name and its thinking level ("Sonnet 5 · Low"), as the BEAM writes it.
+    /// Clicking it lists the models grouped by provider; each opens its thinking levels, and choosing one sets both.
+    private var pillLabel: String {
+        if !state.modelPill.isEmpty { return state.modelPill }
+        return state.displayModel.isEmpty ? "Agent" : state.displayModel
+    }
 
+    private var pillAttributedLabel: AttributedString {
+        var result = AttributedString(pillLabel)
+        result.font = Typography.font(.small, weight: .medium)
+        result.foregroundColor = theme.agentTextFg
+        if let range = result.range(of: " · ") {
+            let suffix = range.lowerBound..<result.endIndex
+            result[suffix].font = Typography.font(.small)
+            result[suffix].foregroundColor = theme.agentMutedFg
+        }
+        return result
+    }
+
+    private var modelPill: some View {
         // A pick during a turn waits for the next model request; the BEAM queues it.
-        return Button {
+        Button {
             sendAction?(.executeCommand(name: "agent_pick_model"))
         } label: {
-            let hoverFill: Color = isModelHovered ? theme.agentTextFg.opacity(0.06) : Color.clear
             HStack(spacing: Spacing.xs) {
-                Text(modelDisplayName)
-                    .font(Typography.font(.small, weight: .medium))
+                Image(systemName: "cpu")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.agentMutedFg)
+                Text(pillAttributedLabel)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Image(systemName: "chevron.up.chevron.down")
+                Image(systemName: "chevron.down")
                     .font(Typography.font(.micro, weight: .semibold))
+                    .foregroundStyle(theme.agentMutedFg.opacity(0.8))
             }
-            .foregroundStyle(theme.agentHeaderFg)
-            .padding(.horizontal, Spacing.sm)
-            .padding(.vertical, Spacing.xs)
-            .background(RoundedRectangle(cornerRadius: Radius.sm).fill(hoverFill))
+            .padding(.horizontal, Spacing.md)
+            .frame(minHeight: 28)
+            .background(Capsule().fill(theme.agentTextFg.opacity(isModelHovered ? 0.14 : 0.08)))
         }
         .buttonStyle(.plain)
         .help(modelHelp)
         .accessibilityLabel("Agent model")
         .accessibilityValue(modelAccessibilityValue)
-        .accessibilityHint("Opens the model picker")
+        .accessibilityHint("Lists the models by provider, each with its thinking levels")
         .accessibilityAddTraits(.isButton)
         .onHover { isModelHovered = $0 }
         .modifier(HeaderControlPointingHandModifier(isEnabled: true))
     }
 
-    /// The provider, the model, how full the context is and the key, so the button itself can stay a short name.
-    private var modelHelp: String {
+    /// The provider, the full model name, the thinking level, how full the context is and the keys, so the pill itself can stay short.
+    var modelHelp: String {
         var lines: [String] = []
-        if !state.displayProvider.isEmpty { lines.append(state.displayProvider) }
-        lines.append(state.displayModel.isEmpty ? "Agent" : state.displayModel)
-        if let usage = state.contextUsage { lines.append(usage.detail.isEmpty ? usage.label : usage.detail) }
-        lines.append("Pick model (SPC a S m)")
+        if !state.displayProvider.isEmpty { lines.append("Provider: \(state.displayProvider)") }
+        lines.append("Model: \(state.displayModel.isEmpty ? "Agent" : state.displayModel)")
+        if !state.thinkingOptions.isEmpty { lines.append("Thinking: \(state.thinkingLabel)") }
+        if let usage = state.contextUsage { lines.append("Context: \(usage.detail.isEmpty ? usage.label : usage.detail)") }
+        lines.append("Pick model and thinking (SPC a S m)")
         return lines.joined(separator: "\n")
     }
 
-    /// Names the provider with the model, in the order a listener needs them.
+    /// Names the model, its level and the provider, in the order a listener needs them.
     private var modelAccessibilityValue: String {
-        let model = state.displayModel.isEmpty ? "Agent" : state.displayModel
+        let model = pillLabel
         return state.displayProvider.isEmpty ? model : "\(model), \(state.displayProvider)"
-    }
-
-    // MARK: - Thinking level
-
-    /// Offers the levels the model in use has, as the BEAM names them. A level picked during a
-    /// turn waits for the next model request; the BEAM queues it.
-    private func thinkingLevelMenu(compact: Bool) -> some View {
-        Menu {
-            ForEach(state.thinkingOptions, id: \.self) { option in
-                Button {
-                    sendAction?(.executeCommand(name: "agent_thinking_\(option.level)"))
-                } label: {
-                    HStack {
-                        Text(option.label)
-                        if state.thinkingLevel == option.level {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-                .accessibilityLabel("Set thinking level to \(option.label)")
-                .accessibilityHint("Changes the agent thinking level to \(option.label)")
-            }
-        } label: {
-            thinkingLevelLabel(compact: compact)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("Pick thinking level (SPC a S t)")
-        .accessibilityLabel("Agent thinking level")
-        .accessibilityValue(state.thinkingLabel)
-        .accessibilityHint("Opens a menu of thinking levels")
-        .accessibilityAddTraits(.isButton)
-        .onHover { isThinkingHovered = $0 }
-        .modifier(HeaderControlPointingHandModifier(isEnabled: true))
-    }
-
-    private func thinkingLevelLabel(compact: Bool) -> some View {
-        HStack(spacing: Spacing.xs) {
-            Image(systemName: state.thinkingIconName)
-                .font(Typography.font(.small))
-            if !compact {
-                Text(state.thinkingLabel)
-                    .font(Typography.font(.small, weight: .medium))
-                    .lineLimit(1)
-            }
-            Image(systemName: "chevron.down")
-                .font(Typography.font(.symbol, weight: .semibold))
-        }
-        .foregroundStyle(theme.agentHeaderFg.opacity(0.9))
-        .padding(.horizontal, Spacing.sm)
-        .padding(.vertical, Spacing.xs)
-        .background(RoundedRectangle(cornerRadius: Radius.sm).fill(isThinkingHovered ? theme.agentTextFg.opacity(0.06) : Color.clear))
     }
 
     // MARK: - Helpers
