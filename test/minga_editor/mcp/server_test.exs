@@ -368,7 +368,9 @@ defmodule MingaEditor.MCP.ServerTest do
                "read_buffer",
                "list_diagnostics",
                "get_messages",
-               "open_location"
+               "open_location",
+               "read_screen",
+               "run_command"
              ]
 
       send_frame(sock, %{"version" => 1, "id" => 1, "type" => "ping"})
@@ -1020,6 +1022,34 @@ defmodule MingaEditor.MCP.ServerTest do
         )
 
       refute List.keyfind(Supervisor.which_children(gen_min), MingaEditor.MCP.Supervisor, 0)
+    end
+  end
+
+  describe "read_screen and run_command over the socket" do
+    test "read_screen reads the chrome; run_command is refused until :mcp_commands is on", ctx do
+      %{info: info} = start_mcp_generation!(ctx, mode: :read_only)
+
+      {sock, %{"ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      assert %{"ok" => true, "result" => screen} = call_tool(sock, 1, "read_screen", %{})
+
+      assert %{"status_line" => %{"left" => [_ | _]}, "popups" => _, "notifications" => _} =
+               screen
+
+      assert %{"ok" => false, "code" => "commands_disabled"} =
+               call_tool(sock, 2, "run_command", %{"command" => "agent_toggle"})
+
+      assert %{"ok" => false, "code" => "unknown_command"} =
+               call_tool(sock, 3, "run_command", %{"command" => "execute_ex_command"})
+
+      assert %{"ok" => false, "code" => "invalid_arguments"} =
+               call_tool(sock, 4, "run_command", %{"command" => "agent_send", "keys" => "ihi"})
+
+      assert %{"ok" => false, "code" => "invalid_arguments"} =
+               call_tool(sock, 5, "read_screen", %{"transcript_limit" => 41})
+
+      :gen_tcp.close(sock)
     end
   end
 

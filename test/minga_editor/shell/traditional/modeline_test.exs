@@ -476,6 +476,41 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
     end
   end
 
+  describe "MCP control" do
+    test "says MCP control in the warning role, never drops, and explains how to stop it" do
+      data = Map.merge(@base_data, %{mcp_mode: :read_only, mcp_control?: true})
+
+      assert [%Segment{text: "MCP control", drop: 0} = segment] =
+               data |> segments() |> Enum.filter(&(&1.id == :mcp))
+
+      assert segment.fg == Theme.role_color(@theme, :warning)
+      assert segment.label =~ ":mcp-stop"
+    end
+
+    test "shows even when the configured segments leave :mcp out" do
+      with_options(fn options ->
+        Options.set(options, :modeline_left_segments, [:mode, :filename])
+        Options.set(options, :modeline_right_segments, [:position])
+
+        assert ids(Map.put(@base_data, :mcp_control?, true)) == [
+                 :mode,
+                 :filename,
+                 :mcp,
+                 :position
+               ]
+
+        refute :mcp in ids(Map.put(@base_data, :mcp_mode, :read_only))
+      end)
+    end
+
+    test "without control the server shows the optional MCP segment" do
+      assert [%Segment{text: "MCP", drop: 1}] =
+               Map.put(@base_data, :mcp_mode, :sessions)
+               |> segments()
+               |> Enum.filter(&(&1.id == :mcp))
+    end
+  end
+
   describe "optional segments" do
     test "render only when configured, in their configured order" do
       with_options(fn options ->

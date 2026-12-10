@@ -36,6 +36,51 @@ Changing `:mcp_server` while Minga runs takes effect without a restart, whether 
 
 When the server is active, the status bar displays an `MCP` indicator. You can revoke access immediately from inside Minga with `:mcp-stop`, which closes the listener, terminates active connection tasks, unlinks the socket and descriptor files, and invalidates the bearer token.
 
+### Let a connected tool run commands (`:mcp_commands`)
+
+With the server on, a connected tool can read Minga, open a file, and in `:sessions` mode run agent sessions of its own, but it cannot work your own agent chat. A separate opt-in lets it run a short list of named Minga commands as well: open the agent chat, type into the composer, pick a slash command or a model, send, queue, steer or stop a prompt, and work the queue. It is off by default, in every mode, and turning it on does nothing while `:mcp_server` is `:off`.
+
+```elixir
+Minga.Config.set(:mcp_server, :read_only)   # or :sessions
+Minga.Config.set(:mcp_commands, true)
+```
+
+The option applies at once when your config reloads (`SPC h r`), and a connected tool's next command sees the change; it is not in the Settings window. While it is on and the server is running, the modeline shows **MCP control** on the left. That word never drops off a narrow window, and it shows even if your `:modeline_left_segments` leave out `:mcp`. `:mcp-stop` stops the server and so ends control too. Every command a tool runs, and every one Minga refuses, is written to `*Messages*` as `MCP command: <name>` or `MCP command refused: <name> (<reason>)`; text a tool types is recorded by its length, not its content.
+
+A tool runs a command with `run_command`, naming the command and its arguments. There is no keystroke, ex line or command palette on the list, so a tool cannot reach anything else by typing. Each command runs through the same function its key or click runs, so it does exactly what the same action does by hand, and the reply carries the screen as `read_screen` reads it afterwards. A command that is not available where focus is (a queue action while the queue is closed, for example) is refused and changes nothing.
+
+| Command | Arguments | What it does |
+|---|---|---|
+| `agent_toggle` | | Opens or closes the agent chat beside the editor (`SPC a v`). |
+| `agent_new` | | Starts a new conversation (`SPC a n`). |
+| `agent_next`, `agent_previous` | | Shows the next or previous conversation. |
+| `agent_switcher` | | Opens the agent switcher (agent view only); choose with `picker_accept`. |
+| `agent_focus_composer` | | Focuses the composer (agent view only). |
+| `composer_insert` | `text` | Inserts text at the composer cursor, as typing or pasting does. Text starting with `/` opens the slash command list, and `/model ` opens the model list. Needs the composer focused. |
+| `composer_clear` | | Clears the composer. |
+| `completion_accept` | `index` (optional) | Accepts a row of the composer's completion list, the selected one by default, as Enter or a click does. |
+| `completion_dismiss` | | Closes the completion list, as Escape does. |
+| `agent_send` | | Sends the composer as Enter does: sends when Minga is idle and queues while it works. |
+| `agent_steer` | | Sends the composer now: starts a turn when idle and steers the running turn while Minga works. |
+| `agent_queue` | | Queues the composer as a follow-up after the current turn. |
+| `agent_stop` | | Stops the current turn. |
+| `agent_pick_model`, `agent_pick_thinking` | | Opens the model or thinking level picker; choose with `picker_accept`. |
+| `agent_set_model` | `model` | Switches the conversation's model, as `:agent-model` does. |
+| `agent_set_thinking` | `level`: `off`, `low`, `medium` or `high` | Sets the thinking level. |
+| `agent_cycle_thinking` | | Moves to the next thinking level. |
+| `picker_accept` | `index` or `label` | Chooses an entry of the open model, thinking level or agent switcher picker. |
+| `picker_close` | | Closes the open picker without choosing. |
+| `queue_open` | | Opens and focuses the conversation's queue. |
+| `queue_next`, `queue_previous` | | Moves the queue selection. |
+| `queue_edit` | | Takes the selected queued input back into the composer to edit. |
+| `queue_remove` | | Removes the selected queued input. |
+| `queue_put_back_after`, `queue_put_back_before` | | Puts the last removed input back after or before the selection. |
+| `queue_close` | | Closes the queue. |
+
+**What a tool cannot do.** Nothing on the list runs a shell program, edits or evaluates config, installs or manages extensions, or answers a tool approval or an agent's question; those stay yours. Composer text that is a slash command only runs when it is one of `/model`, `/thinking`, `/clear`, `/stop`, `/help`, `/plan`, `/resume`, `/sessions`, `/tasks`, `/attachments`, `/instructions`, `/system-prompt`, `/compact`, `/context`, `/clear-chat`, `/continue`, `/skills`, `/mcp`, `/branches`, `/branch` or `/switch`. Sending `/trust`, `/exec`, `/auth`, `/login`, `/memory`, `/export`, `/budget`, a `/skill:` command or an extension's command is refused and the composer keeps its text. The composer has no `!` shell form, so text starting with `!` is an ordinary prompt. `picker_accept` works only in the three pickers above, never in a command palette or another picker you left open.
+
+**A prompt follows your approval settings.** A prompt a tool sends is a prompt like one you type, the way Claude Code and Codex treat prompts from any source. The agent may use whatever tools your `:agent_tool_approval` settings already allow without asking; with the default `:destructive`, that includes reading files and anything else not listed in `:agent_destructive_tools`, and it still stops at an approval card for a shell command, a file write or a commit, which only you can answer. If your settings allow the agent to run shell commands without asking, a prompt from a connected tool can make it do so. Turn `:mcp_commands` on only for a tool you would let type into the composer yourself.
+
 ### Connect an external harness
 
 Minga ships a built-in setup helper and diagnostic command so you do not have to hand-write JSON configs for every client:
@@ -68,7 +113,7 @@ agy mcp add minga -- minga mcp
 
 ### Available tools
 
-The `minga-mcp` bridge always exposes two discovery tools, and the BEAM server adds 5 read-only tools in `:read_only` mode plus 7 session tools in `:sessions` mode.
+The `minga-mcp` bridge always exposes two discovery tools, and the BEAM server adds 5 read-only tools in `:read_only` mode plus 7 session tools in `:sessions` mode. In both modes it also lists `read_screen` and `run_command`; `run_command` refuses with `commands_disabled` until you turn on `:mcp_commands`.
 
 #### Bridge discovery tools
 
@@ -88,6 +133,13 @@ The `minga-mcp` bridge always exposes two discovery tools, and the BEAM server a
 | `open_location` | Opens a workspace file and jumps to a 1-based `line` and 0-based UTF-16 `column`, optionally waiting until the frontend presents the frame. |
 
 `read_buffer`, `list_diagnostics`, and `get_messages` execute in Layer 1 without serializing through `MingaEditor`'s mailbox. Only `get_context` and `open_location` touch `MingaEditor`.
+
+#### Screen and command tools (both modes)
+
+| Tool | What it does |
+|---|---|
+| `read_screen` | Reads what Minga shows now, from the same semantic UI model the macOS app and the terminal render, so no screenshot is needed: the focused surface, the status line's segments and message, each open popup with its entries (a picker, the composer's completion list, editor completion, the minibuffer, which-key), notifications, and the agent conversation (title, status, model, thinking level, context use, composer text and focus, and the queue). `transcript_limit` (0 to 40, default 0) adds that many of the newest transcript messages; strings and lists are bounded. |
+| `run_command` | Runs one command from the list in [Let a connected tool run commands](#let-a-connected-tool-run-commands-mcp_commands), with `command`, optional `arguments` and optional `transcript_limit`, and returns the screen afterwards. Needs `:mcp_commands`. |
 
 #### Warm multi-turn session tools (`:sessions` only)
 
@@ -113,6 +165,7 @@ The BEAM MCP server is designed for local, single-user access only:
 - **Framed authentication.** Connections speak `{:packet, 4}` length-prefixed JSON frames capped at 128 KiB (`131_072` bytes). Every connection must send a `"hello"` frame with the current `core_instance_id` and a CSPRNG bearer token verified with a constant-time check.
 - **Symlink and socket pinning.** `minga-mcp` opens descriptors with `O_NOFOLLOW`, validates regular-file ownership and permissions, and pins the Unix socket by `(st_dev, st_ino)` across connect and requests so a replaced socket is rejected immediately.
 - **Path and buffer confinement.** `read_buffer` and `open_location` pin paths inside `workspace_root`, deny sensitive files (such as `.env*`, SSH keys, `authorized_keys`, `known_hosts`, `.pem`, `.key`, `.ppk`), and deny non-file `*Agent*` and terminal buffers.
+- **Commands are a closed list.** `run_command` checks the name and arguments against a fixed list before the editor sees them, refuses anything else, and runs only while both the server and `:mcp_commands` are on. The editor accepts the command only from a process on its own node. There is no keystroke, ex command, evaluation, shell, config, extension or approval command on the list.
 - **Session isolation and closed-set errors.** Session tools (`send_prompt`, `cancel_turn`, `clear_session`, `close_session`) operate only on MCP-owned sessions, never user-owned sessions. Errors return a closed set of error codes without raw internal terms, and no tool allows raw buffer mutation or arbitrary code evaluation.
 
 ---

@@ -159,6 +159,7 @@ defmodule Minga.Config.Options do
           | :agent_transcript_resident_max_bytes
           | :max_file_size
           | :mcp_server
+          | :mcp_commands
           | :update_check
           | :remote_auto_upgrade
           | :remote_repo_roots
@@ -508,6 +509,8 @@ defmodule Minga.Config.Options do
      "Maximum file size in bytes Minga will open. Files larger than this show a text-only \"file too large\" surface instead of loading a buffer; the size is checked with a pre-read stat, so the gap buffer and tree-sitter parser never touch the content. Default 10 MB."},
     {:mcp_server, {:enum, [:off, :read_only, :sessions]}, :off,
      "Opt-in BEAM MCP server mode (:off, :read_only, or :sessions). Always disabled in --minimal."},
+    {:mcp_commands, :boolean, false,
+     "Lets a tool connected to the MCP server run Minga's allowlisted named commands (run_command). Off by default; separate from :mcp_server's mode. The modeline shows MCP control while it is on."},
     {:update_check, :boolean, true,
      "Whether installed Minga builds check periodically in the background for a newer release."},
     {:remote_auto_upgrade, {:enum, [:prompt, :when_idle, :off]}, :prompt,

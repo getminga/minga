@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MCP control · the modeline while an outside tool can run commands</title>
+  <style>
+    :root {
+      /* Catppuccin Frappé illustration, not renderer measurements. */
+      --base: #303446; --mantle: #292c3c; --crust: #232634;
+      --text: #c6d0f5; --subtext: #a5adce; --surface: #414559;
+      --accent: #8caaee; --warning: #e5c890; --green: #a6d189;
+      font: 13px system-ui, sans-serif; color: var(--text); background: var(--crust);
+    }
+    body { margin: 24px; }
+    h1 { margin: 0 0 6px; font-size: 23px; }
+    p { margin: 0 0 18px; color: var(--subtext); max-width: 980px; }
+    main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+    h2 { margin: 0 0 8px; font-size: 13px; }
+    .frame { overflow: hidden; background: var(--base); border: 1px solid var(--surface); border-radius: 6px; }
+    .tab { padding: 6px 12px; background: var(--mantle); color: var(--subtext); }
+    pre, kbd, .terminal { font-family: ui-monospace, Menlo, monospace; }
+    pre { margin: 0; padding: 10px 12px; min-height: 74px; line-height: 18px; }
+    .status { display: flex; align-items: center; gap: 12px; padding: 4px 8px; background: var(--mantle); color: var(--subtext); }
+    .pill { padding: 1px 8px; border-radius: 4px; background: var(--green); color: var(--crust); font-weight: 600; }
+    .control { color: var(--warning); }
+    .trailing { margin-left: auto; }
+    .tooltip { margin: 6px 8px 8px; padding: 4px 8px; display: inline-block; border: 1px solid var(--surface); border-radius: 4px; background: var(--mantle); }
+    .terminal .status { gap: 1ch; padding: 0 1ch; }
+    .terminal .pill { border-radius: 0; padding: 0 1ch; }
+    .echo { padding: 0 1ch; color: var(--subtext); }
+    kbd { color: var(--accent); }
+    ul { margin: 0 0 18px; color: var(--subtext); max-width: 980px; }
+  </style>
+</head>
+<body>
+  <h1>MCP control: an outside tool can run commands</h1>
+  <p>With <code>:mcp_server</code> on and <code>:mcp_commands</code> on, a tool connected over MCP can run Minga's named commands. The modeline says so with <span class="control">MCP control</span> in the warning role, after the other left segments. It replaces the plain <code>MCP</code> segment, never drops when the window narrows, and shows even when the config leaves <code>:mcp</code> out of the modeline. Hover (or the echo line in the terminal) explains it and names how to stop it. It goes away the moment either option is off or <code>:mcp-stop</code> runs.</p>
+  <ul>
+    <li>Every command the tool runs appears in Messages as "MCP command: agent_send", and every refused one as "MCP command refused: …".</li>
+    <li>With only <code>:mcp_server</code> on, the modeline keeps today's optional <code>MCP</code> segment, which drops first on a narrow window.</li>
+  </ul>
+  <main>
+    <section>
+      <h2>macOS · MCP control active</h2>
+      <div class="frame">
+        <div class="tab">storyboard.ex</div>
+        <pre> 1  defmodule Storyboard do
+ 2    @moduledoc "A small file every storyboard scenario starts in."
+ 3
+ 4    def greet(name) do</pre>
+        <div class="status"><span class="pill">NORMAL</span><span>storyboard.ex</span><span>main +3</span><span class="control">MCP control</span><span class="trailing">elixir</span><span>4:5</span></div>
+      </div>
+      <div class="tooltip">An outside tool can run commands in Minga · :mcp-stop to stop</div>
+    </section>
+    <section>
+      <h2>macOS · narrow window: MCP control stays</h2>
+      <div class="frame" style="max-width: 360px">
+        <div class="tab">storyboard.ex</div>
+        <pre> 1  defmodule Storyboard do
+ 2    @moduledoc "A small…"</pre>
+        <div class="status"><span class="pill">NORMAL</span><span>storyboard.ex</span><span class="control">MCP control</span></div>
+      </div>
+    </section>
+    <section>
+      <h2>TUI · MCP control active</h2>
+      <div class="frame terminal">
+        <div class="tab">storyboard.ex</div>
+        <pre> 1  defmodule Storyboard do
+ 2    @moduledoc "A small file every storyboard scenario starts in."
+ 3
+ 4    def greet(name) do</pre>
+        <div class="status"><span class="pill">NORMAL</span><span>storyboard.ex</span><span>main +3</span><span class="control">MCP control</span><span class="trailing">elixir</span><span>4:5</span></div>
+        <div class="echo">An outside tool can run commands in Minga · :mcp-stop to stop</div>
+      </div>
+    </section>
+    <section>
+      <h2>TUI · 80 columns: MCP control stays</h2>
+      <div class="frame terminal" style="max-width: 420px">
+        <div class="tab">storyboard.ex</div>
+        <pre> 1  defmodule Storyboard do
+ 2    @moduledoc "A small…"</pre>
+        <div class="status"><span class="pill">NORMAL</span><span>storyboard.ex</span><span class="control">MCP control</span></div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
