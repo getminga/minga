@@ -88,3 +88,20 @@ struct GridFitColTests {
         #expect(GridFit.colsThatFit(width: 800, cellWidth: 0) == 1)
     }
 }
+
+@Suite("GridFit.textInsetColumns")
+struct GridFitTextInsetTests {
+
+    @Test("a margin covers whole columns, rounded up so wrapped text never reaches it")
+    func roundsUp() {
+        // 20 / 7.83 = 2.55 -> 3 columns; 20 / 10 = exactly 2.
+        #expect(GridFit.textInsetColumns(insetPoints: 20, cellWidth: 7.83) == 3)
+        #expect(GridFit.textInsetColumns(insetPoints: 20, cellWidth: 10) == 2)
+    }
+
+    @Test("no margin or no usable cell width reports no inset")
+    func zeroCases() {
+        #expect(GridFit.textInsetColumns(insetPoints: 0, cellWidth: 8) == 0)
+        #expect(GridFit.textInsetColumns(insetPoints: 20, cellWidth: 0) == 0)
+    }
+}

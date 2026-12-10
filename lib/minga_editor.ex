@@ -1304,7 +1304,13 @@ defmodule MingaEditor do
     end
   end
 
-  def handle_info({:minga_input, {:ready, width, height}}, %MingaEditor.State{} = state) do
+  def handle_info({:minga_input, {:ready, width, height}}, %MingaEditor.State{} = state),
+    do: handle_info({:minga_input, {:ready, width, height, 0}}, state)
+
+  def handle_info(
+        {:minga_input, {:ready, width, height, text_inset}},
+        %MingaEditor.State{} = state
+      ) do
     StartupTimer.mark(:frontend_ready_received)
     state = Input.CUA.SpaceLeader.clear_held_space(state)
 
@@ -1321,7 +1327,7 @@ defmodule MingaEditor do
     # is given and derives nothing from line spacing.
     vp = Viewport.new(height, width)
 
-    new_state = EditorState.accept_frontend_ready(state, vp, caps)
+    new_state = EditorState.accept_frontend_ready(state, vp, caps, text_inset)
 
     # A new connection has not said where it is yet, so what the last one reported no longer holds.
     new_state =
@@ -1372,12 +1378,18 @@ defmodule MingaEditor do
     {:noreply, MingaEditor.State.accept_terminal_report(state, report)}
   end
 
-  def handle_info({:minga_input, {:resize, width, height}}, %MingaEditor.State{} = state) do
-    # `height` is content rows-that-fit as measured by the frontend at the
-    # current presentation metrics (ADR-0001). No spacing arithmetic here.
+  def handle_info({:minga_input, {:resize, width, height}}, %MingaEditor.State{} = state),
+    do: handle_info({:minga_input, {:resize, width, height, 0}}, state)
+
+  def handle_info(
+        {:minga_input, {:resize, width, height, text_inset}},
+        %MingaEditor.State{} = state
+      ) do
+    # `height` is content rows-that-fit and `text_inset` the columns each pane's gutter margins cover, both
+    # measured by the frontend at the current presentation metrics (ADR-0001). No pixel arithmetic here.
     vp = Viewport.new(height, width)
 
-    new_state = EditorState.resize_frontend(state, vp)
+    new_state = EditorState.resize_frontend(state, vp, text_inset)
     new_state = resize_all_windows(new_state)
     new_state = CodeHoverWorkflow.reconcile_source(new_state)
     new_state = MingaEditor.Shell.Traditional.HoverPopupWorkflow.reflow_terminal(new_state)

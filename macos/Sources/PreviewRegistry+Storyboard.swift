@@ -61,6 +61,8 @@ enum StoryboardCapture {
         let size: String
         let cols: Int
         let rows: Int
+        /// The text inset the transcript was laid out with; absent means 0.
+        let textInset: Int?
         let window: Window?
         let prompt: PromptFit?
         let digest: String?
@@ -121,7 +123,9 @@ enum StoryboardCapture {
     private static func capture(_ job: Job) async throws {
         let transcript: Transcript
         do {
-            transcript = try JSONDecoder().decode(Transcript.self, from: Data(contentsOf: URL(fileURLWithPath: job.transcript)))
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            transcript = try decoder.decode(Transcript.self, from: Data(contentsOf: URL(fileURLWithPath: job.transcript)))
         } catch {
             throw Failure.unreadable(job.transcript, error)
         }
@@ -221,10 +225,13 @@ enum StoryboardCapture {
         )
 
         let measured = view.reportedGrid
-        guard Int(measured.cols) == transcript.cols, Int(measured.rows) == transcript.rows else {
+        let expectedInset = transcript.textInset ?? 0
+        guard Int(measured.cols) == transcript.cols, Int(measured.rows) == transcript.rows,
+              Int(measured.textInset) == expectedInset else {
             throw Failure.gridMismatch(
                 scenario: transcript.scenario, size: transcript.size,
-                expected: "\(transcript.cols)x\(transcript.rows)", measured: "\(measured.cols)x\(measured.rows)")
+                expected: "\(transcript.cols)x\(transcript.rows) inset \(expectedInset)",
+                measured: "\(measured.cols)x\(measured.rows) inset \(measured.textInset)")
         }
 
         // The width must match the aperture exactly. The frontend may have room for more rows

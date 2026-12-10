@@ -58,6 +58,7 @@ defmodule Minga.Test.EditorCase do
   @typedoc "Test context with editor processes."
   @type editor_ctx :: %{
           optional(:rendering) => MingaEditor.State.rendering_policy(),
+          optional(:text_inset) => MingaEditor.Frontend.Protocol.text_inset(),
           generation: pid(),
           editor: pid(),
           buffer: pid(),
@@ -105,6 +106,7 @@ defmodule Minga.Test.EditorCase do
   Options:
     - `:width` — terminal width (default 80)
     - `:height` — terminal height (default 24)
+    - `:text_inset`: the columns each editor pane's text stops short of its edge, as a native frontend reports with its grid and every `send_resize/3` repeats (default 0)
     - `:file_path` — optional file path for the buffer
     - `:keep_observer`: explicit Git observation for a file-backed Keep test
     - `:empty` — start with no buffer at all, as `minga .` does (default false); `:buffer` is then nil
@@ -122,6 +124,7 @@ defmodule Minga.Test.EditorCase do
     ctx = %{}
     width = Keyword.get(opts, :width, 80)
     height = Keyword.get(opts, :height, 24)
+    text_inset = Keyword.get(opts, :text_inset, 0)
     file_path = Keyword.get(opts, :file_path)
     clipboard = Keyword.get(opts, :clipboard, :none)
     rendering = rendering_option(opts, Process.get(@rendering_process_key, :enabled))
@@ -262,7 +265,7 @@ defmodule Minga.Test.EditorCase do
       start_supervised!(Supervisor.child_spec({MingaEditor, editor_opts}, id: child_id))
 
     {:ok, editor} = GenerationSupervisor.editor_owner(generation)
-    synchronize_ready(editor, port, width, height, rendering)
+    synchronize_ready(editor, port, {width, height, text_inset}, rendering)
 
     Map.merge(ctx, %{
       generation: generation,
@@ -271,6 +274,7 @@ defmodule Minga.Test.EditorCase do
       port: port,
       width: width,
       height: height,
+      text_inset: text_inset,
       rendering: rendering,
       events_registry: events_registry,
       sidebar_registry: sidebar_registry
@@ -361,7 +365,7 @@ defmodule Minga.Test.EditorCase do
       start_supervised!(Supervisor.child_spec({MingaEditor, editor_opts}, id: make_ref()))
 
     {:ok, editor} = GenerationSupervisor.editor_owner(generation)
-    synchronize_ready(editor, port, width, height, rendering)
+    synchronize_ready(editor, port, {width, height, 0}, rendering)
 
     %{
       generation: generation,
@@ -379,20 +383,19 @@ defmodule Minga.Test.EditorCase do
   @spec synchronize_ready(
           pid(),
           pid(),
-          pos_integer(),
-          pos_integer(),
+          {pos_integer(), pos_integer(), MingaEditor.Frontend.Protocol.text_inset()},
           MingaEditor.State.rendering_policy()
         ) :: :ok
-  defp synchronize_ready(editor, port, width, height, :enabled) do
+  defp synchronize_ready(editor, port, {width, height, text_inset}, :enabled) do
     ref = HeadlessPort.prepare_await(port)
-    send(editor, {:minga_input, {:ready, width, height}})
+    send(editor, {:minga_input, {:ready, width, height, text_inset}})
     {:ok, snapshot} = HeadlessPort.collect_frame(ref, @sync_timeout)
     Process.put({:last_frame_snapshot, port}, snapshot)
     synchronize_processes(editor, port)
   end
 
-  defp synchronize_ready(editor, port, width, height, :disabled) do
-    send(editor, {:minga_input, {:ready, width, height}})
+  defp synchronize_ready(editor, port, {width, height, text_inset}, :disabled) do
+    send(editor, {:minga_input, {:ready, width, height, text_inset}})
     Process.delete({:last_frame_snapshot, port})
     synchronize_processes(editor, port)
   end
@@ -1197,7 +1200,7 @@ defmodule Minga.Test.EditorCase do
     _ = sync_editor(editor)
     HeadlessPort.resize(port, new_width, new_height)
     ref = HeadlessPort.prepare_await(port)
-    send(editor, {:minga_input, {:resize, new_width, new_height}})
+    send(editor, {:minga_input, {:resize, new_width, new_height, Map.get(ctx, :text_inset, 0)}})
     {:ok, snapshot} = HeadlessPort.collect_frame(ref, @sync_timeout)
     Process.put({:last_frame_snapshot, port}, snapshot)
     %{ctx | width: new_width, height: new_height}

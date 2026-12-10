@@ -263,10 +263,10 @@ struct EncoderInputBarrierTests {
 struct EncoderReadyTests {
     @Test("ready event has correct opcode and capabilities")
     func readyLayout() {
-        let payload = captureFrame { $0.send(.ready(cols: 120, rows: 40)) }
+        let payload = captureFrame { $0.send(.ready(cols: 120, rows: 40, textInset: 3)) }
 
-        // Capability format 2 carries 20 fields plus a u16 protocol-version tail.
-        #expect(payload.count == 29)
+        // Capability format 2 carries 20 fields plus a u16 protocol-version tail and the text inset.
+        #expect(payload.count == 30)
         #expect(payload[0] == OP_READY)
         #expect(readU16(payload, 1) == 120) // cols
         #expect(readU16(payload, 3) == 40)  // rows
@@ -284,6 +284,7 @@ struct EncoderReadyTests {
         #expect(readU32(payload, 19) == 0) // command admission is not enforced yet
         #expect(readU32(payload, 23) == 0) // per-window row admission is not enforced yet
         #expect(readU16(payload, 27) == PROTOCOL_VERSION) // protocol_version tail
+        #expect(payload[29] == 3) // text_inset
     }
 }
 
@@ -408,14 +409,15 @@ struct EncoderKeyPressTests {
 
 @Suite("Encoder Binary: Resize")
 struct EncoderResizeTests {
-    @Test("resize encodes cols and rows")
+    @Test("resize encodes cols, rows and the text inset")
     func resizeLayout() {
-        let payload = captureFrame { $0.send(.resize(cols: 200, rows: 50)) }
+        let payload = captureFrame { $0.send(.resize(cols: 200, rows: 50, textInset: 2)) }
 
-        #expect(payload.count == 5)
+        #expect(payload.count == 6)
         #expect(payload[0] == OP_RESIZE)
         #expect(readU16(payload, 1) == 200) // cols
         #expect(readU16(payload, 3) == 50)  // rows
+        #expect(payload[5] == 2) // text_inset
     }
 }
 
@@ -1195,7 +1197,7 @@ struct EncoderFrameHeaderTests {
 
         // {:packet, 4}: first 4 bytes are big-endian payload length
         let declaredLen = Int(raw[0]) << 24 | Int(raw[1]) << 16 | Int(raw[2]) << 8 | Int(raw[3])
-        #expect(declaredLen == 5) // resize payload = 5 bytes
+        #expect(declaredLen == 6) // resize payload = 6 bytes, with the text inset
         #expect(raw.count == 4 + declaredLen)
     }
 }

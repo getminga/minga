@@ -212,7 +212,13 @@ package final class EditorNSView: MTKView {
         /// reported on the wire and the value the BEAM lays out in; there is no
         /// separate unspaced "raw" row count anymore.
         let rows: UInt16
+        /// Columns at the end of every pane's text area that the gutter margins cover, so the
+        /// BEAM wraps each pane's text that much short of its edge (`GridFit.textInsetColumns`).
+        let textInset: UInt8
     }
+
+    /// The text inset last reported to the BEAM, so a font change that keeps the grid still reports a new inset.
+    private var reportedTextInset: UInt8 = 0
 
     /// View-owned AppKit focus and overlay key-routing policy.
     package private(set) lazy var focusPolicy = EditorFocusPolicy(editorView: self)
@@ -1025,9 +1031,9 @@ package final class EditorNSView: MTKView {
 
     /// The editor grid this view reports for its current size and font (ADR-0001).
     /// The storyboard renderer checks it against the grid a transcript was laid out in.
-    package var reportedGrid: (cols: UInt16, rows: UInt16) {
+    package var reportedGrid: (cols: UInt16, rows: UInt16, textInset: UInt8) {
         let grid = currentGridDimensions()
-        return (grid.cols, grid.rows)
+        return (grid.cols, grid.rows, grid.textInset)
     }
 
     /// The composer fit this view reports for its current placement and font, or nil when no composer is placed (ADR-0001).
@@ -1045,13 +1051,16 @@ package final class EditorNSView: MTKView {
         let resolvedCellWidth = cellWidth ?? self.cellWidth
         let resolvedCellHeight = cellHeight ?? self.cellHeight
         guard resolvedCellWidth > 0, resolvedCellHeight > 0 else {
-            return GridDimensions(cols: 1, rows: 1)
+            return GridDimensions(cols: 1, rows: 1, textInset: 0)
         }
 
-        let gutterPad: CGFloat = dispatcher.gridFitReservesGutter ? CoreTextMetalRenderer.gutterPixelPaddingPt : 0
-        let cols = GridFit.colsThatFit(width: width, cellWidth: resolvedCellWidth, gutterPadding: gutterPad)
+        // Every pane draws the gutter margins in points, so each pane reports them as its own text
+        // inset rather than the grid reserving them once for the whole window.
+        let cols = GridFit.colsThatFit(width: width, cellWidth: resolvedCellWidth)
         let rows = rowsThatFit(height: height, cellHeight: resolvedCellHeight, lineSpacing: dispatcher.frameState.lineSpacing)
-        return GridDimensions(cols: cols, rows: rows)
+        let textInset = GridFit.textInsetColumns(
+            insetPoints: CoreTextMetalRenderer.gutterPixelPaddingPt, cellWidth: resolvedCellWidth)
+        return GridDimensions(cols: cols, rows: rows, textInset: textInset)
     }
 
     /// The one and only row-fit floor (ADR-0001): content pixels divided by the
@@ -1079,9 +1088,8 @@ package final class EditorNSView: MTKView {
 
         let grid = gridDimensions(width: frame.width, height: frame.height, cellWidth: newCellW, cellHeight: newCellH)
 
-        if grid.cols != dispatcher.frameState.cols || grid.rows != dispatcher.frameState.rows {
-            dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
-            encoder.send(.resize(cols: grid.cols, rows: grid.rows))
+        if gridChanged(grid) {
+            sendResize(grid)
         }
 
         // Force a full re-render.
@@ -1184,10 +1192,12 @@ package final class EditorNSView: MTKView {
         dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
 
         if readySent {
-            encoder.send(.resize(cols: grid.cols, rows: grid.rows))
+            reportedTextInset = grid.textInset
+            encoder.send(.resize(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
         } else {
             readySent = true
-            encoder.send(.ready(cols: grid.cols, rows: grid.rows))
+            reportedTextInset = grid.textInset
+            encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
             sendForeground()
         }
 
@@ -1414,7 +1424,8 @@ package final class EditorNSView: MTKView {
             // window dimensions so the BEAM never sees wrong defaults.
             readySent = true
             dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
-            encoder.send(.ready(cols: grid.cols, rows: grid.rows))
+            reportedTextInset = grid.textInset
+            encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
             sendForeground()
             os_signpost(.event, log: startupLog, name: "ReadySent", "%{public}dx%{public}d", grid.cols, grid.rows)
             PortLogger.info("Window ready: \(grid.cols)x\(grid.rows) rows (\(Int(newSize.width))x\(Int(newSize.height))pt)")
@@ -1424,9 +1435,8 @@ package final class EditorNSView: MTKView {
             // NOT applyViewportResize here so frameState keeps the committed grid, which
             // is what the crop displays and what pointer hit-testing must agree with.
             handleLiveResize(to: grid)
-        } else if grid.cols != dispatcher.frameState.cols || grid.rows != dispatcher.frameState.rows {
-            dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
-            encoder.send(.resize(cols: grid.cols, rows: grid.rows))
+        } else if gridChanged(grid) {
+            sendResize(grid)
             PortLogger.debug("Window resized: \(grid.cols)x\(grid.rows) rows")
         }
     }
@@ -1538,7 +1548,7 @@ package final class EditorNSView: MTKView {
     /// Commits a debounced live-resize grid: updates local frame metadata and notifies the BEAM.
     private func sendLiveResize(cols: UInt16, rows: UInt16) {
         dispatcher.applyViewportResize(newCols: cols, newRows: rows)
-        encoder.send(.resize(cols: cols, rows: rows))
+        encoder.send(.resize(cols: cols, rows: rows, textInset: reportedTextInset))
         PortLogger.debug("Window resized (debounced): \(cols)x\(rows) rows")
     }
 
@@ -1562,10 +1572,22 @@ package final class EditorNSView: MTKView {
         guard frame.width > 0, frame.height > 0 else { return }
         let grid = currentGridDimensions()
 
-        if grid.cols != dispatcher.frameState.cols || grid.rows != dispatcher.frameState.rows {
-            dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
-            encoder.send(.resize(cols: grid.cols, rows: grid.rows))
+        if gridChanged(grid) {
+            sendResize(grid)
         }
+    }
+
+    /// Whether the grid or its text inset differs from what the BEAM last laid out in.
+    private func gridChanged(_ grid: GridDimensions) -> Bool {
+        grid.cols != dispatcher.frameState.cols || grid.rows != dispatcher.frameState.rows
+            || grid.textInset != reportedTextInset
+    }
+
+    /// Commits a new grid locally and reports it, with its text inset, to the BEAM.
+    private func sendResize(_ grid: GridDimensions) {
+        dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
+        reportedTextInset = grid.textInset
+        encoder.send(.resize(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
     }
 
     // MARK: - Tracking area

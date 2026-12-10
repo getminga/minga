@@ -161,11 +161,6 @@ package final class CommandDispatcher {
     /// The newest complete committed editor snapshot available for Metal submission.
     package private(set) var committedEditorSnapshot: CommittedEditorSnapshot?
 
-    /// Whether the last committed editor reserves gutter padding, an input to the
-    /// frontend-owned grid fit (ADR-0001). Like `frameState.lineSpacing`, it survives
-    /// a BEAM reconnect, so `ready` reports the grid an unchanged normal resize reports
-    /// (#2816). The replacement BEAM's first committed frame replaces it.
-    private(set) var gridFitReservesGutter = false
 
     /// The exact editor presentation associated with the last successful Metal presentation.
     package private(set) var visibleEditorPresentation: VisibleEditorPresentation?
@@ -744,7 +739,6 @@ package final class CommandDispatcher {
             if guiState.presentFocusedFile(snapshot.focusedFileIdentity) {
                 finalImpact.formUnion(.shell)
             }
-            gridFitReservesGutter = snapshot.gutterCol > 0
             textPresentationLeases.commit(snapshot)
             operationReadiness.observeCommitted(snapshot)
             if finalImpact.contains(.editor) {

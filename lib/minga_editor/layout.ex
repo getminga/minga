@@ -25,6 +25,7 @@ defmodule MingaEditor.Layout do
 
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.RenderPipeline.Input, as: RenderInput
+  alias MingaEditor.Renderer.RenderWindow
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
@@ -265,6 +266,30 @@ defmodule MingaEditor.Layout do
   def active_window_layout(%__MODULE__{window_layouts: wl}, state) do
     Map.get(wl, state.workspace.windows.active)
   end
+
+  @doc """
+  Returns how many text columns a buffer pane can show: its width after the gutter, less the frontend's text inset.
+
+  A native frontend draws margins around the gutter in points, so the last `text_inset` columns of every pane's text area are covered (ADR-0001: the frontend measured that number). Wrapping, horizontal scrolling and cursor motion all use this width, so a wrapped row always ends inside its pane. `state` is the editor state or a render input; without one the inset is 0. A pane whose fit the frontend measured itself (`Window.report_content_fit/3`) already excludes its margins.
+  """
+  @spec text_width(
+          EditorState.t() | RenderInput.t() | nil,
+          Window.t() | RenderWindow.t() | nil,
+          pos_integer(),
+          non_neg_integer()
+        ) :: pos_integer()
+  def text_width(state, window, pane_cols, gutter_width)
+      when is_integer(pane_cols) and is_integer(gutter_width),
+      do: max(pane_cols - gutter_width - text_inset(state, window), 1)
+
+  @doc "Returns the text inset a pane loses: the frontend's report, or 0 for a pane the frontend measured itself."
+  @spec text_inset(EditorState.t() | RenderInput.t() | nil, Window.t() | RenderWindow.t() | nil) ::
+          non_neg_integer()
+  def text_inset(_state, %Window{content_fit: {_cols, _rows}}), do: 0
+  def text_inset(_state, %RenderWindow{content_fit: {_cols, _rows}}), do: 0
+  def text_inset(%EditorState{frontend: %{text_inset: inset}}, _window), do: inset
+  def text_inset(%RenderInput{intent: %{frame: %{text_inset: inset}}}, _window), do: inset
+  def text_inset(_state, _window), do: 0
 
   @doc """
   Returns the content width for the active window.

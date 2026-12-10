@@ -2574,16 +2574,18 @@ struct ContentViewTests {
         try commitSpacedGutterFrame(dispatcher, spacing: spacing)
         #expect(dispatcher.committedEditorSnapshot?.gutterCol == 5)
 
-        // Fractional width: the gutter padding changes the column count at this width.
+        // The grid takes the whole width; every pane reports the gutter margins as its text inset (#5436).
         let width: CGFloat = 803.5
         view.setFrameSize(NSSize(width: width + 40, height: height + 40))
         view.setFrameSize(NSSize(width: width, height: height))
         let normal = try #require(firstConnection.resizeCalls.last)
-        let paddedCols = GridFit.colsThatFit(
-            width: width, cellWidth: view.cellWidth, gutterPadding: CoreTextMetalRenderer.gutterPixelPaddingPt)
+        let fullCols = GridFit.colsThatFit(width: width, cellWidth: view.cellWidth)
+        let inset = GridFit.textInsetColumns(
+            insetPoints: CoreTextMetalRenderer.gutterPixelPaddingPt, cellWidth: view.cellWidth)
         #expect(normal.rows == GridFit.rowsThatFit(height: height, cellHeight: view.cellHeight, lineSpacing: spacing))
-        #expect(normal.cols == paddedCols)
-        #expect(paddedCols != GridFit.colsThatFit(width: width, cellWidth: view.cellWidth))
+        #expect(normal.cols == fullCols)
+        #expect(normal.textInset == inset)
+        #expect(inset > 0)
 
         // Production reconnect order from MingaApp's invalidate closure, then the new encoder's ready.
         dispatcher.replaceConnection(with: 2)
@@ -2596,6 +2598,7 @@ struct ContentViewTests {
         #expect(secondConnection.readyCalls.count == 1)
         #expect(ready.cols == normal.cols)
         #expect(ready.rows == normal.rows)
+        #expect(ready.textInset == normal.textInset)
 
         // A new BEAM that repeats the configured spacing does not re-fit the grid.
         try commitSpacedGutterFrame(dispatcher, spacing: spacing)
@@ -2608,7 +2611,8 @@ struct ContentViewTests {
         let resized = try #require(secondConnection.resizeCalls.last)
         #expect(resized.rows == GridFit.rowsThatFit(
             height: resizedHeight, cellHeight: view.cellHeight, lineSpacing: spacing))
-        #expect(resized.cols == paddedCols)
+        #expect(resized.cols == fullCols)
+        #expect(resized.textInset == inset)
     }
 
     private func commitSpacedGutterFrame(_ dispatcher: CommandDispatcher, spacing: Float) throws {

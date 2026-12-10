@@ -233,8 +233,8 @@ defmodule MingaEditor.Frontend.Manager do
     # once (its place when it changes, its terminal report when it settles), so a subscriber that registers late,
     # or an Editor that restarts, would otherwise never learn them.
     case new_state do
-      %{ready: true, terminal_size: {width, height}} ->
-        send(pid, {:minga_input, {:ready, width, height}})
+      %{ready: true, terminal_size: {width, height}, text_inset: text_inset} ->
+        send(pid, {:minga_input, {:ready, width, height, text_inset}})
         replay_connection_reports(pid, new_state)
 
       _ ->
@@ -292,7 +292,10 @@ defmodule MingaEditor.Frontend.Manager do
   def handle_info({port, {:data, data}}, %{port: port} = state) do
     case Protocol.decode_event(data) do
       {:ok, {:ready, width, height, caps, protocol_version}} ->
-        handle_ready(state, width, height, caps, protocol_version)
+        handle_ready(state, {width, height, 0}, caps, protocol_version)
+
+      {:ok, {:ready, width, height, caps, protocol_version, text_inset}} ->
+        handle_ready(state, {width, height, text_inset}, caps, protocol_version)
 
       {:ok, {:capabilities_updated, caps}} ->
         new_state = %{state | capabilities: caps}
@@ -310,9 +313,10 @@ defmodule MingaEditor.Frontend.Manager do
         {:noreply, new_state}
 
       {:ok, {:resize, width, height}} ->
-        new_state = %{state | terminal_size: {width, height}}
-        broadcast(new_state.subscribers, {:minga_input, {:resize, width, height}})
-        {:noreply, new_state}
+        {:noreply, resize(state, width, height, 0)}
+
+      {:ok, {:resize, width, height, text_inset}} ->
+        {:noreply, resize(state, width, height, text_inset)}
 
       {:ok, {:frame_applied, generation, frame_seq} = event} ->
         {:noreply, OutputHandler.frame_applied(state, event, generation, frame_seq)}
@@ -524,12 +528,11 @@ defmodule MingaEditor.Frontend.Manager do
   # operator rebuilds it with `mix protocol.gen`.
   @spec handle_ready(
           state(),
-          pos_integer(),
-          pos_integer(),
+          {pos_integer(), pos_integer(), Protocol.text_inset()},
           MingaEditor.Frontend.Capabilities.t(),
           non_neg_integer()
         ) :: {:noreply, state()} | {:stop, :frontend_output_transport_failure, state()}
-  defp handle_ready(state, width, height, caps, protocol_version) do
+  defp handle_ready(state, {width, height, text_inset}, caps, protocol_version) do
     expected = Minga.Protocol.Opcodes.protocol_version()
 
     case protocol_version do
@@ -539,17 +542,25 @@ defmodule MingaEditor.Frontend.Manager do
           state
           | ready: true,
             terminal_size: {width, height},
+            text_inset: text_inset,
             capabilities: caps,
             foreground: nil,
             terminal_report: nil
         }
 
-        broadcast(new_state.subscribers, {:minga_input, {:ready, width, height}})
+        broadcast(new_state.subscribers, {:minga_input, {:ready, width, height, text_inset}})
         {:noreply, new_state}
 
       other ->
         reject_protocol_mismatch(state, expected, other)
     end
+  end
+
+  @spec resize(state(), pos_integer(), pos_integer(), Protocol.text_inset()) :: state()
+  defp resize(state, width, height, text_inset) do
+    new_state = %{state | terminal_size: {width, height}, text_inset: text_inset}
+    broadcast(new_state.subscribers, {:minga_input, {:resize, width, height, text_inset}})
+    new_state
   end
 
   @spec replay_connection_reports(pid(), state()) :: :ok

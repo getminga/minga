@@ -270,6 +270,7 @@ defmodule Minga.Test.Storyboard.Session do
         editor_opts ++
           Keyword.take(opts, [
             :capabilities,
+            :text_inset,
             :agent_provider_module,
             :editing_model,
             :keymap_server

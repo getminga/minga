@@ -169,7 +169,9 @@ defmodule MingaEditor.Mouse.HitTest do
     display_col = visible_col + viewport_left(window)
 
     first_line = display_map_scroll_top(fold_map, scroll_top)
-    text_width = content_text_width(buf, total_lines, content_w)
+
+    text_width =
+      Layout.text_width(state, window, content_w, buffer_gutter_width(buf, total_lines))
 
     params = %{
       local_row: local_row,
@@ -368,10 +370,6 @@ defmodule MingaEditor.Mouse.HitTest do
       if line_number_style == :none, do: 0, else: Viewport.gutter_width(total_lines)
     )
   end
-
-  @spec content_text_width(pid(), non_neg_integer(), pos_integer()) :: pos_integer()
-  defp content_text_width(buffer, total_lines, content_width),
-    do: max(content_width - buffer_gutter_width(buffer, total_lines), 1)
 
   @spec clamp_col_to_line(pid(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()
   def clamp_col_to_line(buffer, line, col) do
