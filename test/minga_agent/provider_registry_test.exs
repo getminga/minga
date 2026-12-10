@@ -171,6 +171,38 @@ defmodule MingaAgent.ProviderRegistryTest do
              ProviderRegistry.report_status(name, reporter2, {:ready, "after remove"})
   end
 
+  test "a provider that becomes unavailable is reported in Messages once per change", %{
+    registry: registry
+  } do
+    name = "Agy #{System.unique_integer([:positive])}"
+    warning = "Agent provider #{name} (agy) is unavailable: Install the agy CLI."
+
+    assert {:ok, reporter} =
+             ProviderRegistry.register_with_reporter(
+               registry,
+               spec(id: "agy", display_name: name)
+             )
+
+    report = fn availability ->
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert :ok = ProviderRegistry.report_status(registry, reporter, availability)
+      end)
+    end
+
+    missing = {:unavailable, :missing_binary, "Install the agy CLI."}
+
+    assert report.(missing) =~ warning
+    # A status refresh that repeats the same reason stays quiet.
+    refute report.(missing) =~ name
+    refute report.({:unavailable, :missing_binary, "Install the agy CLI again."}) =~ name
+
+    assert report.({:unavailable, :not_signed_in, "Run: agy login"}) =~
+             "Agent provider #{name} (agy) is unavailable: Run: agy login"
+
+    refute report.({:ready, "signed in"}) =~ name
+    assert report.(missing) =~ warning
+  end
+
   test "report_models stores dynamic models, broadcasts status change, and rejects invalid/stale inputs" do
     events = Module.concat(__MODULE__, "ModelEvents#{System.unique_integer([:positive])}")
     name = Module.concat(__MODULE__, "ModelReporter#{System.unique_integer([:positive])}")

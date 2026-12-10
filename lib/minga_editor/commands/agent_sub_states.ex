@@ -199,6 +199,15 @@ defmodule MingaEditor.Commands.AgentSubStates do
     end
   end
 
+  @doc "Refreshes an active model argument when an extension agent provider's status or models change."
+  @spec provider_choices_changed(state()) :: state()
+  def provider_choices_changed(state) do
+    case Conversations.session(state) do
+      session when is_pid(session) -> model_discovery_changed(state, session)
+      _no_session -> state
+    end
+  end
+
   @doc "Refreshes remote model arguments at an authoritative revision, invalidating older requests."
   @spec remote_discovery_changed(state(), pid(), pos_integer(), [String.t()]) :: state()
   def remote_discovery_changed(state, session, revision, ids) do
@@ -624,7 +633,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
        ) do
     completion =
       input
-      |> SlashCommand.model_completion_candidates(entries)
+      |> SlashCommand.model_completion_candidates(entries, session)
       |> slash_completion_state(input, line, col, previous)
       |> Map.merge(%{model_session: session, model_lookup: lookup, model_revision: revision})
 

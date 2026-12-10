@@ -1037,6 +1037,8 @@ end
 
 Registered external providers appear in `/model` under their own section with their display name and last reported readiness. Selecting a ready provider switches the idle session to that provider; selecting an unavailable provider (`{:unavailable, reason, remedy}`) shows the remedy message and leaves the current model unchanged. When your extension stops or is unloaded, Minga removes its provider from `/model` and stops any active provider processes owned by that extension.
 
+The list that appears while the user types `/model ` offers the same providers, filtered by display name or id, and inserts them as `agent:<id>` (or `agent:<id>/<model id>` for a reported model), so `/model agent:antigravity` switches to your provider just as choosing it in the chooser does. When your provider reports that it is unavailable, `*Messages*` and the Messages drawer show a warning with its display name and your remedy. Reporting the same reason again stays quiet, so you can report on every check; a new reason, or becoming unavailable again after being ready, warns again.
+
 To advertise individual models under your provider's section in `/model`, call `Minga.Extension.Providers.report_models/3` with the same `reporter` and a list of maps (`%{id: String.t(), name: String.t(), description: String.t() | nil}`):
 
 ```elixir

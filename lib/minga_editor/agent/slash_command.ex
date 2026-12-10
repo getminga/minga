@@ -18,8 +18,10 @@ defmodule MingaEditor.Agent.SlashCommand do
   alias MingaAgent.Session
   alias MingaAgent.SessionExport
   alias MingaAgent.Skills
+  alias MingaEditor.Agent.ConnectionAction
   alias MingaEditor.Agent.ConnectionSetup
   alias MingaEditor.Agent.ErrorWords
+  alias MingaEditor.Agent.ProviderChoices
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Remote.SessionClient
   alias Minga.Config
@@ -170,11 +172,18 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec cached_model_completions(state(), String.t()) :: [completion_candidate()]
   defp cached_model_completions(state, input) do
-    with session when is_pid(session) <- Conversations.session(state),
-         {:ok, entries, _token} <- cached_model_entries(session) do
-      model_completion_candidates(input, entries)
-    else
-      _unavailable -> []
+    case Conversations.session(state) do
+      session when is_pid(session) ->
+        entries =
+          case cached_model_entries(session) do
+            {:ok, entries, _token} -> entries
+            :unavailable -> []
+          end
+
+        model_completion_candidates(input, entries, session)
+
+      _no_session ->
+        []
     end
   end
 
@@ -216,6 +225,23 @@ defmodule MingaEditor.Agent.SlashCommand do
     entries
     |> filter_model_entries(model_argument_prefix(input))
     |> Enum.map(&model_completion_candidate/1)
+  end
+
+  @doc """
+  Filters prepared exact model routes, then the extension agent providers the Session can switch to, for the current model argument.
+
+  The providers come from `MingaEditor.Agent.ProviderChoices`, the same list the `/model` chooser shows.
+  """
+  @spec model_completion_candidates(String.t(), [model_entry()], pid()) ::
+          [completion_candidate()]
+  def model_completion_candidates(input, entries, session) do
+    prefix = model_argument_prefix(input)
+
+    model_completion_candidates(input, entries) ++
+      (session
+       |> ProviderChoices.list()
+       |> filter_provider_choices(prefix)
+       |> Enum.map(&provider_completion_candidate/1))
   end
 
   @spec known_command_name?(String.t()) :: boolean()
@@ -335,6 +361,50 @@ defmodule MingaEditor.Agent.SlashCommand do
         true -> {2, id}
       end
     end)
+  end
+
+  @spec filter_provider_choices([ProviderChoices.Choice.t()], String.t()) ::
+          [ProviderChoices.Choice.t()]
+  defp filter_provider_choices(choices, ""), do: choices
+
+  defp filter_provider_choices(choices, prefix) do
+    lower = String.downcase(prefix)
+
+    Enum.filter(choices, fn choice ->
+      choice
+      |> ProviderChoices.search_terms()
+      |> Enum.any?(&String.contains?(String.downcase(&1), lower))
+    end)
+  end
+
+  # An unavailable provider stays listed with the reason it gave, so the user knows what to fix.
+  @spec provider_completion_candidate(ProviderChoices.Choice.t()) :: completion_candidate()
+  defp provider_completion_candidate(%ProviderChoices.Choice{} = choice) do
+    label =
+      case choice.model_id do
+        nil -> "#{choice.label} · agent provider"
+        _model -> "#{choice.label} · #{choice.provider_name}"
+      end
+
+    %{
+      label: label,
+      insert: "model #{ProviderChoices.argument(choice)}",
+      description: provider_completion_description(choice)
+    }
+  end
+
+  @spec provider_completion_description(ProviderChoices.Choice.t()) :: String.t()
+  defp provider_completion_description(choice) do
+    state =
+      case choice.status.availability do
+        {:ready, label} -> "Ready: #{label}"
+        {:unavailable, _reason, remedy} -> "Unavailable: #{remedy}"
+        :unknown -> "Checking…"
+      end
+
+    [state, choice.model_description]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join("  ")
   end
 
   @spec model_completion_candidate(model_entry()) :: completion_candidate()
@@ -538,8 +608,22 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   defp do_model(state, model) do
     model = String.trim(model)
-    state = AgentCommands.set_model(state, model)
-    {:ok, state}
+
+    # The `/model ` list inserts an extension provider as `agent:<id>`; switch to it as the chooser does.
+    case ProviderChoices.find(Conversations.session(state), model) do
+      {:ok, choice} ->
+        {:ok, ConnectionAction.schedule_current(state, ProviderChoices.intent(choice))}
+
+      :unlisted ->
+        {:ok,
+         NoticeWorkflow.publish(
+           state,
+           "No agent provider is listed as #{model}. Type /model to see the ones you can switch to."
+         )}
+
+      :not_choice ->
+        {:ok, AgentCommands.set_model(state, model)}
+    end
   end
 
   @spec do_mcp(state()) :: state()
