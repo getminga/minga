@@ -315,9 +315,9 @@ struct TemporalOffscreenMetalTests {
         var frameState = FrameState(cols: cols, rows: count)
         frameState.lineSpacing = lineSpacing
         frameState.defaultBg = Self.frappeBg
-        frameState.gutterColors.fg = Self.frappeMuted
-        frameState.gutterColors.currentFg = 0xBA_BB_F1
-        frameState.gutterColors.foldFg = Self.frappeMuted
+        frameState.gutterColors.fgRGB = Self.frappeMuted
+        frameState.gutterColors.currentFgRGB = 0xBA_BB_F1
+        frameState.gutterColors.foldFgRGB = Self.frappeMuted
         let content = try GUIWindowContent(
             windowId: 1, fullRefresh: true, cursorRow: cursorRow, cursorCol: 0, cursorShape: .beam,
             scrollLeft: 0, rows: rows, selection: selection, searchMatches: [], diagnosticUnderlines: [],
@@ -725,10 +725,10 @@ struct TemporalOffscreenMetalTests {
         let width = Int(ceil(Float(cols) * cellW)), height = Int(ceil(Float(rows) * cellH))
         var frameState = FrameState(cols: cols, rows: rows)
         frameState.defaultBg = Self.frappeBg
-        frameState.gutterColors.fg = Self.frappeMuted
-        frameState.gutterColors.currentFg = 0xBA_BB_F1
-        frameState.gutterColors.foldFg = Self.frappeMuted
-        frameState.gutterColors.errorFg = 0xE7_82_84
+        frameState.gutterColors.fgRGB = Self.frappeMuted
+        frameState.gutterColors.currentFgRGB = 0xBA_BB_F1
+        frameState.gutterColors.foldFgRGB = Self.frappeMuted
+        frameState.gutterColors.errorFgRGB = 0xE7_82_84
         var metadata = EditorSnapshotMetadata()
         metadata.textPresentations = [1: 1]
         let snapshot: CommittedEditorSnapshot
@@ -1336,7 +1336,7 @@ struct TemporalOffscreenMetalTests {
         let height = Int(Float(visibleRows) * cellH)
         var fs = FrameState(cols: cols, rows: visibleRows)
         fs.defaultBg = Self.neutral
-        fs.gutterColors.fg = 0xBBBBBB
+        fs.gutterColors.fgRGB = 0xBBBBBB
         fs.totalLineCount = totalRows
 
         func geometry(_ top: UInt32) -> GUIPaneGeometry {
@@ -1894,7 +1894,7 @@ struct TemporalOffscreenMetalTests {
 
         let markX = width - 5
         let background = Self.expectedColor(Self.neutral)
-        let errorInk = Self.expectedColor(frameState.gutterColors.errorFg)
+        let errorInk = Self.expectedColor(frameState.gutterColors.errorFgRGB)
         #expect(image.pixel(x: markX, y: 1).rgbDistanceSquared(to: errorInk) < 0.05, "no error mark at the top")
         // The track holds height / 2 marks; line 90 of 100 takes the mark 90% of the way down them.
         let markHeight = Int(EditorScrollTrack.overviewMarkHeight)
@@ -2221,7 +2221,7 @@ struct TemporalOffscreenMetalTests {
                 frameState.defaultBg = Self.neutral
                 frameState.totalLineCount = UInt32(rowCount)
                 frameState.lineSpacing = spacing
-                frameState.gutterColors.fg = 0xFFFFFF
+                frameState.gutterColors.fgRGB = 0xFFFFFF
                 let theme = ThemeColors()
                 theme.editorFgRGB = 0xFFFFFF
                 let numbers = self.gutter(windowId: 1, cols: cols, rows: rowCount)

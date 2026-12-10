@@ -536,7 +536,7 @@ enum PreviewRegistry {
         dispatcher.frameState.cursorlineRow = cursorlineRow
         dispatcher.frameState.cursorlineBg = cursorlineBg
         dispatcher.frameState.totalLineCount = totalLineCount
-        dispatcher.frameState.scrollIndicatorColor = scrollIndicatorColor
+        dispatcher.frameState.scrollIndicatorRGB = scrollIndicatorColor
 
         PreviewFixtures.applyPreviewTheme(to: dispatcher.guiState.themeColors)
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))

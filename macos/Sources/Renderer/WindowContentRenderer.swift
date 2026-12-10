@@ -73,7 +73,12 @@ package final class WindowContentRenderer {
 
     /// Default foreground color (24-bit RGB) for text between spans.
     /// Updated from theme's editor_fg color slot each frame.
-    package var defaultFgRGB: UInt32 = 0xBBC2CF
+    var defaultFgRGB: UInt32 = 0xBBC2CF
+
+    package var defaultForegroundRGB: UInt32 {
+        get { defaultFgRGB }
+        set { defaultFgRGB = newValue }
+    }
 
     /// Small cache for repeated syntax color conversions.
     private var nsColorCache: [UInt32: NSColor] = [:]

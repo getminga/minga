@@ -13,28 +13,60 @@ import MingaProtocol
 
 /// Gutter theme colors grouped for cleaner dispatch and rendering.
 package struct GutterThemeColors {
-    package var fg: UInt32 = 0x555555
-    package var currentFg: UInt32 = 0xBBC2CF
-    package var errorFg: UInt32 = 0xFF6C6B
-    package var warningFg: UInt32 = 0xECBE7B
-    package var infoFg: UInt32 = 0x51AFEF
-    package var hintFg: UInt32 = 0x555555
-    package var foldFg: UInt32 = 0x555555
-    package var gitAddedFg: UInt32 = 0x98BE65
-    package var gitModifiedFg: UInt32 = 0x51AFEF
-    package var gitDeletedFg: UInt32 = 0xFF6C6B
+    var fg: UInt32 = 0x555555
+    var currentFg: UInt32 = 0xBBC2CF
+    var errorFg: UInt32 = 0xFF6C6B
+    var warningFg: UInt32 = 0xECBE7B
+    var infoFg: UInt32 = 0x51AFEF
+    var hintFg: UInt32 = 0x555555
+    var foldFg: UInt32 = 0x555555
+    var gitAddedFg: UInt32 = 0x98BE65
+    var gitModifiedFg: UInt32 = 0x51AFEF
+    var gitDeletedFg: UInt32 = 0xFF6C6B
 
-    package init(
-        fg: UInt32 = 0x555555,
-        currentFg: UInt32 = 0xBBC2CF,
-        errorFg: UInt32 = 0xFF6C6B,
-        warningFg: UInt32 = 0xECBE7B,
-        infoFg: UInt32 = 0x51AFEF,
-        hintFg: UInt32 = 0x555555,
-        foldFg: UInt32 = 0x555555,
-        gitAddedFg: UInt32 = 0x98BE65,
-        gitModifiedFg: UInt32 = 0x51AFEF,
-        gitDeletedFg: UInt32 = 0xFF6C6B
+    package init() {}
+
+    package var fgRGB: UInt32 {
+        get { fg }
+        set { fg = newValue }
+    }
+
+    package var currentFgRGB: UInt32 {
+        get { currentFg }
+        set { currentFg = newValue }
+    }
+
+    package var errorFgRGB: UInt32 {
+        get { errorFg }
+        set { errorFg = newValue }
+    }
+
+    package var foldFgRGB: UInt32 {
+        get { foldFg }
+        set { foldFg = newValue }
+    }
+
+    package var gitAddedFgRGB: UInt32 {
+        get { gitAddedFg }
+        set { gitAddedFg = newValue }
+    }
+
+    package var gitDeletedFgRGB: UInt32 {
+        get { gitDeletedFg }
+        set { gitDeletedFg = newValue }
+    }
+
+    init(
+        fg: UInt32,
+        currentFg: UInt32,
+        errorFg: UInt32,
+        warningFg: UInt32,
+        infoFg: UInt32,
+        hintFg: UInt32,
+        foldFg: UInt32,
+        gitAddedFg: UInt32,
+        gitModifiedFg: UInt32,
+        gitDeletedFg: UInt32
     ) {
         self.fg = fg
         self.currentFg = currentFg
@@ -75,7 +107,12 @@ package struct FrameState {
 
     // Scroll indicator chrome. Viewport geometry belongs to PresentedWindowSurface.
     package var totalLineCount: UInt32 = 0
-    package var scrollIndicatorColor: UInt32 = 0x555555
+    var scrollIndicatorColor: UInt32 = 0x555555
+
+    package var scrollIndicatorRGB: UInt32 {
+        get { scrollIndicatorColor }
+        set { scrollIndicatorColor = newValue }
+    }
 
     // Line spacing multiplier (from gui_line_spacing opcode).
     package var lineSpacing: Float = 1.0
