@@ -37,7 +37,6 @@ Everything the wire proofs take on trust is in `aeneas/lean/MingaProofs/Wire/Fun
 - **Two derived `==` impls are axioms with no stated property**: `PartialEq` for `Command` and for `hand::gui_config_state::OptionValue`. Their Lean does not elaborate (`wire.charon` says why), no decoder calls them, and the audit would fail any theorem that depended on one.
 - **`outbound/` is not translated.** It holds the frontend-to-BEAM encoders. The crate has no decoder for those messages, so there is nothing to decode or round-trip, and translating `GuiAction::encode` alone needs more than 12 GB. The golden fixtures check its encoders against the BEAM's own decoder.
 - **Formatting impls (`Debug`, `Display`, `Error`) are left out.** No decoder calls them and Aeneas has no model of `core::fmt`.
-- **One rename after translation.** Aeneas names a Lean parameter after the Rust one, and a parameter named like a module of the crate (`framing: Framing` in the module `framing`) hides that module, so the file does not build. `aeneas/unshadow.py` renames such a parameter to `<name>_` inside its one definition and changes nothing else. Renaming the Rust parameter would remove the need for it.
 
 ### Limits of the encode-then-decode theorems
 

@@ -106,7 +106,6 @@ translate_wire() {
   (cd "$here/../minga-wire" && "$aeneas_dir/charon" cargo --preset=aeneas "${args[@]}" --dest-file "$scratch/wire.llbc")
   rm -f "$lean_dir/$wire_generated"/{Types,Funs,TypesExternal_Template,FunsExternal_Template}.lean
   "$aeneas_dir/aeneas" -backend lean -dest "$lean_dir" -subdir "$wire_generated" -split-files -no-progress-bar "$scratch/wire.llbc"
-  python3 "$here/aeneas/unshadow.py" "$lean_dir/$wire_generated/Funs.lean"
   rm -rf "$scratch"
 }
 
