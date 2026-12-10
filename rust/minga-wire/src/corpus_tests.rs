@@ -179,3 +179,33 @@ fn every_generated_command_in_a_real_session_decodes_whole_and_encodes_to_the_sa
         decoded.len()
     );
 }
+
+/// The three row opcodes are the hot path; the corpus has to keep carrying them, and every one decodes whole.
+#[test]
+fn every_row_command_in_a_real_session_decodes_whole() {
+    use crate::generated::opcodes::{
+        GUI_WINDOW_CONTENT, GUI_WINDOW_ROWS_DELTA, GUI_WINDOW_VIEWPORT_DELTA,
+    };
+    let row_opcodes = [
+        GUI_WINDOW_CONTENT,
+        GUI_WINDOW_VIEWPORT_DELTA,
+        GUI_WINDOW_ROWS_DELTA,
+    ];
+    let mut seen = BTreeSet::new();
+    for packet in corpus_packets() {
+        for span in split(&packet) {
+            if row_opcodes.contains(&span.opcode) {
+                match decode_command(&packet.bytes, span.start) {
+                    Ok((_, end)) => assert_eq!(end, span.end, "{}", packet.label),
+                    Err(e) => panic!("{}: {e}", packet.label),
+                }
+                seen.insert(span.opcode);
+            }
+        }
+    }
+    assert_eq!(
+        seen.len(),
+        row_opcodes.len(),
+        "the corpus no longer has every row opcode: {seen:?}"
+    );
+}

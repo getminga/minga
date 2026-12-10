@@ -11,3 +11,8 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+# A plain `main` with `std::time::Instant`, so the bench adds no dependency.
+[[bench]]
+name = "keyframe_decode"
+harness = false
