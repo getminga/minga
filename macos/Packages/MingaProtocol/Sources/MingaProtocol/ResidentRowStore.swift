@@ -788,6 +788,8 @@ public struct ResidentSemanticStore: Sendable {
         collectCrossingDiagnosticStarts(root, spliceStart: start, into: &crossing)
         for diagnosticStart in crossing {
             let transformed = diagnosticValues(root, at: diagnosticStart).map { diagnostic -> GUIResidentDiagnostic in
+                // A diagnostic on a crossing row that ends before the splice keeps its range.
+                if Int(diagnostic.endRow) < start { return diagnostic }
                 let end: Int
                 if deleted == 0 || Int(diagnostic.endRow) >= deleteEnd {
                     end = Int(diagnostic.endRow) + delta
