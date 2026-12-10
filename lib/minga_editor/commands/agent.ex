@@ -249,14 +249,17 @@ defmodule MingaEditor.Commands.Agent do
     )
   end
 
-  # The text a send, queue or steer key takes: what no earlier press has already
-  # taken while its queue is answered (`DraftWorkflow.pressed/1`).
-  @spec pressed_text(state()) :: String.t()
-  defp pressed_text(%{workspace: %{agent_ui: %UIState{panel: %Panel{prompt_buffer: pid}} = ui}})
-       when is_pid(pid),
-       do: ui |> DraftWorkflow.pressed() |> elem(0)
+  @doc """
+  The text a send, queue or steer key takes: what no earlier press has already taken while its queue is answered (`DraftWorkflow.pressed/1`).
 
-  defp pressed_text(state), do: PromptBuffer.prompt_text(state.workspace.agent_ui.panel)
+  A caller that must judge what a send would run, such as the MCP command gate, reads this rather than the whole composer.
+  """
+  @spec pressed_text(state()) :: String.t()
+  def pressed_text(%{workspace: %{agent_ui: %UIState{panel: %Panel{prompt_buffer: pid}} = ui}})
+      when is_pid(pid),
+      do: ui |> DraftWorkflow.pressed() |> elem(0)
+
+  def pressed_text(state), do: PromptBuffer.prompt_text(state.workspace.agent_ui.panel)
 
   @spec submit_prompt(state(), Panel.t(), boolean(), pid() | nil) :: state()
   defp submit_prompt(state, _panel, true, _session), do: state

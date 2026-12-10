@@ -207,7 +207,7 @@ defmodule MingaEditor.MCP.SessionsTest do
       ro_names = Enum.map(ro_tools, & &1["name"])
 
       assert Enum.sort(ro_names) ==
-               ~w(get_context get_messages list_diagnostics open_location read_buffer)
+               ~w(get_context get_messages list_diagnostics open_location read_buffer read_screen run_command)
 
       refute "start_session" in ro_names
 
@@ -239,7 +239,7 @@ defmodule MingaEditor.MCP.SessionsTest do
 
       assert Enum.sort(sess_names) ==
                Enum.sort(
-                 ~w(get_context get_messages list_diagnostics open_location read_buffer) ++
+                 ~w(get_context get_messages list_diagnostics open_location read_buffer read_screen run_command) ++
                    expected_session_tools
                )
 

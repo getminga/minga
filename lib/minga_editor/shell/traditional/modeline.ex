@@ -95,7 +95,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:keymap_server) => Minga.Keymap.server(),
           optional(:key_hints?) => boolean(),
           optional(:commands_key?) => boolean(),
-          optional(:mcp_mode) => :read_only | :sessions | nil
+          optional(:mcp_mode) => :read_only | :sessions | nil,
+          optional(:mcp_control?) => boolean()
         }
 
   @type render_segment :: ModelineSegment.render_segment()
@@ -152,7 +153,11 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     {left_names, right_names} =
       modeline_segments_table |> configured_segment_names() |> place_queue_name(data)
 
-    left = render_side(left_names, ctx, modeline_segments_table)
+    left =
+      left_names
+      |> render_side(ctx, modeline_segments_table)
+      |> ensure_mcp_control(left_names ++ right_names, ctx)
+
     right = render_side(right_names, ctx, modeline_segments_table)
 
     inspection_key =
@@ -1007,7 +1012,29 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   defp indent_segment(_ctx), do: []
 
+  # Outside control is a safety fact, not a preference: it shows even when a config leaves `:mcp` out of the
+  # modeline, and it never drops when the window narrows (docs/design/surfaces.md, Modeline).
+  @spec ensure_mcp_control([Segment.t()], [atom()], context()) :: [Segment.t()]
+  defp ensure_mcp_control(left, names, %{data: %{mcp_control?: true}} = ctx) do
+    if :mcp in names, do: left, else: left ++ mcp_segment(ctx)
+  end
+
+  defp ensure_mcp_control(left, _names, _ctx), do: left
+
   @spec mcp_segment(context()) :: [Segment.t()]
+  defp mcp_segment(%{data: %{mcp_control?: true}} = ctx) do
+    [
+      %Segment{
+        id: :mcp,
+        text: "MCP control",
+        fg: Theme.role_color(ctx.theme, :warning),
+        bg: ctx.bar_bg,
+        drop: @never,
+        label: "An outside tool can run commands in Minga · :mcp-stop to stop"
+      }
+    ]
+  end
+
   defp mcp_segment(ctx) do
     case Map.get(ctx.data, :mcp_mode) do
       :read_only ->

@@ -449,7 +449,8 @@ defmodule MingaEditor.StatusBar.Data do
       remote_upgrade_required: remote_upgrade_required(state),
       keymap_server: keymap_server(state),
       key_hints?: key_hints?(state),
-      mcp_mode: mcp_mode(state)
+      mcp_mode: mcp_mode(state),
+      mcp_control?: mcp_control?(state)
     }
   end
 
@@ -1104,7 +1105,8 @@ defmodule MingaEditor.StatusBar.Data do
       keymap_server: common.keymap_server,
       key_hints?: common.key_hints?,
       commands_key?: common.commands_key?,
-      mcp_mode: common.mcp_mode
+      mcp_mode: common.mcp_mode,
+      mcp_control?: common.mcp_control?
     }
   end
 
@@ -1141,6 +1143,11 @@ defmodule MingaEditor.StatusBar.Data do
   defp mcp_mode(%EditorState{session: session}), do: EditorSessionState.mcp_mode(session)
   defp mcp_mode(%{mcp_mode: mode}) when mode in [:read_only, :sessions], do: mode
   defp mcp_mode(_state), do: nil
+
+  @spec mcp_control?(EditorState.t() | map()) :: boolean()
+  defp mcp_control?(%EditorState{} = state), do: MingaEditor.MCP.Control.active?(state)
+  defp mcp_control?(%{mcp_control?: active?}) when is_boolean(active?), do: active?
+  defp mcp_control?(_state), do: false
 
   @spec background_subagent_summary(EditorState.t() | map()) :: %{
           count: non_neg_integer(),

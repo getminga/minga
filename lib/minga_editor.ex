@@ -662,6 +662,28 @@ defmodule MingaEditor do
     {:reply, ControlSessions.list_sessions(state, owner_filter), state}
   end
 
+  # Message bodies only while outside control is active: in plain :read_only or :sessions mode the screen shows
+  # chrome, never the composer draft, transcript, notification bodies or queued text.
+  def handle_call({:mcp_read_screen, transcript_limit}, _from, state) do
+    screen =
+      MingaEditor.Control.Screen.read(state,
+        transcript_limit: transcript_limit,
+        bodies: MingaEditor.MCP.Control.active?(state)
+      )
+
+    {:reply, {:ok, screen}, state}
+  end
+
+  def handle_call({:mcp_run_command, command, transcript_limit}, {caller, _}, state)
+      when node(caller) == node() do
+    {reply, next} = MingaEditor.MCP.Control.run_command(state, command, transcript_limit)
+    {:reply, reply, next}
+  end
+
+  # Only the generation's own MCP server, on this node, may run commands.
+  def handle_call({:mcp_run_command, _command, _transcript_limit}, _from, state),
+    do: {:reply, {:error, :not_available}, state}
+
   def handle_call(
         {:mcp_open_location, scope_id, canonical_path, line, column, wait_for, require_presented},
         {caller_pid, _tag},
