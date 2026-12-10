@@ -1850,6 +1850,9 @@ final class CoreTextMetalRenderer {
         }
         let cursorSurface = resolvedCursor?.windowId.flatMap { id in surfaces.first { $0.windowId == id } }
         let caretTransform = cursorSurface?.windowId == 65534 ? promptTransform : nil
+        // The composer is drawn without the editor's gutter spacing, so its caret must not be clipped to that spacing either.
+        let caretGutterLeftMarginPx = caretTransform == nil ? gutterLeftMarginPx : 0
+        let caretGutterPaddingPx = caretTransform == nil ? gutterPaddingPx : 0
         rebaseCursorAnimation(scrollX: Float(cursorSurface?.content.scrollLeft ?? 0) * cellW * scale, windowId: resolvedCursor?.windowId)
         let presentedCellSize = CGSize(width: CGFloat(cellW), height: CGFloat(displayCellH))
         let presentedCaret = resolvedCursor.flatMap { cursor -> CGRect? in
@@ -1893,8 +1896,8 @@ final class CoreTextMetalRenderer {
                     frameCols: frameState.cols,
                     cellW: cellW,
                     scale: scale,
-                    gutterLeftMarginPx: gutterLeftMarginPx,
-                    gutterPaddingPx: gutterPaddingPx,
+                    gutterLeftMarginPx: caretGutterLeftMarginPx,
+                    gutterPaddingPx: caretGutterPaddingPx,
                     viewportWidth: Float(sourceClipExtentPx.width)
                 )
             }
@@ -2077,8 +2080,8 @@ final class CoreTextMetalRenderer {
                     frameCols: frameState.cols,
                     cellW: cellW,
                     scale: scale,
-                    gutterLeftMarginPx: gutterLeftMarginPx,
-                    gutterPaddingPx: gutterPaddingPx,
+                    gutterLeftMarginPx: caretGutterLeftMarginPx,
+                    gutterPaddingPx: caretGutterPaddingPx,
                     viewportWidth: Float(sourceClipExtentPx.width)
                 )
             }
