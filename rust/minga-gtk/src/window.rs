@@ -1,6 +1,6 @@
 //! The application window and its frame (docs/design/linux.md, "The window frame"; the `Linux_WindowFrame` board).
 //!
-//! The window holds a placeholder until the first surface lands. Its frame follows [`Frame`]: on a desktop that leaves the frame to the app, a header bar with the `minga` wordmark at the leading edge, the file title centred on the window (empty while there is none) and the window buttons the desktop's button layout asks for; elsewhere no title bar, so KWin or the tiling window manager draws the frame and shows the window title. The header bar never holds buttons, tabs or a menu of Minga's.
+//! The shell sets its content with [`MingaWindow::set_content`]. Its frame follows [`Frame`]: on a desktop that leaves the frame to the app, a header bar with the `minga` wordmark at the leading edge, the file title centred on the window (empty while there is none) and the window buttons the desktop's button layout asks for; elsewhere no title bar, so KWin or the tiling window manager draws the frame and shows the window title. The header bar never holds buttons, tabs or a menu of Minga's.
 
 use gtk::prelude::*;
 
@@ -58,6 +58,17 @@ impl MingaWindow {
 
     pub fn present(&self) {
         self.window.present();
+    }
+
+    /// Replaces the window's content.
+    pub fn set_content(&self, content: &gtk::Widget) {
+        content.add_css_class("minga-content");
+        self.window.set_child(Some(content));
+    }
+
+    /// The GTK window, for the shell's controllers and signals.
+    pub fn widget(&self) -> &gtk::ApplicationWindow {
+        &self.window
     }
 }
 

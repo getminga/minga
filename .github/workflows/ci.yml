@@ -61,6 +61,9 @@ jobs:
               ".github/docker/gtk4-ci/**", "go/gtk4/**", "go/internal/**", "go/go.*", "bin/**", "Makefile", "zig/**",
               "lib/**", "mix/**", "generated/**", "config/**", "sdk/lib/declarations/**",
               "scripts/dev_profile.py", "scripts/smoke-gtk4-source",
+              # The Rust GTK app's end-to-end smoke builds these crates and runs them against the BEAM.
+              "rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/.cargo/**",
+              "rust/minga-wire/**", "rust/minga-model/**", "rust/minga-gtk/**", "scripts/smoke-rust-gtk",
           ]
 
           # Swift correctness and protocol integration: native sources plus every BEAM input they build or replay (protocol codegen, GUI encoders, render model, native IPC, renderer recovery, conformance corpus).
@@ -280,13 +283,22 @@ jobs:
           def required(patterns):
               return changed is None or affected(changed, patterns)
 
+          # Generator files that write only Rust output, which the Swift and GTK jobs skip even though "mix/**" selects them. Add a file here only if it cannot change what the Swift and GTK jobs build. The Xcode build still loads rust.ex through mix protocol.gen, but elixir-conformance runs mix codegen first, so a broken generator fails there.
+          RUST_ONLY_GENERATORS = ["mix/protocol_generator/rust.ex"]
+
+          def required_without_rust_generators(patterns):
+              if changed is None:
+                  return True
+              paths = [path for path in changed if not any(fnmatch.fnmatchcase(path, generator) for generator in RUST_ONLY_GENERATORS)]
+              return affected(paths, patterns)
+
           # Re-enable the dedicated Swift benchmarks after the Spine migration (#4027).
           swift_performance_enabled = False
           recovery = required(RECOVERY)
           decisions = {
               "full_suite": changed is None,
-              "swift": recovery or required(SWIFT),
-              "gtk": required(GTK),
+              "swift": recovery or required_without_rust_generators(SWIFT),
+              "gtk": required_without_rust_generators(GTK),
               "swift_performance": swift_performance_enabled and required(SWIFT_PERFORMANCE),
               "recovery": recovery,
               "release": event != "schedule" and required(RELEASE),
@@ -839,6 +851,20 @@ jobs:
           CGO_CFLAGS: -O0 -g0
       - run: mix compile --warnings-as-errors
       - run: bash scripts/smoke-gtk4-source
+      # The Rust GTK app (rust/minga-gtk) against the same BEAM, drawn with Cairo under Xvfb, so no GPU is needed.
+      - name: Install the pinned Rust toolchain
+        working-directory: rust
+        run: |
+          if ! command -v curl > /dev/null; then apt-get update && apt-get install --yes --no-install-recommends curl ca-certificates; fi
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          "$HOME/.cargo/bin/rustup" toolchain install
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build the Rust GTK app
+        working-directory: rust
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo build --locked -p minga-gtk
+      - run: bash scripts/smoke-rust-gtk
 
   swift-tests:
     name: Swift (macOS worker)

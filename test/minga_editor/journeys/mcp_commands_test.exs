@@ -449,7 +449,7 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
 
     assert {:ok, _reply} = run(ctx, "queue_edit")
 
-    wait_until(ctx, fn _state -> prompt(ctx) == "later" end,
+    wait_until(ctx, fn _state -> prompt_is?(ctx, "later") end,
       message: "expected queue_edit to bring the input back into the composer"
     )
 
@@ -586,6 +586,15 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
   end
 
   defp prompt(ctx), do: PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui)
+
+  # Handling a recall result, the editor installs a new composer buffer and stops the old one.
+  # This read runs outside the editor, so it can land on the old pid after the swap; treat that as
+  # "not yet" and let the next handled message re-check.
+  defp prompt_is?(ctx, text) do
+    prompt(ctx) == text
+  catch
+    :exit, {reason, _call} when reason in [:noproc, :normal, :shutdown] -> false
+  end
 
   defp user_messages(session) do
     for {:user, text} <- Session.messages(session), do: text

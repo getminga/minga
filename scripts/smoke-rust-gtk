@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# End-to-end check of the Rust GTK frontend (rust/minga-gtk): a real BEAM starts the app as its frontend under a headless X server, and the test opens a file, types plain and input-method text, saves, quits, and compares the file on disk.
+# GTK draws with Cairo and is kept off GL and Vulkan, so this needs no GPU.
+# Usage: scripts/smoke-rust-gtk [path to minga-gtk], default rust/target/debug/minga-gtk (build it with `cargo build --locked -p minga-gtk` in rust/).
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+profile_launcher=$root/scripts/dev_profile.py
+renderer=$(realpath "${1:-$root/rust/target/debug/minga-gtk}")
+if [[ ! -x "$renderer" ]]; then
+  echo "smoke-rust-gtk: no minga-gtk binary at $renderer; build it with 'cargo build --locked -p minga-gtk' in rust/" >&2
+  exit 1
+fi
+
+profile=$(mktemp -d)
+trap 'rm -rf -- "$profile"' EXIT
+export TMPDIR="$profile"
+export MINGA_GTK_RENDERER="$renderer" GDK_BACKEND=x11 GSK_RENDERER=cairo GDK_DISABLE=gl,vulkan MINGA_SKIP_NATIVE_LAUNCH_BUILD=1
+# The simple input method is built into GTK, so Ctrl+Shift+U composes text the same way on every machine.
+export GTK_IM_MODULE=gtk-im-context-simple
+unset WAYLAND_DISPLAY
+cd "$profile"
+printf 'original\n' > 'review draft.txt'
+
+if ! timeout 120 xvfb-run -a dbus-run-session -- bash -euo pipefail -c '
+  python3 "$1" fresh minga --safe --editor "$PWD/review draft.txt" > editor.log 2>&1 &
+  editor=$!
+  trap "kill $editor 2>/dev/null || true" EXIT
+  # The BEAM sets the title from the first frame, so a titled window has a live connection.
+  until window=$(xdotool search --onlyvisible --name "review draft[.]txt" | head -n 1); do
+    kill -0 "$editor"
+    sleep 0.05
+  done
+  # The window must belong to the Rust binary, not a Go renderer the launcher found instead.
+  ran=$(readlink "/proc/$(xdotool getwindowpid "$window")/exe")
+  if [ "$ran" != "$2" ]; then
+    echo "smoke-rust-gtk: the window belongs to $ran, not $2" >&2
+    exit 1
+  fi
+  xdotool windowfocus --sync "$window"
+  xdotool key --clearmodifiers i
+  # An input method composition: U+732B arrives as one text_commit, not as keys.
+  xdotool key --clearmodifiers ctrl+shift+u
+  xdotool type 732b
+  xdotool key Return
+  xdotool type " GTK smoke "
+  xdotool key Escape colon w q Return
+  wait "$editor"
+' bash "$profile_launcher" "$renderer"; then
+  if [[ -f editor.log ]]; then cat editor.log >&2; fi
+  od -An -c 'review draft.txt' >&2 || true
+  exit 1
+fi
+printf '猫 GTK smoke original\n' | cmp - 'review draft.txt'
+echo 'The Rust GTK app opened a file, took typed and composed text, saved it, and quit.'

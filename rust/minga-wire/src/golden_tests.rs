@@ -13,7 +13,7 @@ use crate::test_support::Json;
 mod spec;
 
 /// Fixtures whose decoder is not written yet, or does not yet read the whole command, by fixture name, from `manifest.json` and `beam_to_frontend.json`. They must fail; the test fails when one starts passing, so the ticket that lands a decoder adds its arm to `hand_golden` and removes its fixtures from this list.
-const NOT_DECODED_YET: &[&str] = &[
+pub(crate) const NOT_DECODED_YET: &[&str] = &[
     // BEGIN NOT_DECODED_YET
     // END NOT_DECODED_YET
 ];
@@ -116,6 +116,35 @@ fn encode_outbound(fixture: &Json) -> Option<Vec<u8>> {
     crate::outbound::golden::encode_fixture(fixture)
 }
 
+/// Every fixture in `beam_to_frontend.json` except the ones `NOT_DECODED_YET` lists. The decoders' own tests (cut, corrupted and hand-built input) read the fixtures through this, so a PR that changes a BEAM encoder, regenerates the fixtures and lists the ones the Rust decoder cannot read yet does not fail those tests while the decoder catches up in a later PR.
+pub(crate) fn decoded_inbound_fixtures() -> Vec<Json> {
+    without_listed(inbound_fixtures(), NOT_DECODED_YET)
+}
+
+/// Every fixture in `beam_to_frontend.json`.
+fn inbound_fixtures() -> Vec<Json> {
+    let path = crate::test_support::repo_root()
+        .join("test/fixtures/protocol_golden/beam_to_frontend.json");
+    let text = std::fs::read_to_string(&path).expect("read beam_to_frontend.json");
+    crate::test_support::parse_json(&text)
+        .expect("parse beam_to_frontend.json")
+        .as_array()
+        .expect("a list of fixtures")
+        .to_vec()
+}
+
+/// `fixtures` without the ones whose name is in `listed`.
+fn without_listed(fixtures: Vec<Json>, listed: &[&str]) -> Vec<Json> {
+    fixtures
+        .into_iter()
+        .filter(|f| {
+            f.get("name")
+                .and_then(Json::as_str)
+                .is_none_or(|name| !listed.contains(&name))
+        })
+        .collect()
+}
+
 /// `beam_to_frontend` opcodes the BEAM never sends, so they have no fixture by design: `gui_cursorline` (0x7A), as in `@never_sent` in `test/minga/protocol/golden_messages_test.exs`.
 const NEVER_SENT: &[u8] = &[crate::generated::opcodes::GUI_CURSORLINE];
 
@@ -142,14 +171,7 @@ fn opcodes_without_a_compared_fixture(fixtures: &[Json], not_decoded_yet: &[&str
 /// Every `beam_to_frontend` opcode the crate decodes, except the ones the BEAM never sends, has a fixture that is compared with its decoded value.
 #[test]
 fn every_beam_to_frontend_opcode_has_a_compared_fixture() {
-    let path = crate::test_support::repo_root()
-        .join("test/fixtures/protocol_golden/beam_to_frontend.json");
-    let text = std::fs::read_to_string(&path).expect("read beam_to_frontend.json");
-    let fixtures = crate::test_support::parse_json(&text)
-        .expect("parse beam_to_frontend.json")
-        .as_array()
-        .expect("a list of fixtures")
-        .to_vec();
+    let fixtures = inbound_fixtures();
     let missing = opcodes_without_a_compared_fixture(&fixtures, NOT_DECODED_YET);
     let unexpected: Vec<u8> = missing
         .iter()
@@ -169,4 +191,18 @@ fn every_beam_to_frontend_opcode_has_a_compared_fixture() {
         stale.is_empty(),
         "opcodes now compared, remove them from NO_COMPARED_FIXTURE_YET: {stale:#04x?}"
     );
+}
+
+/// A fixture the list names is left out and one it does not name is kept, so a decoder test never sees a fixture listed as not decoded yet.
+#[test]
+fn listed_fixtures_are_left_out_of_the_decoded_fixtures() {
+    let fixture = |name: &str| Json::Object(vec![("name".into(), Json::String(name.into()))]);
+    let kept = without_listed(
+        vec![
+            fixture("gui_agent_chat.listed"),
+            fixture("gui_agent_chat.kept"),
+        ],
+        &["gui_agent_chat.listed"],
+    );
+    assert_eq!(kept, vec![fixture("gui_agent_chat.kept")]);
 }
