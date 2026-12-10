@@ -115,6 +115,22 @@ impl ApplicationQuitDecision {
     }
 }
 
+/// The evidence boundary a native result was observed at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvidenceBoundary {
+    None,
+    MetalDrawableCompleted,
+}
+
+impl EvidenceBoundary {
+    fn byte(self) -> u8 {
+        match self {
+            EvidenceBoundary::None => 0,
+            EvidenceBoundary::MetalDrawableCompleted => 1,
+        }
+    }
+}
+
 /// How a native operation ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeOutcome {
@@ -147,7 +163,7 @@ pub struct OperationNativeResult {
     pub window_id: u16,
     pub outcome: NativeOutcome,
     pub focus_ready: bool,
-    pub boundary: u8,
+    pub boundary: EvidenceBoundary,
     pub application_revision: u32,
     pub last_token: u64,
     pub last_generation: u32,
@@ -166,7 +182,7 @@ impl OperationNativeResult {
         write_u16(out, self.window_id);
         out.push(self.outcome.byte());
         push_flag(out, self.focus_ready);
-        out.push(self.boundary);
+        out.push(self.boundary.byte());
         write_u32(out, self.application_revision);
         write_u64(out, self.last_token);
         write_u32(out, self.last_generation);

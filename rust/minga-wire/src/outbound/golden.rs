@@ -290,7 +290,11 @@ fn build(fixture: &Json) -> Option<Outbound> {
                 other => panic!("unknown native Outcome {other}"),
             },
             focus_ready: flag(v, "FocusReady"),
-            boundary: u8_of(v, "Boundary"),
+            boundary: match uint(v, "Boundary") {
+                0 => EvidenceBoundary::None,
+                1 => EvidenceBoundary::MetalDrawableCompleted,
+                other => panic!("unknown Boundary {other}"),
+            },
             application_revision: u32_of(v, "ApplicationRevision"),
             last_token: uint(v, "LastToken"),
             last_generation: u32_of(v, "LastGeneration"),
