@@ -306,7 +306,8 @@ defmodule Mix.Tasks.Dialyzer.Incremental do
   defp report(:ok, text), do: Mix.shell().info(text)
   defp report(:warn, text), do: Mix.shell().error(text)
 
-  # `may_reclaim?` lets the second attempt run once after a stale lock is removed, so a second stale lock cannot loop forever.
+  # `may_reclaim?` lets the second attempt run once after a stale lock is removed,
+  # so a second stale lock cannot loop forever.
   defp acquire_lock(lock_path, fun, may_reclaim?) do
     case File.open(lock_path, [:write, :exclusive]) do
       {:ok, lock} ->
@@ -376,7 +377,8 @@ defmodule Mix.Tasks.Dialyzer.Incremental do
     end
   end
 
-  # `kill -0` sends no signal. Exit status 0 means the PID exists. "Operation not permitted" also means it exists, owned by another user.
+  # `kill -0` sends no signal. Exit status 0 means the PID exists.
+  # "Operation not permitted" also means it exists, owned by another user.
   # LC_ALL=C keeps that message in English so the check works under any locale.
   defp process_alive?(pid) do
     case System.cmd("kill", ["-0", Integer.to_string(pid)],
