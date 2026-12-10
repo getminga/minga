@@ -16,7 +16,7 @@ use crate::generated::decode::{
 use crate::generated::messages::{
     GuiAgentChatComposerHints, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
     GuiAgentChatConversationTitle, GuiAgentChatDraftAttachments, GuiAgentChatHeader,
-    GuiAgentChatLifecycle, GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
+    GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
 };
 
 /// One decoded `gui_agent_chat` command: its sections in wire order. A hidden chat has none.
@@ -52,8 +52,8 @@ pub enum AgentChatSection {
     PromptPresentation(GuiAgentChatPromptPresentation),
     /// 0x0E.
     QueueTarget(GuiAgentChatQueueTarget),
-    /// 0x0F. `kind` is 1 starting, 2 failed or 3 unavailable; `remedy` is 0 none, 1 retry or 2 set up provider.
-    Lifecycle(GuiAgentChatLifecycle),
+    /// 0x0F.
+    Lifecycle(ChatLifecycle),
     /// 0x10.
     ComposerHints(GuiAgentChatComposerHints),
     /// 0x11.
@@ -176,6 +176,79 @@ pub struct QuestionOption {
     pub description: Vec<u8>,
     pub recommended: bool,
     pub checked: bool,
+}
+
+/// Section 0x0F: why the conversation is not live, and the one remedy a failed start offers. The schema describes the bytes; this keeps the generated decoder's strings and closes its two vocabulary bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatLifecycle {
+    pub kind: LifecycleKind,
+    /// One plain sentence about a failed start's cause; empty otherwise.
+    pub reason: Vec<u8>,
+    pub remedy: LifecycleRemedy,
+    pub action_label: Vec<u8>,
+    pub key_hint: Vec<u8>,
+    pub headline: Vec<u8>,
+    pub note: Vec<u8>,
+}
+
+/// The lifecycle section's `kind` byte. A live conversation sends no lifecycle section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LifecycleKind {
+    /// 1.
+    Starting,
+    /// 2.
+    Failed,
+    /// 3.
+    Unavailable,
+}
+
+impl LifecycleKind {
+    pub fn from_wire(raw: u8) -> Option<LifecycleKind> {
+        match raw {
+            1 => Some(LifecycleKind::Starting),
+            2 => Some(LifecycleKind::Failed),
+            3 => Some(LifecycleKind::Unavailable),
+            _ => None,
+        }
+    }
+
+    pub fn to_wire(self) -> u8 {
+        match self {
+            LifecycleKind::Starting => 1,
+            LifecycleKind::Failed => 2,
+            LifecycleKind::Unavailable => 3,
+        }
+    }
+}
+
+/// The lifecycle section's `remedy` byte: the one action a failed start offers, which `agent_start_remedy` sends back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LifecycleRemedy {
+    /// 0.
+    None,
+    /// 1.
+    Retry,
+    /// 2.
+    SetUpProvider,
+}
+
+impl LifecycleRemedy {
+    pub fn from_wire(raw: u8) -> Option<LifecycleRemedy> {
+        match raw {
+            0 => Some(LifecycleRemedy::None),
+            1 => Some(LifecycleRemedy::Retry),
+            2 => Some(LifecycleRemedy::SetUpProvider),
+            _ => None,
+        }
+    }
+
+    pub fn to_wire(self) -> u8 {
+        match self {
+            LifecycleRemedy::None => 0,
+            LifecycleRemedy::Retry => 1,
+            LifecycleRemedy::SetUpProvider => 2,
+        }
+    }
 }
 
 /// Section 0x0C: the turn the Stop control stops.
@@ -315,7 +388,7 @@ fn read_section_body(
             Ok(v) => AgentChatSection::QueueTarget(v),
             Err(e) => return Err(e),
         },
-        0x0F => match decode_gui_agent_chat_lifecycle(cursor) {
+        0x0F => match read_lifecycle(cursor) {
             Ok(v) => AgentChatSection::Lifecycle(v),
             Err(e) => return Err(e),
         },
@@ -342,6 +415,39 @@ fn read_section_body(
         }
     };
     Ok(Some(section))
+}
+
+// The generated decoder reads the bytes; its two vocabulary bytes are then closed. An unknown one moves `cursor` back to that byte, so the error points at it.
+fn read_lifecycle(cursor: &mut Cursor<'_>) -> Result<ChatLifecycle, ErrorKind> {
+    let start = cursor.pos;
+    let raw = match decode_gui_agent_chat_lifecycle(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let kind = match LifecycleKind::from_wire(raw.kind) {
+        Some(kind) => kind,
+        None => {
+            cursor.pos = start;
+            return Err(ErrorKind::UnknownEnumValue);
+        }
+    };
+    let remedy = match LifecycleRemedy::from_wire(raw.remedy) {
+        Some(remedy) => remedy,
+        None => {
+            // kind:u8, then reason:string16, then the remedy byte.
+            cursor.pos = start + 3 + raw.reason.len();
+            return Err(ErrorKind::UnknownEnumValue);
+        }
+    };
+    Ok(ChatLifecycle {
+        kind,
+        reason: raw.reason,
+        remedy,
+        action_label: raw.action_label,
+        key_hint: raw.key_hint,
+        headline: raw.headline,
+        note: raw.note,
+    })
 }
 
 fn read_prompt(cursor: &mut Cursor<'_>) -> Result<ChatPrompt, ErrorKind> {
@@ -792,9 +898,9 @@ pub(crate) fn golden(chat: &GuiAgentChat) -> crate::generated::golden::GoldenVal
             AgentChatSection::Lifecycle(l) => (
                 "Lifecycle",
                 map(vec![
-                    ("Kind", int(l.kind)),
+                    ("Kind", int(l.kind.to_wire())),
                     ("Reason", bytes(&l.reason)),
-                    ("Remedy", int(l.remedy)),
+                    ("Remedy", int(l.remedy.to_wire())),
                     ("ActionLabel", bytes(&l.action_label)),
                     ("KeyHint", bytes(&l.key_hint)),
                     ("Headline", bytes(&l.headline)),

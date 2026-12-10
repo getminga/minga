@@ -347,6 +347,31 @@ fn a_chat_section_with_a_byte_left_over_or_a_bad_flag_is_refused() {
 }
 
 #[test]
+fn an_unknown_lifecycle_kind_or_remedy_is_refused_at_its_byte() {
+    // kind, reason "ab", remedy, then four empty string16s.
+    let lifecycle =
+        |kind: u8, remedy: u8| vec![kind, 0, 2, b'a', b'b', remedy, 0, 0, 0, 0, 0, 0, 0, 0];
+    let good = chat_sections(&chat_command(&[(0x0F, &lifecycle(2, 2))]));
+    let AgentChatSection::Lifecycle(decoded) = &good[0] else {
+        panic!("{good:?}")
+    };
+    assert_eq!(decoded.kind, gui_agent_chat::LifecycleKind::Failed);
+    assert_eq!(
+        decoded.remedy,
+        gui_agent_chat::LifecycleRemedy::SetUpProvider
+    );
+    // The section body starts at byte 5: opcode, count, id and a u16 length.
+    for kind in [0, 4, 0xFF] {
+        let command = chat_command(&[(0x0F, &lifecycle(kind, 0))]);
+        assert_eq!(decode_error(&command), (ErrorKind::UnknownEnumValue, 5));
+    }
+    for remedy in [3, 0xFF] {
+        let command = chat_command(&[(0x0F, &lifecycle(1, remedy))]);
+        assert_eq!(decode_error(&command), (ErrorKind::UnknownEnumValue, 10));
+    }
+}
+
+#[test]
 fn a_chat_after_another_command_in_the_packet_decodes_where_it_starts() {
     let mut packet = transcript_command(&[]);
     let start = packet.len();
