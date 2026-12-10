@@ -69,7 +69,7 @@ The Rust they check is `aeneas/trial/`. `aeneas/imbl_trial/` is the same row spl
 
 ## Running the checks
 
-The tool versions are pinned in `tools.env`, and CI runs the same commands in the "Rust proofs (Aeneas)", "Rust proofs (Anneal)" and "Rust wire fuzz" jobs.
+The tool versions are pinned in `tools.env`, and CI runs the same commands in the "Rust proofs (Aeneas)", "Rust proofs (Anneal)" and "Rust wire fuzz" jobs. The two proof jobs run on a pull request only when it changes `rust/proofs/`, the workspace build files (`rust/Cargo.toml`, `rust/Cargo.lock`, `rust/rust-toolchain.toml` or a crate's `Cargo.toml`), or a file that `aeneas/sources.txt` or `anneal/sources.txt` lists, so a ticket that points a proof at a new crate lists that crate there and the jobs follow it.
 
 ```sh
 rust/proofs/check install   # the pinned stable Rust, Aeneas with its Charon, Charon's rustc nightly, elan, cargo-anneal and its toolchain, cargo-fuzz

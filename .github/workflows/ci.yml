@@ -197,8 +197,22 @@ jobs:
               "test/scripts/package_repos_e2e.sh",
           ]
 
-          # The Rust proofs, their trial crates and their pinned tool versions (rust/proofs/tools.env).
-          RUST_PROOFS = [".github/workflows/ci.yml", "rust/**"]
+          # The Aeneas and Anneal proofs run when the proofs themselves change (their trial crates, scripts and pinned tool versions in rust/proofs/tools.env), when the workspace's build inputs change, or when a Rust source they are checked against changes. Each proof lists those sources in rust/proofs/<proof>/sources.txt, so pointing a proof at a new crate there also selects these jobs for it. A change only to a crate no proof reads, such as minga-gtk, skips them.
+          RUST_PROOFS = [
+              ".github/workflows/ci.yml", "rust/proofs/**", "rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/*/Cargo.toml",
+              "rust/*/build.rs", "rust/.cargo/**",
+          ]
+
+          def proof_sources():
+              patterns = []
+              for name in ("aeneas", "anneal"):
+                  sources = os.path.join("rust", "proofs", name, "sources.txt")
+                  # A proof that no longer lists its sources is checked against every Rust change, so a lost list never skips it.
+                  if not os.path.isfile(sources):
+                      return ["rust/**"]
+                  with open(sources) as handle:
+                      patterns += [line.strip() for line in handle if line.strip() and not line.lstrip().startswith("#")]
+              return patterns
 
           # The wire crate's fuzz target (rust/proofs/fuzz), the crate it fuzzes, and the fixtures its seed corpus is built from.
           RUST_FUZZ = [
@@ -274,7 +288,7 @@ jobs:
               "swift_performance": swift_performance_enabled and required(SWIFT_PERFORMANCE),
               "recovery": recovery,
               "release": event != "schedule" and required(RELEASE),
-              "rust_proofs": required(RUST_PROOFS),
+              "rust_proofs": required(RUST_PROOFS + proof_sources()),
               "rust_fuzz": required(RUST_FUZZ),
               "rust": required(RUST),
               "rust_only": changed is not None and only_rust(changed),
