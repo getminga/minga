@@ -11,7 +11,7 @@ open minga_wire
 
 `rust/proofs/check aeneas` writes `Types.lean` and `Funs.lean` beside this file on every run. `Funs.lean` imports this file for everything Aeneas did not translate. This file is hand-written and is the complete list of assumptions the proofs rest on, apart from Aeneas's own model of Rust. `rust/proofs/README.md` repeats the list in plain words.
 
-Every entry is a standard-library function Aeneas has no model of. Each is *defined* here, so the assumption is that the definition says what the Rust function does. No function of the crate is an axiom: `aeneas/wire.charon` leaves out only `outbound`, which nothing translated calls. -/
+Every entry but two is a standard-library function Aeneas has no model of. Each of those is *defined* here, so the assumption is that the definition says what the Rust function does. The two others are functions of the crate that are axioms with no stated property: the derived `==` of `Command` and of `hand::gui_config_state::OptionValue`, at the end of this file. `aeneas/wire.charon` also leaves out `outbound`, which nothing translated calls. -/
 
 /-! ## Models of standard-library functions -/
 
@@ -59,7 +59,7 @@ def core.result.Result.ok {T : Type _} {E : Type _} (self : core.result.Result T
   | .Ok v => Aeneas.Std.Result.ok (some v)
   | .Err _ => Aeneas.Std.Result.ok none
 
-/-- `Vec::reserve` changes capacity only, which the model does not track, so it returns the vector as it is. Real `reserve` panics when the new capacity is over `isize::MAX` bytes; see `rust/proofs/README.md` for why the callers stay under that. -/
+/-- `Vec::reserve` changes capacity only, which the model does not track, so it returns the vector as it is. Real `reserve` panics when the new capacity is over `isize::MAX` bytes and aborts when the allocator fails, and no theorem covers either. "Allocation capacity is not modelled" under Assumptions in `rust/proofs/README.md` says what keeps the callers away from both. -/
 @[rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::reserve"]
 def alloc.vec.Vec.reserve {T : Type _} (A : Type _) (self : alloc.vec.Vec T) (additional : Std.Usize) :
     Result (alloc.vec.Vec T) :=

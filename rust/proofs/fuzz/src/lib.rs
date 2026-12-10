@@ -8,6 +8,7 @@
 //! 3. as an opcode byte and a body: the harness writes a correct length prefix for a `len16` or `len32` opcode, so the bytes reach the body decoder without the fuzzer having to guess a length.
 
 use minga_wire::generated::opcodes::framing_of;
+use minga_wire::hand::window_rows::{RowBuffer, RowEntry, RowRef, RowSplices};
 use minga_wire::{
     Command, CommandSpan, EncodeErrorKind, Framing, MAX_PACKET_BYTES, command_end, decode_command,
     encode_command, next_command, next_packet, split_commands, split_packets,
@@ -110,7 +111,75 @@ fn check_command(packet: &[u8], offset: usize, split_end: Option<usize>) {
         }
         (None, Err(_)) => {}
     }
+    check_rows(&command);
     check_reencode(&command);
+}
+
+/// The row sections decode lazily: the decoder keeps offsets into a `RowBuffer`, and the readers below turn them into bytes when a frontend asks. This calls every reader over everything a decoded command holds, and one index past the end of each list, so they see arbitrary bytes like the decoders do. A reader that panics crashes the fuzzer.
+fn check_rows(command: &Command) {
+    match command {
+        Command::GuiWindowContent(message) => {
+            if let Some(list) = &message.rows {
+                for row in &list.rows {
+                    read_row(&list.buffer, row);
+                }
+            }
+        }
+        Command::GuiWindowViewportDelta(message) => {
+            if let Some(list) = &message.rows {
+                read_entries(&list.buffer, &list.entries);
+            }
+        }
+        Command::GuiWindowRowsDelta(message) => {
+            if let Some(list) = &message.rows {
+                read_entries(&list.buffer, &list.entries);
+            }
+            if let Some(splices) = &message.row_splices {
+                read_splices(splices);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn read_entries(buffer: &RowBuffer, entries: &[RowEntry]) {
+    for entry in entries {
+        if let RowEntry::Full(row) = entry {
+            read_row(buffer, row);
+        }
+    }
+}
+
+fn read_splices(splices: &RowSplices) {
+    read_entries(&splices.buffer, &splices.entries);
+    for splice in &splices.splices {
+        if let Some(inserted) = splices.insert_entries(splice) {
+            read_entries(&splices.buffer, inserted);
+        }
+    }
+}
+
+fn read_row(buffer: &RowBuffer, row: &RowRef) {
+    let _ = buffer.text(row);
+    let _ = buffer.get(row.text);
+    // One past the count, where each reader must answer `None`.
+    for index in 0..=row.span_count {
+        let span = buffer.span(row, index);
+        assert!(
+            index < row.span_count || span.is_none(),
+            "a row gave a span past its count"
+        );
+    }
+    for index in 0..=row.inline_object_count {
+        if let Some(object) = buffer.inline_object(row, index) {
+            assert!(
+                index < row.inline_object_count,
+                "a row gave an inline object past its count"
+            );
+            let _ = buffer.get(object.label);
+            let _ = buffer.get(object.accessibility_label);
+        }
+    }
 }
 
 /// A decoded command that has an encoder encodes, and the bytes decode back to a command that encodes to the same bytes. Bytes are compared, not commands, so a float field holding NaN does not fail the comparison.

@@ -525,12 +525,22 @@ meta def proveTotal (ns : Name) (part : Option String) (skipped : Array Name) (s
       set saved
   return run
 
-/-- Says which functions were proved against a statement that promises less than `total_of% f`, so the build log names them. -/
+/-- The functions `prove_total` may prove against a statement that promises less than `total_of% f`: that they return and keep the cursor inside its bytes, without the promise that it only moves forward. Each sets `cursor.pos` from a length it read. A function that is not here and needs the weaker statement fails the build, so a theorem cannot be weakened without a change to this list. -/
+meta def weakerStatementAllowed : Array Name := #[
+  `minga_wire.hand.window_rows.decode_window_section,
+  `minga_wire.hand.gui_agent_chat.read_section_body,
+  `minga_wire.hand.gui_status_bar.decode_section]
+
+/-- Fails for a function that was proved against a statement that promises less than `total_of% f` and is not in `weakerStatementAllowed`, and names in the build log the ones that are. -/
 meta def TotalRun.report (run : TotalRun) : CommandElabM Unit := do
   unless run.noLeast.isEmpty do
-    logInfo m!"proved without a fewest number of bytes: {run.noLeast}"
-  unless run.noForward.isEmpty do
-    logInfo m!"proved without a promise of how far on the cursor is: {run.noForward}"
+    logError m!"proved only without a fewest number of bytes, which no function is allowed: {run.noLeast}"
+  let unlisted := run.noForward.filter (!weakerStatementAllowed.contains ·)
+  unless unlisted.isEmpty do
+    logError m!"proved only without a promise of how far on the cursor is, and not in `weakerStatementAllowed`: {unlisted}"
+  let listed := run.noForward.filter (weakerStatementAllowed.contains ·)
+  unless listed.isEmpty do
+    logInfo m!"proved without a promise of how far on the cursor is, as `weakerStatementAllowed` lists: {listed}"
 
 /-- `prove_total ns` states and proves `f.total : total_of% f` for every translated function under `ns` that has no `f.total` or `f.spec` yet, and registers it for `step`. A function it cannot prove is an error. `prove_total ns "part"` does the same for the functions whose name contains `part`, and `prove_total ns except a b` leaves out the sub-namespaces `ns.a` and `ns.b`.
 
