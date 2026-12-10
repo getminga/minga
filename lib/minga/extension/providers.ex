@@ -68,7 +68,7 @@ defmodule Minga.Extension.Providers do
   @doc """
   Reports available models through a reporter returned by `register/2`. Works from any process.
 
-  Each model entry is a map with required `:id` and `:name` strings and an optional `:description` string. Reporting `[]` clears the dynamic model list and reverts to a single provider entry in `/model`.
+  Each model entry is a map with required `:id` and `:name` strings, an optional `:description` string, and optional `:thinking_levels` (the levels the model offers) and `:default_thinking_level`. A model with levels is listed once, and Minga shows its level in the thinking control and sends the chosen level to the provider's `set_thinking_level/2`; see `MingaAgent.ProviderRegistry.report_models/3` and `docs/EXTENSION_API.md`. Reporting `[]` clears the dynamic model list and reverts to a single provider entry in `/model`.
   """
   @spec report_models(Reporter.t(), [ProviderRegistry.model_entry()], keyword()) ::
           :ok | {:error, ProviderRegistry.report_error()}

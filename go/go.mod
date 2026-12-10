@@ -15,7 +15,7 @@ require (
 	github.com/clipperhouse/displaywidth v0.11.0
 	github.com/epilande/go-devicons v0.0.0-20250505162540-0661cab71a28
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 )
 
 require (

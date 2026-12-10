@@ -1084,7 +1084,7 @@ defmodule MingaEditor.LspActions do
           state()
   def handle_definition_response(state, {:error, error}, _encoding) do
     Log.debug(:lsp, "Definition request failed: #{inspect(error)}")
-    NoticeWorkflow.publish(state, "Definition request failed")
+    NoticeWorkflow.publish_failure(state, "Definition request failed")
   end
 
   def handle_definition_response(state, {:ok, result}, encoding) do
@@ -1111,7 +1111,7 @@ defmodule MingaEditor.LspActions do
           state()
   def handle_peek_definition_response(state, {:error, error}, _encoding) do
     Log.debug(:lsp, "Peek definition request failed: #{inspect(error)}")
-    NoticeWorkflow.publish(state, "Peek definition request failed")
+    NoticeWorkflow.publish_failure(state, "Peek definition request failed")
   end
 
   def handle_peek_definition_response(state, {:ok, result}, encoding) do
@@ -1391,7 +1391,7 @@ defmodule MingaEditor.LspActions do
         ) :: state()
   def handle_code_action_response(state, {:error, error}, _context, _generation, _source) do
     Log.debug(:lsp, "Code action request failed: #{inspect(error)}")
-    NoticeWorkflow.publish(state, "Code action request failed")
+    NoticeWorkflow.publish_failure(state, "Code action request failed")
   end
 
   def handle_code_action_response(state, {:ok, nil}, _context, _generation, source),
@@ -1619,7 +1619,7 @@ defmodule MingaEditor.LspActions do
           state()
   def handle_type_definition_response(state, {:error, error}, _encoding) do
     Log.debug(:lsp, "Type definition request failed: #{inspect(error)}")
-    NoticeWorkflow.publish(state, "Type definition request failed")
+    NoticeWorkflow.publish_failure(state, "Type definition request failed")
   end
 
   def handle_type_definition_response(state, {:ok, result}, encoding) do
@@ -1641,7 +1641,7 @@ defmodule MingaEditor.LspActions do
           state()
   def handle_implementation_response(state, {:error, error}, _encoding) do
     Log.debug(:lsp, "Implementation request failed: #{inspect(error)}")
-    NoticeWorkflow.publish(state, "Implementation request failed")
+    NoticeWorkflow.publish_failure(state, "Implementation request failed")
   end
 
   def handle_implementation_response(state, {:ok, [_, _ | _] = locations}, encoding) do
@@ -1665,7 +1665,7 @@ defmodule MingaEditor.LspActions do
   @spec handle_document_symbol_response(state(), {:ok, term()} | {:error, term()}) :: state()
   def handle_document_symbol_response(state, {:error, error}) do
     Log.debug(:lsp, "Document symbol request failed: #{inspect(error)}")
-    NoticeWorkflow.publish(state, "Document symbol request failed")
+    NoticeWorkflow.publish_failure(state, "Document symbol request failed")
   end
 
   def handle_document_symbol_response(state, {:ok, nil}) do
@@ -1697,7 +1697,7 @@ defmodule MingaEditor.LspActions do
   @spec handle_workspace_symbol_response(state(), {:ok, term()} | {:error, term()}) :: state()
   def handle_workspace_symbol_response(state, {:error, error}) do
     Log.debug(:lsp, "Workspace symbol request failed: #{inspect(error)}")
-    NoticeWorkflow.publish(state, "Workspace symbol request failed")
+    NoticeWorkflow.publish_failure(state, "Workspace symbol request failed")
   end
 
   def handle_workspace_symbol_response(state, {:ok, nil}) do
@@ -1754,7 +1754,7 @@ defmodule MingaEditor.LspActions do
         ) :: state()
   defp apply_selection_range_response(state, {:error, error}, _document, _cursor) do
     Log.debug(:lsp, "Selection range request failed: #{inspect(error)}")
-    NoticeWorkflow.publish(state, "Selection range request failed")
+    NoticeWorkflow.publish_failure(state, "Selection range request failed")
   end
 
   defp apply_selection_range_response(state, {:ok, nil}, _document, _cursor) do
@@ -1805,7 +1805,7 @@ defmodule MingaEditor.LspActions do
           state()
   def handle_prepare_call_hierarchy_response(state, {:error, error}) do
     Log.debug(:lsp, "Call hierarchy request failed: #{inspect(error)}")
-    NoticeWorkflow.publish(state, "Call hierarchy request failed")
+    NoticeWorkflow.publish_failure(state, "Call hierarchy request failed")
   end
 
   def handle_prepare_call_hierarchy_response(state, {:ok, nil}) do
@@ -1825,7 +1825,7 @@ defmodule MingaEditor.LspActions do
           state()
   def handle_prepare_outgoing_hierarchy_response(state, {:error, error}) do
     Log.debug(:lsp, "Call hierarchy request failed: #{inspect(error)}")
-    NoticeWorkflow.publish(state, "Call hierarchy request failed")
+    NoticeWorkflow.publish_failure(state, "Call hierarchy request failed")
   end
 
   def handle_prepare_outgoing_hierarchy_response(state, {:ok, nil}) do
@@ -1843,7 +1843,7 @@ defmodule MingaEditor.LspActions do
   @doc "Handles a callHierarchy/incomingCalls response."
   @spec handle_incoming_calls_response(state(), {:ok, term()} | {:error, term()}) :: state()
   def handle_incoming_calls_response(state, {:error, _}) do
-    NoticeWorkflow.publish(state, "Failed to fetch incoming calls")
+    NoticeWorkflow.publish_failure(state, "Failed to fetch incoming calls")
   end
 
   def handle_incoming_calls_response(state, {:ok, nil}) do
@@ -1874,7 +1874,7 @@ defmodule MingaEditor.LspActions do
   @doc "Handles a callHierarchy/outgoingCalls response."
   @spec handle_outgoing_calls_response(state(), {:ok, term()} | {:error, term()}) :: state()
   def handle_outgoing_calls_response(state, {:error, _}) do
-    NoticeWorkflow.publish(state, "Failed to fetch outgoing calls")
+    NoticeWorkflow.publish_failure(state, "Failed to fetch outgoing calls")
   end
 
   def handle_outgoing_calls_response(state, {:ok, nil}) do

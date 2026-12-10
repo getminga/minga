@@ -62,17 +62,17 @@ fi
 ruler_paths=(
   scripts/check_render_performance
   macos/Tests/Performance/main.swift
-  macos/Sources/Protocol/RenderPerformanceGate.swift
+  macos/Packages/MingaProtocol/Sources/MingaProtocol/RenderPerformanceGate.swift
   docs/protocol_schema.toml
   mix/protocol_generator.ex
   mix/tasks/protocol.gen.ex
 )
 
 generated_protocol_paths=(
-  macos/.generated/protocol/ProtocolOpcodes.generated.swift
-  macos/.generated/protocol/ProtocolConsumers.generated.swift
-  macos/.generated/protocol/ProtocolCommandSize.generated.swift
-  macos/.generated/protocol/ProtocolSemanticDecode.generated.swift
+  macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift
+  macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift
+  macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift
+  macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift
 )
 
 if (( base_available )) && ! git cat-file -e "$base_sha^{commit}" 2>/dev/null; then

@@ -2,7 +2,7 @@
 
 //! Test-only: decodes a cross-language golden fixture by its decoder unit name into a value keyed like the manifest, and checks that encoding the decoded value decodes to the same value.
 
-// Not every structure is a golden unit or inside one, so some of these converters are unused until a fixture needs them.
+// Not every structure is a golden unit or inside one, so some of these converters are unused until a fixture needs them. They are public so a hand-written module's golden conversion can reuse them for the described parts it decodes with the generated decoders.
 #![allow(dead_code)]
 
 use super::decode::*;
@@ -19,14 +19,21 @@ pub enum GoldenValue {
     Map(Vec<(&'static str, GoldenValue)>),
 }
 
-fn golden_composer_hint(value: &ComposerHint) -> GoldenValue {
+pub fn golden_thinking_option(value: &ThinkingOption) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Level", GoldenValue::Bytes(value.level.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+    ])
+}
+
+pub fn golden_composer_hint(value: &ComposerHint) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Keys", GoldenValue::Bytes(value.keys.clone())),
         ("Action", GoldenValue::Bytes(value.action.clone())),
     ])
 }
 
-fn golden_rect(value: &Rect) -> GoldenValue {
+pub fn golden_rect(value: &Rect) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Row", GoldenValue::Int(u64::from(value.row))),
         ("Col", GoldenValue::Int(u64::from(value.col))),
@@ -35,7 +42,7 @@ fn golden_rect(value: &Rect) -> GoldenValue {
     ])
 }
 
-fn golden_span(value: &Span) -> GoldenValue {
+pub fn golden_span(value: &Span) -> GoldenValue {
     GoldenValue::Map(vec![
         ("StartCol", GoldenValue::Int(u64::from(value.start_col))),
         ("EndCol", GoldenValue::Int(u64::from(value.end_col))),
@@ -47,7 +54,7 @@ fn golden_span(value: &Span) -> GoldenValue {
     ])
 }
 
-fn golden_row(value: &Row) -> GoldenValue {
+pub fn golden_row(value: &Row) -> GoldenValue {
     GoldenValue::Map(vec![
         ("RowType", GoldenValue::Int(u64::from(value.row_type))),
         ("RowID", GoldenValue::Int(value.row_id)),
@@ -60,7 +67,7 @@ fn golden_row(value: &Row) -> GoldenValue {
     ])
 }
 
-fn golden_inline_object(value: &InlineObject) -> GoldenValue {
+pub fn golden_inline_object(value: &InlineObject) -> GoldenValue {
     GoldenValue::Map(vec![
         ("StartCol", GoldenValue::Int(u64::from(value.start_col))),
         ("EndCol", GoldenValue::Int(u64::from(value.end_col))),
@@ -71,7 +78,7 @@ fn golden_inline_object(value: &InlineObject) -> GoldenValue {
     ])
 }
 
-fn golden_search_match(value: &SearchMatch) -> GoldenValue {
+pub fn golden_search_match(value: &SearchMatch) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Row", GoldenValue::Int(u64::from(value.row))),
         ("StartCol", GoldenValue::Int(u64::from(value.start_col))),
@@ -80,7 +87,7 @@ fn golden_search_match(value: &SearchMatch) -> GoldenValue {
     ])
 }
 
-fn golden_diagnostic_range(value: &DiagnosticRange) -> GoldenValue {
+pub fn golden_diagnostic_range(value: &DiagnosticRange) -> GoldenValue {
     GoldenValue::Map(vec![
         ("StartRow", GoldenValue::Int(u64::from(value.start_row))),
         ("StartCol", GoldenValue::Int(u64::from(value.start_col))),
@@ -90,14 +97,14 @@ fn golden_diagnostic_range(value: &DiagnosticRange) -> GoldenValue {
     ])
 }
 
-fn golden_hidden_row_range(value: &HiddenRowRange) -> GoldenValue {
+pub fn golden_hidden_row_range(value: &HiddenRowRange) -> GoldenValue {
     GoldenValue::Map(vec![
         ("StartRow", GoldenValue::Int(u64::from(value.start_row))),
         ("RowCount", GoldenValue::Int(u64::from(value.row_count))),
     ])
 }
 
-fn golden_accessibility_range(value: &AccessibilityRange) -> GoldenValue {
+pub fn golden_accessibility_range(value: &AccessibilityRange) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Row", GoldenValue::Int(u64::from(value.row))),
         ("StartUtf16", GoldenValue::Int(u64::from(value.start_utf16))),
@@ -105,7 +112,7 @@ fn golden_accessibility_range(value: &AccessibilityRange) -> GoldenValue {
     ])
 }
 
-fn golden_document_highlight(value: &DocumentHighlight) -> GoldenValue {
+pub fn golden_document_highlight(value: &DocumentHighlight) -> GoldenValue {
     GoldenValue::Map(vec![
         ("StartRow", GoldenValue::Int(u64::from(value.start_row))),
         ("StartCol", GoldenValue::Int(u64::from(value.start_col))),
@@ -115,7 +122,7 @@ fn golden_document_highlight(value: &DocumentHighlight) -> GoldenValue {
     ])
 }
 
-fn golden_annotation(value: &Annotation) -> GoldenValue {
+pub fn golden_annotation(value: &Annotation) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Row", GoldenValue::Int(u64::from(value.row))),
         ("Kind", GoldenValue::Int(u64::from(value.kind))),
@@ -125,7 +132,7 @@ fn golden_annotation(value: &Annotation) -> GoldenValue {
     ])
 }
 
-fn golden_pane_file_identity(value: &PaneFileIdentity) -> GoldenValue {
+pub fn golden_pane_file_identity(value: &PaneFileIdentity) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Flags", GoldenValue::Int(u64::from(value.flags))),
         ("Basename", GoldenValue::Bytes(value.basename.clone())),
@@ -134,7 +141,7 @@ fn golden_pane_file_identity(value: &PaneFileIdentity) -> GoldenValue {
     ])
 }
 
-fn golden_pane_review_source(value: &PaneReviewSource) -> GoldenValue {
+pub fn golden_pane_review_source(value: &PaneReviewSource) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Ordinal", GoldenValue::Int(u64::from(value.ordinal))),
         ("Total", GoldenValue::Int(u64::from(value.total))),
@@ -142,7 +149,7 @@ fn golden_pane_review_source(value: &PaneReviewSource) -> GoldenValue {
     ])
 }
 
-fn golden_pane_review_frame(value: &PaneReviewFrame) -> GoldenValue {
+pub fn golden_pane_review_frame(value: &PaneReviewFrame) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Flags", GoldenValue::Int(u64::from(value.flags))),
         ("Title", GoldenValue::Bytes(value.title.clone())),
@@ -151,7 +158,7 @@ fn golden_pane_review_frame(value: &PaneReviewFrame) -> GoldenValue {
     ])
 }
 
-fn golden_pane_minga_cursor(value: &PaneMingaCursor) -> GoldenValue {
+pub fn golden_pane_minga_cursor(value: &PaneMingaCursor) -> GoldenValue {
     GoldenValue::Map(vec![
         ("RowID", GoldenValue::Int(value.row_id)),
         ("Column", GoldenValue::Int(u64::from(value.column))),
@@ -162,7 +169,7 @@ fn golden_pane_minga_cursor(value: &PaneMingaCursor) -> GoldenValue {
     ])
 }
 
-fn golden_hit_region(value: &HitRegion) -> GoldenValue {
+pub fn golden_hit_region(value: &HitRegion) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind))),
         ("Rect", golden_rect(&value.rect)),
@@ -170,7 +177,7 @@ fn golden_hit_region(value: &HitRegion) -> GoldenValue {
     ])
 }
 
-fn golden_surface_placement(value: &SurfacePlacement) -> GoldenValue {
+pub fn golden_surface_placement(value: &SurfacePlacement) -> GoldenValue {
     GoldenValue::Map(vec![
         ("SurfaceID", GoldenValue::Int(u64::from(value.surface_id))),
         ("Rect", golden_rect(&value.rect)),
@@ -179,7 +186,7 @@ fn golden_surface_placement(value: &SurfacePlacement) -> GoldenValue {
     ])
 }
 
-fn golden_gutter_entry(value: &GutterEntry) -> GoldenValue {
+pub fn golden_gutter_entry(value: &GutterEntry) -> GoldenValue {
     GoldenValue::Map(vec![
         ("BufLine", GoldenValue::Int(u64::from(value.buf_line))),
         ("DisplayType", GoldenValue::Int(u64::from(value.display_type))),
@@ -190,21 +197,21 @@ fn golden_gutter_entry(value: &GutterEntry) -> GoldenValue {
     ])
 }
 
-fn golden_gutter_diagnostic_mark(value: &GutterDiagnosticMark) -> GoldenValue {
+pub fn golden_gutter_diagnostic_mark(value: &GutterDiagnosticMark) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Line", GoldenValue::Int(u64::from(value.line))),
         ("Severity", GoldenValue::Int(u64::from(value.severity))),
     ])
 }
 
-fn golden_gutter_review_mark(value: &GutterReviewMark) -> GoldenValue {
+pub fn golden_gutter_review_mark(value: &GutterReviewMark) -> GoldenValue {
     GoldenValue::Map(vec![
         ("RowID", GoldenValue::Int(value.row_id)),
         ("Kind", GoldenValue::Int(u64::from(value.kind))),
     ])
 }
 
-fn golden_gutter_authored_region(value: &GutterAuthoredRegion) -> GoldenValue {
+pub fn golden_gutter_authored_region(value: &GutterAuthoredRegion) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Role", GoldenValue::Int(u64::from(value.role))),
         ("Unit", GoldenValue::Int(value.unit)),
@@ -214,14 +221,14 @@ fn golden_gutter_authored_region(value: &GutterAuthoredRegion) -> GoldenValue {
     ])
 }
 
-fn golden_gutter_authored_label(value: &GutterAuthoredLabel) -> GoldenValue {
+pub fn golden_gutter_authored_label(value: &GutterAuthoredLabel) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Unit", GoldenValue::Int(value.unit)),
         ("Label", GoldenValue::Bytes(value.label.clone())),
     ])
 }
 
-fn golden_act_menu_row(value: &ActMenuRow) -> GoldenValue {
+pub fn golden_act_menu_row(value: &ActMenuRow) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Int(u64::from(value.id))),
         ("Key", GoldenValue::Bytes(value.key.clone())),
@@ -233,7 +240,7 @@ fn golden_act_menu_row(value: &ActMenuRow) -> GoldenValue {
     ])
 }
 
-fn golden_modeline_segment(value: &ModelineSegment) -> GoldenValue {
+pub fn golden_modeline_segment(value: &ModelineSegment) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Name", GoldenValue::Bytes(value.name.clone())),
         ("FG", GoldenValue::Int(u64::from(value.fg))),
@@ -250,21 +257,21 @@ fn golden_modeline_segment(value: &ModelineSegment) -> GoldenValue {
     ])
 }
 
-fn golden_theme_color(value: &ThemeColor) -> GoldenValue {
+pub fn golden_theme_color(value: &ThemeColor) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Slot", GoldenValue::Int(u64::from(value.slot))),
         ("Color", GoldenValue::Int(u64::from(value.color))),
     ])
 }
 
-fn golden_completion_match_range(value: &CompletionMatchRange) -> GoldenValue {
+pub fn golden_completion_match_range(value: &CompletionMatchRange) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Start", GoldenValue::Int(u64::from(value.start))),
         ("Length", GoldenValue::Int(u64::from(value.length))),
     ])
 }
 
-fn golden_completion_item(value: &CompletionItem) -> GoldenValue {
+pub fn golden_completion_item(value: &CompletionItem) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
         ("Label", GoldenValue::Bytes(value.label.clone())),
@@ -275,7 +282,7 @@ fn golden_completion_item(value: &CompletionItem) -> GoldenValue {
     ])
 }
 
-fn golden_picker_item(value: &PickerItem) -> GoldenValue {
+pub fn golden_picker_item(value: &PickerItem) -> GoldenValue {
     GoldenValue::Map(vec![
         ("IconColor", GoldenValue::Int(u64::from(value.icon_color))),
         ("Flags", GoldenValue::Int(u64::from(value.flags))),
@@ -291,7 +298,7 @@ fn golden_picker_item(value: &PickerItem) -> GoldenValue {
     ])
 }
 
-fn golden_empty_list_action(value: &EmptyListAction) -> GoldenValue {
+pub fn golden_empty_list_action(value: &EmptyListAction) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Bytes(value.id.clone())),
         ("Key", GoldenValue::Bytes(value.key.clone())),
@@ -299,14 +306,14 @@ fn golden_empty_list_action(value: &EmptyListAction) -> GoldenValue {
     ])
 }
 
-fn golden_key_hint(value: &KeyHint) -> GoldenValue {
+pub fn golden_key_hint(value: &KeyHint) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Keys", GoldenValue::Bytes(value.keys.clone())),
         ("Word", GoldenValue::Bytes(value.word.clone())),
     ])
 }
 
-fn golden_empty_list(value: &EmptyList) -> GoldenValue {
+pub fn golden_empty_list(value: &EmptyList) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Glyph", GoldenValue::Bytes(value.glyph.clone())),
         ("Title", GoldenValue::Bytes(value.title.clone())),
@@ -316,7 +323,7 @@ fn golden_empty_list(value: &EmptyList) -> GoldenValue {
     ])
 }
 
-fn golden_picker_key(value: &PickerKey) -> GoldenValue {
+pub fn golden_picker_key(value: &PickerKey) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Codepoint", GoldenValue::Int(u64::from(value.codepoint))),
         ("Modifiers", GoldenValue::Int(u64::from(value.modifiers))),
@@ -324,7 +331,7 @@ fn golden_picker_key(value: &PickerKey) -> GoldenValue {
     ])
 }
 
-fn golden_which_key_crumb(value: &WhichKeyCrumb) -> GoldenValue {
+pub fn golden_which_key_crumb(value: &WhichKeyCrumb) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Key", GoldenValue::Bytes(value.key.clone())),
         ("Label", GoldenValue::Bytes(value.label.clone())),
@@ -332,14 +339,14 @@ fn golden_which_key_crumb(value: &WhichKeyCrumb) -> GoldenValue {
     ])
 }
 
-fn golden_which_key_hint(value: &WhichKeyHint) -> GoldenValue {
+pub fn golden_which_key_hint(value: &WhichKeyHint) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Key", GoldenValue::Bytes(value.key.clone())),
         ("Label", GoldenValue::Bytes(value.label.clone())),
     ])
 }
 
-fn golden_menu_bar_item(value: &MenuBarItem) -> GoldenValue {
+pub fn golden_menu_bar_item(value: &MenuBarItem) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Path", GoldenValue::Bytes(value.path.clone())),
         ("Label", GoldenValue::Bytes(value.label.clone())),
@@ -350,7 +357,7 @@ fn golden_menu_bar_item(value: &MenuBarItem) -> GoldenValue {
     ])
 }
 
-fn golden_which_key_entry(value: &WhichKeyEntry) -> GoldenValue {
+pub fn golden_which_key_entry(value: &WhichKeyEntry) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind))),
         ("Key", GoldenValue::Bytes(value.key.clone())),
@@ -364,21 +371,21 @@ fn golden_which_key_entry(value: &WhichKeyEntry) -> GoldenValue {
     ])
 }
 
-fn golden_tasks_drawer_count(value: &TasksDrawerCount) -> GoldenValue {
+pub fn golden_tasks_drawer_count(value: &TasksDrawerCount) -> GoldenValue {
     GoldenValue::Map(vec![
         ("State", GoldenValue::Int(u64::from(value.state))),
         ("Count", GoldenValue::Int(u64::from(value.count))),
     ])
 }
 
-fn golden_tasks_drawer_hint(value: &TasksDrawerHint) -> GoldenValue {
+pub fn golden_tasks_drawer_hint(value: &TasksDrawerHint) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Key", GoldenValue::Bytes(value.key.clone())),
         ("Label", GoldenValue::Bytes(value.label.clone())),
     ])
 }
 
-fn golden_diagnostics_drawer_row(value: &DiagnosticsDrawerRow) -> GoldenValue {
+pub fn golden_diagnostics_drawer_row(value: &DiagnosticsDrawerRow) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Int(value.id)),
         ("Severity", GoldenValue::Int(u64::from(value.severity))),
@@ -388,14 +395,14 @@ fn golden_diagnostics_drawer_row(value: &DiagnosticsDrawerRow) -> GoldenValue {
     ])
 }
 
-fn golden_quickfix_drawer_row(value: &QuickfixDrawerRow) -> GoldenValue {
+pub fn golden_quickfix_drawer_row(value: &QuickfixDrawerRow) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Location", GoldenValue::Bytes(value.location.clone())),
         ("Text", GoldenValue::Bytes(value.text.clone())),
     ])
 }
 
-fn golden_task_review_field(value: &TaskReviewField) -> GoldenValue {
+pub fn golden_task_review_field(value: &TaskReviewField) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Role", GoldenValue::Int(u64::from(value.role.to_wire()))),
         ("State", GoldenValue::Int(u64::from(value.state))),
@@ -406,7 +413,7 @@ fn golden_task_review_field(value: &TaskReviewField) -> GoldenValue {
     ])
 }
 
-fn golden_task_review_node(value: &TaskReviewNode) -> GoldenValue {
+pub fn golden_task_review_node(value: &TaskReviewNode) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Bytes(value.id.clone())),
         ("ParentID", GoldenValue::Bytes(value.parent_id.clone())),
@@ -417,13 +424,13 @@ fn golden_task_review_node(value: &TaskReviewNode) -> GoldenValue {
     ])
 }
 
-fn golden_task_review_fold(value: &TaskReviewFold) -> GoldenValue {
+pub fn golden_task_review_fold(value: &TaskReviewFold) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Line", GoldenValue::Int(u64::from(value.line))),
     ])
 }
 
-fn golden_output_drawer_row(value: &OutputDrawerRow) -> GoldenValue {
+pub fn golden_output_drawer_row(value: &OutputDrawerRow) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Int(u64::from(value.id))),
         ("Level", GoldenValue::Int(u64::from(value.level))),
@@ -434,14 +441,14 @@ fn golden_output_drawer_row(value: &OutputDrawerRow) -> GoldenValue {
     ])
 }
 
-fn golden_tasks_drawer_line(value: &TasksDrawerLine) -> GoldenValue {
+pub fn golden_tasks_drawer_line(value: &TasksDrawerLine) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Text", GoldenValue::Bytes(value.text.clone())),
         ("Number", GoldenValue::Int(u64::from(value.number))),
     ])
 }
 
-fn golden_tasks_drawer_row(value: &TasksDrawerRow) -> GoldenValue {
+pub fn golden_tasks_drawer_row(value: &TasksDrawerRow) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Bytes(value.id.clone())),
         ("Depth", GoldenValue::Int(u64::from(value.depth))),
@@ -456,7 +463,7 @@ fn golden_tasks_drawer_row(value: &TasksDrawerRow) -> GoldenValue {
     ])
 }
 
-fn golden_agent_queue_hint(value: &AgentQueueHint) -> GoldenValue {
+pub fn golden_agent_queue_hint(value: &AgentQueueHint) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Action", GoldenValue::Int(u64::from(value.action.to_wire()))),
         ("Key", GoldenValue::Bytes(value.key.clone())),
@@ -464,7 +471,7 @@ fn golden_agent_queue_hint(value: &AgentQueueHint) -> GoldenValue {
     ])
 }
 
-fn golden_agent_queue_row(value: &AgentQueueRow) -> GoldenValue {
+pub fn golden_agent_queue_row(value: &AgentQueueRow) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Int(value.id)),
         ("Revision", GoldenValue::Int(value.revision)),
@@ -475,7 +482,7 @@ fn golden_agent_queue_row(value: &AgentQueueRow) -> GoldenValue {
     ])
 }
 
-fn golden_subagent_peek_step(value: &SubagentPeekStep) -> GoldenValue {
+pub fn golden_subagent_peek_step(value: &SubagentPeekStep) -> GoldenValue {
     GoldenValue::Map(vec![
         ("EntryID", GoldenValue::Int(u64::from(value.entry_id))),
         ("Token", GoldenValue::Bytes(value.token.clone())),
@@ -484,7 +491,7 @@ fn golden_subagent_peek_step(value: &SubagentPeekStep) -> GoldenValue {
     ])
 }
 
-fn golden_subagent_peek_sibling(value: &SubagentPeekSibling) -> GoldenValue {
+pub fn golden_subagent_peek_sibling(value: &SubagentPeekSibling) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Token", GoldenValue::Bytes(value.token.clone())),
         ("Title", GoldenValue::Bytes(value.title.clone())),
@@ -492,7 +499,7 @@ fn golden_subagent_peek_sibling(value: &SubagentPeekSibling) -> GoldenValue {
     ])
 }
 
-fn golden_subagent_peek_pane(value: &SubagentPeekPane) -> GoldenValue {
+pub fn golden_subagent_peek_pane(value: &SubagentPeekPane) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
         ("ParentRect", golden_rect(&value.parent_rect)),
@@ -514,7 +521,7 @@ fn golden_subagent_peek_pane(value: &SubagentPeekPane) -> GoldenValue {
     ])
 }
 
-fn golden_edit_timeline_entry(value: &EditTimelineEntry) -> GoldenValue {
+pub fn golden_edit_timeline_entry(value: &EditTimelineEntry) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Index", GoldenValue::Int(u64::from(value.index))),
         ("ToolName", GoldenValue::Bytes(value.tool_name.clone())),
@@ -522,7 +529,7 @@ fn golden_edit_timeline_entry(value: &EditTimelineEntry) -> GoldenValue {
     ])
 }
 
-fn golden_edit_timeline_file(value: &EditTimelineFile) -> GoldenValue {
+pub fn golden_edit_timeline_file(value: &EditTimelineFile) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Path", GoldenValue::Bytes(value.path.clone())),
         ("EntryCount", GoldenValue::Int(u64::from(value.entry_count))),
@@ -532,7 +539,7 @@ fn golden_edit_timeline_file(value: &EditTimelineFile) -> GoldenValue {
     ])
 }
 
-fn golden_git_status_entry(value: &GitStatusEntry) -> GoldenValue {
+pub fn golden_git_status_entry(value: &GitStatusEntry) -> GoldenValue {
     GoldenValue::Map(vec![
         ("PathHash", GoldenValue::Int(u64::from(value.path_hash))),
         ("Section", GoldenValue::Int(u64::from(value.section))),
@@ -541,7 +548,7 @@ fn golden_git_status_entry(value: &GitStatusEntry) -> GoldenValue {
     ])
 }
 
-fn golden_git_toast(value: &GitToast) -> GoldenValue {
+pub fn golden_git_toast(value: &GitToast) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Present", GoldenValue::Int(u64::from(value.present))),
         ("Level", GoldenValue::Int(u64::from(value.level.to_wire()))),
@@ -551,7 +558,7 @@ fn golden_git_toast(value: &GitToast) -> GoldenValue {
     ])
 }
 
-fn golden_gui_window_content_header(value: &GuiWindowContentHeader) -> GoldenValue {
+pub fn golden_gui_window_content_header(value: &GuiWindowContentHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
         ("Flags", GoldenValue::Int(u64::from(value.flags))),
@@ -563,7 +570,7 @@ fn golden_gui_window_content_header(value: &GuiWindowContentHeader) -> GoldenVal
     ])
 }
 
-fn golden_gui_window_content_selection(value: &GuiWindowContentSelection) -> GoldenValue {
+pub fn golden_gui_window_content_selection(value: &GuiWindowContentSelection) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Type", GoldenValue::Int(u64::from(value.type_))),
         ("StartRow", GoldenValue::Int(u64::from(value.start_row))),
@@ -573,7 +580,7 @@ fn golden_gui_window_content_selection(value: &GuiWindowContentSelection) -> Gol
     ])
 }
 
-fn golden_gui_window_content_geometry(value: &GuiWindowContentGeometry) -> GoldenValue {
+pub fn golden_gui_window_content_geometry(value: &GuiWindowContentGeometry) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
         ("TotalRect", golden_rect(&value.total_rect)),
@@ -594,14 +601,14 @@ fn golden_gui_window_content_geometry(value: &GuiWindowContentGeometry) -> Golde
     ])
 }
 
-fn golden_gui_window_content_cursorline(value: &GuiWindowContentCursorline) -> GoldenValue {
+pub fn golden_gui_window_content_cursorline(value: &GuiWindowContentCursorline) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Row", GoldenValue::Int(u64::from(value.row))),
         ("BG", GoldenValue::Int(u64::from(value.bg))),
     ])
 }
 
-fn golden_gui_window_content_scroll_presentation(value: &GuiWindowContentScrollPresentation) -> GoldenValue {
+pub fn golden_gui_window_content_scroll_presentation(value: &GuiWindowContentScrollPresentation) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
         ("Flags", GoldenValue::Int(u64::from(value.flags))),
@@ -620,7 +627,7 @@ fn golden_gui_window_content_scroll_presentation(value: &GuiWindowContentScrollP
     ])
 }
 
-fn golden_gui_window_content_accessibility(value: &GuiWindowContentAccessibility) -> GoldenValue {
+pub fn golden_gui_window_content_accessibility(value: &GuiWindowContentAccessibility) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Generation", GoldenValue::Int(value.generation)),
         ("CursorRow", GoldenValue::Int(u64::from(value.cursor_row))),
@@ -630,31 +637,31 @@ fn golden_gui_window_content_accessibility(value: &GuiWindowContentAccessibility
     ])
 }
 
-fn golden_gui_window_content_file_identity(value: &GuiWindowContentFileIdentity) -> GoldenValue {
+pub fn golden_gui_window_content_file_identity(value: &GuiWindowContentFileIdentity) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Identity", golden_pane_file_identity(&value.identity)),
     ])
 }
 
-fn golden_gui_window_content_review_source(value: &GuiWindowContentReviewSource) -> GoldenValue {
+pub fn golden_gui_window_content_review_source(value: &GuiWindowContentReviewSource) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Source", golden_pane_review_source(&value.source)),
     ])
 }
 
-fn golden_gui_window_content_review_frame(value: &GuiWindowContentReviewFrame) -> GoldenValue {
+pub fn golden_gui_window_content_review_frame(value: &GuiWindowContentReviewFrame) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Frame", golden_pane_review_frame(&value.frame)),
     ])
 }
 
-fn golden_gui_window_content_minga_cursor(value: &GuiWindowContentMingaCursor) -> GoldenValue {
+pub fn golden_gui_window_content_minga_cursor(value: &GuiWindowContentMingaCursor) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Cursor", golden_pane_minga_cursor(&value.cursor)),
     ])
 }
 
-fn golden_gui_status_bar_identity(value: &GuiStatusBarIdentity) -> GoldenValue {
+pub fn golden_gui_status_bar_identity(value: &GuiStatusBarIdentity) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ContentKind", GoldenValue::Int(u64::from(value.content_kind))),
         ("Mode", GoldenValue::Int(u64::from(value.mode))),
@@ -662,7 +669,7 @@ fn golden_gui_status_bar_identity(value: &GuiStatusBarIdentity) -> GoldenValue {
     ])
 }
 
-fn golden_gui_status_bar_cursor(value: &GuiStatusBarCursor) -> GoldenValue {
+pub fn golden_gui_status_bar_cursor(value: &GuiStatusBarCursor) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Line", GoldenValue::Int(u64::from(value.line))),
         ("Col", GoldenValue::Int(u64::from(value.col))),
@@ -670,7 +677,7 @@ fn golden_gui_status_bar_cursor(value: &GuiStatusBarCursor) -> GoldenValue {
     ])
 }
 
-fn golden_gui_status_bar_diagnostics(value: &GuiStatusBarDiagnostics) -> GoldenValue {
+pub fn golden_gui_status_bar_diagnostics(value: &GuiStatusBarDiagnostics) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Errors", GoldenValue::Int(u64::from(value.errors))),
         ("Warnings", GoldenValue::Int(u64::from(value.warnings))),
@@ -679,14 +686,14 @@ fn golden_gui_status_bar_diagnostics(value: &GuiStatusBarDiagnostics) -> GoldenV
     ])
 }
 
-fn golden_gui_status_bar_language(value: &GuiStatusBarLanguage) -> GoldenValue {
+pub fn golden_gui_status_bar_language(value: &GuiStatusBarLanguage) -> GoldenValue {
     GoldenValue::Map(vec![
         ("LSPStatus", GoldenValue::Int(u64::from(value.lsp_status))),
         ("ParserStatus", GoldenValue::Int(u64::from(value.parser_status))),
     ])
 }
 
-fn golden_gui_status_bar_git(value: &GuiStatusBarGit) -> GoldenValue {
+pub fn golden_gui_status_bar_git(value: &GuiStatusBarGit) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Branch", GoldenValue::Bytes(value.branch.clone())),
         ("Added", GoldenValue::Int(u64::from(value.added))),
@@ -695,7 +702,7 @@ fn golden_gui_status_bar_git(value: &GuiStatusBarGit) -> GoldenValue {
     ])
 }
 
-fn golden_gui_status_bar_file(value: &GuiStatusBarFile) -> GoldenValue {
+pub fn golden_gui_status_bar_file(value: &GuiStatusBarFile) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Icon", GoldenValue::Bytes(value.icon.clone())),
         ("IconColor", GoldenValue::Int(u64::from(value.icon_color))),
@@ -704,47 +711,39 @@ fn golden_gui_status_bar_file(value: &GuiStatusBarFile) -> GoldenValue {
     ])
 }
 
-fn golden_gui_status_bar_message(value: &GuiStatusBarMessage) -> GoldenValue {
+pub fn golden_gui_status_bar_message(value: &GuiStatusBarMessage) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Text", GoldenValue::Bytes(value.text.clone())),
     ])
 }
 
-fn golden_gui_status_bar_recording(value: &GuiStatusBarRecording) -> GoldenValue {
+pub fn golden_gui_status_bar_recording(value: &GuiStatusBarRecording) -> GoldenValue {
     GoldenValue::Map(vec![
         ("MacroRegister", GoldenValue::Int(u64::from(value.macro_register))),
     ])
 }
 
-fn golden_gui_status_bar_indent(value: &GuiStatusBarIndent) -> GoldenValue {
+pub fn golden_gui_status_bar_indent(value: &GuiStatusBarIndent) -> GoldenValue {
     GoldenValue::Map(vec![
         ("IndentType", GoldenValue::Int(u64::from(value.indent_type))),
         ("IndentSize", GoldenValue::Int(u64::from(value.indent_size))),
     ])
 }
 
-fn golden_gui_status_bar_modeline(value: &GuiStatusBarModeline) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Format", GoldenValue::Int(u64::from(value.format))),
-        ("LeftSegments", GoldenValue::List(value.left_segments.iter().map(golden_modeline_segment).collect())),
-        ("RightSegments", GoldenValue::List(value.right_segments.iter().map(golden_modeline_segment).collect())),
-    ])
-}
-
-fn golden_gui_status_bar_selection(value: &GuiStatusBarSelection) -> GoldenValue {
+pub fn golden_gui_status_bar_selection(value: &GuiStatusBarSelection) -> GoldenValue {
     GoldenValue::Map(vec![
         ("SelectionMode", GoldenValue::Int(u64::from(value.selection_mode))),
         ("SelectionSize", GoldenValue::Int(u64::from(value.selection_size))),
     ])
 }
 
-fn golden_gui_status_bar_pending_keys(value: &GuiStatusBarPendingKeys) -> GoldenValue {
+pub fn golden_gui_status_bar_pending_keys(value: &GuiStatusBarPendingKeys) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Keys", GoldenValue::Bytes(value.keys.clone())),
     ])
 }
 
-fn golden_gui_status_bar_operation(value: &GuiStatusBarOperation) -> GoldenValue {
+pub fn golden_gui_status_bar_operation(value: &GuiStatusBarOperation) -> GoldenValue {
     GoldenValue::Map(vec![
         ("OperationID", GoldenValue::Int(value.operation_id)),
         ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
@@ -758,7 +757,7 @@ fn golden_gui_status_bar_operation(value: &GuiStatusBarOperation) -> GoldenValue
     ])
 }
 
-fn golden_gui_status_bar_review(value: &GuiStatusBarReview) -> GoldenValue {
+pub fn golden_gui_status_bar_review(value: &GuiStatusBarReview) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Path", GoldenValue::Bytes(value.path.clone())),
         ("Freshness", GoldenValue::Int(u64::from(value.freshness))),
@@ -767,7 +766,7 @@ fn golden_gui_status_bar_review(value: &GuiStatusBarReview) -> GoldenValue {
     ])
 }
 
-fn golden_gui_gutter_window(value: &GuiGutterWindow) -> GoldenValue {
+pub fn golden_gui_gutter_window(value: &GuiGutterWindow) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
         ("ContentRow", GoldenValue::Int(u64::from(value.content_row))),
@@ -778,7 +777,7 @@ fn golden_gui_gutter_window(value: &GuiGutterWindow) -> GoldenValue {
     ])
 }
 
-fn golden_gui_gutter_config(value: &GuiGutterConfig) -> GoldenValue {
+pub fn golden_gui_gutter_config(value: &GuiGutterConfig) -> GoldenValue {
     GoldenValue::Map(vec![
         ("CursorLine", GoldenValue::Int(u64::from(value.cursor_line))),
         ("LineNumberStyle", GoldenValue::Int(u64::from(value.line_number_style))),
@@ -787,7 +786,7 @@ fn golden_gui_gutter_config(value: &GuiGutterConfig) -> GoldenValue {
     ])
 }
 
-fn golden_gui_gutter_resident(value: &GuiGutterResident) -> GoldenValue {
+pub fn golden_gui_gutter_resident(value: &GuiGutterResident) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ContentEpoch", GoldenValue::Int(u64::from(value.content_epoch))),
         ("LineCount", GoldenValue::Int(u64::from(value.line_count))),
@@ -795,7 +794,7 @@ fn golden_gui_gutter_resident(value: &GuiGutterResident) -> GoldenValue {
     ])
 }
 
-fn golden_gui_gutter_authorship(value: &GuiGutterAuthorship) -> GoldenValue {
+pub fn golden_gui_gutter_authorship(value: &GuiGutterAuthorship) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind))),
         ("BaseRevision", GoldenValue::Int(value.base_revision)),
@@ -803,20 +802,20 @@ fn golden_gui_gutter_authorship(value: &GuiGutterAuthorship) -> GoldenValue {
     ])
 }
 
-fn golden_gui_gutter_cursor_diagnostic(value: &GuiGutterCursorDiagnostic) -> GoldenValue {
+pub fn golden_gui_gutter_cursor_diagnostic(value: &GuiGutterCursorDiagnostic) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Message", GoldenValue::Bytes(value.message.clone())),
     ])
 }
 
-fn golden_gui_gutter_diagnostic_overview(value: &GuiGutterDiagnosticOverview) -> GoldenValue {
+pub fn golden_gui_gutter_diagnostic_overview(value: &GuiGutterDiagnosticOverview) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Revision", GoldenValue::Int(value.revision)),
         ("Retain", GoldenValue::Int(u64::from(value.retain))),
     ])
 }
 
-fn golden_gui_window_viewport_delta_header(value: &GuiWindowViewportDeltaHeader) -> GoldenValue {
+pub fn golden_gui_window_viewport_delta_header(value: &GuiWindowViewportDeltaHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
         ("ContentEpoch", GoldenValue::Int(u64::from(value.content_epoch))),
@@ -828,7 +827,7 @@ fn golden_gui_window_viewport_delta_header(value: &GuiWindowViewportDeltaHeader)
     ])
 }
 
-fn golden_gui_window_viewport_delta_accessibility(value: &GuiWindowViewportDeltaAccessibility) -> GoldenValue {
+pub fn golden_gui_window_viewport_delta_accessibility(value: &GuiWindowViewportDeltaAccessibility) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Generation", GoldenValue::Int(value.generation)),
         ("CursorRow", GoldenValue::Int(u64::from(value.cursor_row))),
@@ -838,31 +837,31 @@ fn golden_gui_window_viewport_delta_accessibility(value: &GuiWindowViewportDelta
     ])
 }
 
-fn golden_gui_window_viewport_delta_file_identity(value: &GuiWindowViewportDeltaFileIdentity) -> GoldenValue {
+pub fn golden_gui_window_viewport_delta_file_identity(value: &GuiWindowViewportDeltaFileIdentity) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Identity", golden_pane_file_identity(&value.identity)),
     ])
 }
 
-fn golden_gui_window_viewport_delta_review_source(value: &GuiWindowViewportDeltaReviewSource) -> GoldenValue {
+pub fn golden_gui_window_viewport_delta_review_source(value: &GuiWindowViewportDeltaReviewSource) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Source", golden_pane_review_source(&value.source)),
     ])
 }
 
-fn golden_gui_window_viewport_delta_review_frame(value: &GuiWindowViewportDeltaReviewFrame) -> GoldenValue {
+pub fn golden_gui_window_viewport_delta_review_frame(value: &GuiWindowViewportDeltaReviewFrame) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Frame", golden_pane_review_frame(&value.frame)),
     ])
 }
 
-fn golden_gui_window_viewport_delta_minga_cursor(value: &GuiWindowViewportDeltaMingaCursor) -> GoldenValue {
+pub fn golden_gui_window_viewport_delta_minga_cursor(value: &GuiWindowViewportDeltaMingaCursor) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Cursor", golden_pane_minga_cursor(&value.cursor)),
     ])
 }
 
-fn golden_gui_window_rows_delta_header(value: &GuiWindowRowsDeltaHeader) -> GoldenValue {
+pub fn golden_gui_window_rows_delta_header(value: &GuiWindowRowsDeltaHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
         ("ContentEpoch", GoldenValue::Int(u64::from(value.content_epoch))),
@@ -874,7 +873,7 @@ fn golden_gui_window_rows_delta_header(value: &GuiWindowRowsDeltaHeader) -> Gold
     ])
 }
 
-fn golden_gui_window_rows_delta_accessibility(value: &GuiWindowRowsDeltaAccessibility) -> GoldenValue {
+pub fn golden_gui_window_rows_delta_accessibility(value: &GuiWindowRowsDeltaAccessibility) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Generation", GoldenValue::Int(value.generation)),
         ("CursorRow", GoldenValue::Int(u64::from(value.cursor_row))),
@@ -884,31 +883,31 @@ fn golden_gui_window_rows_delta_accessibility(value: &GuiWindowRowsDeltaAccessib
     ])
 }
 
-fn golden_gui_window_rows_delta_file_identity(value: &GuiWindowRowsDeltaFileIdentity) -> GoldenValue {
+pub fn golden_gui_window_rows_delta_file_identity(value: &GuiWindowRowsDeltaFileIdentity) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Identity", golden_pane_file_identity(&value.identity)),
     ])
 }
 
-fn golden_gui_window_rows_delta_review_source(value: &GuiWindowRowsDeltaReviewSource) -> GoldenValue {
+pub fn golden_gui_window_rows_delta_review_source(value: &GuiWindowRowsDeltaReviewSource) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Source", golden_pane_review_source(&value.source)),
     ])
 }
 
-fn golden_gui_window_rows_delta_review_frame(value: &GuiWindowRowsDeltaReviewFrame) -> GoldenValue {
+pub fn golden_gui_window_rows_delta_review_frame(value: &GuiWindowRowsDeltaReviewFrame) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Frame", golden_pane_review_frame(&value.frame)),
     ])
 }
 
-fn golden_gui_window_rows_delta_minga_cursor(value: &GuiWindowRowsDeltaMingaCursor) -> GoldenValue {
+pub fn golden_gui_window_rows_delta_minga_cursor(value: &GuiWindowRowsDeltaMingaCursor) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Cursor", golden_pane_minga_cursor(&value.cursor)),
     ])
 }
 
-fn golden_gui_picker_header(value: &GuiPickerHeader) -> GoldenValue {
+pub fn golden_gui_picker_header(value: &GuiPickerHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("SelectedIndex", GoldenValue::Int(u64::from(value.selected_index))),
@@ -922,7 +921,7 @@ fn golden_gui_picker_header(value: &GuiPickerHeader) -> GoldenValue {
     ])
 }
 
-fn golden_gui_picker_query(value: &GuiPickerQuery) -> GoldenValue {
+pub fn golden_gui_picker_query(value: &GuiPickerQuery) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Text", GoldenValue::Bytes(value.text.clone())),
         ("Generation", GoldenValue::Int(u64::from(value.generation))),
@@ -930,20 +929,20 @@ fn golden_gui_picker_query(value: &GuiPickerQuery) -> GoldenValue {
     ])
 }
 
-fn golden_gui_picker_mode_prefix(value: &GuiPickerModePrefix) -> GoldenValue {
+pub fn golden_gui_picker_mode_prefix(value: &GuiPickerModePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Text", GoldenValue::Bytes(value.text.clone())),
     ])
 }
 
-fn golden_gui_picker_load_status(value: &GuiPickerLoadStatus) -> GoldenValue {
+pub fn golden_gui_picker_load_status(value: &GuiPickerLoadStatus) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Status", GoldenValue::Int(u64::from(value.status))),
         ("Message", GoldenValue::Bytes(value.message.clone())),
     ])
 }
 
-fn golden_gui_picker_empty(value: &GuiPickerEmpty) -> GoldenValue {
+pub fn golden_gui_picker_empty(value: &GuiPickerEmpty) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Empty", golden_empty_list(&value.empty)),
         ("ListKeys", GoldenValue::Int(u64::from(value.list_keys))),
@@ -951,33 +950,33 @@ fn golden_gui_picker_empty(value: &GuiPickerEmpty) -> GoldenValue {
     ])
 }
 
-fn golden_gui_picker_enter_selection(value: &GuiPickerEnterSelection) -> GoldenValue {
+pub fn golden_gui_picker_enter_selection(value: &GuiPickerEnterSelection) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Selects", GoldenValue::Int(u64::from(value.selects))),
     ])
 }
 
-fn golden_gui_agent_chat_header(value: &GuiAgentChatHeader) -> GoldenValue {
+pub fn golden_gui_agent_chat_header(value: &GuiAgentChatHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("Status", GoldenValue::Int(u64::from(value.status))),
     ])
 }
 
-fn golden_gui_agent_chat_draft_attachments(value: &GuiAgentChatDraftAttachments) -> GoldenValue {
+pub fn golden_gui_agent_chat_draft_attachments(value: &GuiAgentChatDraftAttachments) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Count", GoldenValue::Int(u64::from(value.count))),
         ("Offer", GoldenValue::Int(value.offer)),
     ])
 }
 
-fn golden_gui_agent_chat_prompt_presentation(value: &GuiAgentChatPromptPresentation) -> GoldenValue {
+pub fn golden_gui_agent_chat_prompt_presentation(value: &GuiAgentChatPromptPresentation) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Generation", GoldenValue::Int(value.generation)),
     ])
 }
 
-fn golden_gui_agent_chat_queue_target(value: &GuiAgentChatQueueTarget) -> GoldenValue {
+pub fn golden_gui_agent_chat_queue_target(value: &GuiAgentChatQueueTarget) -> GoldenValue {
     GoldenValue::Map(vec![
         ("SessionID", GoldenValue::Bytes(value.session_id.clone())),
         ("RequestID", GoldenValue::Bytes(value.request_id.clone())),
@@ -985,7 +984,7 @@ fn golden_gui_agent_chat_queue_target(value: &GuiAgentChatQueueTarget) -> Golden
     ])
 }
 
-fn golden_gui_agent_chat_lifecycle(value: &GuiAgentChatLifecycle) -> GoldenValue {
+pub fn golden_gui_agent_chat_lifecycle(value: &GuiAgentChatLifecycle) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind))),
         ("Reason", GoldenValue::Bytes(value.reason.clone())),
@@ -997,47 +996,57 @@ fn golden_gui_agent_chat_lifecycle(value: &GuiAgentChatLifecycle) -> GoldenValue
     ])
 }
 
-fn golden_gui_agent_chat_composer_hints(value: &GuiAgentChatComposerHints) -> GoldenValue {
+pub fn golden_gui_agent_chat_composer_hints(value: &GuiAgentChatComposerHints) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Hints", GoldenValue::List(value.hints.iter().map(golden_composer_hint).collect())),
     ])
 }
 
-fn golden_gui_agent_chat_continue_target(value: &GuiAgentChatContinueTarget) -> GoldenValue {
+pub fn golden_gui_agent_chat_continue_target(value: &GuiAgentChatContinueTarget) -> GoldenValue {
     GoldenValue::Map(vec![
         ("SessionID", GoldenValue::Bytes(value.session_id.clone())),
         ("RequestID", GoldenValue::Bytes(value.request_id.clone())),
     ])
 }
 
-fn golden_gui_agent_chat_conversation_title(value: &GuiAgentChatConversationTitle) -> GoldenValue {
+pub fn golden_gui_agent_chat_conversation_title(value: &GuiAgentChatConversationTitle) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Title", GoldenValue::Bytes(value.title.clone())),
     ])
 }
 
-fn golden_gui_agent_chat_context_usage(value: &GuiAgentChatContextUsage) -> GoldenValue {
+pub fn golden_gui_agent_chat_context_usage(value: &GuiAgentChatContextUsage) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Label", GoldenValue::Bytes(value.label.clone())),
         ("Detail", GoldenValue::Bytes(value.detail.clone())),
     ])
 }
 
-fn golden_gui_picker_preview_header(value: &GuiPickerPreviewHeader) -> GoldenValue {
+pub fn golden_gui_agent_chat_pending_model_change(value: &GuiAgentChatPendingModelChange) -> GoldenValue {
     GoldenValue::Map(vec![
-        ("Visible", GoldenValue::Int(u64::from(value.visible))),
-        ("Kind", GoldenValue::Int(u64::from(value.kind))),
-        ("Title", GoldenValue::Bytes(value.title.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
     ])
 }
 
-fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
+pub fn golden_gui_agent_chat_thinking_options(value: &GuiAgentChatThinkingOptions) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Options", GoldenValue::List(value.options.iter().map(golden_thinking_option).collect())),
+    ])
+}
+
+pub fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ColorCount", GoldenValue::Int(u64::from(value.color_count))),
     ])
 }
 
-fn golden_gui_completion(value: &GuiCompletion) -> GoldenValue {
+pub fn golden_gui_picker_preview_prefix(value: &GuiPickerPreviewPrefix) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Visible", GoldenValue::Int(u64::from(value.visible))),
+    ])
+}
+
+pub fn golden_gui_completion(value: &GuiCompletion) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("CursorRow", GoldenValue::Int(u64::from(value.cursor_row))),
@@ -1053,13 +1062,13 @@ fn golden_gui_completion(value: &GuiCompletion) -> GoldenValue {
     ])
 }
 
-fn golden_gui_which_key(value: &GuiWhichKey) -> GoldenValue {
+pub fn golden_gui_which_key(value: &GuiWhichKey) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
     ])
 }
 
-fn golden_gui_focus_owner(value: &GuiFocusOwner) -> GoldenValue {
+pub fn golden_gui_focus_owner(value: &GuiFocusOwner) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Responder", GoldenValue::Int(u64::from(value.responder))),
         ("Surface", GoldenValue::Int(u64::from(value.surface))),
@@ -1068,38 +1077,38 @@ fn golden_gui_focus_owner(value: &GuiFocusOwner) -> GoldenValue {
     ])
 }
 
-fn golden_gui_minibuffer(value: &GuiMinibuffer) -> GoldenValue {
+pub fn golden_gui_minibuffer(value: &GuiMinibuffer) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
     ])
 }
 
-fn golden_gui_hover_popup(value: &GuiHoverPopup) -> GoldenValue {
+pub fn golden_gui_hover_popup(value: &GuiHoverPopup) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
     ])
 }
 
-fn golden_gui_signature_help(value: &GuiSignatureHelp) -> GoldenValue {
+pub fn golden_gui_signature_help(value: &GuiSignatureHelp) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
     ])
 }
 
-fn golden_gui_float_popup(value: &GuiFloatPopup) -> GoldenValue {
+pub fn golden_gui_float_popup(value: &GuiFloatPopup) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
     ])
 }
 
-fn golden_gui_split_separators_prefix(value: &GuiSplitSeparatorsPrefix) -> GoldenValue {
+pub fn golden_gui_split_separators_prefix(value: &GuiSplitSeparatorsPrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("BG", GoldenValue::Int(u64::from(value.bg))),
         ("VerticalCount", GoldenValue::Int(u64::from(value.vertical_count))),
     ])
 }
 
-fn golden_gui_git_status(value: &GuiGitStatus) -> GoldenValue {
+pub fn golden_gui_git_status(value: &GuiGitStatus) -> GoldenValue {
     GoldenValue::Map(vec![
         ("RepoState", GoldenValue::Int(u64::from(value.repo_state.to_wire()))),
         ("Syncing", GoldenValue::Int(u64::from(value.syncing))),
@@ -1119,21 +1128,21 @@ fn golden_gui_git_status(value: &GuiGitStatus) -> GoldenValue {
     ])
 }
 
-fn golden_gui_gutter_sep(value: &GuiGutterSep) -> GoldenValue {
+pub fn golden_gui_gutter_sep(value: &GuiGutterSep) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Col", GoldenValue::Int(u64::from(value.col))),
         ("BG", GoldenValue::Int(u64::from(value.bg))),
     ])
 }
 
-fn golden_gui_cursorline(value: &GuiCursorline) -> GoldenValue {
+pub fn golden_gui_cursorline(value: &GuiCursorline) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Col", GoldenValue::Int(u64::from(value.col))),
         ("BG", GoldenValue::Int(u64::from(value.bg))),
     ])
 }
 
-fn golden_gui_search_state(value: &GuiSearchState) -> GoldenValue {
+pub fn golden_gui_search_state(value: &GuiSearchState) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Active", GoldenValue::Int(u64::from(value.active))),
         ("MatchCount", GoldenValue::Int(u64::from(value.match_count))),
@@ -1146,7 +1155,7 @@ fn golden_gui_search_state(value: &GuiSearchState) -> GoldenValue {
     ])
 }
 
-fn golden_gui_tasks_drawer(value: &GuiTasksDrawer) -> GoldenValue {
+pub fn golden_gui_tasks_drawer(value: &GuiTasksDrawer) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("Focused", GoldenValue::Int(u64::from(value.focused))),
@@ -1167,7 +1176,7 @@ fn golden_gui_tasks_drawer(value: &GuiTasksDrawer) -> GoldenValue {
     ])
 }
 
-fn golden_gui_diagnostics_drawer(value: &GuiDiagnosticsDrawer) -> GoldenValue {
+pub fn golden_gui_diagnostics_drawer(value: &GuiDiagnosticsDrawer) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Offer", GoldenValue::Int(value.offer)),
         ("Focused", GoldenValue::Int(u64::from(value.focused))),
@@ -1180,7 +1189,7 @@ fn golden_gui_diagnostics_drawer(value: &GuiDiagnosticsDrawer) -> GoldenValue {
     ])
 }
 
-fn golden_gui_quickfix_drawer(value: &GuiQuickfixDrawer) -> GoldenValue {
+pub fn golden_gui_quickfix_drawer(value: &GuiQuickfixDrawer) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Offer", GoldenValue::Int(value.offer)),
         ("Focused", GoldenValue::Int(u64::from(value.focused))),
@@ -1193,7 +1202,7 @@ fn golden_gui_quickfix_drawer(value: &GuiQuickfixDrawer) -> GoldenValue {
     ])
 }
 
-fn golden_gui_task_review(value: &GuiTaskReview) -> GoldenValue {
+pub fn golden_gui_task_review(value: &GuiTaskReview) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
         ("Generation", GoldenValue::Int(value.generation)),
@@ -1205,7 +1214,7 @@ fn golden_gui_task_review(value: &GuiTaskReview) -> GoldenValue {
     ])
 }
 
-fn golden_gui_output_drawer(value: &GuiOutputDrawer) -> GoldenValue {
+pub fn golden_gui_output_drawer(value: &GuiOutputDrawer) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Offer", GoldenValue::Int(value.offer)),
         ("StreamInstance", GoldenValue::Int(u64::from(value.stream_instance))),
@@ -1226,7 +1235,7 @@ fn golden_gui_output_drawer(value: &GuiOutputDrawer) -> GoldenValue {
     ])
 }
 
-fn golden_gui_agent_queue(value: &GuiAgentQueue) -> GoldenValue {
+pub fn golden_gui_agent_queue(value: &GuiAgentQueue) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("Focused", GoldenValue::Int(u64::from(value.focused))),
@@ -1243,7 +1252,7 @@ fn golden_gui_agent_queue(value: &GuiAgentQueue) -> GoldenValue {
     ])
 }
 
-fn golden_gui_subagent_peek(value: &GuiSubagentPeek) -> GoldenValue {
+pub fn golden_gui_subagent_peek(value: &GuiSubagentPeek) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ParentWindowID", GoldenValue::Int(u64::from(value.parent_window_id))),
         ("Steps", GoldenValue::List(value.steps.iter().map(golden_subagent_peek_step).collect())),
@@ -1251,7 +1260,7 @@ fn golden_gui_subagent_peek(value: &GuiSubagentPeek) -> GoldenValue {
     ])
 }
 
-fn golden_gui_act_menu(value: &GuiActMenu) -> GoldenValue {
+pub fn golden_gui_act_menu(value: &GuiActMenu) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("OfferID", GoldenValue::Int(value.offer_id)),
@@ -1267,7 +1276,7 @@ fn golden_gui_act_menu(value: &GuiActMenu) -> GoldenValue {
     ])
 }
 
-fn golden_gui_edit_timeline(value: &GuiEditTimeline) -> GoldenValue {
+pub fn golden_gui_edit_timeline(value: &GuiEditTimeline) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("ViewingIndex", GoldenValue::Int(u64::from(value.viewing_index))),
@@ -1276,33 +1285,33 @@ fn golden_gui_edit_timeline(value: &GuiEditTimeline) -> GoldenValue {
     ])
 }
 
-fn golden_gui_notifications(value: &GuiNotifications) -> GoldenValue {
+pub fn golden_gui_notifications(value: &GuiNotifications) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("NotificationCount", GoldenValue::Int(u64::from(value.notification_count))),
     ])
 }
 
-fn golden_gui_sidebars_prefix(value: &GuiSidebarsPrefix) -> GoldenValue {
+pub fn golden_gui_sidebars_prefix(value: &GuiSidebarsPrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("SidebarCount", GoldenValue::Int(u64::from(value.sidebar_count))),
     ])
 }
 
-fn golden_gui_extension_overlay(value: &GuiExtensionOverlay) -> GoldenValue {
+pub fn golden_gui_extension_overlay(value: &GuiExtensionOverlay) -> GoldenValue {
     GoldenValue::Map(vec![
         ("EntryCount", GoldenValue::Int(u64::from(value.entry_count))),
     ])
 }
 
-fn golden_gui_extension_panel(value: &GuiExtensionPanel) -> GoldenValue {
+pub fn golden_gui_extension_panel(value: &GuiExtensionPanel) -> GoldenValue {
     GoldenValue::Map(vec![
         ("PanelCount", GoldenValue::Int(u64::from(value.panel_count))),
     ])
 }
 
-fn golden_gui_file_tree_prefix(value: &GuiFileTreePrefix) -> GoldenValue {
+pub fn golden_gui_file_tree_prefix(value: &GuiFileTreePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("Flags", GoldenValue::Int(u64::from(value.flags))),
@@ -1322,8 +1331,10 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatDraftAttachments" => decode_gui_agent_chat_draft_attachments(&mut cursor).map(|v| golden_gui_agent_chat_draft_attachments(&v)),
         "GuiAgentChatHeader" => decode_gui_agent_chat_header(&mut cursor).map(|v| golden_gui_agent_chat_header(&v)),
         "GuiAgentChatLifecycle" => decode_gui_agent_chat_lifecycle(&mut cursor).map(|v| golden_gui_agent_chat_lifecycle(&v)),
+        "GuiAgentChatPendingModelChange" => decode_gui_agent_chat_pending_model_change(&mut cursor).map(|v| golden_gui_agent_chat_pending_model_change(&v)),
         "GuiAgentChatPromptPresentation" => decode_gui_agent_chat_prompt_presentation(&mut cursor).map(|v| golden_gui_agent_chat_prompt_presentation(&v)),
         "GuiAgentChatQueueTarget" => decode_gui_agent_chat_queue_target(&mut cursor).map(|v| golden_gui_agent_chat_queue_target(&v)),
+        "GuiAgentChatThinkingOptions" => decode_gui_agent_chat_thinking_options(&mut cursor).map(|v| golden_gui_agent_chat_thinking_options(&v)),
         "GuiAgentQueueFields" => decode_gui_agent_queue(&mut cursor).map(|v| golden_gui_agent_queue(&v)),
         "GuiCompletionFields" => decode_gui_completion(&mut cursor).map(|v| golden_gui_completion(&v)),
         "GuiCursorlineFields" => decode_gui_cursorline(&mut cursor).map(|v| golden_gui_cursorline(&v)),
@@ -1361,7 +1372,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiPickerKeys" => decode_gui_picker_keys(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_picker_key).collect())),
         "GuiPickerLoadStatus" => decode_gui_picker_load_status(&mut cursor).map(|v| golden_gui_picker_load_status(&v)),
         "GuiPickerModePrefix" => decode_gui_picker_mode_prefix(&mut cursor).map(|v| golden_gui_picker_mode_prefix(&v)),
-        "GuiPickerPreviewHeader" => decode_gui_picker_preview_header(&mut cursor).map(|v| golden_gui_picker_preview_header(&v)),
+        "GuiPickerPreviewFields" => decode_gui_picker_preview_prefix(&mut cursor).map(|v| golden_gui_picker_preview_prefix(&v)),
         "GuiPickerQuery" => decode_gui_picker_query(&mut cursor).map(|v| golden_gui_picker_query(&v)),
         "GuiQuickfixDrawerFields" => decode_gui_quickfix_drawer(&mut cursor).map(|v| golden_gui_quickfix_drawer(&v)),
         "GuiSearchStateFields" => decode_gui_search_state(&mut cursor).map(|v| golden_gui_search_state(&v)),
@@ -1377,7 +1388,6 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiStatusBarLanguage" => decode_gui_status_bar_language(&mut cursor).map(|v| golden_gui_status_bar_language(&v)),
         "GuiStatusBarMessage" => decode_gui_status_bar_message(&mut cursor).map(|v| golden_gui_status_bar_message(&v)),
         "GuiStatusBarMessageActions" => decode_gui_status_bar_message_actions(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_empty_list_action).collect())),
-        "GuiStatusBarModeline" => decode_gui_status_bar_modeline(&mut cursor).map(|v| golden_gui_status_bar_modeline(&v)),
         "GuiStatusBarOperation" => decode_gui_status_bar_operation(&mut cursor).map(|v| golden_gui_status_bar_operation(&v)),
         "GuiStatusBarPendingKeys" => decode_gui_status_bar_pending_keys(&mut cursor).map(|v| golden_gui_status_bar_pending_keys(&v)),
         "GuiStatusBarRecording" => decode_gui_status_bar_recording(&mut cursor).map(|v| golden_gui_status_bar_recording(&v)),
@@ -1528,6 +1538,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
+        "GuiAgentChatPendingModelChange" => Some(match decode_gui_agent_chat_pending_model_change(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_pending_model_change(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_pending_model_change(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
         "GuiAgentChatPromptPresentation" => Some(match decode_gui_agent_chat_prompt_presentation(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
@@ -1548,6 +1570,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_queue_target(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatThinkingOptions" => Some(match decode_gui_agent_chat_thinking_options(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_thinking_options(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_thinking_options(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -1996,14 +2030,14 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
-        "GuiPickerPreviewHeader" => Some(match decode_gui_picker_preview_header(&mut Cursor::new(bytes)) {
+        "GuiPickerPreviewFields" => Some(match decode_gui_picker_preview_prefix(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
-                if encode_gui_picker_preview_header(&v, &mut out).is_err() {
+                if encode_gui_picker_preview_prefix(&v, &mut out).is_err() {
                     false
                 } else {
                     let mut again = Cursor::new(&out);
-                    decode_gui_picker_preview_header(&mut again) == Ok(v) && again.is_at_end()
+                    decode_gui_picker_preview_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -2184,18 +2218,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_status_bar_message_actions(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
-        "GuiStatusBarModeline" => Some(match decode_gui_status_bar_modeline(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_status_bar_modeline(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_status_bar_modeline(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

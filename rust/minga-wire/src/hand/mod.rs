@@ -1,7 +1,8 @@
 //! Hand-written decoders, one module per `beam_to_frontend` opcode the schema does not describe whole.
 //!
-//! Each module has its final `decode` signature, and the generated `Command` decoder calls it. A module whose opcode is custom-framed also has `size`, which finds the command's end without decoding it. A ticket that writes one of these decoders edits only its module, and removes the opcode's fixtures from the expected-failure list in `golden_tests.rs` if it has any.
+//! Each module has its final `decode` signature, and the generated `Command` decoder calls it. A module whose opcode is custom-framed also has `size`, which finds the command's end without decoding it. A ticket that writes one of these decoders edits only its module, and removes the opcode's fixtures from the expected-failure list in `golden_tests.rs` if it has any. `agent_conversation` is not an opcode: it holds the transcript payload and message bodies that the agent conversation opcodes share.
 
+pub mod agent_conversation;
 pub mod agent_desktop_notification;
 pub mod application_quit_response;
 pub mod begin_frame;
@@ -49,3 +50,9 @@ pub mod set_font_fallback;
 pub mod set_link_cursor;
 pub mod set_title;
 pub mod set_window_bg;
+pub mod window_rows;
+
+#[cfg(test)]
+mod chrome_cut_tests;
+#[cfg(test)]
+mod session_tests;

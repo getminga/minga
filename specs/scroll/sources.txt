@@ -16,7 +16,7 @@ lib/minga_editor/renderer.ex
 lib/minga/frontend/adapter/gui/window_encoder.ex
 macos/Sources/Views/Editor/EditorNSView.swift
 macos/Sources/Renderer/CommandDispatcher.swift
-macos/Sources/Renderer/WindowContent.swift
+macos/Packages/MingaProtocol/Sources/MingaProtocol/WindowContent.swift
 macos/Sources/MingaApp.swift
 go/tui/internal/ui/local_presentation.go
 go/tui/internal/ui/semantic_mouse.go

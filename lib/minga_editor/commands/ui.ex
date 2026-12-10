@@ -181,7 +181,7 @@ defmodule MingaEditor.Commands.UI do
         }
 
       {:error, :binary_not_found} ->
-        state = NoticeWorkflow.publish(state, "Parser restart failed: binary not found")
+        state = NoticeWorkflow.publish_failure(state, "Parser restart failed: binary not found")
 
         %{
           state

@@ -34,11 +34,17 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 	case "GuiAgentChatLifecycle":
 		v, n, err := DecodeGuiAgentChatLifecycle(payload, 0, len(payload))
 		return v, n, err
+	case "GuiAgentChatPendingModelChange":
+		v, n, err := DecodeGuiAgentChatPendingModelChange(payload, 0, len(payload))
+		return v, n, err
 	case "GuiAgentChatPromptPresentation":
 		v, n, err := DecodeGuiAgentChatPromptPresentation(payload, 0, len(payload))
 		return v, n, err
 	case "GuiAgentChatQueueTarget":
 		v, n, err := DecodeGuiAgentChatQueueTarget(payload, 0, len(payload))
+		return v, n, err
+	case "GuiAgentChatThinkingOptions":
+		v, n, err := DecodeGuiAgentChatThinkingOptions(payload, 0, len(payload))
 		return v, n, err
 	case "GuiAgentQueueFields":
 		v, n, err := DecodeGuiAgentQueueFields(payload, 0, len(payload))
@@ -151,8 +157,8 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 	case "GuiPickerModePrefix":
 		v, n, err := DecodeGuiPickerModePrefix(payload, 0, len(payload))
 		return v, n, err
-	case "GuiPickerPreviewHeader":
-		v, n, err := DecodeGuiPickerPreviewHeader(payload, 0, len(payload))
+	case "GuiPickerPreviewFields":
+		v, n, err := DecodeGuiPickerPreviewFields(payload, 0, len(payload))
 		return v, n, err
 	case "GuiPickerQuery":
 		v, n, err := DecodeGuiPickerQuery(payload, 0, len(payload))
@@ -198,9 +204,6 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 		return v, n, err
 	case "GuiStatusBarMessageActions":
 		v, n, err := DecodeGuiStatusBarMessageActions(payload, 0, len(payload))
-		return v, n, err
-	case "GuiStatusBarModeline":
-		v, n, err := DecodeGuiStatusBarModeline(payload, 0, len(payload))
 		return v, n, err
 	case "GuiStatusBarOperation":
 		v, n, err := DecodeGuiStatusBarOperation(payload, 0, len(payload))

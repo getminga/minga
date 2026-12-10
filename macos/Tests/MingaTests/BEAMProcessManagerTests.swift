@@ -1,4 +1,5 @@
 import MingaCore
+import MingaProtocol
 import Darwin
 import Foundation
 import Testing

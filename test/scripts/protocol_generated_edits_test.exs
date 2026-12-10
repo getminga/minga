@@ -52,6 +52,12 @@ defmodule Minga.ProtocolGeneratedEditsScriptTest do
 
       write!(
         dir,
+        "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift",
+        "let OP_KEY_PRESS: UInt8 = 0x01\n"
+      )
+
+      write!(
+        dir,
         "macos/.generated/protocol/ProtocolOpcodes.generated.swift",
         "let OP_KEY_PRESS: UInt8 = 0x01\n"
       )
@@ -67,6 +73,10 @@ defmodule Minga.ProtocolGeneratedEditsScriptTest do
       {output, code} = System.cmd(@script, ["HEAD~1"], cd: dir, stderr_to_stdout: true)
 
       assert code == 1
+
+      assert output =~
+               "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift"
+
       assert output =~ "macos/.generated/protocol/ProtocolOpcodes.generated.swift"
       assert output =~ ".generated/protocol/elixir/lib/minga/protocol/opcodes.ex"
     end)

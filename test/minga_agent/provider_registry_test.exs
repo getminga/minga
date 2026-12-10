@@ -221,6 +221,44 @@ defmodule MingaAgent.ProviderRegistryTest do
     refute log =~ name
   end
 
+  test "report_models keeps each model's thinking levels lowest first and checks them" do
+    name = Module.concat(__MODULE__, "LevelReporter#{System.unique_integer([:positive])}")
+    start_supervised!({ProviderRegistry, name: name, events: nil})
+
+    {:ok, reporter} =
+      ProviderRegistry.register_with_reporter(name, spec(id: "acp", display_name: "ACP"))
+
+    assert :ok =
+             ProviderRegistry.report_models(name, reporter, [
+               %{id: "carbon", name: "Carbon", thinking_levels: ["high", "low", "medium"]},
+               %{id: "neon", name: "Neon", thinking_levels: ["low", "xhigh"]},
+               %{
+                 id: "argon",
+                 name: "Argon",
+                 thinking_levels: ["low", "high"],
+                 default_thinking_level: "high"
+               }
+             ])
+
+    assert {:ok, %{models: [carbon, neon, argon]}} = ProviderRegistry.lookup(name, "acp")
+
+    assert %{thinking_levels: ["low", "medium", "high"], default_thinking_level: "medium"} =
+             carbon
+
+    assert %{thinking_levels: ["low", "xhigh"], default_thinking_level: "low"} = neon
+    assert %{default_thinking_level: "high"} = argon
+
+    for bad <- [
+          %{id: "a", name: "A", thinking_levels: ["turbo"]},
+          %{id: "a", name: "A", thinking_levels: ["low", "low"]},
+          %{id: "a", name: "A", thinking_levels: ["low"], default_thinking_level: "high"},
+          %{id: "a", name: "A", default_thinking_level: "high"},
+          %{id: "a", name: "A", thinking_levels: "low"}
+        ] do
+      assert {:error, :invalid_models} = ProviderRegistry.report_models(name, reporter, [bad])
+    end
+  end
+
   test "report_models stores dynamic models, broadcasts status change, and rejects invalid/stale inputs" do
     events = Module.concat(__MODULE__, "ModelEvents#{System.unique_integer([:positive])}")
     name = Module.concat(__MODULE__, "ModelReporter#{System.unique_integer([:positive])}")
@@ -244,8 +282,20 @@ defmodule MingaAgent.ProviderRegistryTest do
     assert {:ok, entry} = ProviderRegistry.lookup(name, "acp")
 
     assert entry.models == [
-             %{id: "claude-sonnet-4", name: "Claude Sonnet 4", description: "Fast coding"},
-             %{id: "claude-opus-4", name: "Claude Opus 4", description: nil}
+             %{
+               id: "claude-sonnet-4",
+               name: "Claude Sonnet 4",
+               description: "Fast coding",
+               thinking_levels: [],
+               default_thinking_level: nil
+             },
+             %{
+               id: "claude-opus-4",
+               name: "Claude Opus 4",
+               description: nil,
+               thinking_levels: [],
+               default_thinking_level: nil
+             }
            ]
 
     assert_receive {:minga_event, :agent_provider_status_changed,

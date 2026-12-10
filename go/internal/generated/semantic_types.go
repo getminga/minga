@@ -286,6 +286,11 @@ const (
 	AgentQueueActionUnknown     AgentQueueAction = 255
 )
 
+type ThinkingOption struct {
+	Level string
+	Label string
+}
+
 type ComposerHint struct {
 	Keys   string
 	Action string
@@ -862,12 +867,6 @@ type GuiStatusBarIndent struct {
 	IndentSize uint8
 }
 
-type GuiStatusBarModeline struct {
-	Format        uint8
-	LeftSegments  []ModelineSegment
-	RightSegments []ModelineSegment
-}
-
 type GuiStatusBarSelection struct {
 	SelectionMode uint8
 	SelectionSize uint32
@@ -1086,14 +1085,20 @@ type GuiAgentChatContextUsage struct {
 	Detail string
 }
 
-type GuiPickerPreviewHeader struct {
-	Visible uint8
-	Kind    uint8
-	Title   string
+type GuiAgentChatPendingModelChange struct {
+	Label string
+}
+
+type GuiAgentChatThinkingOptions struct {
+	Options []ThinkingOption
 }
 
 type GuiThemeFields struct {
 	ColorCount uint8
+}
+
+type GuiPickerPreviewFields struct {
+	Visible uint8
 }
 
 type GuiCompletionFields struct {

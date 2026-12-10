@@ -5,6 +5,13 @@
 #[allow(unused_imports)]
 use super::enums::*;
 
+/// The `thinking_option` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThinkingOption {
+    pub level: Vec<u8>,
+    pub label: Vec<u8>,
+}
+
 /// The `composer_hint` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComposerHint {
@@ -709,14 +716,6 @@ pub struct GuiStatusBarIndent {
     pub indent_size: u8,
 }
 
-/// Section 11 (`modeline`) of `gui_status_bar`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiStatusBarModeline {
-    pub format: u8,
-    pub left_segments: Vec<ModelineSegment>,
-    pub right_segments: Vec<ModelineSegment>,
-}
-
 /// Section 12 (`selection`) of `gui_status_bar`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiStatusBarSelection {
@@ -1009,18 +1008,28 @@ pub struct GuiAgentChatContextUsage {
     pub detail: Vec<u8>,
 }
 
-/// Section 1 (`header`) of `gui_picker_preview`.
+/// Section 20 (`pending_model_change`) of `gui_agent_chat`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiPickerPreviewHeader {
-    pub visible: u8,
-    pub kind: u8,
-    pub title: Vec<u8>,
+pub struct GuiAgentChatPendingModelChange {
+    pub label: Vec<u8>,
+}
+
+/// Section 21 (`thinking_options`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatThinkingOptions {
+    pub options: Vec<ThinkingOption>,
 }
 
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiThemePrefix {
     pub color_count: u8,
+}
+
+/// The leading fields of the `gui_picker_preview` command; the rest is decoded by hand in `crate::hand::gui_picker_preview`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiPickerPreviewPrefix {
+    pub visible: u8,
 }
 
 /// The `gui_completion` command.

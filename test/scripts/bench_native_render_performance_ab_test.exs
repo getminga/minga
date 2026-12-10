@@ -21,7 +21,7 @@ defmodule Minga.BenchNativeRenderPerformanceAbTest do
   # The driver reads these from the measured revision; the stub runner never opens them.
   @ruler_paths [
     "macos/project.yml",
-    "macos/Sources/Protocol/RenderPerformanceGate.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/RenderPerformanceGate.swift",
     "macos/Tests/NativePerformance/NativeRenderPerformanceMain.swift",
     "macos/Tests/NativePerformance/FrameStagingReplay.swift",
     "macos/Tests/Performance/NativeCompare/main.swift"

@@ -15,6 +15,10 @@ defmodule MingaAgent.Session.ModelSwitch do
   # pi's extended thinking levels, lowest first; "none" is the OpenAI spelling of "off".
   @levels ~w(off none minimal low medium high xhigh max)
 
+  @doc "The thinking level vocabulary, lowest first."
+  @spec levels() :: [String.t(), ...]
+  def levels, do: @levels
+
   @doc "Whether `selection` keeps the route and account of `previous` or hands the conversation over."
   @spec transition(ModelSelection.t() | nil, ModelSelection.t()) :: transition()
   def transition(

@@ -53,6 +53,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_continue_target 0x11
   @section_chat_conversation_title 0x12
   @section_chat_context_usage 0x13
+  @section_chat_pending_model_change 0x14
+  @section_chat_thinking_options 0x15
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -134,6 +136,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_composer_hints_section(model.composer_hints)
       |> add_conversation_title_section(model.title)
       |> add_context_usage_section(model.context_usage)
+      |> add_pending_model_change_section(model.pending_model_change)
+      |> add_thinking_options_section(model.thinking_options)
 
     sections =
       case model.prompt_presentation do
@@ -178,6 +182,30 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_context_usage, payload) | sections]
+  end
+
+  @spec add_pending_model_change_section([binary()], String.t() | nil) :: [binary()]
+  defp add_pending_model_change_section(sections, label) when label in [nil, ""], do: sections
+
+  defp add_pending_model_change_section(sections, label) do
+    payload =
+      %{label: label}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_pending_model_change()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_pending_model_change, payload) | sections]
+  end
+
+  @spec add_thinking_options_section([binary()], [AgentChat.thinking_option()]) :: [binary()]
+  defp add_thinking_options_section(sections, []), do: sections
+
+  defp add_thinking_options_section(sections, options) do
+    payload =
+      %{options: Enum.map(options, fn {level, label} -> %{level: level, label: label} end)}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_thinking_options()
+      |> :erlang.iolist_to_binary()
+
+    [encode_section(@section_chat_thinking_options, payload) | sections]
   end
 
   @spec add_composer_hints_section([binary()], [AgentChat.composer_hint()]) :: [binary()]

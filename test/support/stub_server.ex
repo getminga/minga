@@ -108,6 +108,10 @@ defmodule Minga.Test.StubServer do
   def handle_call(:get_provider, _from, %{provider: provider} = state),
     do: {:reply, provider, state}
 
+  # A session that answers a thinking pick as during a turn (`:queued`) or with an error.
+  def handle_call({:set_thinking_level, _level}, _from, %{thinking_reply: reply} = state),
+    do: {:reply, reply, state}
+
   def handle_call(_msg, _from, state), do: {:reply, :ok, state}
 
   # The stand-in sees one canonical transcript and snapshot for all of its Editor readers.

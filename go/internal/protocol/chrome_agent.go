@@ -110,6 +110,17 @@ func decodeAgentChat(payload []byte) (AgentChat, string, int) {
 				chat.ContextLabel = value.Label
 				chat.ContextDetail = value.Detail
 			}
+		case 0x14:
+			if value, end, err := generated.DecodeGuiAgentChatPendingModelChange(section, 0, len(section)); err == nil && end == len(section) {
+				chat.PendingModelChange = value.Label
+			}
+		case 0x15:
+			if value, end, err := generated.DecodeGuiAgentChatThinkingOptions(section, 0, len(section)); err == nil && end == len(section) {
+				chat.ThinkingOptions = make([]ThinkingOption, 0, len(value.Options))
+				for _, option := range value.Options {
+					chat.ThinkingOptions = append(chat.ThinkingOptions, ThinkingOption{Level: option.Level, Label: option.Label})
+				}
+			}
 		case 0x0F:
 			if lifecycle, ok := decodeAgentChatLifecycle(section); ok {
 				chat.Lifecycle = lifecycle.kind

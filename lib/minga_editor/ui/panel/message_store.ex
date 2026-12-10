@@ -99,6 +99,35 @@ defmodule MingaEditor.UI.Panel.MessageStore do
   end
 
   @doc """
+  Returns the id of the newest row at `level` whose text holds `text`, or nil.
+
+  A notification card names its `*Messages*` entry by text, because the entry reaches this store through the log stream after the card is shown. Only the first 120 characters are compared, so an entry shortened for display still matches.
+  """
+  @spec newest_matching(t(), level(), String.t()) :: pos_integer() | nil
+  def newest_matching(%__MODULE__{rows: rows}, level, text) when is_binary(text) do
+    needle = String.slice(text, 0, 120)
+    byte = level_byte(level)
+
+    rows
+    |> :gb_trees.iterator(:reversed)
+    |> newest_matching_from(byte, needle)
+  end
+
+  @spec newest_matching_from(term(), non_neg_integer(), String.t()) :: pos_integer() | nil
+  defp newest_matching_from(iterator, byte, needle) do
+    case :gb_trees.next(iterator) do
+      :none ->
+        nil
+
+      {id, %{level: ^byte, text: text}, rest} ->
+        if String.contains?(text, needle), do: id, else: newest_matching_from(rest, byte, needle)
+
+      {_id, _row, rest} ->
+        newest_matching_from(rest, byte, needle)
+    end
+  end
+
+  @doc """
   Remembers backfilled event ids that may also arrive live.
 
   An editor backfills from the `*Messages*` history after it subscribes to `:log_message`, so a message broadcast in between is in both. `take_awaited/2` then drops its live copy.

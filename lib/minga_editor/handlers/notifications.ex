@@ -2,6 +2,8 @@ defmodule MingaEditor.Handlers.Notifications do
   @moduledoc """
   Notification helpers: building, displaying, and auto-dismissing editor notifications.
 
+  A failure is an error card (`docs/design/surfaces.md`, "Errors and notices"). It has no timer, is recorded once in `*Messages*` at error level, ends with a Messages action that opens Messages on that entry, and keeps a stable id, so the same failure again updates its card and raises its repeat count instead of stacking a new one.
+
   Changes when: notification presentation, scheduling, or lifecycle logic changes.
   """
 
@@ -11,10 +13,21 @@ defmodule MingaEditor.Handlers.Notifications do
   alias Minga.Keymap.{Bindings, Defaults}
   alias Minga.UpdateCheck
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.State.Feedback
   alias MingaEditor.UI.Notification
+  alias MingaEditor.UI.Notification.Action
+  alias MingaEditor.UI.NotificationCenter
+  alias MingaEditor.UI.Panel.MessageStore
 
   @conversation_read_only_id "agent:conversation_read_only"
+  @config_load_id "config:load"
+  @config_reload_id "config:reload"
+
+  @typedoc """
+  How a notification reaches `*Messages*`: logged here (`:log`), or already recorded by the caller under the given text (`{:recorded, text}`).
+  """
+  @type logging :: :log | {:recorded, String.t()}
 
   @typedoc "Editor state (same as `MingaEditor.state()`)."
   @type state :: EditorState.t()
@@ -22,34 +35,69 @@ defmodule MingaEditor.Handlers.Notifications do
   @doc """
   Publishes recovery for the exact failed global config, or retires it after a successful load.
 
-  The notification is recorded in `*Messages*` unless `logged?` is false, for a caller that records the failure itself, such as a config reload.
+  The card is recorded in `*Messages*` unless `recorded` names the entry a caller already recorded, such as a config reload, which logs its own outcome.
   """
-  @spec report_config_load(state(), LoadFailure.t() | nil, boolean()) :: state()
-  def report_config_load(state, failure, logged? \\ true)
+  @spec report_config_load(state(), LoadFailure.t() | nil, String.t() | nil) :: state()
+  def report_config_load(state, failure, recorded \\ nil)
 
-  def report_config_load(%EditorState{} = state, nil, _logged?),
+  def report_config_load(%EditorState{} = state, nil, _recorded),
     do: %{state | feedback: Feedback.report_config_load(state.feedback, nil)}
 
-  def report_config_load(%EditorState{} = state, %LoadFailure{} = failure, logged?)
-      when is_boolean(logged?) do
-    id = "config:load:#{System.unique_integer([:positive, :monotonic])}"
-    state = %{state | feedback: Feedback.report_config_load(state.feedback, {failure, id})}
+  def report_config_load(%EditorState{} = state, %LoadFailure{} = failure, recorded)
+      when is_binary(recorded) or is_nil(recorded) do
+    state = %{
+      state
+      | feedback: Feedback.report_config_load(state.feedback, {failure, @config_load_id})
+    }
 
     put_notification(
       state,
       Notification.new(
-        id: id,
+        id: @config_load_id,
         level: :error,
         title: "Config failed to load",
         body: config_failure_body(failure),
-        actions: [
-          recovery_action(state, "open_config", "Open config", :open_config),
-          recovery_action(state, "reload_config", "Reload", :reload_config)
-        ]
+        source: "Config",
+        actions: config_actions(state)
       ),
-      logged?
+      logging(recorded),
+      :config
     )
   end
+
+  @doc """
+  Shows the outcome of a config reload that did not fully apply, under one card that the next failed reload updates.
+
+  `entry` is the error entry the reload recorded in `*Messages*`, which the card's Messages action selects. A global config that did not evaluate has its own "Config failed to load" card instead.
+  """
+  @spec report_config_reload(state(), :not_applied | :partly_applied, String.t()) :: state()
+  def report_config_reload(%EditorState{} = state, outcome, entry)
+      when outcome in [:not_applied, :partly_applied] and is_binary(entry) do
+    {title, body} =
+      case outcome do
+        :not_applied -> {"Config reload failed", "Nothing was applied."}
+        :partly_applied -> {"Config only partly applied", nil}
+      end
+
+    put_notification(
+      state,
+      Notification.new(
+        id: @config_reload_id,
+        level: :error,
+        title: title,
+        body: reload_body(body, entry),
+        source: "Config",
+        actions: config_actions(state)
+      ),
+      {:recorded, entry},
+      :config
+    )
+  end
+
+  @doc "Retires the reload card after a reload that applied cleanly."
+  @spec retire_config_reload(state()) :: state()
+  def retire_config_reload(%EditorState{} = state),
+    do: %{state | feedback: Feedback.dismiss_notification(state.feedback, @config_reload_id)}
 
   @doc "Publishes or retires the recovery offer for a language server on its own project root."
   @spec report_lsp_status(state(), LspStatusEvent.t()) :: state()
@@ -58,9 +106,9 @@ defmodule MingaEditor.Handlers.Notifications do
         status: :crashed,
         uri: "file://" <> _ = uri
       }) do
-    id = "lsp:failure:#{System.unique_integer([:positive, :monotonic])}"
     root = Minga.LSP.SyncServer.uri_to_path(uri)
     key = {name, root}
+    id = "lsp:failure:#{name}:#{root}"
     feedback = Feedback.report_lsp_notice(state.feedback, {name, uri}, id)
     restart = recovery_action(state, "restart", "Restart", :lsp_restart)
 
@@ -71,12 +119,15 @@ defmodule MingaEditor.Handlers.Notifications do
         level: :error,
         title: "#{name} failed",
         body: "Editing continues. #{name} is not checking #{Path.basename(root)}.",
+        source: "Language server",
         actions: [
           %{restart | dispatch: {:command, {:lsp_recover, key}}},
           recovery_action(state, "details", "Details", :lsp_info),
           recovery_action(state, "tools", "Manage tools", :tool_manage)
         ]
-      )
+      ),
+      :log,
+      :lsp
     )
   end
 
@@ -93,37 +144,53 @@ defmodule MingaEditor.Handlers.Notifications do
   defp retire_lsp_notice(state, %LspStatusEvent{name: name, uri: uri}),
     do: %{state | feedback: Feedback.report_lsp_notice(state.feedback, {name, uri}, nil)}
 
-  @doc false
-  @spec update_test_notification(state(), non_neg_integer()) :: state()
-  def update_test_notification(state, 0) do
+  @doc """
+  Shows a failure the user should not miss as an error card: something they asked for did not happen.
+
+  `message` reads like a notice, "What failed: detail"; the text before the first ": " becomes the card's title and the rest its body. The card's id is its title, so the same failure again updates the card. `steps` are the next steps an echo-line notice would offer, built with `MingaEditor.RenderModel.UI.EmptyStateBuilder.next_steps/1`; each becomes a button, and Messages is always last.
+  """
+  @spec report_failure(state(), String.t(), [Minga.RenderModel.UI.EmptyList.Action.t()]) ::
+          state()
+  def report_failure(%EditorState{} = state, message, steps \\ [])
+      when is_binary(message) and is_list(steps) do
+    {title, body} = split_failure(message)
+
     put_notification(
       state,
       Notification.new(
-        id: "build:test",
-        level: :success,
-        title: "Build finished",
-        body: "Tests passed",
-        source: "Build",
-        auto_dismiss_ms: 4_000
-      )
+        id: "failure:" <> title,
+        level: :error,
+        title: title,
+        body: body,
+        actions: Enum.map(steps, &step_action/1)
+      ),
+      :log,
+      :editor
     )
   end
 
-  def update_test_notification(state, exit_code) do
-    put_notification(
-      state,
-      Notification.new(
-        id: "build:test",
-        level: :error,
-        title: "Build failed",
-        body: "Test command exited with code #{exit_code}",
-        source: "Build",
-        actions: [
-          %{id: "show_logs", label: "Show logs", dispatch: {:command, :test_output}},
-          %{id: "retry", label: "Retry", dispatch: {:command, :test_rerun}}
-        ]
-      )
-    )
+  @doc """
+  Opens `*Messages*` on the error entry with `entry`'s text, as `SPC b m` opens it, or on the newest row when the entry is gone.
+  """
+  @spec open_messages(state(), String.t() | nil) :: state()
+  def open_messages(%EditorState{} = state, entry) when is_binary(entry) or is_nil(entry) do
+    row = if entry, do: MessageStore.newest_matching(state.render.message_store, :error, entry)
+    OutputDrawerWorkflow.open_at(state, :messages, row)
+  end
+
+  @doc """
+  `SPC b m`: opens `*Messages*`. While an error card shows, it opens on the newest card's entry and closes that card, as clicking the card does.
+  """
+  @spec view_messages(state()) :: state()
+  def view_messages(%EditorState{} = state) do
+    case NotificationCenter.newest_error(state.feedback.notifications) do
+      %Notification{id: id, message: entry} ->
+        %{state | feedback: Feedback.dismiss_notification(state.feedback, id)}
+        |> open_messages(entry)
+
+      nil ->
+        OutputDrawerWorkflow.open(state, :messages)
+    end
   end
 
   @doc """
@@ -290,33 +357,97 @@ defmodule MingaEditor.Handlers.Notifications do
     "#{location}: #{detail}"
   end
 
-  @spec recovery_action(state(), String.t(), String.t(), atom()) :: map()
-  defp recovery_action(state, id, label, command) do
-    %{editing_model: model, keymap_server: keymap, options_server: options} = state.interaction
-
-    label =
-      if model == :cua and Minga.Config.Options.get(options, :space_leader) == :off do
-        label
-      else
-        case Keymap.leader_keys_for(keymap, command) do
-          nil -> label
-          keys -> "#{label} · #{Bindings.format_sequence([Defaults.leader_key() | keys])}"
-        end
-      end
-
-    %{id: id, label: label, dispatch: {:command, command}}
+  @spec config_actions(state()) :: [map()]
+  defp config_actions(state) do
+    [
+      recovery_action(state, "open_config", "Open config", :open_config),
+      recovery_action(state, "reload_config", "Reload", :reload_config)
+    ]
   end
 
-  @spec put_notification(state(), Notification.t(), boolean()) :: state()
-  defp put_notification(state, %Notification{} = notification, logged? \\ true) do
-    notification = maybe_schedule_notification_dismiss(notification, state.frontend.backend)
+  # The reload entry reads "Config reload failed, nothing was applied: <reasons>"; the card keeps only the reasons.
+  @spec reload_body(String.t() | nil, String.t()) :: String.t()
+  defp reload_body(lead, entry) do
+    detail =
+      case String.split(entry, ": ", parts: 2) do
+        [_outcome, detail] -> detail
+        [whole] -> whole
+      end
 
-    state = if logged?, do: log_notification(state, notification), else: state
+    Enum.join(Enum.reject([lead, detail], &is_nil/1), " ")
+  end
 
-    %{
-      state
-      | feedback: MingaEditor.State.Feedback.upsert_notification(state.feedback, notification)
+  @spec logging(String.t() | nil) :: logging()
+  defp logging(nil), do: :log
+  defp logging(recorded), do: {:recorded, recorded}
+
+  @spec split_failure(String.t()) :: {String.t(), String.t() | nil}
+  defp split_failure(message) do
+    case String.split(message, ": ", parts: 2) do
+      [title, body] when title != "" and body != "" -> {title, body}
+      _whole -> {message, nil}
+    end
+  end
+
+  @spec step_action(Minga.RenderModel.UI.EmptyList.Action.t()) :: map()
+  defp step_action(%Minga.RenderModel.UI.EmptyList.Action{id: id, key: key, label: label}),
+    do: %{id: id, label: label, key: key, dispatch: {:command, String.to_existing_atom(id)}}
+
+  @spec recovery_action(state(), String.t(), String.t(), atom()) :: map()
+  defp recovery_action(state, id, label, command),
+    do: %{id: id, label: label, key: leader_key(state, command), dispatch: {:command, command}}
+
+  # The leader sequence that runs `command`, as the card shows it beside the label, or "" when none does.
+  @spec leader_key(state(), atom()) :: String.t()
+  defp leader_key(state, command) do
+    %{editing_model: model, keymap_server: keymap, options_server: options} = state.interaction
+
+    if model == :cua and Minga.Config.Options.get(options, :space_leader) == :off do
+      ""
+    else
+      case Keymap.leader_keys_for(keymap, command) do
+        nil -> ""
+        keys -> Bindings.format_sequence([Defaults.leader_key() | keys])
+      end
+    end
+  end
+
+  @spec put_notification(state(), Notification.t(), logging(), Minga.Log.subsystem()) :: state()
+  defp put_notification(state, notification, logging \\ :log, subsystem \\ :editor)
+
+  defp put_notification(state, %Notification{level: :error} = notification, logging, subsystem) do
+    entry = record_error(notification, logging, subsystem)
+
+    messages = %{
+      id: Action.messages_id(),
+      label: "Messages",
+      key: leader_key(state, :view_messages),
+      dispatch: {:command, {:notification_messages, entry}}
     }
+
+    notification =
+      notification
+      |> Notification.update(actions: Enum.concat(notification.actions, [messages]))
+      |> Notification.with_message(entry)
+
+    %{state | feedback: Feedback.report_failure(state.feedback, notification)}
+  end
+
+  defp put_notification(state, %Notification{} = notification, logging, _subsystem) do
+    notification = maybe_schedule_notification_dismiss(notification, state.frontend.backend)
+    if logging == :log, do: log_notification(notification)
+    %{state | feedback: Feedback.upsert_notification(state.feedback, notification)}
+  end
+
+  # An error card is one error entry in `*Messages*`, recorded whatever the log level, so opening Messages from the card
+  # always has a row to select.
+  @spec record_error(Notification.t(), logging(), Minga.Log.subsystem()) :: String.t()
+  defp record_error(_notification, {:recorded, entry}, _subsystem), do: entry
+
+  defp record_error(%Notification{title: title, body: body}, :log, subsystem) do
+    entry = if body in [nil, ""], do: title, else: "#{title}: #{body}"
+    Minga.Log.message(:error, subsystem, entry)
+    entry
   end
 
   @spec maybe_schedule_notification_dismiss(Notification.t(), EditorState.backend()) ::
@@ -334,17 +465,15 @@ defmodule MingaEditor.Handlers.Notifications do
   defp maybe_schedule_notification_dismiss(%Notification{} = notification, _backend),
     do: notification
 
-  @spec log_notification(state(), Notification.t()) :: state()
-  defp log_notification(state, %Notification{} = notification) do
+  @spec log_notification(Notification.t()) :: :ok
+  defp log_notification(%Notification{} = notification) do
     source = if notification.source, do: "[#{notification.source}] ", else: ""
     body = if notification.body in [nil, ""], do: "", else: ": #{notification.body}"
     log(notification.level, "#{source}#{notification.title}#{body}")
-    state
   end
 
-  # An error or warning notification is recorded at its own level, so it does not read as routine output.
+  # A warning notification is recorded at its own level, so it does not read as routine output.
   @spec log(Notification.level(), String.t()) :: :ok
-  defp log(:error, message), do: Minga.Log.error(:editor, message)
   defp log(:warning, message), do: Minga.Log.warning(:editor, message)
   defp log(_level, message), do: Minga.Log.info(:editor, message)
 end

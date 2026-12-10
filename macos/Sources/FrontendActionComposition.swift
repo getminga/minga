@@ -172,6 +172,7 @@ nonisolated public enum FrontendActionComposition {
         switch action {
         case .dismiss(let id): .notificationDismiss(id: id)
         case .invoke(let id, let actionID): .notificationAction(id: id, actionID: actionID)
+        case .openMessages: .executeCommand(name: "view_messages")
         }
     }
 

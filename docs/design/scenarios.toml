@@ -2226,6 +2226,24 @@ exits = [
 notes = "The stopped fixture stops a local turn with two completed steps and an interrupted find, keeps its queued follow-up and draft in Normal mode, and leaves source review attribution intact. The header and modeline read Stopped and the modeline names the retained queue count; known project review counts are labelled as project counts, not claimed as this turn's edits. Continue resumes the exact turn and no Stop action is advertised. The compact composer names Continue and shows its applicable key when it fits. Earlier notice text and tool steps remain reachable by scrolling the transcript."
 
 [[scenario]]
+id = "minga.conversation.model_change"
+journey = "minga"
+title = "Conversation with a thinking or model change waiting for the next request"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["working"]
+frontends = ["macos", "tui"]
+status = "existing-only"
+reached_by = "a model or thinking change made while Minga works"
+exits = [
+  { key = "esc esc SPC a S m", click = "header model name", to = "minga.model_picker" },
+  { key = "esc esc SPC a S t", click = "", to = "minga.thinking_picker", note = "On macOS the header's thinking level opens a menu in place rather than this picker; the terminal's thinking label is not a click target." },
+  { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
+  { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
+]
+notes = "A real Native turn holds its model request, and the thinking level changes to high while it runs. The header still names the model and thinking level in use and adds \"Next request: thinking high\" below its controls (macOS) or after the thinking level on the summary row (terminal). The line goes when the change applies at the next model request. A model switch made during the turn shows the same line with the new model's name. The conversation board does not draw the line yet; it follows the rule in surfaces.md."
+
+[[scenario]]
 id = "minga.conversation.folder_recovery"
 journey = "minga"
 title = "Conversation tool step stopped without a working folder"
@@ -2788,6 +2806,19 @@ exits = []
 notes = "A state of other scenarios, not a place: narrowing changes presentation only, every key keeps its meaning. Modeline drops filetype, position, git, then Minga's words (to glyph and 2/3); mode, needs-you, file, change position and errors never drop. Breakpoints are starting values: macOS about 1360, 1180, 1000 pt; TUI 140, 120, 100, 80 columns. Proved by the frontends' fit tests (go/tui/internal/ui/modeline_fit_test.go, macOS StatusBarViewViewTests.dropLadder), by the drop-rank check on edit.plain, and by every scenario rendering at TUI 80x24."
 
 [[scenario]]
+id = "windows.mcp_control"
+journey = "windows"
+title = "An outside tool can run commands: the modeline says MCP control"
+surfaces = ["modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "MCP_Control.dc.html", tui = "MCP_Control.dc.html" }
+state_of = true
+exits = []
+notes = "A state of any scenario, not a place: with :mcp_server and :mcp_commands on, the left modeline ends with MCP control in the warning role, never drops, and shows even when :mcp is not configured. Proved by the MCP control tests in test/minga_editor/shell/traditional/modeline_test.exs and test/minga_editor/journeys/mcp_commands_test.exs; frontends render the segment generically."
+
+[[scenario]]
 id = "windows.drawer_stack"
 journey = "windows"
 title = "Opening a drawer while another is open (terminal, then tasks)"
@@ -3028,17 +3059,19 @@ notes = "Sidebar today; becomes a buffer or drawer under the Spine."
 [[scenario]]
 id = "errors.notice"
 journey = "errors"
-title = "A notice in the notification center"
-surfaces = ["notifications"]
-states = []
+title = "A failure becomes an error card that waits for you"
+surfaces = ["notifications", "modeline"]
+states = ["failed"]
 frontends = ["macos", "tui"]
-status = "existing-only"
-reached_by = "anything that posts a notice"
+status = "designed"
+boards = { macos = "Batch3_errors_notice.dc.html", tui = "Batch3_errors_notice.dc.html" }
+reached_by = "something you asked for fails, or something you rely on stops working"
 transient = true
 exits = [
-  { key = "esc", click = "dismiss", to = "edit.plain" },
+  { key = "SPC b m", click = "the card, or its Messages action", to = "files.messages", note = "opens on that error's row; the card closes" },
+  { key = "esc", click = "✕ (x in the TUI)", to = "edit.plain", note = "Normal mode only; esc dismisses the newest card" },
 ]
-notes = "Every notice must name its next action (flow invariant 4)."
+notes = "Every card names its next action (flow invariant 4) and ends with Messages. It has no timer, never takes focus or bare keys, and retires itself when the problem is fixed. The same failure updates its card (×N, now). macOS shows three cards and the TUI one; the rest fold into +N more. Confirmations and empty answers stay in the echo line."
 
 [[scenario]]
 id = "errors.protocol_error"
@@ -3108,9 +3141,10 @@ exits = [
   { key = "SPC c l r", click = "Restart", to = "edit.plain" },
   { key = "SPC c l i", click = "Details", to = "code.lsp_info" },
   { key = "SPC c l I", click = "Manage tools", to = "code.lsp_tools" },
+  { key = "SPC b m", click = "the card, or its Messages action", to = "files.messages", note = "opens on that error's row" },
   { key = "esc", click = "dismiss", to = "edit.plain", note = "Normal mode only" },
 ]
-notes = "Editing continues. The modeline segment \"elixir-ls failed\" replaces the diagnostics count while the server is down and is never dropped. Notice actions use leader keys, never bare keys."
+notes = "Editing continues. The modeline segment \"elixir-ls failed\" replaces the diagnostics count while the server is down and is never dropped. The error card stays until it is dismissed or the server runs again; its actions use leader keys, never bare keys."
 
 [[scenario]]
 id = "errors.config_error"
@@ -3125,6 +3159,7 @@ reached_by = "the config fails to load"
 exits = [
   { key = "SPC f p", click = "Open config", to = "edit.plain", note = "opens config.exs at the failing line" },
   { key = "SPC h r", click = "Reload", to = "edit.plain" },
+  { key = "SPC b m", click = "the card, or its Messages action", to = "files.messages", note = "opens on that error's row" },
   { key = "esc", click = "dismiss", to = "edit.plain", note = "Normal mode only" },
 ]
 notes = "Minga opens with defaults. The notice names file:line and the error; the existing Open config action visits the exact line inside Minga, not through an external hyperlink. The modeline segment \"config: defaults\" stays until the config loads and is never dropped."

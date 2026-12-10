@@ -118,6 +118,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   Supply `questions: [question_arguments, ...]` within `:conversation` to have a real Native turn invoke `ask_user` through offline inference. Use `open?: true` so the card remains in the conversation.
 
+  Supply `thinking_change: level` within `:conversation` to start a real Native turn whose request never answers, then change the thinking level while it runs, so the change waits for the next model request.
+
   `:agent_provider_module` chooses a fixture provider without opening a conversation first, for flows that start their own task.
 
   `:new_task?` sets up an offline Native session with a resolved model and a held first response, so tasks with captured context can admit their durable draft and remain working.
@@ -134,7 +136,7 @@ defmodule Minga.Test.Storyboard.Session do
   `:diagnostics` publishes diagnostic records as `{relative_path, [diagnostic]}` pairs, for the start file and any other project file. `{:connected_empty, server_name}` attaches an isolated checker to the current file and publishes an explicit empty report. `:hover_source` supplies an isolated language-server hover response for the same file. The scenario still drives the editor's real input and render paths.
   `:lsp_replies` supplies method-keyed language-server replies for the open start file. The isolated client receives the real request (including the synchronized document context for code actions) before returning its reply.
 
-  `:recovery_problem` supplies a config failure or language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
+  `:recovery_problem` supplies a config failure, a failed config reload or a language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
 
   `:modeline_context` opens a companion file, tracks the start file against its real saved content with an isolated Git backend, and sends a checklist event to the attached fixture conversation.
 
@@ -371,7 +373,7 @@ defmodule Minga.Test.Storyboard.Session do
     session
   end
 
-  @spec seed_recovery_problem(t(), :config | :lsp | nil) :: t()
+  @spec seed_recovery_problem(t(), :config | :config_reload | :lsp | nil) :: t()
   defp seed_recovery_problem(session, nil), do: session
 
   defp seed_recovery_problem(%__MODULE__{ctx: %{editor: editor}, root: root} = session, :config) do
@@ -381,6 +383,16 @@ defmodule Minga.Test.Storyboard.Session do
 
     Call.replace_state(editor, fn state ->
       MingaEditor.Handlers.Notifications.report_config_load(state, failure)
+    end)
+
+    session
+  end
+
+  defp seed_recovery_problem(%__MODULE__{ctx: %{editor: editor}} = session, :config_reload) do
+    entry = "Config reload failed, nothing was applied: config.exs:14: undefined function sett/2"
+
+    Call.replace_state(editor, fn state ->
+      MingaEditor.Handlers.Notifications.report_config_reload(state, :not_applied, entry)
     end)
 
     session
@@ -730,6 +742,7 @@ defmodule Minga.Test.Storyboard.Session do
           verified_source?: boolean(),
           tasks_approval?: boolean(),
           questions: [map()],
+          thinking_change: String.t() | nil,
           open?: boolean(),
           review_edits: (String.t() -> [review_edit()]) | nil
         ]
@@ -754,6 +767,9 @@ defmodule Minga.Test.Storyboard.Session do
         {opts, children} = native_fixture(provider.opts(conversation[:questions]))
         {[agent_task_clock: provider.task_clock()] ++ opts, children}
 
+      is_binary(conversation[:thinking_change]) ->
+        held_native_editor_opts()
+
       true ->
         {manager, children} = isolated_session_manager([])
 
@@ -771,6 +787,10 @@ defmodule Minga.Test.Storyboard.Session do
     {opts, children} = native_fixture(provider.opts())
     {[agent_task_clock: provider.task_clock()] ++ opts, children}
   end
+
+  # A real Native session whose model request is held until the fixture stops.
+  @spec held_native_editor_opts() :: {keyword(), [term()]}
+  defp held_native_editor_opts, do: new_task_editor_opts()
 
   @spec new_task_editor_opts() :: {keyword(), [term()]}
   defp new_task_editor_opts do
@@ -888,6 +908,7 @@ defmodule Minga.Test.Storyboard.Session do
         verified_source?: false,
         tasks_approval?: false,
         questions: nil,
+        thinking_change: nil,
         open?: false,
         review_edits: nil
       )
@@ -932,6 +953,10 @@ defmodule Minga.Test.Storyboard.Session do
 
         is_list(conversation[:questions]) ->
           run_question_turn(ctx, session, conversation)
+          nil
+
+        is_binary(conversation[:thinking_change]) ->
+          run_thinking_change_turn(ctx, session, conversation)
           nil
 
         true ->
@@ -1837,6 +1862,22 @@ defmodule Minga.Test.Storyboard.Session do
           :completed -> finish_turn!(ctx, session)
         end
     end
+  end
+
+  # The held request keeps the turn running, so the Session queues the new level for the next request.
+  @spec run_thinking_change_turn(EditorCase.editor_ctx(), pid(), conversation()) :: :ok
+  defp run_thinking_change_turn(ctx, session, conversation) do
+    :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt])
+    await_working!(ctx)
+    :queued = MingaAgent.Session.set_thinking_level(session, conversation[:thinking_change])
+
+    EditorCase.wait_until(
+      ctx,
+      &(MingaEditor.Agent.UIState.queued_model_selection(&1.workspace.agent_ui) != nil),
+      message: "expected the editor to show the thinking change waiting for the next request"
+    )
+
+    :ok
   end
 
   @spec finish_turn!(EditorCase.editor_ctx(), pid()) :: :ok

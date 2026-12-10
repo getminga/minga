@@ -69,6 +69,38 @@ defmodule Minga.Test.Storyboard.Registry do
   @spec pending() :: [Entry.t()]
   def pending, do: Enum.filter(entries(), &match?({:pending, _, _}, &1.status))
 
+  @doc """
+  The scenarios a filtered Storyboard run covers, or `:all`.
+
+  `scripts/check_storyboard --only PATTERN` resolves its globs in `design/tools/storyboard/selection.py` and passes the matching ids, comma-separated, in `MINGA_STORYBOARD_ONLY`. Each per-scenario storyboard test tags itself with `skip_unselected/1`, so an unselected scenario is neither driven nor exported. Suite-wide checks, such as the registry and inventory tests, still cover every scenario.
+  """
+  @spec selection() :: :all | MapSet.t(String.t())
+  def selection do
+    case "MINGA_STORYBOARD_ONLY" |> System.get_env("") |> String.split(",", trim: true) do
+      [] -> :all
+      ids -> MapSet.new(ids)
+    end
+  end
+
+  @doc "Whether a filtered run covers this scenario id. Without a filter every id is covered."
+  @spec selected?(String.t()) :: boolean()
+  def selected?(id) when is_binary(id) do
+    case selection() do
+      :all -> true
+      ids -> MapSet.member?(ids, id)
+    end
+  end
+
+  @doc """
+  The `:skip` tag value for a test of one scenario: `false` when the run covers it, otherwise the reason it is skipped.
+
+  A skipped test still compiles, so its helpers stay in use whatever the selection: `@tag skip: Registry.skip_unselected(id)`.
+  """
+  @spec skip_unselected(String.t()) :: false | String.t()
+  def skip_unselected(id) when is_binary(id) do
+    if selected?(id), do: false, else: "#{id} is not in this filtered Storyboard run"
+  end
+
   @doc "The id of plain editing, the scenario the flow explorer presses every key from."
   @spec home() :: String.t()
   def home, do: @home

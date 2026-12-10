@@ -89,6 +89,7 @@ defmodule MingaAgent.SessionStore do
           optional(:archived?) => boolean(),
           optional(:provider_name) => String.t(),
           optional(:provider_id) => String.t() | nil,
+          optional(:provider_thinking_level) => String.t() | nil,
           optional(:branches) => [MingaAgent.Branch.t()],
           optional(:message_ids) => [pos_integer()],
           optional(:pinned_ids) => MapSet.t(pos_integer()),
@@ -115,6 +116,7 @@ defmodule MingaAgent.SessionStore do
            required(:model_name) => String.t(),
            required(:provider_name) => String.t(),
            optional(:provider_id) => String.t() | nil,
+           optional(:provider_thinking_level) => String.t() | nil,
            optional(:model_selection) => ModelSelection.Stored.t() | nil,
            optional(:selection_intent) => map(),
            required(:messages) => [MingaAgent.Message.t()],
@@ -2454,6 +2456,7 @@ defmodule MingaAgent.SessionStore do
     |> put_pending_inputs(Map.get(data, :pending_inputs))
     |> put_working_folder(Map.get(data, :working_folder), Map.get(data, :stored_working_folder))
     |> put_provider_id(Map.get(data, :provider_id))
+    |> put_provider_thinking_level(Map.get(data, :provider_thinking_level))
   end
 
   @spec put_provider_id(map(), String.t() | nil) :: map()
@@ -2461,6 +2464,13 @@ defmodule MingaAgent.SessionStore do
     do: Map.put(data, "provider_id", provider_id)
 
   defp put_provider_id(data, _provider_id), do: data
+
+  # The thinking level an extension provider's model runs on, for providers that report levels.
+  @spec put_provider_thinking_level(map(), String.t() | nil) :: map()
+  defp put_provider_thinking_level(data, level) when is_binary(level) and level != "",
+    do: Map.put(data, "provider_thinking_level", level)
+
+  defp put_provider_thinking_level(data, _level), do: data
 
   # A session writes the folder it works in.
   # Data that was loaded and is saved again without a session, such as an import, keeps the entry its record had.
@@ -2780,6 +2790,7 @@ defmodule MingaAgent.SessionStore do
       model_name: string_or_default(data["model_name"], "unknown"),
       provider_name: string_or_default(data["provider_name"], "unknown"),
       provider_id: optional_non_empty_string(data["provider_id"]),
+      provider_thinking_level: optional_non_empty_string(data["provider_thinking_level"]),
       messages: messages,
       message_ids: message_ids,
       pinned_ids: Transcript.pinned_ids(transcript),

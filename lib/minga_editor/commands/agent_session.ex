@@ -721,7 +721,10 @@ defmodule MingaEditor.Commands.AgentSession do
       |> NoticeWorkflow.publish("Detached remote session #{id}")
     else
       {:error, reason} ->
-        NoticeWorkflow.publish(state, "Failed to detach remote session: #{inspect(reason)}")
+        NoticeWorkflow.publish_failure(
+          state,
+          "Failed to detach remote session: #{inspect(reason)}"
+        )
 
       _gone ->
         NoticeWorkflow.publish(state, "Remote session id is unavailable")

@@ -18,7 +18,9 @@ defmodule MingaEditor.MCP.Tools do
   alias Minga.Project.Root
   alias MingaAgent.SessionManager
   alias MingaEditor.Control.Inspect
+  alias MingaEditor.Control.Screen
   alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.MCP.Commands
   alias MingaEditor.MCP.Identity
   alias MingaEditor.State, as: EditorState
 
@@ -75,6 +77,16 @@ defmodule MingaEditor.MCP.Tools do
     submission_conflict: "submission_id already used with different session or prompt",
     unknown_or_expired: "turn handle is unknown or expired",
     waiter_capacity: "maximum number of concurrent turn waiters reached",
+    commands_disabled:
+      "MCP commands are off; the user turns them on with Minga.Config.set(:mcp_commands, true)",
+    unknown_command: "command is not on Minga's MCP command list",
+    not_available: "command is not available where Minga's focus is now",
+    composer_not_focused: "the agent composer does not have focus",
+    slash_command_not_allowed: "the composer holds a slash command outside the MCP command list",
+    picker_not_allowed: "the open picker does not accept MCP commands",
+    choice_not_found: "no such choice in the open list",
+    choice_not_allowed:
+      "that choice acts on an account, a key or a list rather than selecting; it is not on the MCP command list",
     internal_error: "internal error"
   }
 
@@ -96,7 +108,9 @@ defmodule MingaEditor.MCP.Tools do
     "list_sessions"
   ]
 
-  @tool_names @read_only_tool_names ++ @session_tool_names
+  @control_tool_names ["read_screen", "run_command"]
+
+  @tool_names @read_only_tool_names ++ @session_tool_names ++ @control_tool_names
 
   @type error_code ::
           :invalid_request
@@ -130,6 +144,8 @@ defmodule MingaEditor.MCP.Tools do
           | :submission_conflict
           | :unknown_or_expired
           | :waiter_capacity
+          | :commands_disabled
+          | Commands.refusal()
           | :internal_error
 
   @type tool_ctx :: %{
@@ -143,10 +159,63 @@ defmodule MingaEditor.MCP.Tools do
   @spec tool_definitions(Identity.mode()) :: [map()]
   def tool_definitions(mode \\ :read_only)
 
-  def tool_definitions(:read_only), do: read_only_tool_definitions()
+  def tool_definitions(:read_only), do: read_only_tool_definitions() ++ control_tool_definitions()
 
   def tool_definitions(:sessions),
-    do: read_only_tool_definitions() ++ session_tool_definitions()
+    do: read_only_tool_definitions() ++ session_tool_definitions() ++ control_tool_definitions()
+
+  # `read_screen` only reads. `run_command` is listed in every mode and refused until the user turns on
+  # `:mcp_commands`, which can change while a client stays connected.
+  @spec control_tool_definitions() :: [map()]
+  defp control_tool_definitions do
+    [
+      %{
+        "name" => "read_screen",
+        "description" =>
+          "Read what Minga shows now, as the macOS app and the terminal both render it: focus, status line segments and message, open popups with their entries (picker, composer completion, completion, minibuffer, which-key), notifications, and the agent conversation (status, model, thinking level, pending model change, composer, queue). Message bodies (composer draft, transcript, notification bodies, queued text) are included only while the user's :mcp_commands opt-in is on; transcript_limit then adds the newest transcript messages.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "properties" => %{
+            "transcript_limit" => %{
+              "type" => "integer",
+              "minimum" => 0,
+              "maximum" => Screen.max_transcript()
+            }
+          }
+        }
+      },
+      %{
+        "name" => "run_command",
+        "description" =>
+          "Run one named command from Minga's MCP command list, through the same path its key takes, and return the screen afterwards. Requires the user's :mcp_commands opt-in. Commands: " <>
+            Enum.map_join(Commands.definitions(), "; ", fn d ->
+              args =
+                if d["arguments"] == %{},
+                  do: "",
+                  else:
+                    " (" <>
+                      Enum.map_join(d["arguments"], ", ", fn {k, v} -> "#{k}: #{v}" end) <> ")"
+
+              d["name"] <> args <> ": " <> d["description"]
+            end),
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["command"],
+          "properties" => %{
+            "command" => %{"type" => "string", "enum" => Commands.names()},
+            "arguments" => %{"type" => "object"},
+            "transcript_limit" => %{
+              "type" => "integer",
+              "minimum" => 0,
+              "maximum" => Screen.max_transcript()
+            }
+          }
+        }
+      }
+    ]
+  end
 
   @spec read_only_tool_definitions() :: [map()]
   defp read_only_tool_definitions do
@@ -534,6 +603,23 @@ defmodule MingaEditor.MCP.Tools do
     end
   end
 
+  defp do_validate_arguments("read_screen", args) do
+    with :ok <- allow_only_keys(args, ["transcript_limit"]),
+         {:ok, limit} <-
+           optional_int_range(args, "transcript_limit", 0, Screen.max_transcript(), 0) do
+      {:ok, %{transcript_limit: limit}}
+    end
+  end
+
+  defp do_validate_arguments("run_command", args) do
+    with :ok <- allow_only_keys(args, ["command", "arguments", "transcript_limit"]),
+         {:ok, name} <- required_non_empty_string(args, "command"),
+         {:ok, limit} <-
+           optional_int_range(args, "transcript_limit", 0, Screen.max_transcript(), 0) do
+      {:ok, %{command: name, arguments: Map.get(args, "arguments", %{}), transcript_limit: limit}}
+    end
+  end
+
   defp do_validate_arguments("list_sessions", args) do
     with :ok <- allow_only_keys(args, ["owner"]),
          {:ok, owner} <-
@@ -601,6 +687,34 @@ defmodule MingaEditor.MCP.Tools do
 
   defp dispatch_tool("list_sessions", args, ctx) do
     list_sessions_on_editor(args, ctx)
+  end
+
+  defp dispatch_tool("read_screen", args, ctx) do
+    GenServer.call(ctx.editor, {:mcp_read_screen, args.transcript_limit}, @editor_call_timeout)
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  defp dispatch_tool("run_command", args, ctx) do
+    case Commands.validate(args.command, args.arguments) do
+      {:ok, command} ->
+        GenServer.call(
+          ctx.editor,
+          {:mcp_run_command, command, args.transcript_limit},
+          @editor_call_timeout
+        )
+
+      {:error, code} ->
+        Minga.Log.message(
+          :warning,
+          :editor,
+          "MCP command refused: #{inspect(String.slice(args.command, 0, 64))} (#{code})"
+        )
+
+        {:error, code}
+    end
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
   end
 
   # ── Editor-Side Context Builder (called inside MingaEditor) ──────────────────

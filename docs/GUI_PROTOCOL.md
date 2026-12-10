@@ -576,6 +576,8 @@ Each section uses `section_id(1) + section_len(2) + payload(section_len)`. Secti
 | 0x11 | ContinueTarget | `session_id(string16) + request_id(string16)`. Both IDs are nonempty. Presence enables Continue in place of Send, even for an empty composer. Absence clears the target. |
 | 0x12 | ConversationTitle | `title(string16)`. The exact conversation's title. Absent while the conversation has none. |
 | 0x13 | ContextUsage | `label(string16) + detail(string16)`. How full the conversation's context is, authored by the BEAM. `label` is the short form, for example "62k / 200k context · 31%", with a leading "~" when no provider-reported usage is current, or "~900 context · limit unknown" when the model's window is unknown. `detail` separates the provider-reported tokens from the estimated ones. Frontends show `label` in the chat chrome and `detail` as its help or accessibility value, and never compute usage themselves. Absent before the conversation has any context. `/context` shows the full breakdown, including the compaction threshold. |
+| 0x14 | PendingModelChange | `label(string16)`. The model and thinking level the next model request will use, authored by the BEAM, for example "Next request: Sonnet 4.5 · thinking high" or "Next request: thinking low". Sent only while a model or thinking change made during a turn waits for that request; the model and thinking sections keep naming what is in use now. Frontends render `label` exactly as sent beside the header's model controls. |
+| 0x15 | ThinkingOptions | `count(1)`, then per option `level(string16) + label(string16)`. The thinking levels the model in use offers, lowest first: a catalog model's reasoning options, or the levels an extension reported for its model. `label` is the name the BEAM gives the level, for example "XHigh". The header's thinking menu offers exactly these, marks the one equal to the thinking section's level, and sends `agent_thinking_<level>` for a pick. Absent when the model offers no levels; the header then shows no thinking control. |
 
 Question card section `0x0B` (protocol version 88):
 
@@ -1353,15 +1355,17 @@ Payload:
 Per notification:
   id_len(2) + id + level(1) + flags(1) + created_at(8) + updated_at(8)
   + auto_dismiss_ms(4) + title_len(2) + title + body_len(2) + body
-  + source_len(2) + source + action_count(1) + actions...
+  + source_len(2) + source + repeat_count(2) + action_count(1) + actions...
 
 Per action:
-  id_len(2) + id + label_len(2) + label
+  id_len(2) + id + label_len(2) + label + key_len(2) + key
 ```
 
-`version` is currently 1. `level`: 0 = info, 1 = warning, 2 = error, 3 = success, 4 = progress. Flags: bit 0 = dismissable. `created_at` and `updated_at` are Unix seconds. `auto_dismiss_ms` uses `0xFFFFFFFF` for no auto-dismiss. Errors and progress notifications should normally use no auto-dismiss. Informational and success notifications may auto-dismiss after a short delay.
+`version` is currently 2 (protocol version 102 added `repeat_count` and each action's `key`). `level`: 0 = info, 1 = warning, 2 = error, 3 = success, 4 = progress. Flags: bit 0 = dismissable. `created_at` and `updated_at` are Unix seconds; a repeated failure keeps its `created_at` and moves `updated_at`. `auto_dismiss_ms` uses `0xFFFFFFFF` for no auto-dismiss; error cards never auto-dismiss. `repeat_count` is how often the same failure was reported while its card showed, 1 the first time; frontends show "×N" after the title when it is above 1. `key` is the leader sequence that runs the action (for example `SPC b m`), shown beside its label, and empty when no key runs it.
 
-The Go TUI renders this opcode at its registry placement, with each inline action as a clickable `[Label]` that sends the same `notification_action` as the macOS button. The BEAM should also log important notifications to `*Messages*` so the information survives after a notification is dismissed.
+The order of `notifications` is oldest first, so the last one is the newest. Every error card's last action has id `messages`: it opens `*Messages*` on the card's error entry and closes the card. A click anywhere on an error card's title or body sends `notification_action(id, "messages")` too, so frontends need no extra opcode for it. A "+N more" control for cards the frontend does not show sends `execute_command("view_messages")`.
+
+macOS draws the newest three cards at the bottom right (docs/design/anatomy.md, "Error card"). The Go TUI draws only the newest notification as one card inside its registry placement, which the BEAM right-aligns and sizes with `MingaEditor.Layout.NotificationCard`; each action is a clickable "Label key" that sends the same `notification_action` as the macOS button, and `x` sends `notification_dismiss`. The BEAM records every error card in `*Messages*` at error level, so the error survives after its card is dismissed.
 
 ### 0x9B — gui_edit_timeline
 
@@ -1929,7 +1933,7 @@ Note: GUI chrome commands are sent after `batch_end`. They are separate from the
 | Opcode schema | `docs/protocol_schema.toml` | TOML |
 | Opcode generator | `mix/protocol_generator.ex` and `mix/tasks/protocol.gen.ex` | Elixir |
 | Generated Elixir opcodes | `generated/elixir/opcodes.ex` | Elixir |
-| Generated Swift opcodes | `macos/.generated/protocol/ProtocolOpcodes.generated.swift` | Swift |
+| Generated Swift opcodes | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift` | Swift |
 | Generated Zig opcodes | `zig/src/generated/protocol_opcodes.zig` | Zig |
 
 `docs/protocol_schema.toml` is the source of truth. After editing it, run `mix codegen` and commit the refreshed Elixir, Go, and Zig files, including any changes to Zig's public `OP_*` and `GUI_ACTION_*` exports. Swift protocol build inputs remain ignored. A fresh checkout can run `(cd zig && zig build test)` without code generation. Review the schema, generator, tests, and consumer code instead of editing generated files by hand.
@@ -1946,9 +1950,9 @@ Note: GUI chrome commands are sent after `batch_end`. They are separate from the
 
 | Component | File | Language |
 |-----------|------|----------|
-| Decoder | `macos/Sources/Protocol/ProtocolDecoder.swift` | Swift |
-| Generated opcode constants | `macos/.generated/protocol/ProtocolOpcodes.generated.swift` | Swift |
-| Non-opcode constants | `macos/Sources/Protocol/ProtocolConstants.swift` | Swift |
+| Decoder | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift` | Swift |
+| Generated opcode constants | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift` | Swift |
+| Non-opcode constants | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConstants.swift` | Swift |
 | Test harness | `macos/TestHarness/main.swift` | Swift |
 
 ### Linux GUI

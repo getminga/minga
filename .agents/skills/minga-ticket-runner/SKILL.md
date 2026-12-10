@@ -23,7 +23,7 @@ Make the outcome work end to end on the path a user actually takes. Error handli
 
 Run focused local checks for the change and its direct callers, as described in `docs/agents/validation.md`. Leave the required hosted checks to CI.
 
-If the diff affects a Storyboard scenario or render, run `scripts/check_storyboard` on a Mac before opening the PR. Inspect the affected frames against their boards and include the local result and any visible changes in the PR description. The epic runner uses the separate visual look-back recipe after a major ticket merges.
+If the diff affects a Storyboard scenario or render, run `scripts/check_storyboard --only <pattern>` on a Mac before opening the PR, once per scenario pattern the PR lists under `Render changes` (repeat `--only` in one run). Run it without `--only` when the change affects what every scenario draws, such as themes, tokens, shared chrome or the render pipeline, or when you cannot name the affected scenarios. Inspect the affected frames against their boards and include the local result and any visible changes in the PR description. The epic runner uses the separate visual look-back recipe after a major ticket merges.
 
 ## Rust frontend tickets
 

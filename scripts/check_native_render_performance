@@ -40,11 +40,11 @@ build_harness() {
     SWIFT_ACTIVE_COMPILATION_CONDITIONS="$conditions"
   local framework_dir="$build_dir/Build/Products/Frameworks"
   mkdir -p "$framework_dir"
-  ln -sfn ../Release/MingaProtocol.framework "$framework_dir/MingaProtocol.framework"
+  ln -sfn ../Release/PackageFrameworks/MingaProtocol.framework "$framework_dir/MingaProtocol.framework"
   ln -sfn ../Release/MingaUI.framework "$framework_dir/MingaUI.framework"
   ln -sfn ../Release/MingaCore.framework "$framework_dir/MingaCore.framework"
   swiftc -O \
-    "$ROOT/macos/Sources/Protocol/RenderPerformanceGate.swift" \
+    "$ROOT/macos/Packages/MingaProtocol/Sources/MingaProtocol/RenderPerformanceGate.swift" \
     "$ROOT/macos/Tests/Performance/NativeCompare/main.swift" \
     -o "$build_dir/native-render-compare"
 }

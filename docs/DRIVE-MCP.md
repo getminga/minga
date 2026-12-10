@@ -57,7 +57,7 @@ pi before 0.99 has no MCP support of its own. Install the adapter with `pi insta
 
 | Tool | What it does |
 |---|---|
-| `launch` | Starts an instance and waits for its first frame. Optional: `checkout` (the worktree whose build to run; see below), `copy` (project path to a file or folder relative to that checkout, or absolute), `files` (project path to text), `open` (a project file; without it the project folder opens), `width` and `height` (points), `config` (lines for the instance's `config.exs`), `agent` (a scripted stand-in agent, below). Returns the instance id. |
+| `launch` | Starts an instance and waits for its first frame. Optional: `checkout` (the worktree whose build to run; see below), `copy` (project path to a file or folder relative to that checkout, or absolute), `files` (project path to text), `open` (a project file; without it the project folder opens), `width` and `height` (points), `config` (lines for the instance's `config.exs`), `agent` (a scripted stand-in agent, below), `realConfig` and `dockEnvironment` (start from your own setup; see [Your real setup](#your-real-setup)). Returns the instance id. |
 | `list_targets` | Every clickable thing a pointer reaches right now, each with its name, role and frame. A which-key row also includes its displayed `keyHint`. `all: true` adds covered targets with what covers each. |
 | `click`, `hover`, `scroll` | Aim with `target` (a name from `list_targets`), `x` and `y` (window points, top-left origin) or `row` and `col` (a cell of the active editor pane). |
 | `drag` | Presses at `from`, moves with the button held to `to` or by `by` (`dx` and `dy` in window points), and releases there. `from` and `to` each take a `target`, `x` and `y`, or `row` and `col`. Optional: `button`, `modifiers`, `steps` (mouse-dragged events along the way, default 10). |
@@ -148,6 +148,52 @@ Each turn answers one prompt in a conversation, in order: the first prompt gets 
 The stand-in edits the way a model does: it reads each file it changes with `read_file`, then calls `write_file`, `edit_file` or `delete_file` with the revision that read reported (a `create` needs no read). Minga's own agent loop runs those calls, so they ask for approval under your `:agent_tool_approval` setting, and they show in the conversation, the Tasks drawer and review exactly as a real model's edits do. Add `"set :agent_tool_approval, :none"` to `config` to skip the approvals.
 
 The stand-in exists only in dev builds, and only an instance started with the driver socket and a script runs it; a script the editor cannot parse stops the instance at startup, and its `minga.log` says why. `test/drive/stand_in_agent.jsonl` sends a prompt, approves the edit, and captures the live file and `*minga-review*`.
+
+## Your real setup
+
+An instance normally starts with an empty profile, a private `HOME` and the environment of whatever started the server. That is right for checking the editor itself, but it hides bugs that depend on your setup: an extension that does not load, an agent CLI that is not found or not signed in, a program the installed app cannot find. Two `launch` options, both off by default, start a test copy that sees what the installed app sees, without touching the editor you use. They work together or apart, in `launch` and in a script's launch line.
+
+### `realConfig`: a copy of your config and extensions
+
+With `"realConfig": true`, the instance starts from a copy of your Minga config and extensions instead of an empty profile. The copy is taken at launch from where the installed app reads them when started from the Dock: `~/.config/minga` and `~/.local/share/minga`, or the folders `XDG_CONFIG_HOME` and `XDG_DATA_HOME` name if you set them with `launchctl setenv`.
+
+What is copied, into the instance's private profile (a `0700` folder in the server's workspace under `/tmp`):
+
+- The whole config folder except `oauth.json` and `agent/sessions/.remote_tokens`: `config.exs`, `gui_settings.exs`, `credentials.json` (API keys you saved in Minga), known projects, saved conversations and the rest.
+- From the data folder, only `extensions`, `extension_cache`, `hex_extension_installs`, `grammars`, `tools` and `toolchains`. History, event databases, sessions and logs stay behind.
+
+What is left out, and why:
+
+- `oauth.json`, Minga's own OpenAI sign-in. Its refresh token changes each time it is used, so an instance refreshing a copy would retire the token your editor still holds and sign it out. Sign in inside the instance if you need that provider there, or use an agent CLI.
+- `agent/sessions/.remote_tokens`, the tokens that identify your agent sessions to a remote session manager.
+- Every `*.log` file, so the instance's output folder only ever holds logs the instance wrote itself.
+- Anything that would lead back to an original, so a setting the instance saves never writes through to yours. A symbolic link is handled by where it leads:
+  - A relative link that stays inside the copy is kept as it is.
+  - A link into any copied folder, such as the absolute links Minga's tool manager makes in `tools/bin`, is made again pointing at the same place in the copy, so installed language servers and formatters run from the copy.
+  - A Python tool's virtual environment keeps its link to the interpreter it was made from, since the environment only works with that interpreter and nothing writes through it.
+  - A link to any other file or folder, including a program such as a hook script, or a `config.exs` kept in a dotfiles repository, is replaced by a copy of what it points at. A link to nothing is left out.
+
+  A Python tool's virtual environment writes its own folder into `pyvenv.cfg` and into the `#!` line of each script in its `bin` folder. The copy rewrites those paths to the copy, so the tool runs, and writes its caches, in the copy.
+
+Changes the instance makes, such as a saved setting, an installed extension or a new conversation, land in the copy only. The copy is deleted with the rest of the profile when the instance quits or the server closes. If the server is killed outright, its workspace (`/tmp/minga-drive-mcp-*`, or `/tmp/minga-drive-*` for `run`) stays until macOS clears `/tmp`, and you can delete it by hand.
+
+`config` lines still apply: they are added after your own `config.exs`, so they win over your settings.
+
+The instance also keeps your real `HOME`, the same opt-in as `MINGA_DEV_REAL_HOME=1` for a source launch (see `CONTRIBUTING.md`). Agent CLIs such as Claude Code and Codex keep their sign-ins in their own files under your home and in the macOS login keychain, which only the real `HOME` reaches, so a CLI you are signed into works in the instance as it does in your editor. Those sign-ins are used in place, not copied, for the same reason as `oauth.json`: a copied sign-in that refreshes would sign out the original. This means a CLI the instance runs can update its own files under your home, such as its history or a refreshed token, exactly as it would when your editor runs it. Minga's own config, data, cache and state stay in the private profile.
+
+### `dockEnvironment`: the environment a Dock launch gets
+
+With `"dockEnvironment": true`, the instance starts with the environment the installed app gets when you open it from the Dock or Finder, rather than the terminal environment of whatever started the server. A terminal's `PATH` already has every folder your shell adds, so a program the installed app cannot find is found anyway; this option makes the lookup fail or succeed the way it does for the app.
+
+- `PATH` is the launchd session's (`launchctl getenv PATH`, or `/usr/bin:/bin:/usr/sbin:/sbin` when nothing set one), after the folders of the Erlang and Elixir that run the checkout, which a source build needs to start at all. The installed app has its bundled runtime there instead.
+- `SHELL` is your account's login shell and `HOME` your real home, so the shell reads your own startup files. The shell does get the instance's private `XDG_CONFIG_HOME`, though, because Minga's own folders must stay private. zsh and bash don't use it, but fish reads `config.fish` from `$XDG_CONFIG_HOME/fish`, so with fish as your login shell the instance misses the folders your fish config adds, and its program lookup can differ from the installed app's.
+- `MINGA_READ_LOGIN_SHELL_PATH=1` asks Minga to read `PATH` from your login shell at startup, as the app and the release launcher do when no terminal started them (see `Minga.LoginShellPath`). Your shell's folders then come after Erlang's and ahead of the session's.
+
+The rest of the environment is the driver's usual short list (locale and build tool folders), so a variable other than `PATH` that you set with `launchctl setenv` does not reach the instance, and `TMPDIR` stays private to it.
+
+### Credentials stay out of the output
+
+The output folder holds captures, the transcript, `minga.log` and the editor's own logs, and neither option adds a credential to any of them. No API key reaches the instance through its environment: the driver passes only a short list of variables, none of them a key. Copied credential files stay in the private profile, which is deleted at quit, and only logs the instance itself wrote are kept. Minga never logs or shows a stored key (`MingaAgent.Credentials`), and `Minga.LoginShellPath` never logs the path it reads. A capture shows what the window shows, so do not open a credential file in the instance's editor.
 
 ## Target names
 

@@ -50,14 +50,22 @@ SOURCE_PREFIXES = ("lib/", "mix/", "config/", "macos/", "test/", "scripts/",
 SOURCE_FILES = {"mix.exs", "mix.lock", ".tool-versions", ".xcodegen-version", ".gitignore",
                 "docs/protocol_schema.toml"}
 OUTPUT_PREFIXES = ("deps/", "_build/", ".generated/", "macos/DerivedData/", "macos/.generated/",
-                   "macos/.build/", "macos/build/", "test/tmp/", "conformance-pixel-evidence/",
+                   "macos/.build/", "macos/build/", "macos/Packages/MingaProtocol/.build/",
+                   "macos/Packages/MingaProtocol/.swiftpm/", "test/tmp/", "conformance-pixel-evidence/",
                    "conformance-recovery-evidence/", "macos-unit-evidence/")
+GENERATED_PROTOCOL_FILES = (
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift",
+)
 
 
 def source_guard_changes(tracked, untracked):
     """Classify source status without modifying the checkout or counting build products."""
     def relevant(path):
-        return (not path.startswith(OUTPUT_PREFIXES) and not path.endswith(".pyc")
+        return (not path.startswith(OUTPUT_PREFIXES) and path not in GENERATED_PROTOCOL_FILES
+                and not path.endswith(".pyc")
                 and (path in SOURCE_FILES or path.startswith(SOURCE_PREFIXES)))
     return {"tracked": sorted(path for path in tracked if relevant(path)),
             "untracked": sorted(path for path in untracked if relevant(path))}
@@ -396,9 +404,12 @@ def main():
                     worktree = Path(directory) / "source"
                     subprocess.run(["git", "worktree", "add", "--detach", str(worktree), evidence["revision"]], cwd=ROOT, check=True)
                     try:
-                        generated = ROOT / "macos/.generated"
-                        if generated.exists():
-                            shutil.copytree(generated, worktree / "macos/.generated", dirs_exist_ok=True)
+                        for rel_path in GENERATED_PROTOCOL_FILES:
+                            src = ROOT / rel_path
+                            if src.is_file():
+                                dst = worktree / rel_path
+                                dst.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(src, dst)
                         build = ROOT / "_build"
                         if build.exists():
                             shutil.copytree(build, worktree / "_build", dirs_exist_ok=True)

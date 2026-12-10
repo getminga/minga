@@ -360,18 +360,6 @@ defmodule MingaEditor.Shell.Traditional.State do
     %{open_drawer(state, :output) | output: OutputDrawer.open(offer, preset, height, store)}
   end
 
-  @doc "Offers a new output drawer at its latest row without taking the keyboard (`Drawers.offer/2`)."
-  @spec offer_output(t(), OutputDrawer.offer(), OutputDrawer.preset(), MessageStore.t()) :: t()
-  def offer_output(%__MODULE__{} = state, offer, preset, store) do
-    height = if state.output, do: state.output.height_percent, else: 30
-
-    %{
-      state
-      | drawers: Drawers.offer(state.drawers, :output),
-        output: OutputDrawer.open(offer, preset, height, store)
-    }
-  end
-
   @doc "Closes output and reveals the covered drawer; history is not modified."
   @spec close_output(t()) :: t()
   def close_output(%__MODULE__{} = state), do: close_drawer(state, :output, nil)

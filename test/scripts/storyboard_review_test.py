@@ -66,6 +66,31 @@ class LocalReviewTest(unittest.TestCase):
             self.assertEqual(["edit.plain"], [item["id"] for item in record["scenarios"]])
             self.assertEqual(["tui", "macos"], [item["frontend"] for item in record["scenarios"][0]["frames"]])
 
+    def test_a_filtered_local_run_reviews_only_its_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storyboard = Path(tmp) / "storyboard"
+            frames = storyboard / "renders" / "edit.plain"
+            frames.mkdir(parents=True)
+            for name, data in (("tui-a-80x24.txt", b"grid"), ("tui-a-80x24.parts.json", b"{}"),
+                               ("macos-a-1440.json", b"{}"), ("macos-a-1440.png", b"native")):
+                (frames / name).write_bytes(data)
+            (storyboard / "manifest.json").write_text(json.dumps({
+                "scenarios": [{"id": "edit.plain", "title": "Plain edit", "status": "built"},
+                              {"id": "edit.other", "title": "Other edit", "status": "built"}],
+                "targets": [{"frontend": "tui", "size": "80x24"}, {"frontend": "macos", "size": "1440"}],
+                "themes": ["a"],
+            }))
+            (storyboard / "selection.json").write_text(json.dumps({"patterns": ["edit.p*"], "scenarios": ["edit.plain"]}))
+            (storyboard / "validation.json").write_text(json.dumps({"native_tooltip": False}))
+            out = Path(tmp) / "review"
+            with patch.object(review, "tui_png", side_effect=lambda frame, png: png.write_bytes(b"terminal")):
+                self.assertEqual(0, review.main(["inputs", "--storyboard", str(storyboard), "--out", str(out)]))
+            record = json.loads((out / "review.json").read_text())
+            self.assertEqual(["edit.plain"], [item["id"] for item in record["scenarios"]])
+            with patch("sys.stderr"):
+                self.assertEqual(1, review.main(["inputs", "--storyboard", str(storyboard), "--scenario", "edit.other",
+                                                 "--out", str(Path(tmp) / "other")]))
+
 
 class ReviewRecordTest(unittest.TestCase):
     def test_the_comment_records_the_count_both_reviewers_and_the_critic(self):

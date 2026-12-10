@@ -204,6 +204,9 @@ defmodule MingaEditor.Commands do
     Editing.set_active_register(state, name)
   end
 
+  def execute(state, {:notification_messages, entry}) when is_binary(entry) or is_nil(entry),
+    do: MingaEditor.Handlers.Notifications.open_messages(state, entry)
+
   def execute(state, {:lsp_recover, {name, root} = key}) when is_atom(name) and is_binary(root),
     do: LspCommands.recover(state, key)
 

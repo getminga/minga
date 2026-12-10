@@ -75,6 +75,107 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     await_idle(session)
   end
 
+  test "a thinking level picked mid-turn waits for the next model request, which the task continues with",
+       context do
+    install_write_tool(context)
+    session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
+    current = Session.model_selection(session).policy.reasoning.effort
+    level = "low"
+    refute current == level
+
+    assert :ok = Session.send_prompt(session, "write the file")
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
+    assert_receive {:transport_options, 1, first}
+    refute first[:reasoning_effort] == :low
+
+    # The pick is accepted while the response streams; the request in flight keeps its level.
+    assert :queued = Session.set_thinking_level(session, level)
+    assert Session.model_selection(session).policy.reasoning.effort == current
+
+    # The connection names the level that waits, so the header can say what comes next.
+    assert_receive {:agent_event, ^session,
+                    {:connection_changed, %{queued_model_selection: %{policy: queued}}}}
+
+    assert queued.reasoning.effort == level
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, "Thinking level " <> _rest, :info} -> true
+             _other -> false
+           end)
+
+    # Cycling starts from the waiting level rather than skipping it.
+    assert {:queued, %{"level" => cycled}} = Session.cycle_thinking_level(session)
+    assert cycled != level
+    assert :queued = Session.set_thinking_level(session, level)
+
+    send_release(session)
+
+    # The tool round ran, then the next request went out at the picked level.
+    assert_receive {:transport_request, 2, "gpt-6.1-sol", _messages}
+    assert_receive {:transport_options, 2, resumed}
+    assert resumed[:reasoning_effort] == :low
+    await_finished(session)
+
+    assert Session.model_selection(session).policy.reasoning.effort == level
+    assert File.read!(target(context)) == "written\n"
+
+    # The applied level clears the waiting one.
+    assert_receive {:agent_event, ^session,
+                    {:connection_changed,
+                     %{
+                       queued_model_selection: nil,
+                       model_selection: %{policy: %{reasoning: %{effort: "low"}}}
+                     }}}
+  end
+
+  test "a model switch and a thinking level picked during one turn apply together", context do
+    install_write_tool(context)
+    session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
+
+    assert :ok = Session.send_prompt(session, "write the file")
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
+    assert :queued = Session.set_thinking_level(session, "low")
+    send_release(session)
+
+    assert_receive {:transport_request, 2, "other-model", _messages}
+    assert_receive {:transport_options, 2, resumed}
+    assert resumed[:reasoning_effort] == :low
+    await_finished(session)
+
+    selection = Session.model_selection(session)
+    assert {selection.route.model_id, selection.policy.reasoning.effort} == {"other-model", "low"}
+  end
+
+  test "an on-device model picked mid-turn waits like any other, and a later pick replaces it",
+       context do
+    install_write_tool(context)
+    ready = fn -> {:ok, 4_096} end
+
+    context = %{
+      context
+      | resolver_opts: Keyword.put(context.resolver_opts, :apple_availability_fn, ready)
+    }
+
+    session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
+    assert :ok = Session.send_prompt(session, "write the file")
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
+
+    assert :ok = Session.set_model(session, "apple:system", Call.timeout())
+    assert Session.model_selection(session).route.model_id == "gpt-6.1-sol"
+
+    assert_receive {:agent_event, ^session,
+                    {:connection_changed,
+                     %{queued_model_selection: %{route: %{request_provider: :apple}}}}}
+
+    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
+    send_release(session)
+
+    assert_receive {:transport_request, 2, "other-model", _messages}
+    await_finished(session)
+    assert Session.model_selection(session).route.model_id == "other-model"
+  end
+
   test "a task that moves to an Anthropic model between tool rounds continues that loop without thinking",
        context do
     install_write_tool(context)

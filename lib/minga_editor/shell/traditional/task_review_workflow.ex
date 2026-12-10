@@ -2659,5 +2659,5 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     do: NoticeWorkflow.publish(state, "That file has no pending changes for this task.")
 
   defp failure(state, reason),
-    do: NoticeWorkflow.publish(state, "Task review failed: #{inspect(reason)}")
+    do: NoticeWorkflow.publish_failure(state, "Task review failed: #{inspect(reason)}")
 end

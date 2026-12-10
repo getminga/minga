@@ -220,10 +220,10 @@ defmodule MingaEditor.UI.Picker.Sources.McpSetup do
         NoticeWorkflow.publish(state, "Connecting #{label}...")
 
       {:error, reason} ->
-        NoticeWorkflow.publish(state, "Cannot schedule MCP setup: #{inspect(reason)}")
+        NoticeWorkflow.publish_failure(state, "Cannot schedule MCP setup: #{inspect(reason)}")
     end
   catch
     :exit, reason ->
-      NoticeWorkflow.publish(state, "Cannot schedule MCP setup: #{inspect(reason)}")
+      NoticeWorkflow.publish_failure(state, "Cannot schedule MCP setup: #{inspect(reason)}")
   end
 end

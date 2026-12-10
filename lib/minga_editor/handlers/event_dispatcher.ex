@@ -194,17 +194,6 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     if next == state, do: state, else: MingaEditor.schedule_render(next, 16)
   end
 
-  def dispatch(
-        state,
-        :command_done,
-        %Events.CommandDoneEvent{name: "*test*", exit_code: exit_code},
-        _msg
-      ) do
-    state
-    |> Notifications.update_test_notification(exit_code)
-    |> Renderer.render_or_async()
-  end
-
   def dispatch(state, :command_done, _payload, _msg), do: state
 
   def dispatch(
@@ -222,6 +211,22 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     # so a re-render delivers the new value (no out-of-band push).
     if option_source_matches?(source, state.interaction.options_server) do
       Renderer.render_or_async(state)
+    else
+      state
+    end
+  end
+
+  # The modeline's MCP control indicator reads the option live; a change re-renders it at once.
+  def dispatch(
+        state,
+        :option_changed,
+        %Events.OptionChangedEvent{source: source, name: :mcp_commands, value: value},
+        _msg
+      ) do
+    if option_source_matches?(source, state.interaction.options_server) do
+      words = if value == true, do: "on", else: "off"
+      Minga.Log.message(:info, :editor, "MCP commands #{words} (:mcp_commands)")
+      MingaEditor.Renderer.render_or_async(state)
     else
       state
     end

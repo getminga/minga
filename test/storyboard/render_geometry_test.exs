@@ -171,6 +171,7 @@ defmodule Minga.Storyboard.RenderGeometryTest do
 
   for id <- @built do
     @id id
+    @tag skip: Registry.skip_unselected(id)
     test "#{id} has a grid on every render target" do
       session = Registry.drive(@id)
       model = Session.model(session)

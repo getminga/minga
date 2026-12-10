@@ -108,7 +108,7 @@ chip := lipgloss.NewStyle().Padding(padding(spaceHairline, spaceSM)).Render(key)
 fill := strings.Repeat(" ", max(width-lipgloss.Width(left)-lipgloss.Width(right), 0))
 ```
 
-A width budget is the outer width minus what is drawn beside the text, measured or named, never counted. Measure the lead you drew (`width-lipgloss.Width(lead)`) or name the step it came from (`width-spaceXL.cols()`). A bordered popup goes further: it renders through a `popupFrame` (`m.popoverFrame()` for the picker and the notification center, `m.whichKeyFrame()` for which-key), and takes its content budget from the same frame with `frame.contentWidth(outer)` and `frame.contentHeight(outer)`. The budget then follows the border and the inset tokens, so raising an inset cannot make fitted rows wrap.
+A width budget is the outer width minus what is drawn beside the text, measured or named, never counted. Measure the lead you drew (`width-lipgloss.Width(lead)`) or name the step it came from (`width-spaceXL.cols()`). A bordered popup goes further: it renders through a `popupFrame` (`m.popoverFrame()` for the picker, `m.whichKeyFrame()` for which-key), and takes its content budget from the same frame with `frame.contentWidth(outer)` and `frame.contentHeight(outer)`. The budget then follows the border and the inset tokens, so raising an inset cannot make fitted rows wrap.
 
 ```go
 frame := m.popoverFrame()

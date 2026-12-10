@@ -437,26 +437,6 @@ fn read_array_u16_inline_object(cursor: &mut Cursor<'_>) -> Result<Vec<InlineObj
     Ok(items)
 }
 
-fn read_array_u16_modeline_segment(cursor: &mut Cursor<'_>) -> Result<Vec<ModelineSegment>, ErrorKind> {
-    let count = match cursor.read_u16() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / 20 {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut items = Vec::new();
-    let mut index = 0;
-    while index < count {
-        match decode_modeline_segment(cursor) {
-            Ok(v) => items.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(items)
-}
-
 fn read_array_u16_output_drawer_row(cursor: &mut Cursor<'_>) -> Result<Vec<OutputDrawerRow>, ErrorKind> {
     let count = match cursor.read_u16() {
         Ok(v) => v as usize,
@@ -1097,6 +1077,26 @@ fn read_array_u8_tasks_drawer_line(cursor: &mut Cursor<'_>) -> Result<Vec<TasksD
     Ok(items)
 }
 
+fn read_array_u8_thinking_option(cursor: &mut Cursor<'_>) -> Result<Vec<ThinkingOption>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 4 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_thinking_option(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u8_u16(cursor: &mut Cursor<'_>) -> Result<Vec<u16>, ErrorKind> {
     let count = match cursor.read_u8() {
         Ok(v) => v as usize,
@@ -1115,6 +1115,22 @@ fn read_array_u8_u16(cursor: &mut Cursor<'_>) -> Result<Vec<u16>, ErrorKind> {
         index += 1;
     }
     Ok(items)
+}
+
+/// Decodes one `ThinkingOption`.
+pub fn decode_thinking_option(cursor: &mut Cursor<'_>) -> Result<ThinkingOption, ErrorKind> {
+    let f_level = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(ThinkingOption {
+        level: f_level,
+        label: f_label,
+    })
 }
 
 /// Decodes one `ComposerHint`.
@@ -3282,27 +3298,6 @@ pub fn decode_gui_status_bar_indent(cursor: &mut Cursor<'_>) -> Result<GuiStatus
     })
 }
 
-/// Decodes one `GuiStatusBarModeline`.
-pub fn decode_gui_status_bar_modeline(cursor: &mut Cursor<'_>) -> Result<GuiStatusBarModeline, ErrorKind> {
-    let f_format = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_left_segments = match read_array_u16_modeline_segment(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_right_segments = match read_array_u16_modeline_segment(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiStatusBarModeline {
-        format: f_format,
-        left_segments: f_left_segments,
-        right_segments: f_right_segments,
-    })
-}
-
 /// Decodes one `GuiStatusBarSelection`.
 pub fn decode_gui_status_bar_selection(cursor: &mut Cursor<'_>) -> Result<GuiStatusBarSelection, ErrorKind> {
     let f_selection_mode = match cursor.read_u8() {
@@ -4183,24 +4178,25 @@ pub fn decode_gui_agent_chat_context_usage(cursor: &mut Cursor<'_>) -> Result<Gu
     })
 }
 
-/// Decodes one `GuiPickerPreviewHeader`.
-pub fn decode_gui_picker_preview_header(cursor: &mut Cursor<'_>) -> Result<GuiPickerPreviewHeader, ErrorKind> {
-    let f_visible = match cursor.read_u8() {
+/// Decodes one `GuiAgentChatPendingModelChange`.
+pub fn decode_gui_agent_chat_pending_model_change(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatPendingModelChange, ErrorKind> {
+    let f_label = match cursor.read_string16() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_kind = match cursor.read_u8() {
+    Ok(GuiAgentChatPendingModelChange {
+        label: f_label,
+    })
+}
+
+/// Decodes one `GuiAgentChatThinkingOptions`.
+pub fn decode_gui_agent_chat_thinking_options(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatThinkingOptions, ErrorKind> {
+    let f_options = match read_array_u8_thinking_option(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_title = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiPickerPreviewHeader {
-        visible: f_visible,
-        kind: f_kind,
-        title: f_title,
+    Ok(GuiAgentChatThinkingOptions {
+        options: f_options,
     })
 }
 
@@ -4212,6 +4208,17 @@ pub fn decode_gui_theme_prefix(cursor: &mut Cursor<'_>) -> Result<GuiThemePrefix
     };
     Ok(GuiThemePrefix {
         color_count: f_color_count,
+    })
+}
+
+/// Decodes one `GuiPickerPreviewPrefix`.
+pub fn decode_gui_picker_preview_prefix(cursor: &mut Cursor<'_>) -> Result<GuiPickerPreviewPrefix, ErrorKind> {
+    let f_visible = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiPickerPreviewPrefix {
+        visible: f_visible,
     })
 }
 
@@ -5132,84 +5139,93 @@ pub fn decode_gui_picker(cursor: &mut Cursor<'_>) -> Result<GuiPicker, ErrorKind
     let mut message = GuiPicker::default();
     let mut index = 0;
     while index < section_count {
-        let (id, mut section) = match framing::next_section(cursor, true) {
-            Ok(v) => v,
+        match decode_gui_picker_section(cursor, &mut message) {
+            Ok(()) => {}
             Err(e) => return Err(e),
-        };
-        let end = section.bytes.len();
-        match id {
-            1 => match decode_gui_picker_header(&mut section) {
-                Ok(v) => message.header = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            2 => match decode_gui_picker_query(&mut section) {
-                Ok(v) => message.query = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            3 => match decode_gui_picker_items(&mut section) {
-                Ok(v) => message.items = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            5 => match decode_gui_picker_mode_prefix(&mut section) {
-                Ok(v) => message.mode_prefix = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            6 => match decode_gui_picker_load_status(&mut section) {
-                Ok(v) => message.load_status = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            7 => match decode_gui_picker_empty(&mut section) {
-                Ok(v) => message.empty = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            8 => match decode_gui_picker_keys(&mut section) {
-                Ok(v) => message.keys = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            9 => match decode_gui_picker_enter_selection(&mut section) {
-                Ok(v) => message.enter_selection = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            10 => match decode_gui_picker_hints(&mut section) {
-                Ok(v) => message.hints = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            _ => section.pos = end,
-        }
-        if section.pos != end {
-            cursor.pos = section.pos;
-            return Err(ErrorKind::TrailingBytes);
         }
         index += 1;
     }
     Ok(message)
+}
+
+/// Reads one section of a `gui_picker` command into `message`. On an error `cursor.pos` is where the section's decoder stopped.
+fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -> Result<(), ErrorKind> {
+    let (id, mut section) = match framing::next_section(cursor, true) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let end = section.bytes.len();
+    match id {
+        1 => match decode_gui_picker_header(&mut section) {
+            Ok(v) => message.header = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        2 => match decode_gui_picker_query(&mut section) {
+            Ok(v) => message.query = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        3 => match decode_gui_picker_items(&mut section) {
+            Ok(v) => message.items = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        5 => match decode_gui_picker_mode_prefix(&mut section) {
+            Ok(v) => message.mode_prefix = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        6 => match decode_gui_picker_load_status(&mut section) {
+            Ok(v) => message.load_status = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        7 => match decode_gui_picker_empty(&mut section) {
+            Ok(v) => message.empty = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        8 => match decode_gui_picker_keys(&mut section) {
+            Ok(v) => message.keys = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        9 => match decode_gui_picker_enter_selection(&mut section) {
+            Ok(v) => message.enter_selection = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        10 => match decode_gui_picker_hints(&mut section) {
+            Ok(v) => message.hints = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        _ => section.pos = end,
+    }
+    if section.pos != end {
+        cursor.pos = section.pos;
+        return Err(ErrorKind::TrailingBytes);
+    }
+    Ok(())
 }
 
 /// Decodes the body of one `gui_gutter` command: a section count, then its sections. A section id the schema does not have is skipped.
@@ -5221,112 +5237,121 @@ pub fn decode_gui_gutter(cursor: &mut Cursor<'_>) -> Result<GuiGutter, ErrorKind
     let mut message = GuiGutter::default();
     let mut index = 0;
     while index < section_count {
-        let (id, mut section) = match framing::next_section(cursor, false) {
-            Ok(v) => v,
+        match decode_gui_gutter_section(cursor, &mut message) {
+            Ok(()) => {}
             Err(e) => return Err(e),
-        };
-        let end = section.bytes.len();
-        match id {
-            1 => match decode_gui_gutter_window(&mut section) {
-                Ok(v) => message.window = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            2 => match decode_gui_gutter_config(&mut section) {
-                Ok(v) => message.config = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            3 => match decode_gui_gutter_entries(&mut section) {
-                Ok(v) => message.entries = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            4 => match decode_gui_gutter_resident(&mut section) {
-                Ok(v) => message.resident = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            5 => match decode_gui_gutter_resident_overrides(&mut section) {
-                Ok(v) => message.resident_overrides = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            6 => match decode_gui_gutter_authorship(&mut section) {
-                Ok(v) => message.authorship = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            7 => match decode_gui_gutter_authorship_added(&mut section) {
-                Ok(v) => message.authorship_added = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            8 => match decode_gui_gutter_authorship_removed(&mut section) {
-                Ok(v) => message.authorship_removed = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            9 => match decode_gui_gutter_cursor_diagnostic(&mut section) {
-                Ok(v) => message.cursor_diagnostic = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            10 => match decode_gui_gutter_diagnostic_overview(&mut section) {
-                Ok(v) => message.diagnostic_overview = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            11 => match decode_gui_gutter_diagnostic_overview_marks(&mut section) {
-                Ok(v) => message.diagnostic_overview_marks = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            12 => match decode_gui_gutter_review_marks(&mut section) {
-                Ok(v) => message.review_marks = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            13 => match decode_gui_gutter_authorship_labels(&mut section) {
-                Ok(v) => message.authorship_labels = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            _ => section.pos = end,
-        }
-        if section.pos != end {
-            cursor.pos = section.pos;
-            return Err(ErrorKind::TrailingBytes);
         }
         index += 1;
     }
     Ok(message)
+}
+
+/// Reads one section of a `gui_gutter` command into `message`. On an error `cursor.pos` is where the section's decoder stopped.
+fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -> Result<(), ErrorKind> {
+    let (id, mut section) = match framing::next_section(cursor, false) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let end = section.bytes.len();
+    match id {
+        1 => match decode_gui_gutter_window(&mut section) {
+            Ok(v) => message.window = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        2 => match decode_gui_gutter_config(&mut section) {
+            Ok(v) => message.config = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        3 => match decode_gui_gutter_entries(&mut section) {
+            Ok(v) => message.entries = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        4 => match decode_gui_gutter_resident(&mut section) {
+            Ok(v) => message.resident = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        5 => match decode_gui_gutter_resident_overrides(&mut section) {
+            Ok(v) => message.resident_overrides = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        6 => match decode_gui_gutter_authorship(&mut section) {
+            Ok(v) => message.authorship = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        7 => match decode_gui_gutter_authorship_added(&mut section) {
+            Ok(v) => message.authorship_added = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        8 => match decode_gui_gutter_authorship_removed(&mut section) {
+            Ok(v) => message.authorship_removed = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        9 => match decode_gui_gutter_cursor_diagnostic(&mut section) {
+            Ok(v) => message.cursor_diagnostic = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        10 => match decode_gui_gutter_diagnostic_overview(&mut section) {
+            Ok(v) => message.diagnostic_overview = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        11 => match decode_gui_gutter_diagnostic_overview_marks(&mut section) {
+            Ok(v) => message.diagnostic_overview_marks = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        12 => match decode_gui_gutter_review_marks(&mut section) {
+            Ok(v) => message.review_marks = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        13 => match decode_gui_gutter_authorship_labels(&mut section) {
+            Ok(v) => message.authorship_labels = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        _ => section.pos = end,
+    }
+    if section.pos != end {
+        cursor.pos = section.pos;
+        return Err(ErrorKind::TrailingBytes);
+    }
+    Ok(())
 }
 
 /// Decodes the body of one `gui_surface_layout` command: a section count, then its sections. A section id the schema does not have is skipped.
@@ -5338,27 +5363,36 @@ pub fn decode_gui_surface_layout(cursor: &mut Cursor<'_>) -> Result<GuiSurfaceLa
     let mut message = GuiSurfaceLayout::default();
     let mut index = 0;
     while index < section_count {
-        let (id, mut section) = match framing::next_section(cursor, false) {
-            Ok(v) => v,
+        match decode_gui_surface_layout_section(cursor, &mut message) {
+            Ok(()) => {}
             Err(e) => return Err(e),
-        };
-        let end = section.bytes.len();
-        match id {
-            1 => match decode_gui_surface_layout_placements(&mut section) {
-                Ok(v) => message.placements = Some(v),
-                Err(e) => {
-                    cursor.pos = section.pos;
-                    return Err(e);
-                }
-            },
-            _ => section.pos = end,
-        }
-        if section.pos != end {
-            cursor.pos = section.pos;
-            return Err(ErrorKind::TrailingBytes);
         }
         index += 1;
     }
     Ok(message)
+}
+
+/// Reads one section of a `gui_surface_layout` command into `message`. On an error `cursor.pos` is where the section's decoder stopped.
+fn decode_gui_surface_layout_section(cursor: &mut Cursor<'_>, message: &mut GuiSurfaceLayout) -> Result<(), ErrorKind> {
+    let (id, mut section) = match framing::next_section(cursor, false) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let end = section.bytes.len();
+    match id {
+        1 => match decode_gui_surface_layout_placements(&mut section) {
+            Ok(v) => message.placements = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        _ => section.pos = end,
+    }
+    if section.pos != end {
+        cursor.pos = section.pos;
+        return Err(ErrorKind::TrailingBytes);
+    }
+    Ok(())
 }
 

@@ -64,7 +64,7 @@ defmodule MingaEditor.UI.Picker.RemoteFileConflictSource do
         )
 
       {:error, reason} ->
-        NoticeWorkflow.publish(state, "Remote reload failed: #{inspect(reason)}")
+        NoticeWorkflow.publish_failure(state, "Remote reload failed: #{inspect(reason)}")
     end
   catch
     :exit, reason ->

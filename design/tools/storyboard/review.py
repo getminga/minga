@@ -159,6 +159,10 @@ def cmd_inputs(args):
     else:
         manifest, report, tui_renders, macos_renders, macos = download_review_artifacts(args.run, out)
     built = {s["id"]: s for s in manifest["scenarios"] if s["status"] == "built"}
+    if args.storyboard:
+        # A filtered local run drew only its selected scenarios.
+        chosen = renders.selection.load(args.storyboard)
+        built = {sid: s for sid, s in built.items() if renders.selection.selected(chosen, sid)}
     if args.scenario:
         changed = sorted(set(args.scenario))
     elif args.storyboard or args.all:
@@ -169,7 +173,7 @@ def cmd_inputs(args):
     captures = []
     for sid in changed:
         if not SCENARIO_ID.fullmatch(sid) or sid not in built:
-            raise Failure(f"{sid!r} is not a built Storyboard scenario")
+            raise Failure(f"{sid!r} is not a built Storyboard scenario drawn by this run")
         scenario = built[sid]
         folder = out / sid
         folder.mkdir(parents=True)

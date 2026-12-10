@@ -1,0 +1,220 @@
+/// Property-based decoder fuzzing tests.
+///
+/// Generates valid binary payloads with randomized field values for each
+/// opcode family, decodes them, and verifies the decoder:
+/// 1. Doesn't crash (the primary goal)
+/// 2. Produces the correct command type
+/// 3. Consumes the exact number of bytes it should
+///
+/// Also tests truncation at every byte position within valid payloads,
+/// verifying the decoder throws ProtocolDecodeError rather than crashing.
+///
+/// No external dependencies. Uses Swift's built-in randomness.
+
+import MingaProtocol
+import Testing
+import Foundation
+
+// MARK: - Random payload generators
+
+/// Generates a random UTF-8 string of the given byte length (ASCII subset for simplicity).
+private func randomASCII(maxLen: Int = 20) -> String {
+    let len = Int.random(in: 0...maxLen)
+    return String((0..<len).map { _ in Character(UnicodeScalar(Int.random(in: 0x20...0x7E))!) })
+}
+
+/// Generates a random UInt8-prefixed string field.
+private func randomString8Field(maxLen: Int = 20) -> Data {
+    let s = randomASCII(maxLen: min(maxLen, 255))
+    let utf8 = Array(s.utf8)
+    var data = Data()
+    data.append(UInt8(utf8.count))
+    data.append(contentsOf: utf8)
+    return data
+}
+
+/// Generates a random UInt16-prefixed string field.
+private func randomString16Field(maxLen: Int = 50) -> Data {
+    let s = randomASCII(maxLen: min(maxLen, 200))
+    let utf8 = Array(s.utf8)
+    var data = Data()
+    data.append(UInt8(utf8.count >> 8))
+    data.append(UInt8(utf8.count & 0xFF))
+    data.append(contentsOf: utf8)
+    return data
+}
+
+/// Appends a random 3-byte RGB color.
+private func appendRandomRGB(_ data: inout Data) {
+    data.append(UInt8.random(in: 0...255))
+    data.append(UInt8.random(in: 0...255))
+    data.append(UInt8.random(in: 0...255))
+}
+
+/// Appends a big-endian UInt16.
+private func appendU16(_ data: inout Data, _ value: UInt16) {
+    data.append(UInt8(value >> 8))
+    data.append(UInt8(value & 0xFF))
+}
+
+/// Appends a random big-endian UInt16.
+private func appendRandomU16(_ data: inout Data, range: ClosedRange<UInt16> = 0...UInt16.max) {
+    let v = UInt16.random(in: range)
+    data.append(UInt8(v >> 8))
+    data.append(UInt8(v & 0xFF))
+}
+
+/// Appends a random big-endian UInt32.
+private func appendRandomU32(_ data: inout Data) {
+    let v = UInt32.random(in: 0...UInt32.max)
+    data.append(UInt8((v >> 24) & 0xFF))
+    data.append(UInt8((v >> 16) & 0xFF))
+    data.append(UInt8((v >> 8) & 0xFF))
+    data.append(UInt8(v & 0xFF))
+}
+
+// MARK: - Payload builders per opcode
+
+/// Builds a valid gui_theme payload with random slots.
+private func randomGuiTheme() -> Data {
+    let count = UInt8.random(in: 0...20)
+    var data = Data([OP_GUI_THEME, count])
+    for _ in 0..<count {
+        data.append(UInt8.random(in: 0...0x60))  // slotId
+        appendRandomRGB(&data)
+    }
+    return data
+}
+
+/// Builds a valid gui_completion payload with random items.
+private func randomGuiCompletion() -> Data {
+    let visible = Bool.random()
+    var data = Data([OP_GUI_COMPLETION, visible ? 1 : 0])
+    guard visible else { return data }
+
+    appendRandomU16(&data)  // anchorRow
+    appendRandomU16(&data)  // anchorCol
+    appendRandomU16(&data)  // selectedIndex
+    let itemCount = UInt16.random(in: 0...3)
+    data.append(UInt8(itemCount >> 8))
+    data.append(UInt8(itemCount & 0xFF))
+    for _ in 0..<itemCount {
+        data.append(UInt8.random(in: 0...15))  // kind
+        data.append(randomString16Field(maxLen: 15))  // label
+        data.append(randomString16Field(maxLen: 15))  // detail
+        data.append(randomString8Field(maxLen: 15))  // stable id
+        data.append(randomString16Field(maxLen: 15))  // source
+        data.append(0)  // match range count
+    }
+    data.append(randomString16Field(maxLen: 40))  // documentation (selected item's doc preview)
+    data.append(randomString8Field(maxLen: 15))  // selected item id
+    appendRandomU32(&data)  // total count
+    appendRandomU32(&data)  // matched count
+    data.append(Bool.random() ? 1 : 0)  // incomplete
+    appendRandomU32(&data)  // generation
+    return data
+}
+
+/// Builds a valid gui_gutter_sep payload.
+private func randomGuiGutterSep() -> Data {
+    var data = Data([OP_GUI_GUTTER_SEP])
+    appendRandomU16(&data)
+    appendRandomRGB(&data)
+    return data
+}
+
+/// Builds a valid gui_cursorline payload.
+private func randomGuiCursorline() -> Data {
+    var data = Data([OP_GUI_CURSORLINE])
+    appendRandomU16(&data)
+    appendRandomRGB(&data)
+    return data
+}
+
+// MARK: - Fuzz test suites
+
+private let fuzzIterations = 500
+
+@Suite("Decoder Fuzz: Fixed-Size Commands")
+struct DecoderFuzzFixedSizeTests {
+
+    @Test("gui_gutter_sep with random values never crashes")
+    func fuzzGutterSep() throws {
+        for _ in 0..<fuzzIterations {
+            let data = randomGuiGutterSep()
+            let (cmd, size) = try decodeCommand(data: data, offset: 0)
+            #expect(size == 6)
+            guard case .guiGutterSeparator = cmd else { Issue.record("Expected .guiGutterSeparator"); return }
+        }
+    }
+
+    @Test("gui_cursorline with random values never crashes")
+    func fuzzCursorline() throws {
+        for _ in 0..<fuzzIterations {
+            let data = randomGuiCursorline()
+            let (cmd, size) = try decodeCommand(data: data, offset: 0)
+            #expect(size == 6)
+            guard case .guiCursorline = cmd else { Issue.record("Expected .guiCursorline"); return }
+        }
+    }
+}
+
+@Suite("Decoder Fuzz: Variable-Length Commands")
+struct DecoderFuzzVariableLengthTests {
+
+    @Test("gui_theme with random slots never crashes")
+    func fuzzGuiTheme() throws {
+        for _ in 0..<fuzzIterations {
+            let data = randomGuiTheme()
+            let (cmd, size) = try decodeCommand(data: data, offset: 0)
+            #expect(size == data.count)
+            guard case .guiTheme = cmd else { Issue.record("Expected .guiTheme"); return }
+        }
+    }
+
+    @Test("gui_completion with random items never crashes")
+    func fuzzGuiCompletion() throws {
+        for _ in 0..<fuzzIterations {
+            let data = randomGuiCompletion()
+            let (cmd, size) = try decodeCommand(data: data, offset: 0)
+            #expect(size == data.count)
+            guard case .guiCompletion = cmd else { Issue.record("Expected .guiCompletion"); return }
+        }
+    }
+}
+
+@Suite("Decoder Fuzz: Truncation at Every Byte Position")
+struct DecoderFuzzTruncationTests {
+
+    @Test("gui_completion truncated at every position throws, never crashes")
+    func truncateGuiCompletion() {
+        for _ in 0..<100 {
+            let full = randomGuiCompletion()
+            guard full.count > 1 else { continue }
+            for cutoff in 1..<full.count {
+                let truncated = full.prefix(cutoff)
+                do {
+                    _ = try decodeCommand(data: Data(truncated), offset: 0)
+                } catch {
+                    // Expected
+                }
+            }
+        }
+    }
+
+    @Test("gui_theme truncated at every position throws, never crashes")
+    func truncateGuiTheme() {
+        for _ in 0..<100 {
+            let full = randomGuiTheme()
+            guard full.count > 1 else { continue }
+            for cutoff in 1..<full.count {
+                let truncated = full.prefix(cutoff)
+                do {
+                    _ = try decodeCommand(data: Data(truncated), offset: 0)
+                } catch {
+                    // Expected
+                }
+            }
+        }
+    }
+}

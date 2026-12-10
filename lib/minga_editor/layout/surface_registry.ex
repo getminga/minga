@@ -74,7 +74,8 @@ defmodule MingaEditor.Layout.SurfaceRegistry do
     `FocusTree.add_footer_band_overlays/3`
     adds each visible one (per `MingaEditor.Layout.FooterOverlays`) as an overlay
     node with a bottom-anchored full-width rect from `MingaEditor.Layout.OverlayBand`
-    (porting the Go `maxOverlayHeight` clamp). They carry the exact historical
+    (porting the Go `maxOverlayHeight` clamp), except notifications, whose newest card
+    `MingaEditor.Layout.NotificationCard` right-aligns inside that band. They carry the exact historical
     stacking z (270/190/180/160/150), so Go composites the single
     highest-z winner by its placement rect instead of footer-appending. The
     single-active model still holds (#2268 AC-4): the tree may express several

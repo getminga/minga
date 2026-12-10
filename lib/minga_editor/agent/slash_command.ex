@@ -599,6 +599,9 @@ defmodule MingaEditor.Agent.SlashCommand do
         Session.add_system_message(session, "Thinking: #{level}")
         NoticeWorkflow.publish(state, "Thinking: #{level}")
 
+      :queued ->
+        AgentCommands.queued_thinking_level(state, level)
+
       {:error, reason} ->
         NoticeWorkflow.publish(state, "Error: #{inspect(reason)}")
     end

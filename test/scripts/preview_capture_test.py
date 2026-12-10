@@ -31,7 +31,7 @@ class PreviewCaptureTest(unittest.TestCase):
             build = root / "derived"
             app = build / "Build/Products/Debug/PreviewHost.app"
             binary = app / "Contents/MacOS/PreviewHost"
-            generated = root / "macos/.generated/protocol/Capture.generated.swift"
+            generated = root / "macos/Packages/MingaProtocol/Sources/MingaProtocol/Capture.generated.swift"
             generated_bytes = b"enum CaptureVersion { static let value = 42 }\n"
 
             def run(command, **_options):
@@ -59,7 +59,7 @@ class PreviewCaptureTest(unittest.TestCase):
 
             report = json.loads((output / "preview-run.json").read_text())
             self.assertEqual(
-                report["sources_sha256"]["macos/.generated/protocol/Capture.generated.swift"],
+                report["sources_sha256"]["macos/Packages/MingaProtocol/Sources/MingaProtocol/Capture.generated.swift"],
                 hashlib.sha256(generated_bytes).hexdigest(),
             )
 

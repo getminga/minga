@@ -154,13 +154,35 @@ pub fn known_end(
     packet: &[u8],
     offset: usize,
     opcode: u8,
-    framing: Framing,
+    kind: Framing,
 ) -> Result<usize, DecodeError> {
+    // No byte can follow the last offset there is; refusing it here keeps `offset + 1` from wrapping.
+    if offset == usize::MAX {
+        return Err(DecodeError {
+            opcode: Some(opcode),
+            offset,
+            kind: ErrorKind::UnexpectedEnd,
+        });
+    }
     let mut cursor = Cursor {
         bytes: packet,
         pos: offset + 1,
     };
-    let result = match framing {
+    match skip_body(&mut cursor, kind) {
+        Ok(()) => Ok(cursor.pos),
+        Err(kind) => Err(DecodeError {
+            opcode: Some(opcode),
+            offset: cursor.pos,
+            kind,
+        }),
+    }
+}
+
+/// Moves `cursor` from just after an opcode past the rest of its command, as `kind` sizes it.
+fn skip_body(cursor: &mut Cursor<'_>, kind: Framing) -> Result<(), ErrorKind> {
+    match kind {
+        // A fixed size counts the opcode, so a size of 0 cannot be met.
+        Framing::Fixed(0) => Err(ErrorKind::UnexpectedEnd),
         Framing::Fixed(size) => cursor.skip(size - 1),
         Framing::Len16 => match cursor.read_u16() {
             Ok(len) => cursor.skip(len as usize),
@@ -170,17 +192,9 @@ pub fn known_end(
             Ok(len) => cursor.skip(len as usize),
             Err(e) => Err(e),
         },
-        Framing::Sectioned => skip_sections(&mut cursor, false),
-        Framing::Sectioned32 => skip_sections(&mut cursor, true),
+        Framing::Sectioned => skip_sections(cursor, false),
+        Framing::Sectioned32 => skip_sections(cursor, true),
         Framing::Custom => Err(ErrorKind::UnknownOpcode),
-    };
-    match result {
-        Ok(()) => Ok(cursor.pos),
-        Err(kind) => Err(DecodeError {
-            opcode: Some(opcode),
-            offset: cursor.pos,
-            kind,
-        }),
     }
 }
 
@@ -192,28 +206,33 @@ pub fn skip_sections(cursor: &mut Cursor<'_>, wide: bool) -> Result<(), ErrorKin
     };
     let mut index = 0;
     while index < count {
-        match cursor.read_u8() {
-            Ok(_) => {}
-            Err(e) => return Err(e),
-        }
-        let len = if wide {
-            match cursor.read_u32() {
-                Ok(v) => v as usize,
-                Err(e) => return Err(e),
-            }
-        } else {
-            match cursor.read_u16() {
-                Ok(v) => v as usize,
-                Err(e) => return Err(e),
-            }
-        };
-        match cursor.skip(len) {
+        match skip_section(cursor, wide) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
         index += 1;
     }
     Ok(())
+}
+
+/// Moves past one section: its id, its length and its body.
+fn skip_section(cursor: &mut Cursor<'_>, wide: bool) -> Result<(), ErrorKind> {
+    match cursor.read_u8() {
+        Ok(_) => {}
+        Err(e) => return Err(e),
+    }
+    let len = if wide {
+        match cursor.read_u32() {
+            Ok(v) => v as usize,
+            Err(e) => return Err(e),
+        }
+    } else {
+        match cursor.read_u16() {
+            Ok(v) => v as usize,
+            Err(e) => return Err(e),
+        }
+    };
+    cursor.skip(len)
 }
 
 /// Reads one section header and returns its id and a cursor over its body. `cursor` moves past the section.
@@ -341,6 +360,28 @@ mod tests {
         let err = split_commands(&packet).unwrap_err();
         assert_eq!(err.opcode, Some(0xB7));
         assert_eq!(err.kind, ErrorKind::UnexpectedEnd);
+    }
+
+    #[test]
+    fn a_size_that_cannot_be_met_is_refused_without_wrapping() {
+        // A fixed size counts its opcode, so 0 can never be met.
+        assert_eq!(
+            known_end(&[0x15, 0], 0, 0x15, Framing::Fixed(0)),
+            Err(DecodeError {
+                opcode: Some(0x15),
+                offset: 1,
+                kind: ErrorKind::UnexpectedEnd
+            })
+        );
+        assert_eq!(
+            known_end(&[0x15], usize::MAX, 0x15, Framing::Fixed(1)),
+            Err(DecodeError {
+                opcode: Some(0x15),
+                offset: usize::MAX,
+                kind: ErrorKind::UnexpectedEnd
+            })
+        );
+        assert_eq!(known_end(&[0x15, 0], 0, 0x15, Framing::Fixed(2)), Ok(2));
     }
 
     #[test]

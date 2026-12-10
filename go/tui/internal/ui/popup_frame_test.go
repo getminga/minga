@@ -91,14 +91,13 @@ func TestPopoversFitTheirRowsInsideTheirFrame(t *testing.T) {
 		})
 
 		t.Run(fmt.Sprintf("notifications_%d", size.width), func(t *testing.T) {
-			outer := m.width
-			frame := m.popoverFrame()
-			if want := outer - 2 - 2*popoverRowInset.cols(); frame.contentWidth(outer) != want {
-				t.Errorf("notification budget %d, want %d", frame.contentWidth(outer), want)
+			// The notification card is its own frame (anatomy.md "Error card"): every row is exactly the card width, so none wraps.
+			want := min(72, m.width-1)
+			for index, line := range m.renderNotifications(notes) {
+				if got := lipgloss.Width(line); got != want {
+					t.Errorf("notification row %d is %d wide, want the card width %d: %q", index, got, want, ansi.Strip(line))
+				}
 			}
-			// The BEAM band counts a title row, two rows per item, an actions row, and the frame's border rows.
-			contentRows := min(1+2*len(notes.Items)+1, frame.contentHeight(m.maxOverlayHeight()))
-			checkFramedPopup(t, strings.Join(m.renderNotifications(notes), "\n"), outer, contentRows+2+2*popoverVerticalPadding.rows())
 		})
 	}
 }

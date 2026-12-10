@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/getminga/minga/go/internal/generated"
@@ -1812,16 +1813,23 @@ func TestDecodeNotificationsAndSidebarChrome(t *testing.T) {
 	note = append(note, string16("Build passed")...)
 	note = append(note, string16("all checks green")...)
 	note = append(note, string16("ci")...)
-	note = append(note, 0)
-	notesPayload := []byte{1, 0, 1}
+	note = append(note, 0, 3, 1)
+	note = append(note, string16("messages")...)
+	note = append(note, string16("Messages")...)
+	note = append(note, string16("SPC b m")...)
+	notesPayload := []byte{2, 0, 1}
 	notesPayload = append(notesPayload, note...)
 	packet := append([]byte{generated.OPGuiNotifications, byte(len(notesPayload) >> 8), byte(len(notesPayload))}, notesPayload...)
 	command, err := DecodeCommand(packet)
 	if err != nil {
 		t.Fatalf("DecodeCommand notifications returned error: %v", err)
 	}
-	if !command.Chrome.Notifications.Visible || len(command.Chrome.Notifications.Items) != 1 || command.Chrome.Notifications.Items[0].Title != "Build passed" {
-		t.Fatalf("notifications decoded incorrectly: %+v", command.Chrome.Notifications)
+	notes := command.Chrome.Notifications
+	if !notes.Visible || len(notes.Items) != 1 || notes.Items[0].Title != "Build passed" || notes.Items[0].RepeatCount != 3 {
+		t.Fatalf("notifications decoded incorrectly: %+v", notes)
+	}
+	if actions := notes.Items[0].Actions; len(actions) != 1 || actions[0].ID != "messages" || actions[0].Key != "SPC b m" {
+		t.Fatalf("notification actions decoded incorrectly: %+v", actions)
 	}
 
 	sidebarEntry := string16("files")
@@ -1971,6 +1979,59 @@ func TestDecodeAgentChatContextUsageSection(t *testing.T) {
 	}
 	if absent.Chrome.AgentChat.ContextLabel != "" {
 		t.Fatalf("absent section left label %q", absent.Chrome.AgentChat.ContextLabel)
+	}
+}
+
+func TestDecodeAgentChatPendingModelChangeSection(t *testing.T) {
+	label := "Next request: Sonnet 4.5 · thinking high"
+	body := binary.BigEndian.AppendUint16(nil, uint16(len(label)))
+	body = append(body, label...)
+	payload := []byte{generated.OPGuiAgentChat, 2}
+	payload = append(payload, section(0x01, []byte{1, 0})...)
+	payload = append(payload, section(0x14, body)...)
+
+	command, err := DecodeCommand(payload)
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	if got := command.Chrome.AgentChat.PendingModelChange; got != label {
+		t.Fatalf("pending model change = %q; want %q", got, label)
+	}
+
+	absent, err := DecodeCommand(append([]byte{generated.OPGuiAgentChat, 1}, section(0x01, []byte{1, 0})...))
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	if absent.Chrome.AgentChat.PendingModelChange != "" {
+		t.Fatalf("absent section left label %q", absent.Chrome.AgentChat.PendingModelChange)
+	}
+}
+
+func TestDecodeAgentChatThinkingOptionsSection(t *testing.T) {
+	body := []byte{2}
+	for _, value := range []string{"high", "High", "xhigh", "XHigh"} {
+		body = binary.BigEndian.AppendUint16(body, uint16(len(value)))
+		body = append(body, value...)
+	}
+	payload := []byte{generated.OPGuiAgentChat, 2}
+	payload = append(payload, section(0x01, []byte{1, 0})...)
+	payload = append(payload, section(0x15, body)...)
+
+	command, err := DecodeCommand(payload)
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	want := []ThinkingOption{{Level: "high", Label: "High"}, {Level: "xhigh", Label: "XHigh"}}
+	if got := command.Chrome.AgentChat.ThinkingOptions; !reflect.DeepEqual(got, want) {
+		t.Fatalf("thinking options = %#v; want %#v", got, want)
+	}
+
+	absent, err := DecodeCommand(append([]byte{generated.OPGuiAgentChat, 1}, section(0x01, []byte{1, 0})...))
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	if len(absent.Chrome.AgentChat.ThinkingOptions) != 0 {
+		t.Fatalf("absent section left options %#v", absent.Chrome.AgentChat.ThinkingOptions)
 	}
 }
 

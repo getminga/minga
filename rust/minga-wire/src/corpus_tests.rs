@@ -13,13 +13,13 @@ use crate::{CommandSpan, EncodeErrorKind, ErrorKind};
 /// Step kinds whose payload is BEAM output. `question_action` steps carry frontend input and are left out.
 const BEAM_STEP_KINDS: [&str; 3] = ["frame", "framed", "transcript_frame"];
 
-struct Packet {
-    label: String,
-    bytes: Vec<u8>,
+pub(crate) struct Packet {
+    pub(crate) label: String,
+    pub(crate) bytes: Vec<u8>,
     command_sizes: Option<Vec<usize>>,
 }
 
-fn corpus_packets() -> Vec<Packet> {
+pub(crate) fn corpus_packets() -> Vec<Packet> {
     let root = repo_root().join("test/conformance/corpus");
     let mut files = Vec::new();
     for family in
@@ -177,5 +177,35 @@ fn every_generated_command_in_a_real_session_decodes_whole_and_encodes_to_the_sa
         decoded.len() >= 23,
         "only {} generated opcodes decoded from the corpus: {decoded:?}",
         decoded.len()
+    );
+}
+
+/// The three row opcodes are the hot path; the corpus has to keep carrying them, and every one decodes whole.
+#[test]
+fn every_row_command_in_a_real_session_decodes_whole() {
+    use crate::generated::opcodes::{
+        GUI_WINDOW_CONTENT, GUI_WINDOW_ROWS_DELTA, GUI_WINDOW_VIEWPORT_DELTA,
+    };
+    let row_opcodes = [
+        GUI_WINDOW_CONTENT,
+        GUI_WINDOW_VIEWPORT_DELTA,
+        GUI_WINDOW_ROWS_DELTA,
+    ];
+    let mut seen = BTreeSet::new();
+    for packet in corpus_packets() {
+        for span in split(&packet) {
+            if row_opcodes.contains(&span.opcode) {
+                match decode_command(&packet.bytes, span.start) {
+                    Ok((_, end)) => assert_eq!(end, span.end, "{}", packet.label),
+                    Err(e) => panic!("{}: {e}", packet.label),
+                }
+                seen.insert(span.opcode);
+            }
+        }
+    }
+    assert_eq!(
+        seen.len(),
+        row_opcodes.len(),
+        "the corpus no longer has every row opcode: {seen:?}"
     );
 }

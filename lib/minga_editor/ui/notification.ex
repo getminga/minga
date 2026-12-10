@@ -2,7 +2,9 @@ defmodule MingaEditor.UI.Notification do
   @moduledoc """
   BEAM-owned model for structured editor notifications.
 
-  Native GUI frontends render these as bottom-right notification cards. TUI users receive the same important information through `*Messages*` at the call site.
+  Both frontends draw these as cards at the bottom right: native cards on macOS, a bordered box above the modeline in the TUI. An error card stays until it is dismissed or its problem is fixed, and is also one error entry in `*Messages*`; `message` is that entry's text, so opening Messages from the card can select it.
+
+  `repeat_count` counts how often the same failure, by id, has been reported while its card was showing.
   """
 
   alias MingaEditor.UI.Notification.Action
@@ -10,6 +12,9 @@ defmodule MingaEditor.UI.Notification do
   @type level :: :info | :warning | :error | :success | :progress
 
   @enforce_keys [:id, :level, :title, :created_at]
+  # The wire carries the count as a u16; a failure repeated more often than that keeps showing the ceiling.
+  @max_repeat_count 65_535
+
   defstruct [
     :id,
     :level,
@@ -20,6 +25,8 @@ defmodule MingaEditor.UI.Notification do
     :created_at,
     :updated_at,
     :dismiss_ref,
+    :message,
+    repeat_count: 1,
     actions: [],
     dismissable: true
   ]
@@ -35,7 +42,9 @@ defmodule MingaEditor.UI.Notification do
           auto_dismiss_ms: non_neg_integer() | nil,
           created_at: integer(),
           updated_at: integer() | nil,
-          dismiss_ref: reference() | nil
+          dismiss_ref: reference() | nil,
+          message: String.t() | nil,
+          repeat_count: pos_integer()
         }
 
   @doc "Builds a notification from attrs."
@@ -56,7 +65,9 @@ defmodule MingaEditor.UI.Notification do
       auto_dismiss_ms: Map.get(attrs, :auto_dismiss_ms),
       created_at: now,
       updated_at: Map.get(attrs, :updated_at),
-      dismiss_ref: nil
+      dismiss_ref: nil,
+      message: optional_string(Map.get(attrs, :message)),
+      repeat_count: Map.get(attrs, :repeat_count, 1)
     }
   end
 
@@ -91,6 +102,17 @@ defmodule MingaEditor.UI.Notification do
   def with_created_at(%__MODULE__{} = notification, created_at) when is_integer(created_at) do
     %{notification | created_at: created_at}
   end
+
+  @doc "Records that the same failure was reported again while `previous` was showing."
+  @spec repeat_of(t(), t()) :: t()
+  def repeat_of(%__MODULE__{} = notification, %__MODULE__{repeat_count: count}),
+    do: %{notification | repeat_count: min(count + 1, @max_repeat_count)}
+
+  @doc "Sets the `*Messages*` entry text that opening Messages from this card selects."
+  @spec with_message(t(), String.t() | nil) :: t()
+  def with_message(%__MODULE__{} = notification, message)
+      when is_binary(message) or is_nil(message),
+      do: %{notification | message: message}
 
   @doc "Sets the recency timestamp for a notification snapshot or replacement."
   @spec with_updated_at(t(), integer()) :: t()

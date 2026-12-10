@@ -41,8 +41,17 @@ defmodule MingaEditor.LspActionsTest do
 
   describe "definition and hover responses" do
     test "definition response reports errors and empty results" do
+      failed =
+        LspActions.handle_definition_response(
+          fake_state(),
+          {:error, %{"message" => "fail"}},
+          :utf16
+        )
+
+      assert %{title: "Definition request failed"} =
+               MingaEditor.UI.NotificationCenter.newest_error(failed.feedback.notifications)
+
       cases = [
-        {{:error, %{"message" => "fail"}}, "Definition request failed"},
         {{:ok, nil}, "No definition found"},
         {{:ok, []}, "No definition found"},
         {{:ok, [%{}, location("file:///tmp/ignored.ex", 10, 5)]}, "No definition found"}

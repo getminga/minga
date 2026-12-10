@@ -531,7 +531,7 @@ defmodule MingaEditor.CompletionHandling do
   defp completion_edit_result(:ok, state), do: state
 
   defp completion_edit_result({:error, reason}, state),
-    do: NoticeWorkflow.publish(state, "Completion failed: #{inspect(reason)}")
+    do: NoticeWorkflow.publish_failure(state, "Completion failed: #{inspect(reason)}")
 
   # Completion items from an LSP client use the encoding it negotiated; other providers use
   # Minga's byte columns.

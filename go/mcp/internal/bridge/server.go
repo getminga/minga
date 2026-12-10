@@ -42,6 +42,8 @@ var knownMingaTools = map[string]bool{
 	"clear_session":    true,
 	"close_session":    true,
 	"list_sessions":    true,
+	"read_screen":      true,
+	"run_command":      true,
 }
 
 // Options configures the minga-mcp bridge server.

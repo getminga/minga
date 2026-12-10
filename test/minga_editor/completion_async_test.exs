@@ -148,7 +148,9 @@ defmodule MingaEditor.CompletionAsyncTest do
       {buffer, state} = accept_text_edit(line, byte_size("héllo 🎉 fo"), :utf16, {7, 11}, "foo")
 
       assert Minga.Buffer.content(buffer) == line
-      assert NoticeWorkflow.message(state) == "Completion failed: :column_not_boundary"
+
+      assert %{title: "Completion failed", body: ":column_not_boundary"} =
+               MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
     end
   end
 
@@ -192,7 +194,9 @@ defmodule MingaEditor.CompletionAsyncTest do
 
     state = send_key_sync(ctx, 9)
     assert buffer_content(ctx) == "    hand(1)"
-    assert NoticeWorkflow.message(state) == "Completion failed: :stale_edit"
+
+    assert %{title: "Completion failed", body: ":stale_edit"} =
+             MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
   end
 
   defp start_completion_client do

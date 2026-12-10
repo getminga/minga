@@ -8,6 +8,7 @@
 /// for CI-friendly protocol round-trip testing.
 
 import Foundation
+import MingaProtocol
 
 // MARK: - I/O helpers
 
@@ -353,7 +354,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         if let empty = queue.empty { result["empty"] = emptyListJSON(empty) }
         return result
 
-    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title, let contextUsage):
+    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions):
         let phase: String
         let reason: String
         var startRemedy: AgentStartRemedy? = nil
@@ -377,6 +378,8 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "title": title,
             "context_label": contextUsage?.label ?? "",
             "context_detail": contextUsage?.detail ?? "",
+            "pending_model_change": pendingModelChange,
+            "thinking_options": thinkingOptions.map { ["level": $0.level, "label": $0.label] },
             "model": model,
             "thinking_level": thinkingLevel,
             "prompt": prompt,

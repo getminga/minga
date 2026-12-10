@@ -98,20 +98,6 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
   end
 
   @doc """
-  Puts `kind` on screen without taking the keyboard from what has it, for a drawer that opens on its own.
-
-  A drawer already on screen keeps its focus. When the drawer on screen has the keyboard, `kind` goes directly beneath it instead, so the user keeps working there and closing that drawer brings `kind` back. Otherwise `kind` covers the drawer on screen, and the keyboard stays with the window.
-  """
-  @spec offer(t(), kind()) :: t()
-  def offer(%__MODULE__{stack: [kind | _rest]} = drawers, kind), do: drawers
-
-  def offer(%__MODULE__{stack: [top | rest], focused?: true} = drawers, kind),
-    do: %{drawers | stack: [top, kind | List.delete(rest, kind)]}
-
-  def offer(%__MODULE__{stack: stack} = drawers, kind),
-    do: %{drawers | stack: [kind | List.delete(stack, kind)], focused?: false, prefix: nil}
-
-  @doc """
   Closes `kind`. When it was on screen, the drawer it replaced comes back with the keyboard; that drawer is returned, or nil.
   """
   @spec close(t(), kind()) :: {t(), kind() | nil}

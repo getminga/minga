@@ -107,7 +107,10 @@ defmodule MingaEditor.Commands.BufferManagementKillTest do
     state = Task.await(close, wait_timeout())
 
     assert state.workspace.buffers.active == buffer
-    assert NoticeWorkflow.message(state) =~ "Could not discard the buffer's swap: :disk_full"
+
+    assert %{title: "Could not discard the buffer's swap", body: ":disk_full"} =
+             MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
+
     assert Buffer.dirty?(buffer)
     assert {:ok, %{kind: :clean}, ""} = Swap.read(Swap.swap_path(path, swap_dir: swap_dir))
     refute_received %WaitRequestCompletion{request_id: ^request_id}

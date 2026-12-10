@@ -137,7 +137,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
   end
 
   describe "reload feedback" do
-    test "opens Messages without the keyboard on one error entry that says nothing was applied" do
+    test "shows a card instead of opening Messages, and records one error entry that says nothing was applied" do
       ctx = start_editor("scratch")
 
       log =
@@ -148,8 +148,15 @@ defmodule MingaEditor.ConfigReloadEffectTest do
               &ConfigReloadEffect.finish(&1, {:error, "restart Minga first"}, :unchanged)
             )
 
-          assert drawer_shown(failed) == {true, false, :messages}
-          assert failed.shell_runtime.state.notice.message == "Config reload failed"
+          assert drawer_shown(failed) == {false, false, nil}
+
+          assert %{
+                   title: "Config reload failed",
+                   body: "Nothing was applied. restart Minga first"
+                 } =
+                   card(failed, "config:reload")
+
+          assert failed.shell_runtime.state.notice.message == nil
         end)
 
       assert log =~ "Config reload failed, nothing was applied: restart Minga first"
@@ -167,7 +174,10 @@ defmodule MingaEditor.ConfigReloadEffectTest do
               &ConfigReloadEffect.finish(&1, {:error, message}, {:loaded, nil})
             )
 
-          assert drawer_shown(failed) == {true, false, :messages}
+          assert drawer_shown(failed) == {false, false, nil}
+
+          assert %{title: "Config only partly applied", body: ^message} =
+                   card(failed, "config:reload")
         end)
 
       assert log =~ "Config applied, but not all of it took effect: #{message}"
@@ -188,7 +198,9 @@ defmodule MingaEditor.ConfigReloadEffectTest do
               &ConfigReloadEffect.finish(&1, {:error, failure.message}, {:loaded, failure})
             )
 
-          assert drawer_shown(failed) == {true, false, :messages}
+          assert drawer_shown(failed) == {false, false, nil}
+          assert %{title: "Config failed to load"} = card(failed, "config:load")
+          assert card(failed, "config:reload") == nil
         end)
 
       assert log =~
@@ -220,11 +232,29 @@ defmodule MingaEditor.ConfigReloadEffectTest do
       assert log =~ "Config applied, but not all of it took effect: #{other}\n"
     end
 
-    test "a successful reload does not open Messages" do
+    test "a reload that fails again updates its card, and a successful reload retires it" do
       ctx = start_editor("scratch")
+
+      ExUnit.CaptureLog.capture_log([level: :error], fn ->
+        Call.replace_state(
+          ctx.editor,
+          &ConfigReloadEffect.finish(&1, {:error, "first"}, :unchanged)
+        )
+
+        again =
+          Call.replace_state(
+            ctx.editor,
+            &ConfigReloadEffect.finish(&1, {:error, "second"}, :unchanged)
+          )
+
+        assert [%{id: "config:reload", repeat_count: 2, body: "Nothing was applied. second"}] =
+                 again.feedback.notifications.items
+      end)
+
       reloaded = Call.replace_state(ctx.editor, &ConfigReloadEffect.finish(&1, :ok))
 
       assert drawer_shown(reloaded) == {false, false, nil}
+      assert card(reloaded, "config:reload") == nil
       assert reloaded.shell_runtime.state.notice.message == "Config reloaded"
     end
   end
@@ -238,6 +268,9 @@ defmodule MingaEditor.ConfigReloadEffectTest do
 
     {Drawers.showing?(drawers, :output), Drawers.focused?(drawers, :output), preset}
   end
+
+  @spec card(MingaEditor.State.t(), String.t()) :: MingaEditor.UI.Notification.t() | nil
+  defp card(state, id), do: Enum.find(state.feedback.notifications.items, &(&1.id == id))
 
   # Waits on the Editor's handled messages until it shows `expected`.
   @spec await_notice(pid(), String.t()) :: MingaEditor.State.t()

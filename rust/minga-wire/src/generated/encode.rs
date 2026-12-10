@@ -218,22 +218,6 @@ fn write_array_u16_inline_object(out: &mut Vec<u8>, items: &[InlineObject]) -> R
     Ok(())
 }
 
-fn write_array_u16_modeline_segment(out: &mut Vec<u8>, items: &[ModelineSegment]) -> Result<(), TooLarge> {
-    match write_count_u16(out, items.len()) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    let mut index = 0;
-    while index < items.len() {
-        match encode_modeline_segment(&items[index], out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(())
-}
-
 fn write_array_u16_output_drawer_row(out: &mut Vec<u8>, items: &[OutputDrawerRow]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -746,6 +730,22 @@ fn write_array_u8_tasks_drawer_line(out: &mut Vec<u8>, items: &[TasksDrawerLine]
     Ok(())
 }
 
+fn write_array_u8_thinking_option(out: &mut Vec<u8>, items: &[ThinkingOption]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_thinking_option(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_u16(out: &mut Vec<u8>, items: &[u16]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -755,6 +755,19 @@ fn write_array_u8_u16(out: &mut Vec<u8>, items: &[u16]) -> Result<(), TooLarge> 
     while index < items.len() {
         write_u16(out, items[index]);
         index += 1;
+    }
+    Ok(())
+}
+
+/// Encodes one `ThinkingOption`.
+pub fn encode_thinking_option(value: &ThinkingOption, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.level) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
     }
     Ok(())
 }
@@ -1924,20 +1937,6 @@ pub fn encode_gui_status_bar_indent(value: &GuiStatusBarIndent, out: &mut Vec<u8
     Ok(())
 }
 
-/// Encodes one `GuiStatusBarModeline`.
-pub fn encode_gui_status_bar_modeline(value: &GuiStatusBarModeline, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.format);
-    match write_array_u16_modeline_segment(out, &value.left_segments) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u16_modeline_segment(out, &value.right_segments) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
 /// Encodes one `GuiStatusBarSelection`.
 pub fn encode_gui_status_bar_selection(value: &GuiStatusBarSelection, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.selection_mode);
@@ -2430,11 +2429,18 @@ pub fn encode_gui_agent_chat_context_usage(value: &GuiAgentChatContextUsage, out
     Ok(())
 }
 
-/// Encodes one `GuiPickerPreviewHeader`.
-pub fn encode_gui_picker_preview_header(value: &GuiPickerPreviewHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.visible);
-    out.push(value.kind);
-    match write_string16(out, &value.title) {
+/// Encodes one `GuiAgentChatPendingModelChange`.
+pub fn encode_gui_agent_chat_pending_model_change(value: &GuiAgentChatPendingModelChange, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatThinkingOptions`.
+pub fn encode_gui_agent_chat_thinking_options(value: &GuiAgentChatThinkingOptions, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_array_u8_thinking_option(out, &value.options) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
@@ -2444,6 +2450,12 @@ pub fn encode_gui_picker_preview_header(value: &GuiPickerPreviewHeader, out: &mu
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);
+    Ok(())
+}
+
+/// Encodes one `GuiPickerPreviewPrefix`.
+pub fn encode_gui_picker_preview_prefix(value: &GuiPickerPreviewPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.visible);
     Ok(())
 }
 
@@ -2884,134 +2896,224 @@ pub fn encode_gui_picker(value: &GuiPicker, out: &mut Vec<u8>) -> Result<(), Too
     let count_at = out.len();
     out.push(0);
     let mut count: u8 = 0;
-    if let Some(section) = &value.header {
-        out.push(1);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0, 0, 0]);
-        match encode_gui_picker_header(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len32(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.query {
-        out.push(2);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0, 0, 0]);
-        match encode_gui_picker_query(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len32(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.items {
-        out.push(3);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0, 0, 0]);
-        match encode_gui_picker_items(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len32(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.mode_prefix {
-        out.push(5);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0, 0, 0]);
-        match encode_gui_picker_mode_prefix(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len32(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.load_status {
-        out.push(6);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0, 0, 0]);
-        match encode_gui_picker_load_status(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len32(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.empty {
-        out.push(7);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0, 0, 0]);
-        match encode_gui_picker_empty(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len32(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.keys {
-        out.push(8);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0, 0, 0]);
-        match encode_gui_picker_keys(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len32(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.enter_selection {
-        out.push(9);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0, 0, 0]);
-        match encode_gui_picker_enter_selection(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len32(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.hints {
-        out.push(10);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0, 0, 0]);
-        match encode_gui_picker_hints(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len32(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
+    count += match encode_gui_picker_header_section(&value.header, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_picker_query_section(&value.query, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_picker_items_section(&value.items, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_picker_mode_prefix_section(&value.mode_prefix, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_picker_load_status_section(&value.load_status, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_picker_empty_section(&value.empty, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_picker_keys_section(&value.keys, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_picker_enter_selection_section(&value.enter_selection, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_picker_hints_section(&value.hints, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
     out[count_at] = count;
     Ok(())
+}
+
+/// Writes section 1 (`header`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_header_section(value: &Option<GuiPickerHeader>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(1);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_header(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 2 (`query`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_query_section(value: &Option<GuiPickerQuery>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(2);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_query(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 3 (`items`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_items_section(value: &Option<Vec<PickerItem>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(3);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_items(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 5 (`mode_prefix`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_mode_prefix_section(value: &Option<GuiPickerModePrefix>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(5);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_mode_prefix(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 6 (`load_status`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_load_status_section(value: &Option<GuiPickerLoadStatus>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(6);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_load_status(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 7 (`empty`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_empty_section(value: &Option<GuiPickerEmpty>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(7);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_empty(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 8 (`keys`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_keys_section(value: &Option<Vec<PickerKey>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(8);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_keys(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 9 (`enter_selection`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_enter_selection_section(value: &Option<GuiPickerEnterSelection>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(9);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_enter_selection(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 10 (`hints`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_hints_section(value: &Option<Vec<KeyHint>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(10);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_hints(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
 }
 
 /// Encodes the body of one `gui_gutter` command, its sections in id order.
@@ -3019,190 +3121,320 @@ pub fn encode_gui_gutter(value: &GuiGutter, out: &mut Vec<u8>) -> Result<(), Too
     let count_at = out.len();
     out.push(0);
     let mut count: u8 = 0;
-    if let Some(section) = &value.window {
-        out.push(1);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_window(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.config {
-        out.push(2);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_config(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.entries {
-        out.push(3);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_entries(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.resident {
-        out.push(4);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_resident(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.resident_overrides {
-        out.push(5);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_resident_overrides(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.authorship {
-        out.push(6);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_authorship(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.authorship_added {
-        out.push(7);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_authorship_added(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.authorship_removed {
-        out.push(8);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_authorship_removed(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.cursor_diagnostic {
-        out.push(9);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_cursor_diagnostic(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.diagnostic_overview {
-        out.push(10);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_diagnostic_overview(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.diagnostic_overview_marks {
-        out.push(11);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_diagnostic_overview_marks(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.review_marks {
-        out.push(12);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_review_marks(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
-    if let Some(section) = &value.authorship_labels {
-        out.push(13);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_gutter_authorship_labels(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
+    count += match encode_gui_gutter_window_section(&value.window, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_config_section(&value.config, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_entries_section(&value.entries, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_resident_section(&value.resident, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_resident_overrides_section(&value.resident_overrides, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_authorship_section(&value.authorship, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_authorship_added_section(&value.authorship_added, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_authorship_removed_section(&value.authorship_removed, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_cursor_diagnostic_section(&value.cursor_diagnostic, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_diagnostic_overview_section(&value.diagnostic_overview, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_diagnostic_overview_marks_section(&value.diagnostic_overview_marks, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_review_marks_section(&value.review_marks, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_authorship_labels_section(&value.authorship_labels, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
     out[count_at] = count;
     Ok(())
+}
+
+/// Writes section 1 (`window`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_window_section(value: &Option<GuiGutterWindow>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(1);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_window(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 2 (`config`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_config_section(value: &Option<GuiGutterConfig>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(2);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_config(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 3 (`entries`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_entries_section(value: &Option<Vec<GutterEntry>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(3);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_entries(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 4 (`resident`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_resident_section(value: &Option<GuiGutterResident>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(4);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_resident(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 5 (`resident_overrides`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_resident_overrides_section(value: &Option<Vec<GutterEntry>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(5);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_resident_overrides(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 6 (`authorship`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_authorship_section(value: &Option<GuiGutterAuthorship>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(6);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_authorship(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 7 (`authorship_added`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_authorship_added_section(value: &Option<Vec<GutterAuthoredRegion>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(7);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_authorship_added(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 8 (`authorship_removed`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_authorship_removed_section(value: &Option<Vec<GutterAuthoredRegion>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(8);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_authorship_removed(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 9 (`cursor_diagnostic`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_cursor_diagnostic_section(value: &Option<GuiGutterCursorDiagnostic>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(9);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_cursor_diagnostic(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 10 (`diagnostic_overview`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_diagnostic_overview_section(value: &Option<GuiGutterDiagnosticOverview>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(10);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_diagnostic_overview(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 11 (`diagnostic_overview_marks`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_diagnostic_overview_marks_section(value: &Option<Vec<GutterDiagnosticMark>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(11);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_diagnostic_overview_marks(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 12 (`review_marks`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_review_marks_section(value: &Option<Vec<GutterReviewMark>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(12);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_review_marks(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 13 (`authorship_labels`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
+fn encode_gui_gutter_authorship_labels_section(value: &Option<Vec<GutterAuthoredLabel>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(13);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_gutter_authorship_labels(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
 }
 
 /// Encodes the body of one `gui_surface_layout` command, its sections in id order.
@@ -3210,21 +3442,31 @@ pub fn encode_gui_surface_layout(value: &GuiSurfaceLayout, out: &mut Vec<u8>) ->
     let count_at = out.len();
     out.push(0);
     let mut count: u8 = 0;
-    if let Some(section) = &value.placements {
-        out.push(1);
-        let at = out.len();
-        out.extend_from_slice(&[0, 0]);
-        match encode_gui_surface_layout_placements(section, out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match patch_len16(out, at) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        count += 1;
-    }
+    count += match encode_gui_surface_layout_placements_section(&value.placements, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
     out[count_at] = count;
     Ok(())
+}
+
+/// Writes section 1 (`placements`) of a `gui_surface_layout` command when it is present, and returns how many sections it wrote.
+fn encode_gui_surface_layout_placements_section(value: &Option<Vec<SurfacePlacement>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(1);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0]);
+            match encode_gui_surface_layout_placements(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len16(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
 }
 

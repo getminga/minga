@@ -90,9 +90,11 @@ func decodeNotification(payload []byte, offset int) (Notification, int, bool) {
 		return note, offset, false
 	}
 	note.Source, offset, ok = readString16(payload, offset)
-	if !ok || len(payload) < offset+1 {
+	if !ok || len(payload) < offset+3 {
 		return note, offset, false
 	}
+	note.RepeatCount = u16(payload, offset)
+	offset += 2
 	count := int(payload[offset])
 	offset++
 	note.Actions = make([]NotificationAction, 0, count)
@@ -103,6 +105,10 @@ func decodeNotification(payload []byte, offset int) (Notification, int, bool) {
 			return note, offset, false
 		}
 		action.Label, offset, ok = readString16(payload, offset)
+		if !ok {
+			return note, offset, false
+		}
+		action.Key, offset, ok = readString16(payload, offset)
 		if !ok {
 			return note, offset, false
 		}

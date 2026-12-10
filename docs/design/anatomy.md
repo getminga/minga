@@ -279,7 +279,7 @@ Record `editor.foldCapsule` (the ellipsis on the capsule's tint), `editor.foldCl
 
 ## Notice
 
-Notices live in the echo line, not in floating toasts, on both frontends. A notice that lasts becomes a persistent modeline segment (see [surfaces.md](surfaces.md#errors-and-notices)).
+Routine notices live in the echo line on both frontends. A failure is an [error card](#error-card) instead, and a problem that lasts also keeps a persistent modeline segment (see [surfaces.md](surfaces.md#errors-and-notices)).
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
@@ -291,6 +291,27 @@ Notices live in the echo line, not in floating toasts, on both frontends. A noti
 
 The message uses `body`; keys use `Typography.monospacedSmall` in the accent colour; action words use `body` in the chrome text colour (78% on macOS), because the next step is what the notice is for. Only the `·` separators are muted. A notice with next steps may take up to three quarters of the modeline, so droppable segments give way to it. When space runs out, the steps drop their words first and then the explanation shortens with an ellipsis in the middle, retaining the outcome and its qualifier alongside the complete keys in their original order. Click the explanation to inspect the full notice and its next steps. When even the complete keys cannot fit, `Actions…` opens the same inspection. Reserve this smallest complete recovery control before fitting essential segments, so hidden facts remain accessible through More. If More and Actions… cannot share the row with mode and attention, one More opens the complete modeline with an explicit entry for the exact notice and its next steps.
 The echo lane starts at its leading edge, just after the retained left modeline cluster and its wider boundary gap. It does not center a short notice in spare width. The right cluster stays trailing-aligned; no extra row is reserved. In the TUI, a boundary gap is only needed beside a retained cluster, and a clipped plain notice can use the extra cell of the trailing gap. When the minimum recovery control would otherwise not fit, ordinary chip spacing takes precedence over the wider gap.
+
+## Error card
+
+A failure that waits for you, at the bottom right of the window (`Batch3_errors_notice`). The rules for which errors get one are in [surfaces.md](surfaces.md#errors-and-notices).
+
+| Part | Token | macOS | TUI |
+|---|---|---|---|
+| Corner | `Radius.lg` | 8 pt | rounded border |
+| Edge colour | role | the failed colour at 58% on a 1 pt border | the border in the failed colour |
+| Width | fixed | 360 pt | 72 columns; the window width less 1 column when narrower |
+| Trailing inset from the window edge | `xl` | 16 pt | 1 column |
+| Gap above the modeline or an open bottom drawer | `md` | 8 pt | 0 rows |
+| Inset | `lg` | 12 pt | 1 column |
+| Failed mark to title | `md` | 8 pt | 1 column |
+| Title to source and time | `hairline` | 2 pt, on the next line | in the top border, right-aligned before `x` |
+| Header to body, body to actions | `md` | 8 pt | 0 rows |
+| Action to action | `sm` | 6 pt, wrapping to a new row | 1 column around a `·`, wrapping to a new row |
+| Label to its key | `xs` | 4 pt | 1 column |
+| Card to card | `md` | 8 pt | one card only |
+
+The title uses `emphasis` semibold, with the repeat count (`×3`) after it in `small` monospaced secondary text. The source and time use `caption`. The body uses `body` and wraps. Each action is a button tinted with the accent at 14% on `Radius.sm`, its label `small` medium in the accent colour and its key `Typography.monospacedSmall` in the muted colour; in the TUI the label is bold accent text and the key muted. The Failed mark is the same glyph as the modeline's failed segment ([marks.md](marks.md)), never a platform symbol. The dismiss ✕ (`x` in the TUI) sits at the trailing end of the title row. Hovering the card on macOS lightens its background one step and shows "Open in Messages `SPC b m`" beside it. "+N more · `SPC b m`" is a `caption` pill above the stack on macOS and sits in the card's bottom border in the TUI.
 
 ## Hover popover
 

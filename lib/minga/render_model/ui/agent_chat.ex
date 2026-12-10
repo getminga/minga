@@ -91,6 +91,9 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @typedoc "One composer key hint: the keys as shown (`⌥↩`, `SPC a s`) and what they do."
   @type composer_hint :: {keys :: String.t(), action :: String.t()}
 
+  @typedoc "A thinking level the model in use offers, as `{level, label}`: the level's id and the name the menu shows."
+  @type thinking_option :: {level :: String.t(), label :: String.t()}
+
   @typedoc "A message with its stable GUI identity, or a bare body that encodes with ID 0."
   @type message :: {pos_integer(), message_body()} | message_body()
 
@@ -128,6 +131,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
           # reflect what the encoder actually tolerates rather than builder guarantees.
           model_name: String.t() | nil,
           thinking_level: String.t() | nil,
+          thinking_options: [thinking_option()],
+          pending_model_change: String.t() | nil,
           prompt: String.t() | nil,
           prompt_line_count: non_neg_integer() | nil,
           prompt_cursor_line: non_neg_integer() | nil,
@@ -158,6 +163,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
             status: :idle,
             model_name: "",
             thinking_level: "",
+            thinking_options: [],
+            pending_model_change: nil,
             prompt: "",
             draft_attachment_count: 0,
             draft_attachment_offer: nil,

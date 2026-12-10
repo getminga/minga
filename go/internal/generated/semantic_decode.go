@@ -75,6 +75,22 @@ func decodeU64(data []byte, offset int) uint64 {
 	return binary.BigEndian.Uint64(data[offset : offset+8])
 }
 
+func DecodeThinkingOption(data []byte, offset int, windowEnd int) (ThinkingOption, int, error) {
+	pos := offset
+	level, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return ThinkingOption{}, offset, err
+	}
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return ThinkingOption{}, offset, err
+	}
+	return ThinkingOption{
+		Level: level,
+		Label: label,
+	}, pos, nil
+}
+
 func DecodeComposerHint(data []byte, offset int, windowEnd int) (ComposerHint, int, error) {
 	pos := offset
 	keys, pos, err := decodeString16Window(data, pos, windowEnd)
@@ -2142,6 +2158,41 @@ func DecodeGuiAgentChatContextUsage(data []byte, offset int, windowEnd int) (Gui
 	}, pos, nil
 }
 
+func DecodeGuiAgentChatPendingModelChange(data []byte, offset int, windowEnd int) (GuiAgentChatPendingModelChange, int, error) {
+	pos := offset
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GuiAgentChatPendingModelChange{}, offset, err
+	}
+	return GuiAgentChatPendingModelChange{
+		Label: label,
+	}, pos, nil
+}
+
+func DecodeGuiAgentChatThinkingOptions(data []byte, offset int, windowEnd int) (GuiAgentChatThinkingOptions, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+1, "options count"); err != nil {
+		return GuiAgentChatThinkingOptions{}, offset, err
+	}
+	optionsCount := int(data[pos])
+	pos += 1
+	if optionsCount < 0 || optionsCount > (windowEnd-pos)/4 {
+		return GuiAgentChatThinkingOptions{}, offset, fmt.Errorf("options count exceeds decode window")
+	}
+	options := make([]ThinkingOption, 0, optionsCount)
+	for i := 0; i < optionsCount; i++ {
+		item, nextPos, err := DecodeThinkingOption(data, pos, windowEnd)
+		if err != nil {
+			return GuiAgentChatThinkingOptions{}, offset, err
+		}
+		pos = nextPos
+		options = append(options, item)
+	}
+	return GuiAgentChatThinkingOptions{
+		Options: options,
+	}, pos, nil
+}
+
 // Section decoders for gui_gutter
 
 func DecodeGuiGutterWindow(data []byte, offset int, windowEnd int) (GuiGutterWindow, int, error) {
@@ -2665,31 +2716,6 @@ func DecodeGuiPickerHints(data []byte, offset int, windowEnd int) ([]KeyHint, in
 	return items, pos, nil
 }
 
-// Section decoders for gui_picker_preview
-
-func DecodeGuiPickerPreviewHeader(data []byte, offset int, windowEnd int) (GuiPickerPreviewHeader, int, error) {
-	pos := offset
-	if err := decodeRequireWindow(windowEnd, pos+1, "visible"); err != nil {
-		return GuiPickerPreviewHeader{}, offset, err
-	}
-	visible := data[pos]
-	pos++
-	if err := decodeRequireWindow(windowEnd, pos+1, "kind"); err != nil {
-		return GuiPickerPreviewHeader{}, offset, err
-	}
-	kind := data[pos]
-	pos++
-	title, pos, err := decodeString16Window(data, pos, windowEnd)
-	if err != nil {
-		return GuiPickerPreviewHeader{}, offset, err
-	}
-	return GuiPickerPreviewHeader{
-		Visible: visible,
-		Kind:    kind,
-		Title:   title,
-	}, pos, nil
-}
-
 // Section decoders for gui_status_bar
 
 func DecodeGuiStatusBarIdentity(data []byte, offset int, windowEnd int) (GuiStatusBarIdentity, int, error) {
@@ -2882,54 +2908,6 @@ func DecodeGuiStatusBarIndent(data []byte, offset int, windowEnd int) (GuiStatus
 	return GuiStatusBarIndent{
 		IndentType: indentType,
 		IndentSize: indentSize,
-	}, pos, nil
-}
-
-func DecodeGuiStatusBarModeline(data []byte, offset int, windowEnd int) (GuiStatusBarModeline, int, error) {
-	pos := offset
-	if err := decodeRequireWindow(windowEnd, pos+1, "format"); err != nil {
-		return GuiStatusBarModeline{}, offset, err
-	}
-	format := data[pos]
-	pos++
-	if err := decodeRequireWindow(windowEnd, pos+2, "left_segments count"); err != nil {
-		return GuiStatusBarModeline{}, offset, err
-	}
-	leftSegmentsCount := int(decodeU16(data, pos))
-	pos += 2
-	if leftSegmentsCount < 0 || leftSegmentsCount > (windowEnd-pos)/20 {
-		return GuiStatusBarModeline{}, offset, fmt.Errorf("left_segments count exceeds decode window")
-	}
-	leftSegments := make([]ModelineSegment, 0, leftSegmentsCount)
-	for i := 0; i < leftSegmentsCount; i++ {
-		item, nextPos, err := DecodeModelineSegment(data, pos, windowEnd)
-		if err != nil {
-			return GuiStatusBarModeline{}, offset, err
-		}
-		pos = nextPos
-		leftSegments = append(leftSegments, item)
-	}
-	if err := decodeRequireWindow(windowEnd, pos+2, "right_segments count"); err != nil {
-		return GuiStatusBarModeline{}, offset, err
-	}
-	rightSegmentsCount := int(decodeU16(data, pos))
-	pos += 2
-	if rightSegmentsCount < 0 || rightSegmentsCount > (windowEnd-pos)/20 {
-		return GuiStatusBarModeline{}, offset, fmt.Errorf("right_segments count exceeds decode window")
-	}
-	rightSegments := make([]ModelineSegment, 0, rightSegmentsCount)
-	for i := 0; i < rightSegmentsCount; i++ {
-		item, nextPos, err := DecodeModelineSegment(data, pos, windowEnd)
-		if err != nil {
-			return GuiStatusBarModeline{}, offset, err
-		}
-		pos = nextPos
-		rightSegments = append(rightSegments, item)
-	}
-	return GuiStatusBarModeline{
-		Format:        format,
-		LeftSegments:  leftSegments,
-		RightSegments: rightSegments,
 	}, pos, nil
 }
 
@@ -4050,6 +4028,20 @@ func DecodeGuiThemeFields(data []byte, offset int, windowEnd int) (GuiThemeField
 	pos++
 	return GuiThemeFields{
 		ColorCount: colorCount,
+	}, pos, nil
+}
+
+// Command field decoder for gui_picker_preview
+
+func DecodeGuiPickerPreviewFields(data []byte, offset int, windowEnd int) (GuiPickerPreviewFields, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+1, "visible"); err != nil {
+		return GuiPickerPreviewFields{}, offset, err
+	}
+	visible := data[pos]
+	pos++
+	return GuiPickerPreviewFields{
+		Visible: visible,
 	}, pos, nil
 }
 

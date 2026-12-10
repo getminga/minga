@@ -23,6 +23,13 @@ HOSTED_TARGET = "MingaHostedTests"
 POLICY = "EditorFocusPolicyTests"
 REPLAY = "FocusReplayWindowTests"
 ALLOWED_PLAN_TARGETS = {ORDINARY_TARGET, HOSTED_TARGET}
+SWIFT_PACKAGE_DIR = "macos/Packages/MingaProtocol"
+GENERATED_PROTOCOL_FILES = (
+    "ProtocolOpcodes.generated.swift",
+    "ProtocolConsumers.generated.swift",
+    "ProtocolCommandSize.generated.swift",
+    "ProtocolSemanticDecode.generated.swift",
+)
 SUITE_NAMES = {POLICY: "Editor focus policy", REPLAY: "Focus corpus in a production window"}
 REPLAY_CASES = {
     "picker_open_close", "search_open_close", "rename_confirm", "rename_cancel",
@@ -61,6 +68,93 @@ def records(value, ancestors=()):
 
 def belongs_to(ancestors, suite):
     return any(suite in node_text(node) or node.get("name") == SUITE_NAMES[suite] for node in ancestors)
+
+
+def verify_generated_protocol_files(root):
+    package_sources = root / SWIFT_PACKAGE_DIR / "Sources/MingaProtocol"
+    errors = []
+    for filename in GENERATED_PROTOCOL_FILES:
+        path = package_sources / filename
+        if not path.is_file() or path.stat().st_size == 0:
+            errors.append(f"Missing or empty generated protocol file: {path.relative_to(root)}")
+    return errors
+
+
+def validate_swift_package_action(log, exit_code, generated_errors=()):
+    """Classify swift test results from real output instead of exit status alone."""
+    errors = list(generated_errors)
+    if exit_code != 0:
+        errors.append(f"Native action exited {exit_code}")
+    swift_runs = re.findall(r"Test run with (\d+) tests? in \d+ suites? (passed|failed)\b", log)
+    xctest_runs = re.findall(r"Executed (\d+) tests?, with (\d+) failures? \((\d+) unexpected\)", log)
+    if not swift_runs and not xctest_runs:
+        errors.append("No swift test summary found in log")
+    swift_total = sum(int(count) for count, _ in swift_runs)
+    xctest_total = sum(int(count) for count, _, _ in xctest_runs)
+    total = swift_total + xctest_total
+    if total == 0:
+        errors.append("No passed tests were executed")
+    swift_failed_cases = len(re.findall(r"^\s*✘ Test .*failed", log, re.MULTILINE))
+    xctest_failed = sum(int(failed) for _, failed, _ in xctest_runs)
+    swift_run_failed = any(status == "failed" for _, status in swift_runs)
+    failed = max(swift_failed_cases, 1 if swift_run_failed else 0) + xctest_failed
+    if swift_run_failed or xctest_failed > 0:
+        errors.append("swift test reported failed tests")
+    # A test's outcome line ends in "skipped."; a start line can name a test "... skipped ...".
+    if re.search(r"^\s*◇ .* skipped\.$", log, re.MULTILINE) or re.search(r"Test Case .* skipped", log):
+        errors.append("Skipped tests in swift test execution")
+    passed = max(0, total - failed)
+    if passed == 0 and total > 0:
+        errors.append("No passed tests were executed")
+    summary = {
+        "totalTestCount": total,
+        "passedTests": passed,
+        "failedTests": failed,
+        "result": "Passed" if not errors else "Failed",
+    }
+    return summary, errors
+
+
+def run_swift_package(root, output, run):
+    package_path = root / SWIFT_PACKAGE_DIR
+    command = ["swift", "test", "--package-path", str(package_path)]
+    log = run / "swift-package.log"
+    started = time.monotonic()
+    generated_errors = verify_generated_protocol_files(root)
+    executed = not generated_errors
+    command_started = time.monotonic()
+    with log.open("w") as stream:
+        if not executed:
+            for error in generated_errors:
+                stream.write(error + "\n")
+            exit_code = 125
+        else:
+            try:
+                exit_code = subprocess.run(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
+            except OSError as error:
+                stream.write(str(error) + "\n")
+                exit_code = 127
+    command_seconds = time.monotonic() - command_started
+    if executed:
+        print(f"[timing] Native swift-package execution: {command_seconds:.1f}s (exit {exit_code})", flush=True)
+    log_text = log.read_text(errors="replace")
+    summary, errors = validate_swift_package_action(log_text, exit_code, generated_errors)
+    action = {
+        "name": "swift-package",
+        "command": command,
+        "exit_code": exit_code,
+        "seconds": time.monotonic() - started,
+        "summary": summary,
+        "tests": None,
+        "log": str(log.relative_to(output)),
+        "validation_errors": errors,
+        "test_process_ids": [],
+        "success": not errors,
+        "executed": executed,
+    }
+    if executed:
+        action["command_seconds"] = command_seconds
+    return action
 
 
 def validate_action(name, summary, tests, log, exit_code):
@@ -723,7 +817,7 @@ def run_approval_geometry(root, products, run, action):
     log = run / "approval-geometry.log"
     errors = action["validation_errors"]
     try:
-        sources = [root / name for name in ("macos/Sources", "macos/TestSupport", "macos/.generated", "macos/project.yml", "macos/Minga.xcodeproj/project.pbxproj", "scripts/test_macos_unit")]
+        sources = [root / name for name in ("macos/Sources", "macos/Packages/MingaProtocol/Package.swift", "macos/Packages/MingaProtocol/Sources", "macos/TestSupport", "macos/project.yml", "macos/Minga.xcodeproj/project.pbxproj", "scripts/test_macos_unit")]
         before = geometry_manifest(sources)
         command = ["xcodebuild", "build", "-project", "Minga.xcodeproj", "-scheme", "MingaApprovalGeometry", "-configuration", "Debug", "-derivedDataPath", str(products.parent.parent), *XCODEBUILD_SETTINGS, "-destination", "platform=macOS"]
         action["command"], action["executed"] = command, True
@@ -801,7 +895,7 @@ def save_results(output, actions, started, build_receipt=None):
         "total_passed_tests": total("passedTests"),
         "total_failed_tests": total("failedTests"),
         "seconds": time.monotonic() - started,
-        "success": {action["name"] for action in actions} == {"ordinary", "focus-policy", "focus-replay", "approval-geometry"} and len(actions) == 4 and all(action["success"] for action in actions) and geometry_ready,
+        "success": {action["name"] for action in actions} == {"swift-package", "ordinary", "focus-policy", "focus-replay", "approval-geometry"} and len(actions) == 5 and all(action["success"] for action in actions) and geometry_ready,
     }
     if build_receipt is not None:
         result["build"] = build_receipt
@@ -826,6 +920,12 @@ def main():
     ]
     started = time.monotonic()
     actions = []
+    swift_package = run_swift_package(root, output, run)
+    actions.append(swift_package)
+    save_results(output, actions, started)
+    print(f"{'PASS' if swift_package['success'] else 'FAIL'} swift-package: Test log: {output / swift_package['log']}")
+    for error in swift_package["validation_errors"]:
+        print(error)
     products = root / "macos/DerivedData/Build/Products"
     pinned_plan = run / "focus-replay.xctestrun"
     unit_settings, unit_receipt, preparation_errors, ordinary_plan, policy_plan = prepare_unit_build(common, products, run, root / "macos")
@@ -837,12 +937,13 @@ def main():
             command = ["xcodebuild", "test-without-building", "-xctestrun", str(input_plan), "-destination", "platform=macOS", *selectors, "-resultBundlePath", str(bundle)]
             action_started = time.monotonic()
             receipt = dict(unit_receipt)
+            focus_policy = next((item for item in actions if item["name"] == "focus-policy"), {})
             if name == "ordinary":
                 executed = not preparation_errors and ordinary_plan is not None and input_plan.is_file()
             elif name == "focus-policy":
                 executed = not preparation_errors and policy_plan is not None and input_plan.is_file()
             else:
-                executed = actions[1]["success"] and pinned_plan.is_file()
+                executed = bool(focus_policy.get("success")) and pinned_plan.is_file()
             action_errors = list(preparation_errors)
             action = {
                 "name": name, "command": command, "exit_code": 125, "seconds": 0,
@@ -892,7 +993,7 @@ def main():
                 "executed": executed,
             })
             if name == "focus-replay":
-                policy_pids = actions[1]["test_process_ids"]
+                policy_pids = focus_policy.get("test_process_ids", [])
                 if pids and set(pids) & set(policy_pids):
                     action["validation_errors"].append("Focus suites reused the same test-runner PID")
                     action["success"] = False

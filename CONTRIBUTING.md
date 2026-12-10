@@ -61,7 +61,7 @@ The test environment disables language server auto-start, including after an opt
 
 ### Storyboard
 
-Before opening a PR that affects a Storyboard scenario or its render, run `scripts/check_storyboard` on a Mac. Inspect the terminal and macOS frames and include the local result in the PR. See [Run Storyboard on a Mac](docs/design/storyboard.md#run-storyboard-on-a-mac) for prerequisites and output paths.
+Before opening a PR that affects a Storyboard scenario or its render, run `scripts/check_storyboard` on a Mac, with `--only <pattern>` for just the scenarios your change touches. Inspect the terminal and macOS frames and include the local result in the PR. See [Run Storyboard on a Mac](docs/design/storyboard.md#run-storyboard-on-a-mac) for prerequisites and output paths.
 
 ### Native macOS unit tests
 

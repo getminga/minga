@@ -249,14 +249,17 @@ defmodule MingaEditor.Commands.Agent do
     )
   end
 
-  # The text a send, queue or steer key takes: what no earlier press has already
-  # taken while its queue is answered (`DraftWorkflow.pressed/1`).
-  @spec pressed_text(state()) :: String.t()
-  defp pressed_text(%{workspace: %{agent_ui: %UIState{panel: %Panel{prompt_buffer: pid}} = ui}})
-       when is_pid(pid),
-       do: ui |> DraftWorkflow.pressed() |> elem(0)
+  @doc """
+  The text a send, queue or steer key takes: what no earlier press has already taken while its queue is answered (`DraftWorkflow.pressed/1`).
 
-  defp pressed_text(state), do: PromptBuffer.prompt_text(state.workspace.agent_ui.panel)
+  A caller that must judge what a send would run, such as the MCP command gate, reads this rather than the whole composer.
+  """
+  @spec pressed_text(state()) :: String.t()
+  def pressed_text(%{workspace: %{agent_ui: %UIState{panel: %Panel{prompt_buffer: pid}} = ui}})
+      when is_pid(pid),
+      do: ui |> DraftWorkflow.pressed() |> elem(0)
+
+  def pressed_text(state), do: PromptBuffer.prompt_text(state.workspace.agent_ui.panel)
 
   @spec submit_prompt(state(), Panel.t(), boolean(), pid() | nil) :: state()
   defp submit_prompt(state, _panel, true, _session), do: state
@@ -1588,6 +1591,9 @@ defmodule MingaEditor.Commands.Agent do
           {:ok, %{"level" => level}} when is_binary(level) ->
             apply_thinking_level(state, session, level)
 
+          {:queued, %{"level" => level}} when is_binary(level) ->
+            queued_thinking_level(state, level)
+
           {:ok, nil} ->
             NoticeWorkflow.publish(
               state,
@@ -1619,6 +1625,26 @@ defmodule MingaEditor.Commands.Agent do
   @spec set_thinking_high(state()) :: state()
   def set_thinking_high(state), do: set_thinking_level(state, "high")
 
+  @doc "Sets the thinking level to the model's default."
+  @spec set_thinking_default(state()) :: state()
+  def set_thinking_default(state), do: set_thinking_level(state, "default")
+
+  @doc "Sets the thinking level to none."
+  @spec set_thinking_none(state()) :: state()
+  def set_thinking_none(state), do: set_thinking_level(state, "none")
+
+  @doc "Sets the thinking level to minimal."
+  @spec set_thinking_minimal(state()) :: state()
+  def set_thinking_minimal(state), do: set_thinking_level(state, "minimal")
+
+  @doc "Sets the thinking level to extra high."
+  @spec set_thinking_xhigh(state()) :: state()
+  def set_thinking_xhigh(state), do: set_thinking_level(state, "xhigh")
+
+  @doc "Sets the thinking level to max."
+  @spec set_thinking_max(state()) :: state()
+  def set_thinking_max(state), do: set_thinking_level(state, "max")
+
   @doc "Sets the thinking level to the given provider-supported value."
   @spec set_thinking_level(state(), String.t()) :: state()
   def set_thinking_level(state, level) when is_binary(level) do
@@ -1630,6 +1656,9 @@ defmodule MingaEditor.Commands.Agent do
         case Session.set_thinking_level(session, level) do
           :ok ->
             apply_thinking_level(state, session, level)
+
+          :queued ->
+            queued_thinking_level(state, level)
 
           {:error, reason} ->
             NoticeWorkflow.publish(
@@ -1660,6 +1689,13 @@ defmodule MingaEditor.Commands.Agent do
     Session.add_system_message(session, "Thinking: #{level}")
     NoticeWorkflow.publish(state, "Thinking: #{level}")
   end
+
+  @doc """
+  Tells the user a level picked during a turn waits for the next model request. The header keeps the level in use, and the session's transcript note and connection say what comes next.
+  """
+  @spec queued_thinking_level(state(), String.t()) :: state()
+  def queued_thinking_level(state, level),
+    do: NoticeWorkflow.publish(state, "Thinking: #{level} at the next model request")
 
   @doc "Sets an exact agent model route without resetting conversation context."
   @spec set_model(state(), String.t() | ModelSelection.t()) :: state()
@@ -2363,6 +2399,13 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_thinking_low, "Set AI thinking level to low", :set_thinking_low},
     {:agent_thinking_medium, "Set AI thinking level to medium", :set_thinking_medium},
     {:agent_thinking_high, "Set AI thinking level to high", :set_thinking_high},
+    # The chat header's thinking menu sends `agent_thinking_<level>` for every level a model offers.
+    {:agent_thinking_default, "Set AI thinking level to the model default",
+     :set_thinking_default},
+    {:agent_thinking_none, "Set AI thinking level to none", :set_thinking_none},
+    {:agent_thinking_minimal, "Set AI thinking level to minimal", :set_thinking_minimal},
+    {:agent_thinking_xhigh, "Set AI thinking level to extra high", :set_thinking_xhigh},
+    {:agent_thinking_max, "Set AI thinking level to max", :set_thinking_max},
     {:agent_clear_history, "Clear all saved agents", :clear_session_history},
     # Input commands shared between editor scope (side panel) and agent scope
     {:agent_scroll_half_down, "Scroll agent chat down", :scroll_chat_down},

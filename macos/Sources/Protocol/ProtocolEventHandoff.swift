@@ -2,7 +2,6 @@
 
 import Foundation
 import MingaProtocol
-import MingaUI
 
 /// A single-producer/single-consumer admission handoff. The producer must own the sole slot before reading a payload. Admission stays reserved until consumption returns, so nested modal loops cannot reorder events and payload memory cannot accumulate behind the main actor.
 package final class ProtocolEventHandoff: @unchecked Sendable {

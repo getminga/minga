@@ -36,44 +36,17 @@ build_harness() {
   fi
   swiftc --version
 
-  # Build the exact Metal-free production resident types with optimization. The
-  # benchmark executable then compiles the shipping ProtocolDecoder against this
-  # module and measures real A2 decode/apply plus shared renderer preparation.
-  swiftc -O -package-name Minga -emit-library -emit-module -module-name MingaProtocol \
-    macos/Sources/Protocol/AgentStatusTypes.swift \
-    macos/Sources/Protocol/EditorSemanticTypes.swift \
-    macos/Sources/Protocol/MessageSemanticTypes.swift \
-    macos/Sources/Protocol/WorkspaceSemanticTypes.swift \
-    macos/Sources/Protocol/ProtocolTypes.swift \
-    macos/Sources/Protocol/StatusBarUpdate.swift \
-    macos/Sources/Protocol/GUIColorSlots.swift \
-    macos/Sources/Protocol/FrameResourcePolicy.swift \
-    macos/Sources/Protocol/OperationReceiptTypes.swift \
-    macos/Sources/Renderer/WindowContent.swift \
-    macos/Sources/Renderer/ResidentRowStore.swift \
-    macos/Sources/Renderer/ResidentRenderPreparation.swift \
-    macos/Sources/Protocol/DesignTokens.generated.swift \
-    macos/Sources/Protocol/LatencyRecorder.swift \
-    macos/Sources/Protocol/RenderPerformanceGate.swift \
-    macos/Sources/Protocol/FrontendExtensionRuntimeMessage.swift \
-    -emit-module-path "${module_dir}/MingaProtocol.swiftmodule" \
-    -o "${module_dir}/libMingaProtocol.dylib"
+  # Build the local MingaProtocol package in release mode, then compile and link
+  # the benchmark executable against it.
+  swift build -c release --package-path macos/Packages/MingaProtocol --product MingaProtocol \
+    --scratch-path "${build_dir}/swiftpm" >/dev/null
+  local bin_dir
+  bin_dir="$(swift build -c release --package-path macos/Packages/MingaProtocol --product MingaProtocol \
+    --scratch-path "${build_dir}/swiftpm" --show-bin-path)"
+  cp "${bin_dir}/libMingaProtocol.dylib" "${module_dir}/"
 
-  swiftc -O -package-name Minga -I "$module_dir" -L "$module_dir" -lMingaProtocol \
-    macos/.generated/protocol/ProtocolOpcodes.generated.swift \
-    macos/.generated/protocol/ProtocolConsumers.generated.swift \
-    macos/.generated/protocol/ProtocolCommandSize.generated.swift \
-    macos/.generated/protocol/ProtocolSemanticDecode.generated.swift \
-    macos/Sources/Protocol/ProtocolConstants.swift \
-    macos/Sources/Protocol/ByteCursor.swift \
-    macos/Sources/Protocol/DecodedFrame.swift \
-    macos/Sources/Protocol/ProtocolEventHandoff.swift \
-    macos/Sources/Protocol/ProtocolDecoder.swift \
-    macos/Sources/Protocol/ProtocolDecoder+BinaryHelpers.swift \
-    macos/Sources/Protocol/ProtocolDecoder+Chrome.swift \
-    macos/Sources/Protocol/ProtocolDecoder+Overlays.swift \
-    macos/Sources/Protocol/ProtocolDecoder+Agent.swift \
-    macos/Sources/Protocol/ProtocolDecoder+Editor.swift \
+  swiftc -O -I "$bin_dir" -L "$module_dir" -lMingaProtocol \
+    -Xlinker -rpath -Xlinker "$module_dir" \
     macos/Tests/Performance/main.swift \
     -o "$binary"
 }

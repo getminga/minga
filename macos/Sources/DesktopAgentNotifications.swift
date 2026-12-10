@@ -1,4 +1,5 @@
 import AppKit
+import MingaProtocol
 import MingaUI
 import UserNotifications
 
