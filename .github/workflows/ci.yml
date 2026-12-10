@@ -1241,12 +1241,13 @@ jobs:
         run: rust/proofs/check tests
 
       # The Aeneas Lean library at the pinned revision, built: about three minutes of every cold run. Mathlib (several gigabytes) still comes from its own download cache, and the proofs under MingaProofs are rebuilt from the fresh translation every time.
+      - *linux-deps-platform
       - name: Restore the built Aeneas Lean library
         id: aeneas-lean
         uses: actions/cache/restore@v6
         with: &aeneas-lean-cache
           path: rust/proofs/aeneas/lean/.lake/packages/aeneas
-          key: aeneas-lean-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
+          key: aeneas-lean-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
 
       - name: Translate the trial crate to Lean and check the Lean proofs
         run: rust/proofs/check aeneas
