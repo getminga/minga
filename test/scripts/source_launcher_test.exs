@@ -74,6 +74,38 @@ defmodule Minga.SourceLauncherTest do
            ]
   end
 
+  test "minga mcp starts the bridge with and without further arguments", context do
+    mcp_log = Path.join(context.root, "mcp.log")
+    mcp_bin = Path.join(context.root, "minga-mcp")
+
+    File.write!(mcp_bin, """
+    #!/bin/sh
+    : > "$MINGA_TEST_MCP_LOG"
+    for arg in "$@"; do printf '[%s]\\n' "$arg" >> "$MINGA_TEST_MCP_LOG"; done
+    """)
+
+    File.chmod!(mcp_bin, 0o755)
+    env = [{"MINGA_MCP_BIN", mcp_bin}, {"MINGA_TEST_MCP_LOG", mcp_log} | context.env]
+
+    assert {"", 0} =
+             System.cmd(@launcher, ["mcp"],
+               cd: context.workspace,
+               env: env,
+               stderr_to_stdout: true
+             )
+
+    assert File.read!(mcp_log) == ""
+
+    assert {"", 0} =
+             System.cmd(@launcher, ["mcp", "--debug", "a b"],
+               cd: context.workspace,
+               env: env,
+               stderr_to_stdout: true
+             )
+
+    assert File.read!(mcp_log) == "[--debug]\n[a b]\n"
+  end
+
   test "a start that fails says so on the terminal, with the end of the log", context do
     {output, status} =
       run_launcher(context, ["--tui", "notes/today.md"], [
