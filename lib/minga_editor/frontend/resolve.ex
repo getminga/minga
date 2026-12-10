@@ -19,7 +19,7 @@ defmodule MingaEditor.Frontend.Resolve do
 
   def renderer_path(:tui), do: default_renderer_path(:tui)
 
-  # MINGA_GTK_RENDERER names another Linux GUI frontend binary, such as the Rust app under rust/minga-gtk while it replaces the Go one.
+  # MINGA_GTK_RENDERER names another Linux GUI frontend binary, such as the Rust app in rust/minga-gtk.
   def renderer_path(:gtk) do
     case System.get_env("MINGA_GTK_RENDERER") do
       nil -> default_renderer_path(:gtk)
