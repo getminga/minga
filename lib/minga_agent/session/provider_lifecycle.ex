@@ -48,6 +48,7 @@ defmodule MingaAgent.Session.ProviderLifecycle do
           model_name: String.t(),
           model_label: String.t() | nil,
           thinking_levels: [String.t()],
+          queued_thinking_level: String.t() | nil,
           provider_name: String.t(),
           restart_policy: restart_policy(),
           phase: phase()
@@ -72,6 +73,7 @@ defmodule MingaAgent.Session.ProviderLifecycle do
     :phase,
     model_label: nil,
     thinking_levels: [],
+    queued_thinking_level: nil,
     opts: [],
     restart_policy: %{}
   ]
@@ -307,6 +309,12 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   @doc "The thinking level the provider was told to use, kept in its options so a restart starts on it."
   @spec thinking_level(t()) :: String.t() | nil
   def thinking_level(%__MODULE__{opts: opts}), do: Keyword.get(opts, :thinking_level)
+
+  @doc "Records a level picked during a turn, which the provider is told at the next model request; nil clears it."
+  @spec queue_thinking_level(t(), String.t() | nil) :: t()
+  def queue_thinking_level(%__MODULE__{} = lifecycle, level)
+      when is_binary(level) or is_nil(level),
+      do: %{lifecycle | queued_thinking_level: level}
 
   @doc "Records the thinking level the provider now uses, or removes it with nil."
   @spec put_thinking_level(t(), String.t() | nil) :: t()

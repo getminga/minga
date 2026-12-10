@@ -40,6 +40,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
           provider_model_label: String.t() | nil,
           provider_thinking_level: String.t() | nil,
           provider_thinking_levels: [String.t()],
+          provider_queued_thinking_level: String.t() | nil,
           provider_phase: :stopped | :starting | :running | :retrying | :terminal_failure,
           operation: operation(),
           problem: problem() | nil,
@@ -66,6 +67,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
     :provider_model_name,
     :provider_model_label,
     :provider_thinking_level,
+    :provider_queued_thinking_level,
     :provider_phase,
     :operation,
     :problem,
@@ -104,6 +106,8 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
       provider_thinking_level: external_thinking_level(provider),
       provider_thinking_levels:
         if(provider.id != "native", do: provider.thinking_levels, else: []),
+      provider_queued_thinking_level:
+        if(provider.id != "native", do: provider.queued_thinking_level, else: nil),
       provider_phase: ProviderLifecycle.phase(provider),
       operation: operation,
       problem: problem

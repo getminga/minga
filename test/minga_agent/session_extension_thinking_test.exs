@@ -10,45 +10,9 @@ defmodule MingaAgent.SessionExtensionThinkingTest do
   alias MingaAgent.Session
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Session.ProviderLifecycle
+  alias MingaAgent.SessionStore
+  alias MingaAgent.Test.LevelProvider
   alias MingaEditor.Agent.UIState
-
-  defmodule LevelProvider do
-    @moduledoc false
-    @behaviour MingaAgent.Provider
-    use GenServer
-
-    @impl MingaAgent.Provider
-    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
-
-    @impl MingaAgent.Provider
-    def send_prompt(_pid, _request), do: :ok
-
-    @impl MingaAgent.Provider
-    def abort(_pid, _request_id), do: :ok
-
-    @impl MingaAgent.Provider
-    def new_session(_pid), do: :ok
-
-    @impl MingaAgent.Provider
-    def get_state(_pid), do: {:ok, %{model: nil, is_streaming: false, token_usage: nil}}
-
-    @impl MingaAgent.Provider
-    def set_model(pid, model), do: Call.call(pid, {:record, {:set_model, model}})
-
-    @impl MingaAgent.Provider
-    def set_thinking_level(pid, level),
-      do: Call.call(pid, {:record, {:set_thinking_level, level}})
-
-    @impl GenServer
-    def init(opts),
-      do:
-        {:ok,
-         %{model: Keyword.get(opts, :model), level: Keyword.get(opts, :thinking_level), calls: []}}
-
-    @impl GenServer
-    def handle_call({:record, call}, _from, state),
-      do: {:reply, :ok, %{state | calls: state.calls ++ [call]}}
-  end
 
   setup_all do
     _providers = LLMDB.providers()
@@ -98,7 +62,7 @@ defmodule MingaAgent.SessionExtensionThinkingTest do
          credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end}
       )
 
-    %{session: session}
+    %{session: session, registry: registry, reporter: reporter, events: events}
   end
 
   test "a model with levels starts on its default and shows name and level apart", %{
@@ -180,6 +144,155 @@ defmodule MingaAgent.SessionExtensionThinkingTest do
     # The provider interprets the level itself, as before.
     assert :ok = Session.set_thinking_level(session, "high")
     assert %{calls: [{:set_thinking_level, "high"}]} = Call.state(provider_pid(session))
+  end
+
+  test "a level picked during a turn waits for the next request, like a native one", %{
+    session: session
+  } do
+    assert :ok = Session.set_provider(session, "levels_ext", model: "carbon")
+    :ok = Session.subscribe(session)
+    provider = provider_pid(session)
+
+    assert :ok = Session.send_prompt(session, "hello")
+    request_id = wait_for_request(provider)
+
+    assert :queued = Session.set_thinking_level(session, "high")
+    snapshot = published(session)
+    assert snapshot.provider_thinking_level == "medium"
+    assert snapshot.provider_queued_thinking_level == "high"
+    assert %{calls: []} = Call.state(provider)
+
+    ui = UIState.new() |> UIState.project_connection(snapshot)
+    assert ui.panel.thinking_level == "medium"
+
+    send(provider, {:finish, request_id})
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 5_000
+
+    assert %{calls: [{:set_thinking_level, "high"}]} = Call.state(provider)
+
+    assert %{provider_thinking_level: "high", provider_queued_thinking_level: nil} =
+             published(session)
+  end
+
+  @tag :tmp_dir
+  test "a restored conversation keeps its level until the model is reported, then shows its controls",
+       %{registry: registry, reporter: reporter, events: events, tmp_dir: dir} do
+    session_id = "levels-restore-#{System.unique_integer([:positive])}"
+    first = start_persisted(registry, events, dir, session_id, :first)
+    assert :ok = Session.set_provider(first, "levels_ext", model: "carbon")
+    assert :ok = Session.set_thinking_level(first, "high")
+    run_turn(first)
+    :ok = stop_supervised(:first)
+
+    # The extension has not reported its models yet when the conversation comes back.
+    :ok = ProviderRegistry.report_models(registry, reporter, [])
+
+    second = start_persisted(registry, events, nil, dir, :second)
+    assert :ok = Session.load_session(second, session_id)
+    assert %{model: "carbon", level: "high"} = Call.state(provider_pid(second))
+    assert %{provider_model_label: nil, provider_model_name: "carbon"} = published(second)
+    :ok = stop_supervised(:second)
+
+    assert {:ok, %{provider_thinking_level: "high"}} = SessionStore.load(session_id, dir)
+
+    third = start_persisted(registry, events, nil, dir, :third)
+    assert :ok = Session.load_session(third, session_id)
+    :ok = Session.subscribe(third)
+    :ok = report_levels(registry, reporter)
+
+    assert_receive {:agent_event, ^third,
+                    {:connection_changed,
+                     %{provider_model_label: "Gemini 4 Carbon", provider_thinking_level: "high"} =
+                       snapshot}},
+                   5_000
+
+    assert snapshot.provider_thinking_levels == ["low", "medium", "high"]
+  end
+
+  @tag :tmp_dir
+  test "an id saved with its level becomes the model and that level", %{
+    registry: registry,
+    reporter: reporter,
+    events: events,
+    tmp_dir: dir
+  } do
+    session = start_persisted(registry, events, nil, dir, :suffixed_live)
+    assert :ok = Session.set_provider(session, "levels_ext", model: "carbon-high")
+
+    assert %{provider_model_name: "carbon", provider_thinking_level: "high"} = published(session)
+    assert %{model: "carbon", level: "high"} = Call.state(provider_pid(session))
+    :ok = stop_supervised(:suffixed_live)
+
+    # Saved before the extension reported levels, then restored once it has.
+    :ok = ProviderRegistry.report_models(registry, reporter, [])
+    session_id = "levels-suffix-#{System.unique_integer([:positive])}"
+    first = start_persisted(registry, events, dir, session_id, :suffixed_first)
+    assert :ok = Session.set_provider(first, "levels_ext", model: "carbon-high")
+    run_turn(first)
+    :ok = stop_supervised(:suffixed_first)
+
+    :ok = report_levels(registry, reporter)
+    restored = start_persisted(registry, events, nil, dir, :suffixed_restored)
+    assert :ok = Session.load_session(restored, session_id)
+
+    assert %{
+             provider_model_name: "carbon",
+             provider_model_label: "Gemini 4 Carbon",
+             provider_thinking_level: "high"
+           } = published(restored)
+  end
+
+  defp report_levels(registry, reporter) do
+    ProviderRegistry.report_models(registry, reporter, [
+      %{id: "carbon", name: "Gemini 4 Carbon", thinking_levels: ["high", "low", "medium"]}
+    ])
+  end
+
+  defp start_persisted(registry, events, dir, session_id, child_id)
+
+  defp start_persisted(registry, events, nil, dir, child_id),
+    do:
+      start_persisted(
+        registry,
+        events,
+        dir,
+        "fresh-#{System.unique_integer([:positive])}",
+        child_id
+      )
+
+  defp start_persisted(registry, events, dir, session_id, child_id) do
+    {:ok, session} =
+      start_supervised(
+        {Session,
+         session_id: session_id,
+         provider_registry: registry,
+         events_registry: events,
+         session_store_dir: dir,
+         persist?: true,
+         start_job_owner?: false,
+         hooks_enabled?: false,
+         credentials_configured_fn: fn -> false end,
+         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end},
+        id: child_id
+      )
+
+    session
+  end
+
+  # A conversation is saved once it has a turn.
+  defp run_turn(session) do
+    :ok = Session.subscribe(session)
+    provider = provider_pid(session)
+    assert :ok = Session.send_prompt(session, "hello")
+    send(provider, {:finish, wait_for_request(provider)})
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 5_000
+  end
+
+  defp wait_for_request(provider) do
+    case Call.state(provider) do
+      %{request_id: id} when is_binary(id) -> id
+      _waiting -> wait_for_request(provider)
+    end
   end
 
   defp published(session), do: Call.state(session).connection.published
