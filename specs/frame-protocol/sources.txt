@@ -28,3 +28,15 @@ go/tui/internal/ui/frame_projection.go
 go/tui/internal/ui/model.go
 go/internal/protocol/commands.go
 go/internal/protocol/events.go
+# The Rust client: the connection (reader thread, one-slot handoff, writer thread) and the state crate's apply path, including window.rs, store.rs, semantics.rs and pure/, through which frame.rs validate stages each command. The minga-wire crate is left out on purpose: the model treats decoding as an abstract fault, and the golden fixtures and the proofs guard the wire crate.
+rust/minga-model/src/connection/mod.rs
+rust/minga-model/src/connection/delivery.rs
+rust/minga-model/src/connection/handoff.rs
+rust/minga-model/src/connection/reader.rs
+rust/minga-model/src/connection/writer.rs
+rust/minga-model/src/frame.rs
+rust/minga-model/src/model.rs
+rust/minga-model/src/window.rs
+rust/minga-model/src/store.rs
+rust/minga-model/src/semantics.rs
+rust/minga-model/src/pure/**
