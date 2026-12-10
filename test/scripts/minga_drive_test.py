@@ -219,6 +219,10 @@ class RealSetupTest(unittest.TestCase):
         (dotfiles / "gui_settings.exs").write_text("owner gui settings\n")
         # Kept in a dotfiles repository, as an absolute link.
         (self.config / "gui_settings.exs").symlink_to(dotfiles / "gui_settings.exs")
+        # Executable files kept in dotfiles: a hook script, and config.exs itself, which the driver appends to.
+        for name, text in (("hook.sh", "#!/bin/sh\necho owner hook\n"), ("config.exs", "use Minga.Config\n\nset :theme, :dotfiles\n")):
+            (dotfiles / name).write_text(text)
+            (dotfiles / name).chmod(0o755)
         (self.data / "extensions" / "notes" / "data").mkdir(parents=True)
         (self.data / "extensions" / "notes" / "lib.ex").write_text("defmodule Notes do\nend\n")
         # A relative link that climbs out of the copied folder.
@@ -383,6 +387,22 @@ class RealSetupTest(unittest.TestCase):
         self.assertEqual((venv / "pyvenv.cfg").read_text(), f"home = {python.parent}\ncommand = {python} -m venv {venv}\n")
         driven.stop(force=True)
         self.assertEqual(self.snapshot(), self.originals)
+
+    def test_executable_files_linked_from_dotfiles_arrive_as_copies(self):
+        (self.config / "config.exs").unlink()
+        (self.config / "config.exs").symlink_to(self.base / "dotfiles" / "config.exs")
+        (self.config / "hook.sh").symlink_to(self.base / "dotfiles" / "hook.sh")
+        self.originals = self.snapshot()
+        driven, _ = self.launch({"realConfig": True, "config": ["set :lsp_auto_start, false"]})
+        config = driven.workspace / "profile" / "config" / "minga"
+        for name in ("config.exs", "hook.sh"):
+            self.assertFalse((config / name).is_symlink(), name)
+            self.assertTrue((config / name).is_file(), name)
+        self.assertEqual((config / "hook.sh").read_text(), "#!/bin/sh\necho owner hook\n")
+        self.assertTrue((config / "config.exs").read_text().startswith("use Minga.Config\n\nset :theme, :dotfiles\n\n# Added by minga-drive"))
+        driven.stop(force=True)
+        self.assertEqual(self.snapshot(), self.originals)
+        self.assertEqual((self.base / "dotfiles" / "config.exs").read_text(), "use Minga.Config\n\nset :theme, :dotfiles\n")
 
     def test_a_link_back_to_a_folder_being_copied_ends(self):
         source = self.base / "loop"

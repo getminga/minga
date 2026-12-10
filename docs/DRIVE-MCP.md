@@ -170,8 +170,8 @@ What is left out, and why:
 - Anything that would lead back to an original, so a setting the instance saves never writes through to yours. A symbolic link is handled by where it leads:
   - A relative link that stays inside the copy is kept as it is.
   - A link into any copied folder, such as the absolute links Minga's tool manager makes in `tools/bin`, is made again pointing at the same place in the copy, so installed language servers and formatters run from the copy.
-  - A link to a program outside the copied folders, such as a Python tool's interpreter, stays a link, since running a program does not change it.
-  - A link to any other file or folder, such as a `config.exs` kept in a dotfiles repository, is replaced by a copy of what it points at. A link to nothing is left out.
+  - A Python tool's virtual environment keeps its link to the interpreter it was made from, since the environment only works with that interpreter and nothing writes through it.
+  - A link to any other file or folder, including a program such as a hook script, or a `config.exs` kept in a dotfiles repository, is replaced by a copy of what it points at. A link to nothing is left out.
 
   A Python tool's virtual environment writes its own folder into `pyvenv.cfg` and into the `#!` line of each script in its `bin` folder. The copy rewrites those paths to the copy, so the tool runs, and writes its caches, in the copy.
 

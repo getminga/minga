@@ -182,6 +182,13 @@ def copied_path(path, roots):
     return None
 
 
+def venv_interpreter(link, target):
+    """Whether `link` is a Python virtual environment's link to its interpreter: an executable file linked from the `bin` folder beside a `pyvenv.cfg`."""
+    folder = link.parent
+    return (folder.name == "bin" and (folder.parent / "pyvenv.cfg").is_file() and not (folder.parent / "pyvenv.cfg").is_symlink()
+            and target.is_file() and os.access(target, os.X_OK))
+
+
 def copy_isolated(source, target, roots, leave_out=frozenset(), place="", chain=()):
     """Copies the folder `source` to `target` so that nothing in the copy leads back to an original.
 
@@ -189,10 +196,11 @@ def copy_isolated(source, target, roots, leave_out=frozenset(), place="", chain=
     - A relative link that stays inside the copy is copied as it is, so a tool's own links keep working.
     - A link to anything inside one of the copied folders (`roots`), such as the absolute links Tool.Manager makes in
       `tools/bin`, is made again pointing at the same place in the copy.
-    - A link to a program outside them, such as a Python virtual environment's interpreter, stays a link: running a
-      program does not change it.
-    - A link to any other file or folder, such as a config file kept in a dotfiles repository, is replaced by a copy of
-      what it points at, because writing through it would change the original. A link to nothing is left out.
+    - A Python virtual environment's link to its interpreter outside them stays a link, since a virtual environment
+      only works with the interpreter it was made from, and nothing writes through it.
+    - A link to any other file or folder, even a program (such as a hook script or a config file kept in a dotfiles
+      repository), is replaced by a copy of what it points at, because writing through it would change the original. A
+      link to nothing is left out.
 
     Logs, sockets and the paths in `leave_out` (relative to the copy's top) are left out too. `place` is `target`'s
     path inside the copy, and `chain` the folders being copied above it, so a link back to one of them ends."""
@@ -219,7 +227,7 @@ def copy_isolated(source, target, roots, leave_out=frozenset(), place="", chain=
                 continue
             if not origin.exists():
                 continue
-            if origin.is_file() and os.access(origin, os.X_OK):
+            if venv_interpreter(Path(entry.path), origin):
                 os.symlink(origin, copy)
                 continue
         if origin.is_dir():
@@ -237,6 +245,8 @@ def rewrite_moved_paths(folder, moves):
     patterns = [(re.compile(re.escape(str(original).encode()) + rb"(?=[/\s'\":]|$)", re.MULTILINE), str(copy).encode())
                 for original, copy in sorted(moves, key=lambda move: -len(str(move[0])))]
     for config in folder.rglob("pyvenv.cfg"):
+        if config.is_symlink():
+            continue
         scripts = config.parent / "bin"
         files = [config, *(path for path in (scripts.iterdir() if scripts.is_dir() else []) if path.is_file() and not path.is_symlink())]
         for path in files:
