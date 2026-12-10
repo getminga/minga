@@ -290,10 +290,7 @@ defmodule MingaEditor.Frontend.Manager do
   @impl true
   @spec handle_info(term(), state()) :: {:noreply, state()} | {:stop, term(), state()}
   def handle_info({port, {:data, data}}, %{port: port} = state) do
-    case Protocol.decode_event(data) do
-      {:ok, {:ready, width, height, caps, protocol_version}} ->
-        handle_ready(state, {width, height, 0}, caps, protocol_version)
-
+    case data |> Protocol.decode_event() |> with_text_inset() do
       {:ok, {:ready, width, height, caps, protocol_version, text_inset}} ->
         handle_ready(state, {width, height, text_inset}, caps, protocol_version)
 
@@ -311,9 +308,6 @@ defmodule MingaEditor.Frontend.Manager do
         new_state = %{state | terminal_report: report}
         broadcast(new_state.subscribers, {:minga_input, {:terminal_report, report}})
         {:noreply, new_state}
-
-      {:ok, {:resize, width, height}} ->
-        {:noreply, resize(state, width, height, 0)}
 
       {:ok, {:resize, width, height, text_inset}} ->
         {:noreply, resize(state, width, height, text_inset)}
@@ -407,6 +401,15 @@ defmodule MingaEditor.Frontend.Manager do
   # for it, then close the Port. Connected mode does not own the frontend
   # process, so it has nothing to stop.
   @spec stop_renderer(state()) :: :ok
+  # A frontend that draws no gutter margins sends ready and resize without a text inset, which means 0.
+  @spec with_text_inset({:ok, Protocol.input_event()} | {:error, term()}) ::
+          {:ok, Protocol.input_event()} | {:error, term()}
+  defp with_text_inset({:ok, {:ready, width, height, caps, protocol_version}}),
+    do: {:ok, {:ready, width, height, caps, protocol_version, 0}}
+
+  defp with_text_inset({:ok, {:resize, width, height}}), do: {:ok, {:resize, width, height, 0}}
+  defp with_text_inset(decoded), do: decoded
+
   defp stop_renderer(%{port_mode: :spawn, port: port} = state) when is_port(port) do
     case OutputHandler.admit_final_command(state, Protocol.encode_renderer_shutdown()) do
       :accepted -> await_renderer_exit(port, state.renderer_exit_timeout_ms)

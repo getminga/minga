@@ -56,7 +56,8 @@ defmodule Minga.Storyboard.RenderGeometryTest do
     end
   end
 
-  # macOS pads every pane's text by its gutter margins while a frame draws a gutter; the project home draws none (#5436).
+  # macOS pads every pane's text by its gutter margins while a frame draws a gutter.
+  # The project home draws none (#5436).
   defp text_inset(%{frontend: :macos}, [:empty_state]), do: 0
   defp text_inset(%{frontend: :macos}, _surfaces), do: 3
   defp text_inset(_target, _surfaces), do: 0
