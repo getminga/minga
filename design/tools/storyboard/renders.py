@@ -2,10 +2,12 @@
 
 Usage, from the repository root:
 
-  python3 design/tools/storyboard/renders.py render [--out DIR] [--check]
+  python3 design/tools/storyboard/renders.py render [--out DIR] [--check] [--only PATTERN ...]
       Records every built scenario through the real editor (test/storyboard/render_test.exs) and draws the
       TUI frames with the Go renderer. Writes DIR/manifest.json, DIR/transcripts/ and DIR/renders/.
       --check runs the storyboard suite, exporting TUI packets from its text-grid checks.
+      --only records only the scenarios whose ids match a glob (repeatable) and writes DIR/selection.json, which
+      render-macos, check-frames and audit.py read to judge only those scenarios (selection.py).
   python3 design/tools/storyboard/renders.py render-macos [--out DIR]
       macOS only. Builds PreviewHost and draws every macOS transcript in DIR/transcripts to DIR/renders
       (a PNG for people and an accessibility export that the comparison reads).
@@ -41,7 +43,6 @@ See docs/design/storyboard.md, "Renders and baselines". Python 3.12+, standard l
 
 import argparse
 import difflib
-import fnmatch
 import hashlib
 import html
 import io
@@ -58,6 +59,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import selection  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 BOARDS = ROOT / "design" / "boards"
@@ -135,12 +137,17 @@ def target_filenames(manifest, scenario, frontend, suffix):
     }
 
 
+def built_scenarios(manifest, chosen):
+    """The built scenarios of the manifest that this run covers: all of them, or a filtered run's selection."""
+    return [s for s in manifest["scenarios"] if s["status"] == "built" and selection.selected(chosen, s["id"])]
+
+
 def check_scenario_transcripts(out):
     manifest = load_manifest(out)
+    chosen = selection.load(out)
+    selection.check_built(chosen, [s["id"] for s in manifest["scenarios"] if s["status"] == "built"])
     # Capture both frontends even for scenarios whose baseline is platform-specific.
-    for scenario in manifest["scenarios"]:
-        if scenario["status"] != "built":
-            continue
+    for scenario in built_scenarios(manifest, chosen):
         expected = {name for frontend in FRONTENDS
                     for name in target_filenames(manifest, scenario, frontend, "json")}
         directory = out / "transcripts" / scenario["id"]
@@ -151,16 +158,34 @@ def check_scenario_transcripts(out):
             raise Failure(f"{scenario['id']} transcript targets: missing {missing}; unexpected {unexpected}")
 
 
+# A filtered run checks its scenarios' grids, transcripts and render geometry, and the registry as a whole. The rest of
+# the tagged suite (flow explorer, key walk, journeys, behaviour checks) judges the whole flow, so only a full run has it.
+FILTERED_SUITE = ("test/storyboard/registry_test.exs", "test/storyboard/render_test.exs",
+                  "test/storyboard/render_geometry_test.exs")
+
+
+def suite_paths(chosen):
+    return list(FILTERED_SUITE) if chosen else ["test/storyboard"]
+
+
 def cmd_render(args):
     out = args.out
+    chosen = None
+    if args.only:
+        chosen = {"patterns": args.only, "scenarios": selection.resolve(args.only, selection.designed_ids())}
+    # A fresh folder, so a filtered run never draws, counts or audits an earlier run's transcripts.
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     env = dict(os.environ, MIX_ENV="test", MINGA_STORYBOARD_OUT=str(out))
     env.pop("MINGA_STORYBOARD_REUSE_TUI", None)
+    env.pop(selection.ENV, None)
+    if chosen:
+        selection.write(out, chosen["patterns"], chosen["scenarios"])
+        env[selection.ENV] = ",".join(chosen["scenarios"])
     if args.check:
         env["MINGA_STORYBOARD_REUSE_TUI"] = "1"
-        run(["mix", "test", "--warnings-as-errors", "--only", "storyboard", "test/storyboard"], env=env)
+        run(["mix", "test", "--warnings-as-errors", "--only", "storyboard", *suite_paths(chosen)], env=env)
         check_scenario_transcripts(out)
     else:
         run(["mix", "test", "--only", "storyboard_export", "test/storyboard/render_test.exs"], env=env)
@@ -169,6 +194,20 @@ def cmd_render(args):
     run(["go", "test", "./internal/ui/", "-run", "^TestStoryboardRenders$", "-count=1"], cwd=ROOT / "go" / "tui", env=env)
     count = len(list(renders.glob("*/tui-*.txt")))
     print(f"rendered {count} TUI frames into {renders}")
+    print_coverage(out)
+
+
+def print_coverage(out):
+    line = selection.note(selection.load(out), built_ids(out))
+    if line:
+        print(line)
+
+
+def built_ids(out):
+    path = out / "manifest.json"
+    if not path.is_file():
+        return None
+    return {s["id"] for s in json.loads(path.read_text())["scenarios"] if s["status"] == "built"}
 
 
 def cmd_render_macos(args):
@@ -220,9 +259,7 @@ def check_render_sidecar(directory, frame, suffix, sidecar):
 
 def check_frames(out, quarantine_native_tooltip):
     manifest = load_manifest(out)
-    for scenario in manifest["scenarios"]:
-        if scenario["status"] != "built":
-            continue
+    for scenario in built_scenarios(manifest, selection.load(out)):
         directory = out / "renders" / scenario["id"]
         for frontend, suffix, sidecar in (("tui", ".txt", ".parts.json"), ("macos", ".json", ".png")):
             if frontend not in expected_frontends(scenario):
@@ -240,6 +277,7 @@ def check_frames(out, quarantine_native_tooltip):
 def cmd_check_frames(args):
     check_frames(args.out, args.quarantine_native_tooltip)
     print("Both frontends produced their expected Storyboard frames and sidecars.")
+    print_coverage(args.out)
 
 
 def run_native_tooltip(binary, jobs, env):
@@ -573,7 +611,7 @@ def macos_required(out, manifest, baseline, base):
 
 
 # One "Render changes" line: `scenario-id`: reason, or `scenario-id` (macos only): reason. The id may be a pattern.
-LISTING_LINE = re.compile(r"^\s*[-*+]\s+`?(?P<pattern>[\w.*?\[\]-]+)`?\s*(?:\((?P<frontend>tui|macos) only\))?\s*:\s*(?P<reason>\S.*)$",
+LISTING_LINE = re.compile(r"^\s*[-*+]\s+`?(?P<pattern>" + selection.PATTERN + r")`?\s*(?:\((?P<frontend>tui|macos) only\))?\s*:\s*(?P<reason>\S.*)$",
                           re.IGNORECASE)
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(?P<title>.*?)\s*#*\s*$")
 
@@ -617,7 +655,7 @@ def judge(report, listing, touched_ui):
     used = set()
     for entry in report["changed"]:
         sid = entry["scenario"]
-        matches = [index for index, line in enumerate(listing["entries"]) if fnmatch.fnmatchcase(sid, line["pattern"])]
+        matches = [index for index, line in enumerate(listing["entries"]) if selection.matches(sid, line["pattern"])]
         used.update(matches)
         if not matches:
             report["unlisted"].append({"scenario": sid, "frontend": ", ".join(entry["frontends"])})
@@ -1240,6 +1278,8 @@ def main(argv=None):
 
     render = add("render")
     render.add_argument("--check", action="store_true", help="run the storyboard suite while recording transcripts")
+    render.add_argument("--only", action="append", default=[], metavar="PATTERN",
+                        help="record only the scenarios whose ids match this glob; repeatable")
     macos = add("render-macos")
     macos.add_argument("--skip-build", action="store_true", help="reuse the PreviewHost in STORYBOARD_DERIVED_DATA")
     macos.add_argument("--interactive-tooltip", action="store_true",
@@ -1298,7 +1338,7 @@ def main(argv=None):
                 "describe-merge-group": cmd_describe_merge_group}
     try:
         return handlers[args.command](args) or 0
-    except Failure as error:
+    except (Failure, selection.Failure) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 

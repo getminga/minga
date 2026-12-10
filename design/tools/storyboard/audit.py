@@ -16,7 +16,11 @@ It writes DIR/audit.json, one row per finding:
 
 and exits 1 with --check when a finding has no exception. Exceptions live in test/storyboard/audit_exceptions.toml,
 each with a scenario, frontend, part, rule, reason and the issue that removes it; an exception that matches nothing
-fails too, so the list only shrinks. Python 3.11+, standard library only.
+fails too, so the list only shrinks.
+
+After a filtered run (`renders.py render --only`, which writes DIR/selection.json), it audits only the selected scenarios,
+compares a part's metrics only among them, and counts an exception stale only for the selected scenarios it names; its
+report says which scenarios it covered. Python 3.11+, standard library only.
 """
 
 import argparse
@@ -26,6 +30,9 @@ import sys
 import tomllib
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import selection  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUT = ROOT / "_build" / "storyboard"
@@ -388,10 +395,11 @@ def matches(exception, finding):
     return True
 
 
-def stale_entries(exceptions, used, frontends, quarantine_native_tooltip=False):
+def stale_entries(exceptions, used, frontends, quarantine_native_tooltip=False, chosen=None):
     """Each listed scenario of an exception that excused nothing, so a partial fix shrinks the list.
 
-    An exception for a frontend this run did not audit (macOS skipped because none of its inputs changed) is not stale."""
+    An exception for a frontend this run did not audit (macOS skipped because none of its inputs changed) is not stale,
+    and neither is one for a scenario a filtered run did not select."""
     stale = []
     for index, exception in enumerate(exceptions):
         if exception["frontend"] not in list(frontends) + ["*"]:
@@ -400,21 +408,22 @@ def stale_entries(exceptions, used, frontends, quarantine_native_tooltip=False):
         scenarios = [] if exception["scenario"] == "*" else listed(exception["scenario"])
         if quarantine_native_tooltip and exception["frontend"] == "macos":
             scenarios = [s for s in scenarios if s != "chrome.tooltip"]
+        scenarios = [s for s in scenarios if selection.selected(chosen, s)]
         unused = [s for s in scenarios if not any(f["scenario"] == s for f in hits)]
-        if exception["scenario"] == "*" and not hits:
+        if exception["scenario"] == "*" and not hits and chosen is None:
             unused = ["*"]
         if unused:
             stale.append({**exception, "unused_scenarios": unused})
     return stale
 
 
-def run_audit(out, frontends):
+def run_audit(out, frontends, chosen=None):
     scale = Scale()
     audit = Audit(scale)
     manifest = json.loads((out / "manifest.json").read_text())
     renders = out / "renders"
     for scenario in manifest["scenarios"]:
-        if scenario["status"] != "built":
+        if scenario["status"] != "built" or not selection.selected(chosen, scenario["id"]):
             continue
         sid = scenario["id"]
         exports = sorted((renders / sid).glob("macos-*.json")) + sorted((renders / sid).glob("tui-*.parts.json"))
@@ -440,7 +449,8 @@ def run_audit(out, frontends):
 
 def evaluate(out, frontends, quarantine_native_tooltip=False):
     """Runs the audit and applies the exceptions: every finding with its exception or None, and the stale exceptions."""
-    findings = run_audit(out, frontends)
+    chosen = selection.load(out)
+    findings = run_audit(out, frontends, chosen)
     exceptions = load_exceptions()
     used = defaultdict(list)
     for finding in findings:
@@ -450,7 +460,7 @@ def evaluate(out, frontends, quarantine_native_tooltip=False):
                 finding["exception"] = f"#{exception['issue']}: {exception['reason']}"
                 used[index].append(finding)
                 break
-    return findings, stale_entries(exceptions, used, frontends, quarantine_native_tooltip)
+    return findings, stale_entries(exceptions, used, frontends, quarantine_native_tooltip, chosen)
 
 
 def main(argv=None):
@@ -470,6 +480,10 @@ def main(argv=None):
     open_findings = [f for f in findings if f["exception"] is None]
     lines = [f"## Layout audit", "", f"{len(findings)} findings, {len(open_findings)} without an exception, "
              f"{len(stale)} stale exceptions (rules: docs/design/anatomy.md, \"The layout audit\").", ""]
+    manifest = json.loads((out / "manifest.json").read_text())
+    coverage = selection.note(selection.load(out), {s["id"] for s in manifest["scenarios"] if s["status"] == "built"})
+    if coverage:
+        lines[2:2] = [coverage, ""]
     for finding in open_findings:
         lines.append(f"- `{finding['scenario']}` {finding['frontend']} {finding['theme']} {finding['size']} "
                      f"{finding['part']}: {finding['rule']}: expected {finding['expected']}, got {finding['actual']}")
