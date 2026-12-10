@@ -176,11 +176,18 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
 
     # The secret filter acts on the OS environment the child inherits, so the test plants there.
     previous = Map.new(planted, fn {name, _value} -> {name, System.get_env(name)} end)
+
+    # The secret filter reads the real OS environment the child inherits, so the test must plant there.
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     System.put_env(planted)
 
     on_exit(fn ->
       Enum.each(previous, fn
+        # The secret filter reads the real OS environment the child inherits, so the test must plant there.
+        # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
         {name, nil} -> System.delete_env(name)
+        # The secret filter reads the real OS environment the child inherits, so the test must plant there.
+        # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
         {name, value} -> System.put_env(name, value)
       end)
     end)

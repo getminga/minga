@@ -261,7 +261,7 @@ defmodule Minga.Buffer.EditDelta do
       end)
 
     shifted = Enum.map(following, fn {first, last, net} -> {first + shift, last + shift, net} end)
-    merge_touching(before ++ [merged | shifted])
+    merge_touching(List.insert_at(before, -1, merged) ++ shifted)
   end
 
   @spec merge_touching([hunk()]) :: [hunk()]
@@ -298,7 +298,7 @@ defmodule Minga.Buffer.EditDelta do
     {head, [{first, _last, net}, {_next_first, next_last, next_net} | tail]} =
       Enum.split(hunks, index)
 
-    head ++ [{first, next_last, net + next_net} | tail]
+    List.insert_at(head, -1, {first, next_last, net + next_net}) ++ tail
   end
 
   @doc "Creates a delta for an insertion at a position (no text removed)."

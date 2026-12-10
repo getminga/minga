@@ -3645,7 +3645,7 @@ defmodule MingaAgent.Providers.Native do
       {:error, "Skill '#{name}' is already active"}
     else
       case Skills.find(name, state.project_root) do
-        {:ok, skill} -> {:ok, state.active_skills ++ [skill], {:ok, skill}}
+        {:ok, skill} -> {:ok, List.insert_at(state.active_skills, -1, skill), {:ok, skill}}
         :not_found -> {:error, "Skill '#{name}' not found"}
       end
     end

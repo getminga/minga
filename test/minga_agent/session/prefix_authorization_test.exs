@@ -2634,7 +2634,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     [_system | turns] = saved.continuation.messages
     outcome = Outcome.new(request, [ReqLLM.Context.system(instructions) | turns])
-    boundary = List.last(saved.continuation.boundaries)
+    boundary = Enum.at(saved.continuation.boundaries, -1)
     assert {:ok, older} = Continuation.complete(active, outcome, boundary.transcript_id)
 
     older_record =

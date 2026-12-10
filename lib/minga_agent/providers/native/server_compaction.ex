@@ -38,7 +38,7 @@ defmodule MingaAgent.Providers.Native.ServerCompaction do
       metadata: %{responses_replay: %{provider: provider, items: [@trigger_item]}}
     }
 
-    messages ++ [trigger]
+    List.insert_at(messages, -1, trigger)
   end
 
   @doc """
@@ -61,7 +61,9 @@ defmodule MingaAgent.Providers.Native.ServerCompaction do
         message = %Message{
           role: :assistant,
           content: [part],
-          metadata: %{responses_replay: %{provider: provider, items: retained ++ [item]}}
+          metadata: %{
+            responses_replay: %{provider: provider, items: List.insert_at(retained, -1, item)}
+          }
         }
 
         {:ok, message, tokens}

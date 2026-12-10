@@ -330,7 +330,7 @@ defmodule Minga.Conformance.MacrosTest do
       cursor: %{line: 1, col: 0},
       register_setup: %{"a" => "Jx"},
       commands: ["yy", "@a"],
-      compare: @compare ++ [:register]
+      compare: List.insert_at(@compare, -1, :register)
     },
     %{
       name: "failed explicit two-line join stops its enclosing macro",

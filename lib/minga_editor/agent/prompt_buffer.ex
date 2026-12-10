@@ -512,7 +512,9 @@ defmodule MingaEditor.Agent.PromptBuffer do
         [placeholder, after_cursor] ++ Enum.drop(lines, cursor_line + 1)
 
   defp insert_placeholder_lines(lines, cursor_line, _before, "", placeholder),
-    do: Enum.take(lines, cursor_line + 1) ++ [placeholder] ++ Enum.drop(lines, cursor_line + 1)
+    do:
+      List.insert_at(Enum.take(lines, cursor_line + 1), -1, placeholder) ++
+        Enum.drop(lines, cursor_line + 1)
 
   defp insert_placeholder_lines(lines, cursor_line, before, after_cursor, placeholder),
     do:
@@ -532,7 +534,11 @@ defmodule MingaEditor.Agent.PromptBuffer do
           do: cursor_line + length(:binary.matches(text, "\n")),
           else: cursor_line
 
-      Buffer.replace_content(panel.prompt_buffer, Enum.join(before ++ [text | after_token], "\n"))
+      Buffer.replace_content(
+        panel.prompt_buffer,
+        Enum.join(List.insert_at(before, -1, text) ++ after_token, "\n")
+      )
+
       Buffer.move_to(panel.prompt_buffer, {next_cursor, 0})
       UIState.mark_paste_expanded(state, index, true)
     else
@@ -544,7 +550,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   defp collapse_block(%UIState{panel: panel} = state, lines, {index, start_line, count}) do
     placeholder = @paste_placeholder_prefix <> Integer.to_string(index)
     {before, rest} = Enum.split(lines, start_line)
-    new_lines = before ++ [placeholder | Enum.drop(rest, count)]
+    new_lines = List.insert_at(before, -1, placeholder) ++ Enum.drop(rest, count)
 
     Buffer.replace_content(panel.prompt_buffer, Enum.join(new_lines, "\n"))
     Buffer.move_to(panel.prompt_buffer, {start_line, 0})

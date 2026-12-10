@@ -292,7 +292,7 @@ defmodule Minga.Storyboard.RenderTest do
         Enum.split_while(review["frames"], &(&1["scenario"] != "minga.review.keep_all.confirm"))
 
       [review_rows, prompt_rows] =
-        for frame <- [List.last(before), confirm] do
+        for frame <- [Enum.at(before, -1), confirm] do
           Path.join([dir, "transcripts", frame["name"], "macos-catppuccin_frappe-1440.json"])
           |> File.read!()
           |> JSON.decode!()

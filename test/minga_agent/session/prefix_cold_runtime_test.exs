@@ -139,7 +139,10 @@ defmodule MingaAgent.Session.PrefixColdRuntimeTest do
     {:ok, prefix} = PrefixStore.candidate("extension instructions", [schema], identity)
     {:ok, :applied, initial} = Continuation.change_prefix(Continuation.new(), prefix)
     {:ok, request, active} = Continuation.begin_request(initial, "request-1", 1, "first")
-    outcome = Outcome.new(request, request.messages ++ [Context.assistant("answer")])
+
+    outcome =
+      Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant("answer")))
+
     {:ok, continuation} = Continuation.complete(active, outcome, 2)
     continuation
   end

@@ -19,7 +19,7 @@ defmodule MingaEditor.RenderPipeline.WindowIntent do
     :horizontal_pan_ack
   ]
   @enforce_keys @fields
-  defstruct @fields ++ [content_fit: nil]
+  defstruct List.insert_at(@fields, -1, {:content_fit, nil})
 
   @type t :: %__MODULE__{
           accessibility_generation: pos_integer(),

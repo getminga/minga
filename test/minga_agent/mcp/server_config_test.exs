@@ -204,7 +204,7 @@ defmodule MingaAgent.MCP.ServerConfigTest do
     assert ServerConfig.normalize_list(configs) ==
              {:error, "MCP server names must be unique, duplicates: files, tools"}
 
-    assert ServerConfig.normalize_list(configs ++ [%{name: "broken"}]) ==
+    assert ServerConfig.normalize_list(List.insert_at(configs, -1, %{name: "broken"})) ==
              {:error, "MCP server command is required"}
   end
 

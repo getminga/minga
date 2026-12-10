@@ -397,7 +397,7 @@ defmodule MingaEditor.RenderPipeline.ContentTest do
         end)
 
       warning = "Agent composer unavailable for window #{win_id}: missing"
-      assert length(:binary.matches(log, warning)) == 1
+      assert Enum.count(:binary.matches(log, warning)) == 1
     end
 
     test "agent prompt publishes its source lease and canonical text geometry without forcing refresh" do

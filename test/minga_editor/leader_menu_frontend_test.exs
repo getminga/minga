@@ -36,7 +36,7 @@ defmodule MingaEditor.LeaderMenuFrontendTest do
           into: %{},
           do: {path, label}
 
-    assert length(config.leader_menu) > 50
+    assert Enum.count(config.leader_menu) > 50
     assert groups["s"] == "Search"
     assert groups["c"] == "Code"
     assert groups["f"] == "Files"

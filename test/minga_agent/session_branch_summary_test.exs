@@ -52,13 +52,13 @@ defmodule MingaAgent.SessionBranchSummaryTest do
     assert Enum.any?(messages, &match?({:user, "task 3"}, &1))
     refute Enum.any?(messages, &match?({:user, "try another way"}, &1))
     refute Enum.any?(messages, &match?({:system, "Summarizing the branch" <> _, _}, &1))
-    assert {:system, "Summary of the branch you left:" <> shown, :info} = List.last(messages)
+    assert {:system, "Summary of the branch you left:" <> shown, :info} = Enum.at(messages, -1)
     assert shown =~ "test summary"
 
     # The next request reads the summary.
     assert :ok = Session.send_prompt(session, "continue")
     assert_receive {:continuation_request, request}
-    assert request.messages == model ++ [Context.user("continue")]
+    assert request.messages == List.insert_at(model, -1, Context.user("continue"))
   end
 
   test "branching back with a summary appends it at the turn", ctx do
@@ -94,7 +94,7 @@ defmodule MingaAgent.SessionBranchSummaryTest do
     assert {:ok, "No branches." <> _} = Session.list_branches(session)
 
     assert {:system, "Branch summary failed:" <> rest, :error} =
-             List.last(Session.messages(session))
+             Enum.at(Session.messages(session), -1)
 
     assert rest =~ "still on the same branch"
   end
@@ -125,7 +125,10 @@ defmodule MingaAgent.SessionBranchSummaryTest do
   defp run_turn(session, prompt, answer) do
     assert :ok = Session.send_prompt(session, prompt)
     assert_receive {:continuation_request, request}
-    outcome = Outcome.new(request, request.messages ++ [Context.assistant(answer)])
+
+    outcome =
+      Outcome.new(request, List.insert_at(request.messages, -1, Context.assistant(answer)))
+
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})
     await_turn_complete()
   end

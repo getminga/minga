@@ -111,9 +111,18 @@ defmodule MingaAgent.Question do
       when map_size(answer) == 2,
       do: resolve(question, {:text, text})
 
-  def resolve(%__MODULE__{steps: [_ | _] = steps}, {:answers, answers})
-      when is_list(answers) and length(steps) == length(answers) do
-    unanswered? = length(steps) > 1
+  def resolve(%__MODULE__{steps: [_ | _] = steps}, {:answers, answers}) when is_list(answers) do
+    if length(steps) == length(answers),
+      do: resolve_answers(steps, answers),
+      else: {:error, :invalid_answer}
+  end
+
+  def resolve(%__MODULE__{}, _response), do: {:error, :invalid_answer}
+
+  @spec resolve_answers([item()], [term()]) ::
+          {:ok, {:answered, [resolved_answer()]}} | {:error, :invalid_answer}
+  defp resolve_answers(steps, answers) do
+    unanswered? = match?([_, _ | _], steps)
 
     case collect(
            Enum.zip(steps, answers),
@@ -123,8 +132,6 @@ defmodule MingaAgent.Question do
       {:error, :invalid_answer} = error -> error
     end
   end
-
-  def resolve(%__MODULE__{}, _response), do: {:error, :invalid_answer}
 
   @spec validate_item(term()) :: {:ok, item()} | {:error, String.t()}
   defp validate_item(%{"header" => header, "prompt" => prompt, "options" => options} = item) do
@@ -163,7 +170,7 @@ defmodule MingaAgent.Question do
   defp ordered_item(header, prompt, multi_select, options) do
     {recommended, others} = Enum.split_with(options, & &1.recommended)
 
-    if multi_select or length(recommended) <= 1 do
+    if multi_select or not match?([_, _ | _], recommended) do
       {:ok,
        %{
          header: header,
@@ -176,11 +183,17 @@ defmodule MingaAgent.Question do
     end
   end
 
-  defp validate_count(values, _field, minimum, maximum)
-       when is_list(values) and length(values) >= minimum and length(values) <= maximum,
-       do: :ok
+  defp validate_count(values, field, minimum, maximum) when is_list(values) do
+    count = length(values)
 
-  defp validate_count(_values, field, minimum, maximum),
+    if count >= minimum and count <= maximum,
+      do: :ok,
+      else: count_error(field, minimum, maximum)
+  end
+
+  defp validate_count(_values, field, minimum, maximum), do: count_error(field, minimum, maximum)
+
+  defp count_error(field, minimum, maximum),
     do: {:error, "#{field} must contain #{minimum} to #{maximum} entries"}
 
   defp validate_fields(value, allowed, field) do
@@ -213,8 +226,9 @@ defmodule MingaAgent.Question do
     do: {:ok, %{header: header, status: :not_answered}}
 
   defp resolve_step(step, %{choices: choices, text: text} = answer, _unanswered?)
-       when map_size(answer) == 2 and is_list(choices) and length(choices) <= @choice_count do
-    if valid_optional_text?(text, @answer_limit) and (choices != [] or text != "") and
+       when map_size(answer) == 2 and is_list(choices) do
+    if length(choices) <= @choice_count and valid_optional_text?(text, @answer_limit) and
+         (choices != [] or text != "") and
          (step.multi_select or single_selection?(choices, text)) and
          valid_indices?(choices, length(step.options)) do
       options = step.options

@@ -1113,7 +1113,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         ],
         else: []
 
-    [ask] ++ mutable ++ copy ++ [attach] ++ cut
+    [ask] ++ mutable ++ List.insert_at(copy, -1, attach) ++ cut
   end
 
   @spec blame_rows(State.t(), pid(), String.t()) :: [ActMenu.choice()]

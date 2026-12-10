@@ -7,6 +7,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Buffer
   alias Minga.Config.Options
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
@@ -226,7 +227,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
 
     Call.replace_state(ctx.editor, fn state ->
       ui = state.workspace.agent_ui
-      loading = DraftSave.loading(target, buffer, ref, Minga.Buffer.inspection_marker(buffer))
+      loading = DraftSave.loading(target, buffer, ref, Buffer.inspection_marker(buffer))
       Workflow.install_agent_ui(state, UIState.project_draft_save(ui, loading))
     end)
 
@@ -287,10 +288,11 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
 
     case save do
       %{request: {:ready, _, saved}, buffer: buffer} when is_pid(buffer) ->
-        # A net-unchanged edit, made on the composer's buffer directly, leaves it newer than the saved marker.
-        if Minga.Buffer.inspection_marker(buffer) == saved do
-          :ok = Minga.Buffer.insert_text(buffer, "x")
-          :ok = Minga.Buffer.delete_before(buffer)
+        # A net-unchanged edit, made on the composer's buffer directly,
+        # leaves it newer than the saved marker.
+        if Buffer.inspection_marker(buffer) == saved do
+          :ok = Buffer.insert_text(buffer, "x")
+          :ok = Buffer.delete_before(buffer)
         end
 
         send(ctx.editor, {:composer_draft_due, owner, arm_known_timer(ctx.editor)})

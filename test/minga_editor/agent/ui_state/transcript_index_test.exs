@@ -156,7 +156,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
         assert Index.start_line(index, id) == start
         types = reference_types(message)
 
-        for {type, offset} <- Enum.with_index(types ++ [:empty]),
+        for {type, offset} <- Enum.with_index(List.insert_at(types, -1, :empty)),
             start + offset < Index.line_count(index) do
           assert Index.line_at(index, start + offset) == {id, message, offset, type}
         end

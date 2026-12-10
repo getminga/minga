@@ -287,7 +287,7 @@ defmodule MingaAgent.Session.TranscriptTest do
       assert Transcript.pinned_ids(selected) == pins
 
       appended = Transcript.append(selected, {:user, "new"})
-      assert List.last(entry_ids(appended)) == max(earlier_count, 4) + 1
+      assert Enum.at(entry_ids(appended), -1) == max(earlier_count, 4) + 1
     end
   end
 

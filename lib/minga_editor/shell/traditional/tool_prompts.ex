@@ -43,7 +43,7 @@ defmodule MingaEditor.Shell.Traditional.ToolPrompts do
       do: prompts,
       # Small human-facing prompt queues preserve order directly.
       # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
-      else: %{prompts | queue: prompts.queue ++ [tool_name]}
+      else: %{prompts | queue: List.insert_at(prompts.queue, -1, tool_name)}
   end
 
   @doc "Replaces prompt decisions and queue atomically."

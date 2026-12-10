@@ -2,7 +2,7 @@ Code.require_file(Path.expand("../../mix/release_erts.ex", __DIR__))
 Code.require_file(Path.expand("../../mix/tasks/release.tui.ex", __DIR__))
 
 defmodule Minga.ReleaseERTSTest do
-  # Receipt selection is a process-global environment input.
+  # Receipt selection is passed explicitly, so these tests do not share the process environment.
   use ExUnit.Case, async: false
 
   import Bitwise, only: [band: 2]
@@ -28,10 +28,7 @@ defmodule Minga.ReleaseERTSTest do
   end
 
   setup context do
-    previous = System.get_env("MINGA_RELEASE_ERTS_RECEIPT")
     path = Path.join(context.tmp_dir, "receipt.json")
-    System.put_env("MINGA_RELEASE_ERTS_RECEIPT", path)
-    on_exit(fn -> restore_env("MINGA_RELEASE_ERTS_RECEIPT", previous) end)
     target = native_target()
     root = "otp-29.1.3-#{target.os}-#{target.arch}"
     tree = Path.join(context.tmp_dir, "tree")
@@ -56,44 +53,48 @@ defmodule Minga.ReleaseERTSTest do
   test "supplies a fresh private ERTS path and complete OTP root only within the callback",
        context do
     first =
-      ReleaseERTS.with_verified_runtime(fn erts ->
-        otp = Path.dirname(erts)
-        parent = Path.dirname(otp)
-        assert Path.type(erts) == :absolute
-        assert Path.basename(erts) == "erts-17.1.2"
-        assert File.ls!(parent) == [context.root]
-        assert band(File.stat!(parent).mode, 0o777) == 0o700
-        assert File.stat!(parent).uid == File.stat!(context.tmp_dir).uid
+      ReleaseERTS.with_verified_runtime(
+        fn erts ->
+          otp = Path.dirname(erts)
+          parent = Path.dirname(otp)
+          assert Path.type(erts) == :absolute
+          assert Path.basename(erts) == "erts-17.1.2"
+          assert File.ls!(parent) == [context.root]
+          assert band(File.stat!(parent).mode, 0o777) == 0o700
+          assert File.stat!(parent).uid == File.stat!(context.tmp_dir).uid
 
-        File.write!(
-          Path.join([context.tree, context.root, "usr/lib/libei.a"]),
-          "mutated producer extraction"
-        )
+          File.write!(
+            Path.join([context.tree, context.root, "usr/lib/libei.a"]),
+            "mutated producer extraction"
+          )
 
-        assert File.read!(Path.join(otp, "usr/lib/libei.a")) =~ "consumer filesystem fixture"
+          assert File.read!(Path.join(otp, "usr/lib/libei.a")) =~ "consumer filesystem fixture"
 
-        ReleaseERTS.with_verified_runtime(fn other ->
-          refute other == erts
+          ReleaseERTS.with_verified_runtime(
+            fn other ->
+              refute other == erts
+              assert File.dir?(erts)
+              assert File.dir?(other)
+            end,
+            receipt: context.path
+          )
+
           assert File.dir?(erts)
-          assert File.dir?(other)
-        end)
-
-        assert File.dir?(erts)
-        erts
-      end)
+          erts
+        end,
+        receipt: context.path
+      )
 
     refute File.exists?(first |> Path.dirname() |> Path.dirname())
   end
 
   test "requires an explicit absolute receipt and rejects absent or malformed inputs", context do
     for path <- [nil, "", "receipt.json", Path.join(context.tmp_dir, "absent.json")] do
-      restore_env("MINGA_RELEASE_ERTS_RECEIPT", path)
-      assert_invalid_runtime()
+      assert_invalid_runtime(path)
     end
 
-    System.put_env("MINGA_RELEASE_ERTS_RECEIPT", context.path)
     File.write!(context.path, "{bad json")
-    assert_invalid_runtime()
+    assert_invalid_runtime(context.path)
   end
 
   test "rejects nonnative receipts before invoking the callback", context do
@@ -103,7 +104,7 @@ defmodule Minga.ReleaseERTSTest do
 
     for {key, other} <- [{"arch", other_arch}, {"os", other_os}] do
       write_receipt(context, Map.put(base, key, other))
-      assert_invalid_runtime()
+      assert_invalid_runtime(context.path)
     end
   end
 
@@ -126,7 +127,7 @@ defmodule Minga.ReleaseERTSTest do
           Map.put(base, "minimum_macos", "15.0")
         ] do
       write_receipt(context, changed)
-      assert_invalid_runtime()
+      assert_invalid_runtime(context.path)
     end
   end
 
@@ -145,7 +146,7 @@ defmodule Minga.ReleaseERTSTest do
       if value != "different" or
            key not in ~w(clang_version sdk_version host_os_version cc_version) do
         write_receipt(context, changed)
-        assert_invalid_runtime()
+        assert_invalid_runtime(context.path)
       end
     end
   end
@@ -163,7 +164,7 @@ defmodule Minga.ReleaseERTSTest do
       archive = raw_member(context.root <> "/member", type, size, mode)
       File.write!(Path.join(context.tmp_dir, "erts.tar.gz"), :zlib.gzip(archive))
       update_archive_receipt!(context)
-      assert_invalid_runtime()
+      assert_invalid_runtime(context.path)
     end
   end
 
@@ -179,14 +180,14 @@ defmodule Minga.ReleaseERTSTest do
           {"sha256", String.duplicate("0", 64)}
         ] do
       write_receipt(context, put_in(base, ["archive", key], value))
-      assert_invalid_runtime()
+      assert_invalid_runtime(context.path)
     end
 
     write_receipt(context, base)
     File.write!(Path.join(context.tmp_dir, "erts.tar.gz"), "altered bytes")
-    assert_invalid_runtime()
+    assert_invalid_runtime(context.path)
     File.rm!(Path.join(context.tmp_dir, "erts.tar.gz"))
-    assert_invalid_runtime()
+    assert_invalid_runtime(context.path)
   end
 
   test "rejects unsafe paths, extra roots, duplicate members and invalid archives", context do
@@ -202,19 +203,19 @@ defmodule Minga.ReleaseERTSTest do
       path = Path.join(context.tmp_dir, "erts.tar.gz")
       :ok = :erl_tar.create(String.to_charlist(path), entries, [:compressed])
       update_archive_receipt!(context)
-      assert_invalid_runtime()
+      assert_invalid_runtime(context.path)
     end
 
     File.write!(Path.join(context.tmp_dir, "erts.tar.gz"), "not a tar archive")
     update_archive_receipt!(context)
-    assert_invalid_runtime()
+    assert_invalid_runtime(context.path)
   end
 
   test "rejects symbolic links and missing or nonexecutable runtime inputs", context do
     full = Path.join([context.tree, context.root, "usr/lib/link"])
     File.ln_s!("libei.a", full)
     archive!(context)
-    assert_invalid_runtime()
+    assert_invalid_runtime(context.path)
     File.rm!(full)
 
     for file <- @executables ++ @files do
@@ -222,14 +223,14 @@ defmodule Minga.ReleaseERTSTest do
       bytes = File.read!(full)
       File.rm!(full)
       archive!(context)
-      assert_invalid_runtime()
+      assert_invalid_runtime(context.path)
       File.write!(full, bytes)
       File.chmod!(full, if(file in @executables, do: 0o755, else: 0o644))
     end
 
     File.chmod!(Path.join([context.tree, context.root, "erts-17.1.2/bin/beam.smp"]), 0o644)
     archive!(context)
-    assert_invalid_runtime()
+    assert_invalid_runtime(context.path)
   end
 
   test "rejects missing qualification and ABI evidence", context do
@@ -255,20 +256,23 @@ defmodule Minga.ReleaseERTSTest do
 
     for {key, value} <- waivers do
       write_receipt(context, put_in(base, ["abi", key], value))
-      assert_invalid_runtime()
+      assert_invalid_runtime(context.path)
     end
 
     extra_check = if context.target.os == "linux", do: "host-interpreter", else: "minimum-macos"
     write_receipt(context, Map.update!(base, "checks", &List.delete(&1, extra_check)))
-    assert_invalid_runtime()
+    assert_invalid_runtime(context.path)
   end
 
-  test "cleans the private path on callback failure without replacing its error" do
+  test "cleans the private path on callback failure without replacing its error", context do
     assert_raise RuntimeError, "assembly failed", fn ->
-      ReleaseERTS.with_verified_runtime(fn erts ->
-        send(self(), {:staging, erts |> Path.dirname() |> Path.dirname()})
-        raise "assembly failed"
-      end)
+      ReleaseERTS.with_verified_runtime(
+        fn erts ->
+          send(self(), {:staging, erts |> Path.dirname() |> Path.dirname()})
+          raise "assembly failed"
+        end,
+        receipt: context.path
+      )
     end
 
     assert_received {:staging, path}
@@ -303,9 +307,11 @@ defmodule Minga.ReleaseERTSTest do
     end
   end
 
-  defp assert_invalid_runtime do
+  defp assert_invalid_runtime(receipt) do
     assert_raise Mix.Error, fn ->
-      ReleaseERTS.with_verified_runtime(fn _ -> flunk("invalid runtime reached the callback") end)
+      ReleaseERTS.with_verified_runtime(fn _ -> flunk("invalid runtime reached the callback") end,
+        receipt: receipt
+      )
     end
   end
 
@@ -451,6 +457,4 @@ defmodule Minga.ReleaseERTSTest do
   defp sha(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
   defp read_receipt(context), do: context.path |> File.read!() |> JSON.decode!()
   defp write_receipt(context, receipt), do: File.write!(context.path, JSON.encode!(receipt))
-  defp restore_env(key, nil), do: System.delete_env(key)
-  defp restore_env(key, value), do: System.put_env(key, value)
 end

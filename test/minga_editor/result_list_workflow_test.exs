@@ -21,7 +21,7 @@ defmodule MingaEditor.ResultListWorkflowTest do
     tmp_dir: dir
   } do
     {list, paths} = files(dir, ["one.txt", "two.txt", "three.txt"])
-    target = open_file(List.last(paths))
+    target = open_file(Enum.at(paths, -1))
     {state, buffer} = export(list)
     dragged = result_pointer(state, buffer, [{:press, 0}, {:drag, 1}, {:release, 1}])
     assert {_, ^buffer, _, ^list} = ResultListWorkflow.focused(dragged)

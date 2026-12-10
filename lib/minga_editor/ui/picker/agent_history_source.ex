@@ -73,7 +73,10 @@ defmodule MingaEditor.UI.Picker.AgentHistorySource do
 
     if byte_size(bounded) == byte_size(text) and overflow == [],
       do: rendered,
-      else: rendered ++ [[{"Preview shortened. Select to copy the full text.", fg, false}]]
+      else:
+        List.insert_at(rendered, -1, [
+          {"Preview shortened. Select to copy the full text.", fg, false}
+        ])
   end
 
   def preview(_item, _context), do: nil

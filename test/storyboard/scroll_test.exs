@@ -24,7 +24,7 @@ defmodule Minga.Storyboard.ScrollTest do
 
   # The file ends with a newline, which ends its last line of text instead of starting another (#4687), so the empty
   # last line after it never comes to the top alone.
-  "" = List.last(@file_lines)
+  "" = Enum.at(@file_lines, -1)
   @last_text_line @last_line - 1
 
   # The start file opens with its cursor on line 293, the last row above the bottom scroll margin of a 35-row window.

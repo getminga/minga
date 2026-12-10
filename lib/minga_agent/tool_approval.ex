@@ -95,7 +95,12 @@ defmodule MingaAgent.ToolApproval do
   @spec with_working_directory(preview(), String.t(), String.t() | nil) :: preview()
   defp with_working_directory(%Preview{kind: :command} = preview, "shell", directory)
        when is_binary(directory),
-       do: Preview.new(:command, preview.summary, preview.lines ++ ["cwd: #{directory}"])
+       do:
+         Preview.new(
+           :command,
+           preview.summary,
+           List.insert_at(preview.lines, -1, "cwd: #{directory}")
+         )
 
   defp with_working_directory(preview, _name, _directory), do: preview
 

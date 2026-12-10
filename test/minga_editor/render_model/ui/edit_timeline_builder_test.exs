@@ -66,7 +66,7 @@ defmodule MingaEditor.RenderModel.UI.EditTimelineBuilderTest do
                )
 
       assert byte_size(payload) == size
-      assert length(model.files) < 255
+      assert Enum.count(model.files) < 255
       files = EditTimelineState.file_summaries(timeline)
       shown = MapSet.new(model.files, & &1.path)
       %{path: omitted_path} = Enum.find(files, &(not MapSet.member?(shown, &1.path)))

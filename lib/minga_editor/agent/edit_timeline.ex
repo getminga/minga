@@ -92,7 +92,7 @@ defmodule MingaEditor.Agent.EditTimeline do
 
     file_order =
       case existing do
-        [] -> timeline.file_order ++ [path]
+        [] -> List.insert_at(timeline.file_order, -1, path)
         _entries -> timeline.file_order
       end
 

@@ -55,7 +55,7 @@ defmodule Minga.Tool.Installer.Cargo do
 
     args = ["-fsSL", "-H", "User-Agent: minga-tool-manager" | Installer.curl_timeout_args()]
 
-    case System.cmd("curl", args ++ [url], stderr_to_stdout: true) do
+    case System.cmd("curl", List.insert_at(args, -1, url), stderr_to_stdout: true) do
       {body, 0} ->
         case JSON.decode(body) do
           {:ok, %{"crate" => %{"max_version" => version}}} -> {:ok, version}

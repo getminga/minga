@@ -823,7 +823,7 @@ defmodule Minga.LSP.SyncServer do
         snapshot = Buffer.text_snapshot(buffer_pid)
         uri = path_to_uri(path)
         # Registered before the open, which the replacement publishes as a synced document.
-        :ets.insert(state.table, {buffer_pid, clients ++ [replacement]})
+        :ets.insert(state.table, {buffer_pid, List.insert_at(clients, -1, replacement)})
         Client.did_open(replacement, uri, language_id, buffer_pid, snapshot)
         monitor_clients(state, buffer_pid, [{replacement, client_key}])
     end

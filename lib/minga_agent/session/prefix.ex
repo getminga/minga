@@ -15,7 +15,7 @@ defmodule MingaAgent.Session.Prefix do
     :identity,
     :skills
   ]
-  defstruct @enforce_keys ++ [omitted: []]
+  defstruct List.insert_at(@enforce_keys, -1, {:omitted, []})
 
   @typedoc "An optional instruction part that a route's prefix budget can leave out."
   @type omittable :: :instructions | :skills | :append_prompt

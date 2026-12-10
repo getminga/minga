@@ -102,7 +102,11 @@ defmodule MingaAgent.Tools.EditFileTest do
     assert message =~ "both empty"
 
     assert {:error, message} =
-             edit(ctx, revision, edits ++ [%{"old_text" => "ONE", "new_text" => "x"}])
+             edit(
+               ctx,
+               revision,
+               List.insert_at(edits, -1, %{"old_text" => "ONE", "new_text" => "x"})
+             )
 
     assert message =~ "edit 2"
     assert message =~ "overlapping_edit"

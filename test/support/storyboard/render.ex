@@ -571,7 +571,7 @@ defmodule Minga.Test.Storyboard.Render do
 
   @spec standard_sizes() :: [target()]
   defp standard_sizes do
-    Enum.map(@tui_sizes, &tui_target/1) ++ [macos_target(@standard_macos_size)]
+    List.insert_at(Enum.map(@tui_sizes, &tui_target/1), -1, macos_target(@standard_macos_size))
   end
 
   @spec tui_target({pos_integer(), pos_integer()}) :: target()

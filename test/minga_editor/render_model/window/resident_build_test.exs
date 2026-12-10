@@ -268,7 +268,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentBuildTest do
       {closed, _, _} = folded_run(nil, ids, [{10, 30}])
 
       # One line is added among the hidden lines, so the fold now covers lines 10 to 31.
-      grown_ids = Enum.take(ids, 15) ++ [900] ++ Enum.drop(ids, 15)
+      grown_ids = List.insert_at(Enum.take(ids, 15), -1, 900) ++ Enum.drop(ids, 15)
       edit = Minga.Buffer.EditDelta.insertion(0, {15, 0}, "new\n", {16, 0})
 
       {grown, result, _} = folded_run(closed, grown_ids, [{10, 31}], %{edit_deltas: [edit]})

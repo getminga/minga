@@ -571,7 +571,7 @@ defmodule MingaAgent.Session.Continuation do
     # Continue has no new user entry, so its request may refer to an entry before an already completed response.
     # Preserve that response's exact branch boundary instead of appending a retroactive one.
     boundaries =
-      case List.last(continuation.boundaries) do
+      case Enum.at(continuation.boundaries, -1) do
         %{transcript_id: previous} when turn_id <= previous ->
           continuation.boundaries
 
@@ -744,7 +744,7 @@ defmodule MingaAgent.Session.Continuation do
       revision = continuation.revision + 1
 
       boundaries =
-        case {messages, List.last(continuation.boundaries)} do
+        case {messages, Enum.at(continuation.boundaries, -1)} do
           {[_ | _], %{transcript_id: transcript_id}} ->
             [
               %{
@@ -898,18 +898,22 @@ defmodule MingaAgent.Session.Continuation do
   defp validate_epoch_references(prefixes, boundaries, branches, checkpoint, request) do
     roots = [prefixes.selected | prefix_roots(boundaries, branches, checkpoint, request)]
 
-    with true <-
-           Enum.all?(roots, &PrefixStore.known?(prefixes, &1)) or {:error, :dangling_prefix_epoch},
-         true <-
-           (epoch_matches?(prefixes.selected, checkpoint) and
-              epoch_matches?(prefixes.selected, request) and
-              epoch_matches?(prefixes.selected, List.last(boundaries))) or
-             {:error, :inconsistent_prefix_epoch},
-         true <-
-           Enum.all?(branches, fn {_name, snapshot} ->
-             epoch_matches?(epoch_reference(snapshot), List.last(snapshot.boundaries))
-           end) or {:error, :inconsistent_prefix_epoch} do
-      {:ok, PrefixStore.retain(prefixes, roots)}
+    cond do
+      not Enum.all?(roots, &PrefixStore.known?(prefixes, &1)) ->
+        {:error, :dangling_prefix_epoch}
+
+      not (epoch_matches?(prefixes.selected, checkpoint) and
+             epoch_matches?(prefixes.selected, request) and
+               epoch_matches?(prefixes.selected, Enum.at(boundaries, -1))) ->
+        {:error, :inconsistent_prefix_epoch}
+
+      not Enum.all?(branches, fn {_name, snapshot} ->
+        epoch_matches?(epoch_reference(snapshot), Enum.at(snapshot.boundaries, -1))
+      end) ->
+        {:error, :inconsistent_prefix_epoch}
+
+      true ->
+        {:ok, PrefixStore.retain(prefixes, roots)}
     end
   end
 

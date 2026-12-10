@@ -227,7 +227,9 @@ defmodule MingaEditor.Commands.Help do
   defp leader_sections(state) do
     group_prefixes = Defaults.group_prefixes()
     match_prefixes = Enum.sort_by(group_prefixes, fn {keys, _label} -> -length(keys) end)
-    labels = Enum.map(group_prefixes, fn {_keys, label} -> label end) ++ ["Ungrouped"]
+
+    labels =
+      List.insert_at(Enum.map(group_prefixes, fn {_keys, label} -> label end), -1, "Ungrouped")
 
     state
     |> leader_rows(match_prefixes)
@@ -254,7 +256,7 @@ defmodule MingaEditor.Commands.Help do
       |> ordered_normal_sections()
 
     text_objects = format_section("Text objects", text_object_rows())
-    sections ++ [text_objects]
+    List.insert_at(sections, -1, text_objects)
   end
 
   @spec leader_rows(state(), [group_prefix()]) :: [{String.t(), binding_row()}]

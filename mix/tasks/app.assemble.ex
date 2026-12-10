@@ -221,12 +221,14 @@ defmodule Mix.Tasks.App.Assemble do
     # The app pre-build phase only consumes the validated Swift outputs in this
     # mode. A second Mix invocation would also share MIX_BUILD_PATH and its
     # dependency compilation with the BEAM branch.
-    build_args = assembly_xcode_build_args() ++ ["MINGA_APP_PROTOCOL_PREGENERATED=1"]
+    build_args =
+      List.insert_at(assembly_xcode_build_args(), -1, "MINGA_APP_PROTOCOL_PREGENERATED=1")
+
     settings = verified_release_build_settings!(build_args)
 
     Mix.shell().info("Building Xcode project (Release configuration)...")
 
-    case System.cmd("xcodebuild", build_args ++ ["build"], stderr_to_stdout: true) do
+    case System.cmd("xcodebuild", List.insert_at(build_args, -1, "build"), stderr_to_stdout: true) do
       {_output, 0} ->
         :ok
 
@@ -364,7 +366,9 @@ defmodule Mix.Tasks.App.Assemble do
   @spec find_xcode_app_bundle([String.t()]) :: String.t() | nil
   defp find_xcode_app_bundle(build_args) do
     with {output, 0} <-
-           System.cmd("xcodebuild", build_args ++ ["-showBuildSettings"], stderr_to_stdout: true),
+           System.cmd("xcodebuild", List.insert_at(build_args, -1, "-showBuildSettings"),
+             stderr_to_stdout: true
+           ),
          {:ok, path} <- resolve_app_path(output) do
       path
     else

@@ -78,7 +78,7 @@ defmodule MingaEditor.State.Pins do
     cond do
       path in paths -> {:unpinned, %{pins | paths: List.delete(paths, path)}}
       length(paths) >= @max -> {:full, pins}
-      true -> {:pinned, length(paths) + 1, %{pins | paths: paths ++ [path]}}
+      true -> {:pinned, length(paths) + 1, %{pins | paths: List.insert_at(paths, -1, path)}}
     end
   end
 

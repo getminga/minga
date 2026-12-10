@@ -502,7 +502,7 @@ defmodule Minga.Test.KeyGrammar do
   @spec walk(Minga.Keymap.Bindings.node_t(), [key()]) :: [{[key()], term()}]
   defp walk(%{children: children}, path) do
     Enum.flat_map(children, fn {key, node} ->
-      keys = path ++ [key]
+      keys = List.insert_at(path, -1, key)
       own = if node.command, do: [{keys, node.command}], else: []
       own ++ walk(node, keys)
     end)

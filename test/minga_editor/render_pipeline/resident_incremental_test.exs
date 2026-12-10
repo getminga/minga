@@ -2008,7 +2008,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
 
       # One lens is added: its row only.
       before = fresh_resident_frame(state.editor).rows
-      added = changed ++ [{:below, 200, "new lens"}]
+      added = List.insert_at(changed, -1, {:below, 200, "new lens"})
 
       {{model, state}, hydrations} =
         count_full_hydrations(fn ->

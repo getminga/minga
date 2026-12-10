@@ -94,7 +94,7 @@ defmodule MingaEditor.FileTree.Rows do
   @spec naming_indent(FileTree.entry() | nil, String.t()) :: {non_neg_integer(), [boolean()]}
   defp naming_indent(%{path: parent, depth: depth, guides: guides, last_child?: last?}, parent)
        when depth < 255 do
-    {depth + 1, guides ++ [not last?]}
+    {depth + 1, List.insert_at(guides, -1, not last?)}
   end
 
   # At maximum wire depth the temporary field uses the parent's indentation.

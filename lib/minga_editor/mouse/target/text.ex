@@ -4,7 +4,7 @@ defmodule MingaEditor.Mouse.Target.Text do
   alias MingaEditor.Window
 
   @enforce_keys [:window_id, :buffer, :source_version, :line, :byte]
-  defstruct @enforce_keys ++ [painted_source?: false]
+  defstruct List.insert_at(@enforce_keys, -1, {:painted_source?, false})
 
   @type position :: {line :: non_neg_integer(), byte :: non_neg_integer()}
   @type t :: %__MODULE__{

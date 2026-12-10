@@ -755,7 +755,7 @@ defmodule Minga.Buffer.Lines do
 
     case :binary.matches(text, "\n", scope: {start, stop - start}) do
       [] -> last_line_start(text, start)
-      matches -> elem(List.last(matches), 0) + 1
+      matches -> elem(Enum.at(matches, -1), 0) + 1
     end
   end
 end

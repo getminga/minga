@@ -88,7 +88,7 @@ defmodule MingaEditor.Extension.GitStatusTest do
       )
 
     assert {:error, :not_extension_callback} = GitStatus.register()
-    assert GitStatus.toggle(state) == state
+    assert SidebarWorkflow.toggle_git_status(state) == state
 
     assert :ok = Contributions.prepare_runtime(ctx.name, ctx.artifact, ctx.config, [])
 
@@ -96,8 +96,8 @@ defmodule MingaEditor.Extension.GitStatusTest do
              Sidebar.get(ctx.table, "git_status")
 
     assert source == ctx.source
-    assert GitStatus.toggle(state) == state
-    assert {unavailable, :repo_unavailable} = GitStatus.prepare_commit(state)
+    assert SidebarWorkflow.toggle_git_status(state) == state
+    assert {unavailable, :repo_unavailable} = SidebarWorkflow.prepare_git_commit(state)
     assert NoticeWorkflow.message(unavailable) == "Git Status is not available"
 
     assert {:error, {:duplicate_sidebar_id, "git_status", ^source}} =
@@ -108,14 +108,14 @@ defmodule MingaEditor.Extension.GitStatusTest do
     assert :ok = CodeLease.activate_source(ctx.source, [StatusProvider])
     :ok = Project.close()
 
-    assert {shown, :not_git} = GitStatus.prepare_commit(state)
+    assert {shown, :not_git} = SidebarWorkflow.prepare_git_commit(state)
     assert %Panel{id: id, repo_state: :not_a_repo} = SidebarWorkflow.git_status_panel(shown)
     assert id > 0
     assert SidebarWorkflow.active_id(shown) == "git_status"
     assert %{source: ^source, visible?: true} = Sidebar.get(ctx.table, "git_status")
 
     assert {:ok, token} = CodeLease.quiesce_source(source)
-    assert GitStatus.toggle(shown) == shown
+    assert SidebarWorkflow.toggle_git_status(shown) == shown
     assert {:ok, ^shown} = SourceFinalizer.finalize(shown, {:extension, :other_provider})
     assert {:ok, closed} = SourceFinalizer.finalize(shown, source)
     assert SidebarWorkflow.git_status_panel(closed) == nil
@@ -125,17 +125,17 @@ defmodule MingaEditor.Extension.GitStatusTest do
     assert :ok = CodeLease.complete_unload(token)
     assert :ok = Contributions.cleanup(ctx.name, ctx.opts)
     assert Sidebar.get(ctx.table, "git_status") == nil
-    assert GitStatus.toggle(closed) == closed
+    assert SidebarWorkflow.toggle_git_status(closed) == closed
 
     assert :ok = Contributions.prepare_runtime(ctx.name, ctx.artifact, ctx.config, [])
     assert :ok = CodeLease.activate_source(ctx.source, [StatusProvider])
-    reopened = GitStatus.toggle(closed)
+    reopened = SidebarWorkflow.toggle_git_status(closed)
 
     assert %Panel{id: reopened_id, repo_state: :not_a_repo} =
              SidebarWorkflow.git_status_panel(reopened)
 
     assert reopened_id > 0 and reopened_id != id
-    reclosed = GitStatus.toggle(reopened)
+    reclosed = SidebarWorkflow.toggle_git_status(reopened)
     assert SidebarWorkflow.git_status_panel(reclosed) == nil
     assert %{source: ^source, visible?: false} = Sidebar.get(ctx.table, "git_status")
   end
@@ -150,7 +150,7 @@ defmodule MingaEditor.Extension.GitStatusTest do
     tree = FileTree.set_project_root(state.workspace.file_tree, ctx.tmp_dir)
     state = %{state | workspace: SessionState.set_file_tree(state.workspace, tree)}
 
-    assert {unavailable, :repo_unavailable} = GitStatus.prepare_commit(state)
+    assert {unavailable, :repo_unavailable} = SidebarWorkflow.prepare_git_commit(state)
     assert NoticeWorkflow.message(unavailable) == "Git.Repo not available"
     assert SidebarWorkflow.git_status_panel(unavailable) == nil
   end
@@ -179,7 +179,7 @@ defmodule MingaEditor.Extension.GitStatusTest do
     state = TestHelpers.base_state(sidebar_registry: ctx.table)
     tree = FileTree.set_project_root(state.workspace.file_tree, nested_project)
     state = %{state | workspace: SessionState.set_file_tree(state.workspace, tree)}
-    opened = GitStatus.toggle(state)
+    opened = SidebarWorkflow.toggle_git_status(state)
 
     assert %Panel{git_root: ^repo_root, entry_base_path: ^nested_project} =
              SidebarWorkflow.git_status_panel(opened)
@@ -188,7 +188,7 @@ defmodule MingaEditor.Extension.GitStatusTest do
     other_sidebar = SidebarWorkflow.open_observatory(opened, nil)
 
     assert {focused, {:ok, ^repo_root, "previous commit"}} =
-             GitStatus.prepare_commit(other_sidebar)
+             SidebarWorkflow.prepare_git_commit(other_sidebar)
 
     assert SidebarWorkflow.active_id(focused) == "git_status"
   end
@@ -214,7 +214,7 @@ defmodule MingaEditor.Extension.GitStatusTest do
     :ok = Buffer.open(state.workspace.buffers.active, file_path)
     git_root = ctx.tmp_dir
 
-    opened = GitStatus.toggle(state)
+    opened = SidebarWorkflow.toggle_git_status(state)
 
     assert %Panel{git_root: ^git_root, repo_state: :normal, entries: [^entry]} =
              SidebarWorkflow.git_status_panel(opened)
@@ -244,7 +244,7 @@ defmodule MingaEditor.Extension.GitStatusTest do
 
     state = TestHelpers.base_state(sidebar_registry: ctx.table)
     :ok = Buffer.open(state.workspace.buffers.active, file_path)
-    opened = GitStatus.toggle(state)
+    opened = SidebarWorkflow.toggle_git_status(state)
     assert %Panel{repo_state: :normal, entries: []} = SidebarWorkflow.git_status_panel(opened)
 
     down = MingaEditor.Input.Router.route_key(opened, ?j, 0)

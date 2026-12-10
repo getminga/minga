@@ -426,7 +426,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
               max_runs: 60
             ) do
         # The document has at least one line; rows before it are a leading run of line 0's group.
-        initial = if Enum.sum(initial) == 0, do: initial ++ [1], else: initial
+        initial = if Enum.sum(initial) == 0, do: List.insert_at(initial, -1, 1), else: initial
         ids = Stream.iterate(0, &(&1 + 1))
         entries = Enum.zip_with(initial, Enum.take(ids, length(initial)), &weighted_entry(&2, &1))
         store = ResidentStore.from_entries(entries)

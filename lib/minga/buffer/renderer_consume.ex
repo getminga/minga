@@ -45,7 +45,7 @@ defmodule Minga.Buffer.RendererConsume do
     :review_damage,
     :review_observation
   ]
-  defstruct @enforce_keys ++ [review_unit_tasks: :retain]
+  defstruct List.insert_at(@enforce_keys, -1, {:review_unit_tasks, :retain})
 
   @type t :: %__MODULE__{
           version: non_neg_integer(),

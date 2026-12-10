@@ -361,7 +361,7 @@ defmodule MingaAgent.Credentials do
         }
       end
 
-    standard ++ [oauth_status]
+    List.insert_at(standard, -1, oauth_status)
   end
 
   @doc """

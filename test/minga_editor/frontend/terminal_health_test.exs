@@ -119,7 +119,7 @@ defmodule MingaEditor.Frontend.TerminalHealthTest do
     assert text =~
              ~r/Curly and dotted underlines\s+detected\s+a terminal known to have it  \(your config says off: not applied\)/
 
-    assert length(Regex.scan(~r/not applied\)/, text)) == 1
+    assert Enum.count(Regex.scan(~r/not applied\)/, text)) == 1
     assert text =~ "Set in your config, not applied: styled_underlines off."
     assert text =~ "Restart Minga to apply it."
     assert text =~ "MINGA_TERMINAL_FEATURES=styled_underlines=off"

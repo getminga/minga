@@ -358,7 +358,7 @@ defmodule MingaAgent.Session.PortableHistory do
       {before, [compaction | rest]} ->
         with {:ok, before, _counts} <- convert(before, file_policy),
              {:ok, rest, _counts} <- convert(rest, file_policy),
-             do: {:ok, before ++ [compaction | rest]}
+             do: {:ok, List.insert_at(before, -1, compaction) ++ rest}
     end
   end
 

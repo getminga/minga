@@ -689,7 +689,7 @@ defmodule Minga.Diagnostics do
 
   defp find_prev([first | _] = sorted_diags, current_line)
        when first.range.start_line >= current_line,
-       do: List.last(sorted_diags)
+       do: Enum.at(sorted_diags, -1)
 
   defp find_prev([first | rest], current_line), do: last_before_line(rest, current_line, first)
 

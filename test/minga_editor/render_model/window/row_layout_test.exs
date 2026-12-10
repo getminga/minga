@@ -566,7 +566,7 @@ defmodule MingaEditor.RenderModel.Window.RowLayoutTest do
         Enum.flat_map(0..11, fn line ->
           {leading, _head, below, next} = wire_texts(RowLayout.store_wire_group(layout, line))
           next_above = if next, do: elem(next, 1), else: []
-          leading ++ [line] ++ below ++ next_above
+          List.insert_at(leading, -1, line) ++ below ++ next_above
         end)
 
       assert length(rows) == RowLayout.store_rows(layout)

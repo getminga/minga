@@ -41,7 +41,7 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacity do
         }
 
   @enforce_keys [:limits, :input, :output_cap, :decision]
-  defstruct @enforce_keys ++ [observed_context: nil]
+  defstruct List.insert_at(@enforce_keys, -1, {:observed_context, nil})
 
   @typedoc "The estimated smallest request behind an item refusal: everything outside the conversation plus its largest message."
   @type item_overflow :: %{

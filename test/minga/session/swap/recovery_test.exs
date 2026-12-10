@@ -557,24 +557,29 @@ defmodule Minga.Session.Swap.RecoveryTest do
     end
 
     test "a project scope returns only that project's swaps and leaves the others on disk", ctx do
-      opts = scan_opts(ctx.swap_dir) ++ [scope: {:project, ctx.alpha.root}]
+      opts = List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, ctx.alpha.root}})
 
       assert [%{path: path}] = Recovery.scan(opts)
       assert path == ctx.alpha.file
 
       # Project beta's text was not recovered into alpha, and it is still waiting.
       assert [%{path: beta_path}] =
-               Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:project, ctx.beta.root}])
+               Recovery.scan(
+                 List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, ctx.beta.root}})
+               )
 
       assert beta_path == ctx.beta.file
     end
 
     test "a file scope returns the swap of that one file", ctx do
-      opts = scan_opts(ctx.swap_dir) ++ [scope: {:file, ctx.beta.file}]
+      opts = List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:file, ctx.beta.file}})
 
       assert [%{path: path}] = Recovery.scan(opts)
       assert path == ctx.beta.file
-      assert Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:file, "/no/such/file.ex"}]) == []
+
+      assert Recovery.scan(
+               List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:file, "/no/such/file.ex"}})
+             ) == []
     end
 
     test "a project opened through a symlink finds the swaps of its files", ctx do
@@ -582,7 +587,9 @@ defmodule Minga.Session.Swap.RecoveryTest do
       File.ln_s!(ctx.alpha.root, link)
 
       assert [%{path: path}] =
-               Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:project, link}])
+               Recovery.scan(
+                 List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, link}})
+               )
 
       assert path == ctx.alpha.file
     end
@@ -593,14 +600,20 @@ defmodule Minga.Session.Swap.RecoveryTest do
       unparseable = Path.join(ctx.swap_dir, "unparseable.swap")
       File.write!(unparseable, "garbage")
 
-      beta = Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:project, ctx.beta.root}])
+      beta =
+        Recovery.scan(
+          List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, ctx.beta.root}})
+        )
 
       assert Enum.map(beta, & &1.path) == [ctx.beta.file]
       assert File.exists?(alpha_swap)
       assert File.exists?(unparseable)
 
       # Opening alpha itself returns the text of the missing file for recovery.
-      alpha = Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:project, ctx.alpha.root}])
+      alpha =
+        Recovery.scan(
+          List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, ctx.alpha.root}})
+        )
 
       assert alpha |> Enum.map(& &1.path) |> Enum.sort() == Enum.sort([ctx.alpha.file, missing])
       assert File.exists?(alpha_swap)
@@ -614,7 +627,7 @@ defmodule Minga.Session.Swap.RecoveryTest do
       write_swap_file(ctx.swap_dir, missing, "unsaved text")
 
       paths =
-        (scan_opts(ctx.swap_dir) ++ [scope: {:project, ctx.alpha.root}])
+        List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:project, ctx.alpha.root}})
         |> Recovery.scan()
         |> Enum.map(& &1.path)
 
@@ -622,24 +635,33 @@ defmodule Minga.Session.Swap.RecoveryTest do
     end
 
     test "a files scope returns the swaps of the named files", ctx do
-      opts = scan_opts(ctx.swap_dir) ++ [scope: {:files, [ctx.beta.file, "/no/such/file.ex"]}]
+      opts =
+        List.insert_at(
+          scan_opts(ctx.swap_dir),
+          -1,
+          {:scope, {:files, [ctx.beta.file, "/no/such/file.ex"]}}
+        )
 
       assert [%{path: path}] = Recovery.scan(opts)
       assert path == ctx.beta.file
-      assert Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:files, []}]) == []
+
+      assert Recovery.scan(List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:files, []}})) ==
+               []
     end
 
     test "an any scope returns what one of its scopes returns", ctx do
       scope = {:any, [{:project, ctx.alpha.root}, {:files, [ctx.beta.file]}]}
 
       paths =
-        (scan_opts(ctx.swap_dir) ++ [scope: scope])
+        List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, scope})
         |> Recovery.scan()
         |> Enum.map(& &1.path)
         |> Enum.sort()
 
       assert paths == Enum.sort([ctx.alpha.file, ctx.beta.file])
-      assert Recovery.scan(scan_opts(ctx.swap_dir) ++ [scope: {:any, []}]) == []
+
+      assert Recovery.scan(List.insert_at(scan_opts(ctx.swap_dir), -1, {:scope, {:any, []}})) ==
+               []
     end
 
     test "the default scope returns every recoverable swap", ctx do
@@ -781,13 +803,17 @@ defmodule Minga.Session.Swap.RecoveryTest do
       {:ok, nested_root} = Minga.Project.Root.canonical_path(nested)
 
       # Only the outer project is known: the nested file belongs to it, as a scan scoped to the outer root finds it.
-      assert Recovery.recoverable_projects(scan_opts(swap_dir) ++ [roots: [outer]]) == [
+      assert Recovery.recoverable_projects(
+               List.insert_at(scan_opts(swap_dir), -1, {:roots, [outer]})
+             ) == [
                %{root: outer_root, files: 2},
                %{root: nil, files: 1}
              ]
 
       # Both are known: the nested file counts under the deepest root that contains it.
-      assert Recovery.recoverable_projects(scan_opts(swap_dir) ++ [roots: [outer, nested]]) == [
+      assert Recovery.recoverable_projects(
+               List.insert_at(scan_opts(swap_dir), -1, {:roots, [outer, nested]})
+             ) == [
                %{root: outer_root, files: 1},
                %{root: nested_root, files: 1},
                %{root: nil, files: 1}
@@ -810,7 +836,7 @@ defmodule Minga.Session.Swap.RecoveryTest do
         end
 
       {:ok, other_root} = Minga.Project.Root.canonical_path(other)
-      opts = scan_opts(swap_dir) ++ [outside: {:project, opened}]
+      opts = List.insert_at(scan_opts(swap_dir), -1, {:outside, {:project, opened}})
 
       assert Recovery.recoverable_projects(opts) == [%{root: other_root, files: 1}]
     end

@@ -55,7 +55,7 @@ defmodule MingaAgent.Session.PortableHistoryTest do
     assert tool.tool_call_id == call.id
     assert tool.content == [ContentPart.text("denied")]
     assert tool.metadata == Map.delete(tool_metadata, :response_id)
-    assert answer == List.last(messages)
+    assert answer == Enum.at(messages, -1)
     assert counts == %{0 => 0, 1 => 1, 2 => 2, 3 => 2, 4 => 3, 5 => 4, 6 => 5}
   end
 
@@ -324,7 +324,10 @@ defmodule MingaAgent.Session.PortableHistoryTest do
 
       # Once a new prompt follows the finished loop, thinking is allowed again.
       assert PortableHistory.thinking_continuable?(
-               PortableHistory.for_model(history ++ [Context.user("next")], ctx.anthropic)
+               PortableHistory.for_model(
+                 List.insert_at(history, -1, Context.user("next")),
+                 ctx.anthropic
+               )
              )
     end
   end

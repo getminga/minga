@@ -291,11 +291,11 @@ defmodule MingaEditor.FoldedResidenceTest do
 
       send_keys_sync(ctx, "zM")
       assert frontend_window(ctx).sequential_rows
-      assert length(frontend_window(ctx).rows) == 200
+      assert Enum.count(frontend_window(ctx).rows) == 200
       assert screen_rows(ctx) == before
 
       send_keys_sync(ctx, "zR")
-      assert length(frontend_window(ctx).rows) == 200
+      assert Enum.count(frontend_window(ctx).rows) == 200
       assert screen_rows(ctx) == before
     end
 
@@ -311,7 +311,7 @@ defmodule MingaEditor.FoldedResidenceTest do
       window = Windows.active_struct(editor_state(ctx).workspace.windows)
       send_gui_action(ctx, {:fold_toggle_at_line, window.id, window.accessibility_generation, 10})
 
-      assert length(frontend_window(ctx).rows) == 200
+      assert Enum.count(frontend_window(ctx).rows) == 200
       assert screen_rows(ctx) == before
       assert buffer_cursor(ctx) == {0, 0}
     end

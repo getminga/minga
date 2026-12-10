@@ -337,7 +337,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {state, review, window, _} = open_review(state)
     old_reject = semantic_target(state, :task_review_reject)
     {model, _} = TaskReviewWorkflow.focused(state)
-    {last, _, {2, 0}, _, _} = List.last(model.pending)
+    {last, _, {2, 0}, _, _} = Enum.at(model.pending, -1)
     {^window, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
 
     target =
@@ -408,7 +408,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {initial, _} = TaskReviewWorkflow.focused(state)
     assert {first, _, {0, 0}, _, _} = TaskReview.selected(initial)
     {^id, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
-    {last, _, {2, 0}, _, _} = List.last(initial.pending)
+    {last, _, {2, 0}, _, _} = Enum.at(initial.pending, -1)
     line = Map.fetch!(view.changes, last)
 
     target =

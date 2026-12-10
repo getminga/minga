@@ -657,7 +657,7 @@ defmodule MingaAgent.SessionApprovalTest do
               Session.messages(session),
             do: result
 
-      assert length(results) == 2
+      assert Enum.count(results) == 2
       assert Enum.all?(results, &String.contains?(&1, "file contents"))
     end
 
@@ -845,7 +845,7 @@ defmodule MingaAgent.SessionApprovalTest do
     outcome =
       MingaAgent.Session.Outcome.new(
         request,
-        request.messages ++ [ReqLLM.Context.assistant("finished")]
+        List.insert_at(request.messages, -1, ReqLLM.Context.assistant("finished"))
       )
 
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})

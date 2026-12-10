@@ -545,7 +545,7 @@ defmodule MingaEditor.Agent.EventRoutingTest do
                String.duplicate("x", 100) <> "hello world"
 
       timeline = state.workspace.agent_ui.edit_timeline
-      assert length(EditTimeline.file_summaries(timeline)) == 100
+      assert Enum.count(EditTimeline.file_summaries(timeline)) == 100
 
       for index <- 1..100 do
         path = "/tmp/agent-burst-#{index}.ex"

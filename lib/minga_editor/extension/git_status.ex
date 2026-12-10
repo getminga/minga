@@ -7,7 +7,6 @@ defmodule MingaEditor.Extension.GitStatus do
   """
 
   alias Minga.Extension.InvocationContext
-  alias MingaEditor.Extension.EditorAPI
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
 
@@ -26,17 +25,4 @@ defmodule MingaEditor.Extension.GitStatus do
         {:error, :not_extension_callback}
     end
   end
-
-  @doc "Opens, focuses, or closes Git Status. Does nothing when the surface is unavailable."
-  @spec toggle(EditorAPI.state()) :: EditorAPI.state()
-  defdelegate toggle(state), to: SidebarWorkflow, as: :toggle_git_status
-
-  @doc """
-  Shows Git Status and returns the exact displayed repository and last commit message.
-
-  Returns `:not_git` outside a repository, or `:repo_unavailable` with a
-  notice in the returned state when Git Status cannot provide a commit target.
-  """
-  @spec prepare_commit(EditorAPI.state()) :: {EditorAPI.state(), commit_target()}
-  defdelegate prepare_commit(state), to: SidebarWorkflow, as: :prepare_git_commit
 end

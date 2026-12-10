@@ -404,7 +404,7 @@ defmodule MingaEditor.Agent.PendingQuestion do
     {before, _after_cursor} = String.split_at(draft.text, draft.cursor)
     prefix_lines = String.split(before, "\n")
     row = length(prefix_lines) - 1
-    col = String.length(List.last(prefix_lines))
+    col = String.length(Enum.at(prefix_lines, -1))
     lines = String.split(draft.text, "\n")
     target = row + delta
 

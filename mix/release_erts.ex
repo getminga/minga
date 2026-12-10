@@ -21,9 +21,13 @@ defmodule Minga.ReleaseERTS do
 
   The path and its sibling OTP libraries exist only for the duration of the callback.
   """
-  @spec with_verified_runtime((Path.t() -> result)) :: result when result: var
-  def with_verified_runtime(fun) when is_function(fun, 1) do
-    {receipt, archive} = qualified_receipt!()
+  @spec with_verified_runtime((Path.t() -> result), keyword()) :: result when result: var
+  def with_verified_runtime(fun, opts \\ []) when is_function(fun, 1) and is_list(opts) do
+    {receipt, archive} =
+      qualified_receipt!(
+        Keyword.get_lazy(opts, :receipt, fn -> System.get_env("MINGA_RELEASE_ERTS_RECEIPT") end)
+      )
+
     parent = fresh_parent!()
 
     try do
@@ -76,9 +80,8 @@ defmodule Minga.ReleaseERTS do
     {os, arch}
   end
 
-  defp qualified_receipt! do
+  defp qualified_receipt!(path) do
     {os, arch} = native_target!()
-    path = System.get_env("MINGA_RELEASE_ERTS_RECEIPT")
 
     ensure!(
       is_binary(path) and path != "" and Path.type(path) == :absolute,

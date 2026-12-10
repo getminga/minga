@@ -11,7 +11,13 @@ defmodule Minga.LoggerHandler.StderrRedirectTest do
     id = System.unique_integer([:positive])
     device_name = :"stderr_redirect_test_device_#{id}"
     {:ok, original} = StringIO.open("")
+
+    # Each test registers a device name of its own; the VM's name registry is the device under test.
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     Process.register(original, device_name)
+
+    # Each test registers a device name of its own; the VM's name registry is the device under test.
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     on_exit(fn -> :persistent_term.erase({StderrRedirect, device_name}) end)
 
     %{

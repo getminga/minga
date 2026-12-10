@@ -36,6 +36,8 @@ defmodule MingaAgent.SessionStartOffPathTest do
 
   describe "session start" do
     setup do
+      # The hook is a module callback with no per-test handle, so the test uses a registered name.
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
       Process.register(self(), :session_start_off_path_test)
       previous = Options.get(:agent_hooks)
 

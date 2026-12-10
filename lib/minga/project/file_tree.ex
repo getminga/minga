@@ -739,7 +739,15 @@ defmodule Minga.Project.FileTree do
 
     entries =
       if descend?(child, tree),
-        do: layout_dir(full, depth + 1, guides ++ [not last?], tree, context, entries),
+        do:
+          layout_dir(
+            full,
+            depth + 1,
+            List.insert_at(guides, -1, not last?),
+            tree,
+            context,
+            entries
+          ),
         else: entries
 
     layout_siblings(rest, depth, guides, tree, context, entries)

@@ -675,7 +675,7 @@ defmodule Minga.LSP.ClientTest do
         canceled = Client.request(client, "mock/stall", %{})
 
         assert %{"method" => "mock/stall", "id" => canceled_id} =
-                 List.last(transcript(client)["events"])
+                 Enum.at(transcript(client)["events"], -1)
 
         if cancel_before_submission?, do: assert(:ok = Client.cancel_request(client, canceled))
 
@@ -683,7 +683,7 @@ defmodule Minga.LSP.ClientTest do
         assert canceled != completed
 
         assert %{"method" => "mock/stall", "id" => completed_id} =
-                 List.last(transcript(client)["events"])
+                 Enum.at(transcript(client)["events"], -1)
 
         assert {:ok, nil} =
                  Client.request_sync(client, "mock/finish", %{"requestId" => completed_id})

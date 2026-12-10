@@ -67,7 +67,7 @@ defmodule Minga.Docs.AgentsMdTest do
       |> Enum.filter(fn {check, params} ->
         params != false and String.starts_with?(Atom.to_string(check), "Elixir.Minga.Credo.")
       end)
-      |> Enum.map(fn {check, _params} -> {List.last(Module.split(check)), check.id()} end)
+      |> Enum.map(fn {check, _params} -> {Enum.at(Module.split(check), -1), check.id()} end)
 
     documented =
       ~r/^\| `([A-Za-z]+Check)` \| (EX\d+) \|/m

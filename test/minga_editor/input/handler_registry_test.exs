@@ -57,7 +57,7 @@ defmodule MingaEditor.Input.HandlerRegistryTest do
 
       snapshot = HandlerRegistry.snapshot_on(registry)
       c_entries = Enum.filter(snapshot, fn {mod, _} -> mod == FakeHandlerC end)
-      assert length(c_entries) == 2
+      assert Enum.count(c_entries) == 2
     end
   end
 
