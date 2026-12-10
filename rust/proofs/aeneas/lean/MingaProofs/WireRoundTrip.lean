@@ -1,5 +1,6 @@
 module
 public import MingaProofs.WireDecode
+public import MingaProofs.WireWriters
 public meta import MingaProofs.Total
 public meta import Lean
 @[expose] public section
@@ -12,7 +13,9 @@ set_option linter.unreachableTactic false
 
 For each generated encoder `encode_x` that has a decoder `decode_x`, `encode_x.wrote` says: if the encoder returns `Ok`, then the bytes it appended, wherever they sit in a slice and whatever follows them, are read by `decode_x` as the value the encoder was given, and the decoder stops just past them.
 
-The theorems are built from the bottom. The integer, string and count writers are proved against their readers by hand. Each closed enum's `to_wire` is proved against its reader by cases. Every counted array is shown to be one general array writer and reader, which are proved once. A structure's encoder is then stepped through, collecting what each writer it calls wrote, and its decoder is run over those bytes one reader at a time; `prove_round_trips` does that for every encoder, callee first, and fails naming any pair it cannot prove that is not on its list of known exceptions.
+The theorems are built from the bottom. The integer, string and count writers are proved against their readers by hand. Each closed enum's `to_wire` is proved against its reader by cases. Every counted array is shown to be one general array writer and reader, which are proved once. A structure's encoder is then stepped through, collecting what each writer it calls wrote, and its decoder is run over those bytes one reader at a time; `prove_round_trips` does that for every encoder, callee first, and fails naming any pair it cannot prove; its list of exceptions is empty. The three sectioned messages, whose encoders overwrite bytes they wrote earlier, are proved at the end of the file by `prove_sectioned_round_trips`.
+
+A message with a field that is written only when an earlier field says so does not round-trip for every value: the decoder gives the unwritten field its default. Its theorem is for the values the decoder can return, `Produced decode_x value`, and so is the theorem of anything that holds one.
 
 An encoder's theorem is about the runs that return: in the model a vector cannot grow past `usize::MAX` bytes, where Rust would abort on allocation failure, so an encoder that runs out of room has no result to speak about. `WireWriters.lean` proves the byte writers do return while their bytes fit. -/
 
@@ -1364,6 +1367,8 @@ elab "prove_round_trips" " except " known:ident* : command => do
     else if last.startsWith "encode_" then
       let dec := `minga_wire.generated.decode ++ Name.mkSimple ("decode_" ++ (last.drop 7).toString)
       unless env.contains dec do continue
+      -- A sectioned message patches its count and lengths in place; `prove_sectioned_round_trips` proves those.
+      if env.contains (dec.appendAfter "_section") then continue
       let d := mkIdent (`_root_ ++ dec)
       cmds := #[
         ← `(command|
@@ -1446,10 +1451,709 @@ elab "prove_round_trips" " except " known:ident* : command => do
   logInfo m!"round trips proved for {proved} encoders and array writers; for values a decoder can return only: {conditional.map short}; not proved, as listed: {failed.map short}"
 
 prove_enum_round_trips
-/- What is left out, and why (`rust/proofs/README.md` says the same):
-- `encode_gui_gutter`, `encode_gui_picker`, `encode_gui_surface_layout` are sectioned. Their encoders push a placeholder count and placeholder section lengths and overwrite them once the sections are written, so what they append is not the concatenation of what each writer appended, which is all `Wrote` can say.
-- `encode_gutter_entry` is proved only for values its decoder can return, and `encode_picker_item` is not proved; both sit inside counted arrays, and the array theorem asks for an element round trip with no hypothesis on the element. So their arrays and the section bodies made of them are left out with the sectioned messages that hold them.
-- `write_array_u8_u16` writes plain `u16` elements, not a structure with an encoder; only `encode_gui_gutter` uses it. -/
-prove_round_trips except encode_gui_gutter encode_gui_picker encode_gui_surface_layout
+prove_round_trips except
+
+/-! ## Sectioned messages
+
+`gui_gutter`, `gui_picker` and `gui_surface_layout` are a section count and then sections of `id`, body length, body, each section optional. Their encoders do not only append: they push a placeholder count and placeholder lengths and overwrite them once the bytes after them are written (`patch_len16`, `patch_len32`, and an indexed store for the count). So this part says what the bytes are after the overwrite. `patch_len*.patched` gives the bytes of a slice after a length is patched in, `writeSection*.wrote` turns that into "one section whose body the body decoder reads", `next_section.reads*` and a lemma per section show the section decoder reads such a section into its field, and `LoopRuns` adds the sections up through the decoder's loop. `prove_sectioned_round_trips` states and proves all of it for each sectioned message. -/
+
+theorem codec.Cursor.Starts.length {c : codec.Cursor} {l : List U8} (h : c.Starts l) :
+    c.bytes.length = c.pos.val + l.length := by
+  obtain ⟨h1, h2⟩ := h
+  have := congrArg List.length h2
+  simp at this
+  scalar_tac
+
+/-- A cursor that starts with nothing is at its end. -/
+theorem codec.Cursor.Starts.at_end {c : codec.Cursor} (h : c.Starts []) : c.pos.val = c.bytes.length := by
+  have := h.length
+  simp at this
+  scalar_tac
+
+/-- A cursor cut off just past `bs` starts with `bs` and nothing else. -/
+theorem codec.Cursor.Starts.window {c w : codec.Cursor} {bs tail : List U8} (h : c.Starts (bs ++ tail))
+    (hp : w.pos = c.pos) (hb : w.bytes.val = c.bytes.val.take (c.pos.val + bs.length)) : w.Starts bs := by
+  have hl := h.length
+  obtain ⟨h1, h2⟩ := h
+  constructor
+  · simp [Slice.length, hb, hp] at hl ⊢
+    scalar_tac
+  · rw [hb, hp, List.drop_take, h2]
+    simp
+
+/-- The same bytes, `bs` further on. -/
+theorem codec.Cursor.Starts.advance {c c' : codec.Cursor} {bs tail : List U8} (h : c.Starts (bs ++ tail))
+    (hb : c'.bytes = c.bytes) (hp : c'.pos.val = c.pos.val + bs.length) : c'.Starts tail := by
+  have hl := h.length
+  obtain ⟨h1, h2⟩ := h
+  constructor
+  · simp [hb, hp] at hl ⊢
+    scalar_tac
+  · rw [hb, hp, ← List.drop_drop, h2]
+    simp
+
+/-- What `next_section` does at a section with a two-byte length: it hands back the id and a cursor over exactly the body, and moves past the body. -/
+theorem framing.next_section.reads16 (id : U8) (n : U16) (hi lo : U8) (hhi : hi.bv = (n.bv >>> 8).setWidth 8)
+    (hlo : lo.bv = n.bv.setWidth 8) (bs tail : List U8) (hn : n.val = bs.length) (c : codec.Cursor)
+    (hc : c.Starts (id :: hi :: lo :: (bs ++ tail))) :
+    ∃ w c', framing.next_section c false = ok (.Ok (id, w), c') ∧ c'.bytes = c.bytes ∧ c'.Starts tail ∧
+      w.Starts bs := by
+  obtain ⟨c1, e1, hb1, hs1⟩ := codec.Cursor.read_u8.reads id c (hi :: lo :: (bs ++ tail)) hc
+  obtain ⟨c2, e2, hb2, hs2⟩ := codec.Cursor.read_u16.reads n hi lo hhi hlo c1 (bs ++ tail) hs1
+  have hlen := hs2.length
+  have hspec : framing.next_section c false ⦃ r c' => (∃ w, r = .Ok (id, w) ∧ w.Starts bs) ∧ c'.bytes = c.bytes ∧
+      c'.Starts tail ⦄ := by
+    unfold framing.next_section
+    simp [e1, e2]
+    step*
+    · subst_vars
+      simp only [] at r2_post
+      have hl : (UScalar.cast UScalarTy.Usize n).val = bs.length := by simp [hn]
+      refine ⟨⟨_, rfl, hs2.window r2_post.2.1 (by rw [r2_post.2.2, hl])⟩, by rw [hb2, hb1], hs2.advance rfl (by simp [i_post, hl])⟩
+  obtain ⟨⟨r, c'⟩, he, ⟨w, hr, hw⟩, hb, hs⟩ := spec_eq_ok hspec
+  subst hr
+  exact ⟨w, c', he, hb, hs, hw⟩
+
+/-- What `next_section` does at a section with a four-byte length: it hands back the id and a cursor over exactly the body, and moves past the body. -/
+theorem framing.next_section.reads32 (id : U8) (n : U32) (x0 x1 x2 x3 : U8) (h0 : x0.bv = (n.bv >>> 24).setWidth 8)
+    (h1 : x1.bv = (n.bv >>> 16).setWidth 8) (h2 : x2.bv = (n.bv >>> 8).setWidth 8) (h3 : x3.bv = n.bv.setWidth 8) (bs tail : List U8) (hn : n.val = bs.length) (c : codec.Cursor)
+    (hc : c.Starts (id :: x0 :: x1 :: x2 :: x3 :: (bs ++ tail))) :
+    ∃ w c', framing.next_section c true = ok (.Ok (id, w), c') ∧ c'.bytes = c.bytes ∧ c'.Starts tail ∧
+      w.Starts bs := by
+  obtain ⟨c1, e1, hb1, hs1⟩ := codec.Cursor.read_u8.reads id c (x0 :: x1 :: x2 :: x3 :: (bs ++ tail)) hc
+  obtain ⟨c2, e2, hb2, hs2⟩ := codec.Cursor.read_u32.reads n x0 x1 x2 x3 h0 h1 h2 h3 c1 (bs ++ tail) hs1
+  have hlen := hs2.length
+  have hspec : framing.next_section c true ⦃ r c' => (∃ w, r = .Ok (id, w) ∧ w.Starts bs) ∧ c'.bytes = c.bytes ∧
+      c'.Starts tail ⦄ := by
+    unfold framing.next_section
+    simp [e1, e2]
+    step*
+    · subst_vars
+      simp only [] at r2_post
+      have hl : (UScalar.cast UScalarTy.Usize n).val = bs.length := by simp [hn]
+      refine ⟨⟨_, rfl, hs2.window r2_post.2.1 (by rw [r2_post.2.2, hl])⟩, by rw [hb2, hb1], hs2.advance rfl (by simp [i_post, hl])⟩
+  obtain ⟨⟨r, c'⟩, he, ⟨w, hr, hw⟩, hb, hs⟩ := spec_eq_ok hspec
+  subst hr
+  exact ⟨w, c', he, hb, hs, hw⟩
+
+theorem codec.patch_len16.patched (s : Slice U8) («at» : Usize) (pre : List U8) (a b : U8) (bs : List U8)
+    (hs : s.val = pre ++ a :: b :: bs) (hat : «at».val = pre.length) :
+    Returns (codec.patch_len16 s «at») (fun p => p.1 = .Ok () →
+      ∃ (n : U16) (hi lo : U8), hi.bv = (n.bv >>> 8).setWidth 8 ∧ lo.bv = n.bv.setWidth 8 ∧ n.val = bs.length ∧
+        p.2.val = pre ++ hi :: lo :: bs) := by
+  apply Returns.of_spec
+  have hl : s.length = pre.length + 2 + bs.length := by simp [Slice.length, hs]; omega
+  unfold codec.patch_len16
+  step*
+  · writer_close
+  · intro _
+    refine ⟨UScalar.cast .U16 len, i6, i8, ?_, ?_, ?_, ?_⟩
+    · simp only [i6_post, UScalar.cast_bv_eq, UScalarTy.numBits, i5_post1]
+      ext i hi
+      simp [BitVec.getElem_setWidth, BitVec.getLsbD_ushiftRight]
+      omega
+    · simp only [i8_post, UScalar.cast_bv_eq, UScalarTy.numBits]
+      ext i hi
+      simp [BitVec.getElem_setWidth]
+    · simp; scalar_tac
+    · subst_vars
+      simp [hs, hat, i7_post]
+
+set_option maxHeartbeats 2000000 in
+theorem codec.patch_len32.patched (s : Slice U8) («at» : Usize) (pre : List U8) (a b c d : U8) (bs : List U8)
+    (hs : s.val = pre ++ a :: b :: c :: d :: bs) (hat : «at».val = pre.length) :
+    Returns (codec.patch_len32 s «at») (fun p => p.1 = .Ok () →
+      ∃ (n : U32) (x0 x1 x2 x3 : U8), x0.bv = (n.bv >>> 24).setWidth 8 ∧ x1.bv = (n.bv >>> 16).setWidth 8 ∧
+        x2.bv = (n.bv >>> 8).setWidth 8 ∧ x3.bv = n.bv.setWidth 8 ∧ n.val = bs.length ∧
+        p.2.val = pre ++ x0 :: x1 :: x2 :: x3 :: bs) := by
+  apply Returns.of_spec
+  have hl : s.length = pre.length + 4 + bs.length := by simp [Slice.length, hs]; omega
+  unfold codec.patch_len32
+  step*
+  case hbound => simp only [out3_post, out2_post, out1_post, Slice.set_length]; scalar_tac
+  case hy => cases System.Platform.numBits_eq <;> simp [*]
+  case hy => cases System.Platform.numBits_eq <;> simp [*]
+  case hy => cases System.Platform.numBits_eq <;> simp [*]
+  intro _
+  refine ⟨UScalar.cast .U32 len, i6, i9, i12, i14, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simp only [i6_post, UScalar.cast_bv_eq, UScalarTy.numBits, i5_post1]
+    ext i hi
+    simp [BitVec.getElem_setWidth, BitVec.getLsbD_ushiftRight]
+    omega
+  · simp only [i9_post, UScalar.cast_bv_eq, UScalarTy.numBits, i7_post1]
+    ext i hi
+    simp [BitVec.getElem_setWidth, BitVec.getLsbD_ushiftRight]
+    omega
+  · simp only [i12_post, UScalar.cast_bv_eq, UScalarTy.numBits, i10_post1]
+    ext i hi
+    simp [BitVec.getElem_setWidth, BitVec.getLsbD_ushiftRight]
+    omega
+  · simp only [i14_post, UScalar.cast_bv_eq, UScalarTy.numBits]
+    ext i hi
+    simp [BitVec.getElem_setWidth]
+  · simp; scalar_tac
+  · subst_vars
+    simp [hs, hat, i8_post, i11_post, i13_post]
+
+/-- What every `encode_*_section` does when its section is present: the id, a placeholder length, the body, then the length patched in. -/
+def writeSection16 (id : U8) (enc : alloc.vec.Vec U8 → Result (core.result.Result Unit codec.TooLarge × alloc.vec.Vec U8))
+    (out : alloc.vec.Vec U8) : Result (core.result.Result U8 codec.TooLarge × alloc.vec.Vec U8) := do
+  let out1 ← alloc.vec.Vec.push out id
+  let «at» := alloc.vec.Vec.len out1
+  let a := Array.repeat 2#usize 0#u8
+  let s ← lift (Array.to_slice a)
+  let out2 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out1 s
+  let (r, out3) ← enc out2
+  match r with
+  | core.result.Result.Ok _ =>
+    let (s2, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut out3)
+    let (r1, s3) ← codec.patch_len16 s2 «at»
+    match r1 with
+    | core.result.Result.Ok _ =>
+      let out4 := deref_mut_back s3
+      ok (core.result.Result.Ok 1#u8, out4)
+    | core.result.Result.Err e =>
+      let out4 := deref_mut_back s3
+      ok (core.result.Result.Err e, out4)
+  | core.result.Result.Err e => ok (core.result.Result.Err e, out3)
+
+theorem alloc.vec.Vec.extend_from_slice_ok {v v' : alloc.vec.Vec U8} {s : Slice U8}
+    (h : alloc.vec.Vec.extend_from_slice core.clone.CloneU8 v s = ok v') : v'.val = v.val ++ s.val := by
+  by_cases hfit : v.length + s.length ≤ Usize.max
+  · exact ok_post (P := fun v' => v'.val = v.val ++ s.val) h (alloc.vec.Vec.extend_from_slice.spec_u8 v s hfit)
+  · unfold alloc.vec.Vec.extend_from_slice at h
+    simp [hfit] at h
+
+/-- The bytes of one section with a two-byte length: its id, the length of its body, and a body that `P` holds of. -/
+def Section16 (id : U8) (P : List U8 → Prop) (S : List U8) : Prop :=
+  ∃ (n : U16) (hi lo : U8) (bs : List U8), hi.bv = (n.bv >>> 8).setWidth 8 ∧ lo.bv = n.bv.setWidth 8 ∧
+    n.val = bs.length ∧ S = id :: hi :: lo :: bs ∧ P bs
+
+theorem writeSection16.wrote {id : U8}
+    {enc : alloc.vec.Vec U8 → Result (core.result.Result Unit codec.TooLarge × alloc.vec.Vec U8)} {P : List U8 → Prop}
+    (henc : ∀ o, Returns (enc o) (fun p => p.1 = .Ok () → Wrote o p.2 P)) (out : alloc.vec.Vec U8) :
+    Returns (writeSection16 id enc out) (fun p => ∀ n, p.1 = .Ok n → n = 1#u8 ∧ Wrote out p.2 (Section16 id P)) := by
+  intro y h
+  unfold writeSection16 at h
+  obtain ⟨out1, h1, h⟩ := bind_ok_inv h
+  simp only at h
+  obtain ⟨s, hs, h⟩ := bind_ok_inv h
+  obtain ⟨out2, h2, h⟩ := bind_ok_inv h
+  obtain ⟨⟨r, out3⟩, h3, h⟩ := bind_ok_inv h
+  have e1 := alloc.vec.Vec.push_ok h1
+  have e2 := alloc.vec.Vec.extend_from_slice_ok h2
+  have es : s.val = [0#u8, 0#u8] := by rw [lift_ok hs]; simp [Array.to_slice]
+  cases r with
+  | Err e =>
+    simp only [Result.ok.injEq, uncurry_apply_pair] at h
+    subst h
+    intro n hn
+    cases hn
+  | Ok u =>
+    obtain ⟨⟨s2, back⟩, h4, h⟩ := bind_ok_inv h
+    obtain ⟨⟨r1, s3⟩, h5, h⟩ := bind_ok_inv h
+    obtain ⟨bs, e3, hP⟩ := henc out2 _ h3 rfl
+    have e4 := lift_ok h4
+    simp only [alloc.vec.Vec.deref_mut, Prod.mk.injEq] at e4
+    obtain ⟨e4a, e4b⟩ := e4
+    cases r1 with
+    | Err e =>
+      simp only [Result.ok.injEq, uncurry_apply_pair] at h
+      subst h
+      intro n hn
+      cases hn
+    | Ok u1 =>
+      simp only [Result.ok.injEq, uncurry_apply_pair] at h
+      subst h
+      intro n hn
+      simp only [core.result.Result.Ok.injEq] at hn
+      refine ⟨hn.symm, ?_⟩
+      have hpat := codec.patch_len16.patched s2 (alloc.vec.Vec.len out1) (out.val ++ [id]) 0#u8 0#u8 bs
+        (by simp only at e3; rw [e4a, show out3.slice.val = out3.val from rfl, e3, e2, es, e1]; simp) (by have := congrArg List.length e1; simp at this ⊢; scalar_tac) _ h5 rfl
+      obtain ⟨n16, hi, lo, hhi, hlo, hn16, hval⟩ := hpat
+      refine ⟨id :: hi :: lo :: bs, ?_, n16, hi, lo, bs, hhi, hlo, hn16, rfl, hP⟩
+      simp only at hval ⊢
+      rw [e4b, show (alloc.vec.Vec.mk s3).val = s3.val from rfl, hval]
+      simp
+
+/-- What every `encode_*_section` does when its section is present: the id, a four-byte placeholder length, the body, then the length patched in. -/
+def writeSection32 (id : U8) (enc : alloc.vec.Vec U8 → Result (core.result.Result Unit codec.TooLarge × alloc.vec.Vec U8))
+    (out : alloc.vec.Vec U8) : Result (core.result.Result U8 codec.TooLarge × alloc.vec.Vec U8) := do
+  let out1 ← alloc.vec.Vec.push out id
+  let «at» := alloc.vec.Vec.len out1
+  let a := Array.repeat 4#usize 0#u8
+  let s ← lift (Array.to_slice a)
+  let out2 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out1 s
+  let (r, out3) ← enc out2
+  match r with
+  | core.result.Result.Ok _ =>
+    let (s2, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut out3)
+    let (r1, s3) ← codec.patch_len32 s2 «at»
+    match r1 with
+    | core.result.Result.Ok _ =>
+      let out4 := deref_mut_back s3
+      ok (core.result.Result.Ok 1#u8, out4)
+    | core.result.Result.Err e =>
+      let out4 := deref_mut_back s3
+      ok (core.result.Result.Err e, out4)
+  | core.result.Result.Err e => ok (core.result.Result.Err e, out3)
+
+/-- The bytes of one section with a four-byte length: its id, the length of its body, and a body that `P` holds of. -/
+def Section32 (id : U8) (P : List U8 → Prop) (S : List U8) : Prop :=
+  ∃ (n : U32) (x0 x1 x2 x3 : U8) (bs : List U8), x0.bv = (n.bv >>> 24).setWidth 8 ∧
+    x1.bv = (n.bv >>> 16).setWidth 8 ∧ x2.bv = (n.bv >>> 8).setWidth 8 ∧ x3.bv = n.bv.setWidth 8 ∧
+    n.val = bs.length ∧ S = id :: x0 :: x1 :: x2 :: x3 :: bs ∧ P bs
+
+theorem writeSection32.wrote {id : U8}
+    {enc : alloc.vec.Vec U8 → Result (core.result.Result Unit codec.TooLarge × alloc.vec.Vec U8)} {P : List U8 → Prop}
+    (henc : ∀ o, Returns (enc o) (fun p => p.1 = .Ok () → Wrote o p.2 P)) (out : alloc.vec.Vec U8) :
+    Returns (writeSection32 id enc out) (fun p => ∀ n, p.1 = .Ok n → n = 1#u8 ∧ Wrote out p.2 (Section32 id P)) := by
+  intro y h
+  unfold writeSection32 at h
+  obtain ⟨out1, h1, h⟩ := bind_ok_inv h
+  simp only at h
+  obtain ⟨s, hs, h⟩ := bind_ok_inv h
+  obtain ⟨out2, h2, h⟩ := bind_ok_inv h
+  obtain ⟨⟨r, out3⟩, h3, h⟩ := bind_ok_inv h
+  have e1 := alloc.vec.Vec.push_ok h1
+  have e2 := alloc.vec.Vec.extend_from_slice_ok h2
+  have es : s.val = [0#u8, 0#u8, 0#u8, 0#u8] := by rw [lift_ok hs]; simp [Array.to_slice]
+  cases r with
+  | Err e =>
+    simp only [Result.ok.injEq, uncurry_apply_pair] at h
+    subst h
+    intro n hn
+    cases hn
+  | Ok u =>
+    obtain ⟨⟨s2, back⟩, h4, h⟩ := bind_ok_inv h
+    obtain ⟨⟨r1, s3⟩, h5, h⟩ := bind_ok_inv h
+    obtain ⟨bs, e3, hP⟩ := henc out2 _ h3 rfl
+    have e4 := lift_ok h4
+    simp only [alloc.vec.Vec.deref_mut, Prod.mk.injEq] at e4
+    obtain ⟨e4a, e4b⟩ := e4
+    cases r1 with
+    | Err e =>
+      simp only [Result.ok.injEq, uncurry_apply_pair] at h
+      subst h
+      intro n hn
+      cases hn
+    | Ok u1 =>
+      simp only [Result.ok.injEq, uncurry_apply_pair] at h
+      subst h
+      intro n hn
+      simp only [core.result.Result.Ok.injEq] at hn
+      refine ⟨hn.symm, ?_⟩
+      have hpat := codec.patch_len32.patched s2 (alloc.vec.Vec.len out1) (out.val ++ [id]) 0#u8 0#u8 0#u8 0#u8 bs
+        (by simp only at e3; rw [e4a, show out3.slice.val = out3.val from rfl, e3, e2, es, e1]; simp) (by have := congrArg List.length e1; simp at this ⊢; scalar_tac) _ h5 rfl
+      obtain ⟨n32, x0, x1, x2, x3, h0, h1', h2', h3', hn32, hval⟩ := hpat
+      refine ⟨id :: x0 :: x1 :: x2 :: x3 :: bs, ?_, n32, x0, x1, x2, x3, bs, h0, h1', h2', h3', hn32, rfl, hP⟩
+      simp only at hval ⊢
+      rw [e4b, show (alloc.vec.Vec.mk s3).val = s3.val from rfl, hval]
+      simp
+
+/-- A section decoder `sec` reads the bytes `bs` as one section and changes the message by `g`. -/
+def SecReads {M : Type} (sec : codec.Cursor → M → Result (core.result.Result Unit codec.ErrorKind × codec.Cursor × M))
+    (g : M → M) (bs : List U8) : Prop :=
+  ∀ (c : codec.Cursor) (tail : List U8) (m : M), c.Starts (bs ++ tail) →
+    ∃ c', sec c m = ok (.Ok (), c', g m) ∧ c'.bytes = c.bytes ∧ c'.Starts tail
+
+/-- The section loop `lp`, started at the bytes `bs` with at least `k` sections still to read, gets past `bs` in `k` rounds and has changed the message by `g`. -/
+def LoopRuns {M : Type}
+    (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor))
+    (g : M → M) (bs : List U8) (k : Nat) : Prop :=
+  ∀ (c : codec.Cursor) (tail : List U8) (m : M) (count index : U8), c.Starts (bs ++ tail) →
+    index.val + k ≤ count.val →
+    ∃ (c' : codec.Cursor) (index' : U8), lp c count m index = lp c' count (g m) index' ∧
+      index'.val = index.val + k ∧ c'.bytes = c.bytes ∧ c'.Starts tail
+
+theorem LoopRuns.nil {M : Type}
+    (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor)) :
+    LoopRuns lp id [] 0 := by
+  intro c tail m count index hc _
+  exact ⟨c, index, rfl, rfl, rfl, by simpa using hc⟩
+
+theorem LoopRuns.append {M : Type}
+    {lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor)}
+    {g1 g2 : M → M} {bs1 bs2 : List U8} {k1 k2 : Nat} (h1 : LoopRuns lp g1 bs1 k1) (h2 : LoopRuns lp g2 bs2 k2) :
+    LoopRuns lp (g2 ∘ g1) (bs1 ++ bs2) (k1 + k2) := by
+  intro c tail m count index hc hk
+  obtain ⟨c1, i1, e1, hi1, hb1, hs1⟩ := h1 c (bs2 ++ tail) m count index (by simpa [List.append_assoc] using hc) (by omega)
+  obtain ⟨c2, i2, e2, hi2, hb2, hs2⟩ := h2 c1 tail (g1 m) count i1 hs1 (by omega)
+  exact ⟨c2, i2, e1.trans e2, by omega, hb2.trans hb1, hs2⟩
+
+/-- One round of the loop reads one section. `hstep` is what the loop does when a section is still due. -/
+theorem LoopRuns.of_sec {M : Type}
+    {lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor)}
+    {sec : codec.Cursor → M → Result (core.result.Result Unit codec.ErrorKind × codec.Cursor × M)}
+    (hstep : ∀ (c : codec.Cursor) (count : U8) (m : M) (index : U8) (c' : codec.Cursor) (m' : M),
+      index.val < count.val → sec c m = ok (.Ok (), c', m') →
+      ∃ i1 : U8, i1.val = index.val + 1 ∧ lp c count m index = lp c' count m' i1)
+    {g : M → M} {bs : List U8} (h : SecReads sec g bs) : LoopRuns lp g bs 1 := by
+  intro c tail m count index hc hk
+  obtain ⟨c', e, hb, hs⟩ := h c tail m hc
+  obtain ⟨i1, hi1, el⟩ := hstep c count m index c' (g m) (by omega) e
+  exact ⟨c', i1, el, hi1, hb, hs⟩
+
+/-- A sectioned decoder reads a section count and then sections that the loop gets through as the value. -/
+theorem sectioned_reads {M : Type}
+    {dec : codec.Cursor → Result (core.result.Result M codec.ErrorKind × codec.Cursor)}
+    {lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor)} {d : M}
+    (hdec : ∀ (c c1 : codec.Cursor) (count : U8), c.read_u8 = ok (.Ok count, c1) → dec c = lp c1 count d 0#u8)
+    (hend : ∀ (c : codec.Cursor) (count : U8) (m : M) (index : U8), index.val = count.val →
+      lp c count m index = ok (.Ok m, c))
+    {g : M → M} {bs : List U8} {count : U8} (hruns : LoopRuns lp g bs count.val) :
+    Reads dec (g d) (count :: bs) := by
+  intro c tail hc
+  obtain ⟨c1, e1, hb1, hs1⟩ := codec.Cursor.read_u8.reads count c (bs ++ tail) (by simpa using hc)
+  obtain ⟨c2, i2, e2, hi2, hb2, hs2⟩ := hruns c1 tail d count 0#u8 hs1 (by simp)
+  refine ⟨c2, ?_, hb2.trans hb1, hs2⟩
+  rw [hdec c c1 count e1, e2, hend c2 count (g d) i2 (by simpa using hi2)]
+
+/-- What a sectioned encoder has written so far: the placeholder count byte, then sections the loop gets through. -/
+def SecAcc {M : Type}
+    (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor))
+    (g : M → M) (out o : alloc.vec.Vec U8) (count : U8) : Prop :=
+  ∃ bs, o.val = out.val ++ 0#u8 :: bs ∧ LoopRuns lp g bs count.val
+
+/-- What one section encoder wrote: nothing, or one section the loop reads. -/
+def SecWrote {M : Type}
+    (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor))
+    (g : M → M) (out o : alloc.vec.Vec U8) (n : U8) : Prop :=
+  ∃ bs, o.val = out.val ++ bs ∧ LoopRuns lp g bs n.val
+
+theorem SecAcc.start {M : Type}
+    (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor))
+    {out o : alloc.vec.Vec U8} (h : alloc.vec.Vec.push out 0#u8 = ok o) : SecAcc lp id out o 0#u8 :=
+  ⟨[], by simp [alloc.vec.Vec.push_ok h], LoopRuns.nil lp⟩
+
+theorem SecAcc.step {M : Type}
+    {lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor)}
+    {G g : M → M} {out o o' : alloc.vec.Vec U8} {count n count' : U8} (hacc : SecAcc lp G out o count)
+    (hw : SecWrote lp g o o' n) (hadd : count + n = ok count') : SecAcc lp (g ∘ G) out o' count' := by
+  obtain ⟨bs, e, hr⟩ := hacc
+  obtain ⟨bs', e', hr'⟩ := hw
+  have hc : count'.val = count.val + n.val := by
+    have h := UScalar.add_equiv count n
+    rw [hadd] at h
+    simpa using h.2.1
+  exact ⟨bs ++ bs', by simp [e', e], hc ▸ hr.append hr'⟩
+
+/-- Once the count is stored over its placeholder, the bytes are the count and the sections. -/
+theorem SecAcc.finish {M : Type}
+    {lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor)}
+    {G : M → M} {out o : alloc.vec.Vec U8} {count x : U8} {back : U8 → alloc.vec.Vec U8}
+    (hacc : SecAcc lp G out o count)
+    (hidx : alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice U8) o (alloc.vec.Vec.len out) = ok (x, back)) :
+    ∃ bs, (back count).val = out.val ++ count :: bs ∧ LoopRuns lp G bs count.val := by
+  obtain ⟨bs, e, hr⟩ := hacc
+  refine ⟨bs, ?_, hr⟩
+  rw [alloc.vec.Vec.index_mut_slice_index] at hidx
+  unfold alloc.vec.Vec.index_mut_usize at hidx
+  obtain ⟨x', _, h⟩ := bind_ok_inv hidx
+  simp only [Result.ok.injEq, Prod.mk.injEq] at h
+  rw [← h.2]
+  simp [e]
+
+open Lean Meta Elab Tactic in
+/-- From `hs : f value out = ok (Ok n, o)`, where `f` is a section encoder, adds `W`: what that section wrote. A section proved only for values its decoder returns takes that fact from the context. -/
+elab "sec_have " hs:ident W:ident : tactic => withMainContext do
+  let decl ← getLocalDeclFromUserName hs.getId
+  let ty ← instantiateMVars decl.type
+  let lhs := ty.appFn!.appArg!
+  let .const f _ := lhs.getAppFn | throwError "sec_have: no section encoder in {ty}"
+  let lem := mkIdent (f ++ `sec_wrote)
+  evalTactic (← `(tactic| first
+    | have $W := fun n hn => $lem _ _ _ $hs n hn
+    | have $W := fun n hn => $lem _ _ (by assumption) _ $hs n hn))
+
+open Lean in
+/-- Takes a sectioned encoder's run apart one section at a time, keeping in `A` what the sections so far wrote, then stores the count and runs the decoder over the bytes. -/
+syntax "sec_steps " ident ident ident ident ident : tactic
+open Lean in
+macro_rules
+  | `(tactic| sec_steps $A $h $hdec $hend $value) =>
+    `(tactic| first
+      | (obtain ⟨⟨r, o⟩, hs, $h⟩ := bind_ok_inv $h
+         cases r with
+         | Err e =>
+           simp only [uncurry_apply_pair, Result.ok.injEq] at $h:ident
+           subst $h
+           intro hh
+           cases hh
+         | Ok n =>
+           simp only [uncurry_apply_pair] at $h:ident
+           obtain ⟨cnt, hc, $h⟩ := bind_ok_inv $h
+           sec_have hs W
+           have $A := SecAcc.step $A (W n rfl) hc
+           clear W hs hc
+           sec_steps $A $h $hdec $hend $value)
+      | (obtain ⟨⟨x, back⟩, hi, $h⟩ := bind_ok_inv $h
+         simp only [uncurry_apply_pair, Result.ok.injEq] at $h:ident
+         subst $h
+         intro _
+         obtain ⟨bs, e, hr⟩ := SecAcc.finish $A hi
+         refine ⟨_ :: bs, e, ?_⟩
+         have R := sectioned_reads $hdec $hend hr
+         convert R using 1
+         cases $value:ident
+         simp))
+
+open Lean Meta Elab Command in
+/-- Proves `encode_x.wrote` for every sectioned message: a section-reading lemma and a section-writing lemma per section, what the decoder's loop does in one round and at its end, and then the message. -/
+elab "prove_sectioned_round_trips" : command => do
+  let env ← getEnv
+  let encNs := `minga_wire.generated.encode
+  let decNs := `minga_wire.generated.decode
+  let tops := (env.constants.map₁.toList.filterMap fun (fn, _) =>
+    if encNs.isPrefixOf fn && fn.getPrefix == encNs && fn.getString!.startsWith "encode_" &&
+        env.contains (decNs ++ Name.mkSimple ("decode_" ++ (fn.getString!.drop 7).toString ++ "_section")) then some fn
+    else none).toArray.qsort (fun a b => a.toString < b.toString)
+  for top in tops do
+    let msg := (top.getString!.drop 7).toString
+    let D := decNs ++ Name.mkSimple ("decode_" ++ msg)
+    let L := D.appendAfter "_loop"
+    let LB := L ++ `body
+    let SEC := D.appendAfter "_section"
+    let some topVal := (env.find? top).bind (·.value?) | continue
+    let some decVal := (env.find? D).bind (·.value?) | continue
+    let some dflt := decVal.getUsedConstants.find? fun c => c.getString! == "default" && c.getPrefix.getString! == "CoreDefaultDefault"
+      | throwError "{D}: no default"
+    let id (n : Name) := mkIdent (`_root_ ++ n)
+    let stepThm := D ++ `loop_step
+    let endThm := D ++ `loop_end
+    let decThm := D ++ `loop_start
+    elabCommand (← `(command|
+      set_option Elab.async false in
+      theorem $(id stepThm) (c : codec.Cursor) (count : U8) (m : _) (index : U8) (c' : codec.Cursor) (m' : _)
+          (hlt : index.val < count.val) (hsec : $(id SEC) c m = ok (.Ok (), c', m')) :
+          ∃ i1 : U8, i1.val = index.val + 1 ∧ $(id L) c count m index = $(id L) c' count m' i1 := by
+        obtain ⟨i1, ei, hi⟩ := spec_eq_ok (U8.add_spec (x := index) (y := 1#u8) (by scalar_tac))
+        refine ⟨i1, by simpa using hi, ?_⟩
+        have hlt' : index < count := by scalar_tac
+        conv_lhs => rw [$(id L):ident, Aeneas.Std.loop]
+        simp only [$(id LB):ident, hlt', hsec, ei, ↓reduceIte, bind_ok, uncurry_apply_pair]
+        rfl))
+    elabCommand (← `(command|
+      set_option Elab.async false in
+      theorem $(id endThm) (c : codec.Cursor) (count : U8) (m : _) (index : U8) (h : index.val = count.val) :
+          $(id L) c count m index = ok (.Ok m, c) := by
+        have hlt' : ¬ index < count := by scalar_tac
+        rw [$(id L):ident, Aeneas.Std.loop]
+        simp [$(id LB):ident, hlt']))
+    let structName := dflt.getPrefix.getPrefix.getPrefix
+    let nfields := (getStructureFields env structName).size
+    let nones ← (List.replicate nfields ()).toArray.mapM fun _ => `(none)
+    let dTerm ← `(⟨$nones,*⟩)
+    let optDflt := mkIdent `core.option.Option.Insts.CoreDefaultDefault.default
+    elabCommand (← `(command|
+      set_option Elab.async false in
+      theorem $(id decThm) (c c1 : codec.Cursor) (count : U8) (h : c.read_u8 = ok (.Ok count, c1)) :
+          $(id D) c = $(id L) c1 count ($dTerm : $(id structName)) 0#u8 := by
+        unfold $(id D)
+        simp [h, $(id dflt):ident, $optDflt:ident]))
+    let secs := (topVal.getUsedConstants.filter fun c =>
+      encNs.isPrefixOf c && c.getString!.endsWith "_section").qsort (fun a b => a.toString < b.toString)
+    let mut cond : Array (Name × Name) := #[]
+    for esec in secs do
+      let field := ((esec.getString!.drop ("encode_".length + msg.length + 1)).dropEnd "_section".length).toString
+      let B := encNs ++ Name.mkSimple ("encode_" ++ msg ++ "_" ++ field)
+      let DB := decNs ++ Name.mkSimple ("decode_" ++ msg ++ "_" ++ field)
+      let some secVal := (env.find? esec).bind (·.value?) | throwError "{esec}: no body"
+      let some pushApp := secVal.find? fun e => e.isAppOfArity ``Aeneas.Std.alloc.vec.Vec.push 3
+        | throwError "{esec}: no section id"
+      let idLit ← liftTermElabM (PrettyPrinter.delab pushApp.appArg!)
+      let wide := secVal.getUsedConstants.contains `minga_wire.codec.patch_len32
+      let f := mkIdent (Name.mkSimple field)
+      let readsThm := esec ++ `sec_reads
+      let wroteThm := esec ++ `sec_wrote
+      if wide then
+        elabCommand (← `(command|
+          set_option Elab.async false in
+          theorem $(id readsThm) (v : _) (S : List U8) (hS : Section32 $idLit (Reads $(id DB) v) S) :
+              SecReads $(id SEC) (fun m => { m with $f:ident := some v }) S := by
+            intro c tail m hc
+            obtain ⟨n, x0, x1, x2, x3, bs, h0, h1, h2, h3, hn, hSe, hP⟩ := hS
+            subst hSe
+            obtain ⟨w, c', e, hb, hs, hw⟩ :=
+              framing.next_section.reads32 $idLit n x0 x1 x2 x3 h0 h1 h2 h3 bs tail hn c (by simpa using hc)
+            obtain ⟨w', ew, hbw, hsw⟩ := hP w [] (by simpa using hw)
+            refine ⟨c', ?_, hb, hs⟩
+            unfold $(id SEC)
+            have hend : w'.pos.val = w.bytes.val.length := by rw [hsw.at_end, hbw]
+            simp [e, ew, hend]
+            rfl))
+      else
+        elabCommand (← `(command|
+          set_option Elab.async false in
+          theorem $(id readsThm) (v : _) (S : List U8) (hS : Section16 $idLit (Reads $(id DB) v) S) :
+              SecReads $(id SEC) (fun m => { m with $f:ident := some v }) S := by
+            intro c tail m hc
+            obtain ⟨n, hi, lo, bs, hhi, hlo, hn, hSe, hP⟩ := hS
+            subst hSe
+            obtain ⟨w, c', e, hb, hs, hw⟩ :=
+              framing.next_section.reads16 $idLit n hi lo hhi hlo bs tail hn c (by simpa using hc)
+            obtain ⟨w', ew, hbw, hsw⟩ := hP w [] (by simpa using hw)
+            refine ⟨c', ?_, hb, hs⟩
+            unfold $(id SEC)
+            have hend : w'.pos.val = w.bytes.val.length := by rw [hsw.at_end, hbw]
+            simp [e, ew, hend]
+            rfl))
+      let ws := mkIdent (if wide then ``minga_wire.writeSection32.wrote else ``minga_wire.writeSection16.wrote)
+      let secPred := mkIdent (if wide then ``minga_wire.Section32 else ``minga_wire.Section16)
+      let someCase ← `(tactic| (
+        refine Returns.mono (?_ : Returns _ (fun p => ∀ n, p.1 = .Ok n → n = 1#u8 ∧
+          Wrote out p.2 ($secPred $idLit (Reads $(id DB) v)))) ?_
+        · first
+          | exact $ws:ident (id := $idLit) (enc := $(id B) (alloc.vec.Vec.deref v)) (P := Reads $(id DB) v)
+              (fun o => by wrote_lemma) out
+          | exact $ws:ident (id := $idLit) (enc := $(id B) v) (P := Reads $(id DB) v) (fun o => by wrote_lemma) out
+        · rintro p hp n hn
+          obtain ⟨hn1, S, e, hS⟩ := hp n hn
+          subst hn1
+          exact ⟨S, e, LoopRuns.of_sec $(id stepThm) ($(id readsThm) v S hS)⟩))
+      let noneCase ← `(tactic| (
+        intro y h
+        unfold $(id esec) at h
+        simp only [Result.ok.injEq] at h
+        subst h
+        intro n hn
+        simp only [core.result.Result.Ok.injEq] at hn
+        subst hn
+        exact ⟨[], by simp, LoopRuns.nil _⟩))
+      let saved ← get
+      elabCommand (← `(command|
+        set_option Elab.async false in
+        theorem $(id wroteThm) (value : Option _) (out : alloc.vec.Vec U8) :
+            Returns ($(id esec) value out) (fun p => ∀ n, p.1 = .Ok n →
+              SecWrote $(id L) (fun m => { m with $f:ident := value.or m.$f }) out p.2 n) := by
+          cases value with
+          | none => $noneCase:tactic
+          | some v => $someCase:tactic))
+      if ((← get).messages.toList.filter (·.severity == .error)).length > (saved.messages.toList.filter (·.severity == .error)).length then
+        let firstTry := (← get).messages
+        set saved
+        cond := cond.push (Name.mkSimple field, DB)
+        elabCommand (← `(command|
+          set_option Elab.async false in
+          theorem $(id wroteThm) (value : Option _) (out : alloc.vec.Vec U8)
+              (hprod : ∀ v, value = some v → Produced $(id DB) v) :
+              Returns ($(id esec) value out) (fun p => ∀ n, p.1 = .Ok n →
+                SecWrote $(id L) (fun m => { m with $f:ident := value.or m.$f }) out p.2 n) := by
+            cases value with
+            | none => $noneCase:tactic
+            | some v =>
+              obtain ⟨c0, c0', hp0⟩ := hprod v rfl
+              $someCase:tactic))
+        if ((← get).messages.toList.filter (·.severity == .error)).length > (saved.messages.toList.filter (·.severity == .error)).length then
+          for m in firstTry.toList.drop saved.messages.toList.length do logMessage m
+    let saved ← get
+    elabCommand (← `(command|
+      set_option Elab.async false in
+      set_option maxRecDepth 8192 in
+      theorem $(id (top ++ `wrote)) (value : _) (out : alloc.vec.Vec U8) :
+          Returns ($(id top) value out) (fun p => p.1 = .Ok () → Wrote out p.2 (Reads $(id D) value)) := by
+        intro y h
+        unfold $(id top) at h
+        obtain ⟨out1, h0, h⟩ := bind_ok_inv h
+        have A := SecAcc.start $(id L) h0
+        sec_steps A h $(id decThm) $(id endThm) value))
+    if ((← get).messages.toList.filter (·.severity == .error)).length > (saved.messages.toList.filter (·.severity == .error)).length then
+      set saved
+      let mut haves : Array (TSyntax `tactic) := #[]
+      for (field, DB) in cond do
+        let f := mkIdent field
+        let prodThm := D ++ (`produced).appendAfter ("_" ++ field.toString)
+        elabCommand (← `(command|
+          set_option Elab.async false in
+          set_option maxRecDepth 8192 in
+          theorem $(id prodThm) {value : _} (hp : Produced $(id D) value) :
+              ∀ v, value.$f = some v → Produced $(id DB) v := by
+            have hsec : ∀ (c c' : codec.Cursor) (m m' : $(id structName)) (r : _),
+                (∀ v, m.$f = some v → Produced $(id DB) v) → $(id SEC) c m = ok (r, c', m') →
+                ∀ v, m'.$f = some v → Produced $(id DB) v := by
+              intro c c' m m' r hinv hs
+              unfold $(id SEC) at hs
+              obtain ⟨⟨r0, c1⟩, hn, hs⟩ := bind_ok_inv hs
+              cases r0 with
+              | Err e =>
+                simp only [uncurry_apply_pair, Result.ok.injEq, Prod.mk.injEq] at hs
+                obtain ⟨-, -, hm⟩ := hs
+                subst hm
+                exact hinv
+              | Ok p =>
+                obtain ⟨sid, w⟩ := p
+                simp only [uncurry_apply_pair] at hs
+                split at hs
+                all_goals first
+                  | (obtain ⟨⟨r1, w'⟩, hd, hs⟩ := bind_ok_inv hs
+                     cases r1 <;> simp only [uncurry_apply_pair] at hs <;> (try split at hs) <;>
+                       simp only [Result.ok.injEq, Prod.mk.injEq] at hs <;> obtain ⟨-, -, hm⟩ := hs <;> subst hm <;>
+                       intro v0 hv0 <;> first
+                         | exact hinv v0 hv0
+                         | (simp only [Option.some.injEq] at hv0; subst hv0; exact ⟨_, _, hd⟩))
+                  | ((try split at hs) <;> simp only [Result.ok.injEq, Prod.mk.injEq] at hs <;>
+                       obtain ⟨-, -, hm⟩ := hs <;> subst hm <;> exact hinv)
+            obtain ⟨c, c', h⟩ := hp
+            unfold $(id D) at h
+            obtain ⟨⟨r, c1⟩, h1, h⟩ := bind_ok_inv h
+            cases r with
+            | Err e => simp at h
+            | Ok count =>
+              simp [$(id dflt):ident, $optDflt:ident] at h
+              unfold $(id L) at h
+              have key := Returns.loop (fun (p : codec.Cursor × $(id structName) × U8) => count.val - p.2.2.val)
+                (fun p => ∀ v, p.2.1.$f = some v → Produced $(id DB) v)
+                (fun (y : core.result.Result $(id structName) codec.ErrorKind × codec.Cursor) =>
+                  ∀ m, y.1 = .Ok m → ∀ v, m.$f = some v → Produced $(id DB) v)
+                (fun x => $(id LB) count x.1 x.2.1 x.2.2) ?_ (c1, ($dTerm : $(id structName)), 0#u8)
+                (by intro v hv; cases hv) _ h
+              · exact key value rfl
+              · rintro ⟨c, m, i⟩ hinv r hr
+                simp only at hr hinv
+                unfold $(id LB) at hr
+                split at hr
+                · rename_i hlt
+                  obtain ⟨⟨r1, c2, m1⟩, hs, hr⟩ := bind_ok_inv hr
+                  simp only [uncurry_apply_pair] at hr
+                  cases r1 with
+                  | Ok u =>
+                    simp only at hr
+                    obtain ⟨i1, hi, hr⟩ := bind_ok_inv hr
+                    rw [Result.ok.injEq] at hr
+                    subst hr
+                    have hi' := UScalar.add_equiv i 1#u8
+                    rw [hi] at hi'
+                    simp at hi'
+                    exact ⟨hsec c c2 m m1 _ hinv hs, by scalar_tac⟩
+                  | Err e =>
+                    simp only at hr
+                    rw [Result.ok.injEq] at hr
+                    subst hr
+                    simp
+                · rw [Result.ok.injEq] at hr
+                  subst hr
+                  simp only
+                  intro m' hm'
+                  cases hm'
+                  exact hinv))
+        haves := haves.push (← `(tactic| have := $(id prodThm) hp))
+      elabCommand (← `(command|
+        set_option Elab.async false in
+        set_option maxRecDepth 8192 in
+        theorem $(id (top ++ `wrote)) (value : _) (out : alloc.vec.Vec U8) (hp : Produced $(id D) value) :
+            Returns ($(id top) value out) (fun p => p.1 = .Ok () → Wrote out p.2 (Reads $(id D) value)) := by
+          $[$haves:tactic]*
+          intro y h
+          unfold $(id top) at h
+          obtain ⟨out1, h0, h⟩ := bind_ok_inv h
+          have A := SecAcc.start $(id L) h0
+          sec_steps A h $(id decThm) $(id endThm) value))
+    if (← getEnv).contains (top ++ `wrote) then
+      let extra := (← liftCoreM (collectAxioms (top ++ `wrote))).filter (!MingaProofs.standardAxioms.contains ·)
+      unless extra.isEmpty do logError m!"{top ++ `wrote} depends on {extra}"
+      logInfo m!"{top}: round trip proved over {secs.size} sections{if cond.isEmpty then m!"" else m!", for values the decoder can return (sections {cond.map (·.1)})"}"
+    else logError m!"{top}: no round trip proved"
+
+prove_sectioned_round_trips
 
 end minga_wire

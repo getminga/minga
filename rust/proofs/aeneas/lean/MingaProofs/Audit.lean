@@ -43,8 +43,11 @@ audit_total minga_wire.generated.decode
 audit_total minga_wire.hand
 -- The command layer: where a command ends, and the decoder that dispatches on the opcode to every other decoder. `encode_command` is not here: an encoder is proved only for the runs that return (`WireRoundTrip.lean`, which audits its own theorems).
 audit_theorems minga_wire.generated.command.command_end.spec minga_wire.generated.command.decode_command.spec
--- Encode then decode, for each message `encode_command` writes except the three sectioned ones `WireRoundTrip.lean` names.
-audit_theorems minga_wire.generated.encode.encode_gui_act_menu.wrote
+-- Encode then decode, for each of the 26 messages `encode_command` writes.
+audit_theorems minga_wire.generated.encode.encode_gui_gutter.wrote
+  minga_wire.generated.encode.encode_gui_picker.wrote
+  minga_wire.generated.encode.encode_gui_surface_layout.wrote
+  minga_wire.generated.encode.encode_gui_act_menu.wrote
   minga_wire.generated.encode.encode_gui_agent_queue.wrote
   minga_wire.generated.encode.encode_gui_completion.wrote
   minga_wire.generated.encode.encode_gui_cursorline.wrote
