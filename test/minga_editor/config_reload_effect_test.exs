@@ -171,7 +171,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
         end)
 
       assert log =~ "Config applied, but not all of it took effect: #{message}"
-      assert length(String.split(log, message)) == 2
+      assert [_, _] = String.split(log, message)
     end
 
     test "a global config that did not evaluate is one error entry that says the rest applied" do
@@ -195,7 +195,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
                "Config failed to load, so its settings are on defaults and the rest of the config was applied: " <>
                  failure.message
 
-      assert length(String.split(log, failure.message)) == 2
+      assert [_, _] = String.split(log, failure.message)
       refute log =~ "not all of it took effect"
     end
 
@@ -216,7 +216,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
           )
         end)
 
-      assert length(String.split(log, failure.message)) == 2
+      assert [_, _] = String.split(log, failure.message)
       assert log =~ "Config applied, but not all of it took effect: #{other}\n"
     end
 
