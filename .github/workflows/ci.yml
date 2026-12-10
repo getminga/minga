@@ -1169,6 +1169,9 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      # Incremental state only helps local rebuilds; in CI it bloats the cached target directory.
+      CARGO_INCREMENTAL: "0"
     defaults:
       run:
         working-directory: rust
@@ -1179,6 +1182,20 @@ jobs:
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
+
+      - *linux-deps-platform
+      # Compiled dependencies and the crates they came from. Cargo rebuilds the workspace's own crates on every run, because the checkout gives their sources a newer mtime than any cached build, so a restored target directory cannot hide a failure. A Cargo.lock change restores the closest earlier build and compiles only what changed.
+      - name: Restore compiled Rust dependencies
+        id: rust-deps
+        uses: actions/cache/restore@v6
+        with: &rust-deps-cache
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: rust-deps-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: rust-deps-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml') }}-
 
       # minga-gtk links GTK4 and Pango, and its stylesheet tests render the widget sample under Xvfb with the software renderer (no GPU).
       - name: Install GTK4 and Xvfb
@@ -1194,6 +1211,12 @@ jobs:
 
       - name: Test
         run: cargo test --locked --workspace
+
+      # Only main writes the cache, so a pull request cannot change what another run restores.
+      - name: Save compiled Rust dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with: *rust-deps-cache
 
   # Checks the machine-checked proofs under rust/proofs/ with the tool versions pinned in rust/proofs/tools.env.
   rust-proofs-aeneas:
@@ -1217,8 +1240,21 @@ jobs:
       - name: Format-check, lint and test the trial crates
         run: rust/proofs/check tests
 
+      # The Aeneas Lean library at the pinned revision, built: about three minutes of every cold run. Mathlib (several gigabytes) still comes from its own download cache, and the proofs under MingaProofs are rebuilt from the fresh translation every time.
+      - name: Restore the built Aeneas Lean library
+        id: aeneas-lean
+        uses: actions/cache/restore@v6
+        with: &aeneas-lean-cache
+          path: rust/proofs/aeneas/lean/.lake/packages/aeneas
+          key: aeneas-lean-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
+
       - name: Translate the trial crate to Lean and check the Lean proofs
         run: rust/proofs/check aeneas
+
+      - name: Save the built Aeneas Lean library
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with: *aeneas-lean-cache
 
   rust-proofs-anneal:
     name: Rust proofs (Anneal)
