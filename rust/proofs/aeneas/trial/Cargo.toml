@@ -1,0 +1,13 @@
+# Throwaway code shaped like the future `minga-wire` and `minga-model` crates, kept only so the
+# Aeneas proofs in ../lean have real Rust to check. See rust/proofs/README.md.
+[package]
+name = "minga_proof_trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+# Not part of any parent workspace.
+[workspace]

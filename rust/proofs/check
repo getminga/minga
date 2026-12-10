@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Runs the machine-checked proofs of the Rust trial crates with the tool versions pinned in tools.env.
+#
+#   rust/proofs/check install        install the pinned tools under $MINGA_PROOF_TOOLS
+#   rust/proofs/check aeneas         translate the Rust trial crate to Lean, then check the Lean proofs against it
+#   rust/proofs/check anneal         verify the Anneal proof and print its receipt
+#   rust/proofs/check tests          format-check, lint and test the trial crates, including the imbl equivalence test
+#
+# Tools install under $MINGA_PROOF_TOOLS (default ~/.local/share/minga-proof-tools); Lean comes from elan.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=rust/proofs/tools.env
+source "$here/tools.env"
+
+tools=${MINGA_PROOF_TOOLS:-$HOME/.local/share/minga-proof-tools}
+aeneas_dir="$tools/aeneas-$AENEAS_RELEASE"
+anneal_root="$tools/cargo-anneal-$ANNEAL_VERSION"
+lean_dir="$here/aeneas/lean"
+generated="MingaProofs/Trial"
+
+fail() {
+  echo "rust/proofs/check: $*" >&2
+  exit 1
+}
+
+download() {
+  local url=$1 sha=$2 dest=$3
+  curl --fail --silent --show-error --location --retry 3 --output "$dest" "$url"
+  echo "$sha  $dest" | sha256sum --check --quiet || fail "checksum mismatch for $url"
+}
+
+check_pins() {
+  [ "$(cat "$lean_dir/lean-toolchain")" = "$LEAN_TOOLCHAIN" ] || fail "aeneas/lean/lean-toolchain does not match LEAN_TOOLCHAIN in tools.env"
+  grep -q "rev = \"$AENEAS_COMMIT\"" "$lean_dir/lakefile.toml" || fail "aeneas/lean/lakefile.toml does not pin AENEAS_COMMIT from tools.env"
+}
+
+install_aeneas() {
+  if [ ! -x "$aeneas_dir/aeneas" ]; then
+    local scratch
+    scratch=$(mktemp -d)
+    download "https://github.com/AeneasVerif/aeneas/releases/download/$AENEAS_RELEASE/aeneas-linux-x86_64.tar.gz" "$AENEAS_SHA256" "$scratch/aeneas.tar.gz"
+    mkdir -p "$aeneas_dir.partial"
+    tar -xzf "$scratch/aeneas.tar.gz" -C "$aeneas_dir.partial"
+    rm -rf "$scratch"
+    mv "$aeneas_dir.partial" "$aeneas_dir"
+  fi
+  rustup toolchain install --no-self-update "$CHARON_RUST_TOOLCHAIN" --profile minimal --component rustc-dev,llvm-tools,rust-src,miri
+  if ! command -v elan >/dev/null; then
+    local scratch
+    scratch=$(mktemp -d)
+    curl --fail --silent --show-error --location --output "$scratch/elan-init.sh" https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
+    sh "$scratch/elan-init.sh" -y --default-toolchain none
+    rm -rf "$scratch"
+  fi
+}
+
+install_anneal() {
+  if [ ! -x "$anneal_root/bin/cargo-anneal" ]; then
+    cargo install --locked cargo-anneal --version "=$ANNEAL_VERSION" --root "$anneal_root"
+  fi
+  local scratch
+  scratch=$(mktemp -d)
+  download "https://github.com/google/anneal/releases/download/$ANNEAL_TOOLCHAIN_TAG/anneal-toolchain-linux-x86_64.tar.zst" "$ANNEAL_TOOLCHAIN_SHA256" "$scratch/toolchain.tar.zst"
+  "$anneal_root/bin/cargo-anneal" anneal setup --local-archive "$scratch/toolchain.tar.zst" --clear-old </dev/null
+  rm -rf "$scratch"
+}
+
+# Translates the trial crate to Lean into $1/$generated.
+translate() {
+  local dest=$1 scratch
+  scratch=$(mktemp -d)
+  (cd "$here/aeneas/trial" && "$aeneas_dir/charon" cargo --preset=aeneas --dest-file "$scratch/trial.llbc")
+  "$aeneas_dir/aeneas" -backend lean -dest "$dest" -subdir "$generated" -split-files -no-progress-bar "$scratch/trial.llbc"
+  rm -rf "$scratch"
+}
+
+# The translation is generated on every run and never committed: it belongs to the code, so a change to the
+# Rust changes what the unchanged proofs are checked against, and a proof that no longer holds fails the build.
+aeneas() {
+  check_pins
+  [ -x "$aeneas_dir/aeneas" ] || fail "Aeneas $AENEAS_RELEASE is not installed; run rust/proofs/check install aeneas"
+  rm -rf "${lean_dir:?}/$generated"
+  translate "$lean_dir"
+  export PATH="$HOME/.elan/bin:$PATH"
+  (cd "$lean_dir" && lake exe cache get && lake build --wfail)
+}
+
+anneal() {
+  [ -x "$anneal_root/bin/cargo-anneal" ] || fail "cargo-anneal $ANNEAL_VERSION is not installed; run rust/proofs/check install anneal"
+  "$anneal_root/bin/cargo-anneal" anneal verify --manifest-path "$here/anneal/status/Cargo.toml" --proof-dir "$here/anneal/status/proof"
+}
+
+tests() {
+  for crate in aeneas/trial aeneas/imbl_trial anneal/status; do
+    cargo fmt --check --manifest-path "$here/$crate/Cargo.toml"
+    cargo clippy --locked --all-targets --manifest-path "$here/$crate/Cargo.toml" -- -D warnings
+    cargo test --locked --manifest-path "$here/$crate/Cargo.toml"
+  done
+}
+
+case "${1:-}" in
+  install)
+    case "${2:-all}" in
+      aeneas) install_aeneas ;;
+      anneal) install_anneal ;;
+      all) install_aeneas; install_anneal ;;
+      *) fail "unknown tool: $2" ;;
+    esac
+    ;;
+  aeneas) aeneas ;;
+  anneal) anneal ;;
+  tests) tests ;;
+  *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
