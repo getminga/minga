@@ -100,7 +100,8 @@ def validate_swift_package_action(log, exit_code, generated_errors=()):
     failed = max(swift_failed_cases, 1 if swift_run_failed else 0) + xctest_failed
     if swift_run_failed or xctest_failed > 0:
         errors.append("swift test reported failed tests")
-    if re.search(r"^\s*◇ .*skipped", log, re.MULTILINE) or re.search(r"Test Case .* skipped", log):
+    # A test's outcome line ends in "skipped."; a start line can name a test "... skipped ...".
+    if re.search(r"^\s*◇ .* skipped\.$", log, re.MULTILINE) or re.search(r"Test Case .* skipped", log):
         errors.append("Skipped tests in swift test execution")
     passed = max(0, total - failed)
     if passed == 0 and total > 0:

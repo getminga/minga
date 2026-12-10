@@ -575,6 +575,13 @@ class MacOSUnitResultsTest(unittest.TestCase):
         _, errors = native.validate_swift_package_action(skipped_log, 0)
         self.assertIn("Skipped tests in swift test execution", errors)
 
+        started_named_skipped = (
+            '◇ Test "Unknown sections are skipped (forward compatibility)" started.\n'
+            "Test run with 417 tests in 46 suites passed after 0.312 seconds.\n"
+        )
+        _, errors = native.validate_swift_package_action(started_named_skipped, 0)
+        self.assertNotIn("Skipped tests in swift test execution", errors)
+
         _, errors = native.validate_swift_package_action("no summary", 0)
         self.assertIn("No swift test summary found in log", errors)
 
