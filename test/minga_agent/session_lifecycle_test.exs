@@ -658,10 +658,24 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert :ok = Session.stop_turn(session, target)
     end
 
+    test "a subscriber that arrives during a turn learns what the turn is doing" do
+      session =
+        start_test_session(provider: Minga.Test.SessionSlowMockProvider, provider_opts: [])
+
+      :ok = Session.send_prompt(session, "Work on this")
+      assert Session.status(session) != :idle
+      :ok = Session.subscribe(session, self())
+
+      # The session sends it while subscribing, so it is already here when subscribe returns.
+      assert_received {:agent_event, ^session, {:status_changed, status}}
+      assert status != :idle
+    end
+
     test "a subscriber that arrives at an idle session is told of no turn to stop" do
       session = start_subscribed_session()
       assert_receive {:agent_event, ^session, {:connection_changed, _snapshot}}
       refute_received {:agent_event, ^session, {:stop_target_changed, _target}}
+      refute_received {:agent_event, ^session, {:status_changed, _status}}
     end
   end
 

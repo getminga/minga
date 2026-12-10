@@ -9742,6 +9742,15 @@ defmodule MingaAgent.Session do
     if target = active_turn_target(state),
       do: send(pid, {:agent_event, self(), {:stop_target_changed, target}})
 
+    # It also learns what the turn is doing: the status was broadcast before it subscribed, so without this a
+    # subagent the editor follows just after it starts stays idle in the editor while it works.
+    if TurnExecution.active?(state.turn_execution),
+      do:
+        send(
+          pid,
+          {:agent_event, self(), {:status_changed, TurnExecution.status(state.turn_execution)}}
+        )
+
     notify_retained_event_log_failure(pid, state.event_log_failure)
   end
 
