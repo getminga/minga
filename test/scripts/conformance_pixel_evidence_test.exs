@@ -266,6 +266,8 @@ defmodule Minga.ConformancePixelEvidenceTest do
         assert changes([path], []) == {"tracked": [path], "untracked": []}, path
         assert changes([], [path]) == {"tracked": [], "untracked": [path]}, path
     outputs = ["_build/dev/compiled.beam", "deps/a/lib/source.ex", "macos/DerivedData/result.json",
+               "macos/Packages/MingaProtocol/.build/debug/MingaProtocol.swiftmodule",
+               "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift",
                "macos/.generated/protocol/ProtocolOpcodes.generated.swift", "conformance-pixel-evidence/evidence.json",
                "conformance-recovery-evidence/evidence.json", "macos-unit-evidence/results.json",
                ".generated/protocol/source.ex", "test/tmp/scratch.ex", "scripts/__pycache__/collector.pyc"]

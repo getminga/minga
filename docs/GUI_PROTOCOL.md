@@ -1929,7 +1929,7 @@ Note: GUI chrome commands are sent after `batch_end`. They are separate from the
 | Opcode schema | `docs/protocol_schema.toml` | TOML |
 | Opcode generator | `mix/protocol_generator.ex` and `mix/tasks/protocol.gen.ex` | Elixir |
 | Generated Elixir opcodes | `generated/elixir/opcodes.ex` | Elixir |
-| Generated Swift opcodes | `macos/.generated/protocol/ProtocolOpcodes.generated.swift` | Swift |
+| Generated Swift opcodes | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift` | Swift |
 | Generated Zig opcodes | `zig/src/generated/protocol_opcodes.zig` | Zig |
 
 `docs/protocol_schema.toml` is the source of truth. After editing it, run `mix codegen` and commit the refreshed Elixir, Go, and Zig files, including any changes to Zig's public `OP_*` and `GUI_ACTION_*` exports. Swift protocol build inputs remain ignored. A fresh checkout can run `(cd zig && zig build test)` without code generation. Review the schema, generator, tests, and consumer code instead of editing generated files by hand.
@@ -1946,9 +1946,9 @@ Note: GUI chrome commands are sent after `batch_end`. They are separate from the
 
 | Component | File | Language |
 |-----------|------|----------|
-| Decoder | `macos/Sources/Protocol/ProtocolDecoder.swift` | Swift |
-| Generated opcode constants | `macos/.generated/protocol/ProtocolOpcodes.generated.swift` | Swift |
-| Non-opcode constants | `macos/Sources/Protocol/ProtocolConstants.swift` | Swift |
+| Decoder | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift` | Swift |
+| Generated opcode constants | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift` | Swift |
+| Non-opcode constants | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConstants.swift` | Swift |
 | Test harness | `macos/TestHarness/main.swift` | Swift |
 
 ### Linux GUI

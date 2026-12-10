@@ -68,7 +68,7 @@ Opcode constants are generated from `docs/protocol_schema.toml`.
 
 - Regenerate with `mix protocol.gen`
 - `src/protocol.zig` has a generated public export block that re-exports opcode values from `src/generated/protocol_opcodes.zig`; do not edit that block by hand
-- Swift opcodes are generated to `macos/.generated/protocol/ProtocolOpcodes.generated.swift`
+- Swift opcodes are generated to `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`
 - BEAM-side protocol modules consume generated opcode values from `generated/elixir/opcodes.ex`
 - Commit the refreshed Zig outputs under `src/generated/`. Swift build inputs remain ignored.
 

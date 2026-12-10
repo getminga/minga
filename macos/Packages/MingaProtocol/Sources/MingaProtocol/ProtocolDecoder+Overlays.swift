@@ -1,5 +1,4 @@
 import Foundation
-import MingaProtocol
 
 func decodeGUICompletionCommand(data: Data, offset: Int, rest: Int) throws -> (RenderCommand?, Int) {
     // Schema-generated decoder (gui_completion command_fields). The generated

@@ -2,10 +2,8 @@
 ///
 /// The row decoder reads text and spans straight from the packet bytes and resolves the decode accounting builder once per row section. These tests pin the observable behavior that must not change with that: decoded text for valid, BOM-led, and invalid UTF-8, the reservation trace the resource policy sees, and the decoder error for malformed rows.
 
-import MingaCore
 import Foundation
 import MingaProtocol
-import MingaUI
 import Testing
 
 @Suite("Window content row decoding")

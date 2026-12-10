@@ -12,16 +12,16 @@ defmodule Minga.Mix.ProtocolGenerator do
   @generated_elixir_path Path.join(@generated_root, "opcodes.ex")
   @generated_golden_fields_path Path.join(@generated_root, "golden_fields.ex")
   @generated_encode_path Path.join(@generated_root, "encode.ex")
-  @generated_swift_path "macos/.generated/protocol/ProtocolOpcodes.generated.swift"
-  @generated_swift_consumers_path "macos/.generated/protocol/ProtocolConsumers.generated.swift"
+  @generated_swift_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift"
+  @generated_swift_consumers_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift"
   @generated_zig_opcodes_path "zig/src/generated/protocol_opcodes.zig"
   @generated_zig_schema_test_path "zig/src/generated/protocol_schema_test.zig"
   @generated_go_opcodes_path "go/internal/generated/opcodes.go"
   @generated_go_consumers_path "go/internal/generated/consumers.go"
   @generated_go_command_size_path "go/internal/generated/command_size.go"
   @generated_zig_command_size_path "zig/src/generated/protocol_command_size.zig"
-  @generated_swift_command_size_path "macos/.generated/protocol/ProtocolCommandSize.generated.swift"
-  @generated_swift_semantic_decode_path "macos/.generated/protocol/ProtocolSemanticDecode.generated.swift"
+  @generated_swift_command_size_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift"
+  @generated_swift_semantic_decode_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift"
   @generated_go_semantic_types_path "go/internal/generated/semantic_types.go"
   @generated_go_semantic_decode_path "go/internal/generated/semantic_decode.go"
   @generated_go_golden_path "go/internal/generated/golden_decode.go"
@@ -412,7 +412,7 @@ defmodule Minga.Mix.ProtocolGenerator do
       "///\n",
       "/// Generated from `docs/protocol_schema.toml` by `mix protocol.gen`. Do not edit by hand.\n\n",
       "// MARK: - Protocol version\n\n",
-      "package let PROTOCOL_VERSION: UInt16 = #{protocol_version(schema)}\n\n",
+      "public let PROTOCOL_VERSION: UInt16 = #{protocol_version(schema)}\n\n",
       swift_opcodes(opcodes),
       "\npackage let beamToFrontendOpcodes: Set<UInt8> = [\n",
       Enum.map(framing_opcodes(schema), &"\t#{hex(&1["value"])},\n"),
@@ -431,7 +431,7 @@ defmodule Minga.Mix.ProtocolGenerator do
 
     [
       "/// Generated from `docs/protocol_schema.toml` by `mix protocol.gen`. Do not edit.\n",
-      "package enum SwiftRequiredOpcode: UInt8, CaseIterable {\n",
+      "public enum SwiftRequiredOpcode: UInt8, CaseIterable {\n",
       for opcode <- opcodes, "swift" in Map.get(opcode, "consumers", []) do
         "\tcase #{swift_enum_case_name(opcode["name"])} = #{hex(opcode["value"])}\n"
       end,
@@ -493,7 +493,7 @@ defmodule Minga.Mix.ProtocolGenerator do
       |> Enum.map(fn s ->
         size = fixed_structure_size(s["name"], structs_map)
         name = constant_name(s["name"])
-        "package let WIRE_#{name}_SIZE: Int = #{size}\n"
+        "public let WIRE_#{name}_SIZE: Int = #{size}\n"
       end)
 
     case size_lines do
@@ -519,12 +519,12 @@ defmodule Minga.Mix.ProtocolGenerator do
 
   @spec swift_opcode_line(opcode()) :: String.t()
   defp swift_opcode_line(%{"name" => name, "value" => value}) do
-    "package let OP_#{constant_name(name)}: UInt8 = #{hex(value)}\n"
+    "public let OP_#{constant_name(name)}: UInt8 = #{hex(value)}\n"
   end
 
   @spec swift_gui_action_line(gui_action()) :: String.t()
   defp swift_gui_action_line(%{"name" => name, "value" => value}) do
-    "package let GUI_ACTION_#{constant_name(name)}: UInt8 = #{hex(value)}\n"
+    "public let GUI_ACTION_#{constant_name(name)}: UInt8 = #{hex(value)}\n"
   end
 
   @spec zig_opcodes_file(schema()) :: String.t()
@@ -2945,10 +2945,9 @@ defmodule Minga.Mix.ProtocolGenerator do
       "//\n",
       "// Structural twin of the Go semantic decoders. The production ProtocolDecoder\n",
       "// calls these and maps the result into its `RenderCommand` cases.\n\n",
-      "import Foundation\n",
-      "import MingaProtocol\n\n",
+      "import Foundation\n\n",
       "/// Namespace for schema-generated payload decoders, enum types, and struct types.\n",
-      "package enum GeneratedProtocol {\n\n",
+      "public enum GeneratedProtocol {\n\n",
       swift_decode_error(),
       swift_decode_helpers(),
       swift_enum_definitions(enums),
@@ -2970,7 +2969,7 @@ defmodule Minga.Mix.ProtocolGenerator do
   defp swift_decode_error do
     """
         /// Raised when a payload is shorter than a field requires.
-        package enum DecodeError: Error, Equatable {
+        public enum DecodeError: Error, Equatable {
             case short(String)
         }
 
@@ -2984,28 +2983,28 @@ defmodule Minga.Mix.ProtocolGenerator do
         // (sectionStart + sectionLen) so a section decoder never reads past its
         // own section even when the buffer carries more bytes.
         @inline(__always)
-        package static func requireWindow(_ windowEnd: Int, _ needed: Int, _ label: String) throws {
+        public static func requireWindow(_ windowEnd: Int, _ needed: Int, _ label: String) throws {
             if needed > windowEnd { throw DecodeError.short(label) }
         }
 
         @inline(__always)
-        package static func decodeU16(_ data: Data, _ offset: Int) -> UInt16 {
+        public static func decodeU16(_ data: Data, _ offset: Int) -> UInt16 {
             UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
         }
 
         @inline(__always)
-        package static func decodeU24(_ data: Data, _ offset: Int) -> UInt32 {
+        public static func decodeU24(_ data: Data, _ offset: Int) -> UInt32 {
             UInt32(data[offset]) << 16 | UInt32(data[offset + 1]) << 8 | UInt32(data[offset + 2])
         }
 
         @inline(__always)
-        package static func decodeU32(_ data: Data, _ offset: Int) -> UInt32 {
+        public static func decodeU32(_ data: Data, _ offset: Int) -> UInt32 {
             UInt32(data[offset]) << 24 | UInt32(data[offset + 1]) << 16
                 | UInt32(data[offset + 2]) << 8 | UInt32(data[offset + 3])
         }
 
         @inline(__always)
-        package static func decodeU64(_ data: Data, _ offset: Int) -> UInt64 {
+        public static func decodeU64(_ data: Data, _ offset: Int) -> UInt64 {
             let hi = UInt64(data[offset]) << 56 | UInt64(data[offset + 1]) << 48
                 | UInt64(data[offset + 2]) << 40 | UInt64(data[offset + 3]) << 32
             let lo = UInt64(data[offset + 4]) << 24 | UInt64(data[offset + 5]) << 16
@@ -3016,7 +3015,7 @@ defmodule Minga.Mix.ProtocolGenerator do
         // Window-bounded string readers: bound both the length header and the
         // body against the section window end so a section decoder never reads
         // past its own section.
-        package static func decodeString8Window(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (String, Int) {
+        public static func decodeString8Window(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (String, Int) {
             try requireWindow(windowEnd, offset + 1, "string8 header")
             let l = Int(data[offset])
             let body = offset + 1
@@ -3026,7 +3025,7 @@ defmodule Minga.Mix.ProtocolGenerator do
             return (s, body + l)
         }
 
-        package static func decodeString16Window(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (String, Int) {
+        public static func decodeString16Window(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (String, Int) {
             try requireWindow(windowEnd, offset + 2, "string16 header")
             let l = Int(decodeU16(data, offset))
             let body = offset + 2
@@ -3036,7 +3035,7 @@ defmodule Minga.Mix.ProtocolGenerator do
             return (s, body + l)
         }
 
-        package static func decodeString32Window(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (String, Int) {
+        public static func decodeString32Window(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (String, Int) {
             try requireWindow(windowEnd, offset + 4, "string32 header")
             let l = Int(decodeU32(data, offset))
             let body = offset + 4
@@ -3066,12 +3065,12 @@ defmodule Minga.Mix.ProtocolGenerator do
         default_case = swift_enum_default_case(enum)
 
         [
-          "    package enum #{type_name}: #{repr_type}, Equatable {\n",
+          "    public enum #{type_name}: #{repr_type}, Equatable {\n",
           Enum.map(values, fn v ->
             "        case #{swift_enum_case_name(v["name"])} = #{v["value"]}\n"
           end),
           "\n",
-          "        package static func decode(_ raw: #{repr_type}) -> #{type_name} {\n",
+          "        public static func decode(_ raw: #{repr_type}) -> #{type_name} {\n",
           "            #{type_name}(rawValue: raw) ?? .#{default_case}\n",
           "        }\n",
           "    }\n\n"
@@ -3130,9 +3129,9 @@ defmodule Minga.Mix.ProtocolGenerator do
   @spec swift_struct_block(String.t(), [map()], %{String.t() => structure()}) :: iodata()
   defp swift_struct_block(name, fields, smap) do
     [
-      "    package struct #{name}: Equatable {\n",
+      "    public struct #{name}: Equatable {\n",
       Enum.map(fields, fn field ->
-        "        package let #{swift_field_name(field["name"])}: #{swift_type(field, smap)}\n"
+        "        public let #{swift_field_name(field["name"])}: #{swift_type(field, smap)}\n"
       end),
       "    }\n\n"
     ]
@@ -3161,7 +3160,7 @@ defmodule Minga.Mix.ProtocolGenerator do
       end)
 
     [
-      "    package static func #{fn_name}(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (#{struct_name}, Int) {\n",
+      "    public static func #{fn_name}(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> (#{struct_name}, Int) {\n",
       "        var pos = offset\n",
       Enum.map(required, &swift_decode_field_statement(&1, smap)),
       optional_decls,
@@ -3487,7 +3486,7 @@ defmodule Minga.Mix.ProtocolGenerator do
       end
 
     [
-      "    package static func #{fn_name}(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> ([#{element_type}], Int) {\n",
+      "    public static func #{fn_name}(_ data: Data, _ offset: Int, _ windowEnd: Int) throws -> ([#{element_type}], Int) {\n",
       "        var pos = offset\n",
       "        try requireWindow(windowEnd, pos + #{count_size}, \"#{section["name"]} count\")\n",
       "        let count = Int(#{count_read})\n",

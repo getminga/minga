@@ -1,4 +1,4 @@
-import MingaCore
+import MingaProtocol
 import Foundation
 import Testing
 

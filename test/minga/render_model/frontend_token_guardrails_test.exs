@@ -228,7 +228,9 @@ defmodule Minga.RenderModel.FrontendTokenGuardrailsTest do
 
   @spec frontend_sources() :: [{String.t(), String.t()}]
   defp frontend_sources do
-    swift = sources("macos/Sources/**/*.swift", @swift_exempt)
+    swift =
+      sources("macos/Sources/**/*.swift", @swift_exempt) ++
+        sources("macos/Packages/*/Sources/**/*.swift", @swift_exempt)
 
     go =
       sources("go/internal/**/*.go", @go_exempt) ++ sources("go/tui/internal/**/*.go", @go_exempt)

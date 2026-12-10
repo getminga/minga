@@ -6,7 +6,11 @@ from __future__ import annotations
 import subprocess
 import sys
 
-LEGACY_GENERATED_SOURCE_PATHS = {
+GENERATED_SOURCE_PATHS = {
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift",
+    "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift",
     "macos/Sources/Protocol/ProtocolOpcodes.generated.swift",
     "zig/src/protocol_opcodes.zig",
     "zig/src/protocol_schema_test.zig",
@@ -53,7 +57,7 @@ def changed_generated_sources(base_ref: str) -> set[str]:
 
 
 def generated_source_path(path: str) -> bool:
-    if path in LEGACY_GENERATED_SOURCE_PATHS:
+    if path in GENERATED_SOURCE_PATHS:
         return True
 
     return path.startswith(GENERATED_SOURCE_PREFIXES)

@@ -70,7 +70,7 @@ The renderer uses **CoreText line textures** composited by Metal. This is NOT a 
 
 ## Directory Layout
 
-Start in `macos/Sources/`: `macos/Sources/Protocol/` owns wire types and codecs, `macos/Sources/Renderer/` owns CoreText and Metal rendering, and `macos/Sources/Font/` owns font loading. Views are grouped under `macos/Sources/Views/Shared/`, `macos/Sources/Views/Editor/`, `macos/Sources/Views/EditorChrome/`, and `macos/Sources/Views/Overlays/`; use the owning surface's State + View pair rather than assuming a flat Views directory. Bare unit tests live in `macos/Tests/MingaTests/`, hosted focus tests live in `macos/Tests/MingaHostedTests/`, shared test helpers live in `macos/Tests/SharedTestSupport/`, and `macos/project.yml` defines the generated Xcode project.
+Start in `macos/Packages/MingaProtocol/` and `macos/Sources/`: `macos/Packages/MingaProtocol/Sources/MingaProtocol/` owns the Foundation-only wire types, codecs, and resident row store (tested directly via `swift test --package-path macos/Packages/MingaProtocol`), `macos/Sources/Protocol/` owns AppKit/dispatch protocol transport (`ProtocolConnection`, `ProtocolEncoder`, `ProtocolEventHandoff`), `macos/Sources/Renderer/` owns CoreText and Metal rendering, and `macos/Sources/Font/` owns font loading. Views are grouped under `macos/Sources/Views/Shared/`, `macos/Sources/Views/Editor/`, `macos/Sources/Views/EditorChrome/`, and `macos/Sources/Views/Overlays/`; use the owning surface's State + View pair rather than assuming a flat Views directory. Pure protocol unit tests live in `macos/Packages/MingaProtocol/Tests/MingaProtocolTests/`, bare AppKit/UI unit tests live in `macos/Tests/MingaTests/`, hosted focus tests live in `macos/Tests/MingaHostedTests/`, shared test helpers live in `macos/Tests/SharedTestSupport/`, and `macos/project.yml` defines the generated Xcode project.
 
 ## Code Organization Rules
 
@@ -190,7 +190,7 @@ Tag each part a surface's anatomy names, with the anatomy's words (`whichKey.ent
 ### New GUI chrome element (e.g., a new panel or overlay)
 
 1. **Elixir side**: build the semantic model under `lib/minga_editor/render_model/ui/`, encode it under `lib/minga/frontend/adapter/gui/`, then add the opcode to `docs/protocol_schema.toml` and regenerate with `mix protocol.gen`. Follow the root guide's Semantic UI rule, not the legacy protocol parity encoders.
-2. **Generated Swift opcodes**: use the generated opcode constant from `macos/.generated/protocol/ProtocolOpcodes.generated.swift`
+2. **Generated Swift opcodes**: use the generated opcode constant from `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`
 3. **ProtocolDecoder.swift**: add the `RenderCommand` enum case and decoder
 4. **FooState.swift**: create the `@Observable` state class with an `update(...)` and `hide()` method
 5. **FooView.swift**: create the SwiftUI view that reads from the state
@@ -202,7 +202,7 @@ Tag each part a surface's anatomy names, with the anatomy's words (`whichKey.ent
 ### New GUI action (user interaction → BEAM)
 
 1. **Schema first**: add the action to `docs/protocol_schema.toml`, then run `mix protocol.gen`
-2. **Generated Swift opcodes**: use the generated `GUI_ACTION_FOO` constant from `macos/.generated/protocol/ProtocolOpcodes.generated.swift`
+2. **Generated Swift opcodes**: use the generated `GUI_ACTION_FOO` constant from `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`
 3. **OutboundAction.swift**: add one typed action case. Add a consumer-local closure or enum case to the leaf view that originates it, then translate that value at the composition boundary
 4. **ProtocolEncoder.swift**: handle the new case in the exhaustive `send(_:)` encoding path, including an explicit rejection outcome when the payload cannot be encoded
 5. **BEAM side**: add decoder clause in `lib/minga_editor/frontend/protocol.ex` and handler in the Editor
@@ -227,8 +227,8 @@ Watch for these Metal and CoreText traps:
 Opcode constants are generated from `docs/protocol_schema.toml`.
 
 - Regenerate with `mix protocol.gen`
-- Generated Swift opcodes are written to `macos/.generated/protocol/ProtocolOpcodes.generated.swift`
-- `Sources/Protocol/ProtocolConstants.swift` keeps the non-opcode constants
+- Generated Swift opcodes are written to `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`
+- `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConstants.swift` keeps the non-opcode constants
 - `lib/minga_editor/frontend/protocol.ex` and `zig/src/protocol.zig` re-export the generated opcode values
 - Generated opcode files are ignored build artifacts, not committed source
 
@@ -327,7 +327,7 @@ Native-field AX replay requires application focus to equal the exact `field.cell
 Use `--output-dir PATH` to retain the actual result summaries, test trees, logs, and `.xcresult` bundles.
 Replay coverage requires all seven named passed argument nodes; global xcresult counts represent logical functions, not parameterized executions.
 
-The same entrypoint then builds `MingaApprovalGeometry`, a plain Swift observer, and `MingaApprovalHost` (`com.minga.approval-host`), the production-card fixture.
+The same entrypoint also verifies the generated Swift protocol inputs and runs `swift test --package-path macos/Packages/MingaProtocol` as the `swift-package` action before building `MingaApprovalGeometry` (a plain Swift observer) and `MingaApprovalHost` (`com.minga.approval-host`), the production-card fixture.
 Both build inside the shared `DerivedData` tree so approval geometry reuses `MingaProtocol`, `MingaUI`, and `MingaCore` without altering `MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest` or `.xctestrun` plans needed by later recovery and conformance replay.
 The entrypoint rechecks previously qualified bare and hosted products and `.xctestrun` plans after geometry before reporting success.
 It does not use an XCTest UI runner, provisioning profile, or Apple account.
@@ -370,7 +370,7 @@ Background fill removal can legitimately survive because the production clear al
 
 Swift 6 strict concurrency is enforced project-wide. The compiler must be able to prove actor isolation statically. When it can't, you have a design problem, not a compiler limitation.
 
-**`MingaUI` is main-actor isolated by default.** The `MingaUI` target sets `SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor` and `SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES: YES`. Do not add `@MainActor` to `MingaUI` declarations; it is already the default. Mark a `MingaUI` type `nonisolated` only when it must be usable off the main thread: outbound protocol values (`OutboundAction` and its encoder protocol), `PortLogger`, frame identity values, and pure helpers such as `TextHighlighting` and `FrontendActionComposition`. Tests that exercise main-actor `MingaUI` types mark the test or suite `@MainActor` instead of making the type `nonisolated`. The app target, `MingaCore`, and `MingaProtocol` keep the nonisolated default, so the decoder, reader, and encoder stay off the main thread; annotate main-actor code there explicitly.
+**`MingaUI` is main-actor isolated by default.** The `MingaUI` target sets `SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor` and `SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES: YES`. Do not add `@MainActor` to `MingaUI` declarations; it is already the default. Mark a `MingaUI` type `nonisolated` only when it must be usable off the main thread: outbound protocol values (`OutboundAction` and its encoder protocol), `PortLogger`, frame identity values, and pure helpers such as `TextHighlighting` and `FrontendActionComposition`. Tests that exercise main-actor `MingaUI` types mark the test or suite `@MainActor` instead of making the type `nonisolated`. The app target, `MingaCore`, and the `MingaProtocol` local Swift package keep the nonisolated default, so the decoder, reader, and encoder stay off the main thread; annotate main-actor code there explicitly.
 
 **Isolated conformances, not `@preconcurrency`.** When a main-actor type conforms to a nonisolated protocol, write the isolation on the conformance: `extension EditorNSView: @MainActor NSTextInputClient`. Do not use `@Entry` for environment keys whose default value is main-actor isolated; declare the key with `: @MainActor EnvironmentKey`.
 

@@ -111,9 +111,10 @@ def main(argv=None):
         # Generation is a prerequisite, never a warning followed by stale opcodes.
         run(["mix", "protocol.gen"], cwd=root, deadline=deadline, log=output / "protocol.log")
         run(["xcodegen", "generate", "--quiet"], cwd=root / "macos", deadline=deadline, log=output / "project.log")
-        sources = sorted(path for directory in ("macos/Sources", "macos/Resources", "macos/.generated")
+        sources = sorted(path for directory in ("macos/Sources", "macos/Resources", "macos/Packages/MingaProtocol/Sources")
                          for path in (root / directory).rglob("*") if path.is_file())
-        sources += [root / name for name in ("macos/project.yml", "mix.lock")]
+        sources += [path for name in ("macos/project.yml", "macos/Packages/MingaProtocol/Package.swift", "mix.lock")
+                    if (path := root / name).is_file()]
         report["sources_sha256"] = {str(path.relative_to(root)): sha256(path) for path in sources}
         report["driver_sha256"] = {
             str(Path(__file__).resolve()): sha256(Path(__file__).resolve()),

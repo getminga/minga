@@ -7,7 +7,6 @@
 /// Pattern follows WindowContentTests.swift. No @testable import needed
 /// because Sources are compiled directly into the test target.
 
-import MingaCore
 import Testing
 import Foundation
 import MingaProtocol

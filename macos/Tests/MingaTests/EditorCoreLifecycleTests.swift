@@ -1,4 +1,5 @@
 import MingaCore
+import MingaProtocol
 import AppKit
 import Foundation
 import Testing

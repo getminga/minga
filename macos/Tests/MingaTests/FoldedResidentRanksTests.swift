@@ -1275,3 +1275,52 @@ private struct SplitMix64: RandomNumberGenerator {
         return value ^ (value >> 31)
     }
 }
+
+@Suite("Hidden row delta application (#4388)")
+struct HiddenRowDeltaApplicationTests {
+    private func spliceDelta(hiddenRows: HiddenRowRanges?, rowCount: UInt32 = 50) -> GUIWindowRowsDelta {
+        GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            baseRowCount: rowCount, resultRowCount: rowCount, rowSplices: [],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
+            paneGeometry: nil, cursorline: nil, hiddenRows: hiddenRows
+        )
+    }
+
+    @Test("an A2 delta names the complete list: a present section replaces it and an absent one clears it")
+    func rowsDeltaReplacesHiddenRows() throws {
+        let content = try FoldedResidentFixture.middle.content(anchorTop: 5)
+        let other = try #require(HiddenRowRanges(ranges: [(startRow: 40, rowCount: 2)]))
+        let replaced = try content.applyingRowsDeltaChecked(spliceDelta(hiddenRows: other)).get()
+        #expect(replaced.hiddenRows == other)
+        #expect(replaced.presentationRowCount == 48)
+        let cleared = try content.applyingRowsDeltaChecked(spliceDelta(hiddenRows: nil)).get()
+        #expect(cleared.hiddenRows == .empty)
+    }
+
+    @Test("A1 and A2 hidden rows are rejected on a store that is not unwrapped resident")
+    func rowsDeltaRejectsHiddenRowsOutsideUnwrappedResident() throws {
+        let windowed = try FoldedResidentFixture.plain.content(anchorTop: 0, mode: .windowed)
+        #expect(throws: ResidentRowStoreError.hiddenRowsOutsideUnwrappedResidentStore) {
+            try windowed.applyingRowsDeltaChecked(spliceDelta(hiddenRows: .empty)).get()
+        }
+        let snapshot = GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            rows: [], selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
+            paneGeometry: nil, cursorline: nil, hiddenRows: .empty
+        )
+        #expect(throws: ResidentRowStoreError.hiddenRowsOutsideUnwrappedResidentStore) {
+            try windowed.applyingRowsDeltaChecked(snapshot).get()
+        }
+    }
+
+    @Test("an A0 cursor delta keeps the retained hidden rows")
+    func overlayDeltaKeepsHiddenRows() throws {
+        let content = try FoldedResidentFixture.middle.content(anchorTop: 5)
+        let moved = try #require(content.applyingOverlayDelta(GUIWindowOverlayDelta(
+            windowId: 1, contentEpoch: 3, cursorVisible: true, cursorRow: 2, cursorCol: 0, cursorShape: .block, cursorline: nil
+        )))
+        #expect(moved.hiddenRows == content.hiddenRows)
+        #expect(moved.presentationRowCount == 30)
+    }
+}

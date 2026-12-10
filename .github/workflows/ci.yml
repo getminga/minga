@@ -110,6 +110,7 @@ jobs:
               "docs/protocol_schema.toml",
               "macos/Sources/Renderer/**",
               "macos/Sources/Protocol/**",
+              "macos/Packages/MingaProtocol/**",
               "macos/Tests/MingaTests/ConformanceTranscriptTests.swift",
           ]
 
@@ -121,6 +122,7 @@ jobs:
               "macos/Sources/Instrumentation.swift",
               "macos/Sources/Renderer/**",
               "macos/Sources/Protocol/**",
+              "macos/Packages/MingaProtocol/**",
               "macos/Sources/Font/**",
               "macos/Sources/Views/Editor/EditorScrollTrack.swift",
               "macos/Sources/Views/Shared/**",
@@ -367,7 +369,7 @@ jobs:
       - name: Reject stale or uncommitted generated sources
         run: |
           mix codegen
-          changes=$(git status --porcelain --untracked-files=all -- generated/elixir go/internal/generated zig/src/generated zig/src/protocol.zig macos/Sources/Protocol/DesignTokens.generated.swift rust/minga-wire/src/generated)
+          changes=$(git status --porcelain --untracked-files=all -- generated/elixir go/internal/generated zig/src/generated zig/src/protocol.zig macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift rust/minga-wire/src/generated)
           if [ -n "$changes" ]; then
             printf 'Run mix codegen and commit the generated source changes:\n%s\n' "$changes"
             exit 1
@@ -385,7 +387,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: swift-protocol-${{ github.sha }}
-          path: macos/.generated/protocol/*.generated.swift
+          path: macos/Packages/MingaProtocol/Sources/MingaProtocol/Protocol*.generated.swift
           include-hidden-files: true
           if-no-files-found: error
           overwrite: ${{ github.run_attempt != '1' }}

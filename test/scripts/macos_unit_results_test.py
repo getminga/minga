@@ -539,8 +539,48 @@ class MacOSUnitResultsTest(unittest.TestCase):
             self.assertIsNone(probe["exit_code"])
             self.assertIn("Could not execute", probe["error"])
 
+    def test_swift_package_validation_requires_generated_files_and_real_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            missing = native.verify_generated_protocol_files(root)
+            self.assertEqual(len(missing), len(native.GENERATED_PROTOCOL_FILES))
+            package_sources = root / native.SWIFT_PACKAGE_DIR / "Sources/MingaProtocol"
+            package_sources.mkdir(parents=True)
+            for filename in native.GENERATED_PROTOCOL_FILES:
+                (package_sources / filename).write_text("// generated\n")
+            self.assertEqual(native.verify_generated_protocol_files(root), [])
+
+        passed_log = (
+            "Test run with 417 tests in 46 suites passed after 0.312 seconds.\n"
+            "Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds\n"
+        )
+        passed_summary, errors = native.validate_swift_package_action(passed_log, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(passed_summary, {"totalTestCount": 417, "passedTests": 417, "failedTests": 0, "result": "Passed"})
+
+        failed_log = (
+            "✘ Test foo() failed after 0.001 seconds.\n"
+            "Test run with 417 tests in 46 suites failed after 0.312 seconds with 1 issue.\n"
+        )
+        failed_summary, errors = native.validate_swift_package_action(failed_log, 1)
+        self.assertIn("Native action exited 1", errors)
+        self.assertIn("swift test reported failed tests", errors)
+        self.assertEqual(failed_summary["failedTests"], 1)
+        self.assertEqual(failed_summary["passedTests"], 416)
+
+        skipped_log = (
+            "◇ Test skippedThing() skipped.\n"
+            "Test run with 417 tests in 46 suites passed after 0.312 seconds.\n"
+        )
+        _, errors = native.validate_swift_package_action(skipped_log, 0)
+        self.assertIn("Skipped tests in swift test execution", errors)
+
+        _, errors = native.validate_swift_package_action("no summary", 0)
+        self.assertIn("No swift test summary found in log", errors)
+
     def test_manifest_preserves_actual_results_and_aggregates_only_actual_counts(self):
         actions = [
+            {"name": "swift-package", "summary": summary(400), "tests": None, "success": True},
             {"name": "ordinary", "summary": summary(100), "tests": tree("RenderingTests", [case("caret()")]), "success": True},
             {"name": "focus-policy", "summary": summary(12), "tests": tree(native.POLICY, [case("lifecycleAppliesOnlyDecodedOwner()")]), "success": True},
             {"name": "focus-replay", "summary": summary(), "tests": replay_tree(), "success": True},
@@ -551,25 +591,25 @@ class MacOSUnitResultsTest(unittest.TestCase):
             output = Path(directory)
             result = native.save_results(output, actions, time.monotonic())
             self.assertTrue(result["success"])
-            self.assertEqual(result["total_passed_tests"], 114)
+            self.assertEqual(result["total_passed_tests"], 514)
             self.assertEqual(result["total_failed_tests"], 0)
             self.assertEqual(json.loads((output / "results.json").read_text())["actions"], original)
             for key in ("attempted_widths", "observed_widths", "captured_widths", "passed_widths"):
                 incomplete = copy.deepcopy(original)
-                incomplete[3][key].pop()
+                incomplete[4][key].pop()
                 self.assertFalse(native.save_results(output, incomplete, time.monotonic())["success"])
             invented = copy.deepcopy(original)
-            invented[3]["summary"] = summary(3)
+            invented[4]["summary"] = summary(3)
             result = native.save_results(output, invented, time.monotonic())
             self.assertFalse(result["success"])
-            self.assertEqual(result["total_passed_tests"], 114)
-            actions[2]["summary"] = None
-            actions[2]["success"] = False
+            self.assertEqual(result["total_passed_tests"], 514)
+            actions[3]["summary"] = None
+            actions[3]["success"] = False
             result = native.save_results(output, actions, time.monotonic())
             self.assertFalse(result["success"])
-            self.assertEqual(result["total_passed_tests"], 112)
+            self.assertEqual(result["total_passed_tests"], 512)
             self.assertFalse(native.save_results(output, actions[:2], time.monotonic())["success"])
-            self.assertFalse(native.save_results(output, original[:3], time.monotonic())["success"])
+            self.assertFalse(native.save_results(output, original[:4], time.monotonic())["success"])
 
 
 if __name__ == "__main__":

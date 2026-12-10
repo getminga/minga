@@ -1,4 +1,5 @@
 import AppKit
+import MingaProtocol
 
 /// The decision values of `application_quit_decision` (Save, Discard, Cancel). The app no longer sends one, because Minga asks in its own quit prompt.
 package enum ApplicationQuitDecision: UInt8, Sendable {
