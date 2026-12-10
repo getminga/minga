@@ -177,6 +177,7 @@ struct Recorder {
     fling: usize,
     fling_start_us: Option<i64>,
     fling_origin: f64,
+    settle_start_us: Option<i64>,
     last_frame_time_us: Option<i64>,
     paint_started: Option<Instant>,
     in_fling: bool,
@@ -226,12 +227,9 @@ fn run_flings(app: gtk::Application, surface: EditorSurface, label: String) {
         let mut recorder = recorder.borrow_mut();
         let Some(start) = recorder.fling_start_us else {
             // Let the window settle for half a second before the first fling.
-            if recorder.last_frame_time_us.is_none() {
-                recorder.last_frame_time_us = Some(now);
-            }
-            if now - recorder.last_frame_time_us.unwrap_or(now) > 500_000
-                && surface.line_height() > 0.0
-            {
+            let settle_start = *recorder.settle_start_us.get_or_insert(now);
+            recorder.last_frame_time_us = Some(now);
+            if now - settle_start > 500_000 && surface.line_height() > 0.0 {
                 start_fling(&mut recorder, surface, now);
             }
             surface.queue_draw();

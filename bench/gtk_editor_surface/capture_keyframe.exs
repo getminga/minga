@@ -86,6 +86,7 @@ defmodule Minga.Bench.GtkEditorSurface.CaptureKeyframe do
       IO.puts("Wrote #{path} (#{byte_size(keyframe)} bytes, #{lines} lines)")
     after
       Enum.each([ctx.generation, ctx.buffer, ctx.port, ctx.sidebar], &stop/1)
+      File.rm(ctx.document_path)
       Agent.stop(recorder)
     end
   end
@@ -180,7 +181,16 @@ defmodule Minga.Bench.GtkEditorSurface.CaptureKeyframe do
       )
 
     {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
-    ctx = %{generation: generation, editor: editor, buffer: buffer, port: port, sidebar: sidebar}
+
+    ctx = %{
+      generation: generation,
+      editor: editor,
+      buffer: buffer,
+      port: port,
+      sidebar: sidebar,
+      document_path: path
+    }
+
     ref = HeadlessPort.prepare_await(port)
     send(editor, {:minga_input, {:ready, @width, @height}})
     {:ok, _snapshot} = HeadlessPort.collect_frame(ref, 30_000)
