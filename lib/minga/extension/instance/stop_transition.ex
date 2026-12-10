@@ -51,25 +51,43 @@ defmodule Minga.Extension.Instance.StopTransition do
   @doc """
   Stops a running extension only when nothing is using its code, and otherwise leaves it running untouched.
 
-  A busy extension replies `{:error, {:extension_busy, leases}}` with the leases that would hold its drain open. Provider leases do not count: the stop finalizes the extension's agent providers before it waits, which releases them. An extension that is not running stops as `request_stop/2` would.
+  A busy extension replies `{:error, {:extension_busy, leases}}` with the leases that would hold its drain open. Provider leases do not count: the stop finalizes the extension's agent providers before it waits, which releases them. The busy check and the close of callback admission are one `CodeLease` step, so no admitted callback can start between them. An extension that is not running stops as `request_stop/2` would.
   """
   @spec request_stop_unless_busy(State.t(), GenServer.from()) :: callback_result()
   def request_stop_unless_busy(%State{phase: {:running, _runtime}} = state, from) do
-    case busy_leases(state) do
-      [] -> request_stop(state, from)
-      leases -> {:reply, {:error, {:extension_busy, leases}}, state}
+    server = Keyword.get(state.collaborators, :code_lease, CodeLease)
+    source = {:extension, state.name}
+
+    case CodeLease.quiesce_source_unless_busy(source, [:provider], server: server) do
+      {:ok, token} ->
+        stop_quiesced(state, from, token, server)
+
+      {:error, {:source_busy, ^source, leases}} ->
+        {:reply, {:error, {:extension_busy, leases}}, state}
+
+      # Not active, or no lease service: the ordinary stop handles these exactly as before.
+      {:error, _reason} ->
+        request_stop(state, from)
     end
   end
 
   def request_stop_unless_busy(state, from), do: request_stop(state, from)
 
-  @spec busy_leases(State.t()) :: [CodeLease.summary()]
-  defp busy_leases(state) do
-    server = Keyword.get(state.collaborators, :code_lease, CodeLease)
+  # Admission is already closed, so the quiesce in the ordinary stop gets the same token back.
+  # If the stop cannot begin, admission reopens, because the extension keeps running.
+  @spec stop_quiesced(State.t(), GenServer.from(), CodeLease.unload_token(), GenServer.server()) ::
+          callback_result()
+  defp stop_quiesced(state, from, token, server) do
+    updated = State.stopping(state, from, :explicit, :explicit_stop)
 
-    [source: {:extension, state.name}, server: server]
-    |> CodeLease.active_leases()
-    |> Enum.reject(&(&1.reason == :provider))
+    case Projection.publish(updated) do
+      :ok ->
+        Minga.Extension.Instance.QuiescenceTransition.begin_quiesce(updated)
+
+      {:error, reason} ->
+        _ = CodeLease.abort_unload(token, server: server)
+        stop_failed(updated, {:projection_failed, reason})
+    end
   end
 
   @spec advance_runtime_termination(State.t()) :: {:noreply, State.t()}

@@ -2096,14 +2096,25 @@ defmodule Minga.Config.LoaderTest do
       busy_name = :"loader_busy_ext_#{suffix}"
       idle_name = :"loader_idle_ext_#{suffix}"
       busy_command = :"loader_busy_command_#{suffix}"
-      busy_module = reload_fixture_extension!("LoaderBusy#{suffix}", busy_name, busy_command)
+
+      busy_module =
+        reload_fixture_extension!("LoaderBusy#{suffix}", busy_name, busy_command, "SPC z 9")
 
       idle_module =
         reload_fixture_extension!("LoaderIdle#{suffix}", idle_name, :"loader_idle_#{suffix}")
 
-      config_dir = start_extensions_for_reload(busy_module, idle_module)
-      loader = start_supervised_loader(name: nil, config_home: config_dir.config_home)
+      config_dir = start_extensions_for_reload([busy_module, idle_module])
+
+      # The reload resets the keymap it is given; extensions bind into the shared one, so the loader gets that one.
+      loader =
+        start_supervised_loader(
+          name: nil,
+          config_home: config_dir.config_home,
+          keymap_server: KeymapActive
+        )
+
       assert Loader.load_error(loader) == nil
+      assert KeymapActive.leader_keys_for(KeymapActive, busy_command) != nil
       assert {:ok, %{status: :running, pid: busy_pid}} = ExtRegistry.get(busy_name)
       assert {:ok, %{status: :running, pid: idle_pid}} = ExtRegistry.get(idle_name)
 
@@ -2128,6 +2139,7 @@ defmodule Minga.Config.LoaderTest do
 
       assert {:ok, %{status: :running, pid: ^busy_pid}} = ExtRegistry.get(busy_name)
       assert {:ok, _command} = CommandRegistry.lookup(CommandRegistry, busy_command)
+      assert KeymapActive.leader_keys_for(KeymapActive, busy_command) != nil
       assert {:ok, %{status: :running, pid: restarted_idle}} = ExtRegistry.get(idle_name)
       refute restarted_idle == idle_pid
 
@@ -2136,6 +2148,107 @@ defmodule Minga.Config.LoaderTest do
       assert :ok = Loader.reload(loader)
       assert {:ok, %{status: :running, pid: restarted_busy}} = ExtRegistry.get(busy_name)
       refute restarted_busy == busy_pid
+    end
+
+    @tag :heavy
+    test "a busy extension the reloaded config fails to declare again keeps running" do
+      suffix = System.unique_integer([:positive])
+      busy_name = :"loader_undeclared_busy_#{suffix}"
+      busy_command = :"loader_undeclared_busy_#{suffix}"
+
+      busy_module =
+        reload_fixture_extension!("LoaderUndeclaredBusy#{suffix}", busy_name, busy_command)
+
+      config_dir = start_extensions_for_reload([busy_module])
+      loader = start_supervised_loader(name: nil, config_home: config_dir.config_home)
+      assert Loader.load_error(loader) == nil
+      assert {:ok, %{status: :running, pid: busy_pid}} = ExtRegistry.get(busy_name)
+
+      owner = spawn(fn -> receive do: (:done -> :ok) end)
+      on_exit(fn -> if Process.alive?(owner), do: Process.exit(owner, :kill) end)
+      source = {:extension, busy_name}
+      assert {:ok, lease} = CodeLease.lease(source, busy_module, :inference_route, owner: owner)
+
+      # The config raises before its `extension` line, so the reload declares nothing.
+      File.write!(config_dir.config_path, config_dir.raising_config.(4))
+
+      assert {:evaluated, {:error, message}, %Minga.Config.LoadFailure{}, _project} =
+               Loader.reload_outcome(loader, :same)
+
+      assert message =~ "Extension #{inspect(busy_name)} was not reloaded because it is in use"
+      assert Options.get(test_options_server(), :tab_width) == 4
+      assert {:ok, %{status: :running, pid: ^busy_pid}} = ExtRegistry.get(busy_name)
+      runtime = InstanceRegistry.via(InstanceRegistry, :runtime, busy_name)
+      assert RuntimeSupervisor.local_child(runtime) == {:ok, busy_pid}
+      assert CodeLease.source_status(source) == :active
+
+      assert [%{reason: :inference_route, owner: ^owner}] =
+               CodeLease.active_leases(source: source)
+
+      assert {:ok, _command} = CommandRegistry.lookup(CommandRegistry, busy_command)
+
+      :ok = CodeLease.release(lease)
+    end
+
+    @tag :heavy
+    test "a busy git extension keeps running and stays listed as running" do
+      suffix = System.unique_integer([:positive])
+      busy_name = :"loader_busy_git_#{suffix}"
+      busy_module = Module.concat(["LoaderBusyGit#{suffix}"])
+      repo = Minga.Test.TempDir.create!()
+
+      File.write!(Path.join(repo, "extension.ex"), """
+      defmodule #{inspect(busy_module)} do
+        use Minga.Extension
+        @impl true
+        def name, do: #{inspect(busy_name)}
+        @impl true
+        def description, do: "Busy git reload fixture"
+        @impl true
+        def version, do: "1.0.0"
+        @impl true
+        def init(_config), do: {:ok, %{}}
+      end
+      """)
+
+      git = fn args ->
+        {_output, 0} = System.cmd("git", args, cd: repo, stderr_to_stdout: true)
+      end
+
+      git.(["init", "-q"])
+      git.(["add", "extension.ex"])
+
+      git.(
+        ~w(-c user.email=test@example.com -c user.name=Test -c commit.gpgsign=false commit -q --no-verify -m init)
+      )
+
+      on_exit(fn ->
+        File.rm_rf!(Minga.Extension.Git.extension_path(busy_name))
+        :code.purge(busy_module)
+        :code.delete(busy_module)
+      end)
+
+      config_dir = start_extensions_for_reload(["#{inspect(busy_name)}, git: #{inspect(repo)}"])
+      loader = start_supervised_loader(name: nil, config_home: config_dir.config_home)
+      assert Loader.load_error(loader) == nil
+      assert {:ok, %{status: :running, pid: busy_pid}} = ExtRegistry.get(busy_name)
+
+      owner = spawn(fn -> receive do: (:done -> :ok) end)
+      on_exit(fn -> if Process.alive?(owner), do: Process.exit(owner, :kill) end)
+
+      assert {:ok, lease} =
+               CodeLease.lease({:extension, busy_name}, busy_module, :inference_route,
+                 owner: owner
+               )
+
+      File.write!(config_dir.config_path, config_dir.config.(4))
+
+      assert {:evaluated, {:error, message}, nil, _project} = Loader.reload_outcome(loader, :same)
+      refute message =~ "start_all failed"
+      assert Options.get(test_options_server(), :tab_width) == 4
+      assert {:ok, %{status: :running, pid: ^busy_pid}} = ExtRegistry.get(busy_name)
+
+      :ok = CodeLease.release(lease)
     end
 
     @tag :heavy
@@ -2158,7 +2271,7 @@ defmodule Minga.Config.LoaderTest do
           :"loader_other_#{suffix}"
         )
 
-      config_dir = start_extensions_for_reload(failing_module, other_module)
+      config_dir = start_extensions_for_reload([failing_module, other_module])
 
       cleanup_callbacks = %{
         loader_reload_stop_failure: fn
@@ -3017,14 +3130,21 @@ defmodule Minga.Config.LoaderTest do
   # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
   defp restore_application_env(key, value), do: Application.put_env(:minga, key, value)
 
-  # A resident extension with one command, so a test can see whether its contributions survive a reload.
-  @spec reload_fixture_extension!(String.t(), atom(), atom()) :: module()
-  defp reload_fixture_extension!(module_suffix, name, command) do
+  # A resident extension with one command and, given `keys`, a normal-mode binding for it, so a test can see whether
+  # its contributions survive a reload.
+  @spec reload_fixture_extension!(String.t(), atom(), atom(), String.t() | nil) :: module()
+  defp reload_fixture_extension!(module_suffix, name, command, keys \\ nil) do
+    keybind =
+      if keys,
+        do: "keybind :normal, #{inspect(keys)}, #{inspect(command)}, \"Reload fixture\"",
+        else: ""
+
     ExtensionFixture.resident!("""
     defmodule Minga.TestExtensions.#{module_suffix} do
       use Minga.Extension
 
       command #{inspect(command)}, "Reload fixture command", execute: {__MODULE__, :run}
+      #{keybind}
 
       @impl true
       def name, do: #{inspect(name)}
@@ -3040,25 +3160,34 @@ defmodule Minga.Config.LoaderTest do
     """)
   end
 
-  # Declares both extensions in a config that sets `tab_width` to 2, with extension loading on.
-  @spec start_extensions_for_reload(module(), module()) :: %{
+  # Declares the extensions in a config that sets `tab_width` to 2, with extension loading on. A module is declared
+  # by name; a string is a declaration's arguments as written in config. `config.(tab_width)` writes the same
+  # declarations with another width, and `raising_config.(tab_width)` sets the width, then raises before declaring.
+  @spec start_extensions_for_reload([module() | String.t()]) :: %{
           config_home: String.t(),
           config_path: String.t(),
-          config: (pos_integer() -> String.t())
+          config: (pos_integer() -> String.t()),
+          raising_config: (pos_integer() -> String.t())
         }
-  defp start_extensions_for_reload(first, second) do
+  defp start_extensions_for_reload(declarations) do
     previous_load_extensions = Application.get_env(:minga, :load_extensions)
     # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     Application.put_env(:minga, :load_extensions, true)
     ensure_extension_runtime()
 
+    extension_lines =
+      Enum.map_join(declarations, "\n", fn
+        declaration when is_binary(declaration) -> "extension #{declaration}"
+        module -> "extension #{inspect(module)}"
+      end)
+
     config = fn tab_width ->
-      """
-      use Minga.Config
-      set :tab_width, #{tab_width}
-      extension #{inspect(first)}
-      extension #{inspect(second)}
-      """
+      "use Minga.Config\nset :tab_width, #{tab_width}\n#{extension_lines}\n"
+    end
+
+    raising_config = fn tab_width ->
+      "use Minga.Config\nset :tab_width, #{tab_width}\nif true, do: raise(\"config broke\")\n" <>
+        "#{extension_lines}\n"
     end
 
     {minga_dir, config_home, cleanup} = make_config_dir(config.(2))
@@ -3070,7 +3199,12 @@ defmodule Minga.Config.LoaderTest do
       cleanup.()
     end)
 
-    %{config_home: config_home, config_path: Path.join(minga_dir, "config.exs"), config: config}
+    %{
+      config_home: config_home,
+      config_path: Path.join(minga_dir, "config.exs"),
+      config: config,
+      raising_config: raising_config
+    }
   end
 
   @spec ensure_extension_runtime() :: :ok

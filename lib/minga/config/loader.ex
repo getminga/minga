@@ -877,6 +877,10 @@ defmodule Minga.Config.Loader do
         {project_plugins, plugin_error} =
           discover_and_register_plugins(inputs.config_home, project)
 
+        # A busy extension kept running, so it keeps the declaration it runs with. Whether the config declared it again,
+        # declared it differently, or failed before reaching it, the extension start must not see a missing or changed
+        # declaration: a missing one would terminate its tree mid-stream.
+        restore_busy_declarations(busy)
         start_all_error = maybe_start_all_extensions(inputs.cleanup_callbacks, busy)
 
         StartupTimer.mark(:config_extensions_started)
@@ -1024,8 +1028,13 @@ defmodule Minga.Config.Loader do
   # what is read from it, refused, or absent.
   @typep trusted_project :: {:ok, Sources.t()} | {:error, project_refusal()} | :none
 
-  # An extension a reload left running because something was using its code, with the leases that showed it.
-  @typep busy_extension :: %{extension: atom(), leases: [Minga.Extension.CodeLease.summary()]}
+  # An extension a reload left running because something was using its code, with the leases that showed it and the
+  # registry entry it runs with.
+  @typep busy_extension :: %{
+           extension: atom(),
+           leases: [Minga.Extension.CodeLease.summary()],
+           entry: ExtRegistry.entry()
+         }
 
   # What happened to one project-local file or folder.
   @typep project_part ::
@@ -1141,7 +1150,7 @@ defmodule Minga.Config.Loader do
     start_error =
       if Process.whereis(Minga.Extension.RootSupervisor) != nil &&
            Application.get_env(:minga, :load_extensions, true) do
-        start_all_extensions(cleanup_callbacks, busy)
+        start_all_extensions(cleanup_callbacks)
       end
 
     merge_error_messages([
@@ -1151,13 +1160,9 @@ defmodule Minga.Config.Loader do
     ])
   end
 
-  @spec start_all_extensions(
-          %{atom() => ContributionCleanup.cleanup_fun()} | nil,
-          [busy_extension()]
-        ) :: String.t() | nil
-  defp start_all_extensions(cleanup_callbacks, busy) do
-    busy_names = MapSet.new(busy, & &1.extension)
-
+  @spec start_all_extensions(%{atom() => ContributionCleanup.cleanup_fun()} | nil) ::
+          String.t() | nil
+  defp start_all_extensions(cleanup_callbacks) do
     case ExtSupervisor.start_all(
            Minga.Extension.Supervisor,
            Minga.Extension.Registry,
@@ -1167,27 +1172,21 @@ defmodule Minga.Config.Loader do
         nil
 
       {:error, failures} ->
-        # A busy extension keeps the declaration it started with, so a changed one cannot apply to it yet.
-        # The busy message already says it was not reloaded.
-        failures
-        |> Enum.reject(
-          &(MapSet.member?(busy_names, &1.extension) and declaration_busy?(&1.reason))
-        )
-        |> case do
-          [] ->
-            nil
-
-          failures ->
-            msg = "Extension start_all failed: #{format_start_failures(failures)}"
-            Log.warning(:config, msg)
-            msg
-        end
+        msg = "Extension start_all failed: #{format_start_failures(failures)}"
+        Log.warning(:config, msg)
+        msg
     end
   end
 
-  @spec declaration_busy?(term()) :: boolean()
-  defp declaration_busy?({:declaration_busy, _name}), do: true
-  defp declaration_busy?(_reason), do: false
+  @spec restore_busy_declarations([busy_extension()]) :: :ok
+  defp restore_busy_declarations([]), do: :ok
+
+  defp restore_busy_declarations(busy) do
+    ExtRegistry.restore_entries(
+      Minga.Extension.Registry,
+      Enum.map(busy, &{&1.extension, &1.entry})
+    )
+  end
 
   # Busy extensions are left running, and failures to stop any other extension reject the reload.
   @spec stop_extensions_for_reload(%{atom() => ContributionCleanup.cleanup_fun()} | nil) ::
@@ -1204,10 +1203,11 @@ defmodule Minga.Config.Loader do
       {:error, failures} ->
         {busy, failed} = Enum.split_with(failures, &match?(%{reason: {:extension_busy, _}}, &1))
 
+        # The declaration each busy extension runs with is taken now, before the reload resets the registry.
         busy =
-          Enum.map(busy, fn %{extension: name, reason: {:extension_busy, leases}} ->
-            %{extension: name, leases: leases}
-          end)
+          for %{extension: name, reason: {:extension_busy, leases}} <- busy,
+              {:ok, entry} <- [ExtRegistry.get(Minga.Extension.Registry, name)],
+              do: %{extension: name, leases: leases, entry: entry}
 
         stop_failure_result(busy, failed)
     end

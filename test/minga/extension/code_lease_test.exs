@@ -42,6 +42,34 @@ defmodule Minga.Extension.CodeLeaseTest do
     CodeLease.release(lease)
   end
 
+  test "quiescing unless busy leaves a busy source open and closes an idle one", %{
+    code_lease: server
+  } do
+    source = {:extension, :quiesce_unless_busy}
+    opts = [server: server]
+    :ok = CodeLease.activate_source(source, [__MODULE__], opts)
+    {:ok, stream} = CodeLease.lease(source, __MODULE__, :inference_route, opts)
+    {:ok, provider} = CodeLease.lease(source, __MODULE__, :provider, opts)
+
+    assert {:error, {:source_busy, ^source, [%{reason: :inference_route}]}} =
+             CodeLease.quiesce_source_unless_busy(source, [:provider], opts)
+
+    assert CodeLease.source_status(source, opts) == :active
+    assert {:ok, callback} = CodeLease.admit_callback(source, __MODULE__, :command, opts)
+    :ok = CodeLease.release(callback)
+
+    # Only an ignored lease is left, so the same call now closes admission.
+    :ok = CodeLease.release(stream)
+    assert {:ok, token} = CodeLease.quiesce_source_unless_busy(source, [:provider], opts)
+    assert CodeLease.source_status(source, opts) == {:quiescing, token}
+
+    assert {:error, {:source_quiescing, ^source}} =
+             CodeLease.admit_callback(source, __MODULE__, :command, opts)
+
+    :ok = CodeLease.release(provider)
+    :ok = CodeLease.abort_unload(token, opts)
+  end
+
   test "leases expose callback ownership until explicitly released", ctx do
     module = Minga.TestExtensions.LeasedCallback
 
