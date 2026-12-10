@@ -166,7 +166,7 @@ defmodule MingaAgent.SessionExtensionThinkingTest do
     assert ui.panel.thinking_level == "medium"
 
     send(provider, {:finish, request_id})
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 5_000
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
 
     assert %{calls: [{:set_thinking_level, "high"}]} = Call.state(provider)
 
@@ -203,8 +203,7 @@ defmodule MingaAgent.SessionExtensionThinkingTest do
     assert_receive {:agent_event, ^third,
                     {:connection_changed,
                      %{provider_model_label: "Gemini 4 Carbon", provider_thinking_level: "high"} =
-                       snapshot}},
-                   5_000
+                       snapshot}}
 
     assert snapshot.provider_thinking_levels == ["low", "medium", "high"]
   end
@@ -285,7 +284,7 @@ defmodule MingaAgent.SessionExtensionThinkingTest do
     provider = provider_pid(session)
     assert :ok = Session.send_prompt(session, "hello")
     send(provider, {:finish, wait_for_request(provider)})
-    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 5_000
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
   end
 
   defp wait_for_request(provider) do

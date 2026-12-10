@@ -385,9 +385,7 @@ defmodule MingaAgent.ProviderRegistry do
   @spec normalize_model_entry(term()) :: {:ok, model_entry()} | :error
   defp normalize_model_entry(%{id: id, name: name} = entry)
        when is_binary(id) and id != "" and is_binary(name) and name != "" do
-    description = Map.get(entry, :description)
-
-    with true <- is_nil(description) or is_binary(description),
+    with {:ok, description} <- optional_description(Map.get(entry, :description)),
          {:ok, levels} <- normalize_thinking_levels(Map.get(entry, :thinking_levels, [])),
          {:ok, default} <- default_thinking_level(levels, Map.get(entry, :default_thinking_level)) do
       {:ok,
@@ -404,6 +402,12 @@ defmodule MingaAgent.ProviderRegistry do
   end
 
   defp normalize_model_entry(_other), do: :error
+
+  @spec optional_description(term()) :: {:ok, String.t() | nil} | :error
+  defp optional_description(description) when is_nil(description) or is_binary(description),
+    do: {:ok, description}
+
+  defp optional_description(_description), do: :error
 
   @spec normalize_thinking_levels(term()) :: {:ok, [String.t()]} | :error
   defp normalize_thinking_levels(nil), do: {:ok, []}

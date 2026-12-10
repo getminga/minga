@@ -10744,12 +10744,16 @@ defmodule MingaAgent.Session do
         {model, model_id, nil}
 
       nil ->
-        Enum.find_value(models, {nil, model_id, nil}, fn model ->
-          level =
-            Enum.find(Map.get(model, :thinking_levels, []), &(model.id <> "-" <> &1 == model_id))
+        Enum.find_value(models, {nil, model_id, nil}, &suffixed_level(&1, model_id))
+    end
+  end
 
-          if level, do: {model, model.id, level}
-        end)
+  @spec suffixed_level(ProviderRegistry.model_entry(), String.t()) ::
+          {ProviderRegistry.model_entry(), String.t(), String.t()} | nil
+  defp suffixed_level(model, model_id) do
+    case Enum.find(Map.get(model, :thinking_levels, []), &(model.id <> "-" <> &1 == model_id)) do
+      nil -> nil
+      level -> {model, model.id, level}
     end
   end
 
