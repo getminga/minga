@@ -12,6 +12,11 @@ defmodule Minga.Log.LocalTimeTest do
     assert LocalTime.seconds_of_day(at, @utc_minus_7) == 16 * 3600 + 25 * 60 + 7
   end
 
+  test "formats the local date and time with a strftime pattern" do
+    assert LocalTime.format(~U[2026-12-01 03:00:00Z], "%b %d %H:%M", @utc_minus_7) ==
+             "Nov 30 20:00"
+  end
+
   test "wraps to the previous local day" do
     at = ~U[2026-12-01 03:00:00Z]
 

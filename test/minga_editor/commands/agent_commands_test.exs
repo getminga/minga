@@ -372,7 +372,11 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
           MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
             state,
             (fn ui ->
-               ui = MingaEditor.Agent.PromptBuffer.ensure(ui)
+               ui =
+                 ui
+                 |> MingaEditor.Agent.PromptBuffer.ensure()
+                 |> UIState.transition_chat(:unavailable)
+
                BufferProcess.replace_content(ui.panel.prompt_buffer, "hello agent")
                ui
              end).(state.workspace.agent_ui)
@@ -401,10 +405,15 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
         remedy: nil
       }
 
-      for {lifecycle, expected} <- [
-            {:starting, "The Agent is still starting. Your prompt was preserved"},
-            {:unavailable, "Agent session unavailable. Your prompt was preserved."},
-            {{:failed, remote_stop},
+      unconfigured = AgentConfig.unconfigured_model()
+
+      for {lifecycle, model, expected} <- [
+            {:starting, "openai:gpt-5", "The Agent is still starting. Your prompt was preserved"},
+            # A tab with no configured model still starts and learns its model from the Session (#3641).
+            {:starting, unconfigured, "The Agent is still starting. Your prompt was preserved"},
+            {:unavailable, "openai:gpt-5",
+             "Agent session unavailable. Your prompt was preserved."},
+            {{:failed, remote_stop}, "openai:gpt-5",
              "The remote Agent session stopped unexpectedly. Your prompt was preserved."}
           ],
           send <- [
@@ -426,7 +435,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
           |> replace_panel(fn panel ->
             panel
             |> Panel.set_credentials_configured(true)
-            |> Panel.set_model_name("openai:gpt-5")
+            |> Panel.set_model_name(model)
             |> Panel.set_provider_name("openai")
           end)
 

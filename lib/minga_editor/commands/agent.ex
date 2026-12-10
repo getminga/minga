@@ -1070,15 +1070,17 @@ defmodule MingaEditor.Commands.Agent do
 
   defp connection_prompt_readiness(%ConnectionSnapshot{}, _, _), do: :starting
 
-  # Why a draft with no Session behind it stays in the composer. A starting tab is told to wait, a
-  # failed start names its cause, and only a tab with no start says the session is unavailable.
+  # Why a draft with no Session behind it stays in the composer. A starting tab is told to wait, even
+  # without a configured model, because the Session reports its model once it starts (#3641), as
+  # `awaiting_session_model?/2` says. A failed start names its cause, and a tab with no start says the
+  # session is unavailable or, without a model, how to configure one.
   @spec unbound_prompt_status(UIState.t()) :: String.t()
+  defp unbound_prompt_status(%UIState{chat_lifecycle: :starting}), do: agent_starting_status()
+
   defp unbound_prompt_status(%UIState{panel: panel, chat_lifecycle: lifecycle}) do
-    cond do
-      not model_configured?(panel.model_name) -> no_model_status()
-      lifecycle == :starting -> agent_starting_status()
-      true -> unbound_lifecycle_status(lifecycle)
-    end
+    if model_configured?(panel.model_name),
+      do: unbound_lifecycle_status(lifecycle),
+      else: no_model_status()
   end
 
   @spec unbound_lifecycle_status(UIState.chat_lifecycle()) :: String.t()

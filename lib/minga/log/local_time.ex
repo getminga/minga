@@ -2,7 +2,7 @@ defmodule Minga.Log.LocalTime do
   @moduledoc """
   Shows when a message happened as a clock time in the user's time zone.
 
-  `minga.log` is written by OTP's default `:logger_formatter`, which stamps local time. The Messages drawer, the `*Messages*` buffer, the remote messages tail and the Agent's session and branch times use this module so a user sees the same clock time for an event in all of them.
+  `minga.log` is written by OTP's default `:logger_formatter`, which stamps local time. The Messages drawer, the `*Messages*` buffer, the remote messages tail, the Agent's session and branch times and the Sessions picker use this module so a user sees the same clock time for an event in all of them.
 
   Callers keep the message's real instant as a `DateTime` and convert only when they show it, so the occurrence time stays available.
 
@@ -32,9 +32,12 @@ defmodule Minga.Log.LocalTime do
 
   @doc "Formats the instant as local `HH:MM:SS`, the stamp `*Messages*` lines carry."
   @spec format_hms(DateTime.t(), zone()) :: String.t()
-  def format_hms(%DateTime{} = at, zone \\ zone()) do
-    {_date, time} = local_datetime(at, zone)
-    time |> Time.from_erl!() |> Calendar.strftime("%H:%M:%S")
+  def format_hms(%DateTime{} = at, zone \\ zone()), do: format(at, "%H:%M:%S", zone)
+
+  @doc "Formats the instant's local date and clock time with a `Calendar.strftime/2` pattern."
+  @spec format(DateTime.t(), String.t(), zone()) :: String.t()
+  def format(%DateTime{} = at, pattern, zone \\ zone()) when is_binary(pattern) do
+    at |> local_datetime(zone) |> NaiveDateTime.from_erl!() |> Calendar.strftime(pattern)
   end
 
   @spec local_datetime(DateTime.t(), zone()) :: :calendar.datetime()
