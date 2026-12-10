@@ -709,14 +709,6 @@ pub struct GuiStatusBarIndent {
     pub indent_size: u8,
 }
 
-/// Section 11 (`modeline`) of `gui_status_bar`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiStatusBarModeline {
-    pub format: u8,
-    pub left_segments: Vec<ModelineSegment>,
-    pub right_segments: Vec<ModelineSegment>,
-}
-
 /// Section 12 (`selection`) of `gui_status_bar`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiStatusBarSelection {
@@ -1015,18 +1007,16 @@ pub struct GuiAgentChatPendingModelChange {
     pub label: Vec<u8>,
 }
 
-/// Section 1 (`header`) of `gui_picker_preview`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiPickerPreviewHeader {
-    pub visible: u8,
-    pub kind: u8,
-    pub title: Vec<u8>,
-}
-
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiThemePrefix {
     pub color_count: u8,
+}
+
+/// The leading fields of the `gui_picker_preview` command; the rest is decoded by hand in `crate::hand::gui_picker_preview`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiPickerPreviewPrefix {
+    pub visible: u8,
 }
 
 /// The `gui_completion` command.

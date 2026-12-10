@@ -1319,18 +1319,6 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
-  @spec encode_gui_status_bar_modeline(map()) :: iodata()
-  def encode_gui_status_bar_modeline(model), do: encode_gui_status_bar_modeline(model, :gui_status_bar, [:modeline])
-
-  @spec encode_gui_status_bar_modeline(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_gui_status_bar_modeline(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:format | path], value, 255); <<value::8>> end).(Map.fetch!(model, :format)),
-      (fn items -> count = Enum.count(items); validate_uint!(command, [:left_segments | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_modeline_segment(value, command, [index | [:left_segments | path]]) end)] end).(Map.fetch!(model, :left_segments)),
-      (fn items -> count = Enum.count(items); validate_uint!(command, [:right_segments | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_modeline_segment(value, command, [index | [:right_segments | path]]) end)] end).(Map.fetch!(model, :right_segments)),
-    ]
-  end
-
   @spec encode_gui_status_bar_selection(map()) :: iodata()
   def encode_gui_status_bar_selection(model), do: encode_gui_status_bar_selection(model, :gui_status_bar, [:selection])
 
@@ -1967,18 +1955,6 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
-  @spec encode_gui_picker_preview_header(map()) :: iodata()
-  def encode_gui_picker_preview_header(model), do: encode_gui_picker_preview_header(model, :gui_picker_preview, [:header])
-
-  @spec encode_gui_picker_preview_header(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_gui_picker_preview_header(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:visible | path], value, 255); <<value::8>> end).(Map.fetch!(model, :visible)),
-      (fn value -> validate_uint!(command, [:kind | path], value, 255); <<value::8>> end).(Map.fetch!(model, :kind)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:title | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :title)),
-    ]
-  end
-
   @spec encode_gui_theme(map()) :: iodata()
   def encode_gui_theme(model), do: encode_gui_theme(model, :gui_theme, [])
 
@@ -1986,6 +1962,16 @@ defmodule Minga.Protocol.Encode do
   defp encode_gui_theme(model, command, path) do
     [
       (fn value -> validate_uint!(command, [:color_count | path], value, 255); <<value::8>> end).(Map.fetch!(model, :color_count)),
+    ]
+  end
+
+  @spec encode_gui_picker_preview(map()) :: iodata()
+  def encode_gui_picker_preview(model), do: encode_gui_picker_preview(model, :gui_picker_preview, [])
+
+  @spec encode_gui_picker_preview(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_picker_preview(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:visible | path], value, 255); <<value::8>> end).(Map.fetch!(model, :visible)),
     ]
   end
 

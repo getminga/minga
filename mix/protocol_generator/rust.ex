@@ -944,7 +944,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
 
     [
       "//! Test-only: decodes a cross-language golden fixture by its decoder unit name into a value keyed like the manifest, and checks that encoding the decoded value decodes to the same value.\n\n",
-      "// Not every structure is a golden unit or inside one, so some of these converters are unused until a fixture needs them.\n#![allow(dead_code)]\n\n",
+      "// Not every structure is a golden unit or inside one, so some of these converters are unused until a fixture needs them. They are public so a hand-written module's golden conversion can reuse them for the described parts it decodes with the generated decoders.\n#![allow(dead_code)]\n\n",
       "use super::decode::*;\nuse super::encode::*;\nuse super::messages::*;\nuse crate::codec::{Cursor, ErrorKind};\n\n",
       "/// A decoded value in the shape the manifest's JSON uses.\n",
       "#[derive(Clone, Debug, PartialEq, Eq)]\n",
@@ -1009,7 +1009,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
     param = if fields == [], do: "_value", else: "value"
 
     [
-      "fn golden_#{snake}(#{param}: &#{type}) -> GoldenValue {\n",
+      "pub fn golden_#{snake}(#{param}: &#{type}) -> GoldenValue {\n",
       "    GoldenValue::Map(vec![\n",
       Enum.map(fields, fn f ->
         "        (\"#{go_field_name(f["name"])}\", #{golden_field(f, "value.#{field_ident(f["name"])}")}),\n"

@@ -218,22 +218,6 @@ fn write_array_u16_inline_object(out: &mut Vec<u8>, items: &[InlineObject]) -> R
     Ok(())
 }
 
-fn write_array_u16_modeline_segment(out: &mut Vec<u8>, items: &[ModelineSegment]) -> Result<(), TooLarge> {
-    match write_count_u16(out, items.len()) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    let mut index = 0;
-    while index < items.len() {
-        match encode_modeline_segment(&items[index], out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(())
-}
-
 fn write_array_u16_output_drawer_row(out: &mut Vec<u8>, items: &[OutputDrawerRow]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -1924,20 +1908,6 @@ pub fn encode_gui_status_bar_indent(value: &GuiStatusBarIndent, out: &mut Vec<u8
     Ok(())
 }
 
-/// Encodes one `GuiStatusBarModeline`.
-pub fn encode_gui_status_bar_modeline(value: &GuiStatusBarModeline, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.format);
-    match write_array_u16_modeline_segment(out, &value.left_segments) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u16_modeline_segment(out, &value.right_segments) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
 /// Encodes one `GuiStatusBarSelection`.
 pub fn encode_gui_status_bar_selection(value: &GuiStatusBarSelection, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.selection_mode);
@@ -2439,20 +2409,15 @@ pub fn encode_gui_agent_chat_pending_model_change(value: &GuiAgentChatPendingMod
     Ok(())
 }
 
-/// Encodes one `GuiPickerPreviewHeader`.
-pub fn encode_gui_picker_preview_header(value: &GuiPickerPreviewHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.visible);
-    out.push(value.kind);
-    match write_string16(out, &value.title) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);
+    Ok(())
+}
+
+/// Encodes one `GuiPickerPreviewPrefix`.
+pub fn encode_gui_picker_preview_prefix(value: &GuiPickerPreviewPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.visible);
     Ok(())
 }
 
