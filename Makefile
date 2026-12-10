@@ -70,7 +70,9 @@ TUI_INSTALL_DIR := $(PREFIX)/libexec/minga-tui
 RUST_GTK_APP_ID := dev.mingacode.Minga
 RUST_GTK_DESKTOP := $(PREFIX)/share/applications/$(RUST_GTK_APP_ID).desktop
 RUST_GTK_ICON_DIR := $(PREFIX)/share/icons/hicolor
-RUST_GTK_ICON := $(RUST_GTK_ICON_DIR)/512x512/apps/$(RUST_GTK_APP_ID).png
+RUST_GTK_ICON_SOURCE := packaging/linux/$(RUST_GTK_APP_ID)
+RUST_GTK_ICON_SIZES := 48 64 128 256 512
+RUST_GTK_ICONS := $(RUST_GTK_ICON_DIR)/scalable/apps/$(RUST_GTK_APP_ID).svg $(foreach size,$(RUST_GTK_ICON_SIZES),$(RUST_GTK_ICON_DIR)/$(size)x$(size)/apps/$(RUST_GTK_APP_ID).png)
 
 # ── Lint ────────────────────────────────────────────────────────────────
 
@@ -226,7 +228,8 @@ install-rust-gtk:
 	install -Dm755 rust/target/release/minga-gtk "$(BINDIR)/minga-gtk"
 	@mkdir -p "$(dir $(RUST_GTK_DESKTOP))"
 	sed 's|^Exec=minga-gtk$$|Exec=$(BINDIR)/minga-gtk|' packaging/linux/$(RUST_GTK_APP_ID).desktop > "$(RUST_GTK_DESKTOP)"
-	install -Dm644 packaging/linux/minga.png "$(RUST_GTK_ICON)"
+	install -Dm644 $(RUST_GTK_ICON_SOURCE)/$(RUST_GTK_APP_ID).svg "$(RUST_GTK_ICON_DIR)/scalable/apps/$(RUST_GTK_APP_ID).svg"
+	for size in $(RUST_GTK_ICON_SIZES); do install -Dm644 $(RUST_GTK_ICON_SOURCE)/$(RUST_GTK_APP_ID)-$$size.png "$(RUST_GTK_ICON_DIR)/$${size}x$${size}/apps/$(RUST_GTK_APP_ID).png"; done
 	-gtk-update-icon-cache -f -t "$(RUST_GTK_ICON_DIR)"
 
 ifeq ($(OS),Darwin)
@@ -241,7 +244,7 @@ uninstall:
 	@rm -f "$(BINDIR)/minga" && echo "Removed $(BINDIR)/minga" || true
 	@rm -f "$(BINDIR)/minga-tui" && echo "Removed $(BINDIR)/minga-tui" || true
 	@rm -rf "$(TUI_INSTALL_DIR)"
-	@rm -f "$(BINDIR)/minga-gtk" "$(RUST_GTK_DESKTOP)" "$(RUST_GTK_ICON)"
+	@rm -f "$(BINDIR)/minga-gtk" "$(RUST_GTK_DESKTOP)" $(foreach icon,$(RUST_GTK_ICONS),"$(icon)")
 ifeq ($(OS),Darwin)
 	@rm -rf "$(APP_DIR)/Minga.app" && echo "Removed $(APP_DIR)/Minga.app" || true
 endif
