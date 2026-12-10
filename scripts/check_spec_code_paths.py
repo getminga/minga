@@ -5,7 +5,7 @@ A spec, a proof or a reference model lands before the code checked against it, f
 
 The spec roots are specs/ (TLA+ models), rust/proofs/ (Lean proofs and their assumption lists) and rust/reference/ (reference models for property tests). A spec unit is a directory directly under a root, such as specs/frame-protocol or rust/proofs/wire. A file directly in a root is its own unit.
 
-The code a unit checks is the Elixir and Rust files (.ex, .exs, .rs) that match the globs in the unit's sources.txt, one per line, "#" starts a comment, and "*" also matches "/" (Python fnmatch). A rust/proofs or rust/reference unit with no sources.txt checks every Rust file under rust/ outside the proof and reference roots. A specs/ unit with no sources.txt checks nothing.
+The code a unit checks is the Elixir and Rust files (.ex, .exs, .rs) that match the globs in the unit's sources.txt, taken from both the base revision and HEAD so a PR cannot shrink the list to free the code it covered, one per line, "#" starts a comment, and "*" also matches "/" (Python fnmatch). A rust/proofs or rust/reference unit with no sources.txt checks every Rust file under rust/ outside the proof and reference roots. A specs/ unit with no sources.txt checks nothing.
 
     scripts/check_spec_code_paths.py [--base REF]
         Compares REF (default: the first parent of HEAD, which is the base of a pull request's merge commit) with HEAD and exits 1 when a changed unit and code it checks both changed.
@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SPEC_ROOTS = ("specs", "rust/proofs", "rust/reference")
 CODE_SUFFIXES = (".ex", ".exs", ".rs")
-RUST_FALLBACK = ["rust/**/*.rs"]
+RUST_FALLBACK = ["rust/*.rs", "rust/**/*.rs"]
 
 
 def spec_unit(path):
@@ -35,29 +35,40 @@ def spec_unit(path):
     return None
 
 
-def read_patterns(root, unit):
-    """The globs in a unit's sources.txt, or None when it has none."""
-    sources = Path(root) / unit / "sources.txt"
-    if not sources.is_file():
-        return None
-    lines = (line.strip() for line in sources.read_text().splitlines())
+def parse_patterns(text):
+    lines = (line.strip() for line in text.splitlines())
     return [line for line in lines if line and not line.startswith("#")]
 
 
-def unit_patterns(root, unit):
-    patterns = read_patterns(root, unit)
-    if patterns is not None:
-        return patterns
+def read_patterns(root, unit):
+    """The globs in a unit's sources.txt in the working tree, or None when it has none."""
+    sources = Path(root) / unit / "sources.txt"
+    return parse_patterns(sources.read_text()) if sources.is_file() else None
+
+
+def read_base_patterns(root, base, unit):
+    """The globs in a unit's sources.txt at the base revision, or None when it had none."""
+    if base is None:
+        return None
+    result = subprocess.run(["git", "show", f"{base}:{unit}/sources.txt"], cwd=root, capture_output=True, text=True)
+    return parse_patterns(result.stdout) if result.returncode == 0 else None
+
+
+def unit_patterns(root, unit, base=None):
+    """The union of the unit's globs at the base and at HEAD, so a PR cannot shrink a list, or delete a unit, to free the code it covered."""
+    lists = [p for p in (read_patterns(root, unit), read_base_patterns(root, base, unit)) if p is not None]
+    if lists:
+        return [pattern for patterns in lists for pattern in patterns]
     return RUST_FALLBACK if unit.startswith(("rust/proofs/", "rust/reference/")) else []
 
 
-def conflicts(changed, root=ROOT):
+def conflicts(changed, root=ROOT, base=None):
     """Returns {unit: [changed code files it checks]} for every changed unit that has changed code."""
     units = sorted({unit for path in changed if (unit := spec_unit(path))})
     code = [p for p in changed if spec_unit(p) is None and p.endswith(CODE_SUFFIXES)]
     found = {}
     for unit in units:
-        patterns = unit_patterns(root, unit)
+        patterns = unit_patterns(root, unit, base)
         hits = [p for p in code if any(fnmatch.fnmatchcase(p, pattern) for pattern in patterns)]
         if hits:
             found[unit] = hits
@@ -75,7 +86,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     changed = changed_paths(args.base)
-    found = conflicts(changed)
+    found = conflicts(changed, ROOT, args.base)
     print(f"{len(changed)} changed paths between {args.base} and HEAD")
     if not found:
         print("No pull request changes a spec and the code it checks.")

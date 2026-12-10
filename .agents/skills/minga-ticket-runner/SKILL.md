@@ -32,7 +32,7 @@ For a ticket that touches `rust/`, read `rust/AGENTS.md` first; it holds the rul
 - A pure-crate ticket (`minga-wire`, `minga-model`) is judged by its proofs passing and its list of assumptions not growing. Do not edit a spec, proof or reference model in the same PR as the code it checks; the required job "Spec and code stay apart" fails it.
 - A surface ticket is judged by every state named in its acceptance criteria being present. Anything its board shows is fixed in the PR, not dropped with a note.
 - The Storyboard step above is macOS only. A Rust surface ticket renders each state its criteria name in the GTK window and compares it with the board instead.
-- Merge once the required checks are green and one fresh review by an agent that did not write the change has passed.
+- For this work, and as an exception to the merge rule below, merge once the required checks are green and one fresh review by an agent that did not write the change has passed.
 
 ## One review, then decide each finding
 

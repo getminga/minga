@@ -1,6 +1,8 @@
 """A pull request does not change a spec and the code that spec checks (#5400)."""
 
 import importlib.util
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +11,9 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts/check_spec_code_paths.py
 SPEC = importlib.util.spec_from_file_location("check_spec_code_paths", SCRIPT)
 check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
+
+
+GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TEMPLATE_DIR="")
 
 
 class CheckSpecCodePathsTest(unittest.TestCase):
@@ -66,6 +71,20 @@ class CheckSpecCodePathsTest(unittest.TestCase):
     def test_spec_files_are_never_counted_as_code(self):
         self.assertEqual({}, self.conflicts("rust/proofs/wire/Decode.lean", "rust/reference/store/model.rs"))
         self.assertEqual({}, self.conflicts("specs/frame/Frame.tla", "rust/proofs/wire/x.rs"))
+
+    def test_shrinking_the_source_list_does_not_free_the_dropped_file(self):
+        git = lambda *a: subprocess.run(["git", *a], cwd=self.root, check=True, capture_output=True, env=GIT_ENV)
+        git("init", "-q", "-b", "main")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        self.write("specs/frame/sources.txt", "lib/other.ex\n")
+        self.assertEqual({}, check.conflicts(["specs/frame/sources.txt", "lib/renderer.ex"], self.root))
+        self.assertEqual({"specs/frame": ["lib/renderer.ex"]}, check.conflicts(["specs/frame/sources.txt", "lib/renderer.ex"], self.root, "HEAD"))
+        (self.root / "specs/frame/sources.txt").unlink()
+        self.assertEqual({"specs/frame": ["lib/renderer.ex"]}, check.conflicts(["specs/frame/Frame.tla", "lib/renderer.ex"], self.root, "HEAD"))
+
+    def test_the_rust_fallback_covers_workspace_root_files(self):
+        self.assertEqual({"rust/proofs/model": ["rust/build.rs"]}, self.conflicts("rust/proofs/model/Store.lean", "rust/build.rs"))
 
 
 if __name__ == "__main__":

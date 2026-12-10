@@ -38,7 +38,7 @@ For a ticket under the Rust frontend epic, point the worker at `rust/AGENTS.md` 
 - A pure-crate ticket is judged by its proofs passing and its list of assumptions not growing.
 - A surface ticket is judged by every state named in its acceptance criteria being present, and anything its board shows is fixed, not dropped with a note.
 - A visual look-back's findings are fixed before another surface in the same area starts.
-- Nothing waits on a person. Merge each PR once its required checks are green and one fresh review by an agent that did not write it has passed.
+- Nothing waits on a person. As an exception to the merge rule below, merge each PR once its required checks are green and one fresh review by an agent that did not write it has passed.
 
 ## Merging
 
