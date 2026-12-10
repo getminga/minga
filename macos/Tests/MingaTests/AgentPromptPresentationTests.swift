@@ -543,7 +543,8 @@ struct AgentPromptPresentationTests {
         .environment(\.agentPromptSurface, AgentPromptSurface(editor: editor))
         .environment(\.displayScale, 2)
         let host = NSHostingView(rootView: AnyView(root))
-        host.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        // Tall enough that the editor above the 32 pt modeline first fits the dispatcher's 27 rows.
+        host.frame = CGRect(x: 0, y: 0, width: 800, height: 608)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         defer {
