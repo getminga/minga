@@ -184,7 +184,7 @@ defmodule MingaEditor.MCP.Connection do
        )
        when is_binary(tool) do
     case extract_optional_id(frame, ["version", "type", "id", "tool", "arguments"]) do
-      {:ok, id} -> execute_and_reply(socket, id, tool, arguments, ctx)
+      {:ok, id} -> execute_and_reply(socket, id, tool, arguments, tool_ctx(ctx))
       {:error, code} -> send_error(socket, nil, code)
     end
   end
@@ -193,6 +193,11 @@ defmodule MingaEditor.MCP.Connection do
     id = safe_id(Map.get(frame, "id"))
     send_error(socket, id, :invalid_request)
   end
+
+  # Tools see only what a tool needs; the server pid and revocation flag stay with the connection.
+  @spec tool_ctx(conn_ctx()) :: Tools.tool_ctx()
+  defp tool_ctx(ctx),
+    do: Map.take(ctx, [:identity, :editor, :diagnostics_server, :messages_buffer])
 
   @spec execute_and_reply(
           port(),
