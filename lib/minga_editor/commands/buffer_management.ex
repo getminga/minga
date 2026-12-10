@@ -1171,7 +1171,6 @@ defmodule MingaEditor.Commands.BufferManagement do
         |> MessageLog.record_file("Opened", Buffer.file_path(pid))
 
       {:error, reason} ->
-        Minga.Log.error(:editor, "Failed to open file: #{inspect(reason)}")
         NoticeWorkflow.publish_failure(state, "Could not open #{file_path}: #{inspect(reason)}")
     end
   end

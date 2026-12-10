@@ -9,7 +9,6 @@ defmodule MingaEditor.Commands.Testing do
   alias Minga.Buffer
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.UI.Notification
 
   @typedoc "Internal editor state."
   @type state :: EditorState.t()
@@ -40,9 +39,7 @@ defmodule MingaEditor.Commands.Testing do
       events_registry: state.extension_surfaces.events_registry
     )
 
-    state
-    |> show_build_progress(command)
-    |> show_output()
+    show_output(state)
   end
 
   def test_rerun(state),
@@ -118,29 +115,7 @@ defmodule MingaEditor.Commands.Testing do
       events_registry: state.extension_surfaces.events_registry
     )
 
-    state
-    |> show_build_progress(command)
-    |> show_output()
-  end
-
-  @spec show_build_progress(state(), String.t()) :: state()
-  defp show_build_progress(state, command) do
-    notification =
-      Notification.new(
-        id: "build:test",
-        level: :progress,
-        title: "Building Minga",
-        body: command,
-        source: "Build",
-        dismissable: false
-      )
-
-    Minga.Log.info(:editor, "[Build] Building Minga: #{command}")
-
-    %{
-      state
-      | feedback: MingaEditor.State.Feedback.upsert_notification(state.feedback, notification)
-    }
+    show_output(state)
   end
 
   @spec show_output(state()) :: state()

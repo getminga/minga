@@ -79,10 +79,16 @@ defmodule MingaEditor.Input.ErrorCardTest do
   test "a click on the card or its Messages action opens Messages and closes the card" do
     ctx = start_editor("hello")
 
-    Call.replace_state(
-      ctx.editor,
-      &NoticeWorkflow.publish_failure(&1, "Remote reload failed: :timeout")
-    )
+    Call.replace_state(ctx.editor, fn state ->
+      store =
+        state.render.message_store
+        |> MessageStore.append("Remote reload failed: :timeout", :error)
+        |> MessageStore.append("Config reloaded", :info)
+
+      state
+      |> put_in([Access.key!(:render), Access.key!(:message_store)], store)
+      |> NoticeWorkflow.publish_failure("Remote reload failed: :timeout")
+    end)
 
     send(
       ctx.editor,
@@ -91,8 +97,21 @@ defmodule MingaEditor.Input.ErrorCardTest do
     )
 
     opened = editor_state(ctx)
+
+    # The card's own log entry may land after the seeded one; either way Messages selects the newest matching error.
+    row =
+      MessageStore.newest_matching(
+        opened.render.message_store,
+        :error,
+        "Remote reload failed: :timeout"
+      )
+
+    assert is_integer(row)
     assert Drawers.showing?(ShellState.drawers(opened.shell_runtime.state), :output)
-    assert opened.shell_runtime.state.output.preset == :messages
+
+    assert %{preset: :messages, selected_id: ^row, follow: false} =
+             opened.shell_runtime.state.output
+
     assert opened.feedback.notifications.items == []
   end
 end

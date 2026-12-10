@@ -59,7 +59,7 @@ defmodule MingaEditor.Layout.NotificationCard do
 
   def body_lines(body, inner) when is_binary(body) do
     body
-    |> String.split(" ", trim: true)
+    |> String.split()
     |> Enum.flat_map(&split_word(&1, inner))
     |> fill(inner, " ")
     |> Enum.take(@max_body_rows)
