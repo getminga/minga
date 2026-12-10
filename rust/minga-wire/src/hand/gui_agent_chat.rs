@@ -1,22 +1,839 @@
 //! `gui_agent_chat` (0x78, framing `custom`).
 //!
-//! The schema does not describe all of this opcode, so its decoder is hand-written. Until it lands, `decode` returns `ErrorKind::NotDecodedYet`. A packet still splits past this command, because `size` reads where it ends. The ticket that writes the decoder edits only this module: it adds the fields to `GuiAgentChat` and replaces the body of `decode`.
+//! The agent chat chrome: header, composer, completion popup, question card, turn targets, lifecycle notice and the rest, as `section_count:u8` then sections of `id:u8 + len:u16 + body` (`docs/GUI_PROTOCOL.md` "0x78 — gui_agent_chat"). A hidden chat has no sections.
 //!
-//! The schema describes some of its sections; the generated decoders `decode_gui_agent_chat_*` in `generated::decode` cover those.
+//! The sections are kept in wire order, one `AgentChatSection` variant per section id, and a section id the protocol lacks is skipped. Folding them into a chat state, including what a repeated section means (a repeated question card or turn target grants nothing), is the model's job, so the decoder keeps every section it reads. Sections the schema describes use the generated decoders `decode_gui_agent_chat_*` and their structs; the rest are decoded here.
 
+use super::agent_conversation::{expect_end, read_bool};
 use crate::codec::{Cursor, ErrorKind};
+use crate::generated::decode::{
+    decode_gui_agent_chat_composer_hints, decode_gui_agent_chat_context_usage,
+    decode_gui_agent_chat_continue_target, decode_gui_agent_chat_conversation_title,
+    decode_gui_agent_chat_draft_attachments, decode_gui_agent_chat_header,
+    decode_gui_agent_chat_lifecycle, decode_gui_agent_chat_prompt_presentation,
+    decode_gui_agent_chat_queue_target,
+};
+use crate::generated::messages::{
+    GuiAgentChatComposerHints, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
+    GuiAgentChatConversationTitle, GuiAgentChatDraftAttachments, GuiAgentChatHeader,
+    GuiAgentChatLifecycle, GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
+};
 
-/// One decoded `gui_agent_chat` command.
+/// One decoded `gui_agent_chat` command: its sections in wire order. A hidden chat has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiAgentChat {}
+pub struct GuiAgentChat {
+    pub sections: Vec<AgentChatSection>,
+}
+
+/// One section, one variant per section id the protocol defines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentChatSection {
+    /// 0x01. `status` is the agent status byte gui_status_bar also carries (0 idle to 9 done).
+    Header(GuiAgentChatHeader),
+    /// 0x02.
+    Model { model: Vec<u8> },
+    /// 0x03.
+    Prompt(ChatPrompt),
+    /// 0x04. Current BEAM frames always send no pending approval; approvals ride the transcript as body 0x09.
+    Pending(PendingApproval),
+    /// 0x07.
+    Completion(PromptCompletion),
+    /// 0x08. `off`, `low`, `medium` or `high`.
+    Thinking { level: Vec<u8> },
+    /// 0x09.
+    InputFocused(bool),
+    /// 0x0A.
+    DraftAttachments(GuiAgentChatDraftAttachments),
+    /// 0x0B.
+    PendingQuestion(QuestionCard),
+    /// 0x0C.
+    StopTarget(StopTarget),
+    /// 0x0D.
+    PromptPresentation(GuiAgentChatPromptPresentation),
+    /// 0x0E.
+    QueueTarget(GuiAgentChatQueueTarget),
+    /// 0x0F. `kind` is 1 starting, 2 failed or 3 unavailable; `remedy` is 0 none, 1 retry or 2 set up provider.
+    Lifecycle(GuiAgentChatLifecycle),
+    /// 0x10.
+    ComposerHints(GuiAgentChatComposerHints),
+    /// 0x11.
+    ContinueTarget(GuiAgentChatContinueTarget),
+    /// 0x12.
+    ConversationTitle(GuiAgentChatConversationTitle),
+    /// 0x13.
+    ContextUsage(GuiAgentChatContextUsage),
+}
+
+/// Section 0x03: the retained composer prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatPrompt {
+    pub prompt: Vec<u8>,
+    pub line_count: u8,
+    pub cursor_line: u16,
+    pub cursor_col: u16,
+    /// The status bar's mode byte (0 normal to 6 replace).
+    pub vim_mode: u8,
+    pub visible_rows: u8,
+}
+
+/// Section 0x04: the legacy pending approval banner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingApproval {
+    /// Byte 0.
+    None,
+    /// Byte 1, then the tool's name and summary.
+    Pending { name: Vec<u8>, summary: Vec<u8> },
+}
+
+/// Section 0x07: the composer's completion popup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptCompletion {
+    /// Visible byte 0.
+    Hidden,
+    /// Visible byte 1, then the list.
+    Visible(CompletionList),
+}
+
+/// A visible completion popup: at most 8 candidates, a moving window around the selection, and a note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionList {
+    pub kind: CompletionTrigger,
+    /// Indexes `candidates`.
+    pub selected: u8,
+    pub anchor_line: u16,
+    pub anchor_col: u16,
+    pub candidates: Vec<CompletionCandidate>,
+    pub note: Vec<u8>,
+}
+
+/// What opened the completion popup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionTrigger {
+    /// Type byte 0: an `@` file mention.
+    Mention,
+    /// Type byte 1: a slash command.
+    Slash,
+}
+
+impl CompletionTrigger {
+    pub fn from_wire(raw: u8) -> Option<CompletionTrigger> {
+        match raw {
+            0 => Some(CompletionTrigger::Mention),
+            1 => Some(CompletionTrigger::Slash),
+            _ => None,
+        }
+    }
+
+    pub fn to_wire(self) -> u8 {
+        match self {
+            CompletionTrigger::Mention => 0,
+            CompletionTrigger::Slash => 1,
+        }
+    }
+}
+
+/// One completion row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionCandidate {
+    pub name: Vec<u8>,
+    pub detail: Vec<u8>,
+    pub id: Vec<u8>,
+    pub tag: Vec<u8>,
+}
+
+/// Section 0x0B: the inline question card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionCard {
+    pub offer: u64,
+    pub focused: bool,
+    /// Zero-based; equal to `steps.len()` names Submit.
+    pub step: u8,
+    pub steps: Vec<QuestionStep>,
+    pub prompt: Vec<u8>,
+    pub multi_select: bool,
+    pub options: Vec<QuestionOption>,
+    /// Zero-based; equal to `options.len()` names the typed answer.
+    pub highlight: u8,
+    pub typed: Vec<u8>,
+    pub editing: bool,
+    /// A grapheme offset in `typed`.
+    pub cursor: u16,
+    pub submit_label: Vec<u8>,
+    pub queue_note: Vec<u8>,
+}
+
+/// One step of a question card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionStep {
+    pub header: Vec<u8>,
+    pub answered: bool,
+}
+
+/// One option of a question card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionOption {
+    pub label: Vec<u8>,
+    pub description: Vec<u8>,
+    pub recommended: bool,
+    pub checked: bool,
+}
+
+/// Section 0x0C: the turn the Stop control stops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopTarget {
+    pub session_id: Vec<u8>,
+    pub request_id: Vec<u8>,
+}
+
+impl AgentChatSection {
+    /// The section's id byte.
+    pub fn id(&self) -> u8 {
+        match self {
+            AgentChatSection::Header(_) => 0x01,
+            AgentChatSection::Model { .. } => 0x02,
+            AgentChatSection::Prompt(_) => 0x03,
+            AgentChatSection::Pending(_) => 0x04,
+            AgentChatSection::Completion(_) => 0x07,
+            AgentChatSection::Thinking { .. } => 0x08,
+            AgentChatSection::InputFocused(_) => 0x09,
+            AgentChatSection::DraftAttachments(_) => 0x0A,
+            AgentChatSection::PendingQuestion(_) => 0x0B,
+            AgentChatSection::StopTarget(_) => 0x0C,
+            AgentChatSection::PromptPresentation(_) => 0x0D,
+            AgentChatSection::QueueTarget(_) => 0x0E,
+            AgentChatSection::Lifecycle(_) => 0x0F,
+            AgentChatSection::ComposerHints(_) => 0x10,
+            AgentChatSection::ContinueTarget(_) => 0x11,
+            AgentChatSection::ConversationTitle(_) => 0x12,
+            AgentChatSection::ContextUsage(_) => 0x13,
+        }
+    }
+}
 
 /// Decodes the body of one `gui_agent_chat` command. `cursor` starts after the opcode and its bytes run to the end of the packet; the decoder leaves `cursor.pos` where the command ends.
-pub fn decode(_cursor: &mut Cursor<'_>) -> Result<GuiAgentChat, ErrorKind> {
-    Err(ErrorKind::NotDecodedYet)
+pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiAgentChat, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    // A section is at least id:1 + len:2.
+    if count > cursor.remaining() / 3 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut sections = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match read_section(cursor) {
+            Ok(Some(section)) => sections.push(section),
+            Ok(None) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(GuiAgentChat { sections })
 }
 
 /// Moves `cursor` from just after the opcode to the end of one `gui_agent_chat` command, so a packet can be split without decoding it.
 pub fn size(cursor: &mut Cursor<'_>) -> Result<(), ErrorKind> {
     // GUI_PROTOCOL.md: section_count:u8, then sections of id:u8 + len:u16 + body.
     crate::framing::skip_sections(cursor, false)
+}
+
+// Reads one section inside its own window and checks it used every byte. A section id the protocol lacks is skipped.
+fn read_section(cursor: &mut Cursor<'_>) -> Result<Option<AgentChatSection>, ErrorKind> {
+    let (id, mut window) = match crate::framing::next_section(cursor, false) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let decoded = read_section_body(id, &mut window);
+    match decoded {
+        Ok(section) => match expect_end(&window) {
+            Ok(()) => Ok(section),
+            Err(e) => {
+                // The window keeps the packet's offsets, so this points the error at the first byte left over.
+                cursor.pos = window.pos;
+                Err(e)
+            }
+        },
+        Err(e) => {
+            cursor.pos = window.pos;
+            Err(e)
+        }
+    }
+}
+
+fn read_section_body(
+    id: u8,
+    cursor: &mut Cursor<'_>,
+) -> Result<Option<AgentChatSection>, ErrorKind> {
+    let section = match id {
+        0x01 => match decode_gui_agent_chat_header(cursor) {
+            Ok(v) => AgentChatSection::Header(v),
+            Err(e) => return Err(e),
+        },
+        0x02 => match cursor.read_string16() {
+            Ok(model) => AgentChatSection::Model { model },
+            Err(e) => return Err(e),
+        },
+        0x03 => match read_prompt(cursor) {
+            Ok(v) => AgentChatSection::Prompt(v),
+            Err(e) => return Err(e),
+        },
+        0x04 => match read_pending(cursor) {
+            Ok(v) => AgentChatSection::Pending(v),
+            Err(e) => return Err(e),
+        },
+        0x07 => match read_completion(cursor) {
+            Ok(v) => AgentChatSection::Completion(v),
+            Err(e) => return Err(e),
+        },
+        0x08 => match cursor.read_string16() {
+            Ok(level) => AgentChatSection::Thinking { level },
+            Err(e) => return Err(e),
+        },
+        0x09 => match read_bool(cursor) {
+            Ok(v) => AgentChatSection::InputFocused(v),
+            Err(e) => return Err(e),
+        },
+        0x0A => match decode_gui_agent_chat_draft_attachments(cursor) {
+            Ok(v) => AgentChatSection::DraftAttachments(v),
+            Err(e) => return Err(e),
+        },
+        0x0B => match read_question(cursor) {
+            Ok(v) => AgentChatSection::PendingQuestion(v),
+            Err(e) => return Err(e),
+        },
+        0x0C => match read_stop_target(cursor) {
+            Ok(v) => AgentChatSection::StopTarget(v),
+            Err(e) => return Err(e),
+        },
+        0x0D => match decode_gui_agent_chat_prompt_presentation(cursor) {
+            Ok(v) => AgentChatSection::PromptPresentation(v),
+            Err(e) => return Err(e),
+        },
+        0x0E => match decode_gui_agent_chat_queue_target(cursor) {
+            Ok(v) => AgentChatSection::QueueTarget(v),
+            Err(e) => return Err(e),
+        },
+        0x0F => match decode_gui_agent_chat_lifecycle(cursor) {
+            Ok(v) => AgentChatSection::Lifecycle(v),
+            Err(e) => return Err(e),
+        },
+        0x10 => match decode_gui_agent_chat_composer_hints(cursor) {
+            Ok(v) => AgentChatSection::ComposerHints(v),
+            Err(e) => return Err(e),
+        },
+        0x11 => match decode_gui_agent_chat_continue_target(cursor) {
+            Ok(v) => AgentChatSection::ContinueTarget(v),
+            Err(e) => return Err(e),
+        },
+        0x12 => match decode_gui_agent_chat_conversation_title(cursor) {
+            Ok(v) => AgentChatSection::ConversationTitle(v),
+            Err(e) => return Err(e),
+        },
+        0x13 => match decode_gui_agent_chat_context_usage(cursor) {
+            Ok(v) => AgentChatSection::ContextUsage(v),
+            Err(e) => return Err(e),
+        },
+        _ => {
+            // An unknown section is skipped whole.
+            cursor.pos = cursor.bytes.len();
+            return Ok(None);
+        }
+    };
+    Ok(Some(section))
+}
+
+fn read_prompt(cursor: &mut Cursor<'_>) -> Result<ChatPrompt, ErrorKind> {
+    let prompt = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let line_count = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let cursor_line = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let cursor_col = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let vim_mode = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let visible_rows = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(ChatPrompt {
+        prompt,
+        line_count,
+        cursor_line,
+        cursor_col,
+        vim_mode,
+        visible_rows,
+    })
+}
+
+fn read_pending(cursor: &mut Cursor<'_>) -> Result<PendingApproval, ErrorKind> {
+    match cursor.read_u8() {
+        Ok(0) => Ok(PendingApproval::None),
+        Ok(1) => {
+            let name = match cursor.read_string16() {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            match cursor.read_string16() {
+                Ok(summary) => Ok(PendingApproval::Pending { name, summary }),
+                Err(e) => Err(e),
+            }
+        }
+        Ok(_) => Err(ErrorKind::UnknownEnumValue),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_completion(cursor: &mut Cursor<'_>) -> Result<PromptCompletion, ErrorKind> {
+    match read_bool(cursor) {
+        Ok(false) => Ok(PromptCompletion::Hidden),
+        Ok(true) => match read_completion_list(cursor) {
+            Ok(list) => Ok(PromptCompletion::Visible(list)),
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+fn read_completion_list(cursor: &mut Cursor<'_>) -> Result<CompletionList, ErrorKind> {
+    let kind = match cursor.read_u8() {
+        Ok(raw) => match CompletionTrigger::from_wire(raw) {
+            Some(kind) => kind,
+            None => return Err(ErrorKind::UnknownEnumValue),
+        },
+        Err(e) => return Err(e),
+    };
+    let selected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let anchor_line = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let anchor_col = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    // A candidate is four string16 lengths at least.
+    if count > cursor.remaining() / 8 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut candidates = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match read_candidate(cursor) {
+            Ok(v) => candidates.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    let note = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(CompletionList {
+        kind,
+        selected,
+        anchor_line,
+        anchor_col,
+        candidates,
+        note,
+    })
+}
+
+fn read_candidate(cursor: &mut Cursor<'_>) -> Result<CompletionCandidate, ErrorKind> {
+    let name = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let detail = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let id = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let tag = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(CompletionCandidate {
+        name,
+        detail,
+        id,
+        tag,
+    })
+}
+
+fn read_question(cursor: &mut Cursor<'_>) -> Result<QuestionCard, ErrorKind> {
+    let offer = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let focused = match read_bool(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let step = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let steps = match read_question_steps(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let prompt = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let multi_select = match read_bool(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let options = match read_question_options(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let highlight = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let typed = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let editing = match read_bool(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let cursor_offset = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let submit_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let queue_note = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(QuestionCard {
+        offer,
+        focused,
+        step,
+        steps,
+        prompt,
+        multi_select,
+        options,
+        highlight,
+        typed,
+        editing,
+        cursor: cursor_offset,
+        submit_label,
+        queue_note,
+    })
+}
+
+fn read_question_steps(cursor: &mut Cursor<'_>) -> Result<Vec<QuestionStep>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    // header:string16 + answered:u8.
+    if count > cursor.remaining() / 3 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut steps = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match read_question_step(cursor) {
+            Ok(v) => steps.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(steps)
+}
+
+fn read_question_step(cursor: &mut Cursor<'_>) -> Result<QuestionStep, ErrorKind> {
+    let header = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match read_bool(cursor) {
+        Ok(answered) => Ok(QuestionStep { header, answered }),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_question_options(cursor: &mut Cursor<'_>) -> Result<Vec<QuestionOption>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    // label:string16 + description:string16 + recommended:u8 + checked:u8.
+    if count > cursor.remaining() / 6 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut options = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match read_question_option(cursor) {
+            Ok(v) => options.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(options)
+}
+
+fn read_question_option(cursor: &mut Cursor<'_>) -> Result<QuestionOption, ErrorKind> {
+    let label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let description = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let recommended = match read_bool(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let checked = match read_bool(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(QuestionOption {
+        label,
+        description,
+        recommended,
+        checked,
+    })
+}
+
+fn read_stop_target(cursor: &mut Cursor<'_>) -> Result<StopTarget, ErrorKind> {
+    let session_id = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match cursor.read_string16() {
+        Ok(request_id) => Ok(StopTarget {
+            session_id,
+            request_id,
+        }),
+        Err(e) => Err(e),
+    }
+}
+
+/// Test-only: the command as its golden fixtures' `expected` value, an object keyed by section name.
+#[cfg(test)]
+pub(crate) fn golden(chat: &GuiAgentChat) -> crate::generated::golden::GoldenValue {
+    use super::agent_conversation::golden::{bytes, flag, int};
+    use crate::generated::golden::GoldenValue;
+
+    let map = GoldenValue::Map;
+    let list = GoldenValue::List;
+    let mut fields = Vec::new();
+    for section in &chat.sections {
+        let entry = match section {
+            AgentChatSection::Header(h) => (
+                "Header",
+                map(vec![("Visible", int(h.visible)), ("Status", int(h.status))]),
+            ),
+            AgentChatSection::Model { model } => ("Model", map(vec![("Model", bytes(model))])),
+            AgentChatSection::Prompt(p) => (
+                "Prompt",
+                map(vec![
+                    ("Prompt", bytes(&p.prompt)),
+                    ("LineCount", int(p.line_count)),
+                    ("CursorLine", int(p.cursor_line)),
+                    ("CursorCol", int(p.cursor_col)),
+                    ("VimMode", int(p.vim_mode)),
+                    ("VisibleRows", int(p.visible_rows)),
+                ]),
+            ),
+            AgentChatSection::Pending(PendingApproval::None) => {
+                ("Pending", map(vec![("Pending", int(0u8))]))
+            }
+            AgentChatSection::Pending(PendingApproval::Pending { name, summary }) => (
+                "Pending",
+                map(vec![
+                    ("Pending", int(1u8)),
+                    ("Name", bytes(name)),
+                    ("Summary", bytes(summary)),
+                ]),
+            ),
+            AgentChatSection::Completion(PromptCompletion::Hidden) => {
+                ("Completion", map(vec![("Visible", int(0u8))]))
+            }
+            AgentChatSection::Completion(PromptCompletion::Visible(c)) => (
+                "Completion",
+                map(vec![
+                    ("Visible", int(1u8)),
+                    ("Type", int(c.kind.to_wire())),
+                    ("Selected", int(c.selected)),
+                    ("AnchorLine", int(c.anchor_line)),
+                    ("AnchorCol", int(c.anchor_col)),
+                    (
+                        "Candidates",
+                        list(
+                            c.candidates
+                                .iter()
+                                .map(|k| {
+                                    map(vec![
+                                        ("Name", bytes(&k.name)),
+                                        ("Detail", bytes(&k.detail)),
+                                        ("ID", bytes(&k.id)),
+                                        ("Tag", bytes(&k.tag)),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    ("Note", bytes(&c.note)),
+                ]),
+            ),
+            AgentChatSection::Thinking { level } => {
+                ("Thinking", map(vec![("Level", bytes(level))]))
+            }
+            AgentChatSection::InputFocused(focused) => {
+                ("InputFocused", map(vec![("InputFocused", flag(*focused))]))
+            }
+            AgentChatSection::DraftAttachments(d) => (
+                "DraftAttachments",
+                map(vec![("Count", int(d.count)), ("Offer", int(d.offer))]),
+            ),
+            AgentChatSection::PendingQuestion(q) => (
+                "PendingQuestion",
+                map(vec![
+                    ("Offer", int(q.offer)),
+                    ("Focused", flag(q.focused)),
+                    ("Step", int(q.step)),
+                    (
+                        "Steps",
+                        list(
+                            q.steps
+                                .iter()
+                                .map(|s| {
+                                    map(vec![
+                                        ("Header", bytes(&s.header)),
+                                        ("Answered", flag(s.answered)),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    ("Prompt", bytes(&q.prompt)),
+                    ("MultiSelect", flag(q.multi_select)),
+                    (
+                        "Options",
+                        list(
+                            q.options
+                                .iter()
+                                .map(|o| {
+                                    map(vec![
+                                        ("Label", bytes(&o.label)),
+                                        ("Description", bytes(&o.description)),
+                                        ("Recommended", flag(o.recommended)),
+                                        ("Checked", flag(o.checked)),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    ("Highlight", int(q.highlight)),
+                    ("Typed", bytes(&q.typed)),
+                    ("Editing", flag(q.editing)),
+                    ("Cursor", int(q.cursor)),
+                    ("SubmitLabel", bytes(&q.submit_label)),
+                    ("QueueNote", bytes(&q.queue_note)),
+                ]),
+            ),
+            AgentChatSection::StopTarget(t) => (
+                "StopTarget",
+                map(vec![
+                    ("SessionID", bytes(&t.session_id)),
+                    ("RequestID", bytes(&t.request_id)),
+                ]),
+            ),
+            AgentChatSection::PromptPresentation(p) => (
+                "PromptPresentation",
+                map(vec![("Generation", int(p.generation))]),
+            ),
+            AgentChatSection::QueueTarget(t) => (
+                "QueueTarget",
+                map(vec![
+                    ("SessionID", bytes(&t.session_id)),
+                    ("RequestID", bytes(&t.request_id)),
+                    ("Sequence", int(t.sequence)),
+                ]),
+            ),
+            AgentChatSection::Lifecycle(l) => (
+                "Lifecycle",
+                map(vec![
+                    ("Kind", int(l.kind)),
+                    ("Reason", bytes(&l.reason)),
+                    ("Remedy", int(l.remedy)),
+                    ("ActionLabel", bytes(&l.action_label)),
+                    ("KeyHint", bytes(&l.key_hint)),
+                    ("Headline", bytes(&l.headline)),
+                    ("Note", bytes(&l.note)),
+                ]),
+            ),
+            AgentChatSection::ComposerHints(h) => (
+                "ComposerHints",
+                map(vec![(
+                    "Hints",
+                    list(
+                        h.hints
+                            .iter()
+                            .map(|k| {
+                                map(vec![("Keys", bytes(&k.keys)), ("Action", bytes(&k.action))])
+                            })
+                            .collect(),
+                    ),
+                )]),
+            ),
+            AgentChatSection::ContinueTarget(t) => (
+                "ContinueTarget",
+                map(vec![
+                    ("SessionID", bytes(&t.session_id)),
+                    ("RequestID", bytes(&t.request_id)),
+                ]),
+            ),
+            AgentChatSection::ConversationTitle(t) => {
+                ("ConversationTitle", map(vec![("Title", bytes(&t.title))]))
+            }
+            AgentChatSection::ContextUsage(u) => (
+                "ContextUsage",
+                map(vec![
+                    ("Label", bytes(&u.label)),
+                    ("Detail", bytes(&u.detail)),
+                ]),
+            ),
+        };
+        fields.push(entry);
+    }
+    map(fields)
 }
