@@ -2142,6 +2142,17 @@ func DecodeGuiAgentChatContextUsage(data []byte, offset int, windowEnd int) (Gui
 	}, pos, nil
 }
 
+func DecodeGuiAgentChatPendingModelChange(data []byte, offset int, windowEnd int) (GuiAgentChatPendingModelChange, int, error) {
+	pos := offset
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GuiAgentChatPendingModelChange{}, offset, err
+	}
+	return GuiAgentChatPendingModelChange{
+		Label: label,
+	}, pos, nil
+}
+
 // Section decoders for gui_gutter
 
 func DecodeGuiGutterWindow(data []byte, offset int, windowEnd int) (GuiGutterWindow, int, error) {

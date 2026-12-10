@@ -128,6 +128,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           # reflect what the encoder actually tolerates rather than builder guarantees.
           model_name: String.t() | nil,
           thinking_level: String.t() | nil,
+          pending_model_change: String.t() | nil,
           prompt: String.t() | nil,
           prompt_line_count: non_neg_integer() | nil,
           prompt_cursor_line: non_neg_integer() | nil,
@@ -158,6 +159,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
             status: :idle,
             model_name: "",
             thinking_level: "",
+            pending_model_change: nil,
             prompt: "",
             draft_attachment_count: 0,
             draft_attachment_offer: nil,

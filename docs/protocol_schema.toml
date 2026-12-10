@@ -141,7 +141,8 @@ version = "2.0.0"
 # protocol_version 97 (#5320) appends label(string16) to pane_minga_cursor, adds window section 0x12 (minga_cursors) for parallel agent edit cursors, and adds gui_gutter section 0x0D (authorship_labels) for twist goal labels.
 # protocol_version 98 (#5297) appends inline_objects to every row (the composer's image markers, drawn as capsules over their columns), adds the drop_files (0x84) and inline_object_action (0x85) gui_actions, and adds gui_drop_result (0xB7), the BEAM's answer to a drop.
 # protocol_version 99 (#5394) appends the approval card's key hint (keys and action, string16 each, both empty while the card's keys answer it) to approval_tool_call messages.
-protocol_version = 99
+# protocol_version 100 (#5387) adds gui_agent_chat section 0x14 (pending_model_change): the BEAM's sentence naming the model and thinking level the next model request will use, sent only while a change made during a turn waits.
+protocol_version = 100
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -3552,6 +3553,17 @@ name = "context_usage"
 fields = [
   { name = "label", type = "string16" },
   { name = "detail", type = "string16" },
+]
+
+# A model or thinking change made during a turn waits for the next model request.
+# `label` names what that request will use ("Next request: Sonnet 4.5 · thinking high"),
+# authored by the BEAM. Omitted while no change waits.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x14
+name = "pending_model_change"
+fields = [
+  { name = "label", type = "string16" },
 ]
 
 # gui_picker_preview (0x7D) sections

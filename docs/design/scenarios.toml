@@ -2226,6 +2226,24 @@ exits = [
 notes = "The stopped fixture stops a local turn with two completed steps and an interrupted find, keeps its queued follow-up and draft in Normal mode, and leaves source review attribution intact. The header and modeline read Stopped and the modeline names the retained queue count; known project review counts are labelled as project counts, not claimed as this turn's edits. Continue resumes the exact turn and no Stop action is advertised. The compact composer names Continue and shows its applicable key when it fits. Earlier notice text and tool steps remain reachable by scrolling the transcript."
 
 [[scenario]]
+id = "minga.conversation.model_change"
+journey = "minga"
+title = "Conversation with a thinking or model change waiting for the next request"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["working"]
+frontends = ["macos", "tui"]
+status = "existing-only"
+reached_by = "a model or thinking change made while Minga works"
+exits = [
+  { key = "esc esc SPC a S m", click = "header model name", to = "minga.model_picker" },
+  { key = "esc esc SPC a S t", click = "", to = "minga.thinking_picker", note = "On macOS the header's thinking level opens a menu in place rather than this picker; the terminal's thinking label is not a click target." },
+  { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
+  { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
+]
+notes = "A real Native turn holds its model request, and the thinking level changes to high while it runs. The header still names the model and thinking level in use and adds \"Next request: thinking high\" below its controls (macOS) or after the thinking level on the summary row (terminal). The line goes when the change applies at the next model request. A model switch made during the turn shows the same line with the new model's name. The conversation board does not draw the line yet; it follows the rule in surfaces.md."
+
+[[scenario]]
 id = "minga.conversation.folder_recovery"
 journey = "minga"
 title = "Conversation tool step stopped without a working folder"

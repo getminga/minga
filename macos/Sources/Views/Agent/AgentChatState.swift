@@ -789,6 +789,14 @@ public final class AgentChatState {
     public func setContextUsage(_ usage: AgentContextUsage?) {
         if contextUsage != usage { contextUsage = usage }
     }
+
+    /// The model and thinking level the next model request will use, as the BEAM words it;
+    /// empty unless a change made during a turn waits for that request.
+    public private(set) var pendingModelChange: String = ""
+
+    public func setPendingModelChange(_ label: String) {
+        if pendingModelChange != label { pendingModelChange = label }
+    }
     public private(set) var conversationRect: GUICellRect?
 
     public func placeConversation(_ rect: GUICellRect?) {
@@ -1103,6 +1111,7 @@ public final class AgentChatState {
         visible = false
         setTitle("")
         setContextUsage(nil)
+        setPendingModelChange("")
         placeConversation(nil)
         promptFocused = false
         lifecycle = .conversation

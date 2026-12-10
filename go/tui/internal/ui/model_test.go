@@ -1910,6 +1910,15 @@ func TestAgentChatSummaryShowsContextUsage(t *testing.T) {
 	}
 }
 
+func TestAgentChatSummaryNamesThePendingModelChange(t *testing.T) {
+	model := New(120, 24, nil)
+	chat := protocol.AgentChat{Visible: true, ModelName: "test:model", ThinkingLevel: "medium", PendingModelChange: "Next request: thinking high"}
+	body := ansi.Strip(strings.Join(model.renderAgentChatPanelWithLimit(chat, 120, 20), "\n"))
+	if !strings.Contains(body, "thinking medium · Next request: thinking high") {
+		t.Fatalf("the summary row should name the level in use, then the BEAM's pending change: %q", body)
+	}
+}
+
 func TestSplitSeparatorsRenderOnContent(t *testing.T) {
 	model := New(24, 6, nil)
 	model.chrome = map[byte]protocol.ChromePayload{generated.OPGuiSplitSeparators: {Splits: protocol.SplitSeparators{Verticals: []protocol.VerticalSeparator{{Col: 2, StartRow: 0, EndRow: 0}}}}}

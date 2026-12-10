@@ -576,6 +576,7 @@ Each section uses `section_id(1) + section_len(2) + payload(section_len)`. Secti
 | 0x11 | ContinueTarget | `session_id(string16) + request_id(string16)`. Both IDs are nonempty. Presence enables Continue in place of Send, even for an empty composer. Absence clears the target. |
 | 0x12 | ConversationTitle | `title(string16)`. The exact conversation's title. Absent while the conversation has none. |
 | 0x13 | ContextUsage | `label(string16) + detail(string16)`. How full the conversation's context is, authored by the BEAM. `label` is the short form, for example "62k / 200k context · 31%", with a leading "~" when no provider-reported usage is current, or "~900 context · limit unknown" when the model's window is unknown. `detail` separates the provider-reported tokens from the estimated ones. Frontends show `label` in the chat chrome and `detail` as its help or accessibility value, and never compute usage themselves. Absent before the conversation has any context. `/context` shows the full breakdown, including the compaction threshold. |
+| 0x14 | PendingModelChange | `label(string16)`. The model and thinking level the next model request will use, authored by the BEAM, for example "Next request: Sonnet 4.5 · thinking high" or "Next request: thinking low". Sent only while a model or thinking change made during a turn waits for that request; the model and thinking sections keep naming what is in use now. Frontends render `label` exactly as sent beside the header's model controls. |
 
 Question card section `0x0B` (protocol version 88):
 

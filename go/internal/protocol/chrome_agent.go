@@ -110,6 +110,10 @@ func decodeAgentChat(payload []byte) (AgentChat, string, int) {
 				chat.ContextLabel = value.Label
 				chat.ContextDetail = value.Detail
 			}
+		case 0x14:
+			if value, end, err := generated.DecodeGuiAgentChatPendingModelChange(section, 0, len(section)); err == nil && end == len(section) {
+				chat.PendingModelChange = value.Label
+			}
 		case 0x0F:
 			if lifecycle, ok := decodeAgentChatLifecycle(section); ok {
 				chat.Lifecycle = lifecycle.kind

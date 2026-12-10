@@ -369,13 +369,17 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.send_prompt(session, "write once")
     assert_receive {:before_start, worker}
     assert {:error, :request_active} = Session.activate_skill(session, "selected")
-    # A model switch while busy is accepted and queued (see ModelSwitchSessionTest).
+
+    # A model switch or thinking level while busy is accepted and queued (see ModelSwitchSessionTest).
     selection = Session.editor_snapshot(session).model_selection
-    assert {:error, :request_active} = Session.set_thinking_level(session, "low")
+    assert :queued = Session.set_thinking_level(session, "low")
     assert Session.editor_snapshot(session).model_selection == selection
     assert {:ok, _skills, []} = Session.list_skills(session)
     send(worker, :continue_start)
     await_done(session)
+    # The queued level yields the request at its tool round; the task resumes at that level.
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
+    assert Session.editor_snapshot(session).model_selection.policy.reasoning.effort == "low"
 
     assert {:error, {:portable_context_transition_required, _}} =
              Session.activate_skill(session, "selected")
