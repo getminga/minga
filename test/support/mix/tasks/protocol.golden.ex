@@ -1,8 +1,10 @@
 defmodule Mix.Tasks.Protocol.Golden do
   @moduledoc """
-  Writes the cross-language protocol golden manifest.
+  Writes the cross-language protocol golden fixtures.
 
-  Encodes fixture editor state with the production GUI adapter encoders and records, per fixture, the payload bytes and the field values the generated decoders must produce. The manifest is consumed by the Go and Rust cross-language golden tests (`go/internal/protocol/golden_cross_lang_test.go` and `rust/minga-wire/src/golden_tests.rs`), which decode each payload with their schema-generated decoder and compare it field-by-field. Together they make payload drift between the Elixir encoders and the generated decoders a CI failure.
+  `manifest.json` encodes fixture editor state with the production GUI adapter encoders and records, per fixture, the payload bytes and the field values the generated decoders must produce. It is consumed by the Go and Rust cross-language golden tests (`go/internal/protocol/golden_cross_lang_test.go` and `rust/minga-wire/src/golden_tests.rs`), which decode each payload with their schema-generated decoder and compare it field-by-field. Together they make payload drift between the Elixir encoders and the generated decoders a CI failure.
+
+  `beam_to_frontend.json` and `frontend_to_beam.json` hold whole-message fixtures for every message a frontend decodes or encodes by hand (`Minga.Test.ProtocolGolden.Messages`): the bytes the BEAM's encoder wrote or its decoder reads, and the values a hand-written decoder or encoder must agree with.
 
   This task lives under `test/support` because its fixtures do: it is compiled
   only under `MIX_ENV=test`, so the test-support dependency is structural
@@ -14,10 +16,14 @@ defmodule Mix.Tasks.Protocol.Golden do
 
   use Mix.Task
 
+  alias Minga.Test.ProtocolGolden.Messages
+
   @shortdoc "Writes the cross-language protocol golden manifest"
 
   # Shared by the Go test (`go/internal/protocol/golden_cross_lang_test.go`) and the Rust test (`rust/minga-wire/src/golden_tests.rs`).
   @manifest_path "test/fixtures/protocol_golden/manifest.json"
+  @beam_to_frontend_path "test/fixtures/protocol_golden/beam_to_frontend.json"
+  @frontend_to_beam_path "test/fixtures/protocol_golden/frontend_to_beam.json"
 
   @impl Mix.Task
   @spec run([String.t()]) :: :ok
@@ -26,11 +32,16 @@ defmodule Mix.Tasks.Protocol.Golden do
     Mix.Task.run("loadpaths")
 
     {opts, _argv, _invalid} = OptionParser.parse(args, strict: [check: :boolean])
-    content = manifest_json()
+
+    files = [
+      {@manifest_path, manifest_json()},
+      {@beam_to_frontend_path, Messages.json(Messages.beam_to_frontend())},
+      {@frontend_to_beam_path, Messages.json(Messages.frontend_to_beam())}
+    ]
 
     case Keyword.get(opts, :check, false) do
-      true -> check_manifest!(content)
-      false -> write_manifest!(content)
+      true -> check_files!(files)
+      false -> Enum.each(files, &write_manifest!/1)
     end
   end
 
@@ -41,22 +52,23 @@ defmodule Mix.Tasks.Protocol.Golden do
     |> Kernel.<>("\n")
   end
 
-  @spec write_manifest!(String.t()) :: :ok
-  defp write_manifest!(content) do
-    @manifest_path |> Path.dirname() |> File.mkdir_p!()
-    File.write!(@manifest_path, content)
-    Mix.shell().info("Wrote #{@manifest_path}")
+  @spec write_manifest!({Path.t(), String.t()}) :: :ok
+  defp write_manifest!({path, content}) do
+    path |> Path.dirname() |> File.mkdir_p!()
+    File.write!(path, content)
+    Mix.shell().info("Wrote #{path}")
   end
 
-  @spec check_manifest!(String.t()) :: :ok
-  defp check_manifest!(expected) do
-    case File.read(@manifest_path) do
-      {:ok, ^expected} ->
+  @spec check_files!([{Path.t(), String.t()}]) :: :ok
+  defp check_files!(files) do
+    case Enum.reject(files, fn {path, expected} -> File.read(path) == {:ok, expected} end) do
+      [] ->
         :ok
 
-      _ ->
+      stale ->
         Mix.raise(
-          "Golden manifest is out of date. Run `MIX_ENV=test mix protocol.golden` to regenerate.\n  - #{@manifest_path}"
+          "Golden fixtures are out of date. Run `MIX_ENV=test mix protocol.golden` to regenerate.\n" <>
+            Enum.map_join(stale, "\n", fn {path, _} -> "  - #{path}" end)
         )
     end
   end
