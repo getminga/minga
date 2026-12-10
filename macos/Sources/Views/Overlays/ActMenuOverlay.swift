@@ -347,38 +347,48 @@ private struct ActMenuPanel: View {
     }
 
     private func action<Label: View>(_ row: Wire.ActMenu.Row, decision: Bool = false, @ViewBuilder label: () -> Label) -> some View {
-        let selected = menu.selectedID != 0 && row.id == menu.selectedID
+        let selected: Bool = menu.selectedID != 0 && row.id == menu.selectedID
+        let targetVisible: Bool? = menu.boundKeys ? requestPresentation.visibleOffer == menu.offerID : nil
+        let vPad: CGFloat = decision ? Spacing.sm : Spacing.xs
+        let accessibilityVal: String = [row.key, row.hint].filter { !$0.isEmpty }.joined(separator: ", ")
+        let selectedTraits: AccessibilityTraits = selected ? .isSelected : []
+        let partName: String = decision ? "actMenu.decision" : "actMenu.row"
+
         return Button {
-            sendAction?(.init(offerID: menu.offerID, actionID: row.id,
-                              targetVisible: menu.boundKeys ? requestPresentation.visibleOffer == menu.offerID : nil))
+            sendAction?(.init(offerID: menu.offerID, actionID: row.id, targetVisible: targetVisible))
         } label: {
             label()
                 .padding(.horizontal, Spacing.lg)
-                .padding(.vertical, decision ? Spacing.sm : Spacing.xs)
+                .padding(.vertical, vPad)
                 .frame(minHeight: decision ? 44 : 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background {
-                    if decision {
-                        let shape = RoundedRectangle(cornerRadius: Radius.md)
-                        shape.fill(selected ? border.opacity(0.08) : theme.popupFg.opacity(0.03))
-                        shape.strokeBorder(selected ? border.opacity(0.65) : theme.popupBorder.opacity(0.5), lineWidth: Spacing.pixel)
-                    } else if selected {
-                        border.opacity(0.08)
-                            .overlay(alignment: .leading) {
-                                Rectangle().fill(border).frame(width: Spacing.hairline)
-                                    .padding(.leading, Spacing.xs)
-                            }
-                    }
-                }
+                .background { actionBackground(decision: decision, selected: selected) }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusable(false)
         .accessibilityIdentifier("act-menu-\(menu.offerID)-action-\(row.id)")
         .accessibilityLabel(Text(row.label))
-        .accessibilityValue(Text([row.key, row.hint].filter { !$0.isEmpty }.joined(separator: ", ")))
+        .accessibilityValue(Text(accessibilityVal))
         .accessibilityHint(Text(row.detail))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .anatomyPart(decision ? "actMenu.decision" : "actMenu.row")
+        .accessibilityAddTraits(selectedTraits)
+        .anatomyPart(partName)
+    }
+
+    @ViewBuilder
+    private func actionBackground(decision: Bool, selected: Bool) -> some View {
+        if decision {
+            let shape = RoundedRectangle(cornerRadius: Radius.md)
+            let fillColor: Color = selected ? border.opacity(0.08) : theme.popupFg.opacity(0.03)
+            let strokeColor: Color = selected ? border.opacity(0.65) : theme.popupBorder.opacity(0.5)
+            shape.fill(fillColor)
+            shape.strokeBorder(strokeColor, lineWidth: Spacing.pixel)
+        } else if selected {
+            border.opacity(0.08)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(border).frame(width: Spacing.hairline)
+                        .padding(.leading, Spacing.xs)
+                }
+        }
     }
 }

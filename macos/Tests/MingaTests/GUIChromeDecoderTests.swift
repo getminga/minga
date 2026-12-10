@@ -3832,10 +3832,18 @@ struct AgentTranscriptDecoderTests {
         invalidPresence[labelEnd] = 2
         var zeroRetained = body
         zeroRetained.replaceSubrange((labelEnd + 1)..<(labelEnd + 17), with: Data(count: 16))
-        let malformed = [
-            zeroSource, emptyLabel, invalidLabel, invalidPresence, zeroRetained,
-            Data(body.prefix(16)), Data(body.prefix(labelEnd)), Data(body.prefix(labelEnd + 16)),
-            Data(body.prefix(labelEnd + 18)), Data(body.dropLast()), body + Data([0xFF])
+        let malformed: [Data] = [
+            zeroSource,
+            emptyLabel,
+            invalidLabel,
+            invalidPresence,
+            zeroRetained,
+            Data(body.prefix(16)),
+            Data(body.prefix(labelEnd)),
+            Data(body.prefix(labelEnd + 16)),
+            Data(body.prefix(labelEnd + 18)),
+            Data(body.dropLast()),
+            body + Data([0xFF]),
         ]
         for invalid in malformed {
             let data = buildFullReplace(epoch: 9, entries: [(id: 1, body: invalid)])

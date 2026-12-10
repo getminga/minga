@@ -338,57 +338,20 @@ public struct MinibufferView: View {
 
     @ViewBuilder
     private func candidateRow(_ candidate: MinibufferCandidate) -> some View {
-        let isPromptAction = state.mode == .textPrompt
-        let isSelected = !isPromptAction && candidate.id == Int(state.selectedIndex)
-        let isHovered = hoveredIndex == candidate.id
-        let offeredInputVersion = state.inputVersion
-        let offeredGeneration = state.generation
+        let isPromptAction: Bool = state.mode == .textPrompt
+        let isSelected: Bool = !isPromptAction && candidate.id == Int(state.selectedIndex)
+        let isHovered: Bool = hoveredIndex == candidate.id
+        let offeredInputVersion: Int = state.inputVersion
+        let offeredGeneration: UInt32 = state.generation
+        let rowAnimation: Animation? = SystemBlinkTiming.blinkingDisabled
+            ? nil
+            : .easeOut(duration: 0.15).delay(Double(candidate.id) * 0.02)
+        let selectedTraits: AccessibilityTraits = isSelected ? .isSelected : []
 
         Button {
             activate(candidate, offeredGeneration: offeredGeneration)
         } label: {
-            HStack(spacing: Spacing.md) {
-                // Command name with fuzzy match highlighting
-                highlightedLabel(candidate, isSelected: isSelected)
-
-                if isPromptAction && !candidate.annotation.isEmpty {
-                    Text(candidate.annotation)
-                        .font(Typography.font(.small, design: .monospaced))
-                        .foregroundStyle(theme.popupFg)
-                        .fixedSize()
-                }
-
-                // Description (dimmed)
-                if !candidate.description.isEmpty {
-                    Text(candidate.description)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(isPromptAction ? theme.popupFg :
-                            (isSelected ? theme.popupSelFg.opacity(0.75) : theme.popupFg.opacity(0.4)))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                Spacer(minLength: 0)
-
-                // Command completions keep their shortcuts aligned at the trailing edge.
-                if !isPromptAction && !candidate.annotation.isEmpty {
-                    Text(candidate.annotation)
-                        .font(Typography.font(.small, design: .monospaced))
-                        .foregroundStyle(isSelected ? theme.popupSelFg.opacity(0.65) : theme.popupFg.opacity(0.3))
-                        .padding(.horizontal, Spacing.xs)
-                        .padding(.vertical, Spacing.pixel)
-                        .background(
-                            RoundedRectangle(cornerRadius: Radius.sm)
-                                .fill(isSelected
-                                    ? theme.popupSelFg.opacity(0.08)
-                                    : theme.popupFg.opacity(0.06))
-                        )
-                }
-            }
-            .padding(.horizontal, Spacing.lg)
-            .frame(height: candidateHeight)
-            .background(candidateBackground(isSelected: isSelected, isHovered: isHovered))
-            .contentShape(Rectangle())
+            candidateRowLabel(candidate, isPromptAction: isPromptAction, isSelected: isSelected, isHovered: isHovered)
         }
         .buttonStyle(.plain)
         .focusable(false)
@@ -400,18 +363,67 @@ public struct MinibufferView: View {
             if candidate.itemID == "Confirm" { state.presentReview(generation) }
         }
         .transition(.opacity)
-        .animation(
-            SystemBlinkTiming.blinkingDisabled
-                ? nil
-                : .easeOut(duration: 0.15).delay(Double(candidate.id) * 0.02),
-            value: state.inputVersion
-        )
+        .animation(rowAnimation, value: state.inputVersion)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("minibuffer-choice-\(offeredInputVersion)-\(candidate.id)")
         .accessibilityLabel(candidate.label)
         .accessibilityValue(candidateAccessibilityValue(candidate, isSelected: isSelected))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAddTraits(selectedTraits)
         .accessibilityFocused($accessibilityFocus, equals: candidate.id)
+    }
+
+    @ViewBuilder
+    private func candidateRowLabel(
+        _ candidate: MinibufferCandidate,
+        isPromptAction: Bool,
+        isSelected: Bool,
+        isHovered: Bool
+    ) -> some View {
+        let descriptionColor: Color = isPromptAction
+            ? theme.popupFg
+            : (isSelected ? theme.popupSelFg.opacity(0.75) : theme.popupFg.opacity(0.4))
+        let annotationFg: Color = isSelected ? theme.popupSelFg.opacity(0.65) : theme.popupFg.opacity(0.3)
+        let annotationFill: Color = isSelected ? theme.popupSelFg.opacity(0.08) : theme.popupFg.opacity(0.06)
+
+        HStack(spacing: Spacing.md) {
+            // Command name with fuzzy match highlighting
+            highlightedLabel(candidate, isSelected: isSelected)
+
+            if isPromptAction && !candidate.annotation.isEmpty {
+                Text(candidate.annotation)
+                    .font(Typography.font(.small, design: .monospaced))
+                    .foregroundStyle(theme.popupFg)
+                    .fixedSize()
+            }
+
+            // Description (dimmed)
+            if !candidate.description.isEmpty {
+                Text(candidate.description)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(descriptionColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 0)
+
+            // Command completions keep their shortcuts aligned at the trailing edge.
+            if !isPromptAction && !candidate.annotation.isEmpty {
+                Text(candidate.annotation)
+                    .font(Typography.font(.small, design: .monospaced))
+                    .foregroundStyle(annotationFg)
+                    .padding(.horizontal, Spacing.xs)
+                    .padding(.vertical, Spacing.pixel)
+                    .background(
+                        RoundedRectangle(cornerRadius: Radius.sm)
+                            .fill(annotationFill)
+                    )
+            }
+        }
+        .padding(.horizontal, Spacing.lg)
+        .frame(height: candidateHeight)
+        .background(candidateBackground(isSelected: isSelected, isHovered: isHovered))
+        .contentShape(Rectangle())
     }
 
     private func candidateAccessibilityValue(_ candidate: MinibufferCandidate, isSelected: Bool) -> String {

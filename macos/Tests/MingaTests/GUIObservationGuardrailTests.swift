@@ -99,7 +99,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Shared/GUIState.swift: @ObservationIgnored private let windowContentBacking: GUIWindowContentBacking": "stable dependency reference; backing fields are observed",
         "Sources/Views/Shared/GUIState.swift: @ObservationIgnored public lazy private(set) var editorInput = EditorHostInput(": "stable host dependency bundle, not rendered state",
         "Sources/Views/Shared/GUIState.swift: @ObservationIgnored public lazy private(set) var editorOverlayInput = EditorOverlayHostInput(": "stable host dependency bundle, not rendered state",
-        "Sources/Views/Shared/GUIState.swift: @ObservationIgnored public lazy private(set) var shellInput = ShellHostInput(": "stable host dependency bundle, not rendered state",
+        "Sources/Views/Shared/GUIState.swift: @ObservationIgnored public lazy private(set) var shellInput: ShellHostInput = ShellHostInput(": "stable host dependency bundle, not rendered state",
         "Sources/Views/Shared/GUIState.swift: @ObservationIgnored public lazy private(set) var windowOverlayInput = WindowOverlayHostInput(": "stable host dependency bundle, not rendered state",
         "Sources/Views/Sidebar/FileTreeState.swift: @ObservationIgnored private let localPresentationStore: LocalPresentationStore": "stable local presentation dependency; owned preview fields remain observed",
         "Sources/Views/Sidebar/SidebarHostState.swift: @ObservationIgnored private var warnedUnknownKinds: Set<String> = []": "diagnostic de-duplication cache, not rendered state",

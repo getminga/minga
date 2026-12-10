@@ -67,7 +67,13 @@ build_harness() {
     macos/Sources/Protocol/ProtocolConstants.swift \
     macos/Sources/Protocol/ByteCursor.swift \
     macos/Sources/Protocol/DecodedFrame.swift \
+    macos/Sources/Protocol/ProtocolEventHandoff.swift \
     macos/Sources/Protocol/ProtocolDecoder.swift \
+    macos/Sources/Protocol/ProtocolDecoder+BinaryHelpers.swift \
+    macos/Sources/Protocol/ProtocolDecoder+Chrome.swift \
+    macos/Sources/Protocol/ProtocolDecoder+Overlays.swift \
+    macos/Sources/Protocol/ProtocolDecoder+Agent.swift \
+    macos/Sources/Protocol/ProtocolDecoder+Editor.swift \
     macos/Tests/Performance/main.swift \
     -o "$binary"
 }

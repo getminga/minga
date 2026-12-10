@@ -52,6 +52,11 @@ defmodule Mix.Tasks.Swift.Harness do
     "macos/Sources/Protocol/DecodedFrame.swift",
     "macos/Sources/Protocol/ProtocolEventHandoff.swift",
     "macos/Sources/Protocol/ProtocolDecoder.swift",
+    "macos/Sources/Protocol/ProtocolDecoder+BinaryHelpers.swift",
+    "macos/Sources/Protocol/ProtocolDecoder+Chrome.swift",
+    "macos/Sources/Protocol/ProtocolDecoder+Overlays.swift",
+    "macos/Sources/Protocol/ProtocolDecoder+Agent.swift",
+    "macos/Sources/Protocol/ProtocolDecoder+Editor.swift",
     "macos/TestHarness/main.swift"
   ]
 

@@ -211,7 +211,7 @@ struct FoldedResidentFixture {
     @Test("a windowed pane that covers the document counts a fold below the top as one row at its last top")
     func windowedFoldBelowTopCountsRows() throws {
         // Lines 0 to 39, then a fold over lines 40 to 49 sent as its header row only: 41 rows for 50 lines.
-        var rows = (0..<40).map { line in
+        var rows: [GUIVisualRow] = (0..<40).map { (line: Int) -> GUIVisualRow in
             GUIVisualRow(kind: .normal, rowId: UInt64(line + 1), bufLine: UInt32(line), contentHash: UInt32(line + 1), text: "line \(line)", spans: [])
         }
         rows.append(GUIVisualRow(kind: .foldStart(sourceLines: 1), rowId: 41, bufLine: 40, contentHash: 41, text: "fold 40", spans: []))
@@ -269,7 +269,7 @@ struct FoldedResidentFixture {
     func windowedLastTopIsAFoldEndingOnTheLastLineOfText() throws {
         // Lines 0 to 49, a closed fold over lines 50 to 59 sent as its header row only, then the empty line 60 after the
         // final newline: 52 rows for 61 lines. The BEAM's last top is the header, which shows line 59.
-        var rows = (0..<50).map { line in
+        var rows: [GUIVisualRow] = (0..<50).map { (line: Int) -> GUIVisualRow in
             GUIVisualRow(kind: .normal, rowId: UInt64(line + 1), bufLine: UInt32(line), contentHash: UInt32(line + 1), text: "line \(line)", spans: [])
         }
         rows.append(GUIVisualRow(kind: .foldStart(sourceLines: 10), rowId: 51, bufLine: 50, contentHash: 51, text: "fold 50", spans: []))

@@ -217,17 +217,51 @@ public struct GitStatusView: View {
 
     @ViewBuilder
     private func sectionHeader(_ section: GitStatusSection, count: Int, panelID: UInt64) -> some View {
-        let isCollapsed = state.session.collapsedSections.contains(section)
-        let isHovered = hoveredSection == section
-        let performBulkAction = {
+        let isCollapsed: Bool = state.session.collapsedSections.contains(section)
+        let isHovered: Bool = hoveredSection == section
+        let performBulkAction: () -> Void = {
             performSectionBulkAction(section, panelID: panelID)
         }
+        let fileWord: String = count == 1 ? "file" : "files"
+        let stateWord: String = isCollapsed ? "collapsed" : "expanded"
+        let accessibilityVal: String = "\(count) \(fileWord), \(stateWord)"
+        let accessibilityHintText: String = isCollapsed ? "Activate to expand" : "Activate to collapse"
 
+        sectionHeaderContent(section, count: count, isCollapsed: isCollapsed, isHovered: isHovered, performBulkAction: performBulkAction)
+            .padding(.horizontal, Spacing.md)
+            .frame(height: sectionHeaderHeight)
+            .contentShape(Rectangle())
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("git-section-\(section.rawValue)")
+            .accessibilityLabel(section.label)
+            .accessibilityValue(accessibilityVal)
+            .accessibilityHint(accessibilityHintText)
+            .accessibilityAction {
+                toggleSection(section)
+            }
+            .modifier(GitSectionAccessibilityActions(section: section, perform: performBulkAction))
+            .onTapGesture {
+                toggleSection(section)
+            }
+            .onHover { isHovered in
+                hoveredSection = isHovered ? section : nil
+            }
+    }
+
+    @ViewBuilder
+    private func sectionHeaderContent(
+        _ section: GitStatusSection,
+        count: Int,
+        isCollapsed: Bool,
+        isHovered: Bool,
+        performBulkAction: @escaping () -> Void
+    ) -> some View {
+        let chevronAngle: Angle = .degrees(isCollapsed ? 0 : 90)
         HStack(spacing: Spacing.xs) {
             Image(systemName: "chevron.right")
                 .font(Typography.font(.micro, weight: .medium))
                 .foregroundStyle(theme.treeFg.opacity(0.5))
-                .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                .rotationEffect(chevronAngle)
                 .animation(.easeInOut(duration: animDuration), value: isCollapsed)
                 .frame(width: 12)
 
@@ -252,24 +286,6 @@ public struct GitStatusView: View {
                 sectionActions(section, perform: performBulkAction)
                     .transition(.opacity.animation(.easeInOut(duration: animDuration)))
             }
-        }
-        .padding(.horizontal, Spacing.md)
-        .frame(height: sectionHeaderHeight)
-        .contentShape(Rectangle())
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("git-section-\(section.rawValue)")
-        .accessibilityLabel(section.label)
-        .accessibilityValue("\(count) \(count == 1 ? "file" : "files"), \(isCollapsed ? "collapsed" : "expanded")")
-        .accessibilityHint(isCollapsed ? "Activate to expand" : "Activate to collapse")
-        .accessibilityAction {
-            toggleSection(section)
-        }
-        .modifier(GitSectionAccessibilityActions(section: section, perform: performBulkAction))
-        .onTapGesture {
-            toggleSection(section)
-        }
-        .onHover { isHovered in
-            hoveredSection = isHovered ? section : nil
         }
     }
 
@@ -301,12 +317,44 @@ public struct GitStatusView: View {
 
     @ViewBuilder
     private func fileRow(_ entry: GitStatusEntry, panelID: UInt64) -> some View {
-        let isHovered = hoveredEntryId == entry.id
+        let isHovered: Bool = hoveredEntryId == entry.id
         let target = GitStatusEntryTarget(panelID: panelID, path: entry.path, section: entry.section.rawValue)
         let perform: (GitEntryAccessibilityAction) -> Void = { action in
             performEntryAction(action, for: entry, target: target)
         }
+        let accessibilityLbl: String = "\(statusAccessibilityLabel(entry.status)) file: \(entry.filename)"
+        let accessibilityVal: String = "\(entry.section.label), \(entry.path)"
 
+        fileRowContent(entry, isHovered: isHovered, perform: perform)
+            .padding(.horizontal, Spacing.md)
+            .frame(height: rowHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(rowBackground(isHovered: isHovered))
+            .contentShape(Rectangle())
+            .onHover { hovered in
+                hoveredEntryId = hovered ? entry.id : nil
+            }
+            .matchedGeometryEffect(id: state.animationID(for: entry), in: fileMoveNamespace)
+            .onTapGesture {
+                perform(.open)
+            }
+            .contextMenu { fileContextMenu(entry.section, perform: perform) }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("git-file-\(entry.id)")
+            .accessibilityLabel(accessibilityLbl)
+            .accessibilityValue(accessibilityVal)
+            .accessibilityAction {
+                perform(.open)
+            }
+            .modifier(GitEntryAccessibilityActions(section: entry.section, perform: perform))
+    }
+
+    @ViewBuilder
+    private func fileRowContent(
+        _ entry: GitStatusEntry,
+        isHovered: Bool,
+        perform: @escaping (GitEntryAccessibilityAction) -> Void
+    ) -> some View {
         HStack(spacing: 0) {
             // Status letter (M, A, D, R, C, ?, !)
             Text(statusLetter(entry.status))
@@ -343,27 +391,6 @@ public struct GitStatusView: View {
                     .transition(.opacity.animation(.easeInOut(duration: animDuration)))
             }
         }
-        .padding(.horizontal, Spacing.md)
-        .frame(height: rowHeight)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(rowBackground(isHovered: isHovered))
-        .contentShape(Rectangle())
-        .onHover { hovered in
-            hoveredEntryId = hovered ? entry.id : nil
-        }
-        .matchedGeometryEffect(id: state.animationID(for: entry), in: fileMoveNamespace)
-        .onTapGesture {
-            perform(.open)
-        }
-        .contextMenu { fileContextMenu(entry.section, perform: perform) }
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("git-file-\(entry.id)")
-        .accessibilityLabel("\(statusAccessibilityLabel(entry.status)) file: \(entry.filename)")
-        .accessibilityValue("\(entry.section.label), \(entry.path)")
-        .accessibilityAction {
-            perform(.open)
-        }
-        .modifier(GitEntryAccessibilityActions(section: entry.section, perform: perform))
     }
 
     @ViewBuilder

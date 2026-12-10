@@ -39,6 +39,7 @@ POLICY_FUNCTIONS = {
 }
 GEOMETRY_WIDTHS = (220, 320, 760)
 GEOMETRY_LABELS = {"[y] Approve once", "[a] Always for this session", "[t] This turn", "[n] Deny"}
+XCODEBUILD_SETTINGS = ["CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO"]
 
 
 def node_text(node):
@@ -724,7 +725,7 @@ def run_approval_geometry(root, products, run, action):
     try:
         sources = [root / name for name in ("macos/Sources", "macos/TestSupport", "macos/.generated", "macos/project.yml", "macos/Minga.xcodeproj/project.pbxproj", "scripts/test_macos_unit")]
         before = geometry_manifest(sources)
-        command = ["xcodebuild", "build", "-project", "Minga.xcodeproj", "-scheme", "MingaApprovalGeometry", "-configuration", "Debug", "-derivedDataPath", str(products.parent.parent), "CODE_SIGNING_ALLOWED=NO", "-destination", "platform=macOS"]
+        command = ["xcodebuild", "build", "-project", "Minga.xcodeproj", "-scheme", "MingaApprovalGeometry", "-configuration", "Debug", "-derivedDataPath", str(products.parent.parent), *XCODEBUILD_SETTINGS, "-destination", "platform=macOS"]
         action["command"], action["executed"] = command, True
         build_started = time.monotonic()
         try:
@@ -816,7 +817,7 @@ def main():
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
-    common = ["-project", "Minga.xcodeproj", "-scheme", "MingaUnitTests", "-configuration", "Debug", "-derivedDataPath", str(root / "macos/DerivedData"), "CODE_SIGNING_ALLOWED=NO"]
+    common = ["-project", "Minga.xcodeproj", "-scheme", "MingaUnitTests", "-configuration", "Debug", "-derivedDataPath", str(root / "macos/DerivedData"), *XCODEBUILD_SETTINGS]
     # One build-for-testing builds MingaTests bare and MingaHostedTests hosted; each test action runs via test-without-building in its own process.
     selections = [
         ("ordinary", [f"-only-testing:{ORDINARY_TARGET}"], run / "ordinary.xctestrun"),

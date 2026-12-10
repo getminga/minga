@@ -94,9 +94,15 @@ public struct QuickfixDrawerView: View {
     }
 
     private func quickfixRow(_ row: Wire.QuickfixDrawerRow, offer: UInt64, selected: Bool, current: Bool) -> some View {
-        Button { sendAction?(.visit(offer: offer, row: row.id)) } label: {
+        let currentMark: String = current ? "→" : " "
+        let rowFill: Color = selected ? theme.treeSelectionBg.opacity(0.4) : Color.clear
+        let accessibilityLbl: String = row.text.isEmpty ? row.location : "\(row.location), \(row.text)"
+        let accessibilityVal: String = current ? "current" : ""
+        let selectedTraits: AccessibilityTraits = selected ? .isSelected : []
+
+        return Button { sendAction?(.visit(offer: offer, row: row.id)) } label: {
             HStack(spacing: Spacing.sm) {
-                Text(current ? "→" : " ")
+                Text(currentMark)
                     .font(Typography.font(.small, weight: .semibold))
                     .foregroundStyle(theme.accent)
                     .frame(width: TasksDrawerMetrics.markSize)
@@ -114,7 +120,7 @@ public struct QuickfixDrawerView: View {
             }
             .padding(.horizontal, Spacing.lg)
             .frame(height: TasksDrawerMetrics.rowPitch)
-            .background(selected ? theme.treeSelectionBg.opacity(0.4) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.sm))
+            .background(rowFill, in: RoundedRectangle(cornerRadius: Radius.sm))
             .overlay(alignment: .leading) {
                 if selected {
                     Rectangle().fill(theme.accent).frame(width: TasksDrawerMetrics.selectionEdgeWidth)
@@ -127,8 +133,8 @@ public struct QuickfixDrawerView: View {
         }
         .buttonStyle(.plain)
         .anatomyPart("listRow")
-        .accessibilityLabel(row.text.isEmpty ? row.location : "\(row.location), \(row.text)")
-        .accessibilityValue(current ? "current" : "")
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel(accessibilityLbl)
+        .accessibilityValue(accessibilityVal)
+        .accessibilityAddTraits(selectedTraits)
     }
 }

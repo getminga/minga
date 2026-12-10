@@ -101,8 +101,24 @@ public struct CompletionOverlay: View {
 
     @ViewBuilder
     private func completionRow(_ item: CompletionItem, content: CompletionContent) -> some View {
-        let isSelected = item.id == content.effectiveSelectedItemID
-        let identity = accessibilityIdentity(for: item, content: content)
+        let isSelected: Bool = item.id == content.effectiveSelectedItemID
+        let identity: CompletionAccessibilityIdentity = accessibilityIdentity(for: item, content: content)
+        let labelBaseColor: Color = isSelected ? theme.popupSelFg : theme.popupFg
+        let labelText: AttributedString = TextHighlighting.attributedString(
+            item.label,
+            matchPositions: matchPositions(item.matchRanges, in: item.label),
+            baseFont: Typography.monospacedSmall,
+            matchFont: Typography.font(.small, weight: .semibold, design: .monospaced),
+            baseColor: labelBaseColor,
+            matchColor: theme.popupKeyFg
+        )
+        let detailColor: Color = isSelected ? theme.popupSelFg.opacity(0.72) : theme.popupMutedFg
+        let rowFill: Color = isSelected
+            ? theme.popupSelBg.opacity(0.7)
+            : (hoveredItemId == item.id ? theme.popupFg.opacity(0.06) : Color.clear)
+        let selectionWord: String = isSelected ? "selected" : "available"
+        let accessibilityVal: String = item.detail.isEmpty ? selectionWord : "\(selectionWord), \(item.detail)"
+        let selectedTraits: AccessibilityTraits = isSelected ? .isSelected : []
 
         Button {
             activate(item, offeredContent: content)
@@ -112,14 +128,7 @@ public struct CompletionOverlay: View {
                 kindBadge(item.kind)
 
                 // Label
-                Text(TextHighlighting.attributedString(
-                    item.label,
-                    matchPositions: matchPositions(item.matchRanges, in: item.label),
-                    baseFont: Typography.monospacedSmall,
-                    matchFont: Typography.font(.small, weight: .semibold, design: .monospaced),
-                    baseColor: isSelected ? theme.popupSelFg : theme.popupFg,
-                    matchColor: theme.popupKeyFg
-                ))
+                Text(labelText)
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
@@ -128,18 +137,14 @@ public struct CompletionOverlay: View {
                 if !item.detail.isEmpty {
                     Text(item.detail)
                         .font(Typography.font(.small))
-                        .foregroundStyle(isSelected ? theme.popupSelFg.opacity(0.72) : theme.popupMutedFg)
+                        .foregroundStyle(detailColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
             }
             .padding(.horizontal, Spacing.md)
             .frame(height: itemHeight)
-            .background(
-                isSelected
-                    ? theme.popupSelBg.opacity(0.7)
-                    : (hoveredItemId == item.id ? theme.popupFg.opacity(0.06) : Color.clear)
-            )
+            .background(rowFill)
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
             .padding(.horizontal, Spacing.xs)
             .contentShape(Rectangle())
@@ -152,8 +157,8 @@ public struct CompletionOverlay: View {
         }
         .accessibilityIdentifier("completion-choice-\(content.presentationRevision)-\(item.id)")
         .accessibilityLabel(item.label)
-        .accessibilityValue(item.detail.isEmpty ? (isSelected ? "selected" : "available") : "\(isSelected ? "selected" : "available"), \(item.detail)")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityValue(accessibilityVal)
+        .accessibilityAddTraits(selectedTraits)
         .accessibilityFocused($accessibilityFocus, equals: identity)
     }
 

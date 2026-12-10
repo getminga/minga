@@ -425,10 +425,12 @@ struct NonBlockingEncoderTests {
         #expect(encoder.send(.keyPress(codepoint: 0x62, modifiers: 0, sequence: 0)) == .accepted)
         #expect(encoder.waitForPendingWritesForTesting())
         let frames = try #require(parseFrames(writer.writtenData()))
-        #expect(frames.map { $0.prefix(5) } == [
+        let actualPrefixes: [Data] = frames.map { Data($0.prefix(5)) }
+        let expectedPrefixes: [Data] = [
             Data([OP_KEY_PRESS, 0, 0, 0, 0x61]),
-            Data([OP_KEY_PRESS, 0, 0, 0, 0x62])
-        ])
+            Data([OP_KEY_PRESS, 0, 0, 0, 0x62]),
+        ]
+        #expect(actualPrefixes == expectedPrefixes)
     }
 
     @Test("capacity exhaustion reports exactly one terminal failure")

@@ -203,42 +203,32 @@ struct AgentQuestionCard: View {
     }
 
     func optionRow(_ option: AgentQuestionOffer.Option, index: Int) -> some View {
-        Button {
+        let isHighlighted: Bool = Int(question.highlight) == index
+        let isFocusedSelection: Bool = isHighlighted && question.focused
+        let checkIconName: String = option.checked ? "checkmark.square.fill" : "square"
+        let checkIconColor: Color = option.checked ? selection : theme.agentMutedFg
+        let valueParts: [String] = [
+            option.recommended ? "Recommended" : "",
+            question.multiSelect ? (option.checked ? "Checked" : "Unchecked") : ""
+        ].filter { !$0.isEmpty }
+        let accessibilityVal: String = valueParts.joined(separator: ", ")
+        let helpVerb: String = question.multiSelect ? "Tick" : "Choose"
+        let helpText: String = "\(helpVerb) \(option.label) (\(index + 1))"
+
+        return Button {
             send(.choose, index: UInt8(index))
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
                 rowNumber(index)
                 if question.multiSelect {
-                    Image(systemName: option.checked ? "checkmark.square.fill" : "square")
+                    Image(systemName: checkIconName)
                         .font(Typography.font(.emphasis))
-                        .foregroundStyle(option.checked ? selection : theme.agentMutedFg)
+                        .foregroundStyle(checkIconColor)
                         .frame(width: 18)
                         .accessibilityHidden(true)
                 }
-                VStack(alignment: .leading, spacing: Spacing.hairline) {
-                    if option.recommended {
-                        // Keep the tag with the final word when the label wraps.
-                        let words = option.label.split(separator: " ", omittingEmptySubsequences: false)
-                        TasksActionFlow(horizontalSpacing: Spacing.xs, verticalSpacing: Spacing.hairline) {
-                            ForEach(words.dropLast().indices, id: \.self) { word in
-                                optionLabel(String(words[word]))
-                            }
-                            HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-                                optionLabel(String(words.last ?? ""))
-                                recommendedPill
-                            }
-                        }
-                    } else {
-                        optionLabel(option.label)
-                    }
-                    if !option.description.isEmpty {
-                        Text(option.description)
-                            .font(Typography.font(.body))
-                            .foregroundStyle(theme.agentSecondaryFg)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                optionLabelBlock(option)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, Spacing.sm)
             .padding(.vertical, Spacing.xs)
@@ -249,10 +239,37 @@ struct AgentQuestionCard: View {
         .focusable(false)
         .disabled(sendAction == nil)
         .accessibilityLabel(option.label)
-        .accessibilityValue([option.recommended ? "Recommended" : "", question.multiSelect ? (option.checked ? "Checked" : "Unchecked") : ""].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityValue(accessibilityVal)
         .accessibilityHint(option.description)
-        .accessibilityAddTraits(Int(question.highlight) == index && question.focused ? .isSelected : [])
-        .help("\(question.multiSelect ? "Tick" : "Choose") \(option.label) (\(index + 1))")
+        .accessibilityAddTraits(isFocusedSelection ? .isSelected : [])
+        .help(helpText)
+    }
+
+    @ViewBuilder
+    private func optionLabelBlock(_ option: AgentQuestionOffer.Option) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.hairline) {
+            if option.recommended {
+                // Keep the tag with the final word when the label wraps.
+                let words = option.label.split(separator: " ", omittingEmptySubsequences: false)
+                TasksActionFlow(horizontalSpacing: Spacing.xs, verticalSpacing: Spacing.hairline) {
+                    ForEach(words.dropLast().indices, id: \.self) { word in
+                        optionLabel(String(words[word]))
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                        optionLabel(String(words.last ?? ""))
+                        recommendedPill
+                    }
+                }
+            } else {
+                optionLabel(option.label)
+            }
+            if !option.description.isEmpty {
+                Text(option.description)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.agentSecondaryFg)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private func optionLabel(_ label: String) -> some View {
