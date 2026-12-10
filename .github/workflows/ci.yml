@@ -33,6 +33,7 @@ jobs:
       recovery: ${{ steps.classify.outputs.recovery }}
       release: ${{ steps.classify.outputs.release }}
       tla_models: ${{ steps.classify.outputs.tla_models }}
+      rust_proofs: ${{ steps.classify.outputs.rust_proofs }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -191,6 +192,9 @@ jobs:
               "test/scripts/package_repos_e2e.sh",
           ]
 
+          # The Rust proofs, their trial crates and their pinned tool versions (rust/proofs/tools.env).
+          RUST_PROOFS = [".github/workflows/ci.yml", "rust/**"]
+
           # A TLA+ model runs when its own directory, the runner or this workflow changes, or when any source file it describes changes. Each model lists those sources in specs/<protocol>/sources.txt (docs/agents/protocol-models.md).
           TLA_ALWAYS = [".github/workflows/ci.yml", "scripts/tlc", "scripts/tla_results.py", "test/scripts/tla_results_test.py"]
 
@@ -243,6 +247,7 @@ jobs:
               "swift_performance": swift_performance_enabled and required(SWIFT_PERFORMANCE),
               "recovery": recovery,
               "release": event != "schedule" and required(RELEASE),
+              "rust_proofs": required(RUST_PROOFS),
           }
 
           # Space-separated model names, "all", or empty when no model is affected.
@@ -1113,6 +1118,56 @@ jobs:
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3
           python3 scripts/check_spec_code_paths.py --base HEAD^1
 
+  # Checks the machine-checked proofs under rust/proofs/ with the tool versions pinned in rust/proofs/tools.env.
+  rust-proofs-aeneas:
+    name: Rust proofs (Aeneas)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust_proofs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Aeneas, Charon's rustc and elan
+        run: |
+          rust/proofs/check install aeneas
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Format-check, lint and test the trial crates
+        run: rust/proofs/check tests
+
+      - name: Translate the trial crate to Lean and check the Lean proofs
+        run: rust/proofs/check aeneas
+
+  rust-proofs-anneal:
+    name: Rust proofs (Anneal)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust_proofs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Restore cargo-anneal
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/share/minga-proof-tools/cargo-anneal-*
+          key: cargo-anneal-${{ runner.os }}-${{ hashFiles('rust/proofs/tools.env') }}
+
+      - name: Install cargo-anneal and its toolchain
+        run: rust/proofs/check install anneal
+
+      - name: Verify the Anneal proof
+        run: rust/proofs/check anneal
+
   ci-gate:
     name: CI gate
     # Superseded pull request runs should stop without queuing another runner.
@@ -1139,6 +1194,8 @@ jobs:
       - release-prerequisites-macos
       - tla-models
       - spec-code-separation
+      - rust-proofs-aeneas
+      - rust-proofs-anneal
     steps:
       - name: Require every substantive job to succeed
         env:
@@ -1160,6 +1217,7 @@ jobs:
           no_release = native_valid and decisions.get("release") == "false"
           # GitHub leaves an empty job output out of `needs`, so a missing `tla_models` means no model was affected.
           no_tla = native_valid and decisions.get("tla_models", "") == ""
+          no_rust_proofs = native_valid and decisions.get("rust_proofs") == "false"
           linux_release_jobs = ("release-prerequisites-linux-x64", "release-prerequisites-linux-arm64")
           skippable = {
               "swift-tests": no_swift,
@@ -1168,6 +1226,8 @@ jobs:
               **dict.fromkeys(linux_release_jobs, no_release),
               "release-prerequisites-macos": no_release,
               "tla-models": no_tla,
+              "rust-proofs-aeneas": no_rust_proofs,
+              "rust-proofs-anneal": no_rust_proofs,
           }
           failed = {
               job: details.get("result")

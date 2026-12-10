@@ -1,0 +1,3 @@
+# The Anneal trial proves its own spike crate, which lives inside this unit, not the frontend crates under rust/.
+# A ticket that points this proof at a real crate lists that crate's sources here, in a PR of its own.
+rust/proofs/anneal/status/src/*.rs

@@ -1,0 +1,20 @@
+# The row splice of ../trial, written over `imbl::Vector` the way the model crate will hold rows.
+# Kept to show what Aeneas does with a dependency, and to test the splice against the proven `Vec`
+# version. See rust/proofs/README.md.
+[package]
+name = "minga_imbl_trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+imbl = { version = "=7.0.2", default-features = false }
+
+[dev-dependencies]
+minga_proof_trial = { path = "../trial" }
+
+# Not part of any parent workspace.
+[workspace]
