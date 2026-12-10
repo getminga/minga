@@ -229,6 +229,29 @@ class RealSetupTest(unittest.TestCase):
         (self.data / "tools" / "bin").mkdir()
         (self.data / "tools" / "bin" / "pyright").symlink_to(Path("../pyright/pyright"))
         (self.data / "events.db").write_text("history")
+        # Tool.Manager links tools/bin to each tool with an absolute link (Minga.Tool.Manager.create_symlinks/3).
+        tools = self.data / "tools"
+        (tools / "prettier" / "node_modules" / "prettier" / "bin").mkdir(parents=True)
+        (tools / "prettier" / "node_modules" / "prettier" / "bin" / "prettier.cjs").write_text("require('../index.js')\n")
+        (tools / "prettier" / "node_modules" / ".bin").mkdir()
+        (tools / "prettier" / "node_modules" / ".bin" / "prettier").symlink_to(Path("../prettier/bin/prettier.cjs"))
+        (tools / "bin" / "prettier").symlink_to(tools / "prettier" / "node_modules" / ".bin" / "prettier")
+        # A pip tool's virtual environment names its own folder, and links its interpreter to one outside.
+        python = self.base / "python" / "bin" / "python3"
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\n")
+        python.chmod(0o755)
+        venv = tools / "black" / "venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text(f"home = {python.parent}\ncommand = {python} -m venv {venv}\n")
+        (venv / "bin" / "black").write_text(f"#!{venv}/bin/python3\n# toolchain: {self.data}/toolchains/xcodegen\n")
+        (venv / "bin" / "python3").symlink_to(python)
+        (tools / "bin" / "black").symlink_to(venv / "bin" / "black")
+        (self.data / "toolchains" / "xcodegen").mkdir(parents=True)
+        sessions = self.config / "agent" / "sessions"
+        (sessions / ".remote_tokens").mkdir(parents=True)
+        (sessions / ".remote_tokens" / "session-1.json").write_text('{"token": "remote"}')
+        (sessions / "session-1.json").write_text("{}")
         self.originals = self.snapshot()
 
         session = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/session"}
@@ -316,6 +339,8 @@ class RealSetupTest(unittest.TestCase):
         self.assertEqual(os.readlink(data / "tools" / "bin" / "pyright"), "../pyright/pyright")
         self.assertEqual((data / "extensions" / "notes" / "lib.ex").read_text(), "defmodule Notes do\nend\n")
         self.assertFalse((data / "events.db").exists())
+        self.assertTrue((config / "agent" / "sessions" / "session-1.json").exists())
+        self.assertFalse((config / "agent" / "sessions" / ".remote_tokens").exists())
 
         driven.stop(force=True)
         self.assertEqual(self.snapshot(), self.originals)
@@ -342,11 +367,28 @@ class RealSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(drive.ScriptError, f'"{key}" is true or false'):
                 drive.check_launch({key: "yes"})
 
+    def test_installed_tools_run_from_the_copy(self):
+        driven, _ = self.launch({"realConfig": True})
+        tools = driven.workspace / "profile" / "data" / "minga" / "tools"
+        # Tool.Manager's absolute links point at the same tool in the copy, whose own links still work.
+        self.assertEqual(os.readlink(tools / "bin" / "prettier"), str(tools / "prettier" / "node_modules" / ".bin" / "prettier"))
+        self.assertEqual((tools / "bin" / "prettier").resolve(), tools / "prettier" / "node_modules" / "prettier" / "bin" / "prettier.cjs")
+        self.assertEqual(os.readlink(tools / "bin" / "black"), str(tools / "black" / "venv" / "bin" / "black"))
+        # The virtual environment runs its interpreter in the copy, which still links to the program outside.
+        venv = tools / "black" / "venv"
+        toolchains = driven.workspace / "profile" / "data" / "minga" / "toolchains"
+        self.assertEqual((venv / "bin" / "black").read_text(), f"#!{venv}/bin/python3\n# toolchain: {toolchains}/xcodegen\n")
+        python = self.base / "python" / "bin" / "python3"
+        self.assertEqual(os.readlink(venv / "bin" / "python3"), str(python))
+        self.assertEqual((venv / "pyvenv.cfg").read_text(), f"home = {python.parent}\ncommand = {python} -m venv {venv}\n")
+        driven.stop(force=True)
+        self.assertEqual(self.snapshot(), self.originals)
+
     def test_a_link_back_to_a_folder_being_copied_ends(self):
         source = self.base / "loop"
         (source / "inner").mkdir(parents=True)
         (source / "inner" / "back").symlink_to(source)
-        drive.copy_isolated(source, self.base / "copy")
+        drive.copy_isolated(source, self.base / "copy", [])
         self.assertTrue((self.base / "copy" / "inner").is_dir())
         self.assertFalse((self.base / "copy" / "inner" / "back").exists())
 

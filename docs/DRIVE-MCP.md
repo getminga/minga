@@ -159,14 +159,21 @@ With `"realConfig": true`, the instance starts from a copy of your Minga config 
 
 What is copied, into the instance's private profile (a `0700` folder in the server's workspace under `/tmp`):
 
-- The whole config folder except `oauth.json`: `config.exs`, `gui_settings.exs`, `credentials.json` (API keys you saved in Minga), known projects, saved conversations and the rest.
+- The whole config folder except `oauth.json` and `agent/sessions/.remote_tokens`: `config.exs`, `gui_settings.exs`, `credentials.json` (API keys you saved in Minga), known projects, saved conversations and the rest.
 - From the data folder, only `extensions`, `extension_cache`, `hex_extension_installs`, `grammars`, `tools` and `toolchains`. History, event databases, sessions and logs stay behind.
 
 What is left out, and why:
 
 - `oauth.json`, Minga's own OpenAI sign-in. Its refresh token changes each time it is used, so an instance refreshing a copy would retire the token your editor still holds and sign it out. Sign in inside the instance if you need that provider there, or use an agent CLI.
+- `agent/sessions/.remote_tokens`, the tokens that identify your agent sessions to a remote session manager.
 - Every `*.log` file, so the instance's output folder only ever holds logs the instance wrote itself.
-- Anything that would lead back to an original. A symbolic link that stays inside the copied folder is kept as a link. A link that leaves it, such as a `config.exs` kept in a dotfiles repository, is replaced by a copy of the file or folder it points at, so a setting the instance saves never writes through to the original. A link to nothing is left out.
+- Anything that would lead back to an original, so a setting the instance saves never writes through to yours. A symbolic link is handled by where it leads:
+  - A relative link that stays inside the copy is kept as it is.
+  - A link into any copied folder, such as the absolute links Minga's tool manager makes in `tools/bin`, is made again pointing at the same place in the copy, so installed language servers and formatters run from the copy.
+  - A link to a program outside the copied folders, such as a Python tool's interpreter, stays a link, since running a program does not change it.
+  - A link to any other file or folder, such as a `config.exs` kept in a dotfiles repository, is replaced by a copy of what it points at. A link to nothing is left out.
+
+  A Python tool's virtual environment writes its own folder into `pyvenv.cfg` and into the `#!` line of each script in its `bin` folder. The copy rewrites those paths to the copy, so the tool runs, and writes its caches, in the copy.
 
 Changes the instance makes, such as a saved setting, an installed extension or a new conversation, land in the copy only. The copy is deleted with the rest of the profile when the instance quits or the server closes. If the server is killed outright, its workspace (`/tmp/minga-drive-mcp-*`, or `/tmp/minga-drive-*` for `run`) stays until macOS clears `/tmp`, and you can delete it by hand.
 
@@ -179,7 +186,7 @@ The instance also keeps your real `HOME`, the same opt-in as `MINGA_DEV_REAL_HOM
 With `"dockEnvironment": true`, the instance starts with the environment the installed app gets when you open it from the Dock or Finder, rather than the terminal environment of whatever started the server. A terminal's `PATH` already has every folder your shell adds, so a program the installed app cannot find is found anyway; this option makes the lookup fail or succeed the way it does for the app.
 
 - `PATH` is the launchd session's (`launchctl getenv PATH`, or `/usr/bin:/bin:/usr/sbin:/sbin` when nothing set one), after the folders of the Erlang and Elixir that run the checkout, which a source build needs to start at all. The installed app has its bundled runtime there instead.
-- `SHELL` is your account's login shell and `HOME` your real home, so the shell reads your own startup files.
+- `SHELL` is your account's login shell and `HOME` your real home, so the shell reads your own startup files. The shell does get the instance's private `XDG_CONFIG_HOME`, though, because Minga's own folders must stay private. zsh and bash don't use it, but fish reads `config.fish` from `$XDG_CONFIG_HOME/fish`, so with fish as your login shell the instance misses the folders your fish config adds, and its program lookup can differ from the installed app's.
 - `MINGA_READ_LOGIN_SHELL_PATH=1` asks Minga to read `PATH` from your login shell at startup, as the app and the release launcher do when no terminal started them (see `Minga.LoginShellPath`). Your shell's folders then come after Erlang's and ahead of the session's.
 
 The rest of the environment is the driver's usual short list (locale and build tool folders), so a variable other than `PATH` that you set with `launchctl setenv` does not reach the instance, and `TMPDIR` stays private to it.

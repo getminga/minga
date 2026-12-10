@@ -34,7 +34,7 @@ An alert, sheet or popover over the editor window is part of the window: its con
 
 AGENT: with "agent", the instance's agent sessions use the stand-in model `minga-drive:stand-in`, which replies and edits files from the script with no network or credentials. Its edits are real tool calls, so approvals, review and Tasks behave as they do for a real model. Each turn answers one prompt, in order: {"reply": "text shown when the prompt arrives", "edits": [...], "done": "text shown after the edits"}, every field optional. An edit is {"create": PATH, "text": ...}, {"write": PATH, "text": ...} (replace the whole file), {"edit": PATH, "old": ..., "new": ...} (replace text that occurs once), {"delete": PATH}, or {"shell": COMMAND} (a real shell tool call, optionally with the tool's "network", "write_paths", "unconfined" and "reason"), with project paths, one edit per file per turn. A script the editor cannot parse stops the instance at startup, and its minga.log says why.
 
-REAL SETUP (#5449): both options are off by default. "realConfig": true copies the owner's Minga config folder (without oauth.json, whose refresh token rotates) and the data folders that hold extensions, grammars and tools into the instance's private profile, leaving out logs and anything that links back to the originals; the copy is deleted when the instance quits. "dockEnvironment": true starts the BEAM with the launchd session's PATH plus the runtime that runs it, the account's login shell as SHELL, and MINGA_READ_LOGIN_SHELL_PATH=1, as the installed app does when started from the Dock. Either option keeps the account's real HOME (MINGA_DEV_REAL_HOME=1), so agent CLIs find their sign-ins in their own files and the login keychain; Minga's own config, data, cache and state stay in the private profile.
+REAL SETUP (#5449): both options are off by default. "realConfig": true copies the owner's Minga config folder (without oauth.json, whose refresh token rotates, or agent/sessions/.remote_tokens) and the data folders that hold extensions, grammars and tools into the instance's private profile, leaving out logs and anything that links back to the originals: links into the copied folders point into the copy, and Python virtual environments are rewritten to run from it; the copy is deleted when the instance quits. "dockEnvironment": true starts the BEAM with the launchd session's PATH plus the runtime that runs it, the account's login shell as SHELL, and MINGA_READ_LOGIN_SHELL_PATH=1, as the installed app does when started from the Dock (the shell keeps the private XDG_CONFIG_HOME, so fish misses its own config.fish). Either option keeps the account's real HOME (MINGA_DEV_REAL_HOME=1), so agent CLIs find their sign-ins in their own files and the login keychain; Minga's own config, data, cache and state stay in the private profile.
 
 Output: DIR/<script>/instance-<n>/ (or the MCP server's folder, instance-<n>/) holds each capture's PNG and JSON, `transcript.jsonl` (every request and reply), `minga.log` (the instance's stdout and stderr) and `profile-logs/` (the editor's own logs). `run` exits 1 when an action fails or an assertion does not hold in any instance, and 2 when the run could not start.
 """
@@ -143,8 +143,9 @@ def instance_env(profile, socket_path):
 SESSION_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 # The data folders that hold extensions, grammars and installed tools; the rest (history, event databases, logs) stays behind.
 REAL_DATA_FOLDERS = ("extensions", "extension_cache", "hex_extension_installs", "grammars", "tools", "toolchains")
-# Minga's OpenAI sign-in: refreshing a copy of it would retire the refresh token the owner's editor still holds.
-LEFT_IN_CONFIG = {"oauth.json"}
+# Minga's OpenAI sign-in, whose refresh token rotates, so refreshing a copy would retire the one the owner's editor
+# still holds; and the tokens that identify the owner's agent sessions to a remote manager (MingaAgent.SessionStore).
+LEFT_IN_CONFIG = frozenset({"oauth.json", "agent/sessions/.remote_tokens"})
 LOGIN_SHELL_MARKER = "MINGA_READ_LOGIN_SHELL_PATH"
 
 
@@ -173,46 +174,93 @@ def real_profile_folders():
     return tuple(roots)
 
 
-def copy_isolated(source, target, leave_out=frozenset(), within="", chain=()):
+def copied_path(path, roots):
+    """Where the original `path` lands in the copy, or None when no copied folder holds it. `roots` pairs each copied folder's original, as written and resolved, with its copy."""
+    for original, copy in roots:
+        if path == original or path.is_relative_to(original):
+            return copy / path.relative_to(original)
+    return None
+
+
+def copy_isolated(source, target, roots, leave_out=frozenset(), place="", chain=()):
     """Copies the folder `source` to `target` so that nothing in the copy leads back to an original.
 
-    A relative symbolic link that stays inside the copied folder is copied as a link, so a tool's own links keep working
-    in the copy. A link that leaves it (an absolute link, such as a config file kept in a dotfiles repository, or one
-    with too many `..`) is replaced by a copy of what it points at, because writing through it would change the
-    original; one that points at nothing is left out. Logs, sockets and the top-level names in `leave_out` are left out
-    too. `within` is `source`'s place inside the folder being copied, and `chain` the folders being copied above it, so a
-    link back to one of them ends instead of looping."""
+    A symbolic link is handled by where it leads:
+    - A relative link that stays inside the copy is copied as it is, so a tool's own links keep working.
+    - A link to anything inside one of the copied folders (`roots`), such as the absolute links Tool.Manager makes in
+      `tools/bin`, is made again pointing at the same place in the copy.
+    - A link to a program outside them, such as a Python virtual environment's interpreter, stays a link: running a
+      program does not change it.
+    - A link to any other file or folder, such as a config file kept in a dotfiles repository, is replaced by a copy of
+      what it points at, because writing through it would change the original. A link to nothing is left out.
+
+    Logs, sockets and the paths in `leave_out` (relative to the copy's top) are left out too. `place` is `target`'s
+    path inside the copy, and `chain` the folders being copied above it, so a link back to one of them ends."""
     real = Path(source).resolve()
     if real in chain:
         return
     chain = (*chain, real)
     Path(target).mkdir(mode=0o700, parents=True, exist_ok=True)
     for entry in os.scandir(source):
-        if entry.name in leave_out or entry.name.endswith(".log"):
+        inner = os.path.join(place, entry.name)
+        if inner in leave_out or entry.name.endswith(".log"):
             continue
-        origin, copy, place = Path(entry.path), Path(target) / entry.name, os.path.join(within, entry.name)
+        origin, copy = Path(entry.path), Path(target) / entry.name
         if entry.is_symlink():
             link = os.readlink(origin)
-            if not os.path.isabs(link) and not os.path.normpath(os.path.join(within, link)).startswith(".."):
+            if not os.path.isabs(link) and not os.path.normpath(os.path.join(place, link)).startswith(".."):
                 os.symlink(link, copy)
                 continue
-            origin, place = origin.resolve(), ""
+            # The link's own target first, so a link to another link inside the copy keeps that link in between.
+            named = Path(os.path.normpath(os.path.join(origin.parent, link)))
+            origin = origin.resolve()
+            if (moved := copied_path(named, roots) or copied_path(origin, roots)) is not None:
+                os.symlink(moved, copy)
+                continue
             if not origin.exists():
                 continue
+            if origin.is_file() and os.access(origin, os.X_OK):
+                os.symlink(origin, copy)
+                continue
         if origin.is_dir():
-            copy_isolated(origin, copy, within=place, chain=chain)
+            copy_isolated(origin, copy, roots, leave_out, inner, chain)
         elif origin.is_file():
             shutil.copy2(origin, copy)
+
+
+def rewrite_moved_paths(folder, moves):
+    """Points the Python virtual environments in the copied `folder` at the copy.
+
+    A virtual environment writes its own absolute path into `pyvenv.cfg` and into the scripts in its `bin` folder (their
+    `#!` line runs the environment's interpreter), so in a copy those would still run, and write caches into, the
+    original. `moves` pairs each original folder path, as written and resolved, with its copy."""
+    patterns = [(re.compile(re.escape(str(original).encode()) + rb"(?=[/\s'\":]|$)", re.MULTILINE), str(copy).encode())
+                for original, copy in sorted(moves, key=lambda move: -len(str(move[0])))]
+    for config in folder.rglob("pyvenv.cfg"):
+        scripts = config.parent / "bin"
+        files = [config, *(path for path in (scripts.iterdir() if scripts.is_dir() else []) if path.is_file() and not path.is_symlink())]
+        for path in files:
+            data = path.read_bytes()
+            if len(data) > 1_048_576 or b"\0" in data[:8192]:
+                continue
+            changed = data
+            for pattern, replacement in patterns:
+                changed = pattern.sub(replacement, changed)
+            if changed != data:
+                path.write_bytes(changed)
 
 
 def copy_real_profile(env):
     """Copies the owner's Minga config and extension data into the private profile `env` names."""
     config, data = real_profile_folders()
-    if config.is_dir():
-        copy_isolated(config, Path(env["XDG_CONFIG_HOME"]) / "minga", leave_out=LEFT_IN_CONFIG)
-    for name in REAL_DATA_FOLDERS:
-        if (data / name).is_dir():
-            copy_isolated(data / name, Path(env["XDG_DATA_HOME"]) / "minga" / name)
+    folders = [(config, Path(env["XDG_CONFIG_HOME"]) / "minga", LEFT_IN_CONFIG)] if config.is_dir() else []
+    folders += [(data / name, Path(env["XDG_DATA_HOME"]) / "minga" / name, frozenset()) for name in REAL_DATA_FOLDERS if (data / name).is_dir()]
+    roots = [(path, copy) for original, copy, _ in folders for path in (original, original.resolve())]
+    for original, copy, leave_out in folders:
+        copy_isolated(original, copy, roots, leave_out)
+    moves = {(path, copy) for original, copy, _ in folders for path in (original, original.resolve())}
+    for _, copy, _ in folders:
+        rewrite_moved_paths(copy, moves)
 
 
 def runtime_folders(root):
