@@ -1773,6 +1773,102 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert :ok = stop_extension(ctx, name, opts)
   end
 
+  test "stop unless busy leaves an extension whose code is in use running and untouched", ctx do
+    name = unique_name(:busy_stop)
+    source = {:extension, name}
+    entry = register_module(ctx, name, [], CrashContributionRuntime)
+    assert {:ok, runtime} = start_extension(ctx, name, entry)
+    owner = spawn(fn -> receive do: (:done -> :ok) end)
+    on_exit(fn -> if Process.alive?(owner), do: Process.exit(owner, :kill) end)
+
+    assert {:ok, lease} =
+             CodeLease.lease(source, CrashContributionRuntime, :inference_route,
+               server: ctx.code_lease,
+               owner: owner
+             )
+
+    assert {:error, {:extension_busy, [%{reason: :inference_route, owner: ^owner}]}} =
+             Instance.stop_unless_busy(instance(ctx, name), ctx.opts)
+
+    assert {:running, %{pid: ^runtime}} = Instance.phase(instance(ctx, name))
+    assert CodeLease.source_status(source, server: ctx.code_lease) == :active
+    assert {:ok, _command} = CommandRegistry.lookup(ctx.commands, :crash_contribution_command)
+
+    assert :ok = CodeLease.release(lease)
+    assert :ok = Instance.stop_unless_busy(instance(ctx, name), ctx.opts)
+    assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty
+  end
+
+  test "stop unless busy does not count leases on work the stop itself ends", ctx do
+    name = unique_name(:stop_ended_lease)
+    entry = register_module(ctx, name, [])
+    assert {:ok, _runtime} = start_extension(ctx, name, entry)
+    owner = spawn(fn -> receive do: (:done -> :ok) end)
+    on_exit(fn -> if Process.alive?(owner), do: Process.exit(owner, :kill) end)
+    lease_opts = [server: ctx.code_lease, owner: owner]
+
+    # The stop releases a provider lease by finalizing agent providers, and ends picker work by cancelling the
+    # extension's editor effects.
+    assert {:ok, provider} = CodeLease.lease({:extension, name}, Runtime, :provider, lease_opts)
+
+    assert {:ok, picker} =
+             CodeLease.admit_callback({:extension, name}, Runtime, :picker_callback, lease_opts)
+
+    # The stop goes ahead and waits for the leases. This owner never releases them, and this test has no finalizer
+    # that would, so the drain times out.
+    opts = Keyword.put(ctx.opts, :drain_timeout_ms, 25)
+
+    assert {:error, {:code_lease_drain_timeout, 25}} =
+             Instance.stop_unless_busy(instance(ctx, name), opts)
+
+    assert :ok = CodeLease.release(provider)
+    assert :ok = CodeLease.release(picker)
+    assert :ok = stop_extension(ctx, name, opts)
+  end
+
+  test "stopping all extensions unless busy stops idle ones and reports busy ones", ctx do
+    idle = unique_name(:idle_reload)
+    busy = unique_name(:busy_reload)
+    idle_entry = register_module(ctx, idle, [])
+    busy_entry = register_module(ctx, busy, [], RuntimeTwo)
+    assert {:ok, _idle_runtime} = start_extension(ctx, idle, idle_entry)
+    assert {:ok, busy_runtime} = start_extension(ctx, busy, busy_entry)
+    owner = spawn(fn -> receive do: (:done -> :ok) end)
+    on_exit(fn -> if Process.alive?(owner), do: Process.exit(owner, :kill) end)
+
+    assert {:ok, lease} =
+             CodeLease.lease({:extension, busy}, RuntimeTwo, :hook,
+               server: ctx.code_lease,
+               owner: owner
+             )
+
+    assert {:error, [%{extension: ^busy, reason: {:extension_busy, [%{reason: :hook}]}}]} =
+             ExtSupervisor.stop_all_unless_busy(ctx.roots, ctx.registry, ctx.opts)
+
+    assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, idle)) == :empty
+    assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, busy)) == {:ok, busy_runtime}
+
+    assert :ok = CodeLease.release(lease)
+    assert :ok = stop_extension(ctx, busy, ctx.opts)
+  end
+
+  test "a running extension registers its commands again after a config reload reset them", ctx do
+    name = unique_name(:restore_contributions)
+    entry = register_module(ctx, name, [], CrashContributionRuntime)
+    assert {:ok, _runtime} = start_extension(ctx, name, entry)
+
+    :ok = CommandRegistry.reset(ctx.commands)
+    assert :error = CommandRegistry.lookup(ctx.commands, :crash_contribution_command)
+
+    assert :ok = ExtSupervisor.restore_contributions(ctx.roots, name, ctx.opts)
+    assert {:ok, _command} = CommandRegistry.lookup(ctx.commands, :crash_contribution_command)
+
+    assert :ok = stop_extension(ctx, name, ctx.opts)
+
+    assert {:error, {:not_running, :stopped}} =
+             ExtSupervisor.restore_contributions(ctx.roots, name, ctx.opts)
+  end
+
   test "terminal crash replies queued stop and start waiters exactly once", ctx do
     name = unique_name(:terminal_queued_waiters)
     parent = self()
