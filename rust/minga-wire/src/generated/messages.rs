@@ -1009,6 +1009,12 @@ pub struct GuiAgentChatContextUsage {
     pub detail: Vec<u8>,
 }
 
+/// Section 20 (`pending_model_change`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatPendingModelChange {
+    pub label: Vec<u8>,
+}
+
 /// Section 1 (`header`) of `gui_picker_preview`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiPickerPreviewHeader {

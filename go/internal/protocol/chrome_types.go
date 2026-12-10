@@ -570,6 +570,10 @@ type AgentChat struct {
 	// conversation has any context.
 	ContextLabel  string
 	ContextDetail string
+	// PendingModelChange names the model and thinking level the next model
+	// request will use, authored by the BEAM (0x78 section 0x14). Empty unless
+	// a change made during a turn waits for that request.
+	PendingModelChange string
 }
 
 // QuestionCard is the committed question card. Step == len(Steps) is Submit.

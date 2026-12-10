@@ -1588,6 +1588,9 @@ defmodule MingaEditor.Commands.Agent do
           {:ok, %{"level" => level}} when is_binary(level) ->
             apply_thinking_level(state, session, level)
 
+          {:queued, %{"level" => level}} when is_binary(level) ->
+            queued_thinking_level(state, level)
+
           {:ok, nil} ->
             NoticeWorkflow.publish(
               state,
@@ -1631,6 +1634,9 @@ defmodule MingaEditor.Commands.Agent do
           :ok ->
             apply_thinking_level(state, session, level)
 
+          :queued ->
+            queued_thinking_level(state, level)
+
           {:error, reason} ->
             NoticeWorkflow.publish(
               state,
@@ -1660,6 +1666,13 @@ defmodule MingaEditor.Commands.Agent do
     Session.add_system_message(session, "Thinking: #{level}")
     NoticeWorkflow.publish(state, "Thinking: #{level}")
   end
+
+  @doc """
+  Tells the user a level picked during a turn waits for the next model request. The header keeps the level in use, and the session's transcript note and connection say what comes next.
+  """
+  @spec queued_thinking_level(state(), String.t()) :: state()
+  def queued_thinking_level(state, level),
+    do: NoticeWorkflow.publish(state, "Thinking: #{level} at the next model request")
 
   @doc "Sets an exact agent model route without resetting conversation context."
   @spec set_model(state(), String.t() | ModelSelection.t()) :: state()

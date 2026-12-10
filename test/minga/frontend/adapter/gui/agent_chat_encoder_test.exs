@@ -129,6 +129,15 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(%AgentChat{visible?: true}), 0x13) == nil
     end
 
+    test "pending model change section carries the BEAM's label, and is omitted while nothing waits" do
+      label = "Next request: Sonnet 4.5 · thinking high"
+
+      assert section!(encode(%AgentChat{visible?: true, pending_model_change: label}), 0x14) ==
+               <<byte_size(label)::16, label::binary>>
+
+      assert section!(encode(%AgentChat{visible?: true}), 0x14) == nil
+    end
+
     test "question card encodes the whole option and removes the offer when resolved" do
       option = %{
         label: "Choose λ",

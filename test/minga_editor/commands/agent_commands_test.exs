@@ -1481,6 +1481,18 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       assert new_state.shell_runtime.state.notice.message == "Thinking: high"
     end
 
+    test "a level picked during a turn waits, so the header keeps the level in use" do
+      {:ok, session} = StubServer.start_link(thinking_reply: :queued)
+      state = base_state(session: session)
+      new_state = AgentCommands.set_thinking_level(state, "high")
+
+      assert new_state.workspace.agent_ui.panel.thinking_level ==
+               state.workspace.agent_ui.panel.thinking_level
+
+      assert new_state.shell_runtime.state.notice.message ==
+               "Thinking: high at the next model request"
+    end
+
     test "sets status message when no session exists" do
       state = base_state(session: nil)
       new_state = AgentCommands.set_thinking_level(state, "high")

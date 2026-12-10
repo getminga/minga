@@ -118,6 +118,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       status: status,
       model_name: model_name(agent_ui, status),
       thinking_level: panel.thinking_level,
+      pending_model_change: pending_model_change(agent_ui),
       prompt: prompt_text,
       prompt_line_count: length(projection.lines),
       prompt_cursor_line: cursor_line,
@@ -463,6 +464,26 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   defp model_name(ui, _status), do: UIState.model_label(ui)
+
+  # A model or thinking change made during a turn waits for the next model request, so the header
+  # keeps showing what is in use and says what comes next.
+  @spec pending_model_change(UIState.t()) :: String.t() | nil
+  defp pending_model_change(ui) do
+    case UIState.queued_model_selection(ui) do
+      nil -> nil
+      queued -> "Next request: " <> next_request_label(UIState.model_selection(ui), queued)
+    end
+  end
+
+  @spec next_request_label(MingaAgent.ModelSelection.t() | nil, MingaAgent.ModelSelection.t()) ::
+          String.t()
+  defp next_request_label(current, queued) do
+    thinking = "thinking " <> queued.policy.reasoning.effort
+
+    if current && current.route == queued.route,
+      do: thinking,
+      else: queued.route.display_name <> " · " <> thinking
+  end
 
   # The composer has the keys only while it is focused and nothing (a picker, an
   # overlay) holds them above it.

@@ -1974,6 +1974,31 @@ func TestDecodeAgentChatContextUsageSection(t *testing.T) {
 	}
 }
 
+func TestDecodeAgentChatPendingModelChangeSection(t *testing.T) {
+	label := "Next request: Sonnet 4.5 · thinking high"
+	body := binary.BigEndian.AppendUint16(nil, uint16(len(label)))
+	body = append(body, label...)
+	payload := []byte{generated.OPGuiAgentChat, 2}
+	payload = append(payload, section(0x01, []byte{1, 0})...)
+	payload = append(payload, section(0x14, body)...)
+
+	command, err := DecodeCommand(payload)
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	if got := command.Chrome.AgentChat.PendingModelChange; got != label {
+		t.Fatalf("pending model change = %q; want %q", got, label)
+	}
+
+	absent, err := DecodeCommand(append([]byte{generated.OPGuiAgentChat, 1}, section(0x01, []byte{1, 0})...))
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	if absent.Chrome.AgentChat.PendingModelChange != "" {
+		t.Fatalf("absent section left label %q", absent.Chrome.AgentChat.PendingModelChange)
+	}
+}
+
 func TestDecodeAgentChatKeepsDraftAndExplicitAvailability(t *testing.T) {
 	retry := AgentStartRemedy{Kind: AgentStartRemedyRetry, Label: "Retry", KeyHint: "r"}
 	setUp := AgentStartRemedy{Kind: AgentStartRemedySetUpProvider, Label: "Set up provider", KeyHint: "s"}

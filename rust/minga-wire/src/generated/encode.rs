@@ -2430,6 +2430,15 @@ pub fn encode_gui_agent_chat_context_usage(value: &GuiAgentChatContextUsage, out
     Ok(())
 }
 
+/// Encodes one `GuiAgentChatPendingModelChange`.
+pub fn encode_gui_agent_chat_pending_model_change(value: &GuiAgentChatPendingModelChange, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiPickerPreviewHeader`.
 pub fn encode_gui_picker_preview_header(value: &GuiPickerPreviewHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);

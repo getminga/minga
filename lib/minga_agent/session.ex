@@ -1470,14 +1470,18 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :get_commands, 10_000)
   end
 
-  @doc "Sets the thinking level on the provider."
-  @spec set_thinking_level(GenServer.server(), String.t()) :: :ok | {:error, term()}
+  @doc """
+  Sets the thinking level. While a turn runs the level waits for the next model request, as a
+  model switch does, and the reply is `:queued`.
+  """
+  @spec set_thinking_level(GenServer.server(), String.t()) :: :ok | :queued | {:error, term()}
   def set_thinking_level(session, level) when is_binary(level) do
     GenServer.call(session, {:set_thinking_level, level})
   end
 
-  @doc "Cycles to the next thinking level."
-  @spec cycle_thinking_level(GenServer.server()) :: {:ok, term()} | {:error, term()}
+  @doc "Cycles to the next thinking level; `{:queued, _}` while a turn runs, as `set_thinking_level/2`."
+  @spec cycle_thinking_level(GenServer.server()) ::
+          {:ok, term()} | {:queued, term()} | {:error, term()}
   def cycle_thinking_level(session) do
     GenServer.call(session, :cycle_thinking_level, 10_000)
   end
@@ -3338,11 +3342,8 @@ defmodule MingaAgent.Session do
          _from,
          %{model_selection: %ModelSelection{}} = state
        ) do
-    with {:ok, selection} <- ModelSelection.with_reasoning(state.model_selection, level),
-         {:ok, updated} <- apply_resolved_model_selection(state, selection) do
-      remember_model_defaults(updated)
-      {:reply, :ok, updated}
-    else
+    case change_thinking_level(state, level) do
+      {result, updated} when result in [:ok, :queued] -> {:reply, result, updated}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
@@ -3367,17 +3368,19 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(:cycle_thinking_level, _from, %{model_selection: %ModelSelection{}} = state) do
-    options = state.model_selection.policy.reasoning.options
-    current_effort = state.model_selection.policy.reasoning.effort
+    # Cycling starts from the level the next request will use, so a queued pick is not skipped.
+    next = next_model_selection(state)
+    options = next.policy.reasoning.options
+    current_effort = next.policy.reasoning.effort
     current = Enum.find_index(options, &(&1 == current_effort)) || 0
     level = Enum.at(options, rem(current + 1, length(options)))
 
-    with {:ok, selection} <- ModelSelection.with_reasoning(state.model_selection, level),
-         {:ok, updated} <- apply_resolved_model_selection(state, selection) do
-      remember_model_defaults(updated)
-      {:reply, {:ok, %{"level" => level}}, updated}
-    else
-      {:error, reason} -> {:reply, {:error, reason}, state}
+    case change_thinking_level(state, level) do
+      {result, updated} when result in [:ok, :queued] ->
+        {:reply, {result, %{"level" => level}}, updated}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -9945,6 +9948,7 @@ defmodule MingaAgent.Session do
     )
     |> ConnectionSnapshot.project_conversation(state.connection.conversation)
     |> ConnectionSnapshot.project_draft_persistence(Persistence.enabled?(state.persistence))
+    |> ConnectionSnapshot.project_queued_selection(state.queued_model_selection)
   end
 
   @spec validate_connection_target(state(), ConnectionTarget.t()) :: :ok | {:error, :stale_target}
@@ -10752,20 +10756,33 @@ defmodule MingaAgent.Session do
         apple_selection_readiness: {:ok, limit}
       )
 
-    with :ok <- model_change_allowed(state),
-         {:ok, %ModelSelection{route: %{request_provider: :apple}} = selection} <-
-           ModelResolver.resolve(intent, opts) do
-      if is_registered_external_provider(state.provider) do
-        switch_to_native_model(state, selection)
-      else
-        apply_model_choice(state, selection)
-      end
-    else
-      {:error, reason} when is_atom(reason) -> {:reply, {:error, reason}, state}
-      {:error, reason} -> {:reply, {:error, ModelResolver.message(reason)}, state}
-      {:ok, _other} -> {:reply, {:error, :stale_target}, state}
+    case ModelResolver.resolve(intent, opts) do
+      {:ok, %ModelSelection{route: %{request_provider: :apple}} = selection} ->
+        apply_apple_model_choice(state, selection)
+
+      {:error, reason} when is_atom(reason) ->
+        {:reply, {:error, reason}, state}
+
+      {:error, reason} ->
+        {:reply, {:error, ModelResolver.message(reason)}, state}
+
+      {:ok, _other} ->
+        {:reply, {:error, :stale_target}, state}
     end
   end
+
+  # A native session queues a switch made during a turn, as any model choice does (`switch_model/2`);
+  # replacing a registered external provider waits for an idle session.
+  @spec apply_apple_model_choice(state(), ModelSelection.t()) :: {:reply, term(), state()}
+  defp apply_apple_model_choice(%{provider: provider} = state, selection)
+       when is_registered_external_provider(provider) do
+    case model_change_allowed(state) do
+      :ok -> switch_to_native_model(state, selection)
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp apply_apple_model_choice(state, selection), do: apply_model_choice(state, selection)
 
   @spec apply_model_choice(state(), ModelSelection.t()) ::
           {:reply, :ok | {:error, term()}, state()}
@@ -10815,14 +10832,61 @@ defmodule MingaAgent.Session do
   # model, so the switch waits for that request to end: at the next tool round, the request yields
   # and the turn continues on the new model; otherwise it applies when the request finishes.
   @spec queue_model_switch(state(), ModelSelection.t()) :: state()
-  defp queue_model_switch(state, selection) do
-    state
-    |> Map.put(:queued_model_selection, selection)
-    |> append_system_message(
-      "Switching to #{selection.route.display_name} at the next model request.",
-      :info
-    )
+  defp queue_model_switch(state, selection),
+    do:
+      queue_model_change(
+        state,
+        selection,
+        "Switching to #{selection.route.display_name} at the next model request."
+      )
+
+  # The selection the next model request uses: a queued change, otherwise the current one.
+  @spec next_model_selection(state()) :: ModelSelection.t()
+  defp next_model_selection(%{queued_model_selection: %ModelSelection{} = queued}), do: queued
+  defp next_model_selection(%{model_selection: %ModelSelection{} = selection}), do: selection
+
+  # A thinking level, like a model switch, is accepted at any time and takes effect at the next
+  # model request. While a turn runs it waits with any queued switch (`apply_queued_model/1`), and
+  # the picked level becomes the default for new conversations at once, as an immediate pick does.
+  @spec change_thinking_level(state(), String.t()) :: {:ok | :queued, state()} | {:error, term()}
+  defp change_thinking_level(state, level) do
+    with {:ok, selection} <- ModelSelection.with_reasoning(next_model_selection(state), level) do
+      if is_nil(compaction_blocker(state)),
+        do: apply_thinking_change(state, selection),
+        else: {:queued, queue_thinking_change(state, selection)}
+    end
+  end
+
+  @spec apply_thinking_change(state(), ModelSelection.t()) :: {:ok, state()} | {:error, term()}
+  defp apply_thinking_change(%{queued_model_selection: nil} = state, selection) do
+    with {:ok, updated} <- apply_resolved_model_selection(state, selection) do
+      remember_model_defaults(updated)
+      {:ok, updated}
+    end
+  end
+
+  # A switch still queued while nothing blocks it applies now, with the new level.
+  defp apply_thinking_change(state, selection) do
+    with {:ok, updated} <-
+           commit_model_switch(%{state | queued_model_selection: nil}, selection) do
+      remember_model_defaults(updated)
+      {:ok, updated}
+    end
+  end
+
+  @spec queue_thinking_change(state(), ModelSelection.t()) :: state()
+  defp queue_thinking_change(state, selection) do
+    effort = selection.policy.reasoning.effort
+    remember_thinking_default(state, effort)
+    queue_model_change(state, selection, "Thinking level #{effort} at the next model request.")
+  end
+
+  @spec queue_model_change(state(), ModelSelection.t(), String.t()) :: state()
+  defp queue_model_change(state, selection, message) do
+    %{state | queued_model_selection: selection}
+    |> append_system_message(message, :info)
     |> notify_messages_changed()
+    |> publish_connection()
   end
 
   # Applies a switch that waited for a request to end. One still blocked keeps waiting; one the
@@ -10846,6 +10910,7 @@ defmodule MingaAgent.Session do
           :error
         )
         |> notify_messages_changed()
+        |> publish_connection()
     end
   end
 
@@ -10858,8 +10923,9 @@ defmodule MingaAgent.Session do
     model_level =
       AgentConfig.model_thinking_level(options, "#{route.model_provider}/#{route.model_id}")
 
+    # The level in use is the one the next request would use, so a queued pick carries over.
     current =
-      case state.model_selection do
+      case state.queued_model_selection || state.model_selection do
         %ModelSelection{policy: %{reasoning: %{effort: effort}}} -> effort
         nil -> nil
       end
@@ -10924,6 +10990,12 @@ defmodule MingaAgent.Session do
   end
 
   defp remember_model_defaults(_state), do: :ok
+
+  @spec remember_thinking_default(state(), String.t()) :: :ok
+  defp remember_thinking_default(%{model_defaults: {options, writer}}, effort),
+    do: Minga.Config.Writer.persist_options(writer, options, %{agent_thinking_level: effort})
+
+  defp remember_thinking_default(_state, _effort), do: :ok
 
   @spec invalidate_connection(state(), :conversation | :selection) :: state()
   defp invalidate_connection(state, reason) do
@@ -11005,6 +11077,7 @@ defmodule MingaAgent.Session do
       snapshot.target.session_id == state.session_id and
       snapshot.target.epoch == state.connection.epoch and
       snapshot.model_selection == state.model_selection and
+      snapshot.queued_model_selection == state.queued_model_selection and
       provider_projection_current?(state, snapshot) and
       snapshot.credential_readiness == state.credential_readiness and
       snapshot.operation == Connection.activity(state.connection) and

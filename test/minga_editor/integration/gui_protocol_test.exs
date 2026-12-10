@@ -505,6 +505,7 @@ defmodule Minga.Integration.GUIProtocolTest do
             status: Map.get(d, :status, :idle),
             model_name: Map.get(d, :model, ""),
             thinking_level: Map.get(d, :thinking_level, ""),
+            pending_model_change: Map.get(d, :pending_model_change),
             prompt: Map.get(d, :prompt, ""),
             input_focused: Map.get(d, :input_focused, false),
             draft_attachment_count: Map.get(d, :draft_attachment_count, 0),
@@ -610,6 +611,30 @@ defmodule Minga.Integration.GUIProtocolTest do
 
       assert %{"title" => ""} =
                round_trip(harness, encode_gui_agent_chat(%{chat | title: nil}), "gui_agent_chat")
+    end
+
+    test "agent chat keeps the model in use beside the change waiting for the next request",
+         %{harness: harness} do
+      chat = %{
+        visible: true,
+        status: :thinking,
+        model: "openai:GPT",
+        thinking_level: "medium",
+        pending_model_change: "Next request: Sonnet 4.5 · thinking high"
+      }
+
+      assert %{
+               "model" => "openai:GPT",
+               "thinking_level" => "medium",
+               "pending_model_change" => "Next request: Sonnet 4.5 · thinking high"
+             } = round_trip(harness, encode_gui_agent_chat(chat), "gui_agent_chat")
+
+      assert %{"pending_model_change" => ""} =
+               round_trip(
+                 harness,
+                 encode_gui_agent_chat(%{chat | pending_model_change: nil}),
+                 "gui_agent_chat"
+               )
     end
 
     test "Started-row navigation distinguishes an unfocused prompt from a focused normal-mode prompt",
