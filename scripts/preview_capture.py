@@ -13,6 +13,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import xcode_build_settings  # noqa: E402
+
 from chrome_preview_evidence import registry_names
 
 
@@ -72,7 +75,7 @@ def main(argv=None):
     deadline = started + args.wall_timeout
     root = Path(os.environ.get("PREVIEW_PROJECT_ROOT", Path(__file__).resolve().parents[1])).resolve()
     output = Path(os.environ.get("PREVIEW_OUTPUT_DIR", root / "macos/Tests/Snapshots")).resolve()
-    build = Path(os.environ.get("PREVIEW_DERIVED_DATA", root / "macos/DerivedData/PreviewHost")).resolve()
+    build = Path(os.environ.get("PREVIEW_DERIVED_DATA", root / "macos/DerivedData")).resolve()
     output.mkdir(parents=True, exist_ok=True)
     report = {"version": 1, "status": "failed", "channel": "fixture-still",
               "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -110,7 +113,7 @@ def main(argv=None):
             report["toolchain"][key] = run(command, cwd=root, deadline=deadline, log=output / f"{key}.log")
         # Generation is a prerequisite, never a warning followed by stale opcodes.
         run(["mix", "protocol.gen"], cwd=root, deadline=deadline, log=output / "protocol.log")
-        run(["xcodegen", "generate", "--quiet"], cwd=root / "macos", deadline=deadline, log=output / "project.log")
+        run(xcode_build_settings.xcodegen_args(root / "macos"), cwd=root / "macos", deadline=deadline, log=output / "project.log")
         sources = sorted(path for directory in ("macos/Sources", "macos/Resources", "macos/Packages/MingaProtocol/Sources")
                          for path in (root / directory).rglob("*") if path.is_file())
         sources += [path for name in ("macos/project.yml", "macos/Packages/MingaProtocol/Package.swift", "mix.lock")
@@ -121,8 +124,14 @@ def main(argv=None):
             str(Path(__file__).with_name("preview.sh").resolve()): sha256(Path(__file__).with_name("preview.sh")),
         }
         build_started = time.monotonic()
-        command = ["xcodebuild", "build", "-project", "macos/Minga.xcodeproj", "-scheme", "PreviewHost",
-                   "-configuration", "Debug", "-derivedDataPath", str(build), "CODE_SIGNING_ALLOWED=NO", "-quiet"]
+        command = [
+            "xcodebuild", "build", "-project", "macos/Minga.xcodeproj", "-scheme", "PreviewHost",
+            "-configuration", "Debug", "-derivedDataPath", str(build),
+            *xcode_build_settings.job_limit_args(),
+            *xcode_build_settings.BASE_BUILD_SETTINGS,
+            *xcode_build_settings.local_cache_settings(),
+            "-quiet",
+        ]
         report["build_command"] = command
         run(command, cwd=root, deadline=deadline, log=output / "build.log")
         report["build_elapsed_seconds"] = time.monotonic() - build_started

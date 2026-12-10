@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: scripts/check_storyboard [--only PATTERN]... [--interactive-tooltip]" >&2
+  echo "usage: scripts/check_storyboard [--only PATTERN]... [--interactive-tooltip] [--skip-build]" >&2
   exit 2
 }
 
@@ -18,9 +18,12 @@ only=()
 while (( $# > 0 )); do
   case "$1" in
     --interactive-tooltip)
-      replay=(--interactive-tooltip)
+      replay+=(--interactive-tooltip)
       validation=()
       native_tooltip=true
+      ;;
+    --skip-build)
+      replay+=(--skip-build)
       ;;
     --only)
       [[ $# -ge 2 && -n $2 ]] || usage

@@ -13,7 +13,7 @@ An existing branch is first brought up to date with origin/<branch-name> when th
 
 If the worktree for <branch-name> already exists, the script fast-forwards it the same way when its working tree is clean, prints its path and exits successfully. It refuses a path that holds a different branch.
 
-Caches are cloned copy-on-write where the filesystem supports it (APFS on macOS; Btrfs, XFS with reflinks, bcachefs and OpenZFS 2.2+ on Linux), so a new worktree costs little disk until its builds diverge. Only _build/dev and _build/test are cloned, plus rust/target (the Rust workspace's build output, with timestamps kept so Cargo rebuilds only the workspace crates) when the source checkout has one, its Cargo.lock matches the new worktree's, and CARGO_TARGET_DIR is not set.
+Caches are cloned copy-on-write where the filesystem supports it (APFS on macOS; Btrfs, XFS with reflinks, bcachefs and OpenZFS 2.2+ on Linux), so a new worktree costs little disk until its builds diverge. Only _build/dev and _build/test are cloned, plus rust/target (the Rust workspace's build output, with timestamps kept so Cargo rebuilds only the workspace crates) when the source checkout has one, its Cargo.lock matches the new worktree's, and CARGO_TARGET_DIR is not set, and macos/DerivedData/SourcePackages on macOS when Package.resolved matches so SwiftPM dependencies such as ViewInspector are not re-fetched per worktree.
 
 Before creating the worktree, the script runs scripts/prune_worktrees to remove worktrees whose pull requests are merged or closed and that hold no unsaved work. A pruning failure does not stop the new worktree. Set MINGA_SKIP_PRUNE=1 to skip pruning.
 
@@ -196,6 +196,20 @@ clone_rust_target() {
 }
 
 clone_rust_target
+
+# SwiftPM package checkouts (such as ViewInspector) under macos/DerivedData/SourcePackages. Cloned copy-on-write per worktree when Package.resolved matches so concurrent worktrees never race on workspace-state.json and never re-fetch packages from the network.
+clone_macos_source_packages() {
+  [[ $(uname -s) == Darwin ]] || return 0
+  local source_packages="$repo_root/macos/DerivedData/SourcePackages"
+  local resolved_rel="macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+  [[ -d "$source_packages" ]] || return 0
+  [[ -f "$repo_root/$resolved_rel" && -f "$worktree_path/$resolved_rel" ]] || return 0
+  cmp -s "$repo_root/$resolved_rel" "$worktree_path/$resolved_rel" || return 0
+  echo "Cloning macos/DerivedData/SourcePackages/"
+  clone_tree "$source_packages" "$worktree_path/macos/DerivedData/SourcePackages" keep-times
+}
+
+clone_macos_source_packages
 
 source_lock="$repo_root/mix.lock"
 target_lock="$worktree_path/mix.lock"

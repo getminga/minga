@@ -17,6 +17,9 @@ import time
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import xcode_build_settings  # noqa: E402
+
 
 ORDINARY_TARGET = "MingaTests"
 HOSTED_TARGET = "MingaHostedTests"
@@ -46,7 +49,7 @@ POLICY_FUNCTIONS = {
 }
 GEOMETRY_WIDTHS = (220, 320, 760)
 GEOMETRY_LABELS = {"[y] Approve once", "[a] Always for this session", "[t] This turn", "[n] Deny"}
-XCODEBUILD_SETTINGS = ["CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO"]
+XCODEBUILD_SETTINGS = list(xcode_build_settings.BASE_BUILD_SETTINGS)
 
 
 def node_text(node):
@@ -423,7 +426,11 @@ def capture_build_settings(common, overrides, destination, cwd):
 
 def prepare_unit_build(common, products, run, cwd):
     before = snapshot_plans(products, run / "unit-plans-before")
-    command = ["xcodebuild", "build-for-testing", *common, "-destination", "platform=macOS", "-showBuildTimingSummary"]
+    command = [
+        "xcodebuild", "build-for-testing", *common,
+        *xcode_build_settings.job_limit_args(),
+        "-destination", "platform=macOS", "-showBuildTimingSummary",
+    ]
     log = run / "unit-build.log"
     execution_error = None
     build_started = time.monotonic()
@@ -819,7 +826,13 @@ def run_approval_geometry(root, products, run, action):
     try:
         sources = [root / name for name in ("macos/Sources", "macos/Packages/MingaProtocol/Package.swift", "macos/Packages/MingaProtocol/Sources", "macos/TestSupport", "macos/project.yml", "macos/Minga.xcodeproj/project.pbxproj", "scripts/test_macos_unit")]
         before = geometry_manifest(sources)
-        command = ["xcodebuild", "build", "-project", "Minga.xcodeproj", "-scheme", "MingaApprovalGeometry", "-configuration", "Debug", "-derivedDataPath", str(products.parent.parent), *XCODEBUILD_SETTINGS, "-destination", "platform=macOS"]
+        command = [
+            "xcodebuild", "build", "-project", "Minga.xcodeproj", "-scheme", "MingaApprovalGeometry",
+            "-configuration", "Debug", "-derivedDataPath", str(products.parent.parent),
+            *xcode_build_settings.job_limit_args(),
+            *XCODEBUILD_SETTINGS, *xcode_build_settings.local_cache_settings(),
+            "-destination", "platform=macOS",
+        ]
         action["command"], action["executed"] = command, True
         build_started = time.monotonic()
         try:
@@ -911,7 +924,11 @@ def main():
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
-    common = ["-project", "Minga.xcodeproj", "-scheme", "MingaUnitTests", "-configuration", "Debug", "-derivedDataPath", str(root / "macos/DerivedData"), *XCODEBUILD_SETTINGS]
+    common = [
+        "-project", "Minga.xcodeproj", "-scheme", "MingaUnitTests", "-configuration", "Debug",
+        "-derivedDataPath", str(root / "macos/DerivedData"),
+        *XCODEBUILD_SETTINGS, *xcode_build_settings.local_cache_settings(),
+    ]
     # One build-for-testing builds MingaTests bare and MingaHostedTests hosted; each test action runs via test-without-building in its own process.
     selections = [
         ("ordinary", [f"-only-testing:{ORDINARY_TARGET}"], run / "ordinary.xctestrun"),
