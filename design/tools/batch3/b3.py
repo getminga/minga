@@ -41,6 +41,47 @@ def tmodeline(mode,name,cwd,state,right="zsh 4182"):
     p=f'<span style="display:flex;align-items:center;padding:0 10px;margin:0 4px 0 6px;height:18px;border-radius:9px;background:{pill[1]};color:{pill[0]};font-weight:700;font-size:10.5px;letter-spacing:0.04em">{mode}</span>'
     return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e">{p}{seg(f'<span style="color:#ecebe8;font-weight:600">{name}</span>')}{seg(cwd)}{seg(state) if state else ""}<span style="flex:1"></span>{seg(f'<span style="font-family:ui-monospace,monospace;font-size:11.5px">{right}</span>',"padding-right:14px")}</div>'''
 
+# ---- The error card (anatomy.md "Error card"): macOS card, TUI box, and the editor area they sit on.
+MONO="font-family:ui-monospace,'SF Mono',Menlo,monospace"
+def card_btn(label,key):
+    return f'<span style="display:inline-flex;align-items:baseline;gap:4px;padding:3px 8px;border-radius:4px;background:rgba(108,184,245,0.14);color:#6cb8f5;font-size:11px;font-weight:500;white-space:nowrap">{label}<span style="{MONO};font-size:10.5px;color:#8f8d88">{key}</span></span>'
+def mcard(title,src,body,actions,count=None,when="now",hover=False):
+    """One error card: the Failed mark, title, repeat count, dismiss, source and time, body, buttons ending in Messages."""
+    cnt=f'<span style="color:#a5a39e;font-size:11px;{MONO}">×{count}</span>' if count else ""
+    bg="#30313a" if hover else "#2a2b32"
+    tip=('<div style="position:absolute;right:calc(100% + 10px);top:36px;padding:2px 8px;border-radius:4px;background:#3a3b44;color:#dcdce2;font-size:11px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.4)">'
+         f'Open in Messages <span style="{MONO};color:#8f8d88">SPC b m</span></div>') if hover else ""
+    btns="".join(card_btn(l,k) for l,k in actions)
+    return f'''<div style="position:relative;width:360px;box-sizing:border-box;padding:12px;border-radius:8px;background:{bg};border:1px solid rgba(229,112,122,0.58);box-shadow:0 8px 16px rgba(0,0,0,0.32);display:flex;flex-direction:column;gap:8px;font-size:12px;{"cursor:pointer;" if hover else ""}">{tip}
+<div style="display:flex;gap:8px;align-items:flex-start"><span style="padding-top:2px">{B.st("Failed",14)}</span><div style="flex:1;min-width:0">
+<div style="display:flex;align-items:baseline;gap:6px"><span style="font-size:13px;font-weight:600;color:#ecebe8">{title}</span>{cnt}<span style="flex:1"></span><span style="color:#8f8d88;font-size:11px" title="Dismiss · esc">✕</span></div>
+<div style="margin-top:2px;font-size:10px;color:#8f8d88">{src} · {when}</div></div></div>
+<div style="color:#c9c7c2;line-height:17px">{body}</div>
+<div style="display:flex;flex-wrap:wrap;gap:6px">{btns}</div></div>'''
+def more_pill(n):
+    return f'<div style="padding:3px 10px;border-radius:10px;background:#30313a;color:#a5a39e;font-size:11px">+{n} more {"error" if n==1 else "errors"} · <span style="{MONO};color:#c9c7c2">SPC b m</span></div>'
+def with_cards(area,cards):
+    """Cards stack at the bottom right of the editor area: trailing xl (16 pt), md (8 pt) above the modeline or drawer."""
+    return f'<div style="flex:1;min-height:0;position:relative;display:flex;flex-direction:column">{area}<div style="position:absolute;right:16px;bottom:8px;display:flex;flex-direction:column;align-items:flex-end;gap:8px">{"".join(cards)}</div></div>'
+CARET='<span style="display:inline-block;width:2px;height:15px;background:#ecebe8;vertical-align:-3px"></span>'
+def typing(n=12):
+    """Code with the caret on the last line, mid-word: you are typing when the card arrives."""
+    return code(n)+f'\n<div class="ln"><span class="num" style="color:#ecebe8">246</span><span class="sign"></span><span class="bar"></span><span class="code">{kw("def")} agent_label(%{{state: :waiting}}), {kw("do")}: {s_(chr(34)+"Wai")}{CARET}</span></div>'
+def tcard(g,bottom,title,body,rows,count=None,more=0,meta="now",w=64):
+    """The TUI card: a rounded box in the failed colour, title and dismiss in the top border, hidden cards in the bottom border."""
+    h=2+len(body)+len(rows); r0=bottom-h+1; c0=g.w-w-1
+    t=[("◆ ",G.RED),(title,G.TXT,"b")]+([(f" ×{count}",G.SUB)] if count else [])
+    g.box(r0,c0,h,w,G.RED,G.SURF2,title=t,right=[(meta+"  ",G.DIM),("x",G.SUB)],bottom=[(f"+{more} more · ",G.DIM),("SPC b m",G.TXT)] if more else None)
+    for i,line in enumerate(body): g.put(r0+1+i,c0+2,line,G.CODE,G.SURF2)
+    for i,row in enumerate(rows):
+        x=c0+2
+        for j,(l,k_) in enumerate(row):
+            if j: x=g.put(r0+1+len(body)+i,x," · ",G.FAINT,G.SURF2)
+            x=g.segs(r0+1+len(body)+i,x,[(l,G.BLUE,G.SURF2,"b"),(" "+k_,G.SUB,G.SURF2)])
+LSP_ACTIONS=[("Restart","SPC c l r"),("Details","SPC c l i"),("Manage tools","SPC c l I"),("Messages","SPC b m")]
+LSP_BODY="<span style=\"font-family:ui-monospace,monospace;font-size:11.5px\">erl</span> not found in PATH. Editing continues; elixir-ls is not checking minga."
+LSP_TUI_ROWS=[[("Restart","SPC c l r"),("Details","SPC c l i"),("Manage tools","SPC c l I")],[("Messages","SPC b m"),("esc","dismiss")]]
+
 # ===== 1. errors.crash_reconnect
 dimcode=f'<div style="flex:1;min-height:0;opacity:0.55">{editor_area(code(10))}</div>'
 while_ml=modeline(file="chrome_state.ex",minga=seg_state("Waiting",'<span style="color:#a5a39e">Reconnecting to the editor core · your typing is kept</span>',"#a5a39e"),right=None)
@@ -64,31 +105,26 @@ write("Batch3_errors_crash_reconnect.dc.html",board("Batch 3: the core restarted
 
 # ===== 2. errors.lsp_failed
 ml=modeline(file="chrome_state.ex",minga=seg_state("Failed",'<span style="color:#e5707a">elixir-ls failed</span>',"#e5707a"),right="Elixir")
-ec=echo(f'{B.st("Failed",12)}<span style="color:#dcdce2">elixir-ls failed to start: <span style="font-family:ui-monospace,monospace;font-size:12px">erl</span> not found in PATH. Editing continues without diagnostics.</span><span style="flex:1"></span>{hint("SPC c l r","restart")}{sp()}{hint("SPC c l i","log")}{sp()}{hint("SPC c l I","manage tools")}{sp()}{hint("esc","dismiss")}',border="rgba(229,112,122,0.45)")
-mac=macwin(editor_area(code(10))+ec+ml)
+mac=macwin(with_cards(editor_area(code(14)),[mcard("elixir-ls failed","Language server",LSP_BODY,LSP_ACTIONS)])+ml)
 g=G.Grid(TW,TH); tcode(g,15,dim=False)
-g.fill(16,0,TW,"#1b1c21")
-g.segs(16,1,[("◆ ",G.RED,"#1b1c21"),("elixir-ls failed to start: erl not found in PATH. Editing continues without diagnostics.",G.TXT,"#1b1c21")])
-g.fill(17,0,TW,"#1b1c21"); g.segs(17,3,[("SPC c l r",G.TXT,"#1b1c21"),(" restart   ",G.DIM,"#1b1c21"),("SPC c l i",G.TXT,"#1b1c21"),(" log   ",G.DIM,"#1b1c21"),("SPC c l I",G.TXT,"#1b1c21"),(" manage tools   ",G.DIM,"#1b1c21"),("esc",G.TXT,"#1b1c21"),(" dismiss",G.DIM,"#1b1c21")])
+tcard(g,17,"elixir-ls failed",["erl not found in PATH. Editing continues; elixir-ls is not checking minga."],LSP_TUI_ROWS,w=80)
 tmline(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" ◆ elixir-ls failed ",G.RED,"#3a2328","b")]," 240:31 ")
-write("Batch3_errors_lsp_failed.dc.html",board("Batch 3: a language server failed",("elixir-ls failed to start","editing carries on; the modeline keeps the failure visible after the notice fades"),mac,"",tterm(g,"TUI","same notice in the echo area, failure segment in the modeline"),
- [("SPC c l r","edit.plain (restarts the server; the segment shows Working, then clears)"),("SPC c l i","code.lsp_info (the server's log and why it failed)"),("SPC c l I","code.lsp_tools (install or point Minga at the tool)"),("esc (Normal)","edit.plain (dismiss the notice; the modeline segment stays until it is fixed)")],
- "The actions are leader keys, not bare letters: a notice never captures keys you are typing, and r or l stay Vim. The modeline segment replaces the diagnostics count while the server is down, so a clean count is never a lie."))
+write("Batch3_errors_lsp_failed.dc.html",board("Batch 3: a language server failed",("elixir-ls failed to start","editing carries on; the card stays until you dismiss it or the server runs again, and the modeline keeps the failure after that"),mac,"",tterm(g,"TUI","the same card as a box above the modeline; failure segment in the modeline"),
+ [("SPC c l r","edit.plain (restarts the server; the segment shows Working, then clears)"),("SPC c l i","code.lsp_info (the server's log and why it failed)"),("SPC c l I","code.lsp_tools (install or point Minga at the tool)"),("SPC b m","files.messages (also: click the card or Messages; the row for this error is selected)"),("esc (Normal)","edit.plain (dismiss the card, or click ✕; the modeline segment stays until it is fixed)")],
+ "The card never takes focus and its actions are leader keys, not bare letters, so r or l stay Vim. It retires itself when the server runs again. The modeline segment replaces the diagnostics count while the server is down, so a clean count is never a lie."))
 
 # ===== 3. errors.config_error
 ml=modeline(file="*scratch*",minga=seg_state("Failed",'<span style="color:#e5707a">config: defaults</span>',"#e5707a"),right=None,pos="1:1")
-ec=echo(f'{B.st("Failed",12)}<span style="color:#dcdce2"><span style="font-family:ui-monospace,monospace;font-size:12px;color:#8fc7ff;text-decoration:underline">~/.config/minga/config.exs:14</span> undefined function <span style="font-family:ui-monospace,monospace;font-size:12px">set/3</span>. Minga opened with the defaults.</span><span style="flex:1"></span>{hint("SPC f p","open at line 14")}{sp()}{hint("SPC h r","reload")}{sp()}{hint("esc","dismiss")}',border="rgba(229,112,122,0.45)")
 empty=f'<div style="flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#8f8d88;font-size:13px"><span style="font-family:\'Instrument Serif\',serif;font-style:italic;font-size:34px;color:#7a7c85">minga</span><span>SPC SPC find a file · SPC p p switch project</span></div>'
-mac=macwin(empty+ec+ml,title="*scratch*",path="")
+cfg_body=f'<span style="{MONO};font-size:11.5px">config.exs:14</span> undefined function <span style="{MONO};font-size:11.5px">set/3</span>. Minga opened with the defaults.'
+mac=macwin(with_cards(empty,[mcard("Config failed to load","Config",cfg_body,[("Open config","SPC f p"),("Reload","SPC h r"),("Messages","SPC b m")])])+ml,title="*scratch*",path="")
 g=G.Grid(TW,TH)
 g.put(6,58,"minga",G.DIM,None,"i"); g.put(8,44,"SPC SPC find a file · SPC p p switch project",G.FAINT)
-g.fill(16,0,TW,"#1b1c21")
-x=g.segs(16,1,[("◆ ",G.RED,"#1b1c21"),("~/.config/minga/config.exs:14",G.BLUE,"#1b1c21","bu"),(" undefined function set/3. Minga opened with the defaults.",G.TXT,"#1b1c21")])
-g.fill(17,0,TW,"#1b1c21"); g.segs(17,3,[("SPC f p",G.TXT,"#1b1c21"),(" open at line 14   ",G.DIM,"#1b1c21"),("SPC h r",G.TXT,"#1b1c21"),(" reload   ",G.DIM,"#1b1c21"),("esc",G.TXT,"#1b1c21"),(" dismiss",G.DIM,"#1b1c21")])
+tcard(g,17,"Config failed to load",["config.exs:14 undefined function set/3.","Minga opened with the defaults."],[[("Open config","SPC f p"),("Reload","SPC h r"),("Messages","SPC b m")]])
 tmline(g,18,"NORMAL",[(" *scratch* ",G.TXT,"#30313a","b"),(" ◆ config: defaults ",G.RED,"#3a2328","b")]," 1:1 ")
-write("Batch3_errors_config_error.dc.html",board("Batch 3: config failed to load",("config.exs failed","Minga still opens, with the defaults, and points at the exact line"),mac,"",tterm(g,"TUI","Open config visits the failing line inside Minga; the segment stays until the config loads"),
- [("SPC f p","edit.plain (config.exs, cursor on line 14)"),("SPC h r","edit.plain (reloads; the notice and segment clear on success, or update with the new error)"),("esc (Normal)","edit.plain (dismiss the notice; the segment stays)")],
- "The modeline segment \"config: defaults\" keeps the state honest after the notice fades. The same notice appears when a reload fails while you work, without replacing settings that already loaded."))
+write("Batch3_errors_config_error.dc.html",board("Batch 3: config failed to load",("config.exs failed","Minga still opens, with the defaults, and the card points at the exact line"),mac,"",tterm(g,"TUI","Open config visits the failing line inside Minga; the segment stays until the config loads"),
+ [("SPC f p","edit.plain (config.exs, cursor on line 14)"),("SPC h r","edit.plain (reloads; the card and segment clear on success, or the card updates with the new error)"),("SPC b m","files.messages (also: click the card or Messages; the row for this error is selected)"),("esc (Normal)","edit.plain (dismiss the card, or click ✕; the segment stays)")],
+ "The modeline segment \"config: defaults\" keeps the state honest after the card is dismissed. A reload that fails while you work updates this same card, without replacing settings that already loaded."))
 
 # ===== 4. terminal.drawer.normal
 blk=(tline(PROMPT+'<span style="color:#ecebe8">mix test test/minga_agent</span>',glyph=B.st("Done",11),strand=YOU,right="exit 0 · 4.1 s")+
@@ -188,3 +224,59 @@ write("Batch3_terminal_plain.dc.html",board("Batch 3: a terminal without shell i
  [("SPC o t","edit.plain (hides the drawer, shell keeps running)"),("⌃\\ ⌃N","terminal.drawer.normal (Normal mode works the same, minus ]] [[ and ic)"),("q (Normal)","edit.plain (hides the drawer)"),("SPC b m","files.messages (the one-time hint)")],
  "No gutter glyphs, no strands for command authorship, no block rules: Minga only draws what it knows. The hint is written to *Messages* once per shell and never shown as a notice."))
 
+
+# ===== 8. errors.notice: the error card, end to end on one board
+def tall_board(title,body,h):
+    page=f'''<div style="width:1440px;height:{h}px;box-sizing:border-box;background:#141519;color:#e6e4df;font-family:-apple-system,system-ui,sans-serif;border-radius:12px;overflow:hidden;padding:18px 24px;display:flex;flex-direction:column;gap:16px">{body}</div>'''
+    return f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>{title}</title><script src="./support.js"></script></head><body><x-dc>
+<helmet><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet"><style>body{{margin:0}}{CSSX}</style></helmet>
+{page}
+</x-dc><script type="text/x-dc" data-dc-script data-props='{{"$preview":{{"width":1440,"height":{h}}}}}'>class Component extends DCLogic {{ renderVals() {{ return {{}}; }} }}</script></body></html>'''
+def lab(b,t): return f'<div class="lab"><b>{b}</b>  {t}</div>'
+fail_seg=seg_state("Failed",'<span style="color:#e5707a">elixir-ls failed</span>',"#e5707a")
+
+# A. A failure arrives while you type.
+a=lab("macOS · a failure while you type","the card arrives at the bottom right; the caret, the mode and your next key stay where they were")+macwin(with_cards(editor_area(typing(12)),[mcard("elixir-ls failed","Language server",LSP_BODY,LSP_ACTIONS)])+modeline(mode="INSERT",minga=fail_seg,pos="246:51"),h=420)
+
+# B1. Repeats and stacking.
+stack=[more_pill(1),
+ mcard("Could not save notes.md","Files","Permission denied. Your changes are still in the buffer.",[("Messages","SPC b m")],when="4 min ago"),
+ mcard("Config failed to reload","Config",f'<span style="{MONO};font-size:11.5px">config.exs:14</span> undefined function <span style="{MONO};font-size:11.5px">set/3</span>. Settings that already loaded stay.',[("Open config","SPC f p"),("Reload","SPC h r"),("Messages","SPC b m")],when="2 min ago"),
+ mcard("elixir-ls failed","Language server","<span style=\"font-family:ui-monospace,monospace;font-size:11.5px\">erl</span> not found in PATH. Editing continues.",LSP_ACTIONS,count=3,hover=True)]
+b1=lab("Repeats and stacking","the same failure updates its card (×3, now); the newest sits nearest the modeline; past three, the oldest fold into +1 more")+macwin(with_cards(editor_area(code(14)),stack)+modeline(minga=fail_seg),w=684,h=600)
+
+# B2. Messages at that error.
+def mrow(t,lvl,sub,msg,sel=False):
+    col={"Info":"#a5a39e","Error":"#e5707a"}[lvl]
+    st="background:#30313a;box-shadow:inset 3px 0 0 #e5707a;" if sel else ""
+    return f'<div style="height:24px;display:flex;align-items:center;gap:12px;padding:0 16px;font-size:12px;white-space:nowrap;overflow:hidden;{st}"><span style="{MONO};font-size:11px;color:#8f8d88">{t}</span><span style="width:38px;color:{col}">{lvl}</span><span style="width:96px;color:#a5a39e">{sub}</span><span style="color:{"#ecebe8" if sel else "#c9c7c2"};overflow:hidden;text-overflow:ellipsis">{msg}</span></div>'
+rows=(mrow("09:38:02","Info","Editor","Workspace index is ready.")+mrow("09:39:40","Error","Files","Could not save notes.md: permission denied.")+
+      mrow("09:41:07","Error","Config","Config failed to reload: config.exs:14 undefined function set/3.")+
+      mrow("09:43:12","Error","Language server","elixir-ls failed (×3): erl not found in PATH. Editing continues.",sel=True)+mrow("09:43:20","Info","Editor","Saved chrome_state.ex."))
+filters='<div style="height:26px;display:flex;align-items:center;gap:16px;padding:0 16px;font-size:11.5px;color:#8f8d88;border-bottom:1px solid rgba(255,255,255,0.05)"><span>Severity 3/4</span><span>Subsystem 8/8</span><span>Query…</span><span>Reset</span></div>'
+dr=drawer(("*Messages*","Messages"),"",hint("q","close"),f'<div style="position:absolute;inset:0">{filters}<div style="padding-top:4px">{rows}</div></div>',h=210)
+b2=lab("Click the card, or Messages · SPC b m","Messages opens as SPC b m does, on that error's row; the card has done its job and closes")+macwin(editor_area(code(14))+dr+modeline(file="*Messages*",minga=fail_seg,right=None,pos="4/5"),w=684,h=600)
+
+# C. The TUI card, with the rules beside it.
+g=G.Grid(TW,TH); tcode(g,9,dim=False)
+g.put(9,0,"  246 ",G.TXT); g.segs(9,9,[("def",G.PURPLE),(" agent_label(%{state: :waiting}), ",G.CODE),("do",G.PURPLE),(": ",G.CODE),('"Wai',"#a6d189")]); g.put(9,54," ",G.BG,G.TXT)
+tcard(g,17,"elixir-ls failed",["erl not found in PATH. Editing continues; elixir-ls is not checking minga."],LSP_TUI_ROWS,count=3,more=1,w=80)
+tmline(g,18,"INSERT",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" ◆ elixir-ls failed ",G.RED,"#3a2328","b")]," 246:51 ")
+rules=[("Card or quiet notice","A card is for a failure: something you asked for did not happen (a save, a config reload) or something you rely on stopped (a language server, the config, a remote host). Confirmations, empty answers and refusals of the key you just pressed stay in the echo line, as below. A failed run keeps its segment and drawer (runs.md); an agent's error stays in its conversation."),
+ ("Where","macOS: bottom right, 16 pt from the edge, 8 pt above the modeline or an open bottom drawer. TUI: a rounded box in the failed colour, right-aligned on the rows just above the modeline."),
+ ("How long","Until you dismiss it or the problem is fixed. There is no timer. A fixed problem retires its own card."),
+ ("Dismiss","esc in Normal mode dismisses the newest card. ✕ on macOS and x in the TUI dismiss any card."),
+ ("Messages","Click the card or its Messages action, or press SPC b m. Messages opens on that error's row. Every card is also an error entry in Messages."),
+ ("Focus","The card never takes focus or keys: its actions are leader keys and clicks, so you keep typing. It never posts a desktop notification."),
+ ("Repeats and stacking","The same failure updates its card in place: new text, ×N, now. macOS shows three cards and the TUI one; the rest fold into +N more · SPC b m.")]
+rhtml="".join(f'<div style="margin-bottom:8px"><span style="color:#e6e4df;font-weight:600">{t}.</span> {d}</div>' for t,d in rules)
+c=f'<div style="display:flex;gap:24px;align-items:flex-start">{tterm(g,"TUI","the newest card only; the older one waits in the bottom border")}<div class="ex" style="flex:1;padding-top:22px;font-size:12px;line-height:18px">{rhtml}</div></div>'
+
+# D. What stays quiet.
+def quiet(content,mode="NORMAL"):
+    return f'<div style="width:684px;border-radius:8px;overflow:hidden;border:1px solid #2e3038;background:#1e1f24">{echo(content)}{modeline(mode=mode)}</div>'
+d=lab("Stays a quiet notice","confirmations and empty answers keep the echo line and its two-second timeout, on both frontends")+f'<div style="display:flex;gap:24px">{quiet("<span style=\"color:#dcdce2\">Saved chrome_state.ex</span>")}{quiet("<span style=\"color:#dcdce2\">No references to parse</span><span style=\"color:#7a7c85\">·</span>"+hint("SPC c d","go to definition"))}</div>'
+
+body=f'<div style="font-size:15px;font-weight:600">An error you cannot miss <span style="font-weight:400;color:#a5a39e;font-size:13px">· errors.notice · a failure becomes a card that waits for you; Messages keeps the record</span></div>'+f'<div>{a}</div><div style="display:flex;gap:24px"><div>{b1}</div><div>{b2}</div></div>{c}<div>{d}</div>'
+write("Batch3_errors_notice.dc.html",tall_board("Batch 3: an error you cannot miss",body,1790))
