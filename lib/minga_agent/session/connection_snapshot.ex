@@ -31,6 +31,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
           conversation: reference() | nil,
           credential_readiness: Credentials.readiness(),
           model_selection: ModelSelection.t() | nil,
+          queued_model_selection: ModelSelection.t() | nil,
           provider_id: String.t() | nil,
           provider_display_name: String.t() | nil,
           provider_model_name: String.t() | nil,
@@ -54,6 +55,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
     :conversation,
     :credential_readiness,
     :model_selection,
+    :queued_model_selection,
     :provider_id,
     :provider_display_name,
     :provider_model_name,
@@ -91,6 +93,11 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
       problem: problem
     }
   end
+
+  @doc "Projects the model selection waiting for the next model request, or nil when none waits."
+  @spec project_queued_selection(t(), ModelSelection.t() | nil) :: t()
+  def project_queued_selection(%__MODULE__{} = snapshot, selection),
+    do: %{snapshot | queued_model_selection: selection}
 
   @doc "Projects whether this Session can durably save composer presentation."
   @spec project_draft_persistence(t(), boolean()) :: t()

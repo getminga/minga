@@ -4183,6 +4183,17 @@ pub fn decode_gui_agent_chat_context_usage(cursor: &mut Cursor<'_>) -> Result<Gu
     })
 }
 
+/// Decodes one `GuiAgentChatPendingModelChange`.
+pub fn decode_gui_agent_chat_pending_model_change(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatPendingModelChange, ErrorKind> {
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatPendingModelChange {
+        label: f_label,
+    })
+}
+
 /// Decodes one `GuiPickerPreviewHeader`.
 pub fn decode_gui_picker_preview_header(cursor: &mut Cursor<'_>) -> Result<GuiPickerPreviewHeader, ErrorKind> {
     let f_visible = match cursor.read_u8() {

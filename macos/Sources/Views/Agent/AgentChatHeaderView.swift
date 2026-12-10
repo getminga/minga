@@ -45,6 +45,8 @@ public struct AgentChatHeaderView: View {
             }
             .padding(.top, state.title.isEmpty ? 0 : Spacing.xs)
 
+            pendingModelChangeNote
+
             Color.clear.frame(height: Self.ruleHeight)
         }
         .background { Surface() }
@@ -277,20 +279,42 @@ public struct AgentChatHeaderView: View {
         }
     }
 
+    // MARK: - Pending model change
+
+    /// What the next model request will use, while a change made during a turn waits for it.
+    /// The model and thinking controls keep showing what is in use now.
+    @ViewBuilder
+    private var pendingModelChangeNote: some View {
+        if !state.pendingModelChange.isEmpty {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(Typography.font(.micro, weight: .semibold))
+                    .accessibilityHidden(true)
+                Text(state.pendingModelChange)
+                    .font(Typography.font(.small))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(theme.agentSecondaryFg)
+            .padding(.horizontal, Spacing.lg)
+            .padding(.bottom, Spacing.sm)
+            .help(state.pendingModelChange)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(state.pendingModelChange)
+        }
+    }
+
     // MARK: - Model picker
 
     private var modelPickerButton: some View {
-        let canPickModel: Bool = !state.hasActiveTurn
-        let labelForeground: Color = state.hasActiveTurn ? theme.agentSecondaryFg : theme.agentHeaderFg
         let modelDisplayName: String = state.displayModel.isEmpty ? "Agent" : state.displayModel
-        let hintText: String = state.hasActiveTurn ? "Disabled while the agent turn is active" : "Opens the model picker"
 
+        // A pick during a turn waits for the next model request; the BEAM queues it.
         return Button {
-            if canPickModel {
-                sendAction?(.executeCommand(name: "agent_pick_model"))
-            }
+            sendAction?(.executeCommand(name: "agent_pick_model"))
         } label: {
-            let hoverFill: Color = isModelHovered && canPickModel ? theme.agentTextFg.opacity(0.06) : Color.clear
+            let hoverFill: Color = isModelHovered ? theme.agentTextFg.opacity(0.06) : Color.clear
             HStack(spacing: Spacing.xs) {
                 if !state.displayProvider.isEmpty {
                     // The provider truncates before the model name in a narrow pane.
@@ -311,20 +335,19 @@ public struct AgentChatHeaderView: View {
                 Image(systemName: "chevron.up.chevron.down")
                     .font(Typography.font(.micro, weight: .semibold))
             }
-            .foregroundStyle(labelForeground)
+            .foregroundStyle(theme.agentHeaderFg)
             .padding(.horizontal, Spacing.sm)
             .padding(.vertical, Spacing.xs)
             .background(RoundedRectangle(cornerRadius: Radius.sm).fill(hoverFill))
         }
         .buttonStyle(.plain)
-        .allowsHitTesting(canPickModel)
         .help("Pick model (SPC a S m)")
         .accessibilityLabel("Agent model")
         .accessibilityValue(modelAccessibilityValue)
-        .accessibilityHint(hintText)
+        .accessibilityHint("Opens the model picker")
         .accessibilityAddTraits(.isButton)
         .onHover { isModelHovered = $0 }
-        .modifier(HeaderControlPointingHandModifier(isEnabled: canPickModel))
+        .modifier(HeaderControlPointingHandModifier(isEnabled: true))
     }
 
     /// Names the provider with the model, in the order a listener needs them.
@@ -335,44 +358,35 @@ public struct AgentChatHeaderView: View {
 
     // MARK: - Thinking level
 
-    @ViewBuilder
+    /// A level picked during a turn waits for the next model request; the BEAM queues it.
     private func thinkingLevelMenu(compact: Bool) -> some View {
-        if state.hasActiveTurn {
-            thinkingLevelLabel(compact: compact)
-                .help("Pick thinking level (SPC a S t)")
-                .accessibilityLabel("Agent thinking level")
-                .accessibilityValue(state.thinkingLabel)
-                .accessibilityHint("Disabled while the agent turn is active")
-                .accessibilityAddTraits(.isButton)
-        } else {
-            Menu {
-                ForEach(["off", "low", "medium", "high"], id: \.self) { level in
-                    Button {
-                        sendAction?(.executeCommand(name: "agent_thinking_\(level)"))
-                    } label: {
-                        HStack {
-                            Text(thinkingDisplayName(level))
-                            if state.thinkingLevel == level {
-                                Image(systemName: "checkmark")
-                            }
+        Menu {
+            ForEach(["off", "low", "medium", "high"], id: \.self) { level in
+                Button {
+                    sendAction?(.executeCommand(name: "agent_thinking_\(level)"))
+                } label: {
+                    HStack {
+                        Text(thinkingDisplayName(level))
+                        if state.thinkingLevel == level {
+                            Image(systemName: "checkmark")
                         }
                     }
-                    .accessibilityLabel("Set thinking level to \(thinkingDisplayName(level))")
-                    .accessibilityHint("Changes the agent thinking level to \(thinkingDisplayName(level))")
                 }
-            } label: {
-                thinkingLevelLabel(compact: compact)
+                .accessibilityLabel("Set thinking level to \(thinkingDisplayName(level))")
+                .accessibilityHint("Changes the agent thinking level to \(thinkingDisplayName(level))")
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Pick thinking level (SPC a S t)")
-            .accessibilityLabel("Agent thinking level")
-            .accessibilityValue(state.thinkingLabel)
-            .accessibilityHint("Opens a menu of thinking levels")
-            .accessibilityAddTraits(.isButton)
-            .onHover { isThinkingHovered = $0 }
-            .modifier(HeaderControlPointingHandModifier(isEnabled: true))
+        } label: {
+            thinkingLevelLabel(compact: compact)
         }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Pick thinking level (SPC a S t)")
+        .accessibilityLabel("Agent thinking level")
+        .accessibilityValue(state.thinkingLabel)
+        .accessibilityHint("Opens a menu of thinking levels")
+        .accessibilityAddTraits(.isButton)
+        .onHover { isThinkingHovered = $0 }
+        .modifier(HeaderControlPointingHandModifier(isEnabled: true))
     }
 
     private func thinkingLevelLabel(compact: Bool) -> some View {
@@ -387,10 +401,10 @@ public struct AgentChatHeaderView: View {
             Image(systemName: "chevron.down")
                 .font(Typography.font(.symbol, weight: .semibold))
         }
-        .foregroundStyle(state.hasActiveTurn ? theme.agentSecondaryFg : theme.agentHeaderFg.opacity(0.9))
+        .foregroundStyle(theme.agentHeaderFg.opacity(0.9))
         .padding(.horizontal, Spacing.sm)
         .padding(.vertical, Spacing.xs)
-        .background(RoundedRectangle(cornerRadius: Radius.sm).fill(isThinkingHovered && !state.hasActiveTurn ? theme.agentTextFg.opacity(0.06) : Color.clear))
+        .background(RoundedRectangle(cornerRadius: Radius.sm).fill(isThinkingHovered ? theme.agentTextFg.opacity(0.06) : Color.clear))
     }
 
     private func thinkingDisplayName(_ level: String) -> String {

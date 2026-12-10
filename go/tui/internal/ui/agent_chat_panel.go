@@ -348,6 +348,14 @@ func (m Model) renderAgentTranscriptSummary(chat protocol.AgentChat, width int) 
 		}
 		summary += "thinking " + chat.ThinkingLevel
 	}
+	// A change made during a turn waits for the next model request; it is named
+	// right after the level in use, so both read together.
+	if chat.PendingModelChange != "" {
+		if summary != "" {
+			summary += " · "
+		}
+		summary += chat.PendingModelChange
+	}
 	if chat.ContextLabel != "" {
 		if summary != "" {
 			summary += " · "

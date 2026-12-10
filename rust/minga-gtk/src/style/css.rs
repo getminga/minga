@@ -206,6 +206,15 @@ fn window_frame() -> String {
   border-radius: {xl}px;
 }}
 
+/* A window GTK decorates itself (the header bar case, GNOME) draws the drop shadow `Linux_WindowFrame` shows. GTK's resize edges, which it keeps around a decorated window with or without a shadow, sit inside it. KWin and Sway draw the frame themselves, GTK gives that window no `csd` class, and the rule does not apply. The shadow is the surface bar shaded nearly to black, so it reads as a shadow on light themes too. */
+window.csd {{
+  margin: 0;
+  border-radius: {xl}px;
+  box-shadow: 0 10px 30px alpha(shade(@minga_surface_bar, 0.2), 0.45);
+}}
+window.csd:backdrop {{ box-shadow: 0 10px 30px alpha(shade(@minga_surface_bar, 0.2), 0.3); }}
+window.csd.maximized, window.csd.fullscreen, window.csd.tiled, window.csd.tiled-top, window.csd.tiled-bottom, window.csd.tiled-left, window.csd.tiled-right {{ box-shadow: none; border-radius: 0; }}
+
 .minga-headerbar {{
   min-height: {bar}px;
   padding: 0 {tight}px;
@@ -315,6 +324,8 @@ mod tests {
             ".minga-headerbar windowcontrols button {",
             ".minga-headerbar windowcontrols button:backdrop {",
             ".minga-frame {",
+            "window.csd {",
+            "window.csd:backdrop {",
             ".minga-wordmark {",
             ".minga-title {",
             ".minga-content {",

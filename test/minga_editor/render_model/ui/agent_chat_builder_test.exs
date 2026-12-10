@@ -132,6 +132,49 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end
   end
 
+  describe "a model change waiting for the next request" do
+    test "names the waiting model and level while the header keeps the ones in use" do
+      current =
+        ModelSelectionFixture.selection(
+          display_name: "GPT",
+          reasoning: %{effort: "medium", options: ["low", "medium", "high"]}
+        )
+
+      {:ok, high} = MingaAgent.ModelSelection.with_reasoning(current, "high")
+
+      switched =
+        ModelSelectionFixture.selection(
+          model_id: "sonnet",
+          display_name: "Sonnet 4.5",
+          reasoning: %{effort: "low", options: ["low", "high"]}
+        )
+
+      assert {"GPT", "medium", nil} = built_header(current, nil)
+      assert {"GPT", "medium", "Next request: thinking high"} = built_header(current, high)
+
+      assert {"GPT", "medium", "Next request: Sonnet 4.5 · thinking low"} =
+               built_header(current, switched)
+    end
+  end
+
+  defp built_header(selection, queued) do
+    session = fake_session_pid()
+
+    connection =
+      %ConnectionSnapshot{
+        target: ConnectionTarget.new(session, "model-identity", nil, make_ref()),
+        credential_readiness: :configured,
+        model_selection: selection,
+        provider_phase: :running,
+        operation: :idle,
+        problem: nil
+      }
+      |> ConnectionSnapshot.project_queued_selection(queued)
+
+    model = context(session, synced_panel([]), connection: connection) |> AgentChatBuilder.build()
+    {model.model_name, model.thinking_level, model.pending_model_change}
+  end
+
   defp built_model_name(selection) do
     session = fake_session_pid()
 

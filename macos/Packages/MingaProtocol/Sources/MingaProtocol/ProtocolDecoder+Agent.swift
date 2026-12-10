@@ -14,6 +14,7 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
     var chatModel = ""
     var chatTitle = ""
     var chatContextUsage: AgentContextUsage?
+    var chatPendingModelChange = ""
     var chatThinkingLevel = ""
     var chatPrompt = ""
     var promptLineCount: UInt8 = 1
@@ -281,13 +282,18 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
             guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
             chatContextUsage = AgentContextUsage(label: value.label, detail: value.detail)
 
+        case 0x14:
+            let (value, end) = try GeneratedProtocol.decodeGuiAgentChatPendingModelChange(data, csStart, csStart + csLen)
+            guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
+            chatPendingModelChange = value.label
+
         default: break
         }
 
         chatPos = csStart + csLen
     }
 
-    return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle, contextUsage: chatContextUsage), chatPos - offset)
+    return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle, contextUsage: chatContextUsage, pendingModelChange: chatPendingModelChange), chatPos - offset)
 }
 
 func decodeGUIAgentHelpCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {

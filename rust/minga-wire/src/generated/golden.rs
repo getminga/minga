@@ -1023,6 +1023,12 @@ fn golden_gui_agent_chat_context_usage(value: &GuiAgentChatContextUsage) -> Gold
     ])
 }
 
+fn golden_gui_agent_chat_pending_model_change(value: &GuiAgentChatPendingModelChange) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+    ])
+}
+
 fn golden_gui_picker_preview_header(value: &GuiPickerPreviewHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
@@ -1322,6 +1328,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatDraftAttachments" => decode_gui_agent_chat_draft_attachments(&mut cursor).map(|v| golden_gui_agent_chat_draft_attachments(&v)),
         "GuiAgentChatHeader" => decode_gui_agent_chat_header(&mut cursor).map(|v| golden_gui_agent_chat_header(&v)),
         "GuiAgentChatLifecycle" => decode_gui_agent_chat_lifecycle(&mut cursor).map(|v| golden_gui_agent_chat_lifecycle(&v)),
+        "GuiAgentChatPendingModelChange" => decode_gui_agent_chat_pending_model_change(&mut cursor).map(|v| golden_gui_agent_chat_pending_model_change(&v)),
         "GuiAgentChatPromptPresentation" => decode_gui_agent_chat_prompt_presentation(&mut cursor).map(|v| golden_gui_agent_chat_prompt_presentation(&v)),
         "GuiAgentChatQueueTarget" => decode_gui_agent_chat_queue_target(&mut cursor).map(|v| golden_gui_agent_chat_queue_target(&v)),
         "GuiAgentQueueFields" => decode_gui_agent_queue(&mut cursor).map(|v| golden_gui_agent_queue(&v)),
@@ -1524,6 +1531,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_lifecycle(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatPendingModelChange" => Some(match decode_gui_agent_chat_pending_model_change(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_pending_model_change(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_pending_model_change(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

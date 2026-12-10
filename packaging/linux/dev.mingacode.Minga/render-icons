@@ -1,0 +1,8 @@
+#!/bin/sh
+# Renders the Rust GTK app's icons from assets/minga_dark-transparent.svg, the gradient squircle with a transparent outside, at the hicolor sizes make install-rust-gtk installs. The squircle fills the canvas, as it does in packaging/linux/minga.png, so the dock icon keeps its size. Needs rsvg-convert (Fedora: librsvg2-tools). Run from the repository root.
+set -eu
+out=packaging/linux/dev.mingacode.Minga
+cp assets/minga_dark-transparent.svg "$out/dev.mingacode.Minga.svg"
+for size in 48 64 128 256 512; do
+  rsvg-convert --width "$size" --height "$size" --output "$out/dev.mingacode.Minga-$size.png" assets/minga_dark-transparent.svg
+done

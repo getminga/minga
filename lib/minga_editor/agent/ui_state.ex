@@ -593,6 +593,15 @@ defmodule MingaEditor.Agent.UIState do
 
   def model_selection(%__MODULE__{}), do: nil
 
+  @doc "The model selection waiting for the attached session's next model request, or nil when none waits."
+  @spec queued_model_selection(t()) :: MingaAgent.ModelSelection.t() | nil
+  def queued_model_selection(%__MODULE__{
+        connection: %ConnectionSnapshot{queued_model_selection: selection}
+      }),
+      do: selection
+
+  def queued_model_selection(%__MODULE__{}), do: nil
+
   @doc "Makes the next session started in this workspace run on `selection`'s exact route."
   @spec start_on_model(t(), MingaAgent.ModelSelection.t()) :: t()
   def start_on_model(%__MODULE__{panel: panel} = state, %MingaAgent.ModelSelection{} = selection),
