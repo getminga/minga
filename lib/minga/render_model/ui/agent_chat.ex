@@ -373,6 +373,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
     `summary` is the card's headline: the question it asks, in the decision's own words ("Write notes.txt?", "Run `mix test`?"), from `Minga.RenderModel.UI.AgentChat.ToolStep.question/2`. Frontends draw it as the card's title and never show `name`, the tool's raw name, to the user.
 
     `access_lines` say what the call needs beyond the sandbox's defaults ("Network access", "Write ~/Downloads", "Runs without the sandbox: ..."), with the model's reason as a "Why: ..." line. `rule_text` is the trust rule a rule decision grants ("`gh pr view` with network"), empty when the card offers none. `actions` are the card's controls in order, each with the key that answers it, its decision and its words. Frontends draw all three exactly as sent and never derive an action, a key, the access or the rule.
+
+    `key_hint` is `nil` when the actions' keys answer the card right now. While the composer has focus the keys type into the draft instead, so `key_hint` is the `{keys, action}` hint that says how to leave it ("esc esc", "answer with keys"), from `Minga.Keymap.Scope.Agent.approval_key_hint/1`. Frontends then draw the actions without their keys and show the hint, and draw `[key] label` again once it is `nil`.
     """
 
     @typedoc "Resolved preview kind for an approval card."
@@ -400,7 +402,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
             preview_lines: [String.t()],
             access_lines: [String.t()],
             rule_text: String.t(),
-            actions: [action()]
+            actions: [action()],
+            key_hint: {keys :: String.t(), action :: String.t()} | nil
           }
 
     @enforce_keys [:tool_call_id, :session_id, :request_id]
@@ -413,7 +416,8 @@ defmodule Minga.RenderModel.UI.AgentChat do
               preview_lines: [],
               access_lines: [],
               rule_text: "",
-              actions: []
+              actions: [],
+              key_hint: nil
   end
 
   defmodule Usage do

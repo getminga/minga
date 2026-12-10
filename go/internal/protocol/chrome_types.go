@@ -625,6 +625,11 @@ type AgentChatMessage struct {
 	ApprovalAccessLines []string
 	ApprovalRuleText    string
 	ApprovalActions     []AgentApprovalAction
+	// ApprovalKeyHint is empty while the actions' keys answer the card. While the
+	// composer has focus its keys type into the draft instead, so the hint says how
+	// to leave it ("esc esc", "answer with keys") and the card draws its actions
+	// without their keys.
+	ApprovalKeyHint generated.ComposerHint
 	// Step is the tool call's one-line sentence and State its shared state
 	// byte (generated.SpineStateFromWire), both authored by the BEAM.
 	Step  string

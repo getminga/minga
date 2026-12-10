@@ -220,7 +220,8 @@ defmodule Minga.Integration.GUIProtocolTest do
         },
         %{key: "a", decision: :approve_rule_project, label: "Always for this project"},
         %{key: "n", decision: :reject, label: "Deny"}
-      ]
+      ],
+      key_hint: {"esc esc", "answer with keys"}
     }
 
     model = %AgentChat{
@@ -267,7 +268,8 @@ defmodule Minga.Integration.GUIProtocolTest do
                    "label" => "Always for this project"
                  },
                  %{"key" => "n", "decision" => "reject", "label" => "Deny"}
-               ]
+               ],
+               "key_hint" => %{"keys" => "esc esc", "action" => "answer with keys"}
              }
            ]
   end

@@ -5202,7 +5202,7 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
     }
 }
 
-/// Reads what an approval card asks for and its controls, all authored by the BEAM: access lines, the rule text, then each action's key, decision byte and label.
+/// Reads what an approval card asks for and its controls, all authored by the BEAM: access lines, the rule text, each action's key, decision byte and label, then the key hint (empty while the card's keys answer it).
 /// A missing key or a decision byte the protocol does not define is malformed, so the card never shows a control that sends nothing the BEAM accepts.
 private func decodeApprovalOffer(data: Data, pos: inout Int, end: Int) throws -> Wire.ApprovalOffer {
     guard end >= pos + 2 else { throw ProtocolDecodeError.malformed }
@@ -5229,7 +5229,10 @@ private func decodeApprovalOffer(data: Data, pos: inout Int, end: Int) throws ->
         let label = try readRequiredString16(data: data, pos: &pos, end: end)
         actions.append(Wire.ApprovalAction(key: key, decision: decision, label: label))
     }
-    return Wire.ApprovalOffer(accessLines: accessLines, ruleText: ruleText, actions: actions)
+    let hintKeys = try readString16(data: data, pos: &pos, end: end)
+    let hintAction = try readString16(data: data, pos: &pos, end: end)
+    let keyHint = hintKeys.isEmpty ? nil : AgentComposerHint(keys: hintKeys, action: hintAction)
+    return Wire.ApprovalOffer(accessLines: accessLines, ruleText: ruleText, actions: actions, keyHint: keyHint)
 }
 
 /// The semantic decision for a wire `agent_approval_decision` byte; 0 and unknown values are malformed.

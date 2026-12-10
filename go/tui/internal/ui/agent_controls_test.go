@@ -29,7 +29,8 @@ func standardApprovalActions() []protocol.AgentApprovalAction {
 	}
 }
 
-// appendStandardApprovalOffer appends a standard card's offer to a 0x09 body: no access lines, no rule, the four actions.
+// appendStandardApprovalOffer appends a standard card's offer to a 0x09 body: no access lines, no rule, the four actions,
+// and no key hint, so the keys answer the card.
 func appendStandardApprovalOffer(body []byte) []byte {
 	body = append(body, 0, 0, 0, 0)
 	actions := standardApprovalActions()
@@ -41,7 +42,7 @@ func appendStandardApprovalOffer(body []byte) []byte {
 		body = binary.BigEndian.AppendUint16(body, uint16(len(action.Label)))
 		body = append(body, action.Label...)
 	}
-	return body
+	return append(body, 0, 0, 0, 0)
 }
 
 // Decode the changed kind0x09 body inside the real resident transcript frame.
@@ -480,5 +481,46 @@ func TestShellRuleCardDrawsTheAccessAndSendsTheRuleDecisions(t *testing.T) {
 		model = driveAgentControlSGR(t, model, x, y, 'M', false)
 		want := protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), control.decision)
 		assertPacketCount(t, drainOutboundPackets(out), want, 1)
+	}
+}
+
+// While the composer holds the keys, the card names its controls without their keys and says how to reach them;
+// each control stays clickable, and the card grows by exactly the hint's row.
+func TestApprovalCardHidesItsKeysWhileTheComposerHoldsThem(t *testing.T) {
+	model, out := newAgentControlModel(t, true)
+	command := decodedApprovalControlTranscript(t, approvalControlTarget("A"), 0)
+	message := &command.Chrome.AgentTranscript.Messages[0]
+	ready := *message
+	message.ApprovalKeyHint = generated.ComposerHint{Keys: "esc esc", Action: "answer with keys"}
+	model = commitAgentControlTranscript(t, model, command)
+
+	text := agentControlCanvasText(model)
+	for _, keyed := range []string{"[y]", "[a]", "[t]", "[n]"} {
+		if strings.Contains(text, keyed) {
+			t.Fatalf("card shows %s while the composer holds the keys: %q", keyed, text)
+		}
+	}
+	if !strings.Contains(text, "esc esc answer with keys") {
+		t.Fatalf("card does not say how to reach its keys: %q", text)
+	}
+	x, y := renderedComposerControl(t, model, "Approve once")
+	drainOutboundPackets(out)
+	model = driveAgentControlSGR(t, model, x, y, 'M', false)
+	want := protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApprove)
+	assertPacketCount(t, drainOutboundPackets(out), want, 1)
+
+	// Wide enough that every control fits one row with or without its key.
+	hinted, _ := measureAgentMessage(*message, 200)
+	keyed, _ := measureAgentMessage(ready, 200)
+	if hinted != keyed+1 {
+		t.Fatalf("hinted card height = %d, want %d", hinted, keyed+1)
+	}
+	for _, width := range []int{12, 40, 60, 200} {
+		for _, card := range []protocol.AgentChatMessage{ready, *message} {
+			measured, _ := measureAgentMessage(card, width)
+			if rows := len(model.renderAgentApprovalMessage(card, width)); rows != measured {
+				t.Fatalf("width %d hint %q: card draws %d rows, measured %d", width, card.ApprovalKeyHint.Keys, rows, measured)
+			}
+		}
 	}
 }

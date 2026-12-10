@@ -6,7 +6,7 @@ import Foundation
 enum PreviewSnapshotPolicy {
     private static let fullShellViews: Set<String> = ["EditorChromeView", "AgentChromeView", "AgentWorkspaceChromeView", "DiagnosticsEditorView", "InsertModeEditorView", "HoverEditorView", "SignatureHelpEditorView"]
     private static let renderedWindowViews = fullShellViews.union([
-        "AgentChatView", "AgentChatStreaming", "AgentChatApproval",
+        "AgentChatView", "AgentChatStreaming", "AgentChatApproval", "AgentChatApprovalComposerFocused",
         "AgentChatError", "AgentChatCompletion", "AgentChatSummary"
     ])
     private static let eagerLayoutViews: Set<String> = ["GitStatusView", "FileTreeView", "FileTreeEmpty", "FileTreeError", "FileTreeDeep", "GitStatusClean", "GitStatusConflict", "GitStatusDense", "FileTreeRename"]
@@ -51,7 +51,7 @@ enum PreviewSnapshotPolicy {
         case "OutputDrawerNarrow": CGSize(width: 180, height: 250)
         case "SettingsView": CGSize(width: 600, height: 480)
         case "ObservatoryView": CGSize(width: 320, height: 640)
-        case "AgentChatView", "AgentChatStreaming", "AgentChatApproval", "AgentChatError", "AgentChatCompletion", "AgentChatSummary": CGSize(width: 760, height: 600)
+        case "AgentChatView", "AgentChatStreaming", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary": CGSize(width: 760, height: 600)
         case "PickerOverlay": CGSize(width: 600, height: 400)
         case "PickerModelRows": CGSize(width: 680, height: 900)
         case "PickerMixedScroll": CGSize(width: 680, height: 600)

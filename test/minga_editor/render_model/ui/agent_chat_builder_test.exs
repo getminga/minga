@@ -1103,6 +1103,122 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     refute changed_offer == offer
   end
 
+  describe "the approval card's keys" do
+    setup do
+      session = fake_session_pid()
+      target = ApprovalTarget.new("session-A", "admitted-request", "tc-shell")
+      args = %{"command" => "echo hello"}
+      approval = PublicApproval.new(target, "shell", args, Preview.new(:command, "echo", []))
+
+      agent =
+        AgentState.set_pending_approval(%AgentState{}, PendingApproval.new(session, approval))
+
+      panel = synced_panel([{:tool_call, ToolCall.new(target.tool_call_id, "shell", args)}])
+      %{session: session, agent: agent, panel: panel}
+    end
+
+    test "answer the card while the composer is unfocused, and say how to leave it while it has focus",
+         %{session: session, agent: agent, panel: panel} do
+      unfocused =
+        context(session, %{panel | input_focused: false}, agent: agent)
+        |> AgentChatBuilder.build()
+
+      assert [{_, {:approval_tool_call, %ApprovalView{key_hint: nil, actions: [_ | _]}}} | _] =
+               unfocused.resident_messages
+
+      focused = context(session, %{panel | input_focused: true}, agent: agent)
+
+      for {editing_model, mode, keys} <- [
+            {:vim, :insert, "esc esc"},
+            {:vim, :visual, "esc esc"},
+            {:vim, :normal, "esc"},
+            {:cua, :insert, "esc"}
+          ] do
+        intent =
+          focused.intent
+          |> put_in([Access.key!(:frame), Access.key!(:editing_model)], editing_model)
+          |> put_in([Access.key!(:workspace), Access.key!(:editing), Access.key!(:mode)], mode)
+
+        assert [{_, {:approval_tool_call, %ApprovalView{key_hint: hint}}} | _] =
+                 seeded_messages(intent, panel.transcript)
+
+        assert hint == {keys, "answer with keys"}, "#{editing_model} #{mode}"
+      end
+    end
+
+    test "a completion popup or an overlay above the composer takes an esc of its own first",
+         %{session: session, agent: agent, panel: panel} do
+      popup =
+        MingaEditor.Agent.MentionCompletion.new(
+          ["lib/a.ex"],
+          %MingaEditor.Agent.MentionRanking.Signals{open: ["lib/a.ex"]},
+          0,
+          0
+        )
+
+      focused = context(session, %{panel | input_focused: true}, agent: agent)
+      picker = %{focused.intent.frame.focus_owner | responder: :picker_query, surface: :picker}
+      command = %{focused.intent.frame.focus_owner | surface: :command_completion}
+
+      for {editing_model, mode, popup, owner, keys} <- [
+            {:vim, :insert, popup, nil, "esc esc esc"},
+            {:vim, :normal, popup, nil, "esc esc"},
+            {:cua, :insert, popup, nil, "esc esc"},
+            {:vim, :insert, nil, picker, "esc esc esc"},
+            {:vim, :insert, popup, picker, "esc esc esc esc"},
+            {:cua, :insert, nil, picker, "esc esc"},
+            # `:` command completion comes with :command mode, which already counts its esc.
+            {:vim, :command, nil, command, "esc esc"}
+          ] do
+        intent =
+          focused.intent
+          |> put_in([Access.key!(:frame), Access.key!(:editing_model)], editing_model)
+          |> put_in([Access.key!(:workspace), Access.key!(:editing), Access.key!(:mode)], mode)
+          |> put_in(
+            [Access.key!(:workspace), Access.key!(:agent_ui), Access.key!(:panel)],
+            %{intent_panel(focused.intent) | mention_completion: popup}
+          )
+          |> then(fn intent ->
+            if owner, do: put_in(intent.frame.focus_owner, owner), else: intent
+          end)
+
+        assert [{_, {:approval_tool_call, %ApprovalView{key_hint: {^keys, _action}}}} | _] =
+                 seeded_messages(intent, panel.transcript),
+               "#{editing_model} #{mode} popup=#{popup != nil} overlay=#{owner != nil}"
+      end
+    end
+
+    test "moving focus re-derives the card without a transcript change",
+         %{session: session, agent: agent, panel: panel} do
+      ctx = context(session, %{panel | input_focused: true}, agent: agent)
+
+      {:seed, identity, revision, epoch, _entries} =
+        seed = TranscriptUpdate.seed(panel.transcript, 0)
+
+      {:ok, focused} = AgentChatBuilder.admit(nil, seed, ctx.intent)
+
+      unfocused_intent =
+        update_in(
+          ctx.intent,
+          [Access.key!(:workspace), Access.key!(:agent_ui), Access.key!(:panel)],
+          &%{&1 | input_focused: false}
+        )
+
+      {:ok, unfocused} =
+        AgentChatBuilder.admit(
+          focused,
+          {:unchanged, identity, revision, epoch},
+          unfocused_intent
+        )
+
+      assert [{id, {:approval_tool_call, %ApprovalView{key_hint: {_keys, _action}}}} | _] =
+               resident_messages(focused)
+
+      assert [{^id, {:approval_tool_call, %ApprovalView{key_hint: nil}}} | _] =
+               resident_messages(unfocused)
+    end
+  end
+
   test "build/1 removes resolved controls without changing the tool card's stable message ID" do
     session = fake_session_pid()
     target = ApprovalTarget.new("session-A", "admitted-request", "tc-shell")
@@ -1333,6 +1449,18 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   defp admit_seed(intent, projection) do
     {:ok, root} = AgentChatBuilder.admit(nil, TranscriptUpdate.seed(projection, 0), intent)
     Intent.with_agent_transcript(intent, root)
+  end
+
+  defp intent_panel(intent), do: intent.workspace.agent_ui.panel
+
+  defp seeded_messages(intent, projection) do
+    {:ok, root} = AgentChatBuilder.admit(nil, TranscriptUpdate.seed(projection, 0), intent)
+    resident_messages(root)
+  end
+
+  defp resident_messages(root) do
+    {messages, _truncated?} = MingaEditor.RenderModel.UI.AgentChatResident.resident_messages(root)
+    messages
   end
 
   defp stop_hints(model), do: Enum.filter(model.composer_hints, &match?({_keys, "stop"}, &1))

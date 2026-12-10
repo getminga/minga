@@ -1504,6 +1504,28 @@ struct AgentChatViewTests {
         #expect(!strings.contains("Approval required"))
     }
 
+    @Test("An approval card shows its keys only while they answer it, and otherwise says how to reach them")
+    @MainActor func approvalCardKeysFollowTheComposer() throws {
+        func strings(_ offer: Wire.ApprovalOffer) throws -> [String] {
+            let card = AgentApprovalCard(name: "shell", summary: "Run `echo`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["$ echo ok"], offer: offer, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+            return try card.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        }
+
+        let ready = try strings(Self.standardApprovalOffer)
+        #expect(ready.contains("[y] Approve once"))
+        #expect(ready.contains("[n] Deny"))
+        #expect(!ready.contains("esc esc"))
+
+        let composer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: Self.standardApprovalOffer.actions, keyHint: AgentComposerHint(keys: "esc esc", action: "answer with keys"))
+        let focused = try strings(composer)
+        #expect(focused.contains("Approve once"))
+        #expect(focused.contains("Deny"))
+        #expect(!focused.contains { $0.hasPrefix("[") })
+        #expect(focused.contains("esc esc"))
+        #expect(focused.contains("answer with keys"))
+    }
+
     @Test("An approval card draws every line of a command: a long or many-line command makes the card taller, and is never cut")
     @MainActor func approvalCardDrawsTheWholeCommand() throws {
         func cardHeight(_ lines: [String]) -> CGFloat {

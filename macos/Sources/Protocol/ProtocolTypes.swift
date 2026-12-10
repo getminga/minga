@@ -2357,15 +2357,18 @@ public enum Wire {
 
     /// What an approval card asks for and the controls that answer it, all authored by the BEAM.
     /// `accessLines` say what the call needs beyond the sandbox's defaults, `ruleText` names the trust rule a rule decision grants (empty when none is offered), and `actions` are the card's controls in display order.
+    /// `keyHint` is nil while the actions' keys answer the card. While the composer has focus its keys type into the draft instead, so `keyHint` says how to leave it ("esc esc", "answer with keys") and the card draws its actions without their keys.
     public struct ApprovalOffer: Equatable, Sendable {
         public let accessLines: [String]
         public let ruleText: String
         public let actions: [ApprovalAction]
+        public let keyHint: AgentComposerHint?
 
-        public init(accessLines: [String], ruleText: String, actions: [ApprovalAction]) {
+        public init(accessLines: [String], ruleText: String, actions: [ApprovalAction], keyHint: AgentComposerHint? = nil) {
             self.accessLines = accessLines
             self.ruleText = ruleText
             self.actions = actions
+            self.keyHint = keyHint
         }
     }
 
