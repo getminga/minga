@@ -29,6 +29,47 @@ theorem _root_.core.option.Option.Insts.CoreDefaultDefault.default.spec (T : Typ
   unfold core.option.Option.Insts.CoreDefaultDefault.default
   simp
 
+/-- `extend_from_slice` on bytes appends the slice, when the result fits in a vector. Cloning a byte returns it. -/
+@[step]
+theorem _root_.Aeneas.Std.alloc.vec.Vec.extend_from_slice.spec_u8 (v : alloc.vec.Vec U8) (s : Slice U8)
+    (h : v.length + s.length ≤ Usize.max) :
+    alloc.vec.Vec.extend_from_slice core.clone.CloneU8 v s ⦃ v' => v'.val = v.val ++ s.val ⦄ := by
+  unfold alloc.vec.Vec.extend_from_slice
+  simp only [h, ↓reduceDIte]
+  apply WP.spec_bind (List.clone_spec (by intro x _; rfl))
+  intro l hl
+  simp [hl]
+
+/-- A vector made with a capacity is empty. -/
+@[simp, scalar_tac_simps]
+theorem _root_.Aeneas.Std.alloc.vec.Vec.with_capacity_length (T : Type) (n : Usize) :
+    (alloc.vec.Vec.with_capacity T n).length = 0 := by
+  simp [alloc.vec.Vec.with_capacity]
+
+/-- A vector seen as a slice has the vector's length. -/
+@[simp, scalar_tac_simps]
+theorem _root_.Aeneas.Std.alloc.vec.Vec.deref_length {T : Type} (v : alloc.vec.Vec T) :
+    (alloc.vec.Vec.deref v).length = v.length := by
+  simp [alloc.vec.Vec.deref, alloc.vec.Vec.length]
+
+/-- `Vec::reserve` returns the vector as it is: the model does not track capacity. -/
+@[step]
+theorem alloc.vec.Vec.reserve.spec {T : Type} (A : Type) (v : alloc.vec.Vec T) (n : Usize) :
+    alloc.vec.Vec.reserve A v n ⦃ v' => v' = v ⦄ := by
+  simp [alloc.vec.Vec.reserve]
+
+/-- `Result::ok` returns on every result. -/
+@[step]
+theorem core.result.Result.ok.spec {T E : Type} (r : core.result.Result T E) :
+    core.result.Result.ok r ⦃ _ => True ⦄ := by
+  cases r <;> simp [core.result.Result.ok]
+
+/-- `Result::is_err` returns on every result. -/
+@[step]
+theorem core.result.Result.is_err.spec {T E : Type} (r : core.result.Result T E) :
+    core.result.Result.is_err r ⦃ _ => True ⦄ := by
+  cases r <;> simp [core.result.Result.is_err]
+
 /-! ## Readers -/
 
 @[step]
@@ -159,32 +200,35 @@ theorem codec.Cursor.read_bytes.spec (c : codec.Cursor) (len : Usize) :
       | .Err e => e = .UnexpectedEnd ∧ c'.pos = c.pos ∧ c.bytes.length - c.pos.val < len.val ⦄ := by
   unfold codec.Cursor.read_bytes
   step*
-  all_goals (simp_all [alloc.vec.Vec.with_capacity]; try scalar_tac)
+  all_goals (simp_all; try scalar_tac)
 
-/-- What a string reader promises: it leaves the bytes alone and moves `pos` forward, never past the end unless it started there. -/
+/-- What a string reader promises: it leaves the bytes alone and moves `pos` forward, never past the end unless it started there. When it returns `Ok` it has also moved past its length prefix. -/
 @[simp, scalar_tac_simps]
 abbrev codec.Cursor.Forward (c c' : codec.Cursor) : Prop :=
   c'.bytes = c.bytes ∧ c.pos.val ≤ c'.pos.val ∧ c'.pos.val ≤ max c.pos.val c.bytes.length
 
 @[step]
 theorem codec.Cursor.read_string8.spec (c : codec.Cursor) :
-    codec.Cursor.read_string8 c ⦃ _ c' => codec.Cursor.Forward c c' ⦄ := by
+    codec.Cursor.read_string8 c ⦃ r c' =>
+      codec.Cursor.Forward c c' ∧ MingaProofs.OkForward r (c.pos.val + 1) c'.pos.val ⦄ := by
   unfold codec.Cursor.read_string8
   step*
-  all_goals (simp_all; try (split at * <;> simp_all <;> scalar_tac))
+  all_goals (first | (simp_all; done) | (simp_all; scalar_tac) | (simp_all; split at * <;> simp_all <;> scalar_tac))
 
 @[step]
 theorem codec.Cursor.read_string16.spec (c : codec.Cursor) :
-    codec.Cursor.read_string16 c ⦃ _ c' => codec.Cursor.Forward c c' ⦄ := by
+    codec.Cursor.read_string16 c ⦃ r c' =>
+      codec.Cursor.Forward c c' ∧ MingaProofs.OkForward r (c.pos.val + 2) c'.pos.val ⦄ := by
   unfold codec.Cursor.read_string16
   step*
-  all_goals (simp_all; try (split at * <;> simp_all <;> scalar_tac))
+  all_goals (first | (simp_all; done) | (simp_all; scalar_tac) | (simp_all; split at * <;> simp_all <;> scalar_tac))
 
 @[step]
 theorem codec.Cursor.read_string32.spec (c : codec.Cursor) :
-    codec.Cursor.read_string32 c ⦃ _ c' => codec.Cursor.Forward c c' ⦄ := by
+    codec.Cursor.read_string32 c ⦃ r c' =>
+      codec.Cursor.Forward c c' ∧ MingaProofs.OkForward r (c.pos.val + 4) c'.pos.val ⦄ := by
   unfold codec.Cursor.read_string32
   step*
-  all_goals (simp_all; try (split at * <;> simp_all <;> scalar_tac))
+  all_goals (first | (simp_all; done) | (simp_all; scalar_tac) | (simp_all; split at * <;> simp_all <;> scalar_tac))
 
 end minga_wire

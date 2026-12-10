@@ -11,7 +11,7 @@ open minga_wire
 
 `rust/proofs/check aeneas` writes `Types.lean` and `Funs.lean` beside this file on every run. `Funs.lean` imports this file for everything Aeneas did not translate. This file is hand-written and is the complete list of assumptions the proofs rest on, apart from Aeneas's own model of Rust. `rust/proofs/README.md` repeats the list in plain words.
 
-There are two kinds. A standard-library function Aeneas has no model of is *defined* here, so the assumption is that the definition says what the Rust function does. A function of the crate that is left out of the translation (`aeneas/wire.charon`) is an *axiom*: nothing is known about it, so nothing that calls it can be proved, and `Audit.lean` fails if a headline theorem depends on one. -/
+Every entry is a standard-library function Aeneas has no model of. Each is *defined* here, so the assumption is that the definition says what the Rust function does. No function of the crate is an axiom: `aeneas/wire.charon` leaves out only `outbound`, which nothing translated calls. -/
 
 /-! ## Models of standard-library functions -/
 
@@ -45,32 +45,35 @@ def core.option.Option.Insts.CoreCmpPartialEqOption.eq
   | some x, some y => cmpPartialEqInst.eq x y
   | _, _ => ok false
 
-/-! ## Functions of the crate that are not translated
+/-- `Result::is_err`. -/
+@[rust_fun "core::result::{core::result::Result<@T, @E>}::is_err"]
+def core.result.Result.is_err {T : Type _} {E : Type _} (self : core.result.Result T E) : Result Bool :=
+  match self with
+  | .Ok _ => Aeneas.Std.Result.ok false
+  | .Err _ => Aeneas.Std.Result.ok true
 
-Each is listed in `aeneas/wire.charon` with its reason. -/
+/-- `Result::ok` keeps the value and drops the error. -/
+@[rust_fun "core::result::{core::result::Result<@T, @E>}::ok"]
+def core.result.Result.ok {T : Type _} {E : Type _} (self : core.result.Result T E) : Result (Option T) :=
+  match self with
+  | .Ok v => Aeneas.Std.Result.ok (some v)
+  | .Err _ => Aeneas.Std.Result.ok none
 
-/-- `generated::command::command_end`: its module is not translated yet. -/
-axiom generated.command.command_end :
-  Slice Std.U8 → Std.Usize → Result (core.result.Result Std.Usize codec.DecodeError)
+/-- `Vec::reserve` changes capacity only, which the model does not track, so it returns the vector as it is. Real `reserve` panics when the new capacity is over `isize::MAX` bytes; see `rust/proofs/README.md` for why the callers stay under that. -/
+@[rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::reserve"]
+def alloc.vec.Vec.reserve {T : Type _} (A : Type _) (self : alloc.vec.Vec T) (additional : Std.Usize) :
+    Result (alloc.vec.Vec T) :=
+  ok self
 
-/-- `framing::known_end`: Aeneas cannot translate it as written. -/
-axiom framing.known_end :
-  Slice Std.U8 → Std.Usize → Std.U8 → framing.Framing →
-    Result (core.result.Result Std.Usize codec.DecodeError)
+/-! ## Two derived `==` impls that are left out of the translation
 
-/-- `framing::skip_sections`: Aeneas cannot translate it as written. -/
-axiom framing.skip_sections :
-  codec.Cursor → Bool → Result ((core.result.Result Unit codec.ErrorKind) × codec.Cursor)
+`aeneas/wire.charon` says why. Nothing is known about them, no decoder calls them, and `Audit.lean` fails if a theorem
+depends on one. -/
 
-/-- `generated::decode::decode_gui_picker`: Aeneas cannot translate it as written. -/
-axiom generated.decode.decode_gui_picker :
-  codec.Cursor → Result ((core.result.Result generated.messages.GuiPicker codec.ErrorKind) × codec.Cursor)
+/-- [minga_wire::generated::command::{impl core::cmp::PartialEq<minga_wire::generated::command::Command> for minga_wire::generated::command::Command}::eq] -/
+axiom generated.command.Command.Insts.CoreCmpPartialEqCommand.eq
+  : generated.command.Command → generated.command.Command → Result Bool
 
-/-- `generated::decode::decode_gui_gutter`: Aeneas cannot translate it as written. -/
-axiom generated.decode.decode_gui_gutter :
-  codec.Cursor → Result ((core.result.Result generated.messages.GuiGutter codec.ErrorKind) × codec.Cursor)
-
-/-- `generated::decode::decode_gui_surface_layout`: Aeneas cannot translate it as written. -/
-axiom generated.decode.decode_gui_surface_layout :
-  codec.Cursor →
-    Result ((core.result.Result generated.messages.GuiSurfaceLayout codec.ErrorKind) × codec.Cursor)
+/-- [minga_wire::hand::gui_config_state::{impl core::cmp::PartialEq<minga_wire::hand::gui_config_state::OptionValue> for minga_wire::hand::gui_config_state::OptionValue}::eq] -/
+axiom hand.gui_config_state.OptionValue.Insts.CoreCmpPartialEqOptionValue.eq
+  : hand.gui_config_state.OptionValue → hand.gui_config_state.OptionValue → Result _root_.Bool

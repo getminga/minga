@@ -1,7 +1,7 @@
 # What `rust/proofs/check aeneas` leaves out when it translates rust/minga-wire to Lean, one Charon flag and its pattern per line.
 # `--exclude` drops an item. `--opaque` keeps its signature and drops its body, so a caller still translates and the item
 # becomes an axiom in lean/MingaProofs/Wire/FunsExternal.lean. Every line here is something the proofs do not cover:
-# rust/proofs/README.md lists each one with its reason, and the fuzz target covers the decoders among them.
+# rust/proofs/README.md lists each one with its reason.
 
 # Formatting impls. No decoder calls them, and Aeneas has no model of `core::fmt`.
 --exclude {impl core::fmt::Debug for _}
@@ -12,12 +12,8 @@
 # `GuiAction::encode` alone needs more than 12 GB.
 --opaque minga_wire::outbound
 
-# Not translated yet. Each needs the reshape listed in rust/proofs/README.md before Aeneas accepts it or before it fits in memory.
---opaque minga_wire::hand
---opaque minga_wire::generated::command
---opaque minga_wire::generated::encode
---opaque minga_wire::framing::known_end
---opaque minga_wire::framing::skip_sections
---opaque minga_wire::generated::decode::decode_gui_picker
---opaque minga_wire::generated::decode::decode_gui_gutter
---opaque minga_wire::generated::decode::decode_gui_surface_layout
+# Two derived `==` impls that no decoder calls and whose Lean does not elaborate. `Command`'s compares 150 variants
+# pairwise, which runs Lean out of time, and it sits beside a function named `fail`, which hides the model's `fail`.
+# `OptionValue` has a variant named `Bool`, which hides the type `Bool` in its own `eq`.
+--opaque {impl core::cmp::PartialEq<_> for minga_wire::generated::command::Command}
+--opaque {impl core::cmp::PartialEq<_> for minga_wire::hand::gui_config_state::OptionValue}
