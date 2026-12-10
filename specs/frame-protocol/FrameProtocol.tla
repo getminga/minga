@@ -46,7 +46,7 @@ CONSTANTS
     RendererReservesContext,  \* FALSE reintroduces #3274
     RequestsCorrelated,       \* FALSE reintroduces #3278
     KeyframeStartsEmpty,      \* FALSE reintroduces #3886
-    SlowReaderIsBackPressure, \* TRUE is the back-pressure rule of #4695
+    SlowReaderIsBackPressure, \* TRUE is the back-pressure rule of #4695, today's design; FALSE is the old rule (#4666)
     MacManagerRestart,        \* TRUE lets a connected-mode manager restart
     SlotPolicy,               \* how the Rust reader treats a full slot: "admit" (the design: it never is, because the reader takes the slot before it reads), "read-ahead" (a bug) or "drop-newest" (a bug)
     AckAfterPublish,          \* FALSE makes the Rust client acknowledge at the handoff, before the main loop publishes (a bug)
@@ -538,7 +538,7 @@ FreshConnectionState ==
     /\ stallTime' = 0
     /\ UNCHANGED <<nextIntent, feKind, rewound, wrongBase, ackMismatch>>
 
-\* The 50 ms unwritable budget runs out while the reader is behind. Today a retained control ends the transport, which restarts the connection. Under #4695 controls keep waiting, and only a frame-only stall asks for recovery.
+\* The 50 ms unwritable budget runs out while the reader is behind. Since #4695 controls keep waiting, and only a frame-only stall asks for recovery. Under the old rule (#4666) a retained control ended the transport, which restarted the connection.
 OutputBudgetExpires ==
     /\ ~pipeOpen /\ stallTime > 0
     /\ IF mCtl
@@ -666,7 +666,7 @@ IdentityMovesForward == ~rewound
 \* Recovery terminates: every recovery starts a new generation, so a bounded run that needs more generations than its faults explain is looping.
 NoRecoveryLoop == rGen <= MaxGeneration
 
-\* A slow reader is back-pressure: a stall alone never ends the connection. Checked for #4695; today's design fails it, which is #4666.
+\* A slow reader is back-pressure: a stall alone never ends the connection. Today's design holds it since #4695; the old rule fails it, which is #4666.
 SlowReaderKeepsConnection == stallResets = 0
 
 \* Restarts (which count a fault or a stall reset) are not status handling.
