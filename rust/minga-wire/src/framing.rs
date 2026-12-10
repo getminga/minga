@@ -154,7 +154,7 @@ pub fn known_end(
     packet: &[u8],
     offset: usize,
     opcode: u8,
-    framing: Framing,
+    kind: Framing,
 ) -> Result<usize, DecodeError> {
     // No byte can follow the last offset there is; refusing it here keeps `offset + 1` from wrapping.
     if offset == usize::MAX {
@@ -168,7 +168,7 @@ pub fn known_end(
         bytes: packet,
         pos: offset + 1,
     };
-    match skip_body(&mut cursor, framing) {
+    match skip_body(&mut cursor, kind) {
         Ok(()) => Ok(cursor.pos),
         Err(kind) => Err(DecodeError {
             opcode: Some(opcode),
@@ -178,9 +178,9 @@ pub fn known_end(
     }
 }
 
-/// Moves `cursor` from just after an opcode past the rest of its command, as `framing` sizes it.
-fn skip_body(cursor: &mut Cursor<'_>, framing: Framing) -> Result<(), ErrorKind> {
-    match framing {
+/// Moves `cursor` from just after an opcode past the rest of its command, as `kind` sizes it.
+fn skip_body(cursor: &mut Cursor<'_>, kind: Framing) -> Result<(), ErrorKind> {
+    match kind {
         // A fixed size counts the opcode, so a size of 0 cannot be met.
         Framing::Fixed(0) => Err(ErrorKind::UnexpectedEnd),
         Framing::Fixed(size) => cursor.skip(size - 1),
