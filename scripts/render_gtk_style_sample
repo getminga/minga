@@ -23,8 +23,8 @@ if [ -n "${GTK_SAMPLE_THEME_DIRS:-}" ]; then
   export XDG_DATA_DIRS="$GTK_SAMPLE_THEME_DIRS:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 fi
 
-# GDK_BACKEND and GSK_RENDERER keep GTK off Wayland and off every GPU renderer; GDK_DEBUG=gl-disable, LIBGL_ALWAYS_SOFTWARE and GALLIUM_DRIVER cover anything that still asks for GL. The sample refuses to run on any renderer but Cairo.
+# GDK_BACKEND and GSK_RENDERER keep GTK off Wayland and off every GPU renderer; GDK_DISABLE=gl,vulkan, LIBGL_ALWAYS_SOFTWARE and GALLIUM_DRIVER cover anything that still asks for GL. The sample refuses to run on any renderer but Cairo.
 exec env -u WAYLAND_DISPLAY \
-  GDK_BACKEND=x11 GDK_DEBUG=gl-disable GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe GTK_A11Y=none GSETTINGS_BACKEND=memory \
+  GDK_BACKEND=x11 GDK_DISABLE=gl,vulkan GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe GTK_A11Y=none GSETTINGS_BACKEND=memory \
   xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -nolisten tcp" \
   "$sample" "${args[@]}"

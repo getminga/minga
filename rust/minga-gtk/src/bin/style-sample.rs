@@ -6,7 +6,8 @@ use std::{cell::RefCell, path::PathBuf, process::ExitCode, rc::Rc, time::Duratio
 
 use gtk::{gdk, glib, graphene, prelude::*};
 use gtk4 as gtk;
-use minga_gtk::style::{self, Stylesheet, bundled_themes};
+use minga_gtk::style::{self, Rgb, Stylesheet, bundled_themes};
+use minga_model::design_tokens::ColorRole;
 
 const PAGE_WIDTH: i32 = 520;
 const PAGE_HEIGHT: i32 = 460;
@@ -98,7 +99,11 @@ fn run() -> Result<(), String> {
             (Page::Window { lost: true }, "window-lost"),
         ] {
             let path = args.out_dir.join(format!("{}-{name}.png", theme.id));
-            render_page(page, &path)?;
+            render_page(
+                page,
+                &path,
+                (!args.unstyled).then(|| theme.roles.get(ColorRole::Surface)),
+            )?;
             println!("{}", path.display());
         }
         if args.fresh {
@@ -149,7 +154,7 @@ fn settle() {
     main_loop.run();
 }
 
-fn render_page(page: Page, path: &std::path::Path) -> Result<(), String> {
+fn render_page(page: Page, path: &std::path::Path, surface: Option<Rgb>) -> Result<(), String> {
     let (width, height) = match page {
         Page::Widgets => (PAGE_WIDTH, PAGE_HEIGHT),
         Page::Window { .. } => (FRAME_WIDTH, FRAME_HEIGHT),
@@ -215,6 +220,9 @@ fn render_page(page: Page, path: &std::path::Path) -> Result<(), String> {
     let node = snapshot.to_node().ok_or("nothing was drawn")?;
     let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
     let texture = renderer.render_texture(node, Some(&bounds));
+    if let Some(surface) = surface {
+        check_background(&texture, page, surface)?;
+    }
     texture.save_to_png(path).map_err(|e| e.to_string())?;
     if let Some(popover) = &popover {
         popover.popdown();
@@ -343,7 +351,11 @@ fn widgets_page() -> (gtk::Widget, Option<gtk::Popover>) {
     popover.set_child(Some(&label("Popover content", &[])));
     popover.set_parent(&popover_button);
 
-    (page.upcast(), Some(popover))
+    // Margins sit outside a widget, so the surface class goes on a box that holds the page.
+    let surface = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    surface.add_css_class("minga-surface");
+    surface.append(&page);
+    (surface.upcast(), Some(popover))
 }
 
 /// The window frame of `Linux_FocusLost`: header bar, a few lines with a cursor, and the modeline.
@@ -415,4 +427,26 @@ fn window_page() -> gtk::Widget {
     modeline.append(&label("239:32", &[]));
     frame.append(&modeline);
     frame.upcast()
+}
+
+/// Fails when an empty spot of the page is not the theme's `surface` colour, which is what happens when nothing paints the background and the desktop's default shows through.
+fn check_background(texture: &gdk::Texture, page: Page, surface: Rgb) -> Result<(), String> {
+    let (x, y) = match page {
+        Page::Widgets => (PAGE_WIDTH - 6, PAGE_HEIGHT - 6),
+        Page::Window { .. } => (300, 250),
+    };
+    let stride = texture.width() as usize * 4;
+    let mut data = vec![0u8; stride * texture.height() as usize];
+    texture.download(&mut data, stride);
+    // The download is premultiplied BGRA on little-endian.
+    let at = y as usize * stride + x as usize * 4;
+    let seen = Rgb(data[at + 2], data[at + 1], data[at]);
+    if seen != surface || data[at + 3] != 255 {
+        return Err(format!(
+            "the background at ({x}, {y}) is {} not the surface role {}",
+            seen.to_hex(),
+            surface.to_hex()
+        ));
+    }
+    Ok(())
 }

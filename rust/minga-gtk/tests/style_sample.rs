@@ -18,7 +18,7 @@ fn sample(gtk_theme: &str, args: &[&str]) -> Output {
         .args(args)
         .env_remove("WAYLAND_DISPLAY")
         .env("GDK_BACKEND", "x11")
-        .env("GDK_DEBUG", "gl-disable")
+        .env("GDK_DISABLE", "gl,vulkan")
         .env("GALLIUM_DRIVER", "llvmpipe")
         .env("GSK_RENDERER", "cairo")
         .env("LIBGL_ALWAYS_SOFTWARE", "1")
