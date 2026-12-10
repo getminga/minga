@@ -1,4 +1,5 @@
 import MingaCore
+import MingaProtocol
 import Testing
 
 @Suite("Application quit coordinator")

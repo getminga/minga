@@ -7,7 +7,7 @@ defmodule Minga.Mix.DesignTokenGenerator do
 
   @source_path "docs/design_tokens.toml"
   @elixir_path "generated/elixir/design_tokens.ex"
-  @swift_path "macos/Sources/Protocol/DesignTokens.generated.swift"
+  @swift_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift"
   @go_path "go/internal/generated/design_tokens.go"
   @rust_path "rust/minga-model/src/generated/design_tokens.rs"
 

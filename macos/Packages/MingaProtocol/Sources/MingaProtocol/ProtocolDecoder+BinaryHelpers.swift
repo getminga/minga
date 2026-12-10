@@ -1,5 +1,4 @@
 import Foundation
-import MingaProtocol
 
 let maximumSearchStatus: UInt8 = 3
 

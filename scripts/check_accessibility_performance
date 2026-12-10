@@ -24,7 +24,7 @@ xcodebuild build \
   MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN=1 >/dev/null
 
 mkdir -p "$BUILD_DIR/Build/Products/Frameworks"
-ln -sfn ../Release/MingaProtocol.framework "$BUILD_DIR/Build/Products/Frameworks/MingaProtocol.framework"
+ln -sfn ../Release/PackageFrameworks/MingaProtocol.framework "$BUILD_DIR/Build/Products/Frameworks/MingaProtocol.framework"
 ln -sfn ../Release/MingaUI.framework "$BUILD_DIR/Build/Products/Frameworks/MingaUI.framework"
 ln -sfn ../Release/MingaCore.framework "$BUILD_DIR/Build/Products/Frameworks/MingaCore.framework"
 

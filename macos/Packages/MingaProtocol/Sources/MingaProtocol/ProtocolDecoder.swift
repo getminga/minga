@@ -8,24 +8,23 @@
 /// and private helpers.
 
 import Foundation
-import MingaProtocol
 
 /// A correlated response from the BEAM-owned native application-quit policy.
-package struct ApplicationQuitResponse: Sendable, Equatable {
-    package enum Outcome: UInt8, Sendable {
+public struct ApplicationQuitResponse: Sendable, Equatable {
+    public enum Outcome: UInt8, Sendable {
         case needsDecision = 0
         case proceeding = 1
         case cancelled = 2
         case saveFailed = 3
     }
 
-    package let requestID: UInt32
-    package let outcome: Outcome
-    package let dirtyCount: UInt16
-    package let bufferName: String
-    package let detail: String
+    public let requestID: UInt32
+    public let outcome: Outcome
+    public let dirtyCount: UInt16
+    public let bufferName: String
+    public let detail: String
 
-    package init(
+    public init(
         requestID: UInt32,
         outcome: Outcome,
         dirtyCount: UInt16,
@@ -41,17 +40,17 @@ package struct ApplicationQuitResponse: Sendable, Equatable {
 }
 
 /// One BEAM-owned request for AppKit's native open or save panel.
-package struct NativeFileDialogRequest: Sendable, Equatable {
-    package enum Kind: UInt8, Sendable {
+public struct NativeFileDialogRequest: Sendable, Equatable {
+    public enum Kind: UInt8, Sendable {
         case open = 0
         case saveAs = 1
     }
 
-    package let requestID: UInt32
-    package let kind: Kind
-    package let suggestedPath: String
+    public let requestID: UInt32
+    public let kind: Kind
+    public let suggestedPath: String
 
-    package init(requestID: UInt32, kind: Kind, suggestedPath: String) {
+    public init(requestID: UInt32, kind: Kind, suggestedPath: String) {
         self.requestID = requestID
         self.kind = kind
         self.suggestedPath = suggestedPath
@@ -59,33 +58,33 @@ package struct NativeFileDialogRequest: Sendable, Equatable {
 }
 
 /// An out-of-band host action approved by the BEAM after it validates a file offer.
-package struct NativeFileLocationAction: Sendable, Equatable {
-    package enum Kind: UInt8, Sendable {
+public struct NativeFileLocationAction: Sendable, Equatable {
+    public enum Kind: UInt8, Sendable {
         case reveal, openTerminal
     }
 
-    package let kind: Kind
-    package let path: String
+    public let kind: Kind
+    public let path: String
 
-    package init(kind: Kind, path: String) {
+    public init(kind: Kind, path: String) {
         self.kind = kind
         self.path = path
     }
 }
 
 /// The BEAM's answer to one drop_files action (gui_drop_result, 0xB7).
-package struct DropResult: Sendable, Equatable {
-    package enum Outcome: UInt8, Sendable {
+public struct DropResult: Sendable, Equatable {
+    public enum Outcome: UInt8, Sendable {
         case attached = 0
         /// Nothing was attached or opened.
         case refused = 1
         case opened = 2
     }
 
-    package let dropID: UInt32
-    package let outcome: Outcome
+    public let dropID: UInt32
+    public let outcome: Outcome
     /// The sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice.
-    package let announcement: String
+    public let announcement: String
 }
 
 // `StatusBarUpdate` and its nested types moved to StatusBarUpdate.swift in the
@@ -95,13 +94,13 @@ package struct DropResult: Sendable, Equatable {
 
 /// The BEAM's "a task needs you" alert, or its withdrawal, by the alert's opaque identity.
 /// The BEAM decides when to alert: only when a task starts needing you while Minga is in the background.
-package enum AgentDesktopNotification: Sendable, Equatable {
+public enum AgentDesktopNotification: Sendable, Equatable {
     case needsYou(UUID)
     case withdrawn(UUID)
 }
 
 /// A decoded render command from the BEAM.
-package enum RenderCommand: Sendable {
+public enum RenderCommand: Sendable {
     /// Opens a frame transaction (#2219): frame_seq is the strictly monotonic
     /// global frame sequence; baseFrameSeq names the frame this transaction's
     /// deltas assume (0 means keyframe). Decoded but ignored for now; staging on
@@ -209,7 +208,7 @@ package enum RenderCommand: Sendable {
     case guiEmptyState(visible: Bool, header: Wire.EmptyStateHeader, focusedId: String, sections: [Wire.EmptyStateSection])
 }
 
-package extension RenderCommand {
+public extension RenderCommand {
     /// Compatibility constructor for tests and callers that already hold resolved gutter state.
     static func guiGutter(data: Wire.WindowGutter) -> RenderCommand {
         .guiGutter(data: Wire.WindowGutterUpdate(replacing: data))
@@ -236,7 +235,7 @@ package extension RenderCommand {
 
 // MARK: - Decoder
 
-package indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Sendable {
+public indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Sendable {
     case malformed
     case unknownOpcode(UInt8)
     case insufficientData
@@ -247,7 +246,7 @@ package indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Senda
     /// A row's source-line count disagrees with its row type.
     case rowSourceLineMismatch(rowType: GUIVisualRowType, sourceLines: UInt32)
 
-    package var description: String {
+    public var description: String {
         switch self {
         case .malformed:
             return "malformed"
@@ -268,7 +267,7 @@ package indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Senda
         }
     }
 
-    package var isResourceFailure: Bool {
+    public var isResourceFailure: Bool {
         switch self {
         case .resource: true
         case .frameFailure(let cause, _), .commandFailed(_, _, _, let cause): cause.isResourceFailure
@@ -276,12 +275,12 @@ package indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Senda
         }
     }
 
-    package var frameEnvelope: FrameEnvelope? {
+    public var frameEnvelope: FrameEnvelope? {
         if case .frameFailure(_, let envelope) = self { return envelope }
         return nil
     }
 
-    var unwrappedFrameFailure: ProtocolDecodeError {
+    public var unwrappedFrameFailure: ProtocolDecodeError {
         if case .frameFailure(let cause, _) = self { return cause }
         return self
     }
@@ -301,7 +300,7 @@ package indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Senda
 /// Command values are accumulated locally and become observable only after the
 /// final byte succeeds. This prevents partial frame application when a later
 /// command is malformed or unknown.
-package func decodeFrame(
+public func decodeFrame(
     from data: Data,
     collectOwnedMetrics: Bool = false,
     policy: FrameResourcePolicy = .default,
@@ -414,7 +413,7 @@ package func decodeFrame(
 
 /// Compatibility adapter for tests and harness clients. Delivery is atomic:
 /// handlers run only after the entire packet has decoded successfully.
-package func decodeCommands(from data: Data, handler: (RenderCommand) -> Void) throws {
+public func decodeCommands(from data: Data, handler: (RenderCommand) -> Void) throws {
     let frame = try decodeCompatibilityFrame(from: data)
     for decoded in frame.commands {
         handler(decoded.command)
@@ -422,7 +421,7 @@ package func decodeCommands(from data: Data, handler: (RenderCommand) -> Void) t
 }
 
 /// Compatibility adapter that also reports command wire opcodes.
-package func decodeCommands(from data: Data, handler: (RenderCommand, UInt8) -> Void) throws {
+public func decodeCommands(from data: Data, handler: (RenderCommand, UInt8) -> Void) throws {
     let frame = try decodeCompatibilityFrame(from: data)
     for decoded in frame.commands {
         handler(decoded.command, decoded.opcode)
@@ -440,7 +439,7 @@ private func decodeCompatibilityFrame(from data: Data) throws -> DecodedFrame {
 /// Decodes a single known command at the given offset.
 /// Returns the decoded command (nil for known non-rendering opcodes) and bytes consumed.
 /// Unknown commands always fail closed, including size-framed high opcodes.
-package func decodeCommand(data: Data, offset: Int) throws -> (RenderCommand?, Int) {
+public func decodeCommand(data: Data, offset: Int) throws -> (RenderCommand?, Int) {
     guard offset >= data.startIndex, offset < data.endIndex else {
         throw ProtocolDecodeError.insufficientData
     }

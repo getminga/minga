@@ -1,5 +1,4 @@
 import Foundation
-import MingaProtocol
 
 func decodeGUIConfigStateCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
     guard data.count >= rest + 2 else { throw ProtocolDecodeError.malformed }

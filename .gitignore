@@ -27,6 +27,12 @@ __pycache__/
 macos/.build/
 macos/.swiftpm/
 macos/.generated/
+macos/Packages/*/.build/
+macos/Packages/*/.swiftpm/
+macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift
+macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift
+macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift
+macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift
 /macos-unit-evidence/
 macos/Minga.xcodeproj/xcuserdata/
 macos/Minga.xcodeproj/project.xcworkspace/xcuserdata/

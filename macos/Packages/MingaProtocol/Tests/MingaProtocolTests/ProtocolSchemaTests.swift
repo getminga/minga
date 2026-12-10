@@ -1,6 +1,6 @@
 /// Validates Swift opcode constants against the canonical protocol_schema.toml.
 
-import MingaCore
+import MingaProtocol
 import Testing
 import Foundation
 
@@ -16,8 +16,13 @@ private enum SchemaError: Error {
 
 private func loadSchema() throws -> ProtocolSchema {
     let thisFile = #filePath
-    let macosDir = URL(fileURLWithPath: thisFile).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    let projectRoot = macosDir.deletingLastPathComponent()
+    let projectRoot = URL(fileURLWithPath: thisFile)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
     let schemaURL = projectRoot.appendingPathComponent("docs/protocol_schema.toml")
     let text = try String(contentsOf: schemaURL, encoding: .utf8)
     return try parseSchema(text)

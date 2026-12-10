@@ -17,7 +17,7 @@ runs:
       uses: actions/download-artifact@v4
       with:
         name: swift-protocol-${{ github.sha }}
-        path: macos/.generated/protocol
+        path: macos/Packages/MingaProtocol/Sources/MingaProtocol
 
     - name: Install pinned XcodeGen
       shell: bash
@@ -29,7 +29,7 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ${{ runner.temp }}/swift-compiler-cas
-        key: xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/**', '!macos/DerivedData/**', '!macos/Minga.xcodeproj/**', 'docs/protocol_schema.toml') }}
+        key: xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/**', '!macos/DerivedData/**', '!macos/Packages/*/.build/**', '!macos/Minga.xcodeproj/**', 'docs/protocol_schema.toml') }}
         restore-keys: xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.xcode-build }}-
 
     - name: Restore SwiftPM packages
@@ -37,7 +37,7 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: macos/DerivedData/SourcePackages
-        key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/project.yml', 'macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+        key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/project.yml', 'macos/Packages/MingaProtocol/Package.swift', 'macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
         restore-keys: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Configure compiler cache for correctness builds

@@ -1,4 +1,5 @@
 import Foundation
+import MingaProtocol
 
 /// Resolves process death, ordered protocol closure, and the application quit handshake for one connection.
 @MainActor

@@ -1,5 +1,4 @@
 import Foundation
-import MingaProtocol
 
 func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (RenderCommand?, Int) {
     // Sectioned format: opcode(1) + section_count(1) + sections...

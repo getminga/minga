@@ -8,6 +8,7 @@
 /// for CI-friendly protocol round-trip testing.
 
 import Foundation
+import MingaProtocol
 
 // MARK: - I/O helpers
 

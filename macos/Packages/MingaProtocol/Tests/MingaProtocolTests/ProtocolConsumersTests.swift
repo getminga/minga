@@ -1,5 +1,5 @@
 /// Consumer coverage comes only from the generated schema declarations.
-import MingaCore
+import MingaProtocol
 import Foundation
 import Testing
 
