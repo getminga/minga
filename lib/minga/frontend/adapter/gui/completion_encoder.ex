@@ -79,18 +79,28 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoder do
       |> Writer.new()
       |> Writer.uint32(:generation, model.generation)
       |> Writer.string8(:selected_item_id, model.selected_item_id)
-      |> Writer.uint16(:documentation_line_count, Enum.count(model.documentation))
-      |> then(
-        &Enum.reduce(model.documentation, &1, fn line, writer ->
-          RichLineEncoder.encode_line(line, writer)
-        end)
-      )
+      |> Writer.payload16(:documentation, encode_documentation(model.documentation))
       |> Writer.finish()
 
     :gui_completion_selection
     |> Writer.new()
     |> Writer.append(<<@op_gui_completion_selection>>)
     |> Writer.payload16(:payload, payload)
+    |> Writer.finish()
+  end
+
+  # One length-prefixed field, so a decoder that does not draw documentation can skip it whole. Empty means none.
+  @spec encode_documentation([Minga.RenderModel.UI.HoverPopup.Line.t()]) :: binary()
+  defp encode_documentation([]), do: ""
+
+  defp encode_documentation(lines) do
+    writer =
+      :gui_completion_selection
+      |> Writer.new()
+      |> Writer.uint16(:documentation_line_count, Enum.count(lines))
+
+    lines
+    |> Enum.reduce(writer, &RichLineEncoder.encode_line/2)
     |> Writer.finish()
   end
 

@@ -284,10 +284,10 @@ When hidden:
 The selected item's identity and documentation. It follows every visible `gui_completion`, and is sent alone when only the selection changes, so labels, details, sources and match ranges are not resent.
 
 ```
-opcode(1) + payload_len(2) + generation(4) + selected_item_id_len(1) + selected_item_id(selected_item_id_len) + line_count(2) + lines...
+opcode(1) + payload_len(2) + generation(4) + selected_item_id_len(1) + selected_item_id(selected_item_id_len) + documentation_len(2) + documentation(documentation_len)
 ```
 
-Each line uses the `gui_hover_popup` line layout (`line_type(1) + segment_count(2) + segments...`), so documentation Markdown is parsed once, in the BEAM, and drawn like hover. A line count of 0 means the item has no documentation. The BEAM caps the Markdown source at 4 KiB.
+`documentation` is `line_count(2) + lines...`, and each line uses the `gui_hover_popup` line layout (`line_type(1) + segment_count(2) + segments...`), so documentation Markdown is parsed once, in the BEAM, and drawn like hover. A `documentation_len` of 0 means the item has no documentation. The length lets a decoder that does not draw documentation skip the field whole. The BEAM caps the Markdown source at 4 KiB.
 
 Apply the update only to the matching completion generation. A frontend may retain a different local preview when its item ID remains in the committed same-generation item set.
 

@@ -144,7 +144,7 @@ version = "2.0.0"
 # protocol_version 100 (#5387) adds gui_agent_chat section 0x14 (pending_model_change): the BEAM's sentence naming the model and thinking level the next model request will use, sent only while a change made during a turn waits.
 # protocol_version 101 (#5453) adds gui_agent_chat section 0x15 (thinking_options): the thinking levels the model in use offers, lowest first, each with the name the header's menu shows. Omitted when the model offers none, which hides the menu.
 # protocol_version 102 (#5414) makes gui_notifications payload version 2: each notification appends repeat_count(u16) after its source, and each action appends key(string16), the leader sequence shown beside its label.
-# protocol_version 103 removes the documentation string from gui_completion and sends the selected item's documentation as styled lines in gui_completion_selection.
+# protocol_version 103 removes the documentation string from gui_completion and sends the selected item's documentation in gui_completion_selection as styled lines inside its length-prefixed documentation field.
 protocol_version = 103
 description = "Minga port protocol opcode registry"
 

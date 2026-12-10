@@ -75,9 +75,12 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoderTest do
       {cmd2, _caches} = CompletionEncoder.encode(moved, caches)
       assert <<@op_gui_completion_selection, len::16, payload::binary-size(len)>> = cmd2
 
-      assert <<7::32, id_len::8, item_id::binary-size(id_len), 1::16, rest::binary>> = payload
+      assert <<7::32, id_len::8, item_id::binary-size(id_len), docs_len::16,
+               docs::binary-size(docs_len)>> =
+               payload
+
       # One text line holding one plain segment.
-      assert <<0::8, 1::16, 0::8, 10::16, documentation::binary>> = rest
+      assert <<1::16, 0::8, 1::16, 0::8, 10::16, documentation::binary>> = docs
 
       assert item_id == "map-id"
       assert documentation == "Second doc"
@@ -98,8 +101,8 @@ defmodule Minga.Frontend.Adapter.GUI.CompletionEncoderTest do
       assert <<@op_gui_completion, _::binary>> = list
       refute list =~ "Type"
 
-      assert <<@op_gui_completion_selection, _len::16, _generation::32, 6::8, "map-id", 1::16,
-               0::8, 1::16, 1::8, 4::16, "Type">> = selection
+      assert <<@op_gui_completion_selection, _len::16, _generation::32, 6::8, "map-id",
+               _docs_len::16, 1::16, 0::8, 1::16, 1::8, 4::16, "Type">> = selection
     end
 
     # Byte-exactness against the schema-generated codec is now proven by the

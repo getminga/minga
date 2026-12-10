@@ -95,13 +95,24 @@ func decodeCompletionSelection(payload []byte) (CompletionSelection, string, int
 	if size < offset+2 || len(payload) < size {
 		return CompletionSelection{}, "", size
 	}
-	count := int(u16(payload, offset))
-	documentation, _ := decodeRichLines(payload[:size], offset+2, count)
-	if len(documentation) != count {
+	length := int(u16(payload, offset))
+	offset += 2
+	if offset+length != size {
 		return CompletionSelection{}, "", size
 	}
+	// An empty field means the item has no documentation.
+	if length > 0 {
+		if length < 2 {
+			return CompletionSelection{}, "", size
+		}
+		count := int(u16(payload, offset))
+		documentation, end := decodeRichLines(payload[:size], offset+2, count)
+		if len(documentation) != count || end != size {
+			return CompletionSelection{}, "", size
+		}
+		selection.Documentation = documentation
+	}
 	selection.SelectedID = selected
-	selection.Documentation = documentation
 	return selection, selected, size
 }
 

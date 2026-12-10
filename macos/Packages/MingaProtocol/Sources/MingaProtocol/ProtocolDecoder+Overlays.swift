@@ -48,8 +48,15 @@ func decodeGUICompletionSelectionCommand(data: Data, rest: Int) throws -> (Rende
     let generation = try readU32(data, pos); pos += 4
     let selectedItemID = try readString8(data: data, pos: &pos, end: payloadEnd)
     guard pos + 2 <= payloadEnd else { throw ProtocolDecodeError.malformed }
-    let lineCount = Int(try readU16(data, pos)); pos += 2
-    let documentation = try decodeRichLines(data, &pos, count: lineCount)
+    let documentationLen = Int(try readU16(data, pos)); pos += 2
+    guard pos + documentationLen == payloadEnd else { throw ProtocolDecodeError.malformed }
+    // An empty field means the item has no documentation.
+    var documentation: [Wire.HoverLine] = []
+    if documentationLen > 0 {
+        guard documentationLen >= 2 else { throw ProtocolDecodeError.malformed }
+        let lineCount = Int(try readU16(data, pos)); pos += 2
+        documentation = try decodeRichLines(data, &pos, count: lineCount)
+    }
     guard pos == payloadEnd else { throw ProtocolDecodeError.malformed }
     return (.guiCompletionSelection(generation: generation, selectedItemID: selectedItemID, documentation: documentation), 3 + payloadLen)
 }

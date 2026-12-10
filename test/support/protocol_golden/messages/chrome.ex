@@ -1000,11 +1000,16 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
         record(
           generation: u32(0xFFFF_FFFF),
           selected_item_id: str8(id),
-          documentation: list(16, Enum.map(lines, &documentation_line/1))
+          documentation: str16(documentation_field(lines))
         )
       )
     end
   end
+
+  # The documentation field's own bytes: empty for none, else a counted list of styled lines.
+  defp documentation_field([]), do: ""
+
+  defp documentation_field(lines), do: bytes(list(16, Enum.map(lines, &documentation_line/1)))
 
   defp documentation_line({line_type, segments}) do
     record(

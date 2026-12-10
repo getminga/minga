@@ -196,11 +196,14 @@ struct GUICompletionDecoderTests {
         var payload = Data()
         appendU32(&payload, 9)
         appendString8(&payload, "def-id")
-        appendU16(&payload, 1) // line count
-        payload.append(0) // text line
-        appendU16(&payload, 1) // segment count
-        payload.append(1) // bold
-        appendString16(&payload, "Type:")
+        var lines = Data()
+        appendU16(&lines, 1) // line count
+        lines.append(0) // text line
+        appendU16(&lines, 1) // segment count
+        lines.append(1) // bold
+        appendString16(&lines, "Type:")
+        appendU16(&payload, UInt16(lines.count)) // documentation field length
+        payload.append(lines)
         var data = Data([OP_GUI_COMPLETION_SELECTION])
         appendU16(&data, UInt16(payload.count))
         data.append(payload)

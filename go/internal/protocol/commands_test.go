@@ -1642,8 +1642,8 @@ func TestDecodeRemainingSemanticChrome(t *testing.T) {
 	}
 
 	completionSelectionPayload := append([]byte{0, 0, 0, 8, 6, 'c', 'm', 'p', '-', '4', '2'},
-		// one text line holding one bold segment
-		append([]byte{0, 1, 0, 0, 1, 1}, string16("docs")...)...)
+		// the documentation field holding one text line with one bold segment
+		string16(string(append([]byte{0, 1, 0, 0, 1, 1}, string16("docs")...)))...)
 	completionSelection := append([]byte{generated.OPGuiCompletionSelection, 0, byte(len(completionSelectionPayload))}, completionSelectionPayload...)
 	command, err = DecodeCommand(completionSelection)
 	if err != nil {
