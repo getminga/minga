@@ -26,7 +26,7 @@ When you change the model, keep the action table at the top of the `.tla` file p
 scripts/tlc frame-protocol            # the main config and every checks/*.cfg, each of which must pass
 scripts/tlc frame-protocol --bugs     # every reintroduced historical bug, each of which must fail as its expect line says
 scripts/tlc frame-protocol --findings # every known problem in today's design, the same way
-scripts/tlc frame-protocol --config specs/frame-protocol/variants/back-pressure-4695.cfg
+scripts/tlc frame-protocol --config specs/frame-protocol/variants/<name>.cfg  # a design still in review
 scripts/tlc --all                     # both, for every model under specs/
 scripts/tlc --models frame-protocol   # both, for the named models
 ```
@@ -73,13 +73,13 @@ The model also covers the Rust frontend, which is modelled before it is built so
 - `AppliedMeansPublished`: a `frame_applied` exists only for a frame the client has published on this connection. The main config checks it too.
 - `SlotKeepsNewest`: no handoff loses the newest frame the reader has read.
 - `ReaderWaitsForAdmission`: the reader holds a decoded frame only while it owns the slot, so it never reads ahead of the main loop.
-- `SlowReaderKeepsConnection`, under the back-pressure rule of #4695 (`SlowReaderIsBackPressure = TRUE`). The model does not tie a waiting reader to a full pipe: a stall is a separate fault in every slice.
+- `SlowReaderKeepsConnection`, the back-pressure rule of #4695 (`SlowReaderIsBackPressure = TRUE`), which the main config also checks. The model does not tie a waiting reader to a full pipe: a stall is a separate fault in every slice.
 - `KeyframeAppliesFromEmpty`: a keyframe is published whatever the retained state holds.
 - `PublishIsWholeOrNothing`: the committed frame changes only when a whole validated frame is published or the connection starts again, so a stale, duplicate, wrong-generation or rejected frame changes nothing.
 
 The Rust rows of the action table name planned functions. The pull request that builds the state crate replaces each with its real path and adds the files to `sources.txt`; it may not change the model. The `bugs/rust-*.cfg` configs are design mistakes the Rust client must not make, and each one is a test the state crate must pass. `findings/*.md` records the design questions the model raised for the Rust client and the decision a review made on each.
 
-`SlowReaderKeepsConnection` (a stall alone never ends the connection) is the back-pressure rule from #4666 and #4695. Today's design fails it by design, so only `variants/back-pressure-4695.cfg` checks it, with `SlowReaderIsBackPressure = TRUE`. When #4695 merges, set that constant in the main config, add the property there, and turn today's behavior into a bug config.
+`SlowReaderKeepsConnection` (a stall alone never ends the connection) is the back-pressure rule from #4666 and #4695. Since #4695 merged it is today's design: the main config sets `SlowReaderIsBackPressure = TRUE` and checks the property, and `bugs/4666-slow-reader-ends-connection.cfg` brings back the old rule, where a retained control ends the transport, and must fail it.
 
 ## The agent turn model
 
