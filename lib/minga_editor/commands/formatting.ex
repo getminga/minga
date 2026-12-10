@@ -333,6 +333,10 @@ defmodule MingaEditor.Commands.Formatting do
     :exit, _reason -> {:error, :not_alive}
   end
 
+  @spec formatter_not_found(String.t()) :: String.t()
+  defp formatter_not_found(command),
+    do: "Formatter not found: #{command}. #{Minga.SearchPath.looked_in()}"
+
   # When the formatter binary is missing and a tool recipe exists for it,
   # queue a tool install prompt. Since this runs inside the Editor process,
   # we modify state directly instead of broadcasting an event.
@@ -340,11 +344,11 @@ defmodule MingaEditor.Commands.Formatting do
   defp maybe_prompt_formatter_install(state, command) do
     case RecipeRegistry.for_command(command) do
       nil ->
-        NoticeWorkflow.publish(state, "Formatter not found: #{command}")
+        NoticeWorkflow.publish(state, formatter_not_found(command))
 
       recipe ->
         if ToolPromptWorkflow.skip?(state, recipe.name) do
-          NoticeWorkflow.publish(state, "Formatter not found: #{command}")
+          NoticeWorkflow.publish(state, formatter_not_found(command))
         else
           queue_and_show_prompt(state, recipe.name)
         end

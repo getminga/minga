@@ -20,6 +20,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   alias MingaAgent.Session.ConnectionTarget
   alias MingaAgent.UsageLimit
   alias MingaEditor.Agent.ConnectionAction
+  alias MingaEditor.Agent.ProviderChoices
   alias MingaEditor.PickerUI
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.State.Picker, as: PickerState
@@ -27,7 +28,6 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   alias MingaAgent.InferenceRoute.PlanWindow
   alias MingaAgent.InferenceRoute.Status, as: InferenceRouteStatus
   alias MingaAgent.Provider.Status, as: ProviderStatus
-  alias MingaAgent.ProviderRegistry
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.UI.Picker.AgentConnectionSource
@@ -490,105 +490,54 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   end
 
   @spec external_provider_items(map()) :: [Item.t()]
-  defp external_provider_items(%{target: %{session: session}} = origin)
-       when node(session) == node() do
+  defp external_provider_items(%{target: %{session: session}} = origin) do
     active_provider_id = origin.connection.provider_id
     active_model_id = origin.connection.provider_model_name
 
-    registered_external_providers()
-    |> Enum.flat_map(&format_provider_items(&1, origin, active_provider_id, active_model_id))
-  end
-
-  defp external_provider_items(_origin), do: []
-
-  @spec format_provider_items(
-          ProviderRegistry.Entry.t(),
-          map(),
-          String.t() | nil,
-          String.t() | nil
-        ) :: [Item.t()]
-  defp format_provider_items(
-         %ProviderRegistry.Entry{models: []} = entry,
-         origin,
-         active_provider_id,
-         _active_model_id
-       ) do
-    item = format_provider_entry(entry, active_provider_id)
-    [with_origin(item, origin, {:provider, entry.spec.id})]
-  end
-
-  defp format_provider_items(
-         %ProviderRegistry.Entry{models: models} = entry,
-         origin,
-         active_provider_id,
-         active_model_id
-       ) do
-    Enum.map(models, fn model ->
-      item = format_provider_model_entry(entry, model, active_provider_id, active_model_id)
-      with_origin(item, origin, {:provider_model, entry.spec.id, model.id})
+    session
+    |> ProviderChoices.list()
+    |> Enum.map(fn choice ->
+      choice
+      |> format_provider_choice(
+        ProviderChoices.active?(choice, active_provider_id, active_model_id)
+      )
+      |> with_origin(origin, ProviderChoices.intent(choice))
     end)
   end
 
-  @spec registered_external_providers() :: [ProviderRegistry.Entry.t()]
-  defp registered_external_providers do
-    ProviderRegistry.all()
-    |> Enum.filter(fn entry -> entry.enabled? and entry.spec.id != "native" end)
-  catch
-    :exit, _reason -> []
-  end
-
-  @spec format_provider_entry(ProviderRegistry.Entry.t(), String.t() | nil) :: Item.t()
-  defp format_provider_entry(entry, active_provider_id) do
-    spec = entry.spec
-    status = entry.status
-
+  @spec format_provider_choice(ProviderChoices.Choice.t(), boolean()) :: Item.t()
+  defp format_provider_choice(%ProviderChoices.Choice{model_id: nil} = choice, active?) do
     %Item{
-      id: {:provider, spec.id},
-      label: spec.display_name,
-      description: provider_description(status),
-      status: provider_item_status(status),
-      group: spec.display_name,
-      search_text: "#{spec.display_name} #{spec.id} provider agent",
-      active: active_provider_id == spec.id
+      id: {:provider, choice.provider_id},
+      label: choice.label,
+      description: ProviderChoices.status_detail(choice.status),
+      status: provider_item_status(choice.status),
+      group: choice.provider_name,
+      search_text: "#{choice.provider_name} #{choice.provider_id} provider agent",
+      active: active?
     }
   end
 
-  @spec format_provider_model_entry(
-          ProviderRegistry.Entry.t(),
-          ProviderRegistry.model_entry(),
-          String.t() | nil,
-          String.t() | nil
-        ) :: Item.t()
-  defp format_provider_model_entry(entry, model, active_provider_id, active_model_id) do
-    spec = entry.spec
-    status = entry.status
-    status_desc = provider_description(status)
+  defp format_provider_choice(%ProviderChoices.Choice{} = choice, active?) do
+    status_desc = ProviderChoices.status_detail(choice.status)
 
     description =
-      case Map.get(model, :description) do
+      case choice.model_description do
         desc when is_binary(desc) and desc != "" -> "#{status_desc} · #{desc}"
         _absent -> status_desc
       end
 
     %Item{
-      id: {:provider_model, spec.id, model.id},
-      label: model.name,
+      id: {:provider_model, choice.provider_id, choice.model_id},
+      label: choice.label,
       description: description,
-      status: provider_item_status(status),
-      group: spec.display_name,
-      search_text: "#{spec.display_name} #{spec.id} #{model.name} #{model.id}",
-      active: active_provider_id == spec.id and active_model_id == model.id
+      status: provider_item_status(choice.status),
+      group: choice.provider_name,
+      search_text:
+        "#{choice.provider_name} #{choice.provider_id} #{choice.label} #{choice.model_id}",
+      active: active?
     }
   end
-
-  @spec provider_description(ProviderStatus.t()) :: String.t()
-  defp provider_description(%ProviderStatus{availability: {:ready, label}}), do: label
-
-  defp provider_description(%ProviderStatus{availability: {:unavailable, _reason, remedy}}),
-    do: remedy
-
-  defp provider_description(%ProviderStatus{availability: :unknown}),
-    do: "External agent provider"
 
   @spec provider_item_status(ProviderStatus.t()) :: Status.t()
   defp provider_item_status(%ProviderStatus{availability: {:ready, _label}}),

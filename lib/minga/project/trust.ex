@@ -387,15 +387,13 @@ defmodule Minga.Project.Trust do
   # search path as the current directory, so it is never handed a list: with no absolute folder nothing is found.
   @spec program_on_path(String.t(), [option()]) :: {:ok, String.t()} | {:error, code_refusal()}
   defp program_on_path(name, opts) do
-    found =
+    folders =
       opts
       |> Keyword.get_lazy(:path, fn -> System.get_env("PATH", "") end)
-      |> String.split(":")
-      |> Enum.filter(&(Path.type(&1) == :absolute))
-      |> Enum.find_value(&program_in_folder(name, &1))
+      |> Minga.SearchPath.folders()
 
-    case found do
-      nil -> {:error, {:unreadable, name, :not_on_path}}
+    case Enum.find_value(folders, &program_in_folder(name, &1)) do
+      nil -> {:error, {:unreadable, name, {:not_on_path, folders}}}
       path -> {:ok, path}
     end
   end
@@ -682,9 +680,10 @@ defmodule Minga.Project.Trust do
       "#{named(name, root)} holds more than #{limit} files and folders, too many to check at each load. " <>
         "Keep dependencies and build output out of it."
 
-  def explain({:unreadable, program, :not_on_path}, _name),
+  def explain({:unreadable, program, {:not_on_path, folders}}, _name),
     do:
-      "#{program} is not a program in any absolute folder on PATH. Install it and start a new conversation."
+      "#{program} is not a program in any absolute folder on PATH. #{Minga.SearchPath.looked_in(folders)} " <>
+        "Install it and start a new conversation."
 
   def explain({:unreadable, path, :enoent}, name),
     do: "#{named(name, path)} is not there. Create it, or correct the name, and reload config."

@@ -306,8 +306,8 @@ defmodule Mix.Tasks.Dialyzer.Incremental do
   defp report(:ok, text), do: Mix.shell().info(text)
   defp report(:warn, text), do: Mix.shell().error(text)
 
-  # `may_reclaim?` lets the second attempt run once after a stale lock is removed.
-  # That keeps a second stale lock from looping forever.
+  # `may_reclaim?` lets the second attempt run once after a stale lock is removed,
+  # so a second stale lock cannot loop forever.
   defp acquire_lock(lock_path, fun, may_reclaim?) do
     case File.open(lock_path, [:write, :exclusive]) do
       {:ok, lock} ->

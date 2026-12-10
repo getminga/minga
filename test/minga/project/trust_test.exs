@@ -487,7 +487,7 @@ defmodule Minga.Project.TrustTest do
                  {:ok, Path.join(bin, "tool")}
 
         assert Trust.program(root, "tool", path: "/nowhere") ==
-                 {:error, {:unreadable, "tool", :not_on_path}}
+                 {:error, {:unreadable, "tool", {:not_on_path, ["/nowhere"]}}}
       end
     end
 
@@ -502,7 +502,7 @@ defmodule Minga.Project.TrustTest do
 
       for path <- [relative, ":" <> relative <> ":", ""] do
         assert Trust.program(context.root, "tool", path: path) ==
-                 {:error, {:unreadable, "tool", :not_on_path}}
+                 {:error, {:unreadable, "tool", {:not_on_path, []}}}
       end
     end
 
@@ -519,7 +519,7 @@ defmodule Minga.Project.TrustTest do
 
       for path <- ["", ":", ".", ".:", "::.", "relative/bin"] do
         assert Trust.program(context.root, name, path: path) ==
-                 {:error, {:unreadable, name, :not_on_path}}
+                 {:error, {:unreadable, name, {:not_on_path, []}}}
       end
     end
 
@@ -609,7 +609,7 @@ defmodule Minga.Project.TrustTest do
                {:error, {:unreadable, Path.join(context.root, "scripts/later.sh"), :enoent}}
 
       assert Trust.program(context.root, "tool", path: "/nowhere") ==
-               {:error, {:unreadable, "tool", :not_on_path}}
+               {:error, {:unreadable, "tool", {:not_on_path, ["/nowhere"]}}}
     end
   end
 
@@ -629,8 +629,9 @@ defmodule Minga.Project.TrustTest do
 
       assert Trust.explain({:too_broad, "/"}) =~ "/ is too broad"
 
-      assert Trust.explain({:unreadable, "node", :not_on_path}) ==
-               "node is not a program in any absolute folder on PATH. Install it and start a new conversation."
+      assert Trust.explain({:unreadable, "node", {:not_on_path, ["/usr/bin", "/bin"]}}) ==
+               "node is not a program in any absolute folder on PATH. Minga looked in /usr/bin and /bin. " <>
+                 "Install it and start a new conversation."
 
       assert Trust.explain({:unreadable, "/work/app/scripts/serve.sh", :enoent}) ==
                "/work/app/scripts/serve.sh is not there. Create it, or correct the name, and reload config."

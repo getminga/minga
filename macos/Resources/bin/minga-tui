@@ -226,6 +226,13 @@ export MINGA_STANDALONE_TUI=1
 export MINGA_STANDALONE_EDITOR=$start_editor
 export RELEASE_DISTRIBUTION=none
 
+# An editor started with no terminal, as from a desktop menu, searches the login shell's program path the way a
+# terminal launch would; the runtime reads it before anything looks a program up (Minga.LoginShellPath).
+unset MINGA_READ_LOGIN_SHELL_PATH
+if [ "$start_editor" = 1 ] && [ -z "${MINGA_TTY:-}" ] && ! [ -t 0 ] && ! [ -t 1 ] && ! [ -t 2 ]; then
+  export MINGA_READ_LOGIN_SHELL_PATH=1
+fi
+
 unset MINGA_BOOT_PROGRESS
 if [ "$start_editor" = 1 ] && [ -z "${MINGA_LAUNCH_BACKEND:-}" ] && [ -t 2 ]; then
   export MINGA_BOOT_PROGRESS=terminal

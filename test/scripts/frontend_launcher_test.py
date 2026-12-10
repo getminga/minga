@@ -138,6 +138,25 @@ print(json.dumps({"bin": sys.argv[0], "args": sys.argv[1:], "cwd": os.getcwd()})
                 self.assertEqual(payload["args"], list(args[1:]))
                 self.assertEqual(Path(payload["cwd"]).resolve(), self.home.resolve())
 
+    def test_desktop_launch_asks_for_the_login_shell_path_and_a_terminal_launch_does_not(self):
+        self.install_renderer_file()
+        self.put(self.release / "bin/minga",
+                 "#!/bin/sh\nprintf '%s\\n' \"${MINGA_READ_LOGIN_SHELL_PATH:-unset}\"\n", executable=True)
+
+        def marker(**env):
+            result = subprocess.run([self.bin / "minga", "+gui", FILE], cwd=self.home,
+                                    env={**self.env, "WAYLAND_DISPLAY": "wayland-1", **env},
+                                    stdin=subprocess.DEVNULL, text=True, capture_output=True,
+                                    start_new_session=True, timeout=3)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+        # A desktop entry starts Minga with no terminal attached to any standard stream.
+        self.assertEqual(marker(), "1")
+        self.assertEqual(marker(MINGA_TTY="/dev/null"), "unset")
+        # An inherited marker is not trusted: only the launcher's own check sets it.
+        self.assertEqual(marker(MINGA_TTY="/dev/null", MINGA_READ_LOGIN_SHELL_PATH="1"), "unset")
+
     def test_mac_default_delegates_to_native_launcher_not_mix_tui(self):
         self.platform("Darwin")
         bundled = self.home / "Applications/Minga.app/Contents/Resources/bin/minga"
