@@ -32,12 +32,17 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
   defmodule RecordingSession do
     use GenServer
 
+    @type state :: {pid(), [ModelCandidate.t()]}
+
+    @spec start_link(state()) :: GenServer.on_start()
     def start_link({owner, models}), do: GenServer.start_link(__MODULE__, {owner, models})
 
     @impl GenServer
+    @spec init(state()) :: {:ok, state()}
     def init(state), do: {:ok, state}
 
     @impl GenServer
+    @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
     def handle_call(:get_available_models, _from, {_owner, models} = state),
       do: {:reply, {:ok, models}, state}
 
@@ -295,6 +300,25 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
                run_model(state, scheduler, "/model agent:#{shadowing}")
 
       assert_receive {:session_changed, {:provider, ^id, "gpt-4o"}}
+    end
+
+    test "a plain provider argument goes to the catalog model when the catalog answers to it" do
+      {id, reporter} = register_provider("Shadow")
+      :ok = ProviderRegistry.report_models(reporter, [%{id: "gpt-4o", name: "GPT-4o"}])
+
+      shadow = ModelSelectionFixture.selection(model_id: "gpt-4o", model_provider: id)
+      catalog = %ModelCandidate{selection: shadow, current: false, favorite: false}
+      session = start_supervised!({RecordingSession, {self(), [catalog]}})
+      {state, scheduler} = composer(connection(session))
+      argument = "#{id}:gpt-4o"
+
+      {:ok, _state} = SlashCommand.execute(state, "/model #{argument}")
+
+      assert {:catalog_or_provider, ^argument, {:provider_model, ^id, "gpt-4o"}} =
+               switched_to(scheduler)
+
+      assert_receive {:session_changed, {:model, ^argument}}
+      refute_received {:session_changed, {:provider, _, _}}
     end
 
     test "a plain provider argument submitted before the catalog loads is decided once it can be read" do
