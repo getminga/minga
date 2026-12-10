@@ -37,26 +37,33 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiTheme, ErrorKind> {
     let mut slots: Vec<ThemeSlot> = Vec::new();
     let mut index = 0;
     while index < count {
-        let slot_id = match cursor.read_u8() {
-            Ok(v) => v,
+        match decode_slot(cursor) {
+            Ok(v) => slots.push(v),
             Err(e) => return Err(e),
-        };
-        let r = match cursor.read_u8() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let g = match cursor.read_u8() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let b = match cursor.read_u8() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        slots.push(ThemeSlot { slot_id, r, g, b });
+        }
         index += 1;
     }
     Ok(GuiTheme { slots })
+}
+
+fn decode_slot(cursor: &mut Cursor<'_>) -> Result<ThemeSlot, ErrorKind> {
+    let slot_id = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let r = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let g = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let b = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(ThemeSlot { slot_id, r, g, b })
 }
 
 #[cfg(test)]

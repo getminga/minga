@@ -38,7 +38,26 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiSplitSeparators, ErrorKind> 
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let vertical_count = prefix.vertical_count as usize;
+    let verticals = match read_verticals(cursor, prefix.vertical_count as usize) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let horizontals = match read_horizontals(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiSplitSeparators {
+        bg: prefix.bg,
+        verticals,
+        horizontals,
+    })
+}
+
+/// Reads `vertical_count` verticals, after checking the bytes left could hold them.
+fn read_verticals(
+    cursor: &mut Cursor<'_>,
+    vertical_count: usize,
+) -> Result<Vec<VerticalSeparator>, ErrorKind> {
     if vertical_count > cursor.remaining() / 6 {
         return Err(ErrorKind::CountExceedsWindow);
     }
@@ -55,6 +74,11 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiSplitSeparators, ErrorKind> 
         }
         index += 1;
     }
+    Ok(verticals)
+}
+
+/// Reads the horizontal count and that many horizontals.
+fn read_horizontals(cursor: &mut Cursor<'_>) -> Result<Vec<HorizontalSeparator>, ErrorKind> {
     let horizontal_count = match cursor.read_u8() {
         Ok(v) => v as usize,
         Err(e) => return Err(e),
@@ -71,11 +95,7 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiSplitSeparators, ErrorKind> 
         }
         index += 1;
     }
-    Ok(GuiSplitSeparators {
-        bg: prefix.bg,
-        verticals,
-        horizontals,
-    })
+    Ok(horizontals)
 }
 
 // Both separator kinds are three u16s.

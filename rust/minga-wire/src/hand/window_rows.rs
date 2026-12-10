@@ -403,28 +403,40 @@ fn read_splices(
     let mut splices = Vec::with_capacity(splice_count);
     let mut index = 0;
     while index < splice_count {
-        let start_index = match cursor.read_u32() {
-            Ok(v) => v,
+        match read_splice(cursor, inline_objects, entries) {
+            Ok(v) => splices.push(v),
             Err(e) => return Err(e),
-        };
-        let delete_count = match cursor.read_u32() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let entries_start = entries.len() as u32;
-        let entry_count = match read_entries_u32(cursor, inline_objects, entries) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        splices.push(RowSplice {
-            start_index,
-            delete_count,
-            entries_start,
-            entry_count,
-        });
+        }
         index += 1;
     }
     Ok((base_row_count, result_row_count, splices))
+}
+
+/// Reads one splice, appending its entries to `entries`.
+fn read_splice(
+    cursor: &mut Cursor<'_>,
+    inline_objects: &mut Vec<InlineObjectRef>,
+    entries: &mut Vec<RowEntry>,
+) -> Result<RowSplice, ErrorKind> {
+    let start_index = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let delete_count = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let entries_start = entries.len() as u32;
+    let entry_count = match read_entries_u32(cursor, inline_objects, entries) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(RowSplice {
+        start_index,
+        delete_count,
+        entries_start,
+        entry_count,
+    })
 }
 
 /// Reads a `u32` count and that many full rows.

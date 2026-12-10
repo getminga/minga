@@ -340,8 +340,13 @@ pub fn write_string32(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TooLarge> {
 }
 
 /// Writes the length of everything after the two bytes at `at` into those bytes, as a u16.
+///
+/// Fewer than two bytes from `at` to the end of `out` is refused too, so no input can make the length negative or index past `out`.
 pub fn patch_len16(out: &mut [u8], at: usize) -> Result<(), TooLarge> {
-    let len = out.len() - at - 2;
+    if out.len() < 2 || at > out.len() - 2 {
+        return Err(TooLarge);
+    }
+    let len = out.len() - 2 - at;
     if len > 0xFFFF {
         return Err(TooLarge);
     }
@@ -351,8 +356,13 @@ pub fn patch_len16(out: &mut [u8], at: usize) -> Result<(), TooLarge> {
 }
 
 /// Writes the length of everything after the four bytes at `at` into those bytes, as a u32.
+///
+/// Fewer than four bytes from `at` to the end of `out` is refused too, so no input can make the length negative or index past `out`.
 pub fn patch_len32(out: &mut [u8], at: usize) -> Result<(), TooLarge> {
-    let len = out.len() - at - 4;
+    if out.len() < 4 || at > out.len() - 4 {
+        return Err(TooLarge);
+    }
+    let len = out.len() - 4 - at;
     if len > 0xFFFF_FFFF {
         return Err(TooLarge);
     }
@@ -427,5 +437,21 @@ mod tests {
         let mut long = vec![0; 2];
         long.extend(std::iter::repeat_n(7, 0x1_0000));
         assert_eq!(patch_len16(&mut long, 0), Err(TooLarge));
+    }
+
+    #[test]
+    fn a_length_patch_with_no_room_for_its_bytes_is_refused() {
+        let mut out = vec![0; 3];
+        assert_eq!(patch_len16(&mut out, 1), Ok(()));
+        assert_eq!(out, [0, 0, 0]);
+        assert_eq!(patch_len16(&mut out, 2), Err(TooLarge));
+        assert_eq!(patch_len16(&mut [0], 0), Err(TooLarge));
+        assert_eq!(patch_len16(&mut out, usize::MAX), Err(TooLarge));
+        let mut out = vec![0; 5];
+        assert_eq!(patch_len32(&mut out, 0), Ok(()));
+        assert_eq!(out, [0, 0, 0, 1, 0]);
+        assert_eq!(patch_len32(&mut out, 2), Err(TooLarge));
+        assert_eq!(patch_len32(&mut [0; 3], 0), Err(TooLarge));
+        assert_eq!(patch_len32(&mut out, usize::MAX), Err(TooLarge));
     }
 }

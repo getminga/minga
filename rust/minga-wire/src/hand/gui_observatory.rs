@@ -99,38 +99,49 @@ const SPARKLINES: u8 = 0x03;
 pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiObservatory, ErrorKind> {
     let mut message = GuiObservatory::default();
     while !cursor.is_at_end() {
-        let (id, mut section) = match next_section(cursor, false) {
-            Ok(v) => v,
+        match decode_section(cursor, &mut message) {
+            Ok(()) => {}
             Err(e) => return Err(e),
-        };
-        let result = match id {
-            HEADER => match decode_header(&mut section) {
-                Ok(v) => {
-                    message.header = Some(v);
-                    Ok(())
-                }
-                Err(e) => Err(e),
-            },
-            NODES => decode_nodes(&mut section, &mut message.nodes),
-            SPARKLINES => decode_sparklines(&mut section, &mut message.sparklines),
-            _ => {
-                section.pos = section.bytes.len();
-                Ok(())
+        }
+    }
+    Ok(message)
+}
+
+// Reads one section into `message`. An unknown id is skipped. Each arm returns its own error rather than joining into one `Result`, because Aeneas cannot merge the arms' borrows of `message` (#5461).
+fn decode_section(cursor: &mut Cursor<'_>, message: &mut GuiObservatory) -> Result<(), ErrorKind> {
+    let (id, mut section) = match next_section(cursor, false) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match id {
+        HEADER => match decode_header(&mut section) {
+            Ok(v) => message.header = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
             }
-        };
-        match result {
+        },
+        NODES => match decode_nodes(&mut section, &mut message.nodes) {
             Ok(()) => {}
             Err(e) => {
                 cursor.pos = section.pos;
                 return Err(e);
             }
-        }
-        if !section.is_at_end() {
-            cursor.pos = section.pos;
-            return Err(ErrorKind::TrailingBytes);
-        }
+        },
+        SPARKLINES => match decode_sparklines(&mut section, &mut message.sparklines) {
+            Ok(()) => {}
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        _ => section.pos = section.bytes.len(),
     }
-    Ok(message)
+    if !section.is_at_end() {
+        cursor.pos = section.pos;
+        return Err(ErrorKind::TrailingBytes);
+    }
+    Ok(())
 }
 
 fn decode_header(cursor: &mut Cursor<'_>) -> Result<ObservatoryHeader, ErrorKind> {

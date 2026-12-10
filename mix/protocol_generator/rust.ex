@@ -633,30 +633,38 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
     end)
   end
 
+  # The loop calls one helper per section, so it returns early at most once; the
+  # helper holds the `match id` and the trailing-bytes check. Aeneas translates
+  # that shape (#5461).
   defp sectioned_decoder(model, op) do
     name = op["name"]
+    type = pascal(name)
     wide = framing(op) == :sectioned32
 
     [
       "/// Decodes the body of one `#{name}` command: a section count, then its sections. A section id the schema does not have is skipped.\n",
-      "pub fn decode_#{name}(cursor: &mut Cursor<'_>) -> Result<#{pascal(name)}, ErrorKind> {\n",
+      "pub fn decode_#{name}(cursor: &mut Cursor<'_>) -> Result<#{type}, ErrorKind> {\n",
       "    let section_count = match cursor.read_u8() {\n        Ok(v) => v,\n        Err(e) => return Err(e),\n    };\n",
-      "    let mut message = #{pascal(name)}::default();\n",
+      "    let mut message = #{type}::default();\n",
       "    let mut index = 0;\n    while index < section_count {\n",
-      "        let (id, mut section) = match framing::next_section(cursor, #{wide}) {\n            Ok(v) => v,\n            Err(e) => return Err(e),\n        };\n",
-      "        let end = section.bytes.len();\n",
-      "        match id {\n",
+      "        match decode_#{name}_section(cursor, &mut message) {\n            Ok(()) => {}\n            Err(e) => return Err(e),\n        }\n",
+      "        index += 1;\n    }\n    Ok(message)\n}\n\n",
+      "/// Reads one section of a `#{name}` command into `message`. On an error `cursor.pos` is where the section's decoder stopped.\n",
+      "fn decode_#{name}_section(cursor: &mut Cursor<'_>, message: &mut #{type}) -> Result<(), ErrorKind> {\n",
+      "    let (id, mut section) = match framing::next_section(cursor, #{wide}) {\n        Ok(v) => v,\n        Err(e) => return Err(e),\n    };\n",
+      "    let end = section.bytes.len();\n",
+      "    match id {\n",
       Enum.map(opcode_sections(model, name), fn s ->
         [
-          "            #{s["id"]} => match decode_#{name}_#{s["name"]}(&mut section) {\n",
-          "                Ok(v) => message.#{field_ident(s["name"])} = Some(v),\n",
-          "                Err(e) => {\n                    cursor.pos = section.pos;\n                    return Err(e);\n                }\n",
-          "            },\n"
+          "        #{s["id"]} => match decode_#{name}_#{s["name"]}(&mut section) {\n",
+          "            Ok(v) => message.#{field_ident(s["name"])} = Some(v),\n",
+          "            Err(e) => {\n                cursor.pos = section.pos;\n                return Err(e);\n            }\n",
+          "        },\n"
         ]
       end),
-      "            _ => section.pos = end,\n        }\n",
-      "        if section.pos != end {\n            cursor.pos = section.pos;\n            return Err(ErrorKind::TrailingBytes);\n        }\n",
-      "        index += 1;\n    }\n    Ok(message)\n}\n\n"
+      "        _ => section.pos = end,\n    }\n",
+      "    if section.pos != end {\n        cursor.pos = section.pos;\n        return Err(ErrorKind::TrailingBytes);\n    }\n",
+      "    Ok(())\n}\n\n"
     ]
   end
 
@@ -760,32 +768,41 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
     ]
   end
 
+  # One helper per section writes it when present and returns how many sections it
+  # wrote, so the encoder is a straight run of calls rather than a run of `if let`
+  # blocks, each of which doubles the code Aeneas extracts (#5461).
   defp sectioned_encoder(model, op) do
     name = op["name"]
-    wide = framing(op) == :sectioned32
-
-    placeholder =
-      if wide,
-        do: "        out.extend_from_slice(&[0, 0, 0, 0]);\n",
-        else: "        out.extend_from_slice(&[0, 0]);\n"
-
-    patch = if wide, do: "patch_len32", else: "patch_len16"
+    sections = opcode_sections(model, name)
 
     [
       "/// Encodes the body of one `#{name}` command, its sections in id order.\n",
       "pub fn encode_#{name}(value: &#{pascal(name)}, out: &mut Vec<u8>) -> Result<(), TooLarge> {\n",
       "    let count_at = out.len();\n    out.push(0);\n    let mut count: u8 = 0;\n",
-      Enum.map(opcode_sections(model, name), fn s ->
-        [
-          "    if let Some(section) = &value.#{field_ident(s["name"])} {\n",
-          "        out.push(#{s["id"]});\n        let at = out.len();\n",
-          placeholder,
-          "        match encode_#{name}_#{s["name"]}(section, out) {\n            Ok(()) => {}\n            Err(e) => return Err(e),\n        }\n",
-          "        match #{patch}(out, at) {\n            Ok(()) => {}\n            Err(e) => return Err(e),\n        }\n",
-          "        count += 1;\n    }\n"
-        ]
+      Enum.map(sections, fn s ->
+        "    count += match encode_#{name}_#{s["name"]}_section(&value.#{field_ident(s["name"])}, out) {\n        Ok(n) => n,\n        Err(e) => return Err(e),\n    };\n"
       end),
-      "    out[count_at] = count;\n    Ok(())\n}\n\n"
+      "    out[count_at] = count;\n    Ok(())\n}\n\n",
+      Enum.map(sections, &section_writer(name, framing(op) == :sectioned32, &1))
+    ]
+  end
+
+  defp section_writer(name, wide, s) do
+    {placeholder, patch} =
+      if wide,
+        do: {"            out.extend_from_slice(&[0, 0, 0, 0]);\n", "patch_len32"},
+        else: {"            out.extend_from_slice(&[0, 0]);\n", "patch_len16"}
+
+    [
+      "/// Writes section #{s["id"]} (`#{s["name"]}`) of a `#{name}` command when it is present, and returns how many sections it wrote.\n",
+      "fn encode_#{name}_#{s["name"]}_section(value: &Option<#{section_type(s)}>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {\n",
+      "    match value {\n",
+      "        Some(section) => {\n",
+      "            out.push(#{s["id"]});\n            let at = out.len();\n",
+      placeholder,
+      "            match encode_#{name}_#{s["name"]}(section, out) {\n                Ok(()) => {}\n                Err(e) => return Err(e),\n            }\n",
+      "            match #{patch}(out, at) {\n                Ok(()) => Ok(1),\n                Err(e) => Err(e),\n            }\n",
+      "        }\n        None => Ok(0),\n    }\n}\n\n"
     ]
   end
 
@@ -828,8 +845,12 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
       "pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), DecodeError> {\n",
       opcode_head(),
       "    match opcode {\n",
-      Enum.map(model.b2f, &decode_arm(model, &1)),
+      Enum.map(
+        model.b2f,
+        &"        opcodes::#{const_name(&1["name"])} => decode_#{&1["name"]}_command(packet, offset, opcode),\n"
+      ),
       "        _ => Err(fail(opcode, offset, ErrorKind::UnknownOpcode)),\n    }\n}\n\n",
+      Enum.map(model.b2f, &decode_arm(model, &1)),
       "/// The offset where the command that starts at `offset` in `packet` ends. A custom-framed opcode is sized by its decoder or, until that lands, by its hand-written `size`.\n",
       "pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {\n",
       opcode_head(),
@@ -870,28 +891,35 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
       else: "hand::#{op["name"]}::decode(&mut body)"
   end
 
+  # One function per opcode keeps `decode_command` a flat dispatch, which Aeneas
+  # translates in a fraction of the time and memory one large body takes (#5461).
   defp decode_arm(model, op) do
     f = framing(op)
     variant = "Command::#{pascal(op["name"])}"
 
+    head = [
+      "/// Decodes the `#{op["name"]}` command whose opcode byte is at `offset` in `packet`.\n",
+      "fn decode_#{op["name"]}_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {\n"
+    ]
+
     case f do
       :custom ->
         [
-          "        opcodes::#{const_name(op["name"])} => {\n",
-          "            let mut body = Cursor {\n                bytes: packet,\n                pos: offset + 1,\n            };\n",
-          "            match #{decoder_call(model, op)} {\n",
-          "                Ok(message) => Ok((#{variant}(message), body.pos)),\n",
-          "                Err(kind) => Err(fail(opcode, body.pos, kind)),\n            }\n        }\n"
+          head,
+          "    let mut body = Cursor {\n        bytes: packet,\n        pos: offset + 1,\n    };\n",
+          "    match #{decoder_call(model, op)} {\n",
+          "        Ok(message) => Ok((#{variant}(message), body.pos)),\n",
+          "        Err(kind) => Err(fail(opcode, body.pos, kind)),\n    }\n}\n\n"
         ]
 
       _ ->
         [
-          "        opcodes::#{const_name(op["name"])} => {\n",
-          "            let end = match framing::known_end(packet, offset, opcode, #{framing_expr(f)}) {\n                Ok(v) => v,\n                Err(e) => return Err(e),\n            };\n",
-          "            let mut body = Cursor {\n                bytes: &packet[..end],\n                pos: offset + #{header_len(f)},\n            };\n",
-          "            match #{decoder_call(model, op)} {\n",
-          "                Ok(message) => finish(#{variant}(message), opcode, &body),\n",
-          "                Err(kind) => Err(fail(opcode, body.pos, kind)),\n            }\n        }\n"
+          head,
+          "    let end = match framing::known_end(packet, offset, opcode, #{framing_expr(f)}) {\n        Ok(v) => v,\n        Err(e) => return Err(e),\n    };\n",
+          "    let mut body = Cursor {\n        bytes: &packet[..end],\n        pos: offset + #{header_len(f)},\n    };\n",
+          "    match #{decoder_call(model, op)} {\n",
+          "        Ok(message) => finish(#{variant}(message), opcode, &body),\n",
+          "        Err(kind) => Err(fail(opcode, body.pos, kind)),\n    }\n}\n\n"
         ]
     end
   end

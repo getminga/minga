@@ -200,55 +200,91 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiStatusBar, ErrorKind> {
     };
     let mut message = GuiStatusBar::default();
     // The agent section is read last, because its layout depends on the identity section: (start, end) of its body.
-    let mut agent_body: Option<(usize, usize)> = None;
-    let mut index = 0;
-    while index < section_count {
-        let (id, mut section) = match next_section(cursor, false) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let result = if id == AGENT {
-            agent_body = Some((section.pos, section.bytes.len()));
-            section.pos = section.bytes.len();
-            Ok(())
-        } else {
-            decode_section(id, &mut section, &mut message)
-        };
-        match result {
-            Ok(()) => {}
-            Err(e) => {
-                cursor.pos = section.pos;
-                return Err(e);
-            }
-        }
-        if !section.is_at_end() {
-            cursor.pos = section.pos;
-            return Err(ErrorKind::TrailingBytes);
-        }
-        index += 1;
-    }
+    let agent_body = match read_sections(cursor, section_count, &mut message) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     if let Some((start, end)) = agent_body {
-        let content_kind = match &message.identity {
-            Some(identity) => identity.content_kind,
-            None => 0,
-        };
-        let mut section = Cursor {
-            bytes: &cursor.bytes[..end],
-            pos: start,
-        };
-        match decode_agent(content_kind, &mut section) {
+        match read_agent_body(cursor, start, end, &message) {
             Ok(v) => message.agent = Some(v),
-            Err(e) => {
-                cursor.pos = section.pos;
-                return Err(e);
-            }
-        }
-        if !section.is_at_end() {
-            cursor.pos = section.pos;
-            return Err(ErrorKind::TrailingBytes);
+            Err(e) => return Err(e),
         }
     }
     Ok(message)
+}
+
+// Reads `section_count` sections into `message`, and returns (start, end) of the last agent section's body without reading it.
+fn read_sections(
+    cursor: &mut Cursor<'_>,
+    section_count: u8,
+    message: &mut GuiStatusBar,
+) -> Result<Option<(usize, usize)>, ErrorKind> {
+    let mut agent_body: Option<(usize, usize)> = None;
+    let mut index = 0;
+    while index < section_count {
+        match read_section(cursor, message) {
+            Ok(Some(body)) => agent_body = Some(body),
+            Ok(None) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(agent_body)
+}
+
+// Reads one section into `message`, except the agent section, whose body's (start, end) it returns unread.
+fn read_section(
+    cursor: &mut Cursor<'_>,
+    message: &mut GuiStatusBar,
+) -> Result<Option<(usize, usize)>, ErrorKind> {
+    let (id, mut section) = match next_section(cursor, false) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if id == AGENT {
+        return Ok(Some((section.pos, section.bytes.len())));
+    }
+    match decode_section(id, &mut section, message) {
+        Ok(()) => {}
+        Err(e) => {
+            cursor.pos = section.pos;
+            return Err(e);
+        }
+    }
+    if !section.is_at_end() {
+        cursor.pos = section.pos;
+        return Err(ErrorKind::TrailingBytes);
+    }
+    Ok(None)
+}
+
+// Reads the agent section's body, from `start` to `end` of `cursor`'s bytes, by the identity section's content kind.
+fn read_agent_body(
+    cursor: &mut Cursor<'_>,
+    start: usize,
+    end: usize,
+    message: &GuiStatusBar,
+) -> Result<AgentSection, ErrorKind> {
+    let content_kind = match &message.identity {
+        Some(identity) => identity.content_kind,
+        None => 0,
+    };
+    let mut section = Cursor {
+        bytes: &cursor.bytes[..end],
+        pos: start,
+    };
+    let agent = match decode_agent(content_kind, &mut section) {
+        Ok(v) => v,
+        Err(e) => {
+            cursor.pos = section.pos;
+            return Err(e);
+        }
+    };
+    if !section.is_at_end() {
+        cursor.pos = section.pos;
+        return Err(ErrorKind::TrailingBytes);
+    }
+    Ok(agent)
 }
 
 // Decodes one section other than the agent section into `message`, leaving `section` at the end of what it read. An unknown id is skipped.

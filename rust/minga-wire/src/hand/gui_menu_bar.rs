@@ -72,44 +72,51 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiMenuBar, ErrorKind> {
     let mut items: Vec<MenuBarItem> = Vec::new();
     let mut index = 0;
     while index < count {
-        let path = match cursor.read_string16() {
-            Ok(v) => v,
+        match decode_item(cursor) {
+            Ok(v) => items.push(v),
             Err(e) => return Err(e),
-        };
-        let label = match cursor.read_string16() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let section = match cursor.read_string16() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let kind = match cursor.read_u8() {
-            Ok(raw) => match MenuItemKind::from_wire(raw) {
-                Some(v) => v,
-                None => return Err(ErrorKind::UnknownEnumValue),
-            },
-            Err(e) => return Err(e),
-        };
-        let command = match cursor.read_string16() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let platform_key = match cursor.read_string8() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        items.push(MenuBarItem {
-            path,
-            label,
-            section,
-            kind,
-            command,
-            platform_key,
-        });
+        }
         index += 1;
     }
     Ok(GuiMenuBar { items })
+}
+
+fn decode_item(cursor: &mut Cursor<'_>) -> Result<MenuBarItem, ErrorKind> {
+    let path = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let section = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let kind = match cursor.read_u8() {
+        Ok(raw) => match MenuItemKind::from_wire(raw) {
+            Some(v) => v,
+            None => return Err(ErrorKind::UnknownEnumValue),
+        },
+        Err(e) => return Err(e),
+    };
+    let command = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let platform_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(MenuBarItem {
+        path,
+        label,
+        section,
+        kind,
+        command,
+        platform_key,
+    })
 }
 
 #[cfg(test)]

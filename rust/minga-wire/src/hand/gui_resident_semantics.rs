@@ -306,21 +306,13 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiResidentSemantics, ErrorKind
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let cursorline = if flags & CURSORLINE_PRESENT != 0 {
-        match decode_cursorline(cursor) {
-            Ok(v) => Some(v),
-            Err(e) => return Err(e),
-        }
-    } else {
-        None
+    let cursorline = match read_cursorline(cursor, flags) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
     };
-    let selection = if flags & SELECTION_PRESENT != 0 {
-        match decode_selection(cursor) {
-            Ok(v) => Some(v),
-            Err(e) => return Err(e),
-        }
-    } else {
-        None
+    let selection = match read_selection(cursor, flags) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
     };
     let tab_width = match cursor.read_u8() {
         Ok(v) => v,
@@ -342,31 +334,13 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiResidentSemantics, ErrorKind
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let diagnostics = if flags & DIAGNOSTICS_REPLACE != 0 {
-        match decode_diagnostics(cursor) {
-            Ok(v) => DiagnosticLayer::Replace(v),
-            Err(e) => return Err(e),
-        }
-    } else if flags & DIAGNOSTICS_REPLACE_RANGES != 0 {
-        match decode_diagnostic_replacements(cursor) {
-            Ok(v) => DiagnosticLayer::ReplaceRanges(v),
-            Err(e) => return Err(e),
-        }
-    } else {
-        DiagnosticLayer::Retain
+    let diagnostics = match read_diagnostic_layer(cursor, flags) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
     };
-    let annotations = if flags & ANNOTATIONS_REPLACE != 0 {
-        match decode_annotations(cursor) {
-            Ok(v) => AnnotationLayer::Replace(v),
-            Err(e) => return Err(e),
-        }
-    } else if flags & ANNOTATIONS_REPLACE_RANGES != 0 {
-        match decode_annotation_replacements(cursor) {
-            Ok(v) => AnnotationLayer::ReplaceRanges(v),
-            Err(e) => return Err(e),
-        }
-    } else {
-        AnnotationLayer::Retain
+    let annotations = match read_annotation_layer(cursor, flags) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
     };
     Ok(GuiResidentSemantics {
         mode,
@@ -391,6 +365,68 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiResidentSemantics, ErrorKind
         diagnostics,
         annotations,
     })
+}
+
+// The cursorline, when `flags` says the command carries one.
+fn read_cursorline(
+    cursor: &mut Cursor<'_>,
+    flags: u8,
+) -> Result<Option<ResidentCursorline>, ErrorKind> {
+    if flags & CURSORLINE_PRESENT == 0 {
+        return Ok(None);
+    }
+    match decode_cursorline(cursor) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) => Err(e),
+    }
+}
+
+// The selection, when `flags` says the command carries one.
+fn read_selection(
+    cursor: &mut Cursor<'_>,
+    flags: u8,
+) -> Result<Option<ResidentSelection>, ErrorKind> {
+    if flags & SELECTION_PRESENT == 0 {
+        return Ok(None);
+    }
+    match decode_selection(cursor) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) => Err(e),
+    }
+}
+
+// The diagnostics layer `flags` names. `decode` has already refused both replace flags at once.
+fn read_diagnostic_layer(cursor: &mut Cursor<'_>, flags: u8) -> Result<DiagnosticLayer, ErrorKind> {
+    if flags & DIAGNOSTICS_REPLACE != 0 {
+        match decode_diagnostics(cursor) {
+            Ok(v) => Ok(DiagnosticLayer::Replace(v)),
+            Err(e) => Err(e),
+        }
+    } else if flags & DIAGNOSTICS_REPLACE_RANGES != 0 {
+        match decode_diagnostic_replacements(cursor) {
+            Ok(v) => Ok(DiagnosticLayer::ReplaceRanges(v)),
+            Err(e) => Err(e),
+        }
+    } else {
+        Ok(DiagnosticLayer::Retain)
+    }
+}
+
+// The annotations layer `flags` names. `decode` has already refused both replace flags at once.
+fn read_annotation_layer(cursor: &mut Cursor<'_>, flags: u8) -> Result<AnnotationLayer, ErrorKind> {
+    if flags & ANNOTATIONS_REPLACE != 0 {
+        match decode_annotations(cursor) {
+            Ok(v) => Ok(AnnotationLayer::Replace(v)),
+            Err(e) => Err(e),
+        }
+    } else if flags & ANNOTATIONS_REPLACE_RANGES != 0 {
+        match decode_annotation_replacements(cursor) {
+            Ok(v) => Ok(AnnotationLayer::ReplaceRanges(v)),
+            Err(e) => Err(e),
+        }
+    } else {
+        Ok(AnnotationLayer::Retain)
+    }
 }
 
 fn decode_cursorline(cursor: &mut Cursor<'_>) -> Result<ResidentCursorline, ErrorKind> {
