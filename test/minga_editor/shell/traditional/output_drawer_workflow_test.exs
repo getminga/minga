@@ -8,6 +8,7 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflowTest do
   alias MingaEditor.MessageLog
   alias MingaEditor.PromptUI
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow, as: Drawer
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State
@@ -217,6 +218,33 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflowTest do
     assert Buffer.file_path(active_buffer(first)) == first_path
     assert view(editor_state(first)) == nil
     assert Drawer.target(editor_state(second)) == {second_offer, second_stream}
+  end
+
+  test "output that opens on its own shows the newest row and leaves the keyboard where it was" do
+    state =
+      base_state()
+      |> MessageLog.append_to_store("first", :info)
+      |> MessageLog.append_to_store("reload failed", :error)
+      |> Drawer.open_unfocused(:messages)
+
+    assert %{selected_id: 2, follow: true, focused: false} = view(state)
+    assert Drawers.showing?(ShellState.drawers(state.shell_runtime.state), :output)
+
+    # Output the user is already reading keeps the keyboard and moves to the newest row.
+    reading = base_state() |> Drawer.open(:warnings) |> Drawer.open_unfocused(:messages)
+    assert %{focused: true} = view(reading)
+    assert reading.shell_runtime.state.output.preset == :messages
+  end
+
+  test "output offered on its own waits beneath a drawer that has the keyboard" do
+    {tasks, nil} = Drawers.open(%Drawers{}, :tasks)
+
+    beneath = Drawers.offer(tasks, :output)
+    assert %Drawers{stack: [:tasks, :output], focused?: true} = beneath
+    assert {%Drawers{stack: [:output], focused?: true}, :output} = Drawers.close(beneath, :tasks)
+
+    covering = tasks |> Drawers.blur() |> Drawers.offer(:output)
+    assert %Drawers{stack: [:output, :tasks], focused?: false} = covering
   end
 
   defp base_state, do: %State{workspace: %SessionState{}}
