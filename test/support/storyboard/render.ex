@@ -265,12 +265,22 @@ defmodule Minga.Test.Storyboard.Render do
     Enum.each(targets, &capture!(transcripts, entry.id, source, [], &1))
   end
 
-  @doc "Writes the journey strips' transcripts and the manifest under `dir`."
+  @doc """
+  Writes the journey strips' transcripts and the manifest under `dir`.
+
+  A filtered run (`Registry.selection/0`) writes the manifest without journey strips, because a strip's frames cross scenarios the run did not select.
+  """
   @spec export_journeys!(Path.t()) :: :ok
   def export_journeys!(dir) do
     transcripts = Path.join(dir, "transcripts")
     File.mkdir_p!(transcripts)
-    journeys = Enum.map(Journeys.all(), &export_journey!(transcripts, &1))
+
+    journeys =
+      case Registry.selection() do
+        :all -> Enum.map(Journeys.all(), &export_journey!(transcripts, &1))
+        %MapSet{} -> []
+      end
+
     write_json!(Path.join(dir, "manifest.json"), manifest(journeys))
   end
 

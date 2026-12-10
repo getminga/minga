@@ -5,6 +5,8 @@ defmodule Minga.Storyboard.RenderTest do
   The text-grid tests drive each scenario at every terminal size in every theme. A theme changes colours, never the grid, so every theme must draw the same grid. What the grid shows is judged by the render comparison against main (`docs/design/storyboard.md`, "Renders and baselines"), not by a committed snapshot, so an intended change never needs a baseline commit.
 
   The export tests write the packet transcripts the Go TUI and the macOS frontend replay. When `renders.py render --check` runs the suite, the text-grid tests export the TUI transcripts from the sessions they already drove.
+
+  A filtered run (`scripts/check_storyboard --only PATTERN`, see `Registry.selection/0`) skips the tests of the scenarios it did not select and draws no journey strips.
   """
 
   use Minga.Test.EditorCase, async: true
@@ -28,6 +30,7 @@ defmodule Minga.Storyboard.RenderTest do
     @id id
     @size "#{cols}x#{rows}"
     @tag scenario: id
+    @tag skip: Registry.skip_unselected(id)
     test "#{id} draws the same text grid in every theme at #{cols}x#{rows}" do
       [first | _] = themes = Render.themes()
       target = Enum.find(Render.targets(), &(&1.frontend == :tui and &1.size == @size))
@@ -68,6 +71,7 @@ defmodule Minga.Storyboard.RenderTest do
     end
   end
 
+  @tag skip: Registry.skip_unselected("minga.review.buffer")
   test "the same review render target shows the new file on every replay" do
     target = Enum.find(Render.targets(), &(&1.frontend == :tui and &1.size == "120x40"))
 
@@ -86,6 +90,7 @@ defmodule Minga.Storyboard.RenderTest do
     assert replayed == first
   end
 
+  @tag skip: Registry.skip_unselected("minga.conversation")
   test "closing a conversation restores the full terminal grid" do
     target = Enum.find(Render.targets(), &(&1.frontend == :tui and &1.size == "80x24"))
     target = Map.put(target, :theme, :astrodark)
@@ -101,6 +106,7 @@ defmodule Minga.Storyboard.RenderTest do
 
   @tag scenario: "code.signature_help"
   @tag :storyboard_export
+  @tag skip: Registry.skip_unselected("code.signature_help")
   test "captures short docs, late-argument overflow, and focused signature details on both frontends" do
     for target <- Render.strip_targets() do
       session =
@@ -144,6 +150,7 @@ defmodule Minga.Storyboard.RenderTest do
 
   @tag scenario: "minga.question"
   @tag :storyboard_export
+  @tag skip: Registry.skip_unselected("minga.question")
   test "captures the full four-step question and its long typed answer" do
     entry =
       "minga.question"
@@ -256,6 +263,7 @@ defmodule Minga.Storyboard.RenderTest do
     @id id
     @tag :storyboard_export
     @tag scenario: id
+    @tag skip: Registry.skip_unselected(id)
     test "exports the transcripts of #{id} when MINGA_STORYBOARD_OUT is set" do
       with dir when is_binary(dir) <- System.get_env("MINGA_STORYBOARD_OUT") do
         shared_grid_capture? = @id in @built and not is_nil(grid_transcripts_dir())
@@ -285,24 +293,34 @@ defmodule Minga.Storyboard.RenderTest do
       :ok = Render.export_journeys!(dir)
       manifest = dir |> Path.join("manifest.json") |> File.read!() |> JSON.decode!()
       assert length(manifest["scenarios"]) == length(@designed)
-
-      review = Enum.find(manifest["journeys"], &(&1["name"] == "review and keep a change"))
-
-      {before, [confirm | _]} =
-        Enum.split_while(review["frames"], &(&1["scenario"] != "minga.review.keep_all.confirm"))
-
-      [review_rows, prompt_rows] =
-        for frame <- [List.last(before), confirm] do
-          Path.join([dir, "transcripts", frame["name"], "macos-catppuccin_frappe-1440.json"])
-          |> File.read!()
-          |> JSON.decode!()
-          |> Map.fetch!("grid_rows")
-        end
-
-      target = Enum.find(Render.strip_targets(), &(&1.frontend == :macos))
-      assert prompt_rows == get_in(target.chrome_grid, ["review_confirm+task_review", "rows"])
-      assert prompt_rows < review_rows
+      assert_journey_strips(dir, manifest, Registry.selection())
     end
+  end
+
+  # A filtered run draws no journey strips: they are not scenarios, and their frames cross many of them.
+  @spec assert_journey_strips(Path.t(), map(), :all | MapSet.t(String.t())) :: term()
+  defp assert_journey_strips(_dir, manifest, %MapSet{}), do: assert(manifest["journeys"] == [])
+
+  defp assert_journey_strips(dir, manifest, :all) do
+    review = Enum.find(manifest["journeys"], &(&1["name"] == "review and keep a change"))
+
+    # The confirm prompt and the review frame just before it.
+    frames =
+      review["frames"]
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.find(fn [_review, next] -> next["scenario"] == "minga.review.keep_all.confirm" end)
+
+    [review_rows, prompt_rows] =
+      for frame <- frames do
+        Path.join([dir, "transcripts", frame["name"], "macos-catppuccin_frappe-1440.json"])
+        |> File.read!()
+        |> JSON.decode!()
+        |> Map.fetch!("grid_rows")
+      end
+
+    target = Enum.find(Render.strip_targets(), &(&1.frontend == :macos))
+    assert prompt_rows == get_in(target.chrome_grid, ["review_confirm+task_review", "rows"])
+    assert prompt_rows < review_rows
   end
 
   # These grids only observe the settled prompt result. Paste the complete command or query
