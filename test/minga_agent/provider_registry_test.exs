@@ -171,9 +171,12 @@ defmodule MingaAgent.ProviderRegistryTest do
              ProviderRegistry.report_status(name, reporter2, {:ready, "after remove"})
   end
 
-  test "a provider that becomes unavailable is reported in Messages once per change", %{
-    registry: registry
-  } do
+  test "a provider that becomes unavailable is reported in Messages once per change" do
+    events = Module.concat(__MODULE__, "WarnEvents#{System.unique_integer([:positive])}")
+    registry = Module.concat(__MODULE__, "WarnReg#{System.unique_integer([:positive])}")
+    start_supervised!({Registry, keys: :duplicate, name: events})
+    start_supervised!({ProviderRegistry, name: registry, events: events})
+
     name = "Agy #{System.unique_integer([:positive])}"
     warning = "Agent provider #{name} (agy) is unavailable: Install the agy CLI."
 
@@ -201,6 +204,21 @@ defmodule MingaAgent.ProviderRegistryTest do
 
     refute report.({:ready, "signed in"}) =~ name
     assert report.(missing) =~ warning
+  end
+
+  test "a registry that publishes no events writes no Messages warning", %{registry: registry} do
+    name = "Quiet #{System.unique_integer([:positive])}"
+
+    assert {:ok, reporter} =
+             ProviderRegistry.register_with_reporter(registry, spec(id: "q", display_name: name))
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert :ok =
+                 ProviderRegistry.report_status(registry, reporter, {:unavailable, :gone, "Fix."})
+      end)
+
+    refute log =~ name
   end
 
   test "report_models stores dynamic models, broadcasts status change, and rejects invalid/stale inputs" do
