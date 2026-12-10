@@ -87,6 +87,38 @@ fn a_command_cut_at_every_length_is_refused() {
     }
 }
 
+/// The same cut as above, but with the length prefix rewritten to match, so the framing accepts the cut body and the decoder itself meets every truncation. A body that ends in a string or byte run that runs to the command's end may validly decode shorter; every other cut must fail.
+#[test]
+fn a_body_cut_at_every_length_reaches_the_decoder_and_is_refused() {
+    let mut reached = 0;
+    for (name, payload) in session_fixtures() {
+        let width = match SESSION_OPCODES.iter().find(|(op, _)| *op == payload[0]) {
+            Some((_, Framing::Len16)) => 2,
+            Some((_, Framing::Len32)) => 4,
+            _ => continue,
+        };
+        let body = &payload[1 + width..];
+        let mut k = 0;
+        while k < body.len() {
+            let mut cut = vec![payload[0]];
+            let mut index = 0;
+            while index < width {
+                cut.push((k >> (8 * (width - 1 - index))) as u8);
+                index += 1;
+            }
+            cut.extend_from_slice(&body[..k]);
+            match decode_command(&cut, 0) {
+                Ok(_) if is_rest_string(payload[0]) => {}
+                Ok(_) => panic!("{name} with its body cut to {k} of {} decoded", body.len()),
+                Err(e) => assert_ne!(e.kind, ErrorKind::NotDecodedYet, "{name} at {k}"),
+            }
+            reached += 1;
+            k += 1;
+        }
+    }
+    assert!(reached > 1000, "only {reached} cuts reached a decoder");
+}
+
 /// A length-prefixed command whose prefix covers one byte more than its fields is refused.
 #[test]
 fn a_framed_command_with_a_byte_after_its_fields_is_refused() {
