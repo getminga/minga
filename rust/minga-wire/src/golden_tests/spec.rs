@@ -3,9 +3,10 @@
 //! The expected values follow one format, described in `test/support/protocol_golden/wire.ex`: records are objects keyed by the protocol's field names in Go PascalCase, every integer (enums and flag bytes included) is a JSON number, a float is a number with a fraction or exponent, a string is a JSON string or `{"base64": ...}` when its bytes are not UTF-8, a fixed byte array is `{"base64": ...}`, and a sectioned body is an object keyed by section name.
 
 use super::{NOT_DECODED_YET, NOT_ENCODED_YET, encode_outbound, hand_golden};
+use crate::framing::Framing;
 use crate::generated::command::decode_command;
 use crate::generated::golden::{GoldenValue, golden_decode, golden_roundtrip};
-use crate::generated::opcodes::HAND_WRITTEN;
+use crate::generated::opcodes::{HAND_WRITTEN, framing_of};
 use crate::split_commands;
 use crate::test_support::{Json, base64_decode, parse_json, repo_root};
 
@@ -201,7 +202,7 @@ fn every_outbound_fixture_encodes_to_the_bytes_the_beam_reads() {
     );
 }
 
-/// Each inbound fixture is one whole command of its opcode, which the crate already splits, so a fixture that the framing misreads fails now rather than in a decoder's ticket.
+/// Each inbound fixture is one whole command of its opcode, which the crate already splits, so a fixture that the framing misreads fails now rather than in a decoder's ticket. A custom-framed fixture in `NOT_DECODED_YET` may still split wrongly: its end is found by its decoder, so the crate cannot split it until that decoder reads the whole command. Every other listed fixture has framing the crate reads without decoding, so it must split.
 #[test]
 fn every_inbound_fixture_is_one_command_of_its_opcode() {
     let mut problems = Vec::new();
@@ -219,6 +220,8 @@ fn every_inbound_fixture_is_one_command_of_its_opcode() {
                 if spans.len() == 1
                     && spans[0].opcode == opcode
                     && spans[0].end == payload.len() => {}
+            _ if NOT_DECODED_YET.contains(&name.as_str())
+                && framing_of(opcode) == Some(Framing::Custom) => {}
             other => problems.push(format!("{name}: split as {other:?}")),
         }
     }
