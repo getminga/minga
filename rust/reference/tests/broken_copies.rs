@@ -10,18 +10,20 @@ use minga_reference::harness::{
     DEFAULT_FRAMES, DEFAULT_SEEDS, Divergence, FrameModel, check_generated,
 };
 use minga_reference::reference::{Decision, Pairing, decide, decide_with, theme_colors};
-use minga_reference::state::{Committed, Identity};
+use minga_reference::state::{Committed, Conversation, Identity};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 
 /// What the reference does with a frame, written out so that each copy below can change one line of it.
+///
+/// These copies hold no agent conversation and are judged against an empty one, which changes nothing here: the frames `check_generated` and the bug tests make carry no conversation command. The copies that get the conversation wrong are in `tests/conversation_broken_copies.rs`.
 fn apply_correctly(committed: &mut Committed, frame: &Frame) -> Option<Status> {
     let last_applied = committed.last_applied_frame_seq();
-    match decide(committed, frame) {
+    match decide(committed, &Conversation::default(), frame) {
         Decision::Drop => None,
         Decision::Reject(reason) => Some(Status::rejected(frame, last_applied, reason)),
         Decision::RefMiss { window_id } => Some(Status::ref_miss(frame, last_applied, window_id)),
-        Decision::Publish(state) => {
+        Decision::Publish(state, _) => {
             *committed = state;
             Some(Status::applied(frame))
         }
@@ -326,8 +328,11 @@ impl FrameModel for RejectsKeyframesForever {
 
     fn apply(&mut self, frame: &Frame) -> Option<Status> {
         let last_applied = self.committed.last_applied_frame_seq();
-        let correct = decide(&self.committed, frame);
-        if self.waiting_for_base && frame.is_keyframe() && matches!(correct, Decision::Publish(_)) {
+        let correct = decide(&self.committed, &Conversation::default(), frame);
+        if self.waiting_for_base
+            && frame.is_keyframe()
+            && matches!(correct, Decision::Publish(_, _))
+        {
             return Some(Status::rejected(
                 frame,
                 last_applied,
@@ -434,13 +439,13 @@ impl FrameModel for SkipsSemanticsPairing {
 
     fn apply(&mut self, frame: &Frame) -> Option<Status> {
         let last_applied = self.0.last_applied_frame_seq();
-        match decide_with(&self.0, frame, Pairing::Skipped) {
+        match decide_with(&self.0, &Conversation::default(), frame, Pairing::Skipped) {
             Decision::Drop => None,
             Decision::Reject(reason) => Some(Status::rejected(frame, last_applied, reason)),
             Decision::RefMiss { window_id } => {
                 Some(Status::ref_miss(frame, last_applied, window_id))
             }
-            Decision::Publish(state) => {
+            Decision::Publish(state, _) => {
                 self.0 = state;
                 Some(Status::applied(frame))
             }
