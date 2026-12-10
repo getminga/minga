@@ -287,24 +287,48 @@ defmodule Minga.Storyboard.RenderTest do
     end
   end
 
-  @tag :storyboard_export
-  test "exports the journey strips and the manifest when MINGA_STORYBOARD_OUT is set" do
-    with dir when is_binary(dir) <- System.get_env("MINGA_STORYBOARD_OUT") do
-      :ok = Render.export_journeys!(dir)
-      manifest = dir |> Path.join("manifest.json") |> File.read!() |> JSON.decode!()
-      assert length(manifest["scenarios"]) == length(@designed)
-      assert_journey_strips(dir, manifest, Registry.selection())
+  # One test per journey strip, so each stays short and they run side by side. A filtered run draws no journey strips:
+  # they are not scenarios, and their frames cross many of them.
+  for name <- Render.journey_names() do
+    @journey name
+    @tag :storyboard_export
+    @tag skip: Registry.selection() != :all && "a filtered Storyboard run draws no journey strips"
+    test "exports the strip of the #{name} journey when MINGA_STORYBOARD_OUT is set" do
+      with dir when is_binary(dir) <- System.get_env("MINGA_STORYBOARD_OUT") do
+        journey = Render.export_journey!(dir, @journey)
+
+        for frame <- journey["frames"] do
+          files = File.ls!(Path.join([dir, "transcripts", frame["name"]]))
+          assert length(files) == length(Render.strip_targets())
+        end
+
+        if @journey == "review and keep a change", do: assert_review_confirm_rows(dir, journey)
+      end
     end
   end
 
-  # A filtered run draws no journey strips: they are not scenarios, and their frames cross many of them.
-  @spec assert_journey_strips(Path.t(), map(), :all | MapSet.t(String.t())) :: term()
-  defp assert_journey_strips(_dir, manifest, %MapSet{}), do: assert(manifest["journeys"] == [])
+  # The manifest lists every journey's frames without drawing them again; the strip tests above write their transcripts.
+  @tag :storyboard_export
+  test "exports the manifest when MINGA_STORYBOARD_OUT is set" do
+    with dir when is_binary(dir) <- System.get_env("MINGA_STORYBOARD_OUT") do
+      :ok = Render.export_manifest!(dir)
+      manifest = dir |> Path.join("manifest.json") |> File.read!() |> JSON.decode!()
+      assert length(manifest["scenarios"]) == length(@designed)
+      assert_manifest_journeys(manifest, Registry.selection())
+    end
+  end
 
-  defp assert_journey_strips(dir, manifest, :all) do
-    review = Enum.find(manifest["journeys"], &(&1["name"] == "review and keep a change"))
+  @spec assert_manifest_journeys(map(), :all | MapSet.t(String.t())) :: term()
+  defp assert_manifest_journeys(manifest, %MapSet{}), do: assert(manifest["journeys"] == [])
 
-    # The confirm prompt and the review frame just before it.
+  defp assert_manifest_journeys(manifest, :all) do
+    assert Enum.map(manifest["journeys"], & &1["name"]) == Render.journey_names()
+    assert Enum.all?(manifest["journeys"], &(&1["frames"] != [] or &1["outcome"] == "pending"))
+  end
+
+  # The confirm prompt is shorter than the review frame just before it, as the macOS grid reports.
+  @spec assert_review_confirm_rows(Path.t(), map()) :: term()
+  defp assert_review_confirm_rows(dir, review) do
     frames =
       review["frames"]
       |> Enum.chunk_every(2, 1, :discard)
