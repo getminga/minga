@@ -348,7 +348,8 @@ defmodule Mix.Tasks.Dialyzer.Incremental do
         stale? = stale_lock?(lock_path, contents)
 
         # Read again just before removing: if another run replaced the lock since our first read, it is live and stays.
-        stale? and File.read(lock_path) == {:ok, contents} and File.rm(lock_path) == :ok
+        # A lock that vanished meanwhile was released normally, so retrying the open is the right move.
+        stale? and remove_if_unchanged(lock_path, contents)
 
       # The lock disappeared between the failed open and this read, so retry the open.
       {:error, :enoent} ->
@@ -366,9 +367,22 @@ defmodule Mix.Tasks.Dialyzer.Incremental do
     end
   end
 
-  # `kill -0` sends no signal. Exit status 0 means the PID exists; "Operation not permitted" also means it exists, owned by another user.
+  defp remove_if_unchanged(lock_path, contents) do
+    case File.read(lock_path) do
+      {:ok, ^contents} -> File.rm(lock_path) == :ok
+      {:ok, _other_owner} -> false
+      {:error, :enoent} -> true
+      {:error, _reason} -> false
+    end
+  end
+
+  # `kill -0` sends no signal. Exit status 0 means the PID exists. "Operation not permitted" also means it exists, owned by another user.
+  # LC_ALL=C keeps that message in English so the check works under any locale.
   defp process_alive?(pid) do
-    case System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true) do
+    case System.cmd("kill", ["-0", Integer.to_string(pid)],
+           stderr_to_stdout: true,
+           env: [{"LC_ALL", "C"}]
+         ) do
       {_output, 0} -> true
       {output, _status} -> String.contains?(output, "Operation not permitted")
     end
@@ -377,6 +391,8 @@ defmodule Mix.Tasks.Dialyzer.Incremental do
   defp lock_older_than?(lock_path, seconds) do
     case File.stat(lock_path, time: :posix) do
       {:ok, %File.Stat{mtime: mtime}} -> System.os_time(:second) - mtime > seconds
+      # Released between the read and the stat: report stale so the caller retries the open.
+      {:error, :enoent} -> true
       {:error, _reason} -> false
     end
   end
