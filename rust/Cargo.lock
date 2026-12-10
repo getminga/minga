@@ -456,6 +456,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "minga-reference"
+version = "0.0.0"
+dependencies = [
+ "minga-wire",
+]
+
+[[package]]
 name = "minga-wire"
 version = "0.0.0"
 

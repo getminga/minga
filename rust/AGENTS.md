@@ -31,7 +31,7 @@ Nothing in this build waits on a person. The order of authority is: the design d
 
 ## Layout and conventions
 
-- `rust/` is one Cargo workspace with three crates. `minga-wire` holds protocol types and has no dependencies. `minga-model` holds frontend-neutral state, depends only on `minga-wire` and `imbl`, and never on GTK, so a terminal frontend can reuse it. `minga-gtk` is the app.
+- `rust/` is one Cargo workspace with three crates. `minga-wire` holds protocol types and has no dependencies. `minga-model` holds frontend-neutral state, depends only on `minga-wire` and `imbl`, and never on GTK, so a terminal frontend can reuse it. `minga-gtk` is the app. The workspace also builds `rust/reference` (`minga-reference`), which is a spec and not one of the three: the reference model and test harness that `minga-model` is checked against (`rust/reference/README.md`). It depends only on `minga-wire`, and `minga-model` takes it as a dev-dependency.
 - A pinned toolchain (`rust/rust-toolchain.toml`, the same `RUST_TOOLCHAIN` as `rust/proofs/tools.env`), exact `=x.y.z` dependency pins, and `--locked` on every cargo command. A crate pins its own dependencies in its own `Cargo.toml`, so adding one never edits the workspace `Cargo.toml`; only `Cargo.lock` changes with it.
 - Lints come from `[workspace.lints]`, which every crate opts into with `[lints] workspace = true`. The workspace denies `unsafe_code` so the GTK crate can allow the few blocks subclassing needs; `minga-wire` and `minga-model` forbid it in their `lib.rs`, and `minga-wire/clippy.toml` disallows `Rc`, `Arc`, `Cell` and `RefCell`.
 - Write the two pure crates so they can be proven: safe Rust only, no interior mutability, simple loops, and as few dependencies as possible.
