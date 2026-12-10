@@ -327,8 +327,8 @@ func decodeStatusAgent(section []byte) *StatusAgent {
 	return &StatusAgent{MessageCount: u32(section, offset)}
 }
 
-// modelineFormat is the modeline section format this decoder reads: format 3 adds each segment's drop rank, flags, state, compact text, key and label.
-const modelineFormat = 3
+// modelineFormat is the modeline section format this decoder reads: format 3 adds each segment's drop rank, flags, state, compact text, key and label; format 4 appends its icon name and detail text.
+const modelineFormat = 4
 
 func decodeStatusSegments(section []byte) ([]StatusSegment, []StatusSegment) {
 	if len(section) < 5 || section[0] != modelineFormat {
@@ -380,7 +380,13 @@ func decodeStatusSegment(section []byte, offset int) (StatusSegment, int, bool) 
 	if segment.Key, offset, ok = readString8(section, offset); !ok {
 		return StatusSegment{}, offset, false
 	}
-	segment.Label, offset, ok = readString16(section, offset)
+	if segment.Label, offset, ok = readString16(section, offset); !ok {
+		return StatusSegment{}, offset, false
+	}
+	if segment.Icon, offset, ok = readString8(section, offset); !ok {
+		return StatusSegment{}, offset, false
+	}
+	segment.Detail, offset, ok = readString16(section, offset)
 	return segment, offset, ok
 }
 

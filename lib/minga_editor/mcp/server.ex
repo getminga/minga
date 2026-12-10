@@ -29,6 +29,7 @@ defmodule MingaEditor.MCP.Server do
             endpoint: nil,
             acceptor: nil,
             revoked_flag: nil,
+            clients: %{},
             status: :starting
 
   @type status :: :starting | :active | :stopped | :failed
@@ -48,6 +49,7 @@ defmodule MingaEditor.MCP.Server do
           endpoint: LocalEndpoint.t() | nil,
           acceptor: pid() | nil,
           revoked_flag: :atomics.atomics_ref() | nil,
+          clients: %{optional(reference()) => pid()},
           status: status()
         }
 
@@ -183,6 +185,21 @@ defmodule MingaEditor.MCP.Server do
     {:stop, {:shutdown, {:editor_down, reason}}, next_state}
   end
 
+  # An authenticated connection: the server counts it until its process ends.
+  # It tells the editor the count for the modeline.
+  def handle_info({:mcp_client_connected, pid}, %__MODULE__{status: :active} = state)
+      when is_pid(pid) do
+    clients = Map.put(state.clients, Process.monitor(pid), pid)
+    {:noreply, notify_client_count(%{state | clients: clients})}
+  end
+
+  def handle_info({:mcp_client_connected, _pid}, state), do: {:noreply, state}
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %__MODULE__{clients: clients} = state)
+      when is_map_key(clients, ref) do
+    {:noreply, notify_client_count(%{state | clients: Map.delete(clients, ref)})}
+  end
+
   def handle_info({:EXIT, acceptor, _reason}, %__MODULE__{acceptor: acceptor} = state) do
     {:noreply, %{state | acceptor: nil}}
   end
@@ -254,6 +271,7 @@ defmodule MingaEditor.MCP.Server do
       revoked_flag = :atomics.new(1, signed: false)
 
       conn_ctx = %{
+        server: self(),
         identity: identity,
         editor: state.editor,
         revoked_flag: revoked_flag,
@@ -398,9 +416,18 @@ defmodule MingaEditor.MCP.Server do
     end
 
     terminate_active_tasks(state.task_supervisor)
+    Enum.each(Map.keys(state.clients), &Process.demonitor(&1, [:flush]))
 
-    %{state | endpoint: nil, acceptor: nil, identity: nil}
+    %{state | endpoint: nil, acceptor: nil, identity: nil, clients: %{}}
   end
+
+  @spec notify_client_count(t()) :: t()
+  defp notify_client_count(%__MODULE__{editor: editor} = state) when is_pid(editor) do
+    send(editor, {:mcp_clients, self(), map_size(state.clients)})
+    state
+  end
+
+  defp notify_client_count(state), do: state
 
   @spec terminate_active_tasks(pid() | atom() | nil) :: :ok
   defp terminate_active_tasks(nil), do: :ok

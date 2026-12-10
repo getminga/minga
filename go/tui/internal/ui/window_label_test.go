@@ -448,6 +448,7 @@ func TestWindowFileIdentityRetainsOnDeltaOmissionAndClearsOnReplacement(t *testi
 func TestModelineKeepsQualifiedFileAndCommandWithoutTerminalTitle(t *testing.T) {
 	status := boardModeline()
 	status.Left[2].Text = "config.exs  api/config ●"
+	status.Left[2].Detail, status.Left[2].HasCompact = "", false
 	model := applyTo(t, New(48, 24, nil), beginFrame(1, 0), testThemeCommand(), protocol.Command{
 		Kind:   protocol.CommandChrome,
 		Chrome: protocol.ChromePayload{Opcode: generated.OPGuiStatusBar, Status: status},

@@ -472,6 +472,8 @@ type ModelineSegment struct {
 	Compact string
 	Key     string
 	Label   string
+	Icon    string
+	Detail  string
 }
 
 type ThemeColor struct {

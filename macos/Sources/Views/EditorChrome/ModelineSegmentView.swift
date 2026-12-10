@@ -94,27 +94,47 @@ public enum ModelineFit {
 }
 
 /// Text and mark widths of modeline segments, measured with the fonts `ModelineSegmentView` draws them in.
+///
+/// The modeline sets the item that names where you are (the file name, and needs-you) in the `emphasis` step, 13 pt semibold, and everything else, including the file's folder, in the `body` step, 12 pt (docs/design/anatomy.md, "Modeline segments").
 public enum ModelineMetrics {
-    /// The width of one segment as `ModelineSegmentView` draws it, in its full or compact form.
+    /// The step of the modeline's primary text: the file name and needs-you.
+    public static let primaryStep: Typography.Step = .emphasis
+    /// The step of every other modeline word: other items, the folder, the echo text and controls.
+    public static let detailStep: Typography.Step = .body
+
+    /// True for the items set as primary text.
+    public static func isPrimary(_ segment: Wire.StatusBarSegment) -> Bool {
+        segment.kind == "filename" || segment.kind == "needs_you"
+    }
+
+    /// The step a segment's words are set in, and whether they are semibold.
+    static func face(_ segment: Wire.StatusBarSegment) -> (step: Typography.Step, semibold: Bool) {
+        if isPrimary(segment) { return (primaryStep, true) }
+        return (detailStep, segment.isBold)
+    }
+
+    /// The width of one segment as `ModelineSegmentView` draws it, in its full or compact form: its mark or icon, its words, and its detail.
     public static func width(_ segment: Wire.StatusBarSegment, compact: Bool) -> CGFloat {
         if segment.kind == "mode" {
             return textWidth(segment.text, weight: .semibold) + 2 * Spacing.sm
         }
         let words = compact ? (segment.compact ?? "") : segment.text
-        let mark = ModelineSegmentView.hasMark(segment) ? ModelineSegmentView.markSize + (words.isEmpty ? 0 : Spacing.xs) : 0
-        return mark + textWidth(words, weight: segment.isBold ? .semibold : .regular)
+        let (step, semibold) = face(segment)
+        let mark = ModelineSegmentView.hasMark(segment) ? ModelineSegmentView.markSize + (words.isEmpty ? 0 : Spacing.sm) : 0
+        let detail = compact || segment.detail.isEmpty ? 0 : Spacing.sm + textWidth(segment.detail)
+        return mark + textWidth(words, step: step, weight: semibold ? .semibold : .regular) + detail
     }
 
-    /// The width of `text` set in the modeline's `small` step.
-    public static func textWidth(_ text: String, weight: NSFont.Weight = .regular, monospaced: Bool = false) -> CGFloat {
+    /// The width of `text` set in `step`, by default the modeline's detail step.
+    public static func textWidth(_ text: String, step: Typography.Step = detailStep, weight: NSFont.Weight = .regular, monospaced: Bool = false) -> CGFloat {
         guard !text.isEmpty else { return 0 }
-        let size = Typography.Step.small.rawValue
+        let size = step.rawValue
         let font = monospaced ? NSFont.monospacedSystemFont(ofSize: size, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
         return ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 }
 
-/// One modeline segment: the mode pill, a state's mark and words, an error or warning count with its mark, or plain words.
+/// One modeline segment: the mode pill, or an icon (a state's mark, or the picture for the BEAM's icon name) before the words and the dimmer detail.
 ///
 /// A segment with a command is a button that runs it, the same command its key runs. The tooltip names what the segment means and its key ("1 task needs you · SPC a a"); VoiceOver reads the meaning as the label and the key as the hint.
 struct ModelineSegmentView: View {
@@ -126,12 +146,37 @@ struct ModelineSegmentView: View {
 
     @Environment(\.themeColors) private var theme
 
-    /// The side of a state, error or warning mark.
-    static let markSize: CGFloat = Typography.Step.micro.rawValue
+    /// The side of the box a state mark or icon sits in.
+    static let markSize: CGFloat = Typography.Step.body.rawValue
 
-    /// True when the segment draws a mark before its words.
+    /// The side of a state's mark inside that box.
+    static let stateMarkSize: CGFloat = Typography.Step.caption.rawValue
+
+    /// True when the segment draws a mark or an icon before its words.
     static func hasMark(_ segment: Wire.StatusBarSegment) -> Bool {
-        segment.state != nil || segment.kind == "errors" || segment.kind == "warnings"
+        segment.state != nil || symbol(for: segment.icon) != nil
+    }
+
+    /// The SF Symbol for each icon name the BEAM sends (docs/GUI_PROTOCOL.md, `ModelineSegments`); nil for none or a name this build does not know.
+    static func symbol(for icon: String) -> String? {
+        switch icon {
+        case "file": return "doc"
+        case "minga": return "sparkles"
+        case "minga_edit": return "pencil.line"
+        case "branch": return "arrow.triangle.branch"
+        case "error": return "xmark.circle.fill"
+        case "warning": return "exclamationmark.triangle.fill"
+        case "problem": return "exclamationmark.octagon.fill"
+        case "filetype": return "chevron.left.forwardslash.chevron.right"
+        case "mcp": return "powerplug"
+        case "background_agents": return "square.stack"
+        case "plan_limit": return "gauge.with.dots.needle.67percent"
+        case "scroll": return "arrow.up.and.down.text.horizontal"
+        case "indent": return "increase.indent"
+        case "merge_conflict": return "arrow.triangle.merge"
+        case "results": return "list.bullet"
+        default: return nil
+        }
     }
 
     var body: some View {
@@ -158,15 +203,24 @@ struct ModelineSegmentView: View {
             if segment.kind == "mode" {
                 modePill
             } else {
-                HStack(spacing: Spacing.xs) {
+                let (step, semibold) = ModelineMetrics.face(segment)
+                HStack(spacing: Spacing.sm) {
                     mark
                     if !words.isEmpty {
                         Text(words)
-                            .font(Typography.font(.small, weight: segment.isBold ? .semibold : .regular))
+                            .font(Typography.font(step, weight: semibold ? .semibold : .regular))
                             .foregroundStyle(foreground)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if !compact && !segment.detail.isEmpty {
+                        Text(segment.detail)
+                            .font(Typography.font(ModelineMetrics.detailStep))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .anatomyPart("modeline.detail", text: segment.detail, font: ModelineMetrics.detailStep)
                     }
                 }
             }
@@ -179,9 +233,9 @@ struct ModelineSegmentView: View {
     private var modePill: some View {
         let (bg, fg) = modeColors
         return Text(segment.text)
-            .font(Typography.font(.small, weight: .semibold))
+            .font(Typography.font(ModelineMetrics.detailStep, weight: .semibold))
             .foregroundStyle(fg)
-            .anatomyPart("modeline.modeText", text: segment.text, font: .small)
+            .anatomyPart("modeline.modeText", text: segment.text, font: ModelineMetrics.detailStep)
             .lineLimit(1)
             .truncationMode(.middle)
             .padding(.horizontal, Spacing.sm)
@@ -194,17 +248,24 @@ struct ModelineSegmentView: View {
     private var mark: some View {
         if let state = segment.state {
             StateMark(state: state)
+                .frame(width: Self.stateMarkSize, height: Self.stateMarkSize)
                 .frame(width: Self.markSize, height: Self.markSize)
-        } else if segment.kind == "errors" {
-            Image(systemName: "xmark.circle.fill")
-                .font(Typography.font(.micro))
+        } else if let symbol = Self.symbol(for: segment.icon) {
+            Image(systemName: symbol)
+                .font(Typography.font(.caption, weight: .medium))
                 .frame(width: Self.markSize, height: Self.markSize)
-                .foregroundStyle(theme.roleColor(.failure))
-        } else if segment.kind == "warnings" {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(Typography.font(.micro))
-                .frame(width: Self.markSize, height: Self.markSize)
-                .foregroundStyle(theme.roleColor(.warning))
+                .foregroundStyle(iconColor)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// Error and warning icons take their role; problems and Minga's edits take the segment's own colour; every other icon is muted, so the words lead.
+    private var iconColor: Color {
+        switch segment.icon {
+        case "error": return theme.roleColor(.failure)
+        case "warning": return theme.roleColor(.warning)
+        case "problem", "minga_edit", "plan_limit": return foreground
+        default: return theme.roleColor(.textMuted)
         }
     }
 

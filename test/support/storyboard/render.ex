@@ -240,7 +240,14 @@ defmodule Minga.Test.Storyboard.Render do
   @spec export!(Path.t()) :: :ok
   def export!(dir) do
     Enum.each(exported_scenarios(), &export_scenario!(dir, &1, targets(&1.id)))
-    export_journeys!(dir)
+
+    journeys =
+      case Registry.selection() do
+        :all -> Enum.map(journey_names(), &export_journey!(dir, &1))
+        %MapSet{} -> []
+      end
+
+    write_manifest!(dir, journeys)
   end
 
   @doc "The designed editor scenes and frontend replays the export renders."
@@ -265,22 +272,47 @@ defmodule Minga.Test.Storyboard.Render do
     Enum.each(targets, &capture!(transcripts, entry.id, source, [], &1))
   end
 
+  @doc "The names of the journeys drawn as strips, in their order in the manifest."
+  @spec journey_names() :: [String.t()]
+  def journey_names, do: Enum.map(Journeys.all(), & &1.name)
+
   @doc """
-  Writes the journey strips' transcripts and the manifest under `dir`.
+  Writes the manifest under `dir`, with each journey's strip frames but not their transcripts (`export_journey!/2` writes those).
 
-  A filtered run (`Registry.selection/0`) writes the manifest without journey strips, because a strip's frames cross scenarios the run did not select.
+  A filtered run (`Registry.selection/0`) lists no journeys, because a strip's frames cross scenarios the run did not select.
   """
-  @spec export_journeys!(Path.t()) :: :ok
-  def export_journeys!(dir) do
-    transcripts = Path.join(dir, "transcripts")
-    File.mkdir_p!(transcripts)
-
+  @spec export_manifest!(Path.t()) :: :ok
+  def export_manifest!(dir) do
     journeys =
       case Registry.selection() do
-        :all -> Enum.map(Journeys.all(), &export_journey!(transcripts, &1))
+        :all -> Enum.map(Journeys.all(), fn journey -> journey |> journey_strip() |> elem(0) end)
         %MapSet{} -> []
       end
 
+    write_manifest!(dir, journeys)
+  end
+
+  @doc "Writes the strip transcripts of the journey named `name` under `dir/transcripts/` and returns its manifest entry."
+  @spec export_journey!(Path.t(), String.t()) :: map()
+  def export_journey!(dir, name) when is_binary(name) do
+    journey =
+      Enum.find(Journeys.all(), &(&1.name == name)) ||
+        raise ArgumentError, "no journey named #{inspect(name)}"
+
+    transcripts = Path.join(dir, "transcripts")
+    {entry, captures} = journey_strip(journey)
+    start = Journeys.start_entry(journey)
+
+    for {frame, keys} <- captures,
+        target <- strip_targets(),
+        do: capture!(transcripts, frame, start, keys, target)
+
+    entry
+  end
+
+  @spec write_manifest!(Path.t(), [map()]) :: :ok
+  defp write_manifest!(dir, journeys) do
+    File.mkdir_p!(dir)
     write_json!(Path.join(dir, "manifest.json"), manifest(journeys))
   end
 
@@ -471,26 +503,23 @@ defmodule Minga.Test.Storyboard.Render do
   defp prompt_fit_json(nil), do: nil
 
   # A strip frame is drawn by driving a fresh session to the journey's start and replaying the steps up to it.
-  @spec export_journey!(Path.t(), Journeys.t()) :: map()
-  defp export_journey!(transcripts, journey) do
+  # A journey's manifest entry, and the name and keys of each strip frame to capture. Drives the journey but captures nothing.
+  @spec journey_strip(Journeys.t()) :: {map(), [{String.t(), [String.t()]}]}
+  defp journey_strip(journey) do
     slug = slug(journey.name)
     {outcome, frames} = journey_outcome(Journeys.run(journey))
-    entry = Journeys.start_entry(journey)
 
-    strip =
+    {strip, captures} =
       frames
       |> Enum.with_index()
       |> Enum.map(fn {frame, index} ->
         name = "journey.#{slug}.#{index}"
         keys = journey.steps |> Enum.take(index) |> Enum.map(&(&1.press || &1.key))
-
-        for target <- strip_targets(),
-            do: capture!(transcripts, name, entry, keys, target)
-
-        %{"name" => name, "scenario" => frame.scenario, "keys" => frame.keys}
+        {%{"name" => name, "scenario" => frame.scenario, "keys" => frame.keys}, {name, keys}}
       end)
+      |> Enum.unzip()
 
-    Map.merge(%{"name" => journey.name, "slug" => slug, "frames" => strip}, outcome)
+    {Map.merge(%{"name" => journey.name, "slug" => slug, "frames" => strip}, outcome), captures}
   end
 
   @spec journey_outcome(Journeys.outcome()) :: {map(), [Journeys.frame()]}

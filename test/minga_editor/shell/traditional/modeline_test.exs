@@ -88,7 +88,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
 
     test "segments carry words without padding; the frontends own the gaps" do
       assert segment_text(segments(@full_data)) ==
-               "NORMAL Needs you retry.ex ● change 1/2 main +11 Minga working 2/3 1 2 Elixir 240:31"
+               "NORMAL Needs you retry.ex ● Minga's edit 1 of 2 main Minga working 2/3 1 2 Elixir Ln 240, Col 31"
     end
 
     test "the filetype is plain modeline text, not the success green that means done" do
@@ -297,7 +297,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
              ]
 
       assert segment(native, :filename).text == "chrome_state.ex"
-      assert segment(native, :change).text == "change 1/2"
+      assert segment(native, :change).text == "Minga's edit 1 of 2"
       assert segment(native, :change).target == nil
     end
 
@@ -306,7 +306,9 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       assert segment(data, :minga).text == "Minga working 42 tok"
 
       alone = Map.merge(@base_data, %{agent_status: :idle, agent_status_command: "42 tok"})
-      assert %Segment{text: "42 tok", state: nil, compact: nil} = segment(alone, :minga)
+
+      assert %Segment{text: "42 tok", state: nil, compact: nil, icon: :minga} =
+               segment(alone, :minga)
     end
 
     test "configs that still list :agent get the Minga segment" do
@@ -338,19 +340,51 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       assert segment(@base_data, :filename).text == "test.ex"
     end
 
-    test "change position reads change n/m in the Minga role colour" do
+    test "the file shows its name first and its folder after it as detail" do
+      data = Map.merge(@full_data, %{file_basename: "server.ex", file_folder: "lib/minga/mcp"})
+      file = segment(data, :filename)
+
+      assert {file.text, file.detail, file.icon} == {"server.ex ●", "lib/minga/mcp", :file}
+      # Narrowing drops the folder first.
+      assert file.compact == "server.ex ●"
+      assert file.label == "lib/minga/mcp/server.ex, unsaved"
+
+      assert %{detail: nil, compact: nil} = segment(Map.put(data, :file_folder, ""), :filename)
+    end
+
+    test "every item but the mode badge and the position names an icon" do
+      icons = Map.new(segments(@full_data), &{&1.id, &1.icon || &1.state})
+
+      assert %{
+               mode: nil,
+               position: nil,
+               needs_you: :needs_you,
+               filename: :file,
+               change: :minga_edit,
+               git: :branch,
+               minga: :working,
+               errors: :error,
+               warnings: :warning,
+               filetype: :filetype
+             } = icons
+    end
+
+    test "change position reads Minga's edit n of m in the Minga role colour" do
       change = segment(@full_data, :change)
-      assert change.text == "change 1/2"
+      assert change.text == "Minga's edit 1 of 2"
+      # The terminal draws no icon, so the compact form keeps a word.
+      assert change.compact == "edit 1 of 2"
       assert change.fg == Theme.role_color(@theme, :minga)
       refute :change in ids(@base_data)
     end
 
-    test "git reads branch and changed-line count, and says when status is partial" do
-      assert segment(@full_data, :git).text == "main +11"
+    test "git reads the branch without a bare count, which its label spells out" do
+      assert segment(@full_data, :git).text == "main"
+      assert segment(@full_data, :git).label == "Branch main, 11 changed lines"
       assert segment(%{@full_data | git_diff_summary: {0, 0, 0}}, :git).text == "main"
 
       degraded = segment(Map.put(@full_data, :git_degraded, true), :git)
-      assert degraded.text == "main +11 (partial)"
+      assert degraded.text == "main · status incomplete"
       assert degraded.label =~ "status incomplete"
       refute :git in ids(Map.put(@base_data, :git_branch, ""))
     end
@@ -405,15 +439,52 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       assert restarting.drop > 0
     end
 
-    test "filetype reads its language name without an icon" do
+    test "filetype reads its language name after the filetype icon" do
       assert segment(@base_data, :filetype).text == "Elixir"
+      assert segment(@base_data, :filetype).icon == :filetype
       assert segment(@base_data, :filetype).target == :filetype_menu
     end
 
-    test "position is always line:col, in Visual mode too" do
+    test "position always reads Ln and Col, in Visual mode too" do
       data = Map.merge(@full_data, %{mode: :visual, selection_info: {:chars, 42}})
-      assert segment(data, :position).text == "240:31"
+      assert segment(data, :position).text == "Ln 240, Col 31"
       assert segment(data, :position).label == "Line 240, column 31"
+    end
+  end
+
+  describe "MCP" do
+    test "reads MCP on with its client count, and keeps MCP on when the window narrows" do
+      on = Map.put(@base_data, :mcp_mode, :read_only)
+
+      for {clients, text} <- [
+            {0, "MCP on · no clients"},
+            {1, "MCP on · 1 client"},
+            {2, "MCP on · 2 clients"}
+          ] do
+        mcp = segment(Map.put(on, :mcp_clients, clients), :mcp)
+        assert {mcp.text, mcp.compact, mcp.icon} == {text, "MCP on", :mcp}
+      end
+
+      assert segment(on, :mcp).text == "MCP on · no clients"
+      assert segment(Map.put(on, :mcp_mode, :sessions), :mcp).label =~ "agent sessions"
+    end
+
+    test "draws once, on the left, for a config that still lists it there" do
+      with_options(fn options ->
+        Options.set(options, :modeline_left_segments, [:mode, :filename, :mcp])
+        Options.set(options, :modeline_right_segments, [:mcp, :filetype, :position])
+
+        %{left: left, right: right} =
+          Modeline.gui_segments(Map.put(@base_data, :mcp_mode, :read_only), @theme)
+
+        assert Enum.count(left ++ right, &(&1.id == :mcp)) == 1
+        assert :mcp in Enum.map(left, & &1.id)
+      end)
+    end
+
+    test "is absent while the server is off" do
+      refute :mcp in ids(@base_data)
+      refute :mcp in ids(Map.merge(@base_data, %{mcp_mode: nil, mcp_clients: 3}))
     end
   end
 
@@ -503,8 +574,18 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       end)
     end
 
+    test "ends the left side even though the default config puts :mcp on the right" do
+      %{left: left, right: right} =
+        @base_data
+        |> Map.merge(%{mcp_mode: :read_only, mcp_control?: true})
+        |> Modeline.gui_segments(@theme)
+
+      assert [%Segment{id: :mcp, text: "MCP control", icon: :mcp} | _] = Enum.reverse(left)
+      refute Enum.any?(right, &(&1.id == :mcp))
+    end
+
     test "without control the server shows the optional MCP segment" do
-      assert [%Segment{text: "MCP", drop: 1}] =
+      assert [%Segment{text: "MCP on · no clients", drop: 1}] =
                Map.put(@base_data, :mcp_mode, :sessions)
                |> segments()
                |> Enum.filter(&(&1.id == :mcp))
@@ -524,7 +605,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
             line_count: 1
           })
 
-        assert segment_text(segments(data)) == "NORMAL Tabs:4 Top"
+        assert segment_text(segments(data)) == "NORMAL Tabs: 4 Top"
         assert segment(data, :indent).target == :indent_picker
       end)
 
@@ -555,7 +636,11 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
           active_background_subagent_label: "tests"
         })
 
-      assert %Segment{text: "bg:2 tests", target: :agent_session_switcher} =
+      assert %Segment{
+               text: "2 background agents · tests",
+               target: :agent_session_switcher,
+               icon: :background_agents
+             } =
                segment(bg, :background_agent)
 
       limit = %PlanLimit{level: :rejected, text: "Plan limit reached"}
@@ -564,7 +649,9 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       assert {plan.text, plan.fg, plan.target} ==
                {"Plan limit reached", Theme.role_color(@theme, :failure), :agent_pick_model}
 
-      assert segment(Map.put(@base_data, :merge_conflict_count, 3), :merge_conflict).text == "X3"
+      assert segment(Map.put(@base_data, :merge_conflict_count, 3), :merge_conflict).text ==
+               "3 merge conflicts"
+
       refute :merge_conflict in ids(@base_data)
     end
 
@@ -583,7 +670,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
         {segments, log} = with_log(fn -> registry_segments(table, data) end)
 
         assert %{
-                 left: [%Segment{id: :indent, text: "Spaces:2", target: :indent_picker}],
+                 left: [%Segment{id: :indent, text: "Spaces: 2", target: :indent_picker}],
                  right: []
                } = segments
 

@@ -1,6 +1,6 @@
 /// The modeline: the one place Minga's state is always visible.
 ///
-/// The BEAM sends ordered segments with drop ranks (`Wire.StatusBarSegment`). This view measures the width it has (ADR-0001) and applies the ranks, lowest first. Mode, needs-you, the file name, change position, errors and persistent problems take precedence. If the compact forms still cannot fit, More opens the BEAM's focused inspection. Each actionable segment is a button that does what its key does, with a tooltip naming its meaning and key, and a VoiceOver label and hint. See docs/design/surfaces.md (Modeline) and docs/design/anatomy.md (Modeline segments).
+/// The bar is 32 pt tall and keeps 16 pt clear of each side of the window. The BEAM sends ordered segments with drop ranks (`Wire.StatusBarSegment`). This view measures the width it has (ADR-0001) and applies the ranks, lowest first. Mode, needs-you, the file name, change position, errors and persistent problems take precedence. If the compact forms still cannot fit, More opens the BEAM's focused inspection. Each actionable segment is a button that does what its key does, with a tooltip naming its meaning and key, and a VoiceOver label and hint. See docs/design/surfaces.md (Modeline) and docs/design/anatomy.md (Modeline segments).
 
 import AppKit
 import SwiftUI
@@ -28,7 +28,10 @@ public struct StatusBarView: View {
     public let sendAction: ViewActionHandler<Action>?
 
     /// The modeline's height, a frame metric the which-key panel anchors above.
-    public static let height: CGFloat = 24
+    public static let height: CGFloat = 32
+
+    /// The clear space between the window's side edges and the modeline's first and last items, so nothing sits in the rounded corners.
+    public static let sideInset: CGFloat = Spacing.xl
     private let barHeight: CGFloat = StatusBarView.height
 
     public var body: some View {
@@ -50,7 +53,7 @@ public struct StatusBarView: View {
 
     /// The segments the modeline keeps at `width`: the BEAM's order with its drop ranks applied, after room for the echo text and pending keys.
     public func fittedSegments(width: CGFloat) -> ModelineFit.Result {
-        let available = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
+        let available = max(0, width - 2 * Self.sideInset - pendingWidth(in: width))
         let essentialWidth = max(0, available - noticeMinimumWidth)
         let budget = max(0, available - echoWidth(in: width))
         return ModelineFit.fit(
@@ -70,7 +73,7 @@ public struct StatusBarView: View {
 
     /// The fitted row reserves the last recovery route before falling back to More.
     func rowFit(width: CGFloat) -> (segments: ModelineFit.Result, echo: CGFloat, moreTarget: String?) {
-        let budget = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
+        let budget = max(0, width - 2 * Self.sideInset - pendingWidth(in: width))
         let essentialBudget = max(0, budget - noticeMinimumWidth)
         let full = fittedSegments(width: width)
         let moreWidth = ModelineMetrics.textWidth("More ›") + Spacing.md
@@ -116,7 +119,7 @@ public struct StatusBarView: View {
                     sendAction?(.executeCommand(name: target))
                 } label: {
                     Text(moreLabel)
-                        .font(Typography.font(.small))
+                        .font(Typography.font(ModelineMetrics.detailStep))
                         .frame(height: barHeight)
                         .contentShape(Rectangle())
                 }
@@ -132,7 +135,7 @@ public struct StatusBarView: View {
                 .fixedSize()
             }
         }
-        .padding(.horizontal, Spacing.sm)
+        .padding(.horizontal, Self.sideInset)
         .frame(width: width, height: barHeight, alignment: .leading)
     }
 
@@ -202,7 +205,7 @@ public struct StatusBarView: View {
     @ViewBuilder
     private var showcmdBadge: some View {
         Text(state.pendingKeys)
-            .font(Typography.font(.small, design: .monospaced))
+            .font(Typography.font(ModelineMetrics.detailStep, design: .monospaced))
             .monospacedDigit()
             .foregroundStyle(theme.roleColor(.textMuted))
             .lineLimit(1)
@@ -225,7 +228,7 @@ public struct StatusBarView: View {
                     Text(stale).hidden()
                     Text(review.freshness == .stale ? stale : current)
                 }
-                .font(Typography.font(.caption))
+                .font(Typography.font(ModelineMetrics.detailStep))
                 .lineLimit(1)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(review.freshness == .stale ? "Stale conflict \(index)" : "Conflict \(index) selected")
@@ -235,13 +238,13 @@ public struct StatusBarView: View {
             ReviewButtons(review: review, compact: compact, sendAction: sendAction, tight: tight)
             if width >= 560 {
                 Text(review.path)
-                    .font(Typography.font(.small))
+                    .font(Typography.font(ModelineMetrics.detailStep))
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Spacing.xs)
+        .padding(.horizontal, Self.sideInset)
         .padding(.leading, review.conflictIndex != nil ? Spacing.md : 0)
         .foregroundStyle(theme.modelineBarFg)
         .frame(width: width, height: barHeight, alignment: .leading)
@@ -264,7 +267,7 @@ public struct StatusBarView: View {
                      ? (freshness == .stale ? "RO · Stale" : "RO · Current")
                      : (freshness == .stale ? "Read-only · Stale" : "Read-only · Current"))
             }
-            .font(Typography.font(.caption))
+            .font(Typography.font(ModelineMetrics.detailStep))
             .fixedSize()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(freshness == .stale ? "Read-only Review, stale" : "Read-only Review, current")
@@ -339,7 +342,7 @@ public struct StatusBarView: View {
                             .frame(height: 24)
                     }
                 }
-                .font(Typography.font(.small))
+                .font(Typography.font(ModelineMetrics.detailStep))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -357,7 +360,7 @@ public struct StatusBarView: View {
     private func noticeActions(words: Bool) -> some View {
         ForEach(state.messageActions, id: \.id) { action in
             Text("·")
-                .font(Typography.font(.small))
+                .font(Typography.font(ModelineMetrics.detailStep))
                 .foregroundStyle(theme.roleColor(.textMuted))
                 .padding(.horizontal, Spacing.md - Spacing.xs)
             Button {
@@ -366,12 +369,12 @@ public struct StatusBarView: View {
                 HStack(spacing: Spacing.xs) {
                     if !action.key.isEmpty {
                         Text(action.key)
-                            .font(Typography.monospacedSmall)
+                            .font(Typography.font(ModelineMetrics.detailStep, weight: .medium, design: .monospaced))
                             .foregroundStyle(theme.roleColor(.focus))
                     }
                     if words || action.key.isEmpty {
                         Text(action.label)
-                            .font(Typography.font(.small))
+                            .font(Typography.font(ModelineMetrics.detailStep))
                             .foregroundStyle(theme.modelineBarFg)
                     }
                 }
@@ -379,7 +382,7 @@ public struct StatusBarView: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .anatomyPart("notice.action", text: action.key.isEmpty ? action.label : words ? "\(action.key) \(action.label)" : action.key, font: .small)
+            .anatomyPart("notice.action", text: action.key.isEmpty ? action.label : words ? "\(action.key) \(action.label)" : action.key, font: ModelineMetrics.detailStep)
             .accessibilityLabel(Text(action.key.isEmpty ? action.label : "\(action.label), \(action.key)"))
             .help(action.key.isEmpty ? action.label : "\(action.label) · \(action.key)")
         }
@@ -394,11 +397,11 @@ public struct StatusBarView: View {
     @ViewBuilder
     private func noticeLine(width: CGFloat) -> some View {
         let message = Text(state.message)
-            .font(Typography.font(.small))
+            .font(Typography.font(ModelineMetrics.detailStep))
             .foregroundStyle(theme.modelineBarFg.opacity(Self.messageOpacity(namesNextSteps: !state.messageActions.isEmpty)))
             .lineLimit(1)
             .truncationMode(state.messageActions.isEmpty ? .tail : .middle)
-            .anatomyPart("notice.message", text: state.message, font: .small)
+            .anatomyPart("notice.message", text: state.message, font: ModelineMetrics.detailStep)
         if let first = state.messageActions.first {
             let details = "notice_details:" + first.id
             let fit = noticeFit(width: width)
@@ -425,7 +428,7 @@ public struct StatusBarView: View {
                             message
                         }
                         Text("Actions…")
-                            .font(Typography.font(.small))
+                            .font(Typography.font(ModelineMetrics.detailStep))
                             .foregroundStyle(theme.roleColor(.focus))
                             .fixedSize()
                     }
@@ -450,7 +453,7 @@ public struct StatusBarView: View {
                     .fill(theme.roleColor(.you))
                     .frame(width: Spacing.sm, height: Spacing.sm)
                 Text("recording @\(String(reg))")
-                    .font(Typography.font(.small))
+                    .font(Typography.font(ModelineMetrics.detailStep))
                     .foregroundStyle(theme.modelineBarFg.opacity(0.8))
             }
         } else if !state.message.isEmpty {

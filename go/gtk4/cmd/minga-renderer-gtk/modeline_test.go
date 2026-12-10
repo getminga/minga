@@ -113,15 +113,15 @@ func modelineFixture() protocol.StatusBar {
 		Left: []protocol.StatusSegment{
 			{Name: "mode", Text: "NORMAL", Label: "Normal mode · Commands", Key: "SPC", Command: "which_key_open"},
 			{Name: "needs_you", Text: "Needs you 2", Label: "2 agents need you", State: 2, Key: "SPC a l", Command: "agent_tasks", HasCompact: true, Compact: "2"},
-			{Name: "filename", Text: "project/lib/retry.ex ●", Label: "project/lib/retry.ex, unsaved", Key: "SPC ,", Command: "buffer_list", HasCompact: true, Compact: "lib/retry.ex ●"},
-			{Name: "change", Text: "change 1/2", Label: "Minga's change 1 of 2", Key: "]h", Command: "targeted-change:123"},
-			{Name: "git", Text: "main +11", Drop: 4},
+			{Name: "filename", Text: "retry.ex ●", Detail: "project/lib", Icon: "file", Label: "project/lib/retry.ex, unsaved", Key: "SPC ,", Command: "buffer_list", HasCompact: true, Compact: "retry.ex ●"},
+			{Name: "change", Text: "Minga's edit 1 of 2", Label: "Minga's edit 1 of 2", Key: "]h", Command: "targeted-change:123", HasCompact: true, Compact: "edit 1 of 2", Icon: "minga_edit"},
+			{Name: "git", Text: "main", Icon: "branch", Drop: 4},
 			{Name: "minga", Text: "Minga here 2/3", Label: "Minga is working, step 2 of 3", Command: "toggle_agent_conversation:first", State: 1, Drop: 5, HasCompact: true, Compact: "2/3"},
 			{Name: "errors", Text: "2", Label: "2 errors", Key: "SPC c x", Command: "diagnostics_list"},
 			{Name: "warnings", Text: "1", Label: "1 warning", Drop: 6},
 			{Name: "config", Text: "config: defaults", Label: "Config failed, using defaults", Command: "open_config"},
 		},
-		Right: []protocol.StatusSegment{{Name: "filetype", Text: "Elixir", Drop: 2}, {Name: "position", Text: "261:43", Drop: 3}},
+		Right: []protocol.StatusSegment{{Name: "filetype", Text: "Elixir", Drop: 2}, {Name: "position", Text: "Ln 261, Col 43", Drop: 3}},
 	}
 }
 
@@ -220,12 +220,12 @@ func TestNativeModelineWidgets(t *testing.T) {
 			if f.width != f.modelineWidth {
 				t.Errorf("without a sidebar, editor width %d must match full modeline width %d", f.width, f.modelineWidth)
 			}
-			for _, want := range []string{"NORMAL", "◉ Needs you 2", "project/lib/retry.ex ●", "change 1/2", "main +11", "◐ Minga here 2/3", "⊗ 2", "⚠ 1", "config: defaults", "SPC a", "Elixir", "261:43"} {
+			for _, want := range []string{"NORMAL", "◉ Needs you 2", "retry.ex ●", "Minga's edit 1 of 2", "main", "◐ Minga here 2/3", "⊗ 2", "⚠ 1", "config: defaults", "SPC a", "Elixir", "Ln 261, Col 43"} {
 				if !slices.Contains(text, want) {
 					t.Errorf("normal missing %q", want)
 				}
 			}
-			stale := buttons["change 1/2"]
+			stale := buttons["Minga's edit 1 of 2"]
 			if stale == nil {
 				app.Quit()
 				return
@@ -282,7 +282,7 @@ func TestNativeModelineWidgets(t *testing.T) {
 			afterFrame("compact modeline", func() bool { return f.modelineWidth <= 490 }, func() {
 				text, buttons = modelineChildren(f.chromeView.modeline)
 				t.Logf("compact %d px: %q", f.modelineWidth, text)
-				if f.modelineWidth >= 600 || slices.Contains(text, "main +11") || slices.Contains(text, "Elixir") || !slices.Contains(text, "More ›") {
+				if f.modelineWidth >= 600 || slices.Contains(text, "main") || slices.Contains(text, "Elixir") || !slices.Contains(text, "More ›") {
 					t.Error("compact fit did not drop optional chips and expose More")
 				}
 				before := len(sent)

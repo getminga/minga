@@ -37,7 +37,7 @@ defmodule Minga.Storyboard.RenderGeometryTest do
       {tui, [:empty_state], {tui.cols, tui.rows}},
       {target(:tui, "80x24"), [:empty_state], {80, 24}},
       {mac, [:tasks_drawer], {181, 32}},
-      {mac, [:output_drawer], {181, 36}},
+      {mac, [:output_drawer], {181, 35}},
       {tui, [:output_drawer], {tui.cols, tui.grid_rows}},
       {mac, [:task_review], {183, 45}},
       {tui, [:tasks_drawer, :minibuffer], {tui.cols, tui.grid_rows}}
@@ -110,7 +110,7 @@ defmodule Minga.Storyboard.RenderGeometryTest do
       assert Model.open?(model, :agent_chat)
       assert Model.open?(model, :edit_timeline)
 
-      assert %{grid_cols: 183, grid_rows: 44, prompt_fit: {86, 8}} =
+      assert %{grid_cols: 183, grid_rows: 43, prompt_fit: {86, 8}} =
                Render.fitted_target(target(:macos, "1440"), model)
 
       assert %{grid_cols: 120, grid_rows: 40, prompt_fit: nil} =

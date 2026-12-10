@@ -296,10 +296,9 @@ defmodule Minga.Config.Options do
        :background_agent,
        :plan_limit,
        :merge_conflict,
-       :mcp,
        :remote_hosts
      ], "Modeline segments shown on the left, in render order."},
-    {:modeline_right_segments, :atom_list, [:filetype, :position],
+    {:modeline_right_segments, :atom_list, [:mcp, :filetype, :position],
      "Modeline segments shown on the right, in render order."},
     {:modeline_separator, {:enum, [:powerline, :round, :slant, :none]}, :powerline,
      "Separator style between modeline color zones."},

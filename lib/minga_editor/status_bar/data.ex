@@ -238,10 +238,10 @@ defmodule MingaEditor.StatusBar.Data do
           WorkspaceIntent.file_identities() | nil
         ) :: t()
   defp build_buffer_data(state, buf, file_identities) do
-    {filename, compact} =
+    {filename, compact, parts} =
       if buf,
         do: modeline_file_names(state, buf, file_identities),
-        else: {no_buffer_file_name(state), nil}
+        else: {no_buffer_file_name(state), nil, nil}
 
     common = build_common_data(state, buf, filename)
 
@@ -249,6 +249,7 @@ defmodule MingaEditor.StatusBar.Data do
       common: %{
         common
         | compact_file_name: compact,
+          file_parts: parts,
           source_caret?: is_pid(buf),
           result_list_hint: result_list_hint(state, buf)
       },
@@ -450,7 +451,8 @@ defmodule MingaEditor.StatusBar.Data do
       keymap_server: keymap_server(state),
       key_hints?: key_hints?(state),
       mcp_mode: mcp_mode(state),
-      mcp_control?: mcp_control?(state)
+      mcp_control?: mcp_control?(state),
+      mcp_clients: mcp_clients(state)
     }
   end
 
@@ -754,14 +756,24 @@ defmodule MingaEditor.StatusBar.Data do
           EditorState.t() | map(),
           pid(),
           WorkspaceIntent.file_identities() | nil
-        ) :: {String.t(), String.t() | nil}
+        ) :: {String.t(), String.t() | nil, Common.file_parts()}
   defp modeline_file_names(state, buf, identities) do
     name = buf_display_name(buf)
+    identity = modeline_file_identity(state, buf, identities)
 
     qualifier =
-      case modeline_file_identity(state, buf, identities) do
+      case identity do
         %{qualifier: qualifier} when qualifier != "" -> "  " <> qualifier
         _unique_or_unresolved -> ""
+      end
+
+    # The modeline shows the name, then its folder.
+    # The folder is the project-relative directory, or the distinguishing suffix outside the project.
+    folder =
+      case identity do
+        %{directory: directory} when directory != "" -> directory
+        %{qualifier: qualifier} -> qualifier
+        nil -> ""
       end
 
     # The qualifier is the identity owner's distinguishing suffix. Never abbreviate it independently of the basename.
@@ -770,7 +782,8 @@ defmodule MingaEditor.StatusBar.Data do
         String.slice(name, 0, 7) <> "…" <> String.slice(name, -6, 6) <> qualifier
       end
 
-    {name <> qualifier, compact}
+    display = name <> qualifier
+    {display, compact, %{name: display, basename: name, folder: folder}}
   end
 
   @spec modeline_file_identity(
@@ -1055,6 +1068,8 @@ defmodule MingaEditor.StatusBar.Data do
       mode_state: common.mode_state,
       safe_mode: status.safe_mode?,
       file_name: status.file.name,
+      file_basename: file_part(common.file_parts, status.file.name, :basename),
+      file_folder: file_part(common.file_parts, status.file.name, :folder),
       compact_file_name: common.compact_file_name,
       result_list_hint: common.result_list_hint,
       filetype: status.file.filetype,
@@ -1106,7 +1121,8 @@ defmodule MingaEditor.StatusBar.Data do
       key_hints?: common.key_hints?,
       commands_key?: common.commands_key?,
       mcp_mode: common.mcp_mode,
-      mcp_control?: common.mcp_control?
+      mcp_control?: common.mcp_control?,
+      mcp_clients: common.mcp_clients
     }
   end
 
@@ -1138,6 +1154,18 @@ defmodule MingaEditor.StatusBar.Data do
   defp active_needs_you(agent_status) do
     if Minga.Design.Tokens.agent_status_state(agent_status) == :needs_you, do: 1, else: 0
   end
+
+  # The parts belong to the name they were split from; a surface that renamed the file slot shows its own name whole.
+  @spec file_part(Common.file_parts() | nil, String.t(), :basename | :folder) :: String.t() | nil
+  defp file_part(%{name: name} = parts, name, part), do: Map.fetch!(parts, part)
+  defp file_part(_parts, _name, _part), do: nil
+
+  @spec mcp_clients(EditorState.t() | map()) :: non_neg_integer()
+  defp mcp_clients(%EditorState{session: session}),
+    do: EditorSessionState.mcp_client_count(session)
+
+  defp mcp_clients(%{mcp_clients: count}) when is_integer(count) and count >= 0, do: count
+  defp mcp_clients(_state), do: 0
 
   @spec mcp_mode(EditorState.t() | map()) :: EditorSessionState.mcp_mode() | nil
   defp mcp_mode(%EditorState{session: session}), do: EditorSessionState.mcp_mode(session)

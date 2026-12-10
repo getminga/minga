@@ -109,12 +109,11 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
   defp respond_as_reviewer(model, _role), do: stream(model, [StreamChunk.text(@report)], :stop)
 
   # The Native provider owns and cancels this fetch when the fixture stops its session. Keeping the parent's next step and the other reports pending makes the first real report observable.
+  # It holds until then, with no deadline of its own: an expiry let a slow run settle the other children and change the scene.
   @spec hold_next_report() :: {:error, term()}
   defp hold_next_report do
     receive do
       :fixture_closed -> {:error, :fixture_closed}
-    after
-      30_000 -> {:error, :fixture_expired}
     end
   end
 

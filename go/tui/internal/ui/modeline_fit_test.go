@@ -18,16 +18,16 @@ func boardModeline() protocol.StatusBar {
 		Left: []protocol.StatusSegment{
 			{Name: "mode", Text: "NORMAL"},
 			{Name: "needs_you", Text: "Needs you", State: 2, Label: "1 agent needs you", Key: "SPC a l", Command: "agent_tasks", HasCompact: true, Compact: "1"},
-			{Name: "filename", Text: "chrome_state.ex ●", Command: "buffer_list"},
-			{Name: "change", Text: "change 1/2"},
-			{Name: "git", Text: "main +11", Drop: 4},
+			{Name: "filename", Text: "chrome_state.ex ●", Detail: "lib/minga", HasCompact: true, Compact: "chrome_state.ex ●", Icon: "file", Command: "buffer_list"},
+			{Name: "change", Text: "Minga's edit 1 of 2", HasCompact: true, Compact: "edit 1 of 2", Icon: "minga_edit"},
+			{Name: "git", Text: "main", Icon: "branch", Drop: 4},
 			{Name: "minga", Text: "Minga working 2/3", Drop: 5, HasCompact: true, Compact: "2/3", State: working},
-			{Name: "errors", Text: "1"},
-			{Name: "warnings", Text: "2", Drop: 6},
+			{Name: "errors", Text: "1", Icon: "error"},
+			{Name: "warnings", Text: "2", Icon: "warning", Drop: 6},
 		},
 		Right: []protocol.StatusSegment{
-			{Name: "filetype", Text: "Elixir", Drop: 2},
-			{Name: "position", Text: "240:31", Drop: 3},
+			{Name: "filetype", Text: "Elixir", Icon: "filetype", Drop: 2},
+			{Name: "position", Text: "Ln 240, Col 31", Drop: 3},
 		},
 	}
 }
@@ -38,11 +38,11 @@ func TestModelineDropsSegmentsInTheBEAMsOrderAsTheTerminalNarrows(t *testing.T) 
 		present []string
 		absent  []string
 	}{
-		{150, []string{"NORMAL", "◉ Needs you", "chrome_state.ex ●", "change 1/2", "main +11", "◐ Minga working 2/3", "E 1", "W 2", "Elixir", "240:31"}, nil},
-		{90, []string{"main +11", "◐ Minga working 2/3", "W 2"}, []string{"Elixir", "240:31"}},
-		{80, []string{"◐ Minga working 2/3", "W 2"}, []string{"main +11", "Elixir", "240:31"}},
-		{70, []string{"◐ 2/3", "W 2"}, []string{"Minga working", "main +11"}},
-		{60, []string{"NORMAL", "◉ 1", "chrome_state.ex ●", "change 1/2", "◐ 2/3", "E 1"}, []string{"W 2", "More ›"}},
+		{150, []string{"NORMAL", "◉ Needs you", "chrome_state.ex ● lib/minga", "Minga's edit 1 of 2", "main", "◐ Minga working 2/3", "E 1", "W 2", "Elixir", "Ln 240, Col 31"}, nil},
+		{105, []string{"main", "◐ Minga working 2/3", "W 2"}, []string{"Elixir", "Ln 240, Col 31"}},
+		{95, []string{"◐ 2/3", "W 2"}, []string{"Minga working", "main"}},
+		{80, []string{"Minga's edit 1 of 2", "◐ 2/3", "E 1"}, []string{"W 2"}},
+		{60, []string{"NORMAL", "◉ 1", "chrome_state.ex ●", "edit 1 of 2", "◐ 2/3", "E 1"}, []string{"lib/minga", "W 2", "More ›"}},
 	}
 	for _, tc := range cases {
 		model := New(uint16(tc.width), 24, nil)
@@ -65,10 +65,11 @@ func TestModelineDropsSegmentsInTheBEAMsOrderAsTheTerminalNarrows(t *testing.T) 
 
 func richModeline() protocol.StatusBar {
 	status := boardModeline()
-	status.Left[2].Text = "project_search_timeout_and_retry_policy.ex  search ●"
-	status.Left[2].Compact = "project…icy.ex  search ●"
+	status.Left[2].Text = "project_search_timeout_and_retry_policy.ex ●"
+	status.Left[2].Detail = "lib/search"
+	status.Left[2].Compact = "project…icy.ex ●"
 	status.Left[2].HasCompact = true
-	status.Left[2].Label = "project_search_timeout_and_retry_policy.ex  search, unsaved"
+	status.Left[2].Label = "lib/search/project_search_timeout_and_retry_policy.ex, unsaved"
 	status.Left[2].Key = "SPC ,"
 	status.Left = append(status.Left, protocol.StatusSegment{Name: "problem", Text: "config: defaults", Command: "open_config", Label: "Config did not load, using defaults"})
 	return status
@@ -81,7 +82,7 @@ func TestRichModelineFitsEssentialFactsAndExactTargets(t *testing.T) {
 	model.layout = model.computeLayout()
 	view := model.View()
 	footer := ansi.Strip(model.footerLines()[0])
-	for _, fact := range []string{"NORMAL", "◉ 1", "project…icy.ex  search ●", "change 1/2", "◐ 2/3", "E 1", "config: defaults"} {
+	for _, fact := range []string{"NORMAL", "◉ 1", "project…icy.ex ●", "edit 1 of 2", "◐ 2/3", "E 1", "config: defaults"} {
 		if !strings.Contains(footer, fact) {
 			t.Fatalf("essential fact %q missing: %q", fact, footer)
 		}
@@ -254,7 +255,7 @@ func TestNarrowModelineMakesRoomWithoutMovingTheHoveredSegment(t *testing.T) {
 			{Name: "mode", Text: "NORMAL"},
 			{Name: "needs_you", Text: "Needs you", State: 2, Label: "1 agent needs you", Key: "SPC a l", Command: "agent_tasks"},
 			{Name: "filename", Text: "storyboard.ex ●"},
-			{Name: "git", Text: "main +11", Drop: 4},
+			{Name: "git", Text: "main", Drop: 4},
 			{Name: "minga", Text: "Minga here", Drop: 5, HasCompact: true, State: 1},
 		},
 		Right: []protocol.StatusSegment{
@@ -299,6 +300,7 @@ func TestNarrowModelineMakesRoomWithoutMovingTheHoveredSegment(t *testing.T) {
 func TestModelineCompactHoverOffersInspectionKeyWhenFullCueCannotFit(t *testing.T) {
 	status := boardModeline()
 	status.Left[2].Text = "project_search.ex ●"
+	status.Left[2].Detail, status.Left[2].HasCompact = "", false
 	status.Left[5].Text = "Minga here 2/3"
 	status.Left = status.Left[:6]
 	status.ModelineInspectionKey = "SPC h m"
@@ -311,7 +313,7 @@ func TestModelineCompactHoverOffersInspectionKeyWhenFullCueCannotFit(t *testing.
 	updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(tea.Mouse{X: zone.StartX + 1, Y: zone.StartY}))
 	hovered := updated.(Model)
 	after := ansi.Strip(hovered.footerLines()[0])
-	for _, fact := range []string{"NORMAL", "Needs you", "project_search.ex", "change 1/2", "2/3", "SPC h m"} {
+	for _, fact := range []string{"NORMAL", "Needs you", "project_search.ex", "edit 1 of 2", "2/3", "SPC h m"} {
 		if !strings.Contains(after, fact) {
 			t.Fatalf("missing %q in the compact hover: %q", fact, after)
 		}
@@ -329,6 +331,7 @@ func TestModelineCompactHoverOffersInspectionKeyWhenFullCueCannotFit(t *testing.
 func TestModelineHoverCompactsFactsOnlyWhenThePointerStillFits(t *testing.T) {
 	status := boardModeline()
 	status.Left[2].Text = "project_search.ex ●"
+	status.Left[2].Detail = ""
 	status.Left[2].HasCompact = true
 	status.Left[2].Compact = "project…rch.ex ●"
 	status.Left[5].Text = "Minga here 2/3"
@@ -340,8 +343,8 @@ func TestModelineHoverCompactsFactsOnlyWhenThePointerStillFits(t *testing.T) {
 		want   []string
 		absent string
 	}{
-		{"compact target", 1, []string{"◉ 1", "project…rch.ex ●", "change 1/2", "◐ 2/3", "  1 agent needs you · SPC a l"}, "SPC h m"},
-		{"pointer outside compact target", 5, []string{"◉ Needs you", "project_search.ex ●", "change 1/2", "◐ 2/3", "SPC h m"}, "1 agent needs you"},
+		{"compact target", 1, []string{"◉ 1", "project…rch.ex ●", "edit 1 of 2", "◐ 2/3", "  1 agent needs you · SPC a l"}, "SPC h m"},
+		{"pointer outside compact target", 5, []string{"◉ Needs you", "project_search.ex ●", "edit 1 of 2", "◐ 2/3", "SPC h m"}, "1 agent needs you"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := New(80, 24, nil)
@@ -377,8 +380,11 @@ func TestModelineHoverCompactsFactsOnlyWhenThePointerStillFits(t *testing.T) {
 }
 
 func TestNarrowModelineKeepsOptionalSegmentsWhenTheFullCueCannotFit(t *testing.T) {
-	model := New(70, 24, nil)
-	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: boardModeline()}
+	model := New(85, 24, nil)
+	status := boardModeline()
+	// A cue too long for the row even with every essential compacted.
+	status.Left[1].Label = "1 agent needs you to approve a shell command"
+	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
 	model.layout = model.computeLayout()
 	view := model.View()
 	zone := waitForZone(t, model, zoneIDModelineSegment(1))
@@ -394,11 +400,11 @@ func TestNarrowModelineKeepsOptionalSegmentsWhenTheFullCueCannotFit(t *testing.T
 
 // A long notice reserves at most a third of the row, as on macOS, so optional segments are not all dropped for it.
 func TestModelineNoticeReservesAtMostAThird(t *testing.T) {
-	model := New(150, 24, nil)
+	model := New(165, 24, nil)
 	status := boardModeline()
 	status.Message = strings.Repeat("a long notice ", 20)
 	footer := ansi.Strip(model.renderStatusSegments(status))
-	for _, kept := range []string{"main +11", "◐ Minga working 2/3", "W 2"} {
+	for _, kept := range []string{"main", "◐ Minga working 2/3", "W 2"} {
 		if !strings.Contains(footer, kept) {
 			t.Fatalf("a long notice displaced %q: %q", kept, footer)
 		}

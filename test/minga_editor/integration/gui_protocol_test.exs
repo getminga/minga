@@ -832,7 +832,9 @@ defmodule Minga.Integration.GUIProtocolTest do
                 fg: 0xC678DD,
                 bg: 0x282C34,
                 target: :set_language,
-                drop: 2
+                drop: 2,
+                icon: :filetype,
+                detail: "lib/minga"
               }
             ]
           }
@@ -888,8 +890,16 @@ defmodule Minga.Integration.GUIProtocolTest do
                }
              ] = decoded["modeline_left_segments"]
 
-      assert [%{"text" => "Elixir", "command" => "set_language", "drop" => 2, "compact" => nil}] =
-               decoded["modeline_right_segments"]
+      assert [
+               %{
+                 "text" => "Elixir",
+                 "command" => "set_language",
+                 "drop" => 2,
+                 "compact" => nil,
+                 "icon" => "filetype",
+                 "detail" => "lib/minga"
+               }
+             ] = decoded["modeline_right_segments"]
 
       assert decoded["selection_mode"] == 1
       assert decoded["selection_size"] == 42

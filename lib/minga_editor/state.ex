@@ -184,6 +184,12 @@ defmodule MingaEditor.State do
     %{state | session: EditorSessionState.accept_mcp_server(state.session, pid, monitor, mode)}
   end
 
+  @doc "Records the client count the active generation-owned MCP server `pid` reports."
+  @spec accept_mcp_client_count(t(), pid(), non_neg_integer()) :: t()
+  def accept_mcp_client_count(%__MODULE__{} = state, pid, count) do
+    %{state | session: EditorSessionState.accept_mcp_client_count(state.session, pid, count)}
+  end
+
   @doc "Clears the active generation-owned MCP server handle."
   @spec clear_mcp_server(t()) :: t()
   def clear_mcp_server(%__MODULE__{} = state) do

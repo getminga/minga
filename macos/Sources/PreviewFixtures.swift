@@ -260,17 +260,18 @@ public enum PreviewFixtures {
         }
         return [
             modeSegment,
-            Wire.StatusBarSegment(id: 1, kind: "git", text: " main ", fgColor: 0xBB9AF7, bgColor: 0x000000, attrs: 0, command: "git_branch_picker"),
-            Wire.StatusBarSegment(id: 2, kind: "filename", text: " editor.ex [+] ", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "buffer_list"),
+            Wire.StatusBarSegment(id: 1, kind: "filename", text: "editor.ex ●", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "buffer_list", compact: "editor.ex ●", label: "lib/minga_editor/editor.ex, unsaved", icon: "file", detail: "lib/minga_editor"),
+            Wire.StatusBarSegment(id: 2, kind: "git", text: "main", fgColor: 0xBB9AF7, bgColor: 0x000000, attrs: 0, command: "git_branch_picker", drop: 4, label: "Branch main, 11 changed lines", icon: "branch"),
+            Wire.StatusBarSegment(id: 3, kind: "errors", text: "1", fgColor: 0xF7768E, bgColor: 0x000000, attrs: 0, command: "diagnostic_list", label: "1 error", icon: "error"),
+            Wire.StatusBarSegment(id: 4, kind: "warnings", text: "2", fgColor: 0xE0AF68, bgColor: 0x000000, attrs: 0, command: "diagnostic_list", drop: 6, label: "2 warnings", icon: "warning"),
         ]
     }
 
     public static func statusRightSegments() -> [Wire.StatusBarSegment] {
         [
-            Wire.StatusBarSegment(id: 0, kind: "diagnostics", text: " 0 ", fgColor: 0xF7768E, bgColor: 0x000000, attrs: 0, command: "diagnostic_list"),
-            Wire.StatusBarSegment(id: 1, kind: "diagnostics", text: " 2 ", fgColor: 0xE0AF68, bgColor: 0x000000, attrs: 0, command: "diagnostic_list"),
-            Wire.StatusBarSegment(id: 2, kind: "filetype", text: " Elixir ", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "set_language"),
-            Wire.StatusBarSegment(id: 3, kind: "position", text: " Ln 42, Col 9 ", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "goto_line"),
+            Wire.StatusBarSegment(id: 0, kind: "mcp", text: "MCP on · 1 client", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "", compact: "MCP on", icon: "mcp"),
+            Wire.StatusBarSegment(id: 1, kind: "filetype", text: "Elixir", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "set_language", drop: 2, icon: "filetype"),
+            Wire.StatusBarSegment(id: 2, kind: "position", text: "Ln 42, Col 9", fgColor: 0xC0CAF5, bgColor: 0x000000, attrs: 0, command: "goto_line", drop: 3),
         ]
     }
 

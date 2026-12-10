@@ -42,7 +42,8 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoder do
   @section_needs_you 0x14
 
   # Modeline section format 3 adds each segment's drop rank, flags, state, compact text, key and label.
-  @modeline_format 3
+  # Format 4 appends each segment's icon name and its dimmer detail text.
+  @modeline_format 4
 
   @spec encode(StatusBar.t(), Caches.t()) :: {binary(), Caches.t()}
   def encode(%StatusBar{} = model, %Caches{} = caches), do: {encode_command(model), caches}
@@ -393,8 +394,14 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoder do
     |> Writer.string16(:modeline_segment_compact, segment.compact || "")
     |> Writer.string8(:modeline_segment_key, segment.key)
     |> Writer.string16(:modeline_segment_label, segment.label)
+    |> Writer.string8(:modeline_segment_icon, encode_modeline_icon(segment.icon))
+    |> Writer.string16(:modeline_segment_detail, segment.detail || "")
     |> Writer.to_iodata()
   end
+
+  @spec encode_modeline_icon(Segment.icon() | nil) :: String.t()
+  defp encode_modeline_icon(nil), do: ""
+  defp encode_modeline_icon(icon), do: Atom.to_string(icon)
 
   # Bit 0: the segment collapses to its state mark and `compact` text at its drop rank instead of dropping.
   @spec modeline_segment_flags(Segment.t()) :: non_neg_integer()

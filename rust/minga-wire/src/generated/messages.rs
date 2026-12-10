@@ -241,6 +241,8 @@ pub struct ModelineSegment {
     pub compact: Vec<u8>,
     pub key: Vec<u8>,
     pub label: Vec<u8>,
+    pub icon: Vec<u8>,
+    pub detail: Vec<u8>,
 }
 
 /// The `theme_color` structure.

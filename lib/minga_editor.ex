@@ -1978,6 +1978,13 @@ defmodule MingaEditor do
     {:noreply, state}
   end
 
+  def handle_info({:mcp_clients, pid, count}, %{session: %{mcp_server: %{pid: pid}}} = state)
+      when is_integer(count) and count >= 0 do
+    {:noreply, state |> EditorState.accept_mcp_client_count(pid, count) |> schedule_render(16)}
+  end
+
+  def handle_info({:mcp_clients, _pid, _count}, state), do: {:noreply, state}
+
   def handle_info({:agent_session_start_timeout, token}, state) do
     {:noreply, state |> SessionStart.timeout(token) |> schedule_render(16)}
   end

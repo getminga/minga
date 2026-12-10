@@ -1007,7 +1007,7 @@ func TestDecodeStatusOperationUsesGeneratedMappingAndKeepsNoticeSeparate(t *test
 }
 
 func TestDecodeStatusModelineSegments(t *testing.T) {
-	left := []byte{3, 0, 1, 0, 2}
+	left := []byte{4, 0, 1, 0, 2}
 	left = append(left, string8("minga")...)
 	left = append(left, 0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33, 1)
 	left = append(left, string16("Minga working 2/3")...)
@@ -1016,15 +1016,19 @@ func TestDecodeStatusModelineSegments(t *testing.T) {
 	left = append(left, string16("2/3")...)
 	left = append(left, string8("SPC a v")...)
 	left = append(left, string16("Minga is working, step 2 of 3")...)
+	left = append(left, string8("")...)
+	left = append(left, string16("")...)
 	right := []byte{}
 	right = append(right, string8("position")...)
 	right = append(right, 0, 0, 0, 0, 0, 0, 0)
-	right = append(right, string16("1:1")...)
+	right = append(right, string16("Ln 1, Col 1")...)
 	right = append(right, string16("")...)
 	right = append(right, 3, 0, 0)
 	right = append(right, string16("")...)
 	right = append(right, string8("")...)
 	right = append(right, string16("Line 1, column 1")...)
+	right = append(right, string8("file")...)
+	right = append(right, string16("lib/minga")...)
 	right = append(right, string8("modeline_inspection")...)
 	right = append(right, 0, 0, 0, 0, 0, 0, 0)
 	right = append(right, string16("")...)
@@ -1032,6 +1036,8 @@ func TestDecodeStatusModelineSegments(t *testing.T) {
 	right = append(right, 1, 0, 0)
 	right = append(right, string16("")...)
 	right = append(right, string8("SPC h m")...)
+	right = append(right, string16("")...)
+	right = append(right, string8("")...)
 	right = append(right, string16("")...)
 	packet := []byte{generated.OPGuiStatusBar, 1}
 	packet = append(packet, section(0x0B, append(left, right...))...)
@@ -1045,7 +1051,7 @@ func TestDecodeStatusModelineSegments(t *testing.T) {
 	if len(status.Left) != 1 || len(status.Right) != 1 || status.Left[0] != want {
 		t.Fatalf("modeline segments decoded incorrectly: %+v", status)
 	}
-	if right := status.Right[0]; right.Text != "1:1" || right.Drop != 3 || right.HasCompact || right.Label != "Line 1, column 1" {
+	if right := status.Right[0]; right.Text != "Ln 1, Col 1" || right.Drop != 3 || right.HasCompact || right.Label != "Line 1, column 1" || right.Icon != "file" || right.Detail != "lib/minga" {
 		t.Fatalf("right segment decoded incorrectly: %+v", right)
 	}
 	if status.ModelineInspectionKey != "SPC h m" {
@@ -1058,13 +1064,15 @@ func TestDecodeStatusReviewModelineTargetsAreOpaque(t *testing.T) {
 		"task_review_selection:task_review_next:3:4294967297:4294967298:1:4294967299:9",
 		"task_review_selection:diagnostics_list:3:4294967297:4294967298:1:4294967299:9",
 	}
-	body := []byte{3, 0, 2, 0, 0}
+	body := []byte{4, 0, 2, 0, 0}
 	for i, name := range []string{"change", "errors"} {
 		body = append(body, string8(name)...)
 		body = append(body, 0, 0, 0, 0, 0, 0, 0)
 		body = append(body, string16("1")...)
 		body = append(body, string16(targets[i])...)
 		body = append(body, 0, 0, 0)
+		body = append(body, string16("")...)
+		body = append(body, string8("")...)
 		body = append(body, string16("")...)
 		body = append(body, string8("")...)
 		body = append(body, string16("")...)

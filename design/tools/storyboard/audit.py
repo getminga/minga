@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUT = ROOT / "_build" / "storyboard"
 SWIFT_TOKENS = ROOT / "macos/Sources/Views/Shared/ChromeTokens.swift"
 GO_TOKENS = ROOT / "go/tui/internal/ui/chrome_tokens.go"
+STATUS_BAR = ROOT / "macos/Sources/Views/EditorChrome/StatusBarView.swift"
 ANATOMY = ROOT / "docs/design/anatomy.md"
 EXCEPTIONS = ROOT / "test/storyboard/audit_exceptions.toml"
 MAC_TOLERANCE = 0.5
@@ -64,6 +65,9 @@ class Scale:
         self.metrics = {}
         for name, value in re.findall(r"^\t(\w+)\s+= (space\w+|\d+)", go, re.M):
             self.metrics[name] = value
+        # The macOS modeline keeps clear of the window's rounded corners with a wider inset than the TUI's one column.
+        side_inset = re.search(r"static let sideInset: CGFloat = Spacing\.(\w+)", STATUS_BAR.read_text()).group(1)
+        self.modeline_mac_inset = self.points[side_inset]
         anatomy = ANATOMY.read_text()
         self.row_pitch = float(re.search(r"every clickable row is (\d+) pt", anatomy).group(1))
         if set(self.go_steps) != set(self.points):
@@ -244,7 +248,7 @@ def modeline(audit, frame, parts, mac):
     bar = bar[0]["frame"]
     scale = audit.scale
     tolerance = MAC_TOLERANCE if mac else 0
-    inset = scale.mac("modelineInset") if mac else scale.cols("modelineInset")
+    inset = scale.modeline_mac_inset if mac else scale.cols("modelineInset")
     gap = scale.mac("modelineSegmentGap") if mac else scale.cols("modelineSegmentGap")
     leading = min(p["frame"][0] for p in segments + controls)
     audit.check(frame, "modeline", "leading inset", inset, leading - bar[0], tolerance)

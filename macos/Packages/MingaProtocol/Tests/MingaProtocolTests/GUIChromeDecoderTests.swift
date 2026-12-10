@@ -351,8 +351,8 @@ struct GUIStatusBarDecoderTests {
         return section
     }
 
-    /// Appends one format 3 modeline segment.
-    private func appendStatusBarSegment(_ data: inout Data, kind: String, text: String, fg: UInt32, bg: UInt32, attrs: UInt8, command: String, drop: UInt8 = 0, compact: String? = nil, state: UInt8 = 0, key: String = "", label: String = "") {
+    /// Appends one format 4 modeline segment.
+    private func appendStatusBarSegment(_ data: inout Data, kind: String, text: String, fg: UInt32, bg: UInt32, attrs: UInt8, command: String, drop: UInt8 = 0, compact: String? = nil, state: UInt8 = 0, key: String = "", label: String = "", icon: String = "", detail: String = "") {
         appendString8(&data, kind)
         appendU24(&data, fg)
         appendU24(&data, bg)
@@ -365,6 +365,8 @@ struct GUIStatusBarDecoderTests {
         appendString16(&data, compact ?? "")
         appendString8(&data, key)
         appendString16(&data, label)
+        appendString8(&data, icon)
+        appendString16(&data, detail)
     }
 
     @Test("Decode gui_status_bar buffer variant (sectioned format)")
@@ -683,11 +685,11 @@ struct GUIStatusBarDecoderTests {
         identity.append(0); identity.append(0); identity.append(0)
 
         var modelineSegments = Data()
-        modelineSegments.append(3) // format
+        modelineSegments.append(4) // format
         appendU16(&modelineSegments, 1) // left count
         appendU16(&modelineSegments, 1) // right count
         appendStatusBarSegment(&modelineSegments, kind: "minga", text: "Minga working 2/3", fg: 0xBBC2CF, bg: 0x51AFEF, attrs: 0x01, command: "toggle_agent_split", drop: 5, compact: "2/3", state: 1, key: "SPC a v", label: "Minga is working, step 2 of 3")
-        appendStatusBarSegment(&modelineSegments, kind: "filetype", text: "Elixir", fg: 0xC678DD, bg: 0x282C34, attrs: 0x00, command: "set_language", drop: 2)
+        appendStatusBarSegment(&modelineSegments, kind: "filetype", text: "Elixir", fg: 0xC678DD, bg: 0x282C34, attrs: 0x00, command: "set_language", drop: 2, icon: "filetype", detail: "lib/minga")
 
         let sections = [
             buildSection(SECTION_IDENTITY, identity),
@@ -715,6 +717,8 @@ struct GUIStatusBarDecoderTests {
         #expect(update.modelineRightSegments[0].command == "set_language")
         #expect(update.modelineRightSegments[0].drop == 2)
         #expect(update.modelineRightSegments[0].compact == nil)
+        #expect(update.modelineRightSegments[0].icon == "filetype")
+        #expect(update.modelineRightSegments[0].detail == "lib/minga")
         #expect(update.modelineRightSegments[0].state == nil)
     }
 
@@ -820,7 +824,7 @@ struct GUIStatusBarDecoderTests {
         identity.append(0); identity.append(0); identity.append(0)
 
         var modelineSegments = Data()
-        modelineSegments.append(2) // a format this decoder does not read
+        modelineSegments.append(3) // a format this decoder does not read
         appendU16(&modelineSegments, 1)
         appendU16(&modelineSegments, 0)
         appendStatusBarSegment(&modelineSegments, kind: "mode", text: " HIDDEN ", fg: 0xBBC2CF, bg: 0x51AFEF, attrs: 0x00, command: "")
@@ -917,7 +921,7 @@ struct GUIStatusBarDecoderTests {
         identity.append(0); identity.append(0); identity.append(0)
 
         var modelineSegments = Data()
-        modelineSegments.append(3) // format
+        modelineSegments.append(4) // format
         appendU16(&modelineSegments, 1)
         appendU16(&modelineSegments, 0)
         modelineSegments.append(4); modelineSegments.append(contentsOf: Data("mode".utf8)) // name
@@ -949,7 +953,7 @@ struct GUIStatusBarDecoderTests {
         identity.append(0); identity.append(0); identity.append(0)
 
         var modelineSegments = Data()
-        modelineSegments.append(3) // format
+        modelineSegments.append(4) // format
         appendU16(&modelineSegments, 1)
         appendU16(&modelineSegments, 0)
         modelineSegments.append(4); modelineSegments.append(contentsOf: Data("mode".utf8)) // name
@@ -981,7 +985,7 @@ struct GUIStatusBarDecoderTests {
         identity.append(0); identity.append(0); identity.append(0)
 
         var modelineSegments = Data()
-        modelineSegments.append(3) // format
+        modelineSegments.append(4) // format
         appendU16(&modelineSegments, 1) // left count
         appendU16(&modelineSegments, 0) // right count
         modelineSegments.append(4); modelineSegments.append(contentsOf: Data("mode".utf8)) // name
@@ -1012,7 +1016,7 @@ struct GUIStatusBarDecoderTests {
         identity.append(0); identity.append(0); identity.append(0)
 
         var modelineSegments = Data()
-        modelineSegments.append(3) // format
+        modelineSegments.append(4) // format
         appendU16(&modelineSegments, 2) // left count declares two segments
         appendU16(&modelineSegments, 0)
         appendStatusBarSegment(&modelineSegments, kind: "mode", text: " ONLY ", fg: 0xBBC2CF, bg: 0x51AFEF, attrs: 0x00, command: "")

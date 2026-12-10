@@ -18,10 +18,10 @@
 {"action":"capture","name":"normal-first"}
 {"action":"assert","capture":"normal-first","that":"buffer","op":"==","value":"*minga-review* [RO]"}
 {"action":"targets"}
-{"action":"hover","target":"modeline/button:Next change (Minga's change 1 of 2)"}
+{"action":"hover","target":"modeline/button:Next edit (Minga's edit 1 of 2)"}
 {"action":"waitFrame","quietMs":800}
 {"action":"capture","name":"normal-hover"}
-{"action":"click","target":"modeline/button:Next change (Minga's change 1 of 2)"}
+{"action":"click","target":"modeline/button:Next edit (Minga's edit 1 of 2)"}
 {"action":"waitFrame","quietMs":1000}
 {"action":"capture","name":"normal-click"}
 {"action":"assert","capture":"normal-click","that":"cursor.row","op":"!=","value":"$normal-first.cursor.row"}
@@ -33,10 +33,10 @@
 {"action":"waitFrame","quietMs":1000}
 {"action":"capture","name":"compact-first"}
 {"action":"targets"}
-{"action":"hover","target":"modeline/button:Next change (Minga's change 1 of 2)"}
+{"action":"hover","target":"modeline/button:Next edit (Minga's edit 1 of 2)"}
 {"action":"waitFrame","quietMs":800}
 {"action":"capture","name":"compact-hover"}
-{"action":"click","target":"modeline/button:Next change (Minga's change 1 of 2)"}
+{"action":"click","target":"modeline/button:Next edit (Minga's edit 1 of 2)"}
 {"action":"waitFrame","quietMs":1000}
 {"action":"capture","name":"compact-click"}
 {"action":"assert","capture":"compact-click","that":"cursor.row","op":"!=","value":"$compact-first.cursor.row"}

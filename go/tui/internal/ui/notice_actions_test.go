@@ -298,6 +298,7 @@ func TestNoticeRecoverySurvivesEssentialOverflowAndResize(t *testing.T) {
 	model := noticeModel(240)
 	status := richModeline()
 	status.Left[2].Text = strings.Repeat("x", 69)
+	status.Left[2].Detail = ""
 	status.Left[2].HasCompact = false
 	status.Message = "No matches for missing in this buffer"
 	status.MessageActions = []generated.EmptyListAction{
@@ -348,6 +349,7 @@ func TestSeparateMoreAndNoticeDetailsWithEssentialPressure(t *testing.T) {
 	model := noticeModel(80)
 	status := richModeline()
 	status.Left[2].Text = strings.Repeat("x", 47)
+	status.Left[2].Detail = ""
 	status.Left[2].HasCompact = false
 	status.Message = "Restored 1 file from last time"
 	status.MessageActions = []generated.EmptyListAction{

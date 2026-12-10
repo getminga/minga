@@ -739,7 +739,9 @@ func statusBarSegmentsToJSON(_ segments: [Wire.StatusBarSegment]) -> [[String: A
             "compact": segment.compact as Any? ?? NSNull(),
             "state": segment.state?.rawValue as Any? ?? NSNull(),
             "key": segment.key,
-            "label": segment.label
+            "label": segment.label,
+            "icon": segment.icon,
+            "detail": segment.detail
         ]
     }
 }

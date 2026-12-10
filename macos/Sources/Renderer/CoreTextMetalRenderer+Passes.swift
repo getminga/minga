@@ -480,7 +480,7 @@ extension CoreTextMetalRenderer {
                             objects, content: content, cursorColumn: cursorColumn, defaultBg: defaultBg,
                             defaultBgRGB: frameState.defaultBg,
                             hover: inlineObjectHover, opacity: inlineObjectOpacity, wcr: wcr, atlas: atlas,
-                            quads: &inlineObjectQuads, lines: &lineInstances
+                            quads: &inlineObjectQuads, lines: &lineInstances, metrics: &frameMetrics
                         )
                         inlineObjects += drawn.objects
                         blockCursorFillsObject = blockCursorFillsObject || drawn.cursorFilled

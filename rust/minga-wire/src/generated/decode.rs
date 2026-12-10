@@ -1820,6 +1820,14 @@ pub fn decode_modeline_segment(cursor: &mut Cursor<'_>) -> Result<ModelineSegmen
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_icon = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_detail = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(ModelineSegment {
         name: f_name,
         fg: f_fg,
@@ -1833,6 +1841,8 @@ pub fn decode_modeline_segment(cursor: &mut Cursor<'_>) -> Result<ModelineSegmen
         compact: f_compact,
         key: f_key,
         label: f_label,
+        icon: f_icon,
+        detail: f_detail,
     })
 }
 

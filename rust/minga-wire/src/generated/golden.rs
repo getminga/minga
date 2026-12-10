@@ -254,6 +254,8 @@ pub fn golden_modeline_segment(value: &ModelineSegment) -> GoldenValue {
         ("Compact", GoldenValue::Bytes(value.compact.clone())),
         ("Key", GoldenValue::Bytes(value.key.clone())),
         ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Icon", GoldenValue::Bytes(value.icon.clone())),
+        ("Detail", GoldenValue::Bytes(value.detail.clone())),
     ])
 }
 

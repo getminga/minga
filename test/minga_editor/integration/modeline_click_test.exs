@@ -137,7 +137,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     try do
       before = Session.model(session)
       facts = Map.new(Model.modeline_segments(before), &{&1.id, &1})
-      assert %{text: "change 1/2"} = facts.change
+      assert %{text: "Minga's edit 1 of 2"} = facts.change
 
       assert %{text: "Minga here 2/3", target: {:toggle_agent_conversation, "limits"}} =
                facts.minga
@@ -149,11 +149,11 @@ defmodule MingaEditor.Integration.ModelineClickTest do
                Map.take(facts, [:mode, :filename, :change, :needs_you, :minga])
 
       next = Session.press(compact, "] h")
-      assert %{text: "change 2/2"} = change_segment(next)
+      assert %{text: "Minga's edit 2 of 2"} = change_segment(next)
       first = Session.press(next, "[ h")
-      assert %{text: "change 1/2"} = change_segment(first)
+      assert %{text: "Minga's edit 1 of 2"} = change_segment(first)
       next = Session.click(first, {:gui_action, {:execute_command, encoded_review_target(first)}})
-      assert %{text: "change 2/2"} = change_segment(next)
+      assert %{text: "Minga's edit 2 of 2"} = change_segment(next)
 
       source = Session.model(next)
       inspected = Session.press(next, "SPC h m")
@@ -219,13 +219,13 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
     buffer = EditorCase.active_window_buffer(session.ctx)
 
-    assert %{text: "change 1/2", key: "]h"} = change_segment(session)
+    assert %{text: "Minga's edit 1 of 2", key: "]h"} = change_segment(session)
     target = encoded_review_target(session)
     click = {:gui_action, {:execute_command, target}}
 
     session = Session.click(session, click)
     assert Buffer.cursor(buffer) == {2, 0}
-    assert %{text: "change 2/2"} = change_segment(session)
+    assert %{text: "Minga's edit 2 of 2"} = change_segment(session)
 
     keep_and_wait(session, buffer, "gg:Minga keep<CR>")
     refute change_segment(session)
@@ -260,7 +260,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
         {inspected, first_reject} = source_action(session, :review_reject)
         Session.press(inspected, "esc")
-        assert %{text: "change 1/2"} = change_segment(session)
+        assert %{text: "Minga's edit 1 of 2"} = change_segment(session)
 
         opened = source_gesture(session, path, "g.", :review_diff)
         assert Model.open?(Session.model(opened), :act_menu)
@@ -271,7 +271,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
         assert Buffer.cursor(buffer) == {0, 0}
 
         second = source_gesture(closed, path, "] h", :review_next)
-        assert %{text: "change 2/2"} = change_segment(second)
+        assert %{text: "Minga's edit 2 of 2"} = change_segment(second)
         assert Buffer.cursor(buffer) == {2, 0}
 
         # The pointer action from the former cursor must not reject the second change.

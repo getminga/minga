@@ -6,7 +6,7 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
 
   Built-in segment ids, left to right: `:mode`, `:needs_you`, `:filename`, `:change`, `:git`, `:minga`, `:errors`, `:warnings`, `:problem`, then `:filetype` and `:position` in the right cluster. Optional built-in segments and user or extension segments keep the name they were configured with.
 
-  `state` names a design-token state (`Minga.Design.Tokens`); frontends draw its mark (shape on macOS, glyph in the TUI) before the text. `key` is the key that does what a click does, for tooltips and accessibility hints, and `label` says what the segment means in words ("1 task needs you").
+  `state` names a design-token state (`Minga.Design.Tokens`); frontends draw its mark (shape on macOS, glyph in the TUI) before the text. `icon` names the segment's icon (`t:icon/0`) for a segment without a state; each frontend maps the name to its own picture (an SF Symbol on macOS) and draws it before the text. `detail` is secondary text drawn after `text` in a dimmer colour, such as the file's folder. `key` is the key that does what a click does, for tooltips and accessibility hints, and `label` says what the segment means in words ("1 task needs you").
   """
 
   alias Minga.Design.Tokens
@@ -28,6 +28,26 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
           | {:task_review_selection, :task_review_next | :diagnostics_list,
              task_review_selection()}
 
+  @typedoc """
+  The semantic icon a frontend draws before a segment's words. The BEAM names what the item is; each frontend picks the picture.
+  """
+  @type icon ::
+          :file
+          | :minga
+          | :minga_edit
+          | :branch
+          | :error
+          | :warning
+          | :problem
+          | :filetype
+          | :mcp
+          | :background_agents
+          | :plan_limit
+          | :scroll
+          | :indent
+          | :merge_conflict
+          | :results
+
   @type target :: atom() | review_target() | {:toggle_agent_conversation, String.t()} | nil
 
   @type t :: %__MODULE__{
@@ -40,6 +60,8 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
           drop: non_neg_integer(),
           compact: String.t() | nil,
           state: Tokens.state_id() | nil,
+          icon: icon() | nil,
+          detail: String.t() | nil,
           key: String.t(),
           label: String.t()
         }
@@ -55,6 +77,8 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
     drop: 0,
     compact: nil,
     state: nil,
+    icon: nil,
+    detail: nil,
     key: "",
     label: ""
   ]

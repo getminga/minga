@@ -1665,6 +1665,19 @@ defmodule Minga.Test.Storyboard.Session do
     end
   end
 
+  # How many of the parent's children the editor follows, and how many of those it shows working. Each child's start
+  # reaches the editor through the relay apart from the first report, so the scene waits for the other three as well.
+  @spec peek_children_working(MingaEditor.State.t(), pid()) ::
+          {non_neg_integer(), non_neg_integer()}
+  defp peek_children_working(state, parent) do
+    children =
+      for %{item: %MingaEditor.Agent.Tasks.Entry{parent: ^parent} = entry} <-
+            MingaEditor.Agent.Tasks.tree(state.agent_connection.tasks),
+          do: MingaEditor.Agent.Tasks.Entry.state(entry)
+
+    {length(children), Enum.count(children, &(&1 == :working))}
+  end
+
   @spec await_peek_fanout!(EditorCase.editor_ctx(), pid(), String.t()) ::
           {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()}
   defp await_peek_fanout!(ctx, parent, child) do
@@ -1682,13 +1695,14 @@ defmodule Minga.Test.Storyboard.Session do
       fn state ->
         case MingaEditor.RenderModel.UI.SubagentPeekBuilder.capture(state) do
           {%{steps: [{_entry, ^token, "Started 4 subagents", "1 of 4 reports in"}]}, nil} ->
-            true
+            peek_children_working(state, parent) == {4, 3}
 
           _not_ready ->
             false
         end
       end,
-      message: "expected the fixture's Started row and the exact committed first report"
+      message:
+        "expected the fixture's Started row, the exact committed first report, and the other three children working"
     )
 
     {manager, {id, child}}
