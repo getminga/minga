@@ -343,20 +343,11 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp approval_key_hint(%Intent{}, %Panel{}), do: nil
 
-  # An overlay that holds the keys above the composer and closes on esc, keeping the composer
-  # focused (`MingaEditor.FocusOwner`). Another surface, such as a file pane, is not above it.
-  @overlay_surfaces [
-    :prompt,
-    :conflict,
-    :act_menu,
-    :inline_edit,
-    :inline_ask,
-    :picker,
-    :completion,
-    :command_completion,
-    :search,
-    :hover_popup
-  ]
+  # An overlay that holds the keys above the composer and closes on one esc of its own, keeping the
+  # composer focused and its mode: a picker (`:picker_cancel`) or Insert completion, which stays in
+  # Insert. Overlays that come with their own editing mode, such as `:` command completion or `/`
+  # search, are already counted by `composer_focus/2`, and the others are not counted unproven.
+  @overlay_surfaces [:picker, :completion]
 
   @spec overlay_over_composer?(term()) :: boolean()
   defp overlay_over_composer?(%{surface: surface}), do: surface in @overlay_surfaces

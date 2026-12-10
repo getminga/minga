@@ -1158,6 +1158,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
       focused = context(session, %{panel | input_focused: true}, agent: agent)
       picker = %{focused.intent.frame.focus_owner | responder: :picker_query, surface: :picker}
+      command = %{focused.intent.frame.focus_owner | surface: :command_completion}
 
       for {editing_model, mode, popup, owner, keys} <- [
             {:vim, :insert, popup, nil, "esc esc esc"},
@@ -1165,7 +1166,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
             {:cua, :insert, popup, nil, "esc esc"},
             {:vim, :insert, nil, picker, "esc esc esc"},
             {:vim, :insert, popup, picker, "esc esc esc esc"},
-            {:cua, :insert, nil, picker, "esc esc"}
+            {:cua, :insert, nil, picker, "esc esc"},
+            # `:` command completion comes with :command mode, which already counts its esc.
+            {:vim, :command, nil, command, "esc esc"}
           ] do
         intent =
           focused.intent

@@ -194,7 +194,7 @@ defmodule Minga.Keymap.Scope.Agent do
 
   The card's letter keys answer only once the composer has lost focus (`MingaEditor.Input.ToolApproval`), so a draft never turns into a decision. From Vim Insert, or another Vim mode such as Visual, `esc` returns to Normal and a second `esc` leaves the composer; from Normal, and in the CUA composer, one `esc` leaves it.
 
-  `closers` counts what sits above the composer and closes on its own `esc` first, keeping the composer focused: an open @-mention or slash completion popup, and an overlay such as a picker or prompt that holds the keys. Each adds a leading `esc`.
+  `closers` counts what sits above the composer and closes on its own `esc` first, keeping the composer focused: an open @-mention or slash completion popup, and a picker or Insert completion that holds the keys. An overlay that brings its own editing mode, such as `:` command completion, is counted by `focus` instead. Each adds a leading `esc`.
   """
   @spec approval_key_hint(composer_focus(), non_neg_integer()) :: {String.t(), String.t()}
   def approval_key_hint(focus, closers \\ 0) when is_integer(closers) and closers >= 0 do

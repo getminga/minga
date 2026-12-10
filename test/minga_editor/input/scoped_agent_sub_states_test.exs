@@ -165,6 +165,27 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
         assert {:handled, _answered} = MingaEditor.Input.ToolApproval.handle_key(left, ?y, 0)
       end
     end
+
+    test "from `:` in the composer, the hint's esc esc cancels the command line and then leaves the composer",
+         %{state: state} do
+      focused =
+        MingaEditor.Shell.Traditional.Workflow.install_agent_panel(
+          state,
+          %{state.workspace.agent_ui.panel | input_focused: true, visible: true}
+        )
+
+      command = walk_keys(focused, [{?:, 0}])
+      assert command.workspace.editing.mode == :command
+      assert {"esc esc", _action} = Minga.Keymap.Scope.Agent.approval_key_hint(:other_mode)
+
+      once = walk_keys(command, [{27, 0}])
+      assert once.workspace.agent_ui.panel.input_focused
+
+      left = walk_keys(once, [{27, 0}])
+      refute left.workspace.agent_ui.panel.input_focused
+      assert left.workspace.keymap_scope == :agent
+      assert {:handled, _answered} = MingaEditor.Input.ToolApproval.handle_key(left, ?y, 0)
+    end
   end
 
   test "reopening the conversation resumes the retained draft before the next character" do
