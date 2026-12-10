@@ -201,6 +201,7 @@ jobs:
           # The Rust workspace, and what its generated code and fixture tests are built from.
           RUST = [
               ".github/workflows/ci.yml", "rust/**", "docs/protocol_schema.toml", "mix/protocol_generator.ex", "mix/protocol_generator/**",
+              "docs/design_tokens.toml", "mix/design_token_generator.ex",
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
           ]
 
@@ -369,7 +370,7 @@ jobs:
       - name: Reject stale or uncommitted generated sources
         run: |
           mix codegen
-          changes=$(git status --porcelain --untracked-files=all -- generated/elixir go/internal/generated zig/src/generated zig/src/protocol.zig macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift rust/minga-wire/src/generated)
+          changes=$(git status --porcelain --untracked-files=all -- generated/elixir go/internal/generated zig/src/generated zig/src/protocol.zig macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift rust/minga-wire/src/generated rust/minga-model/src/generated)
           if [ -n "$changes" ]; then
             printf 'Run mix codegen and commit the generated source changes:\n%s\n' "$changes"
             exit 1
@@ -1147,6 +1148,12 @@ jobs:
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
+
+      # minga-gtk links GTK4 and Pango, and its stylesheet tests render the widget sample under Xvfb with the software renderer (no GPU).
+      - name: Install GTK4 and Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libgtk-4-dev xvfb
 
       - name: Check formatting
         run: cargo fmt --check

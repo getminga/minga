@@ -91,7 +91,9 @@ defmodule Minga.LSP.ClientNoticeTest do
                   server_config: %{config | command: command}, root_path: System.tmp_dir!()}
                )
 
-      expected = expected ++ [{:warning, "#{name}: #{command} not found on PATH"}]
+      expected =
+        expected ++
+          [{:warning, "#{name}: #{command} not found on PATH. #{Minga.SearchPath.looked_in()}"}]
 
       assert_archive(expected)
       send_keys_sync(ctx, "<Space>bm")
