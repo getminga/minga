@@ -1,0 +1,178 @@
+//! The committed model and the one value that holds it.
+//!
+//! `Committed` is an immutable value: every field is private and read through `&self`, and its stores are `imbl` structures and `Arc` slices, so cloning it is cheap and a clone shares everything. `Model` holds the one committed value and replaces it whole when a frame passes (`Model::publish`); nothing else writes it.
+
+use std::sync::Arc;
+
+use imbl::OrdMap;
+
+use crate::connection::{Delivery, FailureCause};
+use crate::frame::{Decision, Frame, FrameEnd, Status, status, validate};
+use crate::window::Window;
+use minga_wire::outbound::Outbound;
+
+/// The identity of the committed frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub generation: u32,
+    pub frame_seq: u32,
+}
+
+/// One theme slot and its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemeColor {
+    pub slot: u8,
+    /// 0xRRGGBB.
+    pub rgb: u32,
+}
+
+/// The last `gui_theme` applied: one colour per slot it carried, in ascending slot order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Theme {
+    colors: Arc<[ThemeColor]>,
+    complete: bool,
+}
+
+impl Default for Theme {
+    fn default() -> Theme {
+        Theme {
+            colors: Arc::from([]),
+            complete: false,
+        }
+    }
+}
+
+impl Theme {
+    pub(crate) fn new(colors: Arc<[ThemeColor]>, complete: bool) -> Theme {
+        Theme { colors, complete }
+    }
+
+    /// Every slot and its colour, in ascending slot order. Empty before the first theme.
+    pub fn colors(&self) -> &[ThemeColor] {
+        &self.colors
+    }
+
+    /// The colour of `slot`, as 0xRRGGBB.
+    pub fn color(&self, slot: u8) -> Option<u32> {
+        self.colors
+            .binary_search_by_key(&slot, |color| color.slot)
+            .ok()
+            .map(|index| self.colors[index].rgb)
+    }
+
+    /// Whether every required slot is present. A committed theme always is.
+    pub(crate) fn is_complete(&self) -> bool {
+        self.complete
+    }
+}
+
+/// One registered font.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Font {
+    pub id: u8,
+    /// The family name, checked as UTF-8; empty when the bytes sent were not, which means the primary font.
+    pub family: Box<str>,
+}
+
+/// Everything a frame can change and a later frame can depend on. `Committed::default()` is a new process's: no frame, no theme, no fonts, no windows.
+#[derive(Clone, Debug, Default)]
+pub struct Committed {
+    pub(crate) identity: Option<Identity>,
+    pub(crate) theme: Theme,
+    pub(crate) fonts: OrdMap<u8, Font>,
+    pub(crate) windows: OrdMap<u16, Window>,
+}
+
+impl Committed {
+    /// The frame this model was published from, or `None` before the first.
+    pub fn identity(&self) -> Option<Identity> {
+        self.identity
+    }
+
+    /// The `frame_seq` a status reports as last applied: the committed frame's, or 0.
+    pub fn last_applied_frame_seq(&self) -> u32 {
+        match &self.identity {
+            Some(identity) => identity.frame_seq,
+            None => 0,
+        }
+    }
+
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// The registered fonts by id. Font 0 is the primary font and is listed only when a `register_font` names it.
+    pub fn fonts(&self) -> &OrdMap<u8, Font> {
+        &self.fonts
+    }
+
+    /// The retained windows by id.
+    pub fn windows(&self) -> &OrdMap<u16, Window> {
+        &self.windows
+    }
+
+    pub fn window(&self, window_id: u16) -> Option<&Window> {
+        self.windows.get(&window_id)
+    }
+}
+
+/// The frontend's committed state, applied one frame at a time, whole or not at all.
+#[derive(Clone, Debug, Default)]
+pub struct Model {
+    committed: Committed,
+}
+
+impl Model {
+    /// A model with nothing committed and nothing retained, as a new process has.
+    pub fn new() -> Model {
+        Model::default()
+    }
+
+    /// The committed model. Surfaces read it by shared reference; a clone is cheap and never changes.
+    pub fn committed(&self) -> &Committed {
+        &self.committed
+    }
+
+    /// Applies one frame whole or not at all and returns the status to send for it, or `None` for a frame from an older generation. The committed model changes only in `publish`, and `frame_applied` comes only from a published frame.
+    pub fn apply(&mut self, frame: &Frame<'_>) -> Option<Status> {
+        let last_applied = self.committed.last_applied_frame_seq();
+        let decision = validate(&self.committed, frame);
+        let answer = status(frame, last_applied, &decision);
+        if let Decision::Publish(next) = decision {
+            self.publish(next);
+        }
+        answer
+    }
+
+    /// Installs a validated model in one assignment. The previous one is dropped here, or lives on in any clone a reader still holds.
+    fn publish(&mut self, next: Committed) {
+        self.committed = next;
+    }
+
+    /// Handles one item from the connection (`crate::connection::Delivery`) and returns the message to queue for it. A frame is applied; a transaction that did not decode goes through `apply` too, so it gets the same answer as any broken frame, including no answer when its generation is older; commands outside a transaction change nothing the model holds.
+    ///
+    /// The app's handler is `connection.deliver(|item| Handled::new(model.handle(&item)))`.
+    pub fn handle(&mut self, delivery: &Delivery) -> Option<Outbound> {
+        let status = match delivery {
+            Delivery::Frame(frame) => self.apply(&Frame {
+                begin: &frame.begin,
+                commands: &frame.commands,
+                end: FrameEnd::Commit(&frame.commit),
+            }),
+            Delivery::Failed(failure) => {
+                let begin = failure.begin.as_ref()?;
+                let end = match failure.cause {
+                    FailureCause::Decode(_) => FrameEnd::DecodeFailure,
+                    FailureCause::Truncated => FrameEnd::Truncated,
+                };
+                self.apply(&Frame {
+                    begin,
+                    commands: &[],
+                    end,
+                })
+            }
+            Delivery::Commands(_) => None,
+        };
+        status.map(Status::into_outbound)
+    }
+}

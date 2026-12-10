@@ -1,9 +1,7 @@
 //! What crosses the slot from the reader thread to the main loop.
 
-use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
 use minga_wire::hand::begin_frame::BeginFrame;
 use minga_wire::hand::commit_frame::CommitFrame;
-use minga_wire::outbound::FrameRejected;
 use minga_wire::{Command, DecodeError};
 
 /// One item the reader hands to the main loop, in wire order. Each is immutable once it is in the slot.
@@ -29,6 +27,8 @@ pub struct Frame {
 }
 
 /// A transaction, or a run of commands outside one, that the reader could not decode.
+///
+/// `minga_model::Model::handle` answers it. Whether it gets a `frame_rejected` depends on the committed model: a failure from an older generation than the model's is dropped unanswered (`Outcome` in `specs/frame-protocol/FrameProtocol.tla`), so the status cannot be built from the failure alone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecodeFailure {
     /// The `begin_frame` of the transaction that failed, or `None` when the failure was outside a transaction.
@@ -43,24 +43,4 @@ pub enum FailureCause {
     Decode(DecodeError),
     /// A `begin_frame` arrived while a transaction was still open, so the open one never received its `commit_frame` (`docs/PROTOCOL.md`, "Invalidation rules").
     Truncated,
-}
-
-impl DecodeFailure {
-    /// The `frame_rejected` this failure answers with, given the last frame the model has applied: reason 12 (decode failure) or 1 (truncation), with a retryable disposition, for the failed transaction's generation and frame.
-    ///
-    /// A failure outside a transaction names no frame, so it has no status and this returns `None`.
-    pub fn rejection(&self, last_applied_frame_seq: u32) -> Option<FrameRejected> {
-        let begin = self.begin.as_ref()?;
-        let reason = match self.cause {
-            FailureCause::Decode(_) => FrameRejectionReason::DecodeFailure,
-            FailureCause::Truncated => FrameRejectionReason::Truncation,
-        };
-        Some(FrameRejected {
-            generation: begin.generation,
-            frame_seq: begin.frame_seq,
-            last_applied_frame_seq,
-            reason: reason.to_wire(),
-            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
-        })
-    }
 }
