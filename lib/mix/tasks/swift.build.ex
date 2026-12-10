@@ -9,7 +9,7 @@ defmodule Mix.Tasks.Swift.Build do
   Additional arguments are passed directly to `xcodebuild`, so use `mix swift.build -- -project macos/Minga.xcodeproj -scheme Minga -configuration Release build` when you need a custom build.
   Run `scripts/test_macos_unit` for native tests through the dedicated `MingaUnitTests` scheme and AppKit host.
 
-  Local builds outside CI enable Xcode's content-addressed compilation cache at `${XDG_CACHE_HOME:-$HOME/.cache}/minga/xcode-cas` (override or disable with `MINGA_XCODE_CAS_DIR`, cap size with `MINGA_XCODE_CAS_LIMIT`), disable the compiler index store, and cap `-jobs` to the Mac's performance core count (`MINGA_XCODEBUILD_JOBS` overrides or disables the cap).
+  Local builds outside CI enable Xcode's content-addressed compilation cache at `${XDG_CACHE_HOME:-$HOME/.cache}/minga/xcode-cas` (override or disable with `MINGA_XCODE_CAS_DIR`, cap size with `MINGA_XCODE_CAS_LIMIT`), disable the compiler index store, cap `-jobs` to the Mac's performance core count (`MINGA_XCODEBUILD_JOBS` overrides or disables the cap), and serialize concurrent `xcodebuild` runs with a lockfile at `${XDG_CACHE_HOME:-$HOME/.cache}/minga/xcodebuild.lock` (`MINGA_XCODEBUILD_LOCK` overrides or disables).
   """
 
   use Mix.Task
@@ -18,6 +18,7 @@ defmodule Mix.Tasks.Swift.Build do
 
   @default_cas_limit "4G"
   @falsy_values MapSet.new(["", "0", "false", "no", "off"])
+  @truthy_values MapSet.new(["1", "true", "yes", "on"])
   @unlimited_job_values MapSet.new(["", "0", "auto", "unlimited", "off"])
   @query_flags MapSet.new([
                  "-version",
@@ -36,7 +37,12 @@ defmodule Mix.Tasks.Swift.Build do
     |> run_with_xcodebuild(args)
   end
 
-  @doc false
+  @doc """
+  Builds the `xcodebuild` argument list for the given task arguments and environment.
+
+  Appends `COMPILER_INDEX_STORE_ENABLE=NO`, the local performance-core `-jobs`
+  cap, and Xcode compilation CAS settings for build invocations outside CI.
+  """
   @spec build_xcodebuild_args([String.t()], map(), keyword()) :: [String.t()]
   def build_xcodebuild_args(args, env \\ System.get_env(), opts \\ []) do
     base = base_xcodebuild_args(args)
@@ -53,6 +59,30 @@ defmodule Mix.Tasks.Swift.Build do
     end
   end
 
+  @doc """
+  Resolves the executable and arguments used to run `xcodebuild`.
+
+  Wraps local build invocations in `lockf -k` against the shared `xcodebuild`
+  lockfile when available outside CI so concurrent worktrees serialize builds.
+  """
+  @spec build_command(String.t(), [String.t()], map(), keyword()) :: {String.t(), [String.t()]}
+  def build_command(xcodebuild, args, env \\ System.get_env(), opts \\ []) do
+    xcode_args = build_xcodebuild_args(args, env, opts)
+
+    with false <- query_invocation?(base_xcodebuild_args(args)),
+         lock_file when is_binary(lock_file) <- resolve_lock_file(env),
+         lockf when is_binary(lockf) <-
+           Keyword.get_lazy(opts, :lockf, fn -> System.find_executable("lockf") end) do
+      if Keyword.get(opts, :create_dir, true) do
+        File.mkdir_p!(Path.dirname(lock_file))
+      end
+
+      {lockf, ["-k", lock_file, xcodebuild | xcode_args]}
+    else
+      _ -> {xcodebuild, xcode_args}
+    end
+  end
+
   @spec run_with_xcodebuild(nil | String.t(), [String.t()]) :: :ok
   defp run_with_xcodebuild(nil, _args) do
     Mix.shell().info("xcodebuild not found; skipping Swift build")
@@ -60,8 +90,10 @@ defmodule Mix.Tasks.Swift.Build do
   end
 
   defp run_with_xcodebuild(xcodebuild, args) do
-    xcodebuild
-    |> System.cmd(build_xcodebuild_args(args), stderr_to_stdout: true)
+    {cmd, cmd_args} = build_command(xcodebuild, args)
+
+    cmd
+    |> System.cmd(cmd_args, stderr_to_stdout: true)
     |> handle_xcodebuild_result()
   end
 
@@ -213,13 +245,39 @@ defmodule Mix.Tasks.Swift.Build do
 
   @spec default_cas_dir(map()) :: String.t()
   defp default_cas_dir(env) do
-    cache_root =
-      case env |> Map.get("XDG_CACHE_HOME", "") |> String.trim() do
-        "" -> Path.expand("~/.cache")
-        dir -> Path.expand(dir)
-      end
+    Path.join([cache_root(env), "minga", "xcode-cas"])
+  end
 
-    Path.join([cache_root, "minga", "xcode-cas"])
+  @spec resolve_lock_file(map()) :: String.t() | nil
+  defp resolve_lock_file(env) do
+    case Map.fetch(env, "MINGA_XCODEBUILD_LOCK") do
+      {:ok, raw} -> parse_explicit_lock(String.trim(raw), env)
+      :error -> if ci_env?(env), do: nil, else: default_lock_file(env)
+    end
+  end
+
+  @spec parse_explicit_lock(String.t(), map()) :: String.t() | nil
+  defp parse_explicit_lock(raw, env) do
+    lowered = String.downcase(raw)
+
+    cond do
+      MapSet.member?(@falsy_values, lowered) -> nil
+      MapSet.member?(@truthy_values, lowered) -> default_lock_file(env)
+      true -> Path.expand(raw)
+    end
+  end
+
+  @spec default_lock_file(map()) :: String.t()
+  defp default_lock_file(env) do
+    Path.join([cache_root(env), "minga", "xcodebuild.lock"])
+  end
+
+  @spec cache_root(map()) :: String.t()
+  defp cache_root(env) do
+    case env |> Map.get("XDG_CACHE_HOME", "") |> String.trim() do
+      "" -> Path.expand("~/.cache")
+      dir -> Path.expand(dir)
+    end
   end
 
   @spec ci_env?(map()) :: boolean()

@@ -157,5 +157,84 @@ class RenderMacosBuildSettingsTest(unittest.TestCase):
             self.assertEqual(xcodebuild_cmd[xcodebuild_cmd.index("-jobs") + 1], "4")
 
 
+class XcodebuildLockTest(unittest.TestCase):
+    def test_lock_path_defaults_outside_ci_and_honors_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = Path(tmp) / "minga" / "xcodebuild.lock"
+            self.assertEqual(xcode_build_settings.lock_path({"XDG_CACHE_HOME": tmp}), expected)
+            self.assertIsNone(xcode_build_settings.lock_path({"CI": "true"}))
+            self.assertEqual(
+                xcode_build_settings.lock_path({"CI": "true", "XDG_CACHE_HOME": tmp, "MINGA_XCODEBUILD_LOCK": "1"}),
+                expected,
+            )
+            custom = Path(tmp) / "custom.lock"
+            self.assertEqual(
+                xcode_build_settings.lock_path({"MINGA_XCODEBUILD_LOCK": str(custom)}),
+                custom,
+            )
+            for value in ("", "0", "false", "off", "NO"):
+                with self.subTest(value=value):
+                    self.assertIsNone(xcode_build_settings.lock_path({"MINGA_XCODEBUILD_LOCK": value}))
+
+    def test_xcodebuild_lock_serializes_concurrent_processes(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_file = Path(tmp) / "xcodebuild.lock"
+            env = {"MINGA_XCODEBUILD_LOCK": str(lock_file)}
+            with xcode_build_settings.xcodebuild_lock(env) as acquired:
+                self.assertEqual(acquired, lock_file)
+                probe = subprocess.run(
+                    [
+                        sys.executable, "-c",
+                        (
+                            "import fcntl, sys; "
+                            f"f = open({str(lock_file)!r}, 'a+'); "
+                            "fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)"
+                        ),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(probe.returncode, 0, "second process must not acquire held lock")
+
+            probe_after = subprocess.run(
+                [
+                    sys.executable, "-c",
+                    (
+                        "import fcntl; "
+                        f"f = open({str(lock_file)!r}, 'a+'); "
+                        "fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)"
+                    ),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(probe_after.returncode, 0, probe_after.stderr)
+
+
+class FocusedMacosUnitTest(unittest.TestCase):
+    def test_normalize_only_selector_prefixes_minga_tests_by_default(self):
+        from importlib.machinery import SourceFileLoader
+        loader = SourceFileLoader("test_macos_unit_mod", str(ROOT / "scripts/test_macos_unit"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertEqual(mod.normalize_only_selector("AgentChatViewTests"), "MingaTests/AgentChatViewTests")
+        self.assertEqual(mod.normalize_only_selector("MingaHostedTests/EditorFocusPolicyTests"), "MingaHostedTests/EditorFocusPolicyTests")
+        self.assertEqual(mod.normalize_only_selector("MingaTests"), "MingaTests")
+        with self.assertRaises(ValueError):
+            mod.normalize_only_selector("   ")
+
+    def test_skip_build_without_only_is_rejected(self):
+        import subprocess
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/test_macos_unit"), "--skip-build"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--skip-build requires --only", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

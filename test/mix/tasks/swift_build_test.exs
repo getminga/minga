@@ -72,4 +72,47 @@ defmodule Mix.Tasks.Swift.BuildTest do
                Build.build_xcodebuild_args(["--", "-version"], %{}, create_dir: false)
     end
   end
+
+  describe "build_command/4" do
+    test "wraps xcodebuild with lockf -k outside CI and skips lock in CI, opt-out, or queries" do
+      tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-swift-lock-test-#{System.unique_integer([:positive])}"
+        )
+
+      env = %{"XDG_CACHE_HOME" => tmp}
+      expected_lock = Path.join([tmp, "minga", "xcodebuild.lock"])
+
+      assert {"/usr/bin/lockf", ["-k", ^expected_lock, "/usr/bin/xcodebuild" | _]} =
+               Build.build_command("/usr/bin/xcodebuild", [], env,
+                 create_dir: false,
+                 lockf: "/usr/bin/lockf",
+                 os_type: {:unix, :darwin},
+                 perf_cores: 4,
+                 total_cores: 8
+               )
+
+      assert {"/usr/bin/xcodebuild", _} =
+               Build.build_command("/usr/bin/xcodebuild", [], %{"CI" => "true"},
+                 create_dir: false,
+                 lockf: "/usr/bin/lockf"
+               )
+
+      assert {"/usr/bin/xcodebuild", _} =
+               Build.build_command(
+                 "/usr/bin/xcodebuild",
+                 [],
+                 %{"MINGA_XCODEBUILD_LOCK" => "off"},
+                 create_dir: false,
+                 lockf: "/usr/bin/lockf"
+               )
+
+      assert {"/usr/bin/xcodebuild", ["-version"]} =
+               Build.build_command("/usr/bin/xcodebuild", ["--", "-version"], env,
+                 create_dir: false,
+                 lockf: "/usr/bin/lockf"
+               )
+    end
+  end
 end
