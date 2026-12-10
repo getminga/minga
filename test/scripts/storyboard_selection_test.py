@@ -247,6 +247,14 @@ class CheckStoryboardArgumentsTest(unittest.TestCase):
         ])
         self.assertEqual((self.repo / "_build/storyboard/validation.json").read_text(), '{"native_tooltip":false}\n')
 
+    def test_skip_build_forwards_to_render_macos_and_combines_with_other_flags(self):
+        result, calls = self.check("--only", "edit.plain", "--skip-build", "--interactive-tooltip")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.step(calls, "renders.py render-macos"),
+            "python3 design/tools/storyboard/renders.py render-macos --skip-build --interactive-tooltip",
+        )
+
     def test_only_needs_a_pattern_and_unknown_options_are_rejected(self):
         for args in (["--only"], ["--only", ""], ["--only="], ["--all"]):
             result, calls = self.check(*args)

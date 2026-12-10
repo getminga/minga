@@ -87,9 +87,11 @@ jobs:
               "test/minga_editor/integration/gui_protocol_test.exs",
               "test/scripts/macos_unit_results_test.py",
               "test/scripts/macos_document_types_test.py",
+              "test/scripts/xcode_build_settings_test.py",
               "scripts/install_xcodegen",
               "scripts/check_macos_release_optimization",
               "scripts/test_macos_unit",
+              "scripts/xcode_build_settings.py",
               "scripts/check_conformance_recovery",
               "lib/minga/clipboard.ex",
               "lib/minga/clipboard/**",
@@ -359,6 +361,7 @@ jobs:
         run: |
           python3 -m unittest discover -s test/scripts -p macos_unit_results_test.py
           python3 -m unittest discover -s test/scripts -p macos_document_types_test.py
+          python3 -m unittest discover -s test/scripts -p xcode_build_settings_test.py
 
       # site_check.py reads lib/, macos/Sources, go/tui and this workflow (see design/tools/site_claims.toml). site.yml's path filter misses most of those, so the check runs here on every change.
       - name: Check site copy against the keymap and design docs
