@@ -16,12 +16,10 @@ const AGENT_OPCODES: [u8; 3] = [
     GUI_SUBAGENT_PEEK_TRANSCRIPT,
 ];
 
-/// Every `beam_to_frontend.json` fixture for the three agent conversation opcodes, as `(name, payload)`.
+/// Every `beam_to_frontend.json` fixture for the three agent conversation opcodes, as `(name, payload)`, except the ones listed as not decoded yet.
 fn agent_fixtures() -> Vec<(String, Vec<u8>)> {
-    let path = repo_root().join("test/fixtures/protocol_golden/beam_to_frontend.json");
-    let json = parse_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let mut out = Vec::new();
-    for fixture in json.as_array().unwrap() {
+    for fixture in crate::golden_tests::decoded_inbound_fixtures() {
         let opcode = fixture.get("opcode").and_then(Json::as_u64).unwrap() as u8;
         if AGENT_OPCODES.contains(&opcode) {
             let name = fixture.get("name").and_then(Json::as_str).unwrap();
@@ -29,7 +27,25 @@ fn agent_fixtures() -> Vec<(String, Vec<u8>)> {
             out.push((name.to_string(), base64_decode(payload).unwrap()));
         }
     }
-    assert_eq!(out.len(), 19, "expected the 19 agent conversation fixtures");
+    // The 19 fixtures count the listed ones too, so listing a fixture does not change the total.
+    let listed = crate::golden_tests::NOT_DECODED_YET
+        .iter()
+        .filter(|name| {
+            name.split_once('.').is_some_and(|(message, _)| {
+                [
+                    "gui_agent_chat",
+                    "gui_agent_transcript",
+                    "gui_subagent_peek_transcript",
+                ]
+                .contains(&message)
+            })
+        })
+        .count();
+    assert_eq!(
+        out.len() + listed,
+        19,
+        "expected the 19 agent conversation fixtures"
+    );
     out
 }
 

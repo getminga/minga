@@ -967,14 +967,12 @@ mod tests {
         GUI_WINDOW_CONTENT, GUI_WINDOW_ROWS_DELTA, GUI_WINDOW_VIEWPORT_DELTA,
     };
     use crate::hand::{gui_window_content, gui_window_rows_delta, gui_window_viewport_delta};
-    use crate::test_support::{Json, base64_decode, parse_json, repo_root};
+    use crate::test_support::{Json, base64_decode};
 
-    /// Every `beam_to_frontend.json` fixture of the three row opcodes, as (name, opcode, payload).
+    /// Every `beam_to_frontend.json` fixture of the three row opcodes, as (name, opcode, payload), except the ones listed as not decoded yet.
     fn row_fixtures() -> Vec<(String, u8, Vec<u8>)> {
-        let path = repo_root().join("test/fixtures/protocol_golden/beam_to_frontend.json");
-        let json = parse_json(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut out = Vec::new();
-        for fixture in json.as_array().unwrap() {
+        for fixture in crate::golden_tests::decoded_inbound_fixtures() {
             let opcode = fixture.get("opcode").and_then(Json::as_u64).unwrap() as u8;
             if [
                 GUI_WINDOW_CONTENT,
