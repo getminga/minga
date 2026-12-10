@@ -6,12 +6,13 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 
-use minga_wire::outbound::{FrameApplied, Outbound, Ready, ReadyBody};
+use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
+use minga_wire::outbound::{FrameApplied, FrameRejected, Outbound, Ready, ReadyBody};
 
 use std::sync::{Arc as StdArc, Mutex as StdMutex};
 
 use super::sync::{Arc, Condvar, Mutex, lock, wait};
-use super::{Connection, Delivery, Handled, Step, TransportEnd};
+use super::{Connection, DecodeFailure, Delivery, FailureCause, Handled, Step, TransportEnd};
 
 /// The `ready` every test connection opens with.
 pub(crate) fn ready() -> Ready {
@@ -294,7 +295,23 @@ pub(crate) fn run_main_loop(
 pub(crate) fn accept_all(item: &Delivery) -> Option<Outbound> {
     match item {
         Delivery::Frame(frame) => Some(applied(frame.begin.generation, frame.begin.frame_seq)),
-        Delivery::Failed(failure) => failure.rejection(0).map(Outbound::FrameRejected),
+        Delivery::Failed(failure) => rejection(failure).map(Outbound::FrameRejected),
         Delivery::Commands(_) => None,
     }
+}
+
+/// The rejection `accept_all` sends for a failure, as if the model had applied nothing and every generation were current: reason 12 (decode failure) or 1 (truncation), retryable, for the failed transaction's frame. A failure outside a transaction names no frame and gets none.
+fn rejection(failure: &DecodeFailure) -> Option<FrameRejected> {
+    let begin = failure.begin.as_ref()?;
+    let reason = match failure.cause {
+        FailureCause::Decode(_) => FrameRejectionReason::DecodeFailure,
+        FailureCause::Truncated => FrameRejectionReason::Truncation,
+    };
+    Some(FrameRejected {
+        generation: begin.generation,
+        frame_seq: begin.frame_seq,
+        last_applied_frame_seq: 0,
+        reason: reason.to_wire(),
+        disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+    })
 }

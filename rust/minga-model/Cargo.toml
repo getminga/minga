@@ -8,6 +8,14 @@ publish.workspace = true
 
 [dependencies]
 minga-wire = { path = "../minga-wire" }
+# The persistent vector and maps the committed model shares between frames. The same pin as rust/proofs/aeneas/imbl_trial.
+imbl = { version = "=7.0.2", default-features = false }
+
+[dev-dependencies]
+# The reference model and harness this crate is checked against (rust/reference/README.md).
+minga-reference = { path = "../reference" }
+# Counts live heap bytes in tests/retention.rs without any `unsafe` in this workspace.
+stats_alloc = "=0.1.10"
 
 # Only the loom run (`RUSTFLAGS="--cfg loom"`) builds loom; it checks the connection's threads under every interleaving.
 [target.'cfg(loom)'.dev-dependencies]
@@ -15,3 +23,8 @@ loom = "=0.7.3"
 
 [lints]
 workspace = true
+
+# A plain `main` with `std::time::Instant`, as minga-wire's keyframe bench, so the bench adds no dependency.
+[[bench]]
+name = "apply"
+harness = false
