@@ -8,8 +8,9 @@ defmodule MingaEditor.MCP.Commands do
 
   Nothing that runs shell programs, edits or evaluates config, installs or manages extensions, or answers a tool approval or an agent question. The list has no raw keystroke, no command palette, no `:` ex line and no generic "run command by name". Three entries need a closer gate, because they reach other surfaces:
 
+    * Sending, steering and queueing need the composer focused, as their keys do.
     * Sending, steering or queueing composer text that is a slash command runs it, so the slash command must be on `allowed_slash_commands/0`. `/trust`, `/exec`, `/auth`, `/login`, `/memory`, `/export`, `/budget`, `/skill:` and every extension command are refused, and the composer keeps its text. The composer has no `!` shell form; such text is an ordinary prompt.
-    * `picker_accept` activates a choice only in the pickers these commands open (model, thinking level and the agent switcher). A command palette or any other picker the user left open is refused.
+    * `picker_accept` activates a choice only in the pickers these commands open (model, thinking level and the agent switcher), and only a choice that selects (`allowed_choice/2`): the model picker's connection, sign-out, key, authorization, setup, retry and route-check rows are refused, as are archiving and importing in the agent switcher. A command palette or any other picker the user left open is refused.
     * A prompt the agent receives follows the user's own tool approval settings, exactly as a prompt typed by hand does. Nothing here answers an approval card.
   """
 
@@ -94,6 +95,7 @@ defmodule MingaEditor.MCP.Commands do
           | :slash_command_not_allowed
           | :picker_not_allowed
           | :choice_not_found
+          | :choice_not_allowed
 
   @doc "Returns the slash commands composer text may run when an outside tool sends it."
   @spec allowed_slash_commands() :: [String.t()]
@@ -205,7 +207,10 @@ defmodule MingaEditor.MCP.Commands do
 
   defp validate_args("agent_set_model", %{"model" => model} = args)
        when is_binary(model) and byte_size(model) in 1..256 and map_size(args) == 1 do
-    if String.trim(model) == "", do: invalid(), else: ok("agent_set_model", %{model: model})
+    if not String.valid?(model) or String.trim(model) == "" or
+         String.match?(model, ~r/[[:cntrl:]]/u),
+       do: invalid(),
+       else: ok("agent_set_model", %{model: model})
   end
 
   defp validate_args("agent_set_thinking", %{"level" => level} = args)
@@ -244,7 +249,7 @@ defmodule MingaEditor.MCP.Commands do
     do: "composer_insert (#{String.length(text)} characters)"
 
   def describe(%{name: "agent_set_model", args: %{model: model}}),
-    do: "agent_set_model #{String.slice(model, 0, 80)}"
+    do: "agent_set_model #{inspect(String.slice(model, 0, 80))}"
 
   def describe(%{name: "agent_set_thinking", args: %{level: level}}),
     do: "agent_set_thinking #{level}"
@@ -271,7 +276,8 @@ defmodule MingaEditor.MCP.Commands do
   def run(state, %{name: name}) when is_map_key(@composer_sends, name) do
     {command, _description} = Map.fetch!(@composer_sends, name)
 
-    with :ok <- check_slash_text(state) do
+    with :ok <- composer_focused(state),
+         :ok <- check_slash_text(state) do
       dispatch_registry(state, command)
     end
   end
@@ -392,8 +398,9 @@ defmodule MingaEditor.MCP.Commands do
   @spec accept_picker_choice(EditorState.t(), map()) ::
           {:ok, EditorState.t()} | {:error, refusal()}
   defp accept_picker_choice(state, args) do
-    with {:ok, offer} <- accepting_offer(state),
-         {:ok, activation_id} <- find_choice(ActivationOffer.offered_items(offer), args) do
+    with {:ok, source, offer} <- accepting_offer(state),
+         {:ok, activation_id, item} <- find_choice(ActivationOffer.offered_items(offer), args),
+         :ok <- allowed_choice(source, item) do
       {:ok,
        MingaEditor.Handlers.GuiActionHandler.dispatch(
          state,
@@ -404,13 +411,13 @@ defmodule MingaEditor.MCP.Commands do
 
   # Only the pickers this list opens accept a choice, and only while their item list is the surface in front.
   @spec accepting_offer(EditorState.t()) ::
-          {:ok, ActivationOffer.t()} | {:error, :not_available | :picker_not_allowed}
+          {:ok, module(), ActivationOffer.t()} | {:error, :not_available | :picker_not_allowed}
   defp accepting_offer(state) do
     case Control.current_picker(state) do
       {:ok, %Picker{source: source, activation_offer: %ActivationOffer{} = offer}}
       when source in @accept_pickers ->
         if Control.picker_surface(state) == :items,
-          do: {:ok, offer},
+          do: {:ok, source, offer},
           else: {:error, :not_available}
 
       {:ok, %Picker{activation_offer: %ActivationOffer{}}} ->
@@ -422,18 +429,56 @@ defmodule MingaEditor.MCP.Commands do
   end
 
   @spec find_choice([{non_neg_integer(), non_neg_integer(), Item.t()}], map()) ::
-          {:ok, non_neg_integer()} | {:error, :choice_not_found}
+          {:ok, non_neg_integer(), Item.t()} | {:error, :choice_not_found}
   defp find_choice(items, %{index: index}) when is_integer(index) do
     case Enum.at(items, index) do
-      {activation_id, _index, _item} -> {:ok, activation_id}
+      {activation_id, _index, item} -> {:ok, activation_id, item}
       nil -> {:error, :choice_not_found}
     end
   end
 
   defp find_choice(items, %{label: label}) when is_binary(label) do
     case Enum.find(items, fn {_id, _index, %Item{label: item_label}} -> item_label == label end) do
-      {activation_id, _index, _item} -> {:ok, activation_id}
+      {activation_id, _index, item} -> {:ok, activation_id, item}
       nil -> {:error, :choice_not_found}
     end
   end
+
+  @doc """
+  Returns `:ok` when a picker choice selects something rather than acting on an account or a list.
+
+  The model picker also offers connection rows (connect a provider, sign out, remove a key, open an authorization link, resume or cancel a setup, retry, check a route); only rows that pick a model or a provider's model are allowed. The agent switcher allows switching to a conversation and paging its archive, not archiving or importing. Every thinking level is a plain choice.
+  """
+  @spec allowed_choice(module(), Item.t()) :: :ok | {:error, :choice_not_allowed}
+  def allowed_choice(source, item) do
+    if choice_allowed?(source, item), do: :ok, else: {:error, :choice_not_allowed}
+  end
+
+  @spec choice_allowed?(module(), Item.t()) :: boolean()
+  defp choice_allowed?(MingaEditor.UI.Picker.AgentModelSource, %Item{meta: %{intent: intent}}),
+    do: model_intent?(intent)
+
+  defp choice_allowed?(MingaEditor.UI.Picker.ThinkingLevelSource, %Item{id: level}),
+    do: is_binary(level)
+
+  defp choice_allowed?(MingaEditor.UI.Picker.AgentSessionSource, %Item{id: id}),
+    do: session_switch?(id)
+
+  defp choice_allowed?(_source, _item), do: false
+
+  @spec model_intent?(term()) :: boolean()
+  defp model_intent?({:model, _selection}), do: true
+  defp model_intent?({:provider, provider_id}) when is_binary(provider_id), do: true
+
+  defp model_intent?({:provider_model, provider_id, model_id})
+       when is_binary(provider_id) and is_binary(model_id),
+       do: true
+
+  defp model_intent?(_intent), do: false
+
+  @spec session_switch?(term()) :: boolean()
+  defp session_switch?({:archive_navigation, _context}), do: true
+  defp session_switch?({_id, {:live, session}}) when is_pid(session), do: true
+  defp session_switch?({_id, {kind, _origin}}) when kind in [:disk, :draft_only], do: true
+  defp session_switch?(_id), do: false
 end

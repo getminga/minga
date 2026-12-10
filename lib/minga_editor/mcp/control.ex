@@ -46,8 +46,7 @@ defmodule MingaEditor.MCP.Control do
             %{
               "command" => command.name,
               "status" => "ran",
-              "screen" =>
-                Screen.read(next, transcript_limit: transcript_limit, composer_text: true)
+              "screen" => Screen.read(next, transcript_limit: transcript_limit, bodies: true)
             }}, next}
 
         {:error, code} ->

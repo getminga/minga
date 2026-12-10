@@ -2,7 +2,7 @@ defmodule MingaEditor.Control.Screen do
   @moduledoc """
   The BEAM-owned read contract for what Minga's chrome shows right now, in plain JSON-ready maps.
 
-  `read/2` builds the same semantic UI model the render pipeline hands every frontend (`MingaEditor.RenderModel.UI.Builder`), so the macOS app and the terminal show exactly what this returns, and a reader needs no screenshot or screen recording. It returns the status line, every open popup and its entries, notifications, and the agent conversation: its status, model, thinking level, composer text, completion list and queue. Message bodies are included only when the caller asks for them: `transcript_limit` for transcript messages and `composer_text: true` for the composer's draft, so the same contract can serve a read-only reader that must not see bodies by default.
+  `read/2` builds the same semantic UI model the render pipeline hands every frontend (`MingaEditor.RenderModel.UI.Builder`), so the macOS app and the terminal show exactly what this returns, and a reader needs no screenshot or screen recording. It returns the status line, every open popup and its entries, notifications, and the agent conversation: its status, model, thinking level, composer text, completion list and queue. Message bodies (the composer's draft, transcript messages, notification bodies and queued-input previews) are included only with `bodies: true`, so the same contract serves a reader that must not see them. Even then a composer draft that is a credential command (`/login`, `/auth` with a key, or one indented to dodge detection) is masked, because the user is typing a secret.
 
   Every list and string is bounded, so one read always fits in a frame. Reading never changes editor state.
   """
@@ -15,6 +15,7 @@ defmodule MingaEditor.Control.Screen do
   alias Minga.RenderModel.UI.AgentChat.ToolCallView
   alias Minga.RenderModel.UI.StatusBar
   alias Minga.RenderModel.UI.StatusBar.Segment
+  alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Control
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Layout
@@ -35,9 +36,9 @@ defmodule MingaEditor.Control.Screen do
   @max_transcript 40
 
   @typedoc """
-  Read options: `transcript_limit` (0 to #{@max_transcript}, default 0) is how many of the newest transcript messages to include, and `composer_text` (default false) includes the composer's draft text.
+  Read options: `bodies` (default false) includes message bodies, and `transcript_limit` (0 to #{@max_transcript}, default 0) is how many of the newest transcript messages to include when bodies are on.
   """
-  @type opt :: {:transcript_limit, non_neg_integer()} | {:composer_text, boolean()}
+  @type opt :: {:transcript_limit, non_neg_integer()} | {:bodies, boolean()}
 
   @doc "Returns the most transcript messages one read can include."
   @spec max_transcript() :: pos_integer()
@@ -69,15 +70,19 @@ defmodule MingaEditor.Control.Screen do
   """
   @spec project(UI.t(), [map()] | nil, [opt()]) :: map()
   def project(%UI{} = ui, picker_entries, opts \\ []) do
-    limit = opts |> Keyword.get(:transcript_limit, 0) |> min(@max_transcript) |> max(0)
-    composer_text? = Keyword.get(opts, :composer_text, false) == true
+    bodies? = Keyword.get(opts, :bodies, false) == true
+
+    limit =
+      if bodies?,
+        do: opts |> Keyword.get(:transcript_limit, 0) |> min(@max_transcript) |> max(0),
+        else: 0
 
     %{
       "focus" => focus(ui.focus_owner),
       "status_line" => status_line(ui.status_bar),
       "popups" => popups(ui, picker_entries),
-      "notifications" => notifications(ui.notifications),
-      "agent" => agent(ui.agent_chat, ui.agent_queue, limit, composer_text?)
+      "notifications" => notifications(ui.notifications, bodies?),
+      "agent" => agent(ui.agent_chat, ui.agent_queue, limit, bodies?)
     }
   end
 
@@ -267,28 +272,33 @@ defmodule MingaEditor.Control.Screen do
 
   # ── Notifications ────────────────────────────────────────────────────────
 
-  @spec notifications(UI.Notifications.t() | nil) :: [map()]
-  defp notifications(%UI.Notifications{items: items}) when is_list(items) do
+  @spec notifications(UI.Notifications.t() | nil, boolean()) :: [map()]
+  defp notifications(%UI.Notifications{items: items}, bodies?) when is_list(items) do
     items
     |> Enum.take(@max_entries)
     |> Enum.map(fn item ->
       %{
         "level" => Atom.to_string(item.level),
         "title" => bounded(item.title, @max_label_bytes),
-        "body" => bounded(item.body, @max_text_bytes),
+        "body" => if(bodies?, do: bounded(item.body, @max_text_bytes)),
         "source" => bounded(item.source, @max_label_bytes),
         "actions" => Enum.map(item.actions, &bounded(&1.label, @max_label_bytes))
       }
     end)
   end
 
-  defp notifications(_notifications), do: []
+  defp notifications(_notifications, _bodies?), do: []
 
   # ── Agent conversation ───────────────────────────────────────────────────
 
   @spec agent(AgentChat.t() | nil, UI.Queue.t() | nil, non_neg_integer(), boolean()) ::
           map() | nil
-  defp agent(%AgentChat{visible?: true} = chat, queue, transcript_limit, composer_text?) do
+  defp agent(%AgentChat{visible?: true} = chat, queue, transcript_limit, bodies?) do
+    prompt = chat.prompt || ""
+
+    masked? =
+      SlashCommand.sensitive_command?(prompt) or SlashCommand.indented_credential_command?(prompt)
+
     %{
       "title" => optional_text(chat.title, @max_label_bytes),
       "status" => Atom.to_string(chat.status),
@@ -298,21 +308,28 @@ defmodule MingaEditor.Control.Screen do
       "thinking" => bounded(chat.thinking_level || "", @max_label_bytes),
       "context_usage" => context_usage(chat.context_usage),
       "composer" => %{
-        "text" => if(composer_text?, do: bounded(chat.prompt || "", @max_composer_bytes)),
-        "empty" => (chat.prompt || "") == "",
+        "text" => composer_text(prompt, bodies?, masked?),
+        "masked" => bodies? and masked?,
+        "empty" => prompt == "",
         "focused" => chat.input_focused,
         "line_count" => chat.prompt_line_count || 1,
         "attachments" => chat.draft_attachment_count
       },
       "pending_question" => chat.pending_question != nil,
-      "queue" => queue_map(queue),
+      "pending_model_change" => optional_text(chat.pending_model_change, @max_label_bytes),
+      "queue" => queue_map(queue, bodies?),
       "transcript" => transcript(chat.resident_messages, transcript_limit),
       "transcript_truncated" =>
         chat.resident_truncated? or length(chat.resident_messages) > transcript_limit
     }
   end
 
-  defp agent(_chat, _queue, _limit, _composer_text?), do: nil
+  defp agent(_chat, _queue, _limit, _bodies?), do: nil
+
+  @spec composer_text(String.t(), boolean(), boolean()) :: String.t() | nil
+  defp composer_text(_prompt, false, _masked?), do: nil
+  defp composer_text(_prompt, true, true), do: nil
+  defp composer_text(prompt, true, false), do: bounded(prompt, @max_composer_bytes)
 
   @spec lifecycle(AgentChat.lifecycle()) :: String.t()
   defp lifecycle({:failed, _sentence, _remedy}), do: "failed"
@@ -322,24 +339,26 @@ defmodule MingaEditor.Control.Screen do
   defp context_usage({label, _detail}), do: bounded(label, @max_label_bytes)
   defp context_usage(_usage), do: nil
 
-  @spec queue_map(UI.Queue.t() | nil) :: map() | nil
-  defp queue_map(%UI.Queue{visible?: true} = queue) do
+  @spec queue_map(UI.Queue.t() | nil, boolean()) :: map() | nil
+  defp queue_map(%UI.Queue{visible?: true} = queue, bodies?) do
     %{
       "focused" => queue.focused?,
       "summary" => bounded(queue.summary, @max_label_bytes),
-      "pending" => Enum.map(Enum.take(queue.pending, @max_entries), &queue_row(&1, queue)),
-      "removed" => Enum.map(Enum.take(queue.removed, @max_entries), &queue_row(&1, queue))
+      "pending" =>
+        Enum.map(Enum.take(queue.pending, @max_entries), &queue_row(&1, queue, bodies?)),
+      "removed" =>
+        Enum.map(Enum.take(queue.removed, @max_entries), &queue_row(&1, queue, bodies?))
     }
   end
 
-  defp queue_map(_queue), do: nil
+  defp queue_map(_queue, _bodies?), do: nil
 
-  @spec queue_row(UI.Queue.row(), UI.Queue.t()) :: map()
-  defp queue_row(row, queue) do
+  @spec queue_row(UI.Queue.row(), UI.Queue.t(), boolean()) :: map()
+  defp queue_row(row, queue, bodies?) do
     %{
       "kind" => Atom.to_string(row.kind),
       "label" => bounded(row.label, @max_label_bytes),
-      "preview" => bounded(row.preview, @max_text_bytes),
+      "preview" => if(bodies?, do: bounded(row.preview, @max_text_bytes)),
       "selected" => row.id == queue.selected_id
     }
   end

@@ -1037,6 +1037,11 @@ defmodule MingaEditor.MCP.ServerTest do
       assert %{"status_line" => %{"left" => [_ | _]}, "popups" => _, "notifications" => _} =
                screen
 
+      # In :read_only mode without :mcp_commands, no message body crosses the socket.
+      assert Enum.all?(screen["notifications"], &is_nil(&1["body"]))
+      assert screen["agent"] == nil or screen["agent"]["composer"]["text"] == nil
+      assert screen["agent"] == nil or screen["agent"]["transcript"] == []
+
       assert %{"ok" => false, "code" => "commands_disabled"} =
                call_tool(sock, 2, "run_command", %{"command" => "agent_toggle"})
 

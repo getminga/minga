@@ -662,11 +662,13 @@ defmodule MingaEditor do
     {:reply, ControlSessions.list_sessions(state, owner_filter), state}
   end
 
+  # Message bodies only while outside control is active: in plain :read_only or :sessions mode the screen shows
+  # chrome, never the composer draft, transcript, notification bodies or queued text.
   def handle_call({:mcp_read_screen, transcript_limit}, _from, state) do
     screen =
       MingaEditor.Control.Screen.read(state,
         transcript_limit: transcript_limit,
-        composer_text: true
+        bodies: MingaEditor.MCP.Control.active?(state)
       )
 
     {:reply, {:ok, screen}, state}

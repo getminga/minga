@@ -14,6 +14,7 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
   alias Minga.Test.Call
   alias MingaAgent.Session
   alias MingaEditor.Agent.PromptBuffer
+  alias MingaEditor.Agent.UIState
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.MCP.Commands
 
@@ -286,6 +287,217 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
     assert Enum.any?(screen["status_line"]["left"], &(&1["text"] == "MCP control"))
   end
 
+  test "without the opt-in, read_screen shows chrome but no composer text, transcript, notification body or queued text",
+       %{editor_ctx: ctx} do
+    send_keys_sync(ctx, "<SPC>av")
+    session = await_session(ctx)
+    configure_model(ctx)
+    Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
+    send_keys_sync(ctx, "private draft<Esc>")
+
+    assert {:ok, screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 10})
+    assert %{"composer" => %{"text" => nil, "empty" => false}} = screen["agent"]
+    assert screen["agent"]["transcript"] == []
+    assert Enum.all?(screen["notifications"], &is_nil(&1["body"]))
+    refute inspect(screen) =~ "private draft"
+    assert user_messages(session) == []
+  end
+
+  test "a credential command in the composer is masked even while control is active", %{
+    editor_ctx: ctx,
+    options: options
+  } do
+    Options.set(options, :mcp_commands, true)
+    assert {:ok, _reply} = run(ctx, "agent_toggle")
+    _session = await_session(ctx)
+    configure_model(ctx)
+    assert {:ok, _reply} = run(ctx, "agent_focus_composer")
+
+    for text <- ["/auth anthropic sk-ant-secret", "  /login sk-secret"] do
+      assert {:ok, _reply} = run(ctx, "composer_clear")
+      assert {:ok, %{"screen" => screen}} = run(ctx, "composer_insert", %{"text" => text})
+      assert %{"text" => nil, "masked" => true} = screen["agent"]["composer"]
+      refute inspect(screen) =~ "secret"
+    end
+  end
+
+  test "send, steer and queue need the composer focused", %{editor_ctx: ctx, options: options} do
+    Options.set(options, :mcp_commands, true)
+    assert {:ok, _reply} = run(ctx, "agent_toggle")
+    session = await_session(ctx)
+    configure_model(ctx)
+    assert {:ok, _reply} = run(ctx, "agent_focus_composer")
+    assert {:ok, _reply} = run(ctx, "composer_insert", %{"text" => "not yet"})
+    # A picker over the chat takes the keys from the composer, so its send keys do nothing.
+    assert {:ok, %{"screen" => screen}} = run(ctx, "agent_pick_thinking")
+    assert screen["agent"]["composer"]["focused"] == false
+
+    for command <- ["agent_send", "agent_steer", "agent_queue"] do
+      assert {:error, :composer_not_focused} = run(ctx, command)
+    end
+
+    assert prompt(ctx) == "not yet"
+    assert user_messages(session) == []
+    assert {:ok, _reply} = run(ctx, "picker_close")
+  end
+
+  test "read_screen changes nothing, with the chat and a picker open", %{
+    editor_ctx: ctx,
+    options: options
+  } do
+    Options.set(options, :mcp_commands, true)
+    assert {:ok, _reply} = run(ctx, "agent_toggle")
+    _session = await_session(ctx)
+    configure_model(ctx)
+    assert {:ok, _reply} = run(ctx, "agent_pick_thinking")
+    assert picker_open?(ctx)
+
+    before = editor_state(ctx)
+    assert {:ok, screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 40})
+    assert {:ok, _screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 0})
+    assert editor_state(ctx) == before
+    assert Enum.any?(screen["popups"], &(&1["kind"] == "picker"))
+  end
+
+  test "picker_accept chooses a thinking level and refuses every row of a model picker without a catalog",
+       %{editor_ctx: ctx, options: options} do
+    Options.set(options, :mcp_commands, true)
+    assert {:ok, _reply} = run(ctx, "agent_toggle")
+    _session = await_session(ctx)
+    configure_model(ctx)
+
+    # With no model route usable, the model picker lists only connection actions; none may be chosen.
+    assert {:ok, _reply} = run(ctx, "agent_pick_model")
+    entries = await_picker_entries(ctx)
+
+    for %{"index" => index} <- entries do
+      assert {:error, :choice_not_allowed} = run(ctx, "picker_accept", %{"index" => index})
+      assert picker_open?(ctx)
+    end
+
+    assert {:ok, _reply} = run(ctx, "picker_close")
+
+    assert {:ok, _reply} = run(ctx, "agent_pick_thinking")
+    [%{"label" => label} | _] = await_picker_entries(ctx)
+    assert {:ok, _reply} = run(ctx, "picker_accept", %{"label" => label})
+    refute picker_open?(ctx)
+  end
+
+  test "agent_steer during a running turn steers it", %{editor_ctx: ctx, options: options} do
+    Options.set(options, :mcp_commands, true)
+    assert {:ok, _reply} = run(ctx, "agent_toggle")
+    session = await_session(ctx)
+    configure_model(ctx)
+    assert {:ok, _reply} = run(ctx, "agent_focus_composer")
+    assert {:ok, _reply} = run(ctx, "composer_insert", %{"text" => "first"})
+    assert {:ok, _reply} = run(ctx, "agent_send")
+
+    wait_until(ctx, fn _state -> "first" in user_messages(session) end,
+      observe: [session],
+      message: "expected the first prompt to start a turn"
+    )
+
+    assert {:ok, _reply} = run(ctx, "composer_insert", %{"text" => "steer here"})
+    assert {:ok, _reply} = run(ctx, "agent_steer")
+
+    wait_until(
+      ctx,
+      fn _state ->
+        {steering, follow_ups} = Session.get_queued_messages(session)
+        "steer here" in (steering ++ follow_ups) or "steer here" in user_messages(session)
+      end,
+      observe: [session],
+      message: "expected agent_steer to hand the text to the running turn"
+    )
+
+    assert {:ok, screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 0})
+    assert screen["agent"]["composer"]["empty"]
+  end
+
+  test "a queued follow-up can be taken back to edit, and a removed one put back", %{
+    editor_ctx: ctx,
+    options: options
+  } do
+    Options.set(options, :mcp_commands, true)
+    assert {:ok, _reply} = run(ctx, "agent_toggle")
+    session = await_session(ctx)
+    configure_model(ctx)
+    assert {:ok, _reply} = run(ctx, "agent_focus_composer")
+    assert {:ok, _reply} = run(ctx, "composer_insert", %{"text" => "first"})
+    assert {:ok, _reply} = run(ctx, "agent_send")
+
+    wait_until(ctx, fn _state -> "first" in user_messages(session) end,
+      observe: [session],
+      message: "expected the first prompt to start a turn"
+    )
+
+    assert {:ok, _reply} = run(ctx, "composer_insert", %{"text" => "later"})
+    assert {:ok, _reply} = run(ctx, "agent_queue")
+    assert {:ok, _reply} = run(ctx, "queue_open")
+    await_queue(ctx, &match?(%{"pending" => [%{"preview" => "later", "selected" => true}]}, &1))
+
+    assert {:ok, _reply} = run(ctx, "queue_remove")
+    await_queue(ctx, &match?(%{"pending" => [], "removed" => [_]}, &1))
+
+    assert {:ok, _reply} = run(ctx, "queue_put_back_after")
+    await_queue(ctx, &match?(%{"pending" => [%{"preview" => "later"}]}, &1))
+
+    wait_until(ctx, fn _state -> Session.get_queued_messages(session) != {[], []} end,
+      observe: [session],
+      message: "expected the put-back input queued again"
+    )
+
+    assert {:ok, _reply} = run(ctx, "queue_edit")
+
+    wait_until(ctx, fn _state -> prompt(ctx) == "later" end,
+      message: "expected queue_edit to bring the input back into the composer"
+    )
+
+    wait_until(ctx, fn _state -> Session.get_queued_messages(session) == {[], []} end,
+      observe: [session],
+      message: "expected queue_edit to take the input out of the queue"
+    )
+  end
+
+  test "read_screen shows a model change waiting for the running turn", %{
+    editor_ctx: ctx,
+    options: options
+  } do
+    Options.set(options, :mcp_commands, true)
+    assert {:ok, _reply} = run(ctx, "agent_toggle")
+    session = await_session(ctx)
+    configure_model(ctx)
+    assert {:ok, _reply} = run(ctx, "agent_focus_composer")
+    assert {:ok, _reply} = run(ctx, "composer_insert", %{"text" => "first"})
+    assert {:ok, _reply} = run(ctx, "agent_send")
+
+    wait_until(ctx, fn _state -> "first" in user_messages(session) end,
+      observe: [session],
+      message: "expected the first prompt to start a turn"
+    )
+
+    assert {:ok, screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 0})
+    assert screen["agent"]["pending_model_change"] == nil
+
+    # The mock provider has no model catalog, so the Session's queued switch is projected as the Session
+    # publishes it while a request is in flight.
+    queued = MingaAgent.Test.ModelSelectionFixture.selection(display_name: "Queued Model")
+
+    Call.replace_state(ctx.editor, fn state ->
+      ui = state.workspace.agent_ui
+      snapshot = %{ui.connection | queued_model_selection: queued}
+
+      MingaEditor.Shell.Traditional.Workflow.install_agent_ui(
+        state,
+        UIState.project_connection(ui, snapshot)
+      )
+    end)
+
+    assert {:ok, screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 0})
+    assert screen["agent"]["pending_model_change"] =~ "Next request:"
+    assert screen["agent"]["pending_model_change"] =~ "Queued Model"
+  end
+
   defp run(ctx, name, args \\ %{}) do
     {:ok, command} = Commands.validate(name, args)
     GenServer.call(ctx.editor, {:mcp_run_command, command, 0})
@@ -346,6 +558,31 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
     end)
 
     :ok
+  end
+
+  defp await_picker_entries(ctx) do
+    wait_until(
+      ctx,
+      fn _state ->
+        {:ok, screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 0})
+        match?([%{"kind" => "picker", "entries" => [_ | _]} | _], screen["popups"])
+      end,
+      message: "expected the picker to list its entries"
+    )
+
+    {:ok, screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 0})
+    hd(screen["popups"])["entries"]
+  end
+
+  defp await_queue(ctx, predicate) do
+    wait_until(
+      ctx,
+      fn _state ->
+        {:ok, screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 0})
+        is_map(screen["agent"]["queue"]) and predicate.(screen["agent"]["queue"])
+      end,
+      message: "expected the queue to change"
+    )
   end
 
   defp prompt(ctx), do: PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui)

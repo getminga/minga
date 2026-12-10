@@ -27,6 +27,9 @@ defmodule Minga.Test.SessionSlowMockProvider do
   @impl MingaAgent.Provider
   def set_model(_pid, _model), do: :ok
 
+  @impl MingaAgent.Provider
+  def get_available_models(_pid), do: {:ok, []}
+
   @spec proceed(GenServer.server()) :: :ok
   def proceed(pid), do: GenServer.cast(pid, :proceed)
 

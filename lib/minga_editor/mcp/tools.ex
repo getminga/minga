@@ -85,6 +85,8 @@ defmodule MingaEditor.MCP.Tools do
     slash_command_not_allowed: "the composer holds a slash command outside the MCP command list",
     picker_not_allowed: "the open picker does not accept MCP commands",
     choice_not_found: "no such choice in the open list",
+    choice_not_allowed:
+      "that choice acts on an account, a key or a list rather than selecting; it is not on the MCP command list",
     internal_error: "internal error"
   }
 
@@ -170,7 +172,7 @@ defmodule MingaEditor.MCP.Tools do
       %{
         "name" => "read_screen",
         "description" =>
-          "Read what Minga shows now, as the macOS app and the terminal both render it: focus, status line segments and message, open popups with their entries (picker, composer completion, completion, minibuffer, which-key), notifications, and the agent conversation (status, model, thinking level, composer text, queue). transcript_limit adds the newest transcript messages.",
+          "Read what Minga shows now, as the macOS app and the terminal both render it: focus, status line segments and message, open popups with their entries (picker, composer completion, completion, minibuffer, which-key), notifications, and the agent conversation (status, model, thinking level, pending model change, composer, queue). Message bodies (composer draft, transcript, notification bodies, queued text) are included only while the user's :mcp_commands opt-in is on; transcript_limit then adds the newest transcript messages.",
         "inputSchema" => %{
           "type" => "object",
           "additionalProperties" => false,

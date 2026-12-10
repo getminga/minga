@@ -60,7 +60,7 @@ A tool runs a command with `run_command`, naming the command and its arguments. 
 | `composer_clear` | | Clears the composer. |
 | `completion_accept` | `index` (optional) | Accepts a row of the composer's completion list, the selected one by default, as Enter or a click does. |
 | `completion_dismiss` | | Closes the completion list, as Escape does. |
-| `agent_send` | | Sends the composer as Enter does: sends when Minga is idle and queues while it works. |
+| `agent_send` | | Sends the composer as Enter does: sends when Minga is idle and queues while it works. Like the next two, it needs the composer focused. |
 | `agent_steer` | | Sends the composer now: starts a turn when idle and steers the running turn while Minga works. |
 | `agent_queue` | | Queues the composer as a follow-up after the current turn. |
 | `agent_stop` | | Stops the current turn. |
@@ -68,7 +68,7 @@ A tool runs a command with `run_command`, naming the command and its arguments. 
 | `agent_set_model` | `model` | Switches the conversation's model, as `:agent-model` does. |
 | `agent_set_thinking` | `level`: `off`, `low`, `medium` or `high` | Sets the thinking level. |
 | `agent_cycle_thinking` | | Moves to the next thinking level. |
-| `picker_accept` | `index` or `label` | Chooses an entry of the open model, thinking level or agent switcher picker. |
+| `picker_accept` | `index` or `label` | Chooses an entry of the open model, thinking level or agent switcher picker. Only entries that select are allowed: a model or provider, a thinking level, a conversation. The model picker's connection rows (connect, sign in or out, add or remove a key, authorization links, resume or cancel a setup, retry, check a route) and the switcher's archive and import rows are refused with `choice_not_allowed`. |
 | `picker_close` | | Closes the open picker without choosing. |
 | `queue_open` | | Opens and focuses the conversation's queue. |
 | `queue_next`, `queue_previous` | | Moves the queue selection. |
@@ -77,9 +77,17 @@ A tool runs a command with `run_command`, naming the command and its arguments. 
 | `queue_put_back_after`, `queue_put_back_before` | | Puts the last removed input back after or before the selection. |
 | `queue_close` | | Closes the queue. |
 
-**What a tool cannot do.** Nothing on the list runs a shell program, edits or evaluates config, installs or manages extensions, or answers a tool approval or an agent's question; those stay yours. Composer text that is a slash command only runs when it is one of `/model`, `/thinking`, `/clear`, `/stop`, `/help`, `/plan`, `/resume`, `/sessions`, `/tasks`, `/attachments`, `/instructions`, `/system-prompt`, `/compact`, `/context`, `/clear-chat`, `/continue`, `/skills`, `/mcp`, `/branches`, `/branch` or `/switch`. Sending `/trust`, `/exec`, `/auth`, `/login`, `/memory`, `/export`, `/budget`, a `/skill:` command or an extension's command is refused and the composer keeps its text. The composer has no `!` shell form, so text starting with `!` is an ordinary prompt. `picker_accept` works only in the three pickers above, never in a command palette or another picker you left open.
+**What a tool cannot do.** Nothing on the list runs a shell program, edits or evaluates config, installs or manages extensions, or answers a tool approval or an agent's question; those stay yours. Composer text that is a slash command only runs when it is one of `/model`, `/thinking`, `/clear`, `/stop`, `/help`, `/plan`, `/resume`, `/sessions`, `/tasks`, `/attachments`, `/instructions`, `/system-prompt`, `/compact`, `/context`, `/clear-chat`, `/continue`, `/skills`, `/mcp`, `/branches`, `/branch` or `/switch`. Sending `/trust`, `/exec`, `/auth`, `/login`, `/memory`, `/export`, `/budget`, a `/skill:` command or an extension's command is refused and the composer keeps its text. The composer has no `!` shell form, so text starting with `!` is an ordinary prompt. `picker_accept` works only in the three pickers above and only on rows that select, never in a command palette or another picker you left open.
+
+**Reading the screen.** Without `:mcp_commands`, `read_screen` returns chrome only: status line, popups and their entries, notification titles, the chat's status and model, and the queue's rows by kind. The composer's draft, transcript messages, notification bodies and queued text appear only while control is active. Even then a draft that is a credential command (`/login` or `/auth` with a key, including one indented with spaces) is masked, and `masked` is true.
 
 **A prompt follows your approval settings.** A prompt a tool sends is a prompt like one you type, the way Claude Code and Codex treat prompts from any source. The agent may use whatever tools your `:agent_tool_approval` settings already allow without asking; with the default `:destructive`, that includes reading files and anything else not listed in `:agent_destructive_tools`, and it still stops at an approval card for a shell command, a file write or a commit, which only you can answer. If your settings allow the agent to run shell commands without asking, a prompt from a connected tool can make it do so. Turn `:mcp_commands` on only for a tool you would let type into the composer yourself.
+
+A few more things follow from that:
+
+- The sensitive-path refusal that `read_buffer` and `open_location` apply (`.env` files, keys and the like) limits only those two tools. It does not limit what the agent reads once a prompt asks it to; the agent's own tools and your approval settings decide that.
+- If you add `minga mcp` to the MCP servers of Minga's own agent (`:agent_mcp_servers`) while `:mcp_commands` is on, that agent can drive its own chat: send prompts to itself, queue, steer and stop. Leave it out unless you want that.
+- A command that times out (the tool gets `editor_unavailable` after five seconds) may still have run; the editor finishes what it started. Read the screen, or `*Messages*`, before repeating it.
 
 ### Connect an external harness
 
@@ -138,7 +146,7 @@ The `minga-mcp` bridge always exposes two discovery tools, and the BEAM server a
 
 | Tool | What it does |
 |---|---|
-| `read_screen` | Reads what Minga shows now, from the same semantic UI model the macOS app and the terminal render, so no screenshot is needed: the focused surface, the status line's segments and message, each open popup with its entries (a picker, the composer's completion list, editor completion, the minibuffer, which-key), notifications, and the agent conversation (title, status, model, thinking level, context use, composer text and focus, and the queue). `transcript_limit` (0 to 40, default 0) adds that many of the newest transcript messages; strings and lists are bounded. |
+| `read_screen` | Reads what Minga shows now, from the same semantic UI model the macOS app and the terminal render, so no screenshot is needed: the focused surface, the status line's segments and message, each open popup with its entries (a picker, the composer's completion list, editor completion, the minibuffer, which-key), notifications, and the agent conversation (title, status, model, thinking level, context use, composer text and focus, and the queue). `transcript_limit` (0 to 40, default 0) adds that many of the newest transcript messages. Message bodies (the draft, the transcript, notification bodies, queued text) are included only while `:mcp_commands` control is active; strings and lists are bounded. |
 | `run_command` | Runs one command from the list in [Let a connected tool run commands](#let-a-connected-tool-run-commands-mcp_commands), with `command`, optional `arguments` and optional `transcript_limit`, and returns the screen afterwards. Needs `:mcp_commands`. |
 
 #### Warm multi-turn session tools (`:sessions` only)
