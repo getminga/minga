@@ -13,15 +13,7 @@ import (
 
 // Cross-language golden coverage (ticket #2225, AC 3).
 //
-// The fixtures in testdata/golden/manifest.json are produced by the production
-// Elixir GUI adapter encoders (`mix protocol.golden`): each entry carries the
-// payload bytes a frontend decodes plus the field values the generated decoder
-// must produce. This test decodes every payload with the schema-generated Go
-// decoder (generated.GoldenDecode) and compares it field-by-field against the
-// expected values. Because both the bytes and the expected values come from the
-// same Elixir model, any drift between the hand-written encoders and the
-// generated decoders fails here: the structural anti-drift guarantee the ticket
-// is after.
+// The fixtures in test/fixtures/protocol_golden/manifest.json, shared with the Rust golden test (rust/minga-wire/src/golden_tests.rs), are produced by the production Elixir GUI adapter encoders (`mix protocol.golden`): each entry carries the payload bytes a frontend decodes plus the field values the generated decoder must produce. This test decodes every payload with the schema-generated Go decoder (generated.GoldenDecode) and compares it field-by-field against the expected values. Because both the bytes and the expected values come from the same Elixir model, any drift between the hand-written encoders and the generated decoders fails here: the structural anti-drift guarantee the ticket is after.
 //
 // This test lives in the protocol package (not internal/generated) so that
 // `mix protocol.gen`, which rewrites generated/, can never clobber it. Keep the
@@ -37,7 +29,7 @@ type goldenFixture struct {
 func loadGoldenManifest(t *testing.T) []goldenFixture {
 	t.Helper()
 
-	path := filepath.Join("testdata", "golden", "manifest.json")
+	path := filepath.Join("..", "..", "..", "test", "fixtures", "protocol_golden", "manifest.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read golden manifest %s: %v", path, err)

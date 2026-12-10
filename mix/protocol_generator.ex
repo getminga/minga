@@ -1,8 +1,10 @@
+Code.require_file("protocol_generator/rust.ex", __DIR__)
+
 defmodule Minga.Mix.ProtocolGenerator do
   @moduledoc """
   Generates protocol opcode artifacts from `docs/protocol_schema.toml`.
 
-  The schema is the source of truth. Elixir, Go, and Zig consume checked-in outputs. Swift generates its ignored build inputs on demand. The generator also refreshes the public export block in `zig/src/protocol.zig`.
+  The schema is the source of truth. Elixir, Go, Zig and Rust consume checked-in outputs. Swift generates its ignored build inputs on demand. The generator also refreshes the public export block in `zig/src/protocol.zig`.
   """
 
   @schema_path "docs/protocol_schema.toml"
@@ -230,7 +232,10 @@ defmodule Minga.Mix.ProtocolGenerator do
       {@generated_go_semantic_types_path, &go_semantic_types_file(&1, format_generated_go)},
       {@generated_go_semantic_decode_path, &go_semantic_decode_file(&1, format_generated_go)},
       {@generated_go_golden_path, &go_golden_decode_file(&1, format_generated_go)}
-    ]
+    ] ++
+      Enum.map(Minga.Mix.ProtocolGenerator.Rust.paths(), fn path ->
+        {path, &Minga.Mix.ProtocolGenerator.Rust.render(path, &1)}
+      end)
   end
 
   @spec write_files!([generated_file()]) :: :ok
@@ -861,6 +866,10 @@ defmodule Minga.Mix.ProtocolGenerator do
 
   @allowed_simple_framings ~w(len16 len32 sectioned sectioned32 custom)
 
+  # Every frontend that decodes beam_to_frontend opcodes.
+  # Each opcode names each one exactly once, in `consumers` or in `skip`.
+  @frontends ["swift", "go", "rust"]
+
   @doc "Validates each frontend's required or intentionally skipped opcode contract."
   @spec validate_consumers!(schema()) :: :ok
   def validate_consumers!(schema) do
@@ -870,17 +879,17 @@ defmodule Minga.Mix.ProtocolGenerator do
 
       valid? =
         is_list(consumers) and is_map(skips) and
-          Enum.all?(consumers, &(&1 in ["swift", "go"])) and
+          Enum.all?(consumers, &(&1 in @frontends)) and
           Enum.all?(skips, fn {frontend, reason} ->
-            frontend in ["swift", "go"] and is_binary(reason) and
+            frontend in @frontends and is_binary(reason) and
               String.trim(reason) != "" and not String.contains?(reason, ["\n", "\r"])
           end) and
-          Enum.sort(consumers ++ Map.keys(skips)) == ["go", "swift"]
+          Enum.sort(consumers ++ Map.keys(skips)) == Enum.sort(@frontends)
 
       unless valid? do
         Mix.raise(
           "Invalid consumers/skip for beam_to_frontend opcode #{opcode["name"]}: " <>
-            "declare swift and go exactly once, as consumers or skips with one-line reasons"
+            "declare swift, go and rust exactly once, as consumers or skips with one-line reasons"
         )
       end
     end)

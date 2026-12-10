@@ -1,0 +1,29 @@
+//! Minga's port protocol for Rust frontends: the byte primitives, packet and command framing, and one `Command` type with a variant for every `beam_to_frontend` opcode.
+//!
+//! Read a stream of packets with `framing::split_packets`, split each packet with `framing::split_commands` to name every command in it, and decode one with `generated::command::decode_command`. Opcodes the schema describes are decoded by generated code; the rest have a hand-written module under `hand`, which returns `ErrorKind::NotDecodedYet` until its ticket lands.
+//!
+//! The crate has no dependencies and stays inside the provable subset recorded on #5399: no `unsafe`, no interior mutability, no shared pointers, plain `while` loops with an index, and `match` on error paths in place of `?`.
+
+#![forbid(unsafe_code)]
+// `?` translates for the proofs too, but each one adds a case split, so the crate spells error paths out.
+#![allow(clippy::question_mark)]
+
+pub mod codec;
+pub mod framing;
+#[rustfmt::skip]
+pub mod generated;
+pub mod hand;
+
+pub use codec::{Cursor, DecodeError, EncodeError, EncodeErrorKind, ErrorKind};
+pub use framing::{
+    CommandSpan, Framing, MAX_PACKET_BYTES, PacketSpan, next_command, next_packet, split_commands,
+    split_packets,
+};
+pub use generated::command::{Command, command_end, decode_command, encode_command};
+
+#[cfg(test)]
+mod corpus_tests;
+#[cfg(test)]
+mod golden_tests;
+#[cfg(test)]
+mod test_support;

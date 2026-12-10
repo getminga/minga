@@ -34,6 +34,7 @@ jobs:
       release: ${{ steps.classify.outputs.release }}
       tla_models: ${{ steps.classify.outputs.tla_models }}
       rust_proofs: ${{ steps.classify.outputs.rust_proofs }}
+      rust: ${{ steps.classify.outputs.rust }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -195,6 +196,12 @@ jobs:
           # The Rust proofs, their trial crates and their pinned tool versions (rust/proofs/tools.env).
           RUST_PROOFS = [".github/workflows/ci.yml", "rust/**"]
 
+          # The Rust workspace, and what its generated code and fixture tests are built from.
+          RUST = [
+              ".github/workflows/ci.yml", "rust/**", "docs/protocol_schema.toml", "mix/protocol_generator.ex", "mix/protocol_generator/**",
+              "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
+          ]
+
           # A TLA+ model runs when its own directory, the runner or this workflow changes, or when any source file it describes changes. Each model lists those sources in specs/<protocol>/sources.txt (docs/agents/protocol-models.md).
           TLA_ALWAYS = [".github/workflows/ci.yml", "scripts/tlc", "scripts/tla_results.py", "test/scripts/tla_results_test.py"]
 
@@ -248,6 +255,7 @@ jobs:
               "recovery": recovery,
               "release": event != "schedule" and required(RELEASE),
               "rust_proofs": required(RUST_PROOFS),
+              "rust": required(RUST),
           }
 
           # Space-separated model names, "all", or empty when no model is affected.
@@ -359,7 +367,7 @@ jobs:
       - name: Reject stale or uncommitted generated sources
         run: |
           mix codegen
-          changes=$(git status --porcelain --untracked-files=all -- generated/elixir go/internal/generated zig/src/generated zig/src/protocol.zig macos/Sources/Protocol/DesignTokens.generated.swift)
+          changes=$(git status --porcelain --untracked-files=all -- generated/elixir go/internal/generated zig/src/generated zig/src/protocol.zig macos/Sources/Protocol/DesignTokens.generated.swift rust/minga-wire/src/generated)
           if [ -n "$changes" ]; then
             printf 'Run mix codegen and commit the generated source changes:\n%s\n' "$changes"
             exit 1
@@ -1118,6 +1126,35 @@ jobs:
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3
           python3 scripts/check_spec_code_paths.py --base HEAD^1
 
+  # Formats, lints and tests the Rust workspace with the toolchain pinned in rust/rust-toolchain.toml. Its tests run the cross-language golden fixtures and split every packet in the conformance corpus. Stale generated Rust fails "Reject stale or uncommitted generated sources" above.
+  test-rust:
+    name: Test (Rust)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --workspace
+
   # Checks the machine-checked proofs under rust/proofs/ with the tool versions pinned in rust/proofs/tools.env.
   rust-proofs-aeneas:
     name: Rust proofs (Aeneas)
@@ -1196,6 +1233,7 @@ jobs:
       - spec-code-separation
       - rust-proofs-aeneas
       - rust-proofs-anneal
+      - test-rust
     steps:
       - name: Require every substantive job to succeed
         env:
@@ -1218,6 +1256,7 @@ jobs:
           # GitHub leaves an empty job output out of `needs`, so a missing `tla_models` means no model was affected.
           no_tla = native_valid and decisions.get("tla_models", "") == ""
           no_rust_proofs = native_valid and decisions.get("rust_proofs") == "false"
+          no_rust = native_valid and decisions.get("rust") == "false"
           linux_release_jobs = ("release-prerequisites-linux-x64", "release-prerequisites-linux-arm64")
           skippable = {
               "swift-tests": no_swift,
@@ -1228,6 +1267,7 @@ jobs:
               "tla-models": no_tla,
               "rust-proofs-aeneas": no_rust_proofs,
               "rust-proofs-anneal": no_rust_proofs,
+              "test-rust": no_rust,
           }
           failed = {
               job: details.get("result")

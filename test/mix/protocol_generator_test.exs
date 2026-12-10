@@ -17,9 +17,18 @@ defmodule Minga.Mix.ProtocolGeneratorTest do
 
   test "consumer declarations classify each frontend exactly once" do
     for declaration <- [
-          %{"consumers" => ["swift", "go"]},
-          %{"consumers" => ["swift"], "skip" => %{"go" => "Terminal owns font selection"}},
-          %{"skip" => %{"swift" => "Native layout", "go" => "Terminal layout"}}
+          %{"consumers" => ["swift", "go", "rust"]},
+          %{
+            "consumers" => ["swift", "rust"],
+            "skip" => %{"go" => "Terminal owns font selection"}
+          },
+          %{
+            "skip" => %{
+              "swift" => "Native layout",
+              "go" => "Terminal layout",
+              "rust" => "Not drawn"
+            }
+          }
         ] do
       assert :ok = ProtocolGenerator.validate_consumers!(consumer_schema(declaration))
     end
@@ -28,14 +37,15 @@ defmodule Minga.Mix.ProtocolGeneratorTest do
   test "incomplete, ambiguous, or invalid consumer declarations name the opcode" do
     for declaration <- [
           %{},
-          %{"consumers" => ["swift"]},
-          %{"consumers" => ["swift", "go", "go"]},
-          %{"consumers" => ["swift", "gtk"]},
-          %{"consumers" => ["swift", "go"], "skip" => %{"go" => "Duplicate"}},
-          %{"consumers" => ["swift"], "skip" => %{"go" => ""}},
-          %{"consumers" => ["swift"], "skip" => %{"go" => "  "}},
-          %{"consumers" => ["swift"], "skip" => %{"go" => "Two\nlines"}},
-          %{"consumers" => ["swift"], "skip" => %{"go" => 42}},
+          %{"consumers" => ["swift", "rust"]},
+          %{"consumers" => ["swift", "go"]},
+          %{"consumers" => ["swift", "go", "go", "rust"]},
+          %{"consumers" => ["swift", "gtk", "rust"]},
+          %{"consumers" => ["swift", "go", "rust"], "skip" => %{"go" => "Duplicate"}},
+          %{"consumers" => ["swift", "rust"], "skip" => %{"go" => ""}},
+          %{"consumers" => ["swift", "rust"], "skip" => %{"go" => "  "}},
+          %{"consumers" => ["swift", "rust"], "skip" => %{"go" => "Two\nlines"}},
+          %{"consumers" => ["swift", "rust"], "skip" => %{"go" => 42}},
           %{"consumers" => "swift"},
           %{"skip" => ["go"]}
         ] do

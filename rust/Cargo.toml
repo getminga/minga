@@ -1,0 +1,20 @@
+# The Rust frontend workspace (rust/AGENTS.md). Members add code and their own dependencies in their own Cargo.toml, so a later ticket does not edit this file.
+[workspace]
+resolver = "3"
+members = ["minga-wire", "minga-model", "minga-gtk"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+[workspace.lints.rust]
+# `deny`, not `forbid`, so the GTK crate can allow the few `unsafe` blocks GTK subclassing needs. The pure crates forbid it themselves.
+unsafe_code = "deny"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

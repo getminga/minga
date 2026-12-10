@@ -1,0 +1,5 @@
+# The stable Rust every crate in this workspace builds with. It matches RUST_TOOLCHAIN in proofs/tools.env.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

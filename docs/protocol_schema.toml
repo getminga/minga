@@ -351,7 +351,7 @@ category = "render"
 name = "begin_frame"
 value = 0x10
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "fixed:13"
 
 # commit_frame (#2219 child A) closes a frame transaction; a frontend promotes its
@@ -368,7 +368,7 @@ category = "render"
 name = "commit_frame"
 value = 0x11
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "fixed:9"
 
 # batch_end (value 0x13) was retired in protocol_version 3 (#2219 child B). Its
@@ -394,7 +394,7 @@ category = "render"
 name = "set_cursor_shape"
 value = 0x15
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "fixed:2"
 
 [[opcodes]]
@@ -402,7 +402,7 @@ category = "render"
 name = "set_title"
 value = 0x16
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -410,7 +410,7 @@ category = "render"
 name = "set_window_bg"
 value = 0x17
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "fixed:4"
 
 # set_link_cursor (#2630) reuses the freed cell-paradigm value 0x19 (destroy_region,
@@ -424,7 +424,7 @@ category = "render"
 name = "set_link_cursor"
 value = 0x19
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Terminal does not expose native pointer cursor shapes" }
 framing = "fixed:2"
 
@@ -434,7 +434,7 @@ category = "render"
 name = "application_quit_response"
 value = 0x1A
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Native application quit negotiation is not used by the TUI" }
 framing = "len16"
 
@@ -449,7 +449,7 @@ category = "render"
 name = "renderer_shutdown"
 value = 0x14
 direction = "beam_to_frontend"
-consumers = ["go"]
+consumers = ["go", "rust"]
 skip = { swift = "The native GUI is the BEAM's parent process; it is never spawned by the BEAM and never asked to exit" }
 framing = "fixed:1"
 
@@ -461,7 +461,7 @@ category = "render"
 name = "presentation_target"
 value = 0x1B
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Native presentation targeting is not used by the TUI" }
 framing = "fixed:16"
 
@@ -474,7 +474,7 @@ category = "render"
 name = "presentation_operation"
 value = 0x1C
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Native presentation operations are not used by the TUI" }
 framing = "fixed:24"
 
@@ -485,7 +485,7 @@ category = "render"
 name = "agent_desktop_notification"
 value = 0x61
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "fixed:18"
 
 # protocol_error reuses the freed cell-paradigm value 0x18. The BEAM emits it when
@@ -497,7 +497,7 @@ category = "render"
 name = "protocol_error"
 value = 0x18
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 # Frontend configuration commands.
@@ -506,7 +506,7 @@ category = "config"
 name = "set_font"
 value = 0x50
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Terminal controls font selection" }
 framing = "custom"
 
@@ -515,7 +515,7 @@ category = "config"
 name = "set_font_fallback"
 value = 0x51
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Terminal controls font fallback" }
 framing = "custom"
 
@@ -524,7 +524,7 @@ category = "config"
 name = "register_font"
 value = 0x52
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Terminal controls font registration" }
 framing = "custom"
 
@@ -779,7 +779,7 @@ category = "gui_chrome"
 name = "gui_which_key"
 value = 0x72
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -787,7 +787,7 @@ category = "gui_chrome"
 name = "gui_completion"
 value = 0x73
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -795,7 +795,7 @@ category = "gui_chrome"
 name = "gui_theme"
 value = 0x74
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -803,7 +803,7 @@ category = "gui_chrome"
 name = "gui_status_bar"
 value = 0x76
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "sectioned"
 
 [[opcodes]]
@@ -811,7 +811,7 @@ category = "gui_chrome"
 name = "gui_picker"
 value = 0x77
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "sectioned32"
 
 [[opcodes]]
@@ -819,7 +819,7 @@ category = "gui_chrome"
 name = "gui_agent_chat"
 value = 0x78
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -827,7 +827,7 @@ category = "gui_chrome"
 name = "gui_gutter_sep"
 value = 0x79
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "fixed:6"
 
 [[opcodes]]
@@ -835,7 +835,7 @@ category = "gui_chrome"
 name = "gui_cursorline"
 value = 0x7A
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "fixed:6"
 
 [[opcodes]]
@@ -843,7 +843,7 @@ category = "gui_chrome"
 name = "gui_gutter"
 value = 0x7B
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "sectioned"
 
 [[opcodes]]
@@ -851,7 +851,7 @@ category = "gui_chrome"
 name = "gui_picker_preview"
 value = 0x7D
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -859,7 +859,7 @@ category = "gui_chrome"
 name = "gui_minibuffer"
 value = 0x7F
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -867,7 +867,7 @@ category = "gui_chrome"
 name = "clipboard_write"
 value = 0x90
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -875,7 +875,7 @@ category = "gui_chrome"
 name = "gui_indent_guides"
 value = 0x91
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -883,7 +883,7 @@ category = "gui_chrome"
 name = "gui_line_spacing"
 value = 0x92
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Terminal controls line spacing" }
 framing = "len16"
 
@@ -892,7 +892,7 @@ category = "gui_chrome"
 name = "gui_file_tree"
 value = 0x93
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -900,7 +900,7 @@ category = "gui_chrome"
 name = "gui_file_tree_selection"
 value = 0x94
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -908,7 +908,7 @@ category = "gui_chrome"
 name = "gui_cursor_animation"
 value = 0x95
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Terminal controls cursor animation" }
 framing = "len16"
 
@@ -918,7 +918,7 @@ category = "gui_semantic"
 name = "gui_window_content"
 value = 0x80
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -927,7 +927,7 @@ category = "gui_semantic"
 name = "gui_hover_popup"
 value = 0x81
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -935,7 +935,7 @@ category = "gui_semantic"
 name = "gui_signature_help"
 value = 0x82
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -943,7 +943,7 @@ category = "gui_semantic"
 name = "gui_float_popup"
 value = 0x83
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -951,7 +951,7 @@ category = "gui_semantic"
 name = "gui_split_separators"
 value = 0x84
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -959,7 +959,7 @@ category = "gui_semantic"
 name = "gui_git_status"
 value = 0x85
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 # gui_agent_transcript (#2654) carries the resident agent-chat transcript (the
@@ -986,7 +986,7 @@ category = "gui_semantic"
 name = "gui_agent_transcript"
 value = 0x86
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 # Out-of-band native file-dialog request. Payload:
@@ -998,7 +998,7 @@ category = "gui_semantic"
 name = "gui_request"
 value = 0x87
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Native file dialogs are not used by the TUI" }
 framing = "len16"
 
@@ -1008,7 +1008,7 @@ category = "gui_semantic"
 name = "gui_hover_action"
 value = 0x96
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -1016,7 +1016,7 @@ category = "gui_semantic"
 name = "gui_config_state"
 value = 0x97
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Native settings state is not used by the TUI" }
 framing = "len16"
 
@@ -1027,7 +1027,7 @@ category = "gui_semantic"
 name = "gui_menu_bar"
 value = 0xAD
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "The terminal has no menu bar; the mode pill and which-key are its mouse path" }
 framing = "len16"
 
@@ -1036,7 +1036,7 @@ category = "gui_semantic"
 name = "gui_notifications"
 value = 0x99
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -1044,7 +1044,7 @@ category = "gui_semantic"
 name = "gui_observatory"
 value = 0x9A
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -1052,7 +1052,7 @@ category = "gui_semantic"
 name = "gui_edit_timeline"
 value = 0x9B
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -1060,7 +1060,7 @@ category = "gui_semantic"
 name = "gui_extension_overlay"
 value = 0x9C
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -1068,7 +1068,7 @@ category = "gui_semantic"
 name = "gui_extension_panel"
 value = 0x9D
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -1076,7 +1076,7 @@ category = "gui_semantic"
 name = "gui_search_state"
 value = 0x9E
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -1084,7 +1084,7 @@ category = "gui_semantic"
 name = "gui_sidebars"
 value = 0x9F
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -1092,7 +1092,7 @@ category = "gui_semantic"
 name = "gui_window_overlay_delta"
 value = 0xA0
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "custom"
 
 [[opcodes]]
@@ -1100,7 +1100,7 @@ category = "gui_semantic"
 name = "gui_window_viewport_delta"
 value = 0xA1
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "sectioned32"
 
 [[opcodes]]
@@ -1108,7 +1108,7 @@ category = "gui_semantic"
 name = "gui_window_rows_delta"
 value = 0xA2
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "sectioned32"
 
 [[opcodes]]
@@ -1116,7 +1116,7 @@ category = "gui_semantic"
 name = "gui_extension_runtime"
 value = 0xA3
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 # gui_surface_layout (#2219 child A) carries authoritative per-frame surface
@@ -1133,7 +1133,7 @@ category = "gui_semantic"
 name = "gui_surface_layout"
 value = 0xA4
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "sectioned"
 
 # gui_empty_state (#2689) carries the zero-buffers launchpad: data-driven
@@ -1146,7 +1146,7 @@ category = "gui_semantic"
 name = "gui_empty_state"
 value = 0xA5
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -1154,7 +1154,7 @@ category = "gui_semantic"
 name = "gui_completion_selection"
 value = 0xA6
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -1162,7 +1162,7 @@ category = "gui_semantic"
 name = "gui_picker_selection"
 value = 0xA7
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 # Per-window immutable input snapshot, published inside its frame transaction.
@@ -1171,7 +1171,7 @@ category = "gui_semantic"
 name = "gui_text_presentation"
 value = 0xA8
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "fixed:11"
 
 # Atomic resident semantics paired with the retained text candidate in the same
@@ -1185,7 +1185,7 @@ category = "gui_semantic"
 name = "gui_resident_semantics"
 value = 0xA9
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -1193,7 +1193,7 @@ category = "gui_chrome"
 name = "gui_focus_owner"
 value = 0xAA
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 [[opcodes]]
@@ -1201,7 +1201,7 @@ category = "gui_chrome"
 name = "gui_agent_help"
 value = 0xAB
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 # The tasks drawer (`*minga-tasks*`, #4045): every task Minga is working on, as a tree, in a bottom drawer.
@@ -1210,7 +1210,7 @@ category = "gui_semantic"
 name = "gui_tasks_drawer"
 value = 0xAC
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -1218,7 +1218,7 @@ category = "gui_semantic"
 name = "gui_agent_queue"
 value = 0xAE
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -1226,7 +1226,7 @@ category = "gui_semantic"
 name = "gui_subagent_peek"
 value = 0xAF
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 # Same payload as gui_agent_transcript, with a separate resident base.
@@ -1235,7 +1235,7 @@ category = "gui_semantic"
 name = "gui_subagent_peek_transcript"
 value = 0xB0
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -1243,7 +1243,7 @@ category = "gui_semantic"
 name = "gui_act_menu"
 value = 0xB1
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 # A one-way native effect after the BEAM validates and activates a file-row offer.
@@ -1253,7 +1253,7 @@ category = "gui_semantic"
 name = "gui_file_location_action"
 value = 0xB2
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Finder and Terminal.app actions are specific to native macOS" }
 framing = "len16"
 
@@ -1263,7 +1263,7 @@ category = "gui_semantic"
 name = "gui_diagnostics_drawer"
 value = 0xB3
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -1271,7 +1271,7 @@ category = "gui_semantic"
 name = "gui_output_drawer"
 value = 0xB4
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 [[opcodes]]
@@ -1279,7 +1279,7 @@ category = "gui_semantic"
 name = "gui_quickfix_drawer"
 value = 0xB5
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 # Rich Review presentation, committed with the matching logical editor pane.
@@ -1288,7 +1288,7 @@ category = "gui_semantic"
 name = "gui_task_review"
 value = 0xB6
 direction = "beam_to_frontend"
-consumers = ["swift", "go"]
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 # The BEAM's answer to one drop_files action, sent once its files are attached, refused or opened.
@@ -1299,7 +1299,7 @@ category = "gui_semantic"
 name = "gui_drop_result"
 value = 0xB7
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "A terminal receives dropped files as a paste and never sends drop_files" }
 framing = "len32"
 
@@ -3568,14 +3568,12 @@ fields = [
 
 # ── Command field layouts for custom-framed commands ───────────────────────
 #
-# Each [[command_fields]] entry describes the fixed/header fields of a
-# custom-framed opcode. The generator emits struct definitions and decode
-# functions that decode up to and including the last fixed-size field.
-# Variable-length tail content (counted arrays of complex items) is left
-# to hand-written decoders.
+# Each [[command_fields]] entry describes the body of one opcode, after its opcode byte and any length prefix. The generator emits a struct and a decoder for it.
+# An entry describes the whole body unless it is marked `prefix = true`: then it describes only the leading fields, the rest is decoded by hand, and the Rust wire crate decodes that opcode in a hand-written module (rust/minga-wire/src/hand/) instead of from these fields.
 
 [[command_fields]]
 opcode = "gui_theme"
+prefix = true
 fields = [{ name = "color_count", type = "u8" }]
 
 [[command_fields]]
@@ -3638,6 +3636,7 @@ fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
 opcode = "gui_split_separators"
+prefix = true
 fields = [
   { name = "bg", type = "rgb" },
   { name = "vertical_count", type = "u8" },
@@ -3848,6 +3847,7 @@ fields = [
 
 [[command_fields]]
 opcode = "gui_sidebars"
+prefix = true
 fields = [
   { name = "visible", type = "u8" },
   { name = "sidebar_count", type = "u16" },
@@ -3863,6 +3863,7 @@ fields = [{ name = "panel_count", type = "u8" }]
 
 [[command_fields]]
 opcode = "gui_file_tree"
+prefix = true
 # Full 0x93 payload details live in docs/GUI_PROTOCOL.md because the row list is variable-length and currently hand-decoded by frontends.
 # Payload v3 row tail order is icon(string8), editing_type(u8), editing_token(u32), editing_text(string16), icon_color(rgb), heat_level(u8). editing_token is zero when the row is not editing; heat_level is 0..4 or 0xFF for none.
 fields = [

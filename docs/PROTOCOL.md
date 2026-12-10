@@ -12,7 +12,7 @@ Stream identity is producer-assigned and carried on the wire, never inferred by 
 
 ## Required frontend consumers
 
-A message with valid framing must not disappear because a frontend lacks a decoder. `docs/protocol_schema.toml` classifies every `beam_to_frontend` opcode for both live frontends. Each frontend appears exactly once: in `consumers`, or in `skip` with a non-empty, one-line reason. Generation rejects missing, duplicate, and unknown frontend names.
+A message with valid framing must not disappear because a frontend lacks a decoder. `docs/protocol_schema.toml` classifies every `beam_to_frontend` opcode for each frontend that decodes it: the two live frontends (`swift` and `go`) and the Rust wire crate (`rust`) the Linux GTK app is built on. Each frontend appears exactly once: in `consumers`, or in `skip` with a non-empty, one-line reason. Generation rejects missing, duplicate, and unknown frontend names.
 
 For example, font selection belongs to the native GUI, while a terminal controls its own font:
 
@@ -22,12 +22,12 @@ category = "config"
 name = "set_font"
 value = 0x50
 direction = "beam_to_frontend"
-consumers = ["swift"]
+consumers = ["swift", "rust"]
 skip = { go = "Terminal controls font selection" }
 framing = "custom"
 ```
 
-Run `mix codegen` after editing the schema and commit the refreshed checked-in sources. It also writes `macos/.generated/protocol/ProtocolConsumers.generated.swift` for local Swift builds. Swift dispatches through `SwiftRequiredOpcode` with an exhaustive switch, so a missing arm fails compilation. The Go guardrail probes every opcode and compares its result with `GoRequiredOpcodes` and `GoSkippedOpcodes`, so a missing arm or a decoded skip fails `go test ./...`.
+Run `mix codegen` after editing the schema and commit the refreshed checked-in sources. It also writes `macos/.generated/protocol/ProtocolConsumers.generated.swift` for local Swift builds. Swift dispatches through `SwiftRequiredOpcode` with an exhaustive switch, so a missing arm fails compilation. The Go guardrail probes every opcode and compares its result with `GoRequiredOpcodes` and `GoSkippedOpcodes`, so a missing arm or a decoded skip fails `go test ./...`. Rust generates `Command` in `rust/minga-wire/src/generated/command.rs` with a variant for every `beam_to_frontend` opcode, so an opcode without a generated decoder or a module under `rust/minga-wire/src/hand/` fails `cargo build`.
 
 Only declared skips may use a sizing-only path. Unknown opcodes fail decoding instead of silently disappearing. Consumer declarations describe decoder obligations, not runtime capability negotiation. See [Add a render command](https://github.com/getminga/minga/blob/main/docs/recipes/new-render-command.md) for the change workflow.
 

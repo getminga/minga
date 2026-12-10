@@ -1,0 +1,7 @@
+# The provable subset recorded on #5399: no interior mutability and no shared pointers in this crate.
+disallowed-types = [
+  { path = "std::rc::Rc", reason = "minga-wire stays inside the provable subset (#5399)" },
+  { path = "std::sync::Arc", reason = "minga-wire stays inside the provable subset (#5399)" },
+  { path = "std::cell::Cell", reason = "minga-wire stays inside the provable subset (#5399)" },
+  { path = "std::cell::RefCell", reason = "minga-wire stays inside the provable subset (#5399)" },
+]
