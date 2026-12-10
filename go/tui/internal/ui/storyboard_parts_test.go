@@ -569,8 +569,10 @@ func modelineParts(status protocol.StatusBar, grid cellGrid) []storyboardPart {
 		text := strings.TrimSpace(segment.Text)
 		display := modelinePartText(segment, text)
 		at := grid.find(y, x, len(grid[y]), display)
+		compact := false
 		// A compact count is identified by its mark and words, not a coincidentally matching digit elsewhere in the row.
 		if at < 0 && segment.HasCompact {
+			compact = true
 			text = strings.TrimSpace(segment.Compact)
 			display = modelinePartText(segment, text)
 			if text == "" {
@@ -588,6 +590,12 @@ func modelineParts(status protocol.StatusBar, grid cellGrid) []storyboardPart {
 			continue
 		}
 		start, end := at, at+ansi.StringWidth(display)
+		// The full form draws its detail (the file's folder) after the words, and the segment spans it.
+		if detail := sanitizeTerminalText(segment.Detail); !compact && detail != "" {
+			if after := end + modelineGlyphToWords.cols(); grid.find(y, after, len(grid[y]), detail) == after {
+				end = after + ansi.StringWidth(detail)
+			}
+		}
 		// The first segment's words can follow a mode glyph the frontend draws itself; the segment starts at the row's
 		// first ink, so the leading inset is measured to what the user sees first.
 		if index == 0 {
