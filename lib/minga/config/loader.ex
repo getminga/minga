@@ -1280,10 +1280,7 @@ defmodule Minga.Config.Loader do
 
   @spec lease_reason_text(Minga.Extension.CodeLease.reason()) :: String.t()
   defp lease_reason_text(:inference_route), do: "a model response is streaming"
-  defp lease_reason_text(:tool), do: "an agent tool is running"
   defp lease_reason_text(:hook), do: "an agent hook is running"
-  defp lease_reason_text(:mcp), do: "an MCP request is running"
-  defp lease_reason_text(:command), do: "one of its commands is running"
   defp lease_reason_text(_reason), do: "its code is running"
 
   @spec cleanup_source_owned_config_contributions(

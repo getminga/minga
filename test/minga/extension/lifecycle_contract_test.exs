@@ -1799,26 +1799,30 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty
   end
 
-  test "stop unless busy does not count provider leases, which the stop itself releases", ctx do
-    name = unique_name(:provider_lease_stop)
+  test "stop unless busy does not count leases on work the stop itself ends", ctx do
+    name = unique_name(:stop_ended_lease)
     entry = register_module(ctx, name, [])
     assert {:ok, _runtime} = start_extension(ctx, name, entry)
     owner = spawn(fn -> receive do: (:done -> :ok) end)
     on_exit(fn -> if Process.alive?(owner), do: Process.exit(owner, :kill) end)
+    lease_opts = [server: ctx.code_lease, owner: owner]
 
-    assert {:ok, lease} =
-             CodeLease.lease({:extension, name}, Runtime, :provider,
-               server: ctx.code_lease,
-               owner: owner
-             )
+    # The stop releases a provider lease by finalizing agent providers, and ends picker work by cancelling the
+    # extension's editor effects.
+    assert {:ok, provider} = CodeLease.lease({:extension, name}, Runtime, :provider, lease_opts)
 
-    # The stop goes ahead and waits for the provider lease; this owner never releases it, so the drain times out.
+    assert {:ok, picker} =
+             CodeLease.admit_callback({:extension, name}, Runtime, :picker_callback, lease_opts)
+
+    # The stop goes ahead and waits for the leases. This owner never releases them, and this test has no finalizer
+    # that would, so the drain times out.
     opts = Keyword.put(ctx.opts, :drain_timeout_ms, 25)
 
     assert {:error, {:code_lease_drain_timeout, 25}} =
              Instance.stop_unless_busy(instance(ctx, name), opts)
 
-    assert :ok = CodeLease.release(lease)
+    assert :ok = CodeLease.release(provider)
+    assert :ok = CodeLease.release(picker)
     assert :ok = stop_extension(ctx, name, opts)
   end
 
@@ -1833,12 +1837,12 @@ defmodule Minga.Extension.LifecycleContractTest do
     on_exit(fn -> if Process.alive?(owner), do: Process.exit(owner, :kill) end)
 
     assert {:ok, lease} =
-             CodeLease.lease({:extension, busy}, RuntimeTwo, :tool,
+             CodeLease.lease({:extension, busy}, RuntimeTwo, :hook,
                server: ctx.code_lease,
                owner: owner
              )
 
-    assert {:error, [%{extension: ^busy, reason: {:extension_busy, [%{reason: :tool}]}}]} =
+    assert {:error, [%{extension: ^busy, reason: {:extension_busy, [%{reason: :hook}]}}]} =
              ExtSupervisor.stop_all_unless_busy(ctx.roots, ctx.registry, ctx.opts)
 
     assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, idle)) == :empty

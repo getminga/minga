@@ -48,17 +48,20 @@ defmodule Minga.Extension.Instance.StopTransition do
     end
   end
 
-  @doc """
-  Stops a running extension only when nothing is using its code, and otherwise leaves it running untouched.
+  # Lease reasons for work the stop cannot end; see `request_stop_unless_busy/2`.
+  @busy_reasons [:inference_route, :hook]
 
-  A busy extension replies `{:error, {:extension_busy, leases}}` with the leases that would hold its drain open. Provider leases do not count: the stop finalizes the extension's agent providers before it waits, which releases them. The busy check and the close of callback admission are one `CodeLease` step, so no admitted callback can start between them. An extension that is not running stops as `request_stop/2` would.
+  @doc """
+  Stops a running extension unless its code is doing work the stop cannot end, and otherwise leaves it running untouched.
+
+  A busy extension replies `{:error, {:extension_busy, leases}}` with those leases. Only `@busy_reasons` count: a streaming model route and an agent hook run in agent processes the stop does not reach, so the drain would wait on them. Every other lease the stop ends itself. Editor callbacks and effects (pickers, prompts, sidebars, editor events, repository jobs) are cancelled by the `:editor_effects` finalizer or return within the Editor's turn, and provider leases are released when the stop finalizes the extension's agent providers. The busy check and the close of callback admission are one `CodeLease` step, so no admitted callback can start between them. An extension that is not running stops as `request_stop/2` would.
   """
   @spec request_stop_unless_busy(State.t(), GenServer.from()) :: callback_result()
   def request_stop_unless_busy(%State{phase: {:running, _runtime}} = state, from) do
     server = Keyword.get(state.collaborators, :code_lease, CodeLease)
     source = {:extension, state.name}
 
-    case CodeLease.quiesce_source_unless_busy(source, [:provider], server: server) do
+    case CodeLease.quiesce_source_unless_busy(source, @busy_reasons, server: server) do
       {:ok, token} ->
         stop_quiesced(state, from, token, server)
 

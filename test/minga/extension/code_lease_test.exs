@@ -52,15 +52,15 @@ defmodule Minga.Extension.CodeLeaseTest do
     {:ok, provider} = CodeLease.lease(source, __MODULE__, :provider, opts)
 
     assert {:error, {:source_busy, ^source, [%{reason: :inference_route}]}} =
-             CodeLease.quiesce_source_unless_busy(source, [:provider], opts)
+             CodeLease.quiesce_source_unless_busy(source, [:inference_route], opts)
 
     assert CodeLease.source_status(source, opts) == :active
     assert {:ok, callback} = CodeLease.admit_callback(source, __MODULE__, :command, opts)
     :ok = CodeLease.release(callback)
 
-    # Only an ignored lease is left, so the same call now closes admission.
+    # Only a lease of a reason that does not count is left, so the same call now closes admission.
     :ok = CodeLease.release(stream)
-    assert {:ok, token} = CodeLease.quiesce_source_unless_busy(source, [:provider], opts)
+    assert {:ok, token} = CodeLease.quiesce_source_unless_busy(source, [:inference_route], opts)
     assert CodeLease.source_status(source, opts) == {:quiescing, token}
 
     assert {:error, {:source_quiescing, ^source}} =

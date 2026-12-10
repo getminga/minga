@@ -84,7 +84,7 @@ defmodule Minga.Extension.CodeLease do
   end
 
   @doc """
-  Closes ordinary callback admission only when the source holds no lease other than those with an `ignored` reason.
+  Closes ordinary callback admission only when the source holds no lease whose reason is one of `busy_reasons`.
 
   The check and the close are one step, so no admitted callback can slip in between them. A busy source stays active and the call returns `{:error, {:source_busy, source, leases}}` with the leases that keep it busy.
   """
@@ -94,9 +94,9 @@ defmodule Minga.Extension.CodeLease do
           keyword()
         ) ::
           {:ok, unload_token()} | {:error, term()}
-  def quiesce_source_unless_busy(source, ignored, opts \\ []) when is_list(ignored) do
+  def quiesce_source_unless_busy(source, busy_reasons, opts \\ []) when is_list(busy_reasons) do
     server = Keyword.get(opts, :server, __MODULE__)
-    safe_call(server, {:quiesce_source_unless_busy, source, ignored}, {:error, :not_started})
+    safe_call(server, {:quiesce_source_unless_busy, source, busy_reasons}, {:error, :not_started})
   end
 
   @doc "Sends an event as soon as a source has no active callback leases."
@@ -256,8 +256,8 @@ defmodule Minga.Extension.CodeLease do
     end
   end
 
-  def handle_call({:quiesce_source_unless_busy, source, ignored}, from, state) do
-    case Enum.reject(matching_leases(state, source, :_), &(&1.reason in ignored)) do
+  def handle_call({:quiesce_source_unless_busy, source, busy_reasons}, from, state) do
+    case Enum.filter(matching_leases(state, source, :_), &(&1.reason in busy_reasons)) do
       [] -> handle_call({:quiesce_source, source}, from, state)
       leases -> {:reply, {:error, {:source_busy, source, leases}}, state}
     end
