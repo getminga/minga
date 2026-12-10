@@ -2,7 +2,13 @@
 //!
 //! This is the command behind `scripts/render_gtk_style_sample`, which gives it a private X server and the software renderer so it needs neither a display nor a GPU. It refuses to run on any other renderer, because a GPU renderer is exactly what the headless command must never start.
 
-use std::{cell::RefCell, path::PathBuf, process::ExitCode, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    process::ExitCode,
+    rc::Rc,
+    time::Duration,
+};
 
 use gtk::{gdk, glib, graphene, prelude::*};
 use gtk4 as gtk;
@@ -146,12 +152,38 @@ enum Page {
     Window { lost: bool },
 }
 
-/// Lets GTK lay out, style and map what was just built.
-fn settle() {
-    let main_loop = glib::MainLoop::new(None, false);
-    let quit = main_loop.clone();
-    glib::timeout_add_local_once(Duration::from_millis(400), move || quit.quit());
-    main_loop.run();
+/// Waits until `widget` is mapped and the frame clock has painted twice since the call, so everything changed before it has been laid out, styled and drawn. It waits on GTK's own events, never on a fixed time, so a loaded machine only makes it slower. The 20 second watchdog turns a hang into an error and never ends a wait early.
+fn settle(widget: &impl IsA<gtk::Widget>) -> Result<(), String> {
+    let context = glib::MainContext::default();
+    let expired = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&expired);
+    let watchdog = glib::timeout_add_local_once(Duration::from_secs(20), move || flag.set(true));
+    let fail = |what: &str| Err(format!("timed out waiting for {what}"));
+
+    while !widget.is_mapped() {
+        if expired.get() {
+            return fail("the widget to be mapped");
+        }
+        context.iteration(true);
+    }
+    let clock = widget
+        .frame_clock()
+        .ok_or("the widget has no frame clock")?;
+    let paints = Rc::new(Cell::new(0u32));
+    let counter = Rc::clone(&paints);
+    let handler = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+    clock.request_phase(gdk::FrameClockPhase::PAINT);
+    while paints.get() < 2 {
+        if expired.get() {
+            return fail("the frame clock to paint");
+        }
+        context.iteration(true);
+        clock.request_phase(gdk::FrameClockPhase::PAINT);
+    }
+    clock.disconnect(handler);
+    while context.iteration(false) {}
+    watchdog.remove();
+    Ok(())
 }
 
 fn render_page(page: Page, path: &std::path::Path, surface: Option<Rgb>) -> Result<(), String> {
@@ -169,10 +201,10 @@ fn render_page(page: Page, path: &std::path::Path, surface: Option<Rgb>) -> Resu
     content.set_size_request(width, height);
     window.set_child(Some(&content));
     window.present();
-    settle();
+    settle(&window)?;
     if let Some(popover) = &popover {
         popover.popup();
-        settle();
+        settle(popover)?;
     }
     if let Page::Window { lost } = page {
         // Under a bare X server nothing focuses a window, so state the focus the page shows.
@@ -181,7 +213,7 @@ fn render_page(page: Page, path: &std::path::Path, surface: Option<Rgb>) -> Resu
         } else {
             content.unset_state_flags(gtk::StateFlags::BACKDROP);
         }
-        settle();
+        settle(&window)?;
     }
 
     let renderer = window

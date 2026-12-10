@@ -135,13 +135,29 @@ mod tests {
         assert_eq!(names.len(), TypeStep::ALL.len());
     }
 
+    /// The body of the Swift declaration that starts with `header`, up to the closing brace at `indent`.
+    fn block<'a>(swift: &'a str, header: &str, indent: &str) -> &'a str {
+        let start = swift
+            .find(header)
+            .unwrap_or_else(|| panic!("ChromeTokens.swift has no `{header}`"));
+        let rest = &swift[start..];
+        let end = rest
+            .find(&format!("\n{indent}}}\n"))
+            .expect("the declaration closes");
+        &rest[..=end]
+    }
+
     #[test]
     fn values_match_chrome_tokens_swift() {
         let swift = include_str!("../../../../macos/Sources/Views/Shared/ChromeTokens.swift");
-        for step in TypeStep::ALL {
-            let line = format!("case {} = {}", step.name(), step.px());
-            assert!(swift.contains(&line), "ChromeTokens.swift has no `{line}`");
+
+        let step = block(swift, "public enum Step", "    ");
+        for step_case in TypeStep::ALL {
+            let line = format!("case {} = {}\n", step_case.name(), step_case.px());
+            assert!(step.contains(&line), "Typography.Step has no `{line}`");
         }
+
+        let spacing_block = block(swift, "public enum Spacing", "");
         let pairs = [
             ("pixel", spacing::PIXEL),
             ("hairline", spacing::HAIRLINE),
@@ -156,11 +172,10 @@ mod tests {
         ];
         for (name, px) in pairs {
             let line = format!("static let {name}: CGFloat = {px}\n");
-            assert!(
-                swift.contains(&line),
-                "ChromeTokens.swift has no Spacing `{line}`"
-            );
+            assert!(spacing_block.contains(&line), "Spacing has no `{line}`");
         }
+
+        let radius_block = block(swift, "public enum Radius", "");
         let pairs = [
             ("accent", radius::ACCENT),
             ("sm", radius::SM),
@@ -170,10 +185,11 @@ mod tests {
         ];
         for (name, px) in pairs {
             let line = format!("static let {name}: CGFloat = {px}\n");
-            assert!(
-                swift.contains(&line),
-                "ChromeTokens.swift has no Radius `{line}`"
-            );
+            assert!(radius_block.contains(&line), "Radius has no `{line}`");
         }
+
+        let empty = block(swift, "public enum EmptyStateMetrics", "");
+        let line = format!("static let actionPitch: CGFloat = {ROW_PITCH}\n");
+        assert!(empty.contains(&line), "EmptyStateMetrics has no `{line}`");
     }
 }

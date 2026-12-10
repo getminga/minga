@@ -5,11 +5,11 @@
 #
 #   scripts/render_gtk_style_sample [--out-dir DIR] [--theme ID]... [--fresh]
 #
-# Pick the desktop GTK theme the sample draws under with GTK_THEME, for example `GTK_THEME=Adwaita:dark`. To use a GTK theme that is not installed, point GTK_SAMPLE_THEME_DIRS at a directory that holds `themes/<name>/gtk-4.0`. Needs `xvfb-run` and the pinned Rust toolchain; other arguments go to `rust/minga-gtk/src/bin/style-sample.rs`.
+# Pick the desktop GTK theme the sample draws under with GTK_THEME, for example `GTK_THEME=Adwaita:dark`. To use a GTK theme that is not installed, point GTK_SAMPLE_THEME_DIRS at a directory that holds `themes/<name>/gtk-4.0`. Needs `Xvfb` and the pinned Rust toolchain; other arguments go to `rust/minga-gtk/src/bin/style-sample.rs`.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-command -v xvfb-run >/dev/null || { echo "render_gtk_style_sample: xvfb-run is not installed (Fedora: xorg-x11-server-Xvfb, Debian: xvfb)" >&2; exit 1; }
+command -v Xvfb >/dev/null || { echo "render_gtk_style_sample: Xvfb is not installed (Fedora: xorg-x11-server-Xvfb, Debian: xvfb)" >&2; exit 1; }
 
 args=(--out-dir "$PWD" "$@")
 for i in "${!args[@]}"; do
@@ -23,8 +23,17 @@ if [ -n "${GTK_SAMPLE_THEME_DIRS:-}" ]; then
   export XDG_DATA_DIRS="$GTK_SAMPLE_THEME_DIRS:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 fi
 
-# GDK_BACKEND and GSK_RENDERER keep GTK off Wayland and off every GPU renderer; GDK_DISABLE=gl,vulkan, LIBGL_ALWAYS_SOFTWARE and GALLIUM_DRIVER cover anything that still asks for GL. The sample refuses to run on any renderer but Cairo.
-exec env -u WAYLAND_DISPLAY \
+# Xvfb picks a free display itself and writes its number to a file descriptor once it is listening, so this never collides with another X server.
+display_file="$(mktemp)"
+Xvfb -displayfd 3 -screen 0 1280x1024x24 -nolisten tcp 3>"$display_file" >/dev/null 2>&1 &
+server=$!
+trap 'kill "$server" 2>/dev/null || true; rm -f "$display_file"' EXIT
+while [ ! -s "$display_file" ]; do
+  kill -0 "$server" 2>/dev/null || { echo "render_gtk_style_sample: Xvfb exited before it was ready" >&2; exit 1; }
+  sleep 0.05
+done
+
+# GDK_BACKEND and GSK_RENDERER keep GTK off Wayland and off every GPU renderer; GDK_DISABLE, LIBGL_ALWAYS_SOFTWARE and GALLIUM_DRIVER cover anything that still asks for GL. The sample refuses to run on any renderer but Cairo.
+env -u WAYLAND_DISPLAY DISPLAY=":$(tr -d '[:space:]' <"$display_file")" \
   GDK_BACKEND=x11 GDK_DISABLE=gl,vulkan GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe GTK_A11Y=none GSETTINGS_BACKEND=memory \
-  xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24 -nolisten tcp" \
   "$sample" "${args[@]}"

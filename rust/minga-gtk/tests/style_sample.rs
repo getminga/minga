@@ -1,29 +1,67 @@
-//! Runs the style sample the way `scripts/render_gtk_style_sample` does, on a private X server with GTK's software renderer, so these tests need no display and no GPU. They need `xvfb-run`; a machine without it fails them with the install hint instead of skipping, because a skipped render proves nothing.
+//! Runs the style sample the way `scripts/render_gtk_style_sample` does, on a private Xvfb server with GTK's software renderer, so these tests need no display and no GPU. They need `Xvfb`; a machine without it fails them with the install hint instead of skipping, because a skipped render proves nothing.
 
 use std::{
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Command, Output},
-    sync::atomic::{AtomicU32, Ordering},
+    process::{Child, Command, Output, Stdio},
 };
-
-/// Each run gets its own X display number. `xvfb-run --auto-servernum` races when tests start together, and the loser fails with no message.
-static NEXT_DISPLAY: AtomicU32 = AtomicU32::new(0);
 
 const THEMES: [&str; 3] = ["catppuccin_frappe", "catppuccin_latte", "astrodark"];
 const PAGES: [&str; 3] = ["widgets", "window-focused", "window-lost"];
 
+/// A private X server. `-displayfd` makes Xvfb choose a free display itself and write its number to a descriptor once it is listening, so two servers can never collide and the test never guesses a number or waits on a timer.
+struct XServer {
+    child: Child,
+    display: String,
+}
+
+impl XServer {
+    fn start() -> XServer {
+        let mut child = Command::new("Xvfb")
+            .args([
+                "-displayfd",
+                "1",
+                "-screen",
+                "0",
+                "1280x1024x24",
+                "-nolisten",
+                "tcp",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("Xvfb must be installed (Fedora: xorg-x11-server-Xvfb, Debian: xvfb)");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("Xvfb reports its display");
+        let display = line.trim().to_owned();
+        assert!(
+            !display.is_empty(),
+            "Xvfb exited before it reported a display"
+        );
+        XServer {
+            child,
+            display: format!(":{display}"),
+        }
+    }
+}
+
+impl Drop for XServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 fn sample(gtk_theme: &str, args: &[&str]) -> Output {
-    let display =
-        300 + std::process::id() % 5000 * 10 + NEXT_DISPLAY.fetch_add(1, Ordering::Relaxed);
-    let output = Command::new("xvfb-run")
-        .args([
-            "-n",
-            &display.to_string(),
-            "--server-args=-screen 0 1280x1024x24 -nolisten tcp",
-        ])
-        .arg(env!("CARGO_BIN_EXE_style-sample"))
+    let server = XServer::start();
+    let output = Command::new(env!("CARGO_BIN_EXE_style-sample"))
         .args(args)
         .env_remove("WAYLAND_DISPLAY")
+        .env("DISPLAY", &server.display)
         .env("GDK_BACKEND", "x11")
         .env("GDK_DISABLE", "gl,vulkan")
         .env("GALLIUM_DRIVER", "llvmpipe")
@@ -33,17 +71,20 @@ fn sample(gtk_theme: &str, args: &[&str]) -> Output {
         .env("GSETTINGS_BACKEND", "memory")
         .env("GTK_THEME", gtk_theme)
         .output()
-        .expect("xvfb-run must be installed (Fedora: xorg-x11-server-Xvfb, Debian: xvfb)");
+        .expect("the style sample starts");
     assert!(
         output.status.success(),
-        "style-sample failed: {}",
+        "style-sample failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     output
 }
 
 fn render(gtk_theme: &str, name: &str, extra: &[&str]) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut args = vec!["--out-dir", dir.to_str().expect("utf-8 path")];
     for theme in THEMES {

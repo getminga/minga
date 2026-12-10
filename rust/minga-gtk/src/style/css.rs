@@ -232,8 +232,8 @@ fn window_frame() -> String {
 .minga-content:backdrop {{ opacity: 0.78; }}
 .minga-line {{ min-height: {line}px; }}
 .minga-gutter {{ color: @minga_text_muted; }}
-.minga-cursor {{ min-width: {md}px; min-height: {xl}px; background-color: @minga_you; }}
-.minga-cursor:backdrop {{ background-color: transparent; border: 1px solid @minga_you; }}
+.minga-cursor {{ min-width: {cursor_w}px; min-height: {cursor_h}px; border: 1px solid @minga_you; background-color: @minga_you; }}
+.minga-cursor:backdrop {{ background-color: transparent; }}
 
 .minga-modeline {{ min-height: {modeline}px; background-color: @minga_surface_bar; color: @minga_text_muted; }}
 .minga-mode-pill {{
@@ -246,6 +246,8 @@ fn window_frame() -> String {
   color: @minga_you;
 }}
 ",
+        cursor_w = spacing::MD - 2 * spacing::PIXEL,
+        cursor_h = spacing::XL - 2 * spacing::PIXEL,
         pill_height = spacing::XL + spacing::HAIRLINE,
         pill_radius = (spacing::XL + spacing::HAIRLINE) / 2,
     )
