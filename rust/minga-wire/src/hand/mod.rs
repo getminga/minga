@@ -44,6 +44,7 @@ pub mod presentation_target;
 pub mod protocol_error;
 pub mod register_font;
 pub mod renderer_shutdown;
+pub mod rich_lines;
 pub mod set_cursor_shape;
 pub mod set_font;
 pub mod set_font_fallback;
