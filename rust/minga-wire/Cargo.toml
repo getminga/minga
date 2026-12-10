@@ -1,0 +1,13 @@
+[package]
+name = "minga-wire"
+description = "Minga's port protocol: byte primitives, framing, and the messages generated from docs/protocol_schema.toml."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# No dependencies, including dev-dependencies: the crate stays inside the provable subset recorded on #5399.
+[dependencies]
+
+[lints]
+workspace = true

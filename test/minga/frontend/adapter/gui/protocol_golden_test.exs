@@ -2,10 +2,7 @@ defmodule Minga.Frontend.Adapter.GUI.ProtocolGoldenTest do
   @moduledoc """
   Guards the cross-language protocol golden fixtures (ticket #2225, AC 3 and AC 4).
 
-  The fixtures live in `Minga.Test.ProtocolGolden`; the committed manifest at
-  `go/internal/protocol/testdata/golden/manifest.json` is consumed by the Go
-  cross-language golden test. This suite keeps the manifest from drifting and
-  keeps the fixtures pointed at real generated decoders.
+  The fixtures live in `Minga.Test.ProtocolGolden`; the committed manifest at `test/fixtures/protocol_golden/manifest.json` is consumed by the Go and Rust cross-language golden tests. This suite keeps the manifest from drifting and keeps the fixtures pointed at real generated decoders.
   """
 
   use ExUnit.Case, async: true
@@ -14,7 +11,7 @@ defmodule Minga.Frontend.Adapter.GUI.ProtocolGoldenTest do
   alias Minga.Test.ProtocolGolden
 
   @manifest_path Path.expand(
-                   "../../../../../go/internal/protocol/testdata/golden/manifest.json",
+                   "../../../../fixtures/protocol_golden/manifest.json",
                    __DIR__
                  )
 

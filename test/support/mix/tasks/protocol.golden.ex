@@ -2,13 +2,7 @@ defmodule Mix.Tasks.Protocol.Golden do
   @moduledoc """
   Writes the cross-language protocol golden manifest.
 
-  Encodes fixture editor state with the production GUI adapter encoders and
-  records, per fixture, the payload bytes and the field values the generated
-  decoders must produce. The manifest is consumed by the Go cross-language
-  golden test (`go/internal/protocol/golden_cross_lang_test.go`), which
-  decodes each payload with the schema-generated Go decoder and compares it
-  field-by-field. Together they make payload drift between the Elixir encoders
-  and the generated decoders a CI failure.
+  Encodes fixture editor state with the production GUI adapter encoders and records, per fixture, the payload bytes and the field values the generated decoders must produce. The manifest is consumed by the Go and Rust cross-language golden tests (`go/internal/protocol/golden_cross_lang_test.go` and `rust/minga-wire/src/golden_tests.rs`), which decode each payload with their schema-generated decoder and compare it field-by-field. Together they make payload drift between the Elixir encoders and the generated decoders a CI failure.
 
   This task lives under `test/support` because its fixtures do: it is compiled
   only under `MIX_ENV=test`, so the test-support dependency is structural
@@ -22,7 +16,8 @@ defmodule Mix.Tasks.Protocol.Golden do
 
   @shortdoc "Writes the cross-language protocol golden manifest"
 
-  @manifest_path "go/internal/protocol/testdata/golden/manifest.json"
+  # Shared by the Go test (`go/internal/protocol/golden_cross_lang_test.go`) and the Rust test (`rust/minga-wire/src/golden_tests.rs`).
+  @manifest_path "test/fixtures/protocol_golden/manifest.json"
 
   @impl Mix.Task
   @spec run([String.t()]) :: :ok

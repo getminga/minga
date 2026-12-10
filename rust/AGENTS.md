@@ -32,11 +32,33 @@ Nothing in this build waits on a person. The order of authority is: the design d
 ## Layout and conventions
 
 - `rust/` is one Cargo workspace with three crates. `minga-wire` holds protocol types and has no dependencies. `minga-model` holds frontend-neutral state, depends only on `minga-wire` and `imbl`, and never on GTK, so a terminal frontend can reuse it. `minga-gtk` is the app.
-- A pinned toolchain, exact `=x.y.z` dependency pins, and `--locked` on every cargo command.
+- A pinned toolchain (`rust/rust-toolchain.toml`, the same `RUST_TOOLCHAIN` as `rust/proofs/tools.env`), exact `=x.y.z` dependency pins, and `--locked` on every cargo command. A crate pins its own dependencies in its own `Cargo.toml`, so adding one never edits the workspace `Cargo.toml`; only `Cargo.lock` changes with it.
+- Lints come from `[workspace.lints]`, which every crate opts into with `[lints] workspace = true`. The workspace denies `unsafe_code` so the GTK crate can allow the few blocks subclassing needs; `minga-wire` and `minga-model` forbid it in their `lib.rs`, and `minga-wire/clippy.toml` disallows `Rc`, `Arc`, `Cell` and `RefCell`.
 - Write the two pure crates so they can be proven: safe Rust only, no interior mutability, simple loops, and as few dependencies as possible.
 - The editor is one custom widget drawn in `snapshot()` with Pango, not `GtkTextView` or `GtkSourceView`, which would own the buffer, cursor and selection that the BEAM owns.
 - Chrome is real GTK widgets so Orca can reach it, under a stylesheet that resets GTK's default theme, with every value from `docs/design_tokens.toml`. Plain `gtk4-rs`; no relm4 and no libadwaita.
 - Each surface is one module implementing one small trait: it reads the committed model by shared reference and sends intents through a typed sink. Edit only your surface's module.
+
+## The wire crate
+
+`minga-wire` turns the BEAM's output into typed commands. Read `docs/PROTOCOL.md` for the framing and `docs/protocol_schema.toml` for the message layouts; when generated code and the schema or the protocol docs disagree, the schema and the docs win.
+
+- **`src/codec.rs`** holds the byte primitives. `Cursor`, `read_u8`, `read_u32` and `write_u32` are copied from `rust/proofs/aeneas/trial/src/codec.rs` with their shape unchanged, and every other primitive is built the same way, so one lemma per primitive covers every decoder. `DecodeError { opcode, offset, kind }` is the one error type: `opcode` is `None` only before any opcode byte, and `offset` counts from the start of the slice the caller passed (the stream for packets, the packet for commands).
+- **`src/framing.rs`** splits a stream into packets (`split_packets`, which refuses a length over `MAX_PACKET_BYTES`, 64 MiB, from the prefix alone) and a packet into commands (`split_commands`, which names each one). An unknown opcode at or above 0x90 is skipped by its u16 length, as `docs/GUI_PROTOCOL.md` says; one below 0x90 stops the packet.
+- **`src/generated/`** is written by `mix protocol.gen`. Never edit it; change the schema or `mix/protocol_generator/rust.ex` and regenerate. It holds the opcode constants, the closed enums, a plain struct per structure, section and described opcode, their decoders and encoders, and `Command`, with a variant for every `beam_to_frontend` opcode.
+- **`src/hand/`** has one module per opcode the schema does not describe whole. `generated::opcodes::HAND_WRITTEN` lists them. Each has its final `decode` signature and returns `ErrorKind::NotDecodedYet` until its ticket lands, and a custom-framed one also has a working `size`, so a packet splits past it.
+
+An opcode is generated when the schema describes all of it: a `command_fields` entry without `prefix = true`, or a `sectioned` or `sectioned32` opcode whose sections are all described. Two exceptions are decided in the generator: a `command_fields` entry marked `prefix = true` (`gui_theme`, `gui_file_tree`, `gui_sidebars`, `gui_split_separators`) describes only the start of its command, and `gui_window_viewport_delta` carries rows, which are read through one borrowed buffer (#5398) with `gui_window_content` and `gui_window_rows_delta`. The generated decoders for described sections and prefixes (`decode_gui_status_bar_*`, `decode_gui_theme_prefix` and so on) stay available to the hand-written modules.
+
+To write a hand decoder, edit only its module under `src/hand/`: add the struct's fields and replace the body of `decode`. For a framed opcode the cursor starts after the opcode and any length prefix, and its bytes end where the command ends, so stopping short fails with `TrailingBytes`. For a custom-framed one the cursor runs to the end of the packet, and `decode` must leave it where `size` would. If golden fixtures exist for the opcode, remove them from `NOT_DECODED_YET` in `src/golden_tests.rs`; the test fails while a listed fixture passes.
+
+Decoding rules every decoder keeps:
+- Strings decode to their UTF-8 bytes as `Vec<u8>`. Checking UTF-8 is the model's job, not the wire crate's.
+- Enums are closed. A value the vocabulary lacks is `UnknownEnumValue`, because `ready` requires an exact protocol version, so the two sides should never disagree.
+- Optional trailing fields that the body has no room for take their zero value. Any other byte left in a command or a known section is `TrailingBytes`. A section id the schema lacks is skipped.
+- A count is checked against the bytes left before any element is decoded, and nothing is allocated from a wire length before that length is checked.
+
+Two tests hold the crate to the BEAM's real output. `golden_tests.rs` runs every fixture in `test/fixtures/protocol_golden/manifest.json`, the manifest `MIX_ENV=test mix protocol.golden` writes for both the Go and the Rust tests. `corpus_tests.rs` splits every BEAM packet in `test/conformance/corpus`, checks the split against the encoder's own chunk boundaries, names every command, and requires every generated command to decode whole and encode back to the same bytes. To see it on a capture of your own, run `cargo run --example name_messages -- capture.bin` on the bytes the BEAM wrote to a frontend's stdin.
 
 ## Checks to run before a PR
 
@@ -49,7 +71,7 @@ cargo test --locked --workspace
 mix protocol.gen && git diff --exit-code
 ```
 
-The last line regenerates the protocol sources and fails if the generated files, including the Rust ones, differ from what is committed. If your ticket changes a proof, or the crate a proof covers, also run the proof. The proof run is added here by the ticket that lands the first proof harness, and until then there is none. Also run `python3 scripts/check_spec_code_paths.py --base origin/main` to see whether your diff mixes a spec path with the code it checks.
+The last line regenerates the protocol sources and fails if the generated files, including the Rust ones under `rust/minga-wire/src/generated/`, differ from what is committed. CI runs the first three as "Test (Rust)" on any pull request that touches `rust/`, the schema, the generator or the fixtures it reads, and that job feeds the required "CI gate". If your ticket changes a proof, or the crate a proof covers, also run the proof. The proof run is added here by the ticket that lands the first proof harness, and until then there is none. Also run `python3 scripts/check_spec_code_paths.py --base origin/main` to see whether your diff mixes a spec path with the code it checks.
 
 A ticket that draws a visible surface also compares its render with the board before the PR. There is no Mac on a Linux host, so a Rust surface ticket does not run Storyboard: it renders the states its criteria name in the GTK window and compares each with the board. The visual look-back (`docs/recipes/visual-review.md`) runs once when a surface's last PR merges, and its findings are fixed before another surface in the same area starts.
 

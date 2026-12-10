@@ -1,0 +1,13 @@
+[package]
+name = "minga-model"
+description = "Frontend-neutral state for Minga's native frontends. Depends only on minga-wire and imbl, never on GTK."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+minga-wire = { path = "../minga-wire" }
+
+[lints]
+workspace = true
