@@ -1,0 +1,437 @@
+//! Truncated, malformed and hand-built input for the agent conversation decoders. The golden fixtures check the values; these check that bad bytes become a `DecodeError` and never a panic.
+
+use super::*;
+use crate::codec::write_u32;
+use crate::framing::split_commands;
+use crate::generated::command::{Command, decode_command};
+use crate::generated::opcodes::{
+    GUI_AGENT_CHAT, GUI_AGENT_TRANSCRIPT, GUI_SUBAGENT_PEEK_TRANSCRIPT,
+};
+use crate::hand::gui_agent_chat::{self, AgentChatSection};
+use crate::test_support::{Json, base64_decode, parse_json, repo_root};
+
+const AGENT_OPCODES: [u8; 3] = [
+    GUI_AGENT_CHAT,
+    GUI_AGENT_TRANSCRIPT,
+    GUI_SUBAGENT_PEEK_TRANSCRIPT,
+];
+
+/// Every `beam_to_frontend.json` fixture for the three agent conversation opcodes, as `(name, payload)`.
+fn agent_fixtures() -> Vec<(String, Vec<u8>)> {
+    let path = repo_root().join("test/fixtures/protocol_golden/beam_to_frontend.json");
+    let json = parse_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut out = Vec::new();
+    for fixture in json.as_array().unwrap() {
+        let opcode = fixture.get("opcode").and_then(Json::as_u64).unwrap() as u8;
+        if AGENT_OPCODES.contains(&opcode) {
+            let name = fixture.get("name").and_then(Json::as_str).unwrap();
+            let payload = fixture.get("payload").and_then(Json::as_str).unwrap();
+            out.push((name.to_string(), base64_decode(payload).unwrap()));
+        }
+    }
+    assert_eq!(out.len(), 19, "expected the 19 agent conversation fixtures");
+    out
+}
+
+/// Decodes a command's body straight through its opcode's hand decoder, skipping the framing, so a cut body reaches the decoder.
+fn decode_body(opcode: u8, body: &[u8]) -> Result<(), ErrorKind> {
+    let mut cursor = Cursor::new(body);
+    let result = match opcode {
+        GUI_AGENT_CHAT => gui_agent_chat::decode(&mut cursor).map(|_| ()),
+        _ => decode_transcript(&mut cursor).map(|_| ()),
+    };
+    match result {
+        Ok(()) if opcode != GUI_AGENT_CHAT && !cursor.is_at_end() => Err(ErrorKind::TrailingBytes),
+        other => other,
+    }
+}
+
+/// Where a command's body starts: after the opcode, and after the u32 length for the len32 transcripts.
+fn body_start(opcode: u8) -> usize {
+    if opcode == GUI_AGENT_CHAT { 1 } else { 5 }
+}
+
+#[test]
+fn every_cut_of_every_fixture_is_a_decode_error() {
+    for (name, payload) in agent_fixtures() {
+        let opcode = payload[0];
+        // The whole command, cut through the framing.
+        for cut in 0..payload.len() {
+            match decode_command(&payload[..cut], 0) {
+                Err(e) => assert_ne!(e.kind, ErrorKind::NotDecodedYet, "{name} cut at {cut}"),
+                Ok(_) => panic!("{name} cut at {cut} decoded"),
+            }
+        }
+        // The body alone, cut at every length, so the decoder itself meets the end of its input.
+        let body = &payload[body_start(opcode)..];
+        assert_eq!(decode_body(opcode, body), Ok(()), "{name} whole body");
+        for cut in 0..body.len() {
+            match decode_body(opcode, &body[..cut]) {
+                Err(kind) => assert_ne!(kind, ErrorKind::NotDecodedYet, "{name} body cut at {cut}"),
+                Ok(()) => panic!("{name} body cut at {cut} decoded"),
+            }
+        }
+    }
+}
+
+/// Every message body, cut at every length, reaches the body decoder. A cut that ends a tool call right after its auto-approval byte is a valid body with no preview, which the protocol allows; every other cut is an error.
+#[test]
+fn every_cut_of_every_message_body_is_a_decode_error_or_a_body_without_its_optional_preview() {
+    let mut bodies = 0;
+    for (name, payload) in agent_fixtures() {
+        if payload[0] == GUI_AGENT_CHAT {
+            continue;
+        }
+        for (start, end) in message_bodies(&payload[5..]) {
+            let body = &payload[5 + start..5 + end];
+            bodies += 1;
+            for cut in 0..body.len() {
+                let mut cursor = Cursor::new(&body[..cut]);
+                match read_body(&mut cursor) {
+                    Err(kind) => assert_ne!(kind, ErrorKind::NotDecodedYet),
+                    Ok(decoded) => assert!(
+                        cursor.is_at_end() && preview_left_out(&decoded),
+                        "{name}: a body cut at {cut} of {} decoded as {decoded:?}",
+                        body.len()
+                    ),
+                }
+            }
+        }
+    }
+    assert_eq!(bodies, 34, "the transcript fixtures hold 34 message bodies");
+}
+
+fn preview_left_out(body: &MessageBody) -> bool {
+    let footer = match body {
+        MessageBody::ToolCall(call)
+        | MessageBody::ToolCallWithRetainedOutput { call, .. }
+        | MessageBody::ToolCallWithFolderRecovery { call, .. }
+        | MessageBody::ToolCallWithSource { call, .. } => &call.footer,
+        MessageBody::StyledToolCall(call)
+        | MessageBody::StyledToolCallWithRetainedOutput { call, .. }
+        | MessageBody::StyledToolCallWithSource { call, .. } => &call.footer,
+        _ => return false,
+    };
+    footer.preview_kind == PreviewKind::Args && footer.preview_lines.is_empty()
+}
+
+/// The byte ranges of each message body in a transcript payload, read by hand from the documented layout.
+fn message_bodies(payload: &[u8]) -> Vec<(usize, usize)> {
+    let u32_at = |at: usize| u32::from_be_bytes(payload[at..at + 4].try_into().unwrap()) as usize;
+    let mut at = if payload[1] == 0 { 7 } else { 15 };
+    let count = u32_at(at);
+    at += 4;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let len = u32_at(at + 4);
+        out.push((at + 8, at + 8 + len));
+        at += 8 + len;
+    }
+    assert_eq!(at, payload.len());
+    out
+}
+
+/// Every byte of every fixture, overwritten, decodes to a value or an error without panicking. The 93 KB long-run fixture is skipped: its bytes past the first few hundred are run text.
+#[test]
+fn a_corrupted_byte_anywhere_never_panics() {
+    for (name, payload) in agent_fixtures() {
+        if payload.len() > 16 * 1024 {
+            continue;
+        }
+        let mut bytes = payload.clone();
+        for at in 0..payload.len() {
+            for value in [0x00, 0x01, 0x02, 0x7F, 0xFF, payload[at] ^ 0x80] {
+                bytes[at] = value;
+                if let Err(e) = decode_command(&bytes, 0) {
+                    assert_ne!(e.kind, ErrorKind::NotDecodedYet, "{name} byte {at}");
+                }
+            }
+            bytes[at] = payload[at];
+        }
+    }
+}
+
+// ── Hand-built transcripts ──────────────────────────────────────────────────
+
+/// A full-replace `gui_agent_transcript` command holding `bodies` as messages 1, 2, ...
+fn transcript_command(bodies: &[&[u8]]) -> Vec<u8> {
+    let mut payload = vec![TRANSCRIPT_VERSION, 0];
+    write_u32(&mut payload, 7);
+    payload.push(0);
+    write_u32(&mut payload, bodies.len() as u32);
+    for (index, body) in bodies.iter().enumerate() {
+        write_u32(&mut payload, index as u32 + 1);
+        write_u32(&mut payload, body.len() as u32);
+        payload.extend_from_slice(body);
+    }
+    let mut command = vec![GUI_AGENT_TRANSCRIPT];
+    write_u32(&mut command, payload.len() as u32);
+    command.extend_from_slice(&payload);
+    command
+}
+
+fn decode_error(command: &[u8]) -> (ErrorKind, usize) {
+    match decode_command(command, 0) {
+        Err(e) => (e.kind, e.offset),
+        Ok((command, _)) => panic!("decoded {command:?}"),
+    }
+}
+
+fn user_body(text: &[u8]) -> Vec<u8> {
+    let mut body = vec![0x01];
+    write_u32(&mut body, text.len() as u32);
+    body.extend_from_slice(text);
+    body
+}
+
+/// A plain tool call body (0x04) with `tail` after its result: the auto-approval byte and whatever preview follows.
+fn tool_call_body(tail: &[u8]) -> Vec<u8> {
+    let mut body = vec![0x04, 1, 0, 0];
+    write_u32(&mut body, 5);
+    body.extend_from_slice(&[0, 1, b'n', 0, 0, 6, 0, 0]);
+    write_u32(&mut body, 0);
+    body.extend_from_slice(tail);
+    body
+}
+
+#[test]
+fn a_hand_built_transcript_decodes() {
+    let command = transcript_command(&[&user_body(b"hi")]);
+    let (decoded, end) = decode_command(&command, 0).unwrap();
+    assert_eq!(end, command.len());
+    let expected = Transcript {
+        epoch: 7,
+        truncated: false,
+        update: TranscriptUpdate::FullReplace,
+        messages: vec![TranscriptMessage {
+            id: 1,
+            body: MessageBody::User {
+                text: b"hi".to_vec(),
+            },
+        }],
+    };
+    assert_eq!(decoded, Command::GuiAgentTranscript(expected));
+}
+
+#[test]
+fn an_unknown_version_mode_or_body_type_is_an_unknown_enum_value() {
+    let good = transcript_command(&[&user_body(b"hi")]);
+    let mut version = good.clone();
+    version[5] = 2;
+    assert_eq!(decode_error(&version).0, ErrorKind::UnknownEnumValue);
+    let mut mode = good.clone();
+    mode[6] = 2;
+    assert_eq!(decode_error(&mode).0, ErrorKind::UnknownEnumValue);
+    let mut truncated = good.clone();
+    truncated[11] = 2;
+    assert_eq!(decode_error(&truncated).0, ErrorKind::UnknownEnumValue);
+    let command = transcript_command(&[&[0x10]]);
+    // The type byte is the first byte of the first body: opcode, length, 11 header bytes, id and body length.
+    assert_eq!(
+        decode_error(&command),
+        (ErrorKind::UnknownEnumValue, 1 + 4 + 11 + 8 + 1)
+    );
+}
+
+#[test]
+fn a_body_with_a_byte_left_over_is_trailing_bytes_at_that_byte() {
+    let mut body = user_body(b"hi");
+    body.push(0xAA);
+    let command = transcript_command(&[&body]);
+    let at = 1 + 4 + 11 + 8 + body.len() - 1;
+    assert_eq!(decode_error(&command), (ErrorKind::TrailingBytes, at));
+}
+
+#[test]
+fn a_count_larger_than_the_bytes_left_is_refused_before_decoding() {
+    let mut command = transcript_command(&[]);
+    // Claim a billion messages in a payload with no room for one.
+    command[12..16].copy_from_slice(&1_000_000_000u32.to_be_bytes());
+    assert_eq!(decode_error(&command).0, ErrorKind::CountExceedsWindow);
+}
+
+#[test]
+fn a_tool_call_without_its_optional_preview_reads_an_empty_args_preview() {
+    let command = transcript_command(&[&tool_call_body(&[2])]);
+    let (decoded, _) = decode_command(&command, 0).unwrap();
+    let Command::GuiAgentTranscript(transcript) = decoded else {
+        panic!("{decoded:?}")
+    };
+    let MessageBody::ToolCall(call) = &transcript.messages[0].body else {
+        panic!("{transcript:?}")
+    };
+    assert_eq!(call.header.status, ToolStatus::Complete);
+    assert_eq!(call.header.state, 6);
+    assert_eq!(
+        call.footer,
+        ToolCallFooter {
+            auto_approved: AutoApproval::Turn,
+            preview_kind: PreviewKind::Args,
+            preview_lines: Vec::new(),
+        }
+    );
+    // A preview kind with no line count after it is cut short, not optional.
+    let command = transcript_command(&[&tool_call_body(&[2, 1])]);
+    assert_eq!(decode_error(&command).0, ErrorKind::UnexpectedEnd);
+}
+
+#[test]
+fn an_unknown_tool_status_preview_kind_or_markdown_kind_is_refused() {
+    let mut status = tool_call_body(&[0]);
+    status[1] = 6;
+    assert_eq!(
+        decode_error(&transcript_command(&[&status])).0,
+        ErrorKind::UnknownEnumValue
+    );
+    let preview = tool_call_body(&[0, 4, 0, 0]);
+    assert_eq!(
+        decode_error(&transcript_command(&[&preview])).0,
+        ErrorKind::UnknownEnumValue
+    );
+    let markdown = [0x0A, 0, 1, 0, 0, 0, 1, 0x08, 0];
+    assert_eq!(
+        decode_error(&transcript_command(&[&markdown])).0,
+        ErrorKind::UnknownEnumValue
+    );
+}
+
+// ── Hand-built chats ────────────────────────────────────────────────────────
+
+fn chat_command(sections: &[(u8, &[u8])]) -> Vec<u8> {
+    let mut command = vec![GUI_AGENT_CHAT, sections.len() as u8];
+    for (id, body) in sections {
+        command.push(*id);
+        command.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        command.extend_from_slice(body);
+    }
+    command
+}
+
+fn chat_sections(command: &[u8]) -> Vec<AgentChatSection> {
+    match decode_command(command, 0) {
+        Ok((Command::GuiAgentChat(chat), end)) => {
+            assert_eq!(end, command.len());
+            chat.sections
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn chat_sections_keep_wire_order_repeats_and_skip_unknown_ids() {
+    let stop = [0, 1, b's', 0, 1, b'r'];
+    let command = chat_command(&[
+        (0x09, &[1]),
+        (0x42, &[9, 9, 9]),
+        (0x0C, &stop),
+        (0x0C, &stop),
+    ]);
+    let sections = chat_sections(&command);
+    let ids: Vec<u8> = sections.iter().map(AgentChatSection::id).collect();
+    assert_eq!(ids, vec![0x09, 0x0C, 0x0C]);
+    assert_eq!(sections[0], AgentChatSection::InputFocused(true));
+    assert!(chat_sections(&chat_command(&[])).is_empty());
+}
+
+#[test]
+fn a_chat_section_with_a_byte_left_over_or_a_bad_flag_is_refused() {
+    let command = chat_command(&[(0x09, &[1, 0])]);
+    assert_eq!(decode_error(&command), (ErrorKind::TrailingBytes, 6));
+    let command = chat_command(&[(0x09, &[2])]);
+    assert_eq!(decode_error(&command).0, ErrorKind::UnknownEnumValue);
+    // A generated section decoder does not check its end itself; the chat decoder does.
+    let command = chat_command(&[(0x01, &[1, 0, 0])]);
+    assert_eq!(decode_error(&command).0, ErrorKind::TrailingBytes);
+    let command = chat_command(&[(0x07, &[1, 2, 0, 0, 0, 0, 0, 0, 0, 0])]);
+    assert_eq!(decode_error(&command).0, ErrorKind::UnknownEnumValue);
+}
+
+#[test]
+fn an_unknown_lifecycle_kind_or_remedy_is_refused_at_its_byte() {
+    // kind, reason "ab", remedy, then four empty string16s.
+    let lifecycle =
+        |kind: u8, remedy: u8| vec![kind, 0, 2, b'a', b'b', remedy, 0, 0, 0, 0, 0, 0, 0, 0];
+    let good = chat_sections(&chat_command(&[(0x0F, &lifecycle(2, 2))]));
+    let AgentChatSection::Lifecycle(decoded) = &good[0] else {
+        panic!("{good:?}")
+    };
+    assert_eq!(decoded.kind, gui_agent_chat::LifecycleKind::Failed);
+    assert_eq!(
+        decoded.remedy,
+        gui_agent_chat::LifecycleRemedy::SetUpProvider
+    );
+    // The section body starts at byte 5: opcode, count, id and a u16 length.
+    for kind in [0, 4, 0xFF] {
+        let command = chat_command(&[(0x0F, &lifecycle(kind, 0))]);
+        assert_eq!(decode_error(&command), (ErrorKind::UnknownEnumValue, 5));
+    }
+    for remedy in [3, 0xFF] {
+        let command = chat_command(&[(0x0F, &lifecycle(1, remedy))]);
+        assert_eq!(decode_error(&command), (ErrorKind::UnknownEnumValue, 10));
+    }
+}
+
+#[test]
+fn a_chat_after_another_command_in_the_packet_decodes_where_it_starts() {
+    let mut packet = transcript_command(&[]);
+    let start = packet.len();
+    packet.extend_from_slice(&chat_command(&[(0x09, &[0])]));
+    let (decoded, end) = decode_command(&packet, start).unwrap();
+    assert_eq!(end, packet.len());
+    let Command::GuiAgentChat(chat) = decoded else {
+        panic!("{decoded:?}")
+    };
+    assert_eq!(chat.sections, vec![AgentChatSection::InputFocused(false)]);
+}
+
+// ── The conformance corpus ──────────────────────────────────────────────────
+
+/// Every agent conversation command in the corpus decodes whole. The corpus has `gui_agent_chat` and `gui_agent_transcript` but no `gui_subagent_peek_transcript` today; that opcode runs the same transcript decoder, and its golden fixtures cover it.
+#[test]
+fn every_agent_conversation_command_in_the_corpus_decodes_whole() {
+    let root = repo_root().join("test/conformance/corpus");
+    let mut seen = [0usize; 3];
+    let mut files = Vec::new();
+    for family in std::fs::read_dir(&root).unwrap() {
+        let family = family.unwrap().path();
+        if family.is_dir() {
+            for file in std::fs::read_dir(&family).unwrap() {
+                let file = file.unwrap().path();
+                if file.extension().is_some_and(|ext| ext == "json") {
+                    files.push(file);
+                }
+            }
+        }
+    }
+    for file in files {
+        let transcript = parse_json(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for step in transcript
+            .get("steps")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+        {
+            let kind = step.get("kind").and_then(Json::as_str).unwrap_or("");
+            let Some(payload) = step.get("payload_base64").and_then(Json::as_str) else {
+                continue;
+            };
+            if !["frame", "framed", "transcript_frame"].contains(&kind) {
+                continue;
+            }
+            let packet = base64_decode(payload).unwrap();
+            for span in split_commands(&packet).unwrap() {
+                let Some(slot) = AGENT_OPCODES.iter().position(|op| *op == span.opcode) else {
+                    continue;
+                };
+                match decode_command(&packet, span.start) {
+                    Ok((_, end)) => assert_eq!(end, span.end, "{}", file.display()),
+                    Err(e) => panic!("{}: {e}", file.display()),
+                }
+                seen[slot] += 1;
+            }
+        }
+    }
+    assert!(
+        seen[0] > 0 && seen[1] > 0,
+        "gui_agent_chat and gui_agent_transcript left the corpus: {seen:?}"
+    );
+}

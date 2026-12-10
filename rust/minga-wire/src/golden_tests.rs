@@ -20,14 +20,6 @@ const NOT_DECODED_YET: &[&str] = &[
     "gui_status_bar.review_without_conflict",
     "gui_status_bar.agent_variant_empty_modeline",
     "gui_status_bar.max_message_actions",
-    "gui_agent_chat.hidden",
-    "gui_agent_chat.minimal_visible",
-    "gui_agent_chat.every_section",
-    "gui_agent_chat.empty_attachment_offer",
-    "gui_agent_chat.lifecycle_starting",
-    "gui_agent_chat.lifecycle_failed_retry",
-    "gui_agent_chat.lifecycle_failed_no_remedy",
-    "gui_agent_chat.lifecycle_unavailable",
     "gui_picker_preview.hidden",
     "gui_picker_preview.empty_lines",
     "gui_picker_preview.styled_lines",
@@ -36,14 +28,6 @@ const NOT_DECODED_YET: &[&str] = &[
     "gui_split_separators.no_splits",
     "gui_split_separators.vertical_and_horizontal",
     "gui_split_separators.max_values",
-    "gui_agent_transcript.full_replace_empty",
-    "gui_agent_transcript.full_replace_every_body",
-    "gui_agent_transcript.full_replace_long_run_split",
-    "gui_agent_transcript.full_replace_invalid_utf8",
-    "gui_agent_transcript.append_streaming_patch",
-    "gui_agent_transcript.append_new_message",
-    "gui_agent_transcript.append_trim_front",
-    "gui_agent_transcript.append_truncation_only",
     "gui_indent_guides.no_guides",
     "gui_indent_guides.guides_and_levels",
     "gui_indent_guides.guides_no_levels",
@@ -89,9 +73,6 @@ const NOT_DECODED_YET: &[&str] = &[
     "gui_agent_help.visible_no_groups",
     "gui_agent_help.visible_groups",
     "gui_agent_help.max_groups_and_bindings",
-    "gui_subagent_peek_transcript.full_replace",
-    "gui_subagent_peek_transcript.append",
-    "gui_subagent_peek_transcript.empty",
     // END NOT_DECODED_YET
 ];
 
@@ -133,6 +114,13 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiWindowContent(message) => Some(message.golden_value()),
         Command::GuiWindowViewportDelta(message) => Some(message.golden_value()),
         Command::GuiWindowRowsDelta(message) => Some(message.golden_value()),
+        Command::GuiAgentChat(chat) => Some(crate::hand::gui_agent_chat::golden(chat)),
+        Command::GuiAgentTranscript(transcript) => {
+            Some(crate::hand::gui_agent_transcript::golden(transcript))
+        }
+        Command::GuiSubagentPeekTranscript(transcript) => Some(
+            crate::hand::gui_subagent_peek_transcript::golden(transcript),
+        ),
         _ => None,
     }
 }
