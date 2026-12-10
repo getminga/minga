@@ -218,7 +218,7 @@ fn window_frame() -> String {
 .minga-title:backdrop {{ font-weight: 400; color: @minga_text_muted; }}
 .minga-subtitle {{ color: @minga_text_muted; }}
 .minga-subtitle:backdrop {{ color: alpha(@minga_text_muted, 0.8); }}
-.minga-window-close {{
+.minga-window-close, .minga-headerbar windowcontrols button {{
   min-width: {close}px;
   min-height: {close}px;
   padding: 0;
@@ -226,7 +226,10 @@ fn window_frame() -> String {
   background-color: alpha(@minga_text, 0.10);
   color: @minga_text;
 }}
-.minga-window-close:backdrop {{ background-color: alpha(@minga_text, 0.05); color: @minga_text_muted; }}
+.minga-headerbar windowcontrols {{ border-spacing: {md_gap}px; }}
+.minga-headerbar windowcontrols button {{ margin: {control_margin}px 0; padding: 0 {pixel}px; }}
+.minga-headerbar windowcontrols image {{ -gtk-icon-size: 12px; }}
+.minga-window-close:backdrop, .minga-headerbar windowcontrols button:backdrop {{ background-color: alpha(@minga_text, 0.05); color: @minga_text_muted; }}
 
 .minga-content {{ background-color: transparent; padding-top: {hairline}px; }}
 .minga-content:backdrop {{ opacity: 0.78; }}
@@ -246,6 +249,9 @@ fn window_frame() -> String {
   color: @minga_you;
 }}
 ",
+        control_margin = (spacing::SECTION + spacing::SM - spacing::PANEL) / 2,
+        md_gap = spacing::SM,
+        pixel = spacing::PIXEL,
         cursor_w = spacing::MD - 2 * spacing::PIXEL,
         cursor_h = spacing::XL - 2 * spacing::PIXEL,
         pill_height = spacing::XL + spacing::HAIRLINE,
@@ -300,5 +306,20 @@ mod tests {
             a.split_once("/* Values").map(|s| s.1),
             b.split_once("/* Values").map(|s| s.1)
         );
+    }
+
+    #[test]
+    fn the_built_in_window_controls_get_the_close_look_focused_and_unfocused() {
+        let rules = rules();
+        for selector in [
+            ".minga-headerbar windowcontrols button {",
+            ".minga-headerbar windowcontrols button:backdrop {",
+            ".minga-frame {",
+            ".minga-wordmark {",
+            ".minga-title {",
+            ".minga-content {",
+        ] {
+            assert!(rules.contains(selector), "no rule for `{selector}`");
+        }
     }
 }

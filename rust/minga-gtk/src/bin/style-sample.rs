@@ -397,17 +397,16 @@ fn window_page() -> gtk::Widget {
     let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
     frame.add_css_class("minga-frame");
 
-    let header = gtk::CenterBox::new();
+    // A real GtkHeaderBar with its own window controls, as the window ticket uses; all three buttons are shown because the desktop's button layout decides which appear.
+    let header = gtk::HeaderBar::new();
     header.add_css_class("minga-headerbar");
-    header.set_start_widget(Some(&label("minga", &["minga-wordmark"])));
+    header.set_show_title_buttons(true);
+    header.set_decoration_layout(Some("minga:minimize,maximize,close"));
+    header.pack_start(&label("minga", &["minga-wordmark"]));
     let titles = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     titles.append(&label("retry.ex", &["minga-title"]));
     titles.append(&label("lib/minga_agent", &["minga-subtitle"]));
-    header.set_center_widget(Some(&titles));
-    let close = gtk::Button::with_label("\u{d7}");
-    close.add_css_class("minga-window-close");
-    close.set_valign(gtk::Align::Center);
-    header.set_end_widget(Some(&close));
+    header.set_title_widget(Some(&titles));
     frame.append(&header);
 
     let content = gtk::Overlay::new();
