@@ -280,13 +280,22 @@ jobs:
           def required(patterns):
               return changed is None or affected(changed, patterns)
 
+          # Generator files that write only Rust output, which the Swift and GTK jobs skip even though "mix/**" selects them. Add a file here only if it cannot change what the Swift and GTK jobs build. The Xcode build still loads rust.ex through mix protocol.gen, but elixir-conformance runs mix codegen first, so a broken generator fails there.
+          RUST_ONLY_GENERATORS = ["mix/protocol_generator/rust.ex"]
+
+          def required_without_rust_generators(patterns):
+              if changed is None:
+                  return True
+              paths = [path for path in changed if not any(fnmatch.fnmatchcase(path, generator) for generator in RUST_ONLY_GENERATORS)]
+              return affected(paths, patterns)
+
           # Re-enable the dedicated Swift benchmarks after the Spine migration (#4027).
           swift_performance_enabled = False
           recovery = required(RECOVERY)
           decisions = {
               "full_suite": changed is None,
-              "swift": recovery or required(SWIFT),
-              "gtk": required(GTK),
+              "swift": recovery or required_without_rust_generators(SWIFT),
+              "gtk": required_without_rust_generators(GTK),
               "swift_performance": swift_performance_enabled and required(SWIFT_PERFORMANCE),
               "recovery": recovery,
               "release": event != "schedule" and required(RELEASE),
