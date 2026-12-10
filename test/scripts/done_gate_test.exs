@@ -60,6 +60,11 @@ defmodule Minga.DoneGateTest do
           "macos/Sources/AccountingFixture.swift",
           "macos/TestSupport/AccountingFixture.swift",
           "macos/.generated/AccountingFixture.swift",
+          "macos/Packages/MingaProtocol/Package.swift",
+          "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift",
+          "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift",
+          "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift",
+          "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift",
           "macos/project.yml",
           "macos/Minga.xcodeproj/project.pbxproj"
         ] do
@@ -86,6 +91,15 @@ defmodule Minga.DoneGateTest do
       compile) exit "${COMPILE_EXIT:-0}" ;;
       test.llm) echo 'ExUnit failure detail'; exit "${TEST_EXIT:-0}" ;;
       swift.build) echo 'NOISY BUILD OUTPUT'; exit "${BUILD_EXIT:-0}" ;;
+    esac
+    """)
+
+    executable!(bin, "swift", """
+    case "$1" in
+      test)
+        echo "Test run with 2 tests in 1 suite passed after 0.01 seconds."
+        exit "${SWIFT_PACKAGE_EXIT:-0}"
+        ;;
     esac
     """)
   end
@@ -237,7 +251,9 @@ defmodule Minga.DoneGateTest do
     assert output =~ "[pass] swift.build"
     assert output =~ "[FAIL] swift.test"
     evidence = native_results(ctx.dir)
-    [ordinary | _] = evidence["actions"]
+    [swift_package, ordinary | _] = evidence["actions"]
+    assert swift_package["name"] == "swift-package"
+    assert swift_package["success"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
     bundle = Path.join(results_dir, ordinary["result_bundle"])
     log = Path.join(results_dir, ordinary["log"])
@@ -287,7 +303,9 @@ defmodule Minga.DoneGateTest do
     {output, 1} = gate(ctx, [{"SWIFT_EXIT", "65"}, {"NO_RESULT", "1"}])
 
     assert output =~ "[FAIL] swift.test"
-    [ordinary, policy, replay | _] = native_results(ctx.dir)["actions"]
+    [swift_package, ordinary, policy, replay | _] = native_results(ctx.dir)["actions"]
+    assert swift_package["name"] == "swift-package"
+    assert swift_package["success"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
 
     for action <- [ordinary, policy, replay] do
@@ -316,7 +334,8 @@ defmodule Minga.DoneGateTest do
       )
 
     evidence = native_results(ctx.dir)
-    [ordinary, policy, replay, geometry] = evidence["actions"]
+    [swift_package, ordinary, policy, replay, geometry] = evidence["actions"]
+    assert swift_package["success"]
     assert geometry["success"]
     assert policy["execution_identity"]["build"]["exit_code"] == 65
 

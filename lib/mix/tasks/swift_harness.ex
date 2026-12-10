@@ -132,7 +132,7 @@ defmodule Mix.Tasks.Swift.Harness do
   defp show_bin_path!(swift, config_args) do
     case System.cmd(
            swift,
-           ["build", "--package-path", @package_dir] ++ config_args ++ ["--show-bin-path"],
+           ["build", "--package-path", @package_dir, "--show-bin-path" | config_args],
            stderr_to_stdout: true
          ) do
       {bin_output, 0} ->
