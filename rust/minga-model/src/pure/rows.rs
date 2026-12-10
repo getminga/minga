@@ -111,6 +111,8 @@ pub struct SpliceShape {
 }
 
 /// Whether a list of splices fits a base of `base_len` rows: `base_row_count` is the base's length, each splice deletes rows that exist, each starts after the start and at or after the end of the one before it, and the base less every deletion plus every insertion is `result_row_count`. All coordinates are base coordinates.
+///
+/// No sum can wrap: the result is compared as `result_row_count - added` rather than `base_len - deleted + added`, and insertions whose total does not fit a `u64` do not fit.
 pub fn splices_fit(
     base_len: u64,
     base_row_count: u32,
@@ -121,12 +123,15 @@ pub fn splices_fit(
         return false;
     }
     match splice_totals(base_len, splices) {
-        Some((deleted, added)) => base_len - deleted + added == result_row_count as u64,
+        Some((deleted, added)) => {
+            let result = result_row_count as u64;
+            deleted <= base_len && added <= result && base_len - deleted == result - added
+        }
         None => false,
     }
 }
 
-/// The rows the splices delete and add in all, or `None` when one is out of range or out of order. The deletions never exceed `base_len`, because the deleted ranges are inside the base and do not overlap.
+/// The rows the splices delete and add in all, or `None` when one is out of range or out of order, or the insertions add up to more than a `u64` holds. The deletions never exceed `base_len`, because the deleted ranges are inside the base and do not overlap.
 fn splice_totals(base_len: u64, splices: &[SpliceShape]) -> Option<(u64, u64)> {
     let mut previous_start: u64 = 0;
     let mut previous_end: u64 = 0;
@@ -136,7 +141,10 @@ fn splice_totals(base_len: u64, splices: &[SpliceShape]) -> Option<(u64, u64)> {
     while index < splices.len() {
         let start = splices[index].start as u64;
         let end = start + splices[index].delete as u64;
-        if end > base_len || (index > 0 && (start <= previous_start || start < previous_end)) {
+        if end > base_len
+            || (index > 0 && (start <= previous_start || start < previous_end))
+            || splices[index].insert > u64::MAX - added
+        {
             return None;
         }
         previous_start = start;
@@ -168,6 +176,24 @@ mod tests {
         assert!(!splices_fit(5, 5, 5, &[shape(0, 2, 2), shape(1, 1, 1)]));
         assert!(!splices_fit(5, 5, 4, &[shape(4, 2, 1)]));
         assert!(!splices_fit(5, 5, 7, &[shape(0, 1, 1)]));
+    }
+
+    /// Insertions that add up past `u64::MAX` used to overflow `added`, and an insertion near it used to overflow `base_len - deleted + added`; both now do not fit.
+    #[test]
+    fn splices_whose_totals_overflow_do_not_fit() {
+        assert!(!splices_fit(
+            5,
+            5,
+            5,
+            &[shape(0, 0, u64::MAX), shape(1, 0, 1)]
+        ));
+        assert!(!splices_fit(5, 5, 4, &[shape(0, 1, u64::MAX)]));
+        assert!(!splices_fit(
+            u32::MAX as u64,
+            u32::MAX,
+            u32::MAX,
+            &[shape(0, 0, u64::MAX)]
+        ));
     }
 
     #[test]

@@ -11,12 +11,7 @@ use crate::frame::{Decision, Frame, FrameEnd, Status, status, validate};
 use crate::window::Window;
 use minga_wire::outbound::Outbound;
 
-/// The identity of the committed frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Identity {
-    pub generation: u32,
-    pub frame_seq: u32,
-}
+pub use crate::pure::admission::Identity;
 
 /// One theme slot and its colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

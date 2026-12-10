@@ -63,16 +63,21 @@ fn guide_cols_ascend(cols: &[u16]) -> bool {
 }
 
 /// Whether the splices turn `base_count` described rows into `row_count`: each is inside the base, strictly after the start and at or after the end of the one before it, and deletes or inserts something, and the store never grows past `MAX_SEMANTIC_ROWS`.
+///
+/// The rows after the last splice are compared as `row_count - result` rather than added to `result`, so no sum can wrap however large `base_count` is.
 pub fn semantic_splices_fit(base_count: u64, splices: &[RowSplice], row_count: u32) -> bool {
-    match semantic_splice_count(base_count, splices) {
-        Some(count) => count == row_count as u64,
+    match semantic_splice_walk(base_count, splices) {
+        Some((result, copied)) => {
+            let rows = row_count as u64;
+            copied <= base_count && result <= rows && base_count - copied == rows - result
+        }
         None => false,
     }
 }
 
-fn semantic_splice_count(base_count: u64, splices: &[RowSplice]) -> Option<u64> {
+/// Walks the splices in order and returns the rows they leave up to the end of the last one, and the base rows that end covers, or `None` when one does not fit. `copied` is the end of the splice before, in base rows, so it is also where the next splice may start at the earliest.
+fn semantic_splice_walk(base_count: u64, splices: &[RowSplice]) -> Option<(u64, u64)> {
     let mut previous_start: u64 = 0;
-    let mut previous_end: u64 = 0;
     let mut copied: u64 = 0;
     let mut result: u64 = 0;
     let mut index = 0;
@@ -83,19 +88,18 @@ fn semantic_splice_count(base_count: u64, splices: &[RowSplice]) -> Option<u64> 
         if start > base_count
             || deleted > base_count - start
             || (index > 0 && start <= previous_start)
-            || start < previous_end
+            || start < copied
             || (deleted == 0 && inserted == 0)
             || result + (start - copied) + inserted > MAX_SEMANTIC_ROWS as u64
         {
             return None;
         }
         previous_start = start;
-        previous_end = start + deleted;
         result = result + (start - copied) + inserted;
         copied = start + deleted;
         index += 1;
     }
-    Some(result + (base_count - copied))
+    Some((result, copied))
 }
 
 /// Whether the guide replacements are valid for `row_count` rows: ascending and apart, each inside the store and covered exactly by its runs in order. A keyframe carries exactly one, which covers every row.
@@ -276,13 +280,26 @@ pub fn annotation_replacements_fit(replacements: &[AnnotationReplacement], row_c
 }
 
 /// The new last row of a diagnostic that starts before a splice at `start` and ends at or after it, when the splice deletes `deleted` rows and inserts `inserted`. A diagnostic that ends after the deleted rows moves with the rows after them; one that ends inside them ends at the last inserted row, or at the row before the splice when nothing is inserted. `start` is above 0 because the diagnostic starts before it.
-pub fn spliced_diagnostic_end(end: u64, start: u64, deleted: u64, inserted: u64) -> u64 {
-    if deleted == 0 || end >= start + deleted {
-        end - deleted + inserted
+///
+/// `None` when the new end is not a `u64`: past `u64::MAX`, or before row 0 for a splice at row 0. Neither happens for a diagnostic of a store, whose rows are far fewer.
+pub fn spliced_diagnostic_end(end: u64, start: u64, deleted: u64, inserted: u64) -> Option<u64> {
+    if deleted == 0 || (end >= start && end - start >= deleted) {
+        let kept = end - deleted;
+        if inserted > u64::MAX - kept {
+            None
+        } else {
+            Some(kept + inserted)
+        }
     } else if inserted > 0 {
-        start + inserted - 1
+        if inserted - 1 > u64::MAX - start {
+            None
+        } else {
+            Some(start + (inserted - 1))
+        }
+    } else if start > 0 {
+        Some(start - 1)
     } else {
-        start - 1
+        None
     }
 }
 
@@ -339,12 +356,35 @@ mod tests {
         assert!(!semantic_splices_fit(0, &[splice(0, 0, 65_537)], 65_537));
     }
 
+    /// A base of `u64::MAX` rows used to overflow adding the rows after the last splice to the rows before it; it now does not fit.
+    #[test]
+    fn a_base_whose_row_total_overflows_does_not_fit() {
+        let splice = RowSplice {
+            start_row: 0,
+            delete_count: 0,
+            insert_count: 1,
+        };
+        assert!(!semantic_splices_fit(u64::MAX, &[splice], u32::MAX));
+        assert!(!semantic_splices_fit(u64::MAX, &[], u32::MAX));
+    }
+
     #[test]
     fn a_diagnostic_that_crosses_a_splice_keeps_inside_the_rows() {
         // Rows 3..5 deleted, 2 inserted: an end after them moves, one inside them ends on the last inserted row.
-        assert_eq!(spliced_diagnostic_end(9, 3, 2, 2), 9);
-        assert_eq!(spliced_diagnostic_end(4, 3, 2, 2), 4);
-        assert_eq!(spliced_diagnostic_end(4, 3, 2, 0), 2);
-        assert_eq!(spliced_diagnostic_end(3, 3, 0, 4), 7);
+        assert_eq!(spliced_diagnostic_end(9, 3, 2, 2), Some(9));
+        assert_eq!(spliced_diagnostic_end(4, 3, 2, 2), Some(4));
+        assert_eq!(spliced_diagnostic_end(4, 3, 2, 0), Some(2));
+        assert_eq!(spliced_diagnostic_end(3, 3, 0, 4), Some(7));
+    }
+
+    /// An end past `u64::MAX` used to overflow the addition, and a splice at row 0 that inserts nothing used to underflow `start - 1`; both are now refused.
+    #[test]
+    fn a_diagnostic_end_that_is_not_a_row_is_refused() {
+        assert_eq!(spliced_diagnostic_end(u64::MAX, 3, 2, 3), None);
+        assert_eq!(spliced_diagnostic_end(u64::MAX, u64::MAX, 0, 1), None);
+        assert_eq!(spliced_diagnostic_end(4, u64::MAX, 2, 2), None);
+        assert_eq!(spliced_diagnostic_end(0, 0, 1, 0), None);
+        assert_eq!(spliced_diagnostic_end(u64::MAX, 3, 2, 2), Some(u64::MAX));
+        assert_eq!(spliced_diagnostic_end(4, u64::MAX, 2, 1), Some(u64::MAX));
     }
 }
