@@ -35,7 +35,7 @@ struct PreviewSnapshotPolicyTests {
         #expect(PreviewSnapshotPolicy.requiresRenderedWindowCapture("AgentChromeView"))
         #expect(!PreviewSnapshotPolicy.requiresRenderedWindowCapture("FileTreeView"))
         #expect(!PreviewSnapshotPolicy.requiresRenderedWindowCapture("GitStatusView"))
-        for name in ["AgentChatView", "AgentChatStreaming", "AgentChatApproval", "AgentChatError", "AgentChatCompletion", "AgentChatSummary"] {
+        for name in ["AgentChatView", "AgentChatStreaming", "AgentChatApproval", "AgentChatApprovalComposerFocused", "AgentChatError", "AgentChatCompletion", "AgentChatSummary"] {
             #expect(PreviewSnapshotPolicy.shouldUseRenderedWindowCapture(name))
             #expect(PreviewSnapshotPolicy.requiresRenderedWindowCapture(name))
         }

@@ -259,7 +259,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
       assert Bitwise.band(styled_flags, 0x08) == 0x08
 
       assert <<0x09, 0, 4::16, "edit", 7::16, "demo.ex", 2::16, "tc", 9::16, "session-A", 9::16,
-               "request-B", 2, 1::16, 8::16, "mix test", 0::16, 0::16, 0>> =
+               "request-B", 2, 1::16, 8::16, "mix test", 0::16, 0::16, 0, 0::16, 0::16>> =
                Codec.encode_message_body({:approval_tool_call, approval})
 
       assert <<0x07, 1::16, 2::16, 4::16, "docs", _fg::24, _bg::24, linked_flags, 19::16,

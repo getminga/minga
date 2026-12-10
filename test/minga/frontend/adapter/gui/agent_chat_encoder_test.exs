@@ -356,7 +356,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
 
         assert <<0x09, 0, 9::16, "edit_file", 6::16, "app.ex", 4::16, "tc-7", 9::16, "session-A",
                  9::16, "request-B", ^byte::8, 2::16, 4::16, "-old", 4::16, "+new", 0::16, 0::16,
-                 0>> = body
+                 0, 0::16, 0::16>> = body
 
         assert AgentChatMessageCodec.resident_entry_size({7, {:approval_tool_call, approval}}) ==
                  8 + byte_size(body)
@@ -391,7 +391,25 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
                "Network access", 16::16, "Why: read the PR", 25::16, "`gh pr view` with network",
                6, 1, "y", 1, 12::16, "Approve once", 1, "l", 5, 8::16, "Trust it", 1, "a", 6,
                23::16, "Always for this project", 1, "n", 4, 4::16, "Deny", 1, "s", 2, 7::16,
-               "Session", 1, "t", 3, 4::16, "Turn">> = body
+               "Session", 1, "t", 3, 4::16, "Turn", 0::16, 0::16>> = body
+    end
+
+    test "ends with the key hint the card shows while the composer holds its keys" do
+      approval = %ApprovalView{
+        tool_call_id: "tc-7",
+        session_id: "session-A",
+        request_id: "request-B",
+        actions: [%{key: "y", decision: :approve, label: "Approve once"}],
+        key_hint: {"esc esc", "answer with keys"}
+      }
+
+      body = AgentChatMessageCodec.encode_message_body({:approval_tool_call, approval})
+
+      assert :binary.part(body, byte_size(body), -27) ==
+               <<7::16, "esc esc", 16::16, "answer with keys">>
+
+      assert AgentChatMessageCodec.resident_entry_size({7, {:approval_tool_call, approval}}) ==
+               8 + byte_size(body)
     end
 
     test "rejects each overflowing identity instead of truncating a control target" do

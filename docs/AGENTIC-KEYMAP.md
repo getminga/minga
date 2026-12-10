@@ -444,7 +444,7 @@ Help (`?`) and the **Keep mine** and **Use Agent version** buttons always show t
 
 An approval can arrive while you are writing the next message. Keep typing: the composer keeps its focus, selection and text, and the approval card stays available without turning your draft into a decision.
 
-Use the card's buttons directly, or leave the composer to use the keys. In Insert mode, press `esc` once for Normal mode, then again to leave the composer. With the composer unfocused:
+Use the card's buttons directly, or leave the composer to use the keys. While the composer has focus, the card's buttons show no keys, because a key you press goes into your draft, and the card names the keys that leave the composer: `esc esc` from Insert (the first `esc` goes to Normal mode), or `esc` from Normal and with desktop shortcuts. Once the composer has lost focus, each button shows its key, such as `[y] Approve once`, and the keys answer the card:
 
 | Keys | Action |
 |------|--------|

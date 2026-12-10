@@ -445,7 +445,8 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
                 "preview_lines": previewLines,
                 "access_lines": offer.accessLines,
                 "rule_text": offer.ruleText,
-                "actions": offer.actions.map { ["key": $0.key, "decision": harnessDecisionName($0.decision), "label": $0.label] }
+                "actions": offer.actions.map { ["key": $0.key, "decision": harnessDecisionName($0.decision), "label": $0.label] },
+                "key_hint": offer.keyHint.map { ["keys": $0.keys, "action": $0.action] } ?? NSNull()
             ]
         }
         let sourceLinks = messages.compactMap { message -> [String: Any]? in

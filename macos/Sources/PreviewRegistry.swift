@@ -124,6 +124,8 @@ enum PreviewRegistry {
             agentChatStreamingPreview()
         case "AgentChatApproval":
             agentChatApprovalPreview()
+        case "AgentChatApprovalComposerFocused":
+            agentChatApprovalPreview(composerFocused: true)
         case "AgentChatError":
             agentChatErrorPreview()
         case "AgentChatCompletion":

@@ -140,7 +140,8 @@ version = "2.0.0"
 # protocol_version 96 (#5294) appends an id and tag to each gui_agent_chat prompt completion candidate and a note after them, caps the list at 8 rows, and adds semantic_item_activate surface 7 for clicking one.
 # protocol_version 97 (#5320) appends label(string16) to pane_minga_cursor, adds window section 0x12 (minga_cursors) for parallel agent edit cursors, and adds gui_gutter section 0x0D (authorship_labels) for twist goal labels.
 # protocol_version 98 (#5297) appends inline_objects to every row (the composer's image markers, drawn as capsules over their columns), adds the drop_files (0x84) and inline_object_action (0x85) gui_actions, and adds gui_drop_result (0xB7), the BEAM's answer to a drop.
-protocol_version = 98
+# protocol_version 99 (#5394) appends the approval card's key hint (keys and action, string16 each, both empty while the card's keys answer it) to approval_tool_call messages.
+protocol_version = 99
 description = "Minga port protocol opcode registry"
 
 # Directions:

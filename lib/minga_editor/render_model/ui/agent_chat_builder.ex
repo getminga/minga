@@ -38,6 +38,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   @typep approval :: PublicApproval.t()
 
+  # The displayed Session's pending approval and the hint its card shows while the composer holds the keys.
+  @typep approval_card :: {approval(), {String.t(), String.t()} | nil}
+
   @composer_unavailable "The composer is unavailable. Close and reopen the conversation."
 
   @spec build(Context.t()) :: AgentChat.t()
@@ -269,7 +272,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
     %{
       scope: {scope, source_scope},
-      approval: approval_target(approval),
+      approval: approval_target(approval, approval_key_hint(intent, agent_ui.panel)),
       footer: resident_footer(identity, session),
       max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),
       derive: fn item, decoration ->
@@ -309,11 +312,28 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp shell_pending_approval(_shell_state), do: nil
 
-  @spec approval_target(approval() | nil) :: {String.t(), approval()} | nil
-  defp approval_target(%PublicApproval{target: %ApprovalTarget{tool_call_id: id}} = approval),
-    do: {id, approval}
+  # The hint is part of the decoration, so moving focus into or out of the composer re-derives
+  # exactly the card's row.
+  @spec approval_target(approval() | nil, {String.t(), String.t()} | nil) ::
+          {String.t(), approval_card()} | nil
+  defp approval_target(
+         %PublicApproval{target: %ApprovalTarget{tool_call_id: id}} = approval,
+         key_hint
+       ),
+       do: {id, {approval, key_hint}}
 
-  defp approval_target(nil), do: nil
+  defp approval_target(nil, _key_hint), do: nil
+
+  # The card's keys answer exactly when `MingaEditor.Input.ToolApproval` takes them: while the
+  # composer is not focused. While it is, the card says how to leave it instead.
+  @spec approval_key_hint(Intent.t(), Panel.t()) :: {String.t(), String.t()} | nil
+  defp approval_key_hint(%Intent{} = intent, %Panel{input_focused: true}) do
+    AgentScope.approval_key_hint(
+      composer_focus(intent.frame.editing_model, intent.workspace.editing.mode)
+    )
+  end
+
+  defp approval_key_hint(%Intent{}, %Panel{}), do: nil
 
   # Without a presentation or a Session there is no transcript, so no footer.
   @spec resident_footer(TranscriptUpdate.identity(), pid() | nil) :: [AgentChat.message()]
@@ -639,7 +659,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp tag_word(:changed), do: "M"
   defp tag_word(nil), do: ""
 
-  @spec maybe_style_message(TranscriptProjection.Index.item(), approval() | nil) ::
+  @spec maybe_style_message(TranscriptProjection.Index.item(), approval_card() | nil) ::
           {pos_integer(), term()}
   defp maybe_style_message(
          {id, {:assistant, _text}, {:markdown_blocks, blocks}},
@@ -678,14 +698,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp maybe_styled_tool_call(id, _tc, _cache_entry, fallback), do: {id, fallback}
 
-  @spec maybe_inline_approval({pos_integer(), term()}, approval() | nil) ::
+  @spec maybe_inline_approval({pos_integer(), term()}, approval_card() | nil) ::
           {pos_integer(), term()}
   defp maybe_inline_approval(
          {id, {:tool_call, %ToolCall{status: :running} = tc}},
-         %PublicApproval{target: %ApprovalTarget{tool_call_id: tool_call_id}} = approval
+         {%PublicApproval{target: %ApprovalTarget{tool_call_id: tool_call_id}}, _key_hint} = card
        )
        when tc.id == tool_call_id do
-    {id, {:approval_tool_call, tc, approval}}
+    {id, {:approval_tool_call, tc, card}}
   end
 
   defp maybe_inline_approval({id, msg}, _pending_approval), do: {id, msg}
@@ -717,8 +737,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec to_core_body(term()) :: term()
   defp to_core_body({:assistant_markdown, blocks}), do: {:assistant_markdown, blocks}
 
-  defp to_core_body({:approval_tool_call, %ToolCall{} = tc, approval}),
-    do: {:approval_tool_call, approval_view(tc, approval)}
+  defp to_core_body({:approval_tool_call, %ToolCall{} = tc, card}),
+    do: {:approval_tool_call, approval_view(tc, card)}
 
   defp to_core_body({:usage, %TurnUsage{} = usage}), do: {:usage, usage_view(usage)}
 
@@ -775,16 +795,16 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
        when status in [:running, :complete, :error, :denied, :cancelled],
        do: status
 
-  @spec approval_view(ToolCall.t(), approval()) :: ApprovalView.t()
+  @spec approval_view(ToolCall.t(), approval_card()) :: ApprovalView.t()
   defp approval_view(
          %ToolCall{} = tc,
-         %PublicApproval{
-           target: %ApprovalTarget{
-             session_id: session_id,
-             request_id: request_id,
-             tool_call_id: tool_call_id
-           }
-         } = approval
+         {%PublicApproval{
+            target: %ApprovalTarget{
+              session_id: session_id,
+              request_id: request_id,
+              tool_call_id: tool_call_id
+            }
+          } = approval, key_hint}
        ) do
     preview = approval.preview
 
@@ -799,7 +819,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       preview_lines: preview.lines,
       access_lines: approval.offer.access_lines,
       rule_text: approval.offer.rule_text,
-      actions: approval.offer.actions
+      actions: approval.offer.actions,
+      key_hint: key_hint
     }
   end
 

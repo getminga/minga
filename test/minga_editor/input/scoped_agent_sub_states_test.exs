@@ -98,6 +98,36 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       # Should have typed 'y' into input, not approved
       assert MingaEditor.Agent.PromptBuffer.input_text(new_state.workspace.agent_ui.panel) =~ "y"
     end
+
+    # The card's hint (`Minga.Keymap.Scope.Agent.approval_key_hint/1`) promises these keys reach its own.
+    test "the card's hint leaves the composer: esc esc from Insert, esc from Normal", %{
+      state: state
+    } do
+      state =
+        MingaEditor.Shell.Traditional.Workflow.install_agent_panel(
+          state,
+          %{state.workspace.agent_ui.panel | input_focused: true, visible: true}
+        )
+
+      for mode <- [:insert, :normal] do
+        focused = %{
+          state
+          | workspace: %{state.workspace | editing: %{state.workspace.editing | mode: mode}}
+        }
+
+        {escs, _action} = Minga.Keymap.Scope.Agent.approval_key_hint(mode)
+        presses = for "esc" <- String.split(escs), do: {27, 0}
+        {last, before} = List.pop_at(presses, -1)
+
+        still_focused = walk_keys(focused, before)
+        assert still_focused.workspace.agent_ui.panel.input_focused, "#{mode}"
+
+        left = walk_keys(still_focused, [last])
+        refute left.workspace.agent_ui.panel.input_focused, "#{mode}"
+
+        assert {:handled, _answered} = MingaEditor.Input.ToolApproval.handle_key(left, ?y, 0)
+      end
+    end
   end
 
   test "reopening the conversation resumes the retained draft before the next character" do

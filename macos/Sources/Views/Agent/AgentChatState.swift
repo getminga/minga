@@ -71,6 +71,10 @@ public enum ChatMessageEntry: Identifiable {
                 try tally.add(action.key)
                 try tally.add(action.label)
             }
+            if let keyHint = offer.keyHint {
+                try tally.add(keyHint.keys)
+                try tally.add(keyHint.action)
+            }
         case .usage:
             break
         }

@@ -1104,6 +1104,8 @@ Total size: 4 + msg_len bytes.
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `generated.ProtocolVersion` (Go), `PROTOCOL_VERSION` (Swift), `PROTOCOL_VERSION` (Zig parser). Bump it whenever the wire contract changes incompatibly.
 
+Version 99 (#5394) appends the card's key hint, `key_hint_keys` and `key_hint_action` (`string16` each), to `approval_tool_call` agent chat messages. Both are empty while the card's keys answer it; while the composer has focus they say how to leave it ("esc esc", "answer with keys"), and frontends draw the actions without their keys (see [agent chat messages](GUI_PROTOCOL.md)).
+
 Version 96 (#5294) appends an `id` and a `tag` to each prompt completion candidate in `gui_agent_chat` section 0x07 and a `note` after them, limits the section to 8 candidates around the selection, and adds `semantic_item_activate` surface 7 so a click on a completion row accepts it (see [gui_agent_chat](GUI_PROTOCOL.md)).
 
 Version 95 (#5234) appends `access_lines`, `rule_text` and the card's `actions` (key, decision, label) to `approval_tool_call` agent chat messages, and adds approval decisions `5` (trust the card's rule for the session) and `6` (always for this project), so frontends draw the controls the BEAM offers instead of a fixed set (see [agent chat messages](GUI_PROTOCOL.md)).
