@@ -18,8 +18,7 @@ pub const VERSION: u8 = 4;
 pub struct GuiFileTree {
     /// Bit 0 visible, bit 1 focused, bit 4 empty, bit 5 frontend-local navigation eligible.
     pub tree_flags: u8,
-    /// 0 hidden, 1 loading, 2 empty, 3 ready, 4 error.
-    pub tree_state: u8,
+    pub tree_state: TreeState,
     pub generation: u32,
     pub selected_id: Vec<u8>,
     pub root: Vec<u8>,
@@ -40,8 +39,7 @@ pub struct FileTreeRow {
     /// Bit 0 dir, 1 expanded, 2 selected, 3 focused, 4 active, 5 dirty, 6 editing, 7 last child.
     pub row_flags: u16,
     pub depth: u8,
-    /// 0 none, 1 modified, 2 staged, 3 untracked, 4 conflict, 5 renamed, 6 deleted.
-    pub git_status: u8,
+    pub git_status: GitStatus,
     pub diagnostic_error_count: u16,
     pub diagnostic_warning_count: u16,
     pub diagnostic_info_count: u16,
@@ -53,14 +51,140 @@ pub struct FileTreeRow {
     pub rel_path: Vec<u8>,
     pub name: Vec<u8>,
     pub icon: Vec<u8>,
-    /// 0 new_file, 1 new_folder, 2 rename, 255 none.
-    pub editing_type: u8,
+    pub editing_type: EditingType,
     /// Zero when the row is not editing.
     pub editing_token: u32,
     pub editing_text: Vec<u8>,
     pub icon_color: u32,
     /// 0 to 4 cold to warm, 0xFF for none.
     pub heat_level: u8,
+}
+
+/// `tree_state`: the only source of truth for what the tree shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TreeState {
+    /// 0.
+    #[default]
+    Hidden,
+    /// 1.
+    Loading,
+    /// 2: a visible, empty folder.
+    Empty,
+    /// 3.
+    Ready,
+    /// 4: `error_reason` says why.
+    Error,
+}
+
+impl TreeState {
+    /// The state a wire byte names, or `None` outside the vocabulary.
+    pub fn from_wire(byte: u8) -> Option<TreeState> {
+        match byte {
+            0 => Some(TreeState::Hidden),
+            1 => Some(TreeState::Loading),
+            2 => Some(TreeState::Empty),
+            3 => Some(TreeState::Ready),
+            4 => Some(TreeState::Error),
+            _ => None,
+        }
+    }
+
+    /// The byte the wire carries.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            TreeState::Hidden => 0,
+            TreeState::Loading => 1,
+            TreeState::Empty => 2,
+            TreeState::Ready => 3,
+            TreeState::Error => 4,
+        }
+    }
+}
+
+/// A row's `git_status`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GitStatus {
+    /// 0.
+    #[default]
+    None,
+    /// 1.
+    Modified,
+    /// 2.
+    Staged,
+    /// 3.
+    Untracked,
+    /// 4.
+    Conflict,
+    /// 5.
+    Renamed,
+    /// 6.
+    Deleted,
+}
+
+impl GitStatus {
+    /// The status a wire byte names, or `None` outside the vocabulary.
+    pub fn from_wire(byte: u8) -> Option<GitStatus> {
+        match byte {
+            0 => Some(GitStatus::None),
+            1 => Some(GitStatus::Modified),
+            2 => Some(GitStatus::Staged),
+            3 => Some(GitStatus::Untracked),
+            4 => Some(GitStatus::Conflict),
+            5 => Some(GitStatus::Renamed),
+            6 => Some(GitStatus::Deleted),
+            _ => None,
+        }
+    }
+
+    /// The byte the wire carries.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            GitStatus::None => 0,
+            GitStatus::Modified => 1,
+            GitStatus::Staged => 2,
+            GitStatus::Untracked => 3,
+            GitStatus::Conflict => 4,
+            GitStatus::Renamed => 5,
+            GitStatus::Deleted => 6,
+        }
+    }
+}
+
+/// A row's `editing_type`: which inline edit the row holds, if any.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditingType {
+    /// 0.
+    NewFile,
+    /// 1.
+    NewFolder,
+    /// 2.
+    Rename,
+    /// 255: the row is not editing.
+    #[default]
+    None,
+}
+
+impl EditingType {
+    /// The edit a wire byte names, or `None` outside the vocabulary.
+    pub fn from_wire(byte: u8) -> Option<EditingType> {
+        match byte {
+            0 => Some(EditingType::NewFile),
+            1 => Some(EditingType::NewFolder),
+            2 => Some(EditingType::Rename),
+            255 => Some(EditingType::None),
+            _ => None,
+        }
+    }
+
+    /// The byte the wire carries.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            EditingType::NewFile => 0,
+            EditingType::NewFolder => 1,
+            EditingType::Rename => 2,
+            EditingType::None => 255,
+        }
+    }
 }
 
 /// The fewest bytes a row can take: every fixed field and every length prefix.
@@ -77,6 +201,14 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiFileTree, ErrorKind> {
         cursor.pos = start;
         return Err(ErrorKind::UnknownEnumValue);
     }
+    let tree_state = match TreeState::from_wire(prefix.status) {
+        Some(v) => v,
+        None => {
+            // The state is the third byte of the prefix.
+            cursor.pos = start + 2;
+            return Err(ErrorKind::UnknownEnumValue);
+        }
+    };
     let generation = match cursor.read_u32() {
         Ok(v) => v,
         Err(e) => return Err(e),
@@ -131,7 +263,7 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiFileTree, ErrorKind> {
     };
     Ok(GuiFileTree {
         tree_flags: prefix.flags,
-        tree_state: prefix.status,
+        tree_state,
         generation,
         selected_id,
         root,
@@ -157,7 +289,13 @@ fn decode_row(cursor: &mut Cursor<'_>) -> Result<FileTreeRow, ErrorKind> {
         Err(e) => return Err(e),
     };
     let git_status = match cursor.read_u8() {
-        Ok(v) => v,
+        Ok(v) => match GitStatus::from_wire(v) {
+            Some(s) => s,
+            None => {
+                cursor.pos -= 1;
+                return Err(ErrorKind::UnknownEnumValue);
+            }
+        },
         Err(e) => return Err(e),
     };
     let diagnostic_error_count = match cursor.read_u16() {
@@ -202,7 +340,13 @@ fn decode_row(cursor: &mut Cursor<'_>) -> Result<FileTreeRow, ErrorKind> {
         Err(e) => return Err(e),
     };
     let editing_type = match cursor.read_u8() {
-        Ok(v) => v,
+        Ok(v) => match EditingType::from_wire(v) {
+            Some(t) => t,
+            None => {
+                cursor.pos -= 1;
+                return Err(ErrorKind::UnknownEnumValue);
+            }
+        },
         Err(e) => return Err(e),
     };
     let editing_token = match cursor.read_u32() {
@@ -255,7 +399,7 @@ pub fn golden(value: &GuiFileTree) -> crate::generated::golden::GoldenValue {
             ("PathHash", int(u64::from(r.path_hash))),
             ("RowFlags", int(u64::from(r.row_flags))),
             ("Depth", int(u64::from(r.depth))),
-            ("GitStatus", int(u64::from(r.git_status))),
+            ("GitStatus", int(u64::from(r.git_status.to_wire()))),
             (
                 "DiagnosticErrorCount",
                 int(u64::from(r.diagnostic_error_count)),
@@ -281,7 +425,7 @@ pub fn golden(value: &GuiFileTree) -> crate::generated::golden::GoldenValue {
             ("RelPath", bytes(&r.rel_path)),
             ("Name", bytes(&r.name)),
             ("Icon", bytes(&r.icon)),
-            ("EditingType", int(u64::from(r.editing_type))),
+            ("EditingType", int(u64::from(r.editing_type.to_wire()))),
             ("EditingToken", int(u64::from(r.editing_token))),
             ("EditingText", bytes(&r.editing_text)),
             ("IconColor", int(u64::from(r.icon_color))),
@@ -291,7 +435,7 @@ pub fn golden(value: &GuiFileTree) -> crate::generated::golden::GoldenValue {
     let mut fields = vec![
         ("Version", int(u64::from(VERSION))),
         ("TreeFlags", int(u64::from(value.tree_flags))),
-        ("TreeState", int(u64::from(value.tree_state))),
+        ("TreeState", int(u64::from(value.tree_state.to_wire()))),
         ("Generation", int(u64::from(value.generation))),
         ("SelectedID", bytes(&value.selected_id)),
         ("Root", bytes(&value.root)),
@@ -321,6 +465,28 @@ mod tests {
             decode(&mut Cursor::new(&[3, 0, 0])),
             Err(ErrorKind::UnknownEnumValue)
         );
+    }
+
+    // v4, ready, generation 1, one row whose every field is zero but `editing_type`, which is 255 (none).
+    fn one_row() -> Vec<u8> {
+        let mut bytes = vec![4, 1, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0];
+        let mut row = vec![0; 37];
+        row[26] = 255;
+        bytes.extend(row);
+        bytes
+    }
+
+    #[test]
+    fn closed_vocabularies_refuse_other_bytes_where_they_are() {
+        assert!(decode(&mut Cursor::new(&one_row())).is_ok());
+        // tree_state 5, git_status 7, editing_type 3.
+        for (at, byte) in [(2, 5), (17 + 7, 7), (17 + 26, 3)] {
+            let mut bytes = one_row();
+            bytes[at] = byte;
+            let mut cursor = Cursor::new(&bytes);
+            assert_eq!(decode(&mut cursor), Err(ErrorKind::UnknownEnumValue));
+            assert_eq!(cursor.pos, at);
+        }
     }
 
     #[test]

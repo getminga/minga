@@ -23,14 +23,46 @@ pub struct GuiWindowOverlayDelta {
     pub flags: u8,
     pub cursor_row: u16,
     pub cursor_col: u16,
-    /// 0 block, 1 beam, 2 underline.
-    pub cursor_shape: u8,
+    pub cursor_shape: CursorShape,
     /// Present when flags bit 1 is set.
     pub cursorline: Option<OverlayCursorline>,
     /// The row-local UTF-16 cursor offset, 0xFFFFFFFF for no accessible cursor.
     pub accessibility_cursor_utf16: u32,
     /// The resident window's hover ranges, present when flags bit 2 is set; absent clears them.
     pub hover_source: Option<Vec<DocumentHighlight>>,
+}
+
+/// `cursor_shape`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CursorShape {
+    /// 0.
+    #[default]
+    Block,
+    /// 1.
+    Beam,
+    /// 2.
+    Underline,
+}
+
+impl CursorShape {
+    /// The shape a wire byte names, or `None` outside the vocabulary.
+    pub fn from_wire(byte: u8) -> Option<CursorShape> {
+        match byte {
+            0 => Some(CursorShape::Block),
+            1 => Some(CursorShape::Beam),
+            2 => Some(CursorShape::Underline),
+            _ => None,
+        }
+    }
+
+    /// The byte the wire carries.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            CursorShape::Block => 0,
+            CursorShape::Beam => 1,
+            CursorShape::Underline => 2,
+        }
+    }
 }
 
 /// The cursorline of an overlay delta.
@@ -65,7 +97,13 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiWindowOverlayDelta, ErrorKin
         Err(e) => return Err(e),
     };
     let cursor_shape = match cursor.read_u8() {
-        Ok(v) => v,
+        Ok(v) => match CursorShape::from_wire(v) {
+            Some(shape) => shape,
+            None => {
+                cursor.pos -= 1;
+                return Err(ErrorKind::UnknownEnumValue);
+            }
+        },
         Err(e) => return Err(e),
     };
     let cursorline = if flags & CURSORLINE_PRESENT != 0 {
@@ -146,7 +184,7 @@ pub fn golden(value: &GuiWindowOverlayDelta) -> crate::generated::golden::Golden
         ("CursorCol", GoldenValue::Int(u64::from(value.cursor_col))),
         (
             "CursorShape",
-            GoldenValue::Int(u64::from(value.cursor_shape)),
+            GoldenValue::Int(u64::from(value.cursor_shape.to_wire())),
         ),
     ];
     if let Some(line) = &value.cursorline {
@@ -169,6 +207,14 @@ pub fn golden(value: &GuiWindowOverlayDelta) -> crate::generated::golden::Golden
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cursor_shape_outside_its_vocabulary_is_refused_where_it_is() {
+        let bytes = [0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0xFF, 0xFF, 0xFF, 0xFF];
+        let mut cursor = Cursor::new(&bytes);
+        assert_eq!(decode(&mut cursor), Err(ErrorKind::UnknownEnumValue));
+        assert_eq!(cursor.pos, 11);
+    }
 
     #[test]
     fn decode_stops_where_size_does_with_every_part_present() {

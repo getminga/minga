@@ -33,19 +33,91 @@ pub struct EmptyStateHome {
 /// One section of the home.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EmptyStateSection {
-    /// 1 recent files, 4 recent projects, 5 Minga tasks, 6 next actions.
-    pub section_id: u8,
+    pub section_id: SectionId,
     pub title: Vec<u8>,
     /// The muted line shown when the section has no rows.
     pub empty: Vec<u8>,
     pub items: Vec<EmptyStateItem>,
 }
 
+/// A section's `section_id`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SectionId {
+    /// 1.
+    #[default]
+    RecentFiles,
+    /// 4.
+    RecentProjects,
+    /// 5: Minga's tasks.
+    Tasks,
+    /// 6.
+    NextActions,
+}
+
+impl SectionId {
+    /// The value a wire byte names, or `None` outside the vocabulary.
+    pub fn from_wire(byte: u8) -> Option<SectionId> {
+        match byte {
+            1 => Some(SectionId::RecentFiles),
+            4 => Some(SectionId::RecentProjects),
+            5 => Some(SectionId::Tasks),
+            6 => Some(SectionId::NextActions),
+            _ => None,
+        }
+    }
+
+    /// The byte the wire carries.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            SectionId::RecentFiles => 1,
+            SectionId::RecentProjects => 4,
+            SectionId::Tasks => 5,
+            SectionId::NextActions => 6,
+        }
+    }
+}
+
+/// An item's `kind`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ItemKind {
+    /// 1.
+    #[default]
+    RecentFile,
+    /// 2.
+    Action,
+    /// 4.
+    Project,
+    /// 5.
+    Task,
+}
+
+impl ItemKind {
+    /// The value a wire byte names, or `None` outside the vocabulary.
+    pub fn from_wire(byte: u8) -> Option<ItemKind> {
+        match byte {
+            1 => Some(ItemKind::RecentFile),
+            2 => Some(ItemKind::Action),
+            4 => Some(ItemKind::Project),
+            5 => Some(ItemKind::Task),
+            _ => None,
+        }
+    }
+
+    /// The byte the wire carries.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            ItemKind::RecentFile => 1,
+            ItemKind::Action => 2,
+            ItemKind::Project => 4,
+            ItemKind::Task => 5,
+        }
+    }
+}
+
 /// One row of a section.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EmptyStateItem {
-    /// 1 recent_file, 2 action, 4 project, 5 task.
-    pub kind: u8,
+    pub kind: ItemKind,
     pub id: Vec<u8>,
     pub label: Vec<u8>,
     pub detail: Vec<u8>,
@@ -130,7 +202,13 @@ fn decode_home(cursor: &mut Cursor<'_>) -> Result<EmptyStateHome, ErrorKind> {
 
 fn decode_section(cursor: &mut Cursor<'_>) -> Result<EmptyStateSection, ErrorKind> {
     let section_id = match cursor.read_u8() {
-        Ok(v) => v,
+        Ok(v) => match SectionId::from_wire(v) {
+            Some(value) => value,
+            None => {
+                cursor.pos -= 1;
+                return Err(ErrorKind::UnknownEnumValue);
+            }
+        },
         Err(e) => return Err(e),
     };
     let title = match cursor.read_string8() {
@@ -168,7 +246,13 @@ fn decode_section(cursor: &mut Cursor<'_>) -> Result<EmptyStateSection, ErrorKin
 
 fn decode_item(cursor: &mut Cursor<'_>) -> Result<EmptyStateItem, ErrorKind> {
     let kind = match cursor.read_u8() {
-        Ok(v) => v,
+        Ok(v) => match ItemKind::from_wire(v) {
+            Some(value) => value,
+            None => {
+                cursor.pos -= 1;
+                return Err(ErrorKind::UnknownEnumValue);
+            }
+        },
         Err(e) => return Err(e),
     };
     let id = match cursor.read_string8() {
@@ -232,7 +316,7 @@ pub fn golden(value: &GuiEmptyState) -> crate::generated::golden::GoldenValue {
     let bytes = |b: &Vec<u8>| GoldenValue::Bytes(b.clone());
     let item = |i: &EmptyStateItem| {
         GoldenValue::Map(vec![
-            ("Kind", GoldenValue::Int(u64::from(i.kind))),
+            ("Kind", GoldenValue::Int(u64::from(i.kind.to_wire()))),
             ("ID", bytes(&i.id)),
             ("Label", bytes(&i.label)),
             ("Detail", bytes(&i.detail)),
@@ -246,7 +330,10 @@ pub fn golden(value: &GuiEmptyState) -> crate::generated::golden::GoldenValue {
     };
     let section = |s: &EmptyStateSection| {
         GoldenValue::Map(vec![
-            ("SectionID", GoldenValue::Int(u64::from(s.section_id))),
+            (
+                "SectionID",
+                GoldenValue::Int(u64::from(s.section_id.to_wire())),
+            ),
             ("Title", bytes(&s.title)),
             ("Empty", bytes(&s.empty)),
             (
@@ -272,6 +359,26 @@ pub fn golden(value: &GuiEmptyState) -> crate::generated::golden::GoldenValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Visible, empty header strings, no focus, one section (id 1, empty title and line) holding one item of kind 1 whose strings are empty.
+    fn one_item() -> Vec<u8> {
+        let mut bytes = vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1];
+        bytes.extend_from_slice(&[0; 15]);
+        bytes
+    }
+
+    #[test]
+    fn section_ids_and_item_kinds_outside_their_vocabularies_are_refused_where_they_are() {
+        assert!(decode(&mut Cursor::new(&one_item())).is_ok());
+        // Section id 2 and item kind 3, which no section or item has.
+        for (at, byte) in [(11, 2), (16, 3)] {
+            let mut bytes = one_item();
+            bytes[at] = byte;
+            let mut cursor = Cursor::new(&bytes);
+            assert_eq!(decode(&mut cursor), Err(ErrorKind::UnknownEnumValue));
+            assert_eq!(cursor.pos, at);
+        }
+    }
 
     #[test]
     fn the_retired_launchpad_version_is_refused() {

@@ -80,10 +80,75 @@ pub struct ResidentCursorline {
     pub bg: u32,
 }
 
+/// A selection's `type`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectionType {
+    /// 1.
+    #[default]
+    Character,
+    /// 2.
+    Line,
+}
+
+impl SelectionType {
+    /// The type a wire byte names, or `None` outside the vocabulary.
+    pub fn from_wire(byte: u8) -> Option<SelectionType> {
+        match byte {
+            1 => Some(SelectionType::Character),
+            2 => Some(SelectionType::Line),
+            _ => None,
+        }
+    }
+
+    /// The byte the wire carries.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            SelectionType::Character => 1,
+            SelectionType::Line => 2,
+        }
+    }
+}
+
+/// A diagnostic's `severity`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Severity {
+    /// 0.
+    #[default]
+    Error,
+    /// 1.
+    Warning,
+    /// 2.
+    Info,
+    /// 3.
+    Hint,
+}
+
+impl Severity {
+    /// The severity a wire byte names, or `None` outside the vocabulary.
+    pub fn from_wire(byte: u8) -> Option<Severity> {
+        match byte {
+            0 => Some(Severity::Error),
+            1 => Some(Severity::Warning),
+            2 => Some(Severity::Info),
+            3 => Some(Severity::Hint),
+            _ => None,
+        }
+    }
+
+    /// The byte the wire carries.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            Severity::Error => 0,
+            Severity::Warning => 1,
+            Severity::Info => 2,
+            Severity::Hint => 3,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResidentSelection {
-    /// 1 character, 2 line.
-    pub selection_type: u8,
+    pub selection_type: SelectionType,
     pub start_row: u32,
     pub start_col: u16,
     pub end_row: u32,
@@ -120,8 +185,7 @@ pub struct ResidentDiagnostic {
     pub start_col: u16,
     pub end_row: u32,
     pub end_col: u16,
-    /// 0 error, 1 warning, 2 info, 3 hint.
-    pub severity: u8,
+    pub severity: Severity,
 }
 
 /// The diagnostics that start in the half-open rows `[start_row, end_row)`.
@@ -343,7 +407,13 @@ fn decode_cursorline(cursor: &mut Cursor<'_>) -> Result<ResidentCursorline, Erro
 
 fn decode_selection(cursor: &mut Cursor<'_>) -> Result<ResidentSelection, ErrorKind> {
     let selection_type = match cursor.read_u8() {
-        Ok(v) => v,
+        Ok(v) => match SelectionType::from_wire(v) {
+            Some(t) => t,
+            None => {
+                cursor.pos -= 1;
+                return Err(ErrorKind::UnknownEnumValue);
+            }
+        },
         Err(e) => return Err(e),
     };
     let start_row = match cursor.read_u32() {
@@ -546,7 +616,13 @@ fn decode_diagnostic(cursor: &mut Cursor<'_>) -> Result<ResidentDiagnostic, Erro
         Err(e) => return Err(e),
     };
     let severity = match cursor.read_u8() {
-        Ok(v) => v,
+        Ok(v) => match Severity::from_wire(v) {
+            Some(severity) => severity,
+            None => {
+                cursor.pos -= 1;
+                return Err(ErrorKind::UnknownEnumValue);
+            }
+        },
         Err(e) => return Err(e),
     };
     Ok(ResidentDiagnostic {
@@ -710,7 +786,7 @@ pub fn golden(value: &GuiResidentSemantics) -> crate::generated::golden::GoldenV
             ("StartCol", int(u64::from(d.start_col))),
             ("EndRow", int(u64::from(d.end_row))),
             ("EndCol", int(u64::from(d.end_col))),
-            ("Severity", int(u64::from(d.severity))),
+            ("Severity", int(u64::from(d.severity.to_wire()))),
         ])
     };
     let annotation = |a: &ResidentAnnotation| {
@@ -751,7 +827,10 @@ pub fn golden(value: &GuiResidentSemantics) -> crate::generated::golden::GoldenV
         fields.push(("CursorlineBG", int(u64::from(line.bg))));
     }
     if let Some(sel) = &value.selection {
-        fields.push(("SelectionType", int(u64::from(sel.selection_type))));
+        fields.push((
+            "SelectionType",
+            int(u64::from(sel.selection_type.to_wire())),
+        ));
         fields.push(("SelectionStartRow", int(u64::from(sel.start_row))));
         fields.push(("SelectionStartCol", int(u64::from(sel.start_col))));
         fields.push(("SelectionEndRow", int(u64::from(sel.end_row))));
@@ -903,6 +982,36 @@ mod tests {
         let mut cursor = Cursor::new(&bytes);
         assert_eq!(decode(&mut cursor), Err(ErrorKind::UnknownEnumValue));
         assert_eq!(cursor.pos, 1);
+    }
+
+    // The bytes after the flags when no guides, splices or guide replacements follow: cursor, tab width, active guide and three zero counts.
+    const AFTER_FLAGS: [u8; 15] = [0, 0, 0, 0, 0, 0, 4, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0];
+
+    #[test]
+    fn a_selection_type_outside_its_vocabulary_is_refused_where_it_is() {
+        let mut bytes = header(SELECTION_PRESENT);
+        bytes.extend_from_slice(&AFTER_FLAGS[..6]);
+        let at = bytes.len();
+        bytes.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&AFTER_FLAGS[6..]);
+        let mut cursor = Cursor::new(&bytes);
+        assert_eq!(decode(&mut cursor), Err(ErrorKind::UnknownEnumValue));
+        assert_eq!(cursor.pos, at);
+    }
+
+    #[test]
+    fn a_severity_outside_its_vocabulary_is_refused_where_it_is() {
+        let mut bytes = header(DIAGNOSTICS_REPLACE);
+        bytes.extend_from_slice(&AFTER_FLAGS);
+        // One diagnostic whose severity is 4.
+        bytes.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
+        let mut cursor = Cursor::new(&bytes);
+        assert_eq!(decode(&mut cursor), Err(ErrorKind::UnknownEnumValue));
+        assert_eq!(cursor.pos, bytes.len() - 1);
+        // The same payload with severity 3 decodes.
+        let last = bytes.len() - 1;
+        bytes[last] = 3;
+        assert!(decode(&mut Cursor::new(&bytes)).is_ok());
     }
 
     #[test]

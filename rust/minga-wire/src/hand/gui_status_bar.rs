@@ -65,11 +65,71 @@ pub enum AgentSection {
 /// The fields both agent section variants end with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentActivity {
-    /// 0 idle through 9 done (docs/GUI_PROTOCOL.md, Agent status).
-    pub agent_status: u8,
+    pub agent_status: AgentStatus,
     pub background_count: u16,
     pub background_label: Vec<u8>,
     pub active_tool_name: Vec<u8>,
+}
+
+/// Agent status (docs/GUI_PROTOCOL.md, 0x76): what an agent is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentStatus {
+    /// 0.
+    #[default]
+    Idle,
+    /// 1.
+    Thinking,
+    /// 2.
+    ToolExecuting,
+    /// 3.
+    Error,
+    /// 4.
+    Plan,
+    /// 5.
+    ApprovalWaiting,
+    /// 6.
+    NeedsYou,
+    /// 7.
+    Stopped,
+    /// 8.
+    NeedsReview,
+    /// 9.
+    Done,
+}
+
+impl AgentStatus {
+    /// The value a wire byte names, or `None` outside the vocabulary.
+    pub fn from_wire(byte: u8) -> Option<AgentStatus> {
+        match byte {
+            0 => Some(AgentStatus::Idle),
+            1 => Some(AgentStatus::Thinking),
+            2 => Some(AgentStatus::ToolExecuting),
+            3 => Some(AgentStatus::Error),
+            4 => Some(AgentStatus::Plan),
+            5 => Some(AgentStatus::ApprovalWaiting),
+            6 => Some(AgentStatus::NeedsYou),
+            7 => Some(AgentStatus::Stopped),
+            8 => Some(AgentStatus::NeedsReview),
+            9 => Some(AgentStatus::Done),
+            _ => None,
+        }
+    }
+
+    /// The byte the wire carries.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            AgentStatus::Idle => 0,
+            AgentStatus::Thinking => 1,
+            AgentStatus::ToolExecuting => 2,
+            AgentStatus::Error => 3,
+            AgentStatus::Plan => 4,
+            AgentStatus::ApprovalWaiting => 5,
+            AgentStatus::NeedsYou => 6,
+            AgentStatus::Stopped => 7,
+            AgentStatus::NeedsReview => 8,
+            AgentStatus::Done => 9,
+        }
+    }
 }
 
 /// The agent chat window variant of section `0x09`.
@@ -77,8 +137,8 @@ pub struct AgentActivity {
 pub struct AgentSession {
     pub model_name: Vec<u8>,
     pub message_count: u32,
-    /// The same bytes as `agent_status`.
-    pub session_status: u8,
+    /// The same vocabulary as `agent_status`.
+    pub session_status: AgentStatus,
     pub activity: AgentActivity,
 }
 
@@ -357,7 +417,13 @@ fn decode_agent(content_kind: u8, cursor: &mut Cursor<'_>) -> Result<AgentSectio
                 Err(e) => return Err(e),
             };
             let session_status = match cursor.read_u8() {
-                Ok(v) => v,
+                Ok(v) => match AgentStatus::from_wire(v) {
+                    Some(value) => value,
+                    None => {
+                        cursor.pos -= 1;
+                        return Err(ErrorKind::UnknownEnumValue);
+                    }
+                },
                 Err(e) => return Err(e),
             };
             match decode_activity(cursor) {
@@ -376,7 +442,13 @@ fn decode_agent(content_kind: u8, cursor: &mut Cursor<'_>) -> Result<AgentSectio
 
 fn decode_activity(cursor: &mut Cursor<'_>) -> Result<AgentActivity, ErrorKind> {
     let agent_status = match cursor.read_u8() {
-        Ok(v) => v,
+        Ok(v) => match AgentStatus::from_wire(v) {
+            Some(value) => value,
+            None => {
+                cursor.pos -= 1;
+                return Err(ErrorKind::UnknownEnumValue);
+            }
+        },
         Err(e) => return Err(e),
     };
     let background_count = match cursor.read_u16() {
@@ -487,7 +559,7 @@ pub fn golden(value: &GuiStatusBar) -> crate::generated::golden::GoldenValue {
     if let Some(agent) = &value.agent {
         let activity = |a: &AgentActivity| {
             vec![
-                ("AgentStatus", int(u64::from(a.agent_status))),
+                ("AgentStatus", int(u64::from(a.agent_status.to_wire()))),
                 ("BackgroundCount", int(u64::from(a.background_count))),
                 (
                     "BackgroundLabel",
@@ -505,7 +577,7 @@ pub fn golden(value: &GuiStatusBar) -> crate::generated::golden::GoldenValue {
                 let mut map = vec![
                     ("ModelName", GoldenValue::Bytes(s.model_name.clone())),
                     ("MessageCount", int(u64::from(s.message_count))),
-                    ("SessionStatus", int(u64::from(s.session_status))),
+                    ("SessionStatus", int(u64::from(s.session_status.to_wire()))),
                 ];
                 map.extend(activity(&s.activity));
                 map
@@ -573,10 +645,29 @@ mod tests {
             Some(AgentSection::Agent(session)) => {
                 assert_eq!(session.model_name, b"c".to_vec());
                 assert_eq!(session.message_count, 12);
-                assert_eq!(session.activity.agent_status, 5);
+                assert_eq!(session.activity.agent_status, AgentStatus::ApprovalWaiting);
+                assert_eq!(session.session_status, AgentStatus::NeedsYou);
             }
             other => panic!("expected the agent variant, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn agent_and_session_statuses_outside_their_vocabulary_are_refused_where_they_are() {
+        // Buffer variant: agent_status 10 is the agent section's first byte, at offset 1 + 3.
+        let mut bytes = vec![1];
+        bytes.extend(section(AGENT, &[10, 0, 0, 0, 0, 0]));
+        let mut cursor = Cursor::new(&bytes);
+        assert_eq!(decode(&mut cursor), Err(ErrorKind::UnknownEnumValue));
+        assert_eq!(cursor.pos, 4);
+        // Agent variant: session_status 10 follows the model name and message count.
+        let mut bytes = vec![2];
+        bytes.extend(section(IDENTITY, &[1, 0, 0]));
+        let agent_at = bytes.len() + 3;
+        bytes.extend(section(AGENT, &[0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0]));
+        let mut cursor = Cursor::new(&bytes);
+        assert_eq!(decode(&mut cursor), Err(ErrorKind::UnknownEnumValue));
+        assert_eq!(cursor.pos, agent_at + 5);
     }
 
     #[test]

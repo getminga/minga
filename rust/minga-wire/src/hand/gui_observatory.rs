@@ -31,12 +31,56 @@ pub struct ObservatoryNode {
     /// Empty for a root.
     pub parent_pid: Vec<u8>,
     pub name: Vec<u8>,
-    /// 0 supervisor, 1 buffer, 2 agent_session, 3 lsp, 4 service, 5 worker.
-    pub class: u8,
+    pub class: ProcessClass,
     pub depth: u8,
     pub memory: u32,
     pub message_queue_len: u16,
     pub reductions: u32,
+}
+
+/// A node's process `class`. The BEAM sends any class it does not name as a worker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcessClass {
+    /// 0.
+    #[default]
+    Supervisor,
+    /// 1.
+    Buffer,
+    /// 2.
+    AgentSession,
+    /// 3.
+    Lsp,
+    /// 4.
+    Service,
+    /// 5.
+    Worker,
+}
+
+impl ProcessClass {
+    /// The value a wire byte names, or `None` outside the vocabulary.
+    pub fn from_wire(byte: u8) -> Option<ProcessClass> {
+        match byte {
+            0 => Some(ProcessClass::Supervisor),
+            1 => Some(ProcessClass::Buffer),
+            2 => Some(ProcessClass::AgentSession),
+            3 => Some(ProcessClass::Lsp),
+            4 => Some(ProcessClass::Service),
+            5 => Some(ProcessClass::Worker),
+            _ => None,
+        }
+    }
+
+    /// The byte the wire carries.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            ProcessClass::Supervisor => 0,
+            ProcessClass::Buffer => 1,
+            ProcessClass::AgentSession => 2,
+            ProcessClass::Lsp => 3,
+            ProcessClass::Service => 4,
+            ProcessClass::Worker => 5,
+        }
+    }
 }
 
 /// One process's recent message-queue pressure.
@@ -132,7 +176,13 @@ fn decode_node(cursor: &mut Cursor<'_>) -> Result<ObservatoryNode, ErrorKind> {
         Err(e) => return Err(e),
     };
     let class = match cursor.read_u8() {
-        Ok(v) => v,
+        Ok(v) => match ProcessClass::from_wire(v) {
+            Some(value) => value,
+            None => {
+                cursor.pos -= 1;
+                return Err(ErrorKind::UnknownEnumValue);
+            }
+        },
         Err(e) => return Err(e),
     };
     let depth = match cursor.read_u8() {
@@ -219,7 +269,7 @@ pub fn golden(value: &GuiObservatory) -> crate::generated::golden::GoldenValue {
                 ("Pid", GoldenValue::Bytes(n.pid.clone())),
                 ("ParentPid", GoldenValue::Bytes(n.parent_pid.clone())),
                 ("Name", GoldenValue::Bytes(n.name.clone())),
-                ("Class", GoldenValue::Int(u64::from(n.class))),
+                ("Class", GoldenValue::Int(u64::from(n.class.to_wire()))),
                 ("Depth", GoldenValue::Int(u64::from(n.depth))),
                 ("Memory", GoldenValue::Int(u64::from(n.memory))),
                 (
@@ -258,6 +308,18 @@ pub fn golden(value: &GuiObservatory) -> crate::generated::golden::GoldenValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_class_outside_its_vocabulary_is_refused_where_it_is() {
+        // A header, then a nodes section of one node: empty pid and parent, a one-byte name, class 6.
+        let mut bytes = vec![1, 0, 3, 1, 0, 1, 2, 0, 17, 0, 0, 0, 1, b'n', 6];
+        bytes.extend_from_slice(&[0; 11]);
+        let mut cursor = Cursor::new(&bytes);
+        assert_eq!(decode(&mut cursor), Err(ErrorKind::UnknownEnumValue));
+        assert_eq!(cursor.pos, 14);
+        bytes[14] = 5;
+        assert!(decode(&mut Cursor::new(&bytes)).is_ok());
+    }
 
     #[test]
     fn an_unknown_section_is_skipped_and_a_short_header_is_trailing() {
