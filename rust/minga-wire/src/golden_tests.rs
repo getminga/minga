@@ -71,16 +71,6 @@ const NOT_DECODED_YET: &[&str] = &[
     "gui_extension_panel.every_position_and_size",
     "gui_extension_panel.multibyte_and_invalid_utf8",
     "gui_extension_panel.max_counts",
-    // These sectioned commands decode whole, but the generator writes no whole-command golden conversion for a sectioned message yet, so there is no value to compare (#5508).
-    "gui_picker.hidden",
-    "gui_picker.typical",
-    "gui_picker.empty_state_and_error",
-    "gui_picker.switcher_hints",
-    "gui_gutter.windowed_snapshot",
-    "gui_gutter.resident_patch",
-    "gui_gutter.resident_retain",
-    "gui_surface_layout.empty",
-    "gui_surface_layout.typical",
     // END NOT_DECODED_YET
 ];
 
@@ -90,7 +80,7 @@ const NOT_ENCODED_YET: &[&str] = &[
     // END NOT_ENCODED_YET
 ];
 
-/// The golden value of a decoded command, or `None` while its decoder or its golden conversion is not written. A generated command's conversion is the generated `golden_gui_*` function beside its decoder. The ticket that writes a decoder adds an arm here that calls a conversion it writes beside the decoder, turning its struct into a `GoldenValue` keyed as its fixtures are. The conversion stays out of this file because "Spec and code stay apart" lets this file change together with the fixtures, and a conversion that changed with them could hide a decoder bug.
+/// The golden value of a decoded command. A generated command's conversion is the generated `golden_gui_*` function beside its decoder. The ticket that writes a decoder adds an arm here that calls a conversion it writes beside the decoder, turning its struct into a `GoldenValue` keyed as its fixtures are. The conversion stays out of this file because "Spec and code stay apart" lets this file change together with the fixtures, and a conversion that changed with them could hide a decoder bug. The match has no wildcard, so a new `Command` variant does not compile until it has a conversion.
 fn hand_golden(command: &Command) -> Option<GoldenValue> {
     match command {
         Command::BeginFrame(m) => Some(m.golden()),
@@ -169,11 +159,72 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiOutputDrawer(m) => Some(golden::golden_gui_output_drawer(m)),
         Command::GuiQuickfixDrawer(m) => Some(golden::golden_gui_quickfix_drawer(m)),
         Command::GuiTaskReview(m) => Some(golden::golden_gui_task_review(m)),
-        _ => None,
+        Command::GuiPicker(m) => Some(golden::golden_gui_picker(m)),
+        Command::GuiGutter(m) => Some(golden::golden_gui_gutter(m)),
+        Command::GuiSurfaceLayout(m) => Some(golden::golden_gui_surface_layout(m)),
     }
 }
 
 /// The bytes the crate's encoder writes for one `frontend_to_beam.json` fixture's expected values, or `None` while that encoder is not written. The ticket that writes an encoder adds an arm here, keyed by the fixture's `message` (and `action` for a `gui_action`), that calls a conversion it writes beside the encoder to build its value from `expected`, then encodes it.
 fn encode_outbound(fixture: &Json) -> Option<Vec<u8>> {
     crate::outbound::golden::encode_fixture(fixture)
+}
+
+/// `beam_to_frontend` opcodes the BEAM never sends, so they have no fixture by design: `gui_cursorline` (0x7A), as in `@never_sent` in `test/minga/protocol/golden_messages_test.exs`.
+const NEVER_SENT: &[u8] = &[crate::generated::opcodes::GUI_CURSORLINE];
+
+/// Opcodes whose every fixture is still in `NOT_DECODED_YET`: `gui_notifications`, `gui_extension_overlay` and `gui_extension_panel`. The ticket that decodes them (#5509) empties the list, and the test below fails if an opcode listed here already has a compared fixture, so that ticket cannot leave this list behind.
+const NO_COMPARED_FIXTURE_YET: &[u8] = &[
+    crate::generated::opcodes::GUI_NOTIFICATIONS,
+    crate::generated::opcodes::GUI_EXTENSION_OVERLAY,
+    crate::generated::opcodes::GUI_EXTENSION_PANEL,
+];
+
+/// The opcodes with at least one fixture that is compared, from the generated `BEAM_TO_FRONTEND` table, which lists every opcode the crate decodes. A fixture listed in `NOT_DECODED_YET` is not compared.
+fn opcodes_without_a_compared_fixture(fixtures: &[Json], not_decoded_yet: &[&str]) -> Vec<u8> {
+    crate::generated::opcodes::BEAM_TO_FRONTEND
+        .iter()
+        .copied()
+        .filter(|op| !NEVER_SENT.contains(op))
+        .filter(|op| {
+            !fixtures.iter().any(|f| {
+                f.get("opcode").and_then(Json::as_u64) == Some(u64::from(*op))
+                    && f.get("name")
+                        .and_then(Json::as_str)
+                        .is_some_and(|name| !not_decoded_yet.contains(&name))
+            })
+        })
+        .collect()
+}
+
+/// Every `beam_to_frontend` opcode the crate decodes, except the ones the BEAM never sends, has a fixture that is compared with its decoded value.
+#[test]
+fn every_beam_to_frontend_opcode_has_a_compared_fixture() {
+    let path = crate::test_support::repo_root()
+        .join("test/fixtures/protocol_golden/beam_to_frontend.json");
+    let text = std::fs::read_to_string(&path).expect("read beam_to_frontend.json");
+    let fixtures = crate::test_support::parse_json(&text)
+        .expect("parse beam_to_frontend.json")
+        .as_array()
+        .expect("a list of fixtures")
+        .to_vec();
+    let missing = opcodes_without_a_compared_fixture(&fixtures, NOT_DECODED_YET);
+    let unexpected: Vec<u8> = missing
+        .iter()
+        .copied()
+        .filter(|op| !NO_COMPARED_FIXTURE_YET.contains(op))
+        .collect();
+    let stale: Vec<u8> = NO_COMPARED_FIXTURE_YET
+        .iter()
+        .copied()
+        .filter(|op| !missing.contains(op))
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "opcodes with no compared fixture: {unexpected:#04x?}"
+    );
+    assert!(
+        stale.is_empty(),
+        "opcodes now compared, remove them from NO_COMPARED_FIXTURE_YET: {stale:#04x?}"
+    );
 }
