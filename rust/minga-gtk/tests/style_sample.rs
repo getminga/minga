@@ -3,15 +3,22 @@
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::atomic::{AtomicU32, Ordering},
 };
+
+/// Each run gets its own X display number. `xvfb-run --auto-servernum` races when tests start together, and the loser fails with no message.
+static NEXT_DISPLAY: AtomicU32 = AtomicU32::new(0);
 
 const THEMES: [&str; 3] = ["catppuccin_frappe", "catppuccin_latte", "astrodark"];
 const PAGES: [&str; 3] = ["widgets", "window-focused", "window-lost"];
 
 fn sample(gtk_theme: &str, args: &[&str]) -> Output {
+    let display =
+        300 + std::process::id() % 5000 * 10 + NEXT_DISPLAY.fetch_add(1, Ordering::Relaxed);
     let output = Command::new("xvfb-run")
         .args([
-            "--auto-servernum",
+            "-n",
+            &display.to_string(),
             "--server-args=-screen 0 1280x1024x24 -nolisten tcp",
         ])
         .arg(env!("CARGO_BIN_EXE_style-sample"))
