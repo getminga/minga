@@ -59,14 +59,19 @@ pub fn size(cursor: &mut Cursor<'_>) -> Result<(), ErrorKind> {
     };
     let mut index = 0;
     while index < count {
-        match cursor.read_u16() {
-            Ok(len) => match cursor.skip(len as usize) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            },
+        match skip_family(cursor) {
+            Ok(()) => {}
             Err(e) => return Err(e),
         }
         index += 1;
     }
     Ok(())
+}
+
+/// Moves past one family name: name_len:u16 + name.
+fn skip_family(cursor: &mut Cursor<'_>) -> Result<(), ErrorKind> {
+    match cursor.read_u16() {
+        Ok(len) => cursor.skip(len as usize),
+        Err(e) => Err(e),
+    }
 }

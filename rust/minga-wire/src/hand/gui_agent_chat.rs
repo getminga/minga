@@ -534,6 +534,26 @@ fn read_completion_list(cursor: &mut Cursor<'_>) -> Result<CompletionList, Error
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let candidates = match read_candidates(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let note = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(CompletionList {
+        kind,
+        selected,
+        anchor_line,
+        anchor_col,
+        candidates,
+        note,
+    })
+}
+
+/// Reads the candidate count and that many candidates.
+fn read_candidates(cursor: &mut Cursor<'_>) -> Result<Vec<CompletionCandidate>, ErrorKind> {
     let count = match cursor.read_u8() {
         Ok(v) => v as usize,
         Err(e) => return Err(e),
@@ -551,18 +571,7 @@ fn read_completion_list(cursor: &mut Cursor<'_>) -> Result<CompletionList, Error
         }
         index += 1;
     }
-    let note = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(CompletionList {
-        kind,
-        selected,
-        anchor_line,
-        anchor_col,
-        candidates,
-        note,
-    })
+    Ok(candidates)
 }
 
 fn read_candidate(cursor: &mut Cursor<'_>) -> Result<CompletionCandidate, ErrorKind> {

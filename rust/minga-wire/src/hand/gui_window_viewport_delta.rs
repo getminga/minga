@@ -27,42 +27,54 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiWindowViewportDelta, ErrorKi
     let mut message = GuiWindowViewportDelta::default();
     let mut index = 0;
     while index < section_count {
-        let (id, mut section) = match framing::next_section(cursor, true) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let end = section.bytes.len();
-        let outcome = match id {
-            0x01 => match decode_gui_window_viewport_delta_header(&mut section) {
-                Ok(v) => {
-                    message.header = Some(v);
-                    Ok(())
-                }
-                Err(e) => Err(e),
-            },
-            0x02 => match decode_row_entry_list(&mut section) {
-                Ok(v) => {
-                    message.rows = Some(v);
-                    Ok(())
-                }
-                Err(e) => Err(e),
-            },
-            _ => decode_window_section(id, &mut section, &mut message.sections),
-        };
-        match outcome {
+        match decode_section(cursor, &mut message) {
             Ok(()) => {}
-            Err(e) => {
-                cursor.pos = section.pos;
-                return Err(e);
-            }
-        }
-        if section.pos != end {
-            cursor.pos = section.pos;
-            return Err(ErrorKind::TrailingBytes);
+            Err(e) => return Err(e),
         }
         index += 1;
     }
     Ok(message)
+}
+
+/// Reads one section into `message`. On an error `cursor.pos` is where the section's decoder stopped.
+fn decode_section(
+    cursor: &mut Cursor<'_>,
+    message: &mut GuiWindowViewportDelta,
+) -> Result<(), ErrorKind> {
+    let (id, mut section) = match framing::next_section(cursor, true) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let end = section.bytes.len();
+    let outcome = match id {
+        0x01 => match decode_gui_window_viewport_delta_header(&mut section) {
+            Ok(v) => {
+                message.header = Some(v);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
+        0x02 => match decode_row_entry_list(&mut section) {
+            Ok(v) => {
+                message.rows = Some(v);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
+        _ => decode_window_section(id, &mut section, &mut message.sections),
+    };
+    match outcome {
+        Ok(()) => {}
+        Err(e) => {
+            cursor.pos = section.pos;
+            return Err(e);
+        }
+    }
+    if section.pos != end {
+        cursor.pos = section.pos;
+        return Err(ErrorKind::TrailingBytes);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

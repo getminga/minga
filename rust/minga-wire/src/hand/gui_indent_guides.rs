@@ -32,6 +32,24 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiIndentGuides, ErrorKind> {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let guide_cols = match read_guide_cols(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let indent_levels = match read_indent_levels(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiIndentGuides {
+        window_id,
+        tab_width,
+        active_guide_col,
+        guide_cols,
+        indent_levels,
+    })
+}
+
+fn read_guide_cols(cursor: &mut Cursor<'_>) -> Result<Vec<u16>, ErrorKind> {
     let guide_count = match cursor.read_u8() {
         Ok(v) => v as usize,
         Err(e) => return Err(e),
@@ -48,28 +66,25 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiIndentGuides, ErrorKind> {
         }
         index += 1;
     }
-    let indent_levels = if cursor.is_at_end() {
-        None
-    } else {
-        let line_count = match cursor.read_u16() {
-            Ok(v) => v as usize,
-            Err(e) => return Err(e),
-        };
-        if line_count > cursor.remaining() {
-            return Err(ErrorKind::CountExceedsWindow);
-        }
-        match cursor.read_bytes(line_count) {
-            Ok(v) => Some(v),
-            Err(e) => return Err(e),
-        }
+    Ok(guide_cols)
+}
+
+/// The optional line levels after the guide columns, `None` when the payload ends first.
+fn read_indent_levels(cursor: &mut Cursor<'_>) -> Result<Option<Vec<u8>>, ErrorKind> {
+    if cursor.is_at_end() {
+        return Ok(None);
+    }
+    let line_count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
     };
-    Ok(GuiIndentGuides {
-        window_id,
-        tab_width,
-        active_guide_col,
-        guide_cols,
-        indent_levels,
-    })
+    if line_count > cursor.remaining() {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    match cursor.read_bytes(line_count) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) => Err(e),
+    }
 }
 
 /// The decoded command as the golden fixtures key it, with `IndentLevels` only when the payload carries them.

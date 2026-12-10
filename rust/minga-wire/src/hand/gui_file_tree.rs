@@ -233,33 +233,17 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiFileTree, ErrorKind> {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    if row_count > cursor.remaining() / MIN_ROW_BYTES {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut rows = Vec::with_capacity(row_count);
-    let mut index = 0;
-    while index < row_count {
-        match decode_row(cursor) {
-            Ok(v) => rows.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    let empty_list = if cursor.is_at_end() {
-        None
-    } else {
-        match decode_empty_list(cursor) {
-            Ok(v) => Some(v),
-            Err(e) => return Err(e),
-        }
+    let rows = match read_rows(cursor, row_count) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
     };
-    let close_hint = if cursor.is_at_end() {
-        None
-    } else {
-        match decode_empty_list_action(cursor) {
-            Ok(v) => Some(v),
-            Err(e) => return Err(e),
-        }
+    let empty_list = match read_empty_list(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let close_hint = match read_close_hint(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
     };
     Ok(GuiFileTree {
         tree_flags: prefix.flags,
@@ -273,6 +257,45 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiFileTree, ErrorKind> {
         empty_list,
         close_hint,
     })
+}
+
+/// Reads `row_count` rows, after checking the bytes left could hold them.
+fn read_rows(cursor: &mut Cursor<'_>, row_count: usize) -> Result<Vec<FileTreeRow>, ErrorKind> {
+    if row_count > cursor.remaining() / MIN_ROW_BYTES {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut rows = Vec::with_capacity(row_count);
+    let mut index = 0;
+    while index < row_count {
+        match decode_row(cursor) {
+            Ok(v) => rows.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(rows)
+}
+
+/// The optional empty-list section after the rows, `None` when the payload ends first.
+fn read_empty_list(cursor: &mut Cursor<'_>) -> Result<Option<EmptyList>, ErrorKind> {
+    if cursor.is_at_end() {
+        return Ok(None);
+    }
+    match decode_empty_list(cursor) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) => Err(e),
+    }
+}
+
+/// The optional close hint after the empty list, `None` when the payload ends first.
+fn read_close_hint(cursor: &mut Cursor<'_>) -> Result<Option<EmptyListAction>, ErrorKind> {
+    if cursor.is_at_end() {
+        return Ok(None);
+    }
+    match decode_empty_list_action(cursor) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) => Err(e),
+    }
 }
 
 fn decode_row(cursor: &mut Cursor<'_>) -> Result<FileTreeRow, ErrorKind> {

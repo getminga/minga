@@ -352,969 +352,1188 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         }
     };
     match opcode {
-        opcodes::BEGIN_FRAME => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(13)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::begin_frame::decode(&mut body) {
-                Ok(message) => finish(Command::BeginFrame(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::COMMIT_FRAME => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(9)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::commit_frame::decode(&mut body) {
-                Ok(message) => finish(Command::CommitFrame(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::RENDERER_SHUTDOWN => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(1)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::renderer_shutdown::decode(&mut body) {
-                Ok(message) => finish(Command::RendererShutdown(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::SET_CURSOR_SHAPE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(2)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::set_cursor_shape::decode(&mut body) {
-                Ok(message) => finish(Command::SetCursorShape(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::SET_TITLE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::set_title::decode(&mut body) {
-                Ok(message) => finish(Command::SetTitle(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::SET_WINDOW_BG => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(4)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::set_window_bg::decode(&mut body) {
-                Ok(message) => finish(Command::SetWindowBg(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::PROTOCOL_ERROR => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::protocol_error::decode(&mut body) {
-                Ok(message) => finish(Command::ProtocolError(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::SET_LINK_CURSOR => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(2)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::set_link_cursor::decode(&mut body) {
-                Ok(message) => finish(Command::SetLinkCursor(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::APPLICATION_QUIT_RESPONSE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::application_quit_response::decode(&mut body) {
-                Ok(message) => finish(Command::ApplicationQuitResponse(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::PRESENTATION_TARGET => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(16)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::presentation_target::decode(&mut body) {
-                Ok(message) => finish(Command::PresentationTarget(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::PRESENTATION_OPERATION => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(24)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::presentation_operation::decode(&mut body) {
-                Ok(message) => finish(Command::PresentationOperation(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::SET_FONT => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match hand::set_font::decode(&mut body) {
-                Ok(message) => Ok((Command::SetFont(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::SET_FONT_FALLBACK => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match hand::set_font_fallback::decode(&mut body) {
-                Ok(message) => Ok((Command::SetFontFallback(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::REGISTER_FONT => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match hand::register_font::decode(&mut body) {
-                Ok(message) => Ok((Command::RegisterFont(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::AGENT_DESKTOP_NOTIFICATION => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(18)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::agent_desktop_notification::decode(&mut body) {
-                Ok(message) => finish(Command::AgentDesktopNotification(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_WHICH_KEY => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match decode::decode_gui_which_key(&mut body) {
-                Ok(message) => Ok((Command::GuiWhichKey(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_COMPLETION => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match decode::decode_gui_completion(&mut body) {
-                Ok(message) => Ok((Command::GuiCompletion(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_THEME => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match hand::gui_theme::decode(&mut body) {
-                Ok(message) => Ok((Command::GuiTheme(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_STATUS_BAR => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::gui_status_bar::decode(&mut body) {
-                Ok(message) => finish(Command::GuiStatusBar(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_PICKER => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match decode::decode_gui_picker(&mut body) {
-                Ok(message) => finish(Command::GuiPicker(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_AGENT_CHAT => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match hand::gui_agent_chat::decode(&mut body) {
-                Ok(message) => Ok((Command::GuiAgentChat(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_GUTTER_SEP => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(6)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match decode::decode_gui_gutter_sep(&mut body) {
-                Ok(message) => finish(Command::GuiGutterSep(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_CURSORLINE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(6)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match decode::decode_gui_cursorline(&mut body) {
-                Ok(message) => finish(Command::GuiCursorline(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_GUTTER => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match decode::decode_gui_gutter(&mut body) {
-                Ok(message) => finish(Command::GuiGutter(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_PICKER_PREVIEW => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match hand::gui_picker_preview::decode(&mut body) {
-                Ok(message) => Ok((Command::GuiPickerPreview(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_MINIBUFFER => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match decode::decode_gui_minibuffer(&mut body) {
-                Ok(message) => Ok((Command::GuiMinibuffer(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_WINDOW_CONTENT => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::gui_window_content::decode(&mut body) {
-                Ok(message) => finish(Command::GuiWindowContent(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_HOVER_POPUP => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match decode::decode_gui_hover_popup(&mut body) {
-                Ok(message) => Ok((Command::GuiHoverPopup(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_SIGNATURE_HELP => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match decode::decode_gui_signature_help(&mut body) {
-                Ok(message) => Ok((Command::GuiSignatureHelp(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_FLOAT_POPUP => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match decode::decode_gui_float_popup(&mut body) {
-                Ok(message) => Ok((Command::GuiFloatPopup(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_SPLIT_SEPARATORS => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match hand::gui_split_separators::decode(&mut body) {
-                Ok(message) => Ok((Command::GuiSplitSeparators(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_GIT_STATUS => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match decode::decode_gui_git_status(&mut body) {
-                Ok(message) => Ok((Command::GuiGitStatus(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_AGENT_TRANSCRIPT => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::gui_agent_transcript::decode(&mut body) {
-                Ok(message) => finish(Command::GuiAgentTranscript(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_REQUEST => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_request::decode(&mut body) {
-                Ok(message) => finish(Command::GuiRequest(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::CLIPBOARD_WRITE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::clipboard_write::decode(&mut body) {
-                Ok(message) => finish(Command::ClipboardWrite(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_INDENT_GUIDES => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_indent_guides::decode(&mut body) {
-                Ok(message) => finish(Command::GuiIndentGuides(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_LINE_SPACING => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_line_spacing::decode(&mut body) {
-                Ok(message) => finish(Command::GuiLineSpacing(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_FILE_TREE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::gui_file_tree::decode(&mut body) {
-                Ok(message) => finish(Command::GuiFileTree(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_FILE_TREE_SELECTION => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_file_tree_selection::decode(&mut body) {
-                Ok(message) => finish(Command::GuiFileTreeSelection(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_CURSOR_ANIMATION => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_cursor_animation::decode(&mut body) {
-                Ok(message) => finish(Command::GuiCursorAnimation(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_HOVER_ACTION => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_hover_action::decode(&mut body) {
-                Ok(message) => finish(Command::GuiHoverAction(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_CONFIG_STATE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_config_state::decode(&mut body) {
-                Ok(message) => finish(Command::GuiConfigState(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_NOTIFICATIONS => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match decode::decode_gui_notifications(&mut body) {
-                Ok(message) => finish(Command::GuiNotifications(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_OBSERVATORY => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::gui_observatory::decode(&mut body) {
-                Ok(message) => finish(Command::GuiObservatory(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_EDIT_TIMELINE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match decode::decode_gui_edit_timeline(&mut body) {
-                Ok(message) => finish(Command::GuiEditTimeline(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_EXTENSION_OVERLAY => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match decode::decode_gui_extension_overlay(&mut body) {
-                Ok(message) => finish(Command::GuiExtensionOverlay(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_EXTENSION_PANEL => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match decode::decode_gui_extension_panel(&mut body) {
-                Ok(message) => finish(Command::GuiExtensionPanel(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_SEARCH_STATE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match decode::decode_gui_search_state(&mut body) {
-                Ok(message) => finish(Command::GuiSearchState(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_SIDEBARS => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::gui_sidebars::decode(&mut body) {
-                Ok(message) => finish(Command::GuiSidebars(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_WINDOW_OVERLAY_DELTA => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match hand::gui_window_overlay_delta::decode(&mut body) {
-                Ok(message) => Ok((Command::GuiWindowOverlayDelta(message), body.pos)),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_WINDOW_VIEWPORT_DELTA => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::gui_window_viewport_delta::decode(&mut body) {
-                Ok(message) => finish(Command::GuiWindowViewportDelta(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_WINDOW_ROWS_DELTA => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::gui_window_rows_delta::decode(&mut body) {
-                Ok(message) => finish(Command::GuiWindowRowsDelta(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_EXTENSION_RUNTIME => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::gui_extension_runtime::decode(&mut body) {
-                Ok(message) => finish(Command::GuiExtensionRuntime(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_SURFACE_LAYOUT => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match decode::decode_gui_surface_layout(&mut body) {
-                Ok(message) => finish(Command::GuiSurfaceLayout(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_EMPTY_STATE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_empty_state::decode(&mut body) {
-                Ok(message) => finish(Command::GuiEmptyState(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_COMPLETION_SELECTION => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_completion_selection::decode(&mut body) {
-                Ok(message) => finish(Command::GuiCompletionSelection(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_PICKER_SELECTION => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_picker_selection::decode(&mut body) {
-                Ok(message) => finish(Command::GuiPickerSelection(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_TEXT_PRESENTATION => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(11)) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 1,
-            };
-            match hand::gui_text_presentation::decode(&mut body) {
-                Ok(message) => finish(Command::GuiTextPresentation(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_RESIDENT_SEMANTICS => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::gui_resident_semantics::decode(&mut body) {
-                Ok(message) => finish(Command::GuiResidentSemantics(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_FOCUS_OWNER => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match decode::decode_gui_focus_owner(&mut body) {
-                Ok(message) => finish(Command::GuiFocusOwner(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_AGENT_HELP => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::gui_agent_help::decode(&mut body) {
-                Ok(message) => finish(Command::GuiAgentHelp(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_TASKS_DRAWER => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match decode::decode_gui_tasks_drawer(&mut body) {
-                Ok(message) => finish(Command::GuiTasksDrawer(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_MENU_BAR => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_menu_bar::decode(&mut body) {
-                Ok(message) => finish(Command::GuiMenuBar(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_AGENT_QUEUE => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match decode::decode_gui_agent_queue(&mut body) {
-                Ok(message) => finish(Command::GuiAgentQueue(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_SUBAGENT_PEEK => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match decode::decode_gui_subagent_peek(&mut body) {
-                Ok(message) => finish(Command::GuiSubagentPeek(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_SUBAGENT_PEEK_TRANSCRIPT => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::gui_subagent_peek_transcript::decode(&mut body) {
-                Ok(message) => finish(Command::GuiSubagentPeekTranscript(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_ACT_MENU => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match decode::decode_gui_act_menu(&mut body) {
-                Ok(message) => finish(Command::GuiActMenu(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_FILE_LOCATION_ACTION => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 3,
-            };
-            match hand::gui_file_location_action::decode(&mut body) {
-                Ok(message) => finish(Command::GuiFileLocationAction(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_DIAGNOSTICS_DRAWER => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match decode::decode_gui_diagnostics_drawer(&mut body) {
-                Ok(message) => finish(Command::GuiDiagnosticsDrawer(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_OUTPUT_DRAWER => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match decode::decode_gui_output_drawer(&mut body) {
-                Ok(message) => finish(Command::GuiOutputDrawer(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_QUICKFIX_DRAWER => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match decode::decode_gui_quickfix_drawer(&mut body) {
-                Ok(message) => finish(Command::GuiQuickfixDrawer(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_TASK_REVIEW => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match decode::decode_gui_task_review(&mut body) {
-                Ok(message) => finish(Command::GuiTaskReview(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
-        opcodes::GUI_DROP_RESULT => {
-            let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let mut body = Cursor {
-                bytes: &packet[..end],
-                pos: offset + 5,
-            };
-            match hand::gui_drop_result::decode(&mut body) {
-                Ok(message) => finish(Command::GuiDropResult(message), opcode, &body),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
+        opcodes::BEGIN_FRAME => decode_begin_frame_command(packet, offset, opcode),
+        opcodes::COMMIT_FRAME => decode_commit_frame_command(packet, offset, opcode),
+        opcodes::RENDERER_SHUTDOWN => decode_renderer_shutdown_command(packet, offset, opcode),
+        opcodes::SET_CURSOR_SHAPE => decode_set_cursor_shape_command(packet, offset, opcode),
+        opcodes::SET_TITLE => decode_set_title_command(packet, offset, opcode),
+        opcodes::SET_WINDOW_BG => decode_set_window_bg_command(packet, offset, opcode),
+        opcodes::PROTOCOL_ERROR => decode_protocol_error_command(packet, offset, opcode),
+        opcodes::SET_LINK_CURSOR => decode_set_link_cursor_command(packet, offset, opcode),
+        opcodes::APPLICATION_QUIT_RESPONSE => decode_application_quit_response_command(packet, offset, opcode),
+        opcodes::PRESENTATION_TARGET => decode_presentation_target_command(packet, offset, opcode),
+        opcodes::PRESENTATION_OPERATION => decode_presentation_operation_command(packet, offset, opcode),
+        opcodes::SET_FONT => decode_set_font_command(packet, offset, opcode),
+        opcodes::SET_FONT_FALLBACK => decode_set_font_fallback_command(packet, offset, opcode),
+        opcodes::REGISTER_FONT => decode_register_font_command(packet, offset, opcode),
+        opcodes::AGENT_DESKTOP_NOTIFICATION => decode_agent_desktop_notification_command(packet, offset, opcode),
+        opcodes::GUI_WHICH_KEY => decode_gui_which_key_command(packet, offset, opcode),
+        opcodes::GUI_COMPLETION => decode_gui_completion_command(packet, offset, opcode),
+        opcodes::GUI_THEME => decode_gui_theme_command(packet, offset, opcode),
+        opcodes::GUI_STATUS_BAR => decode_gui_status_bar_command(packet, offset, opcode),
+        opcodes::GUI_PICKER => decode_gui_picker_command(packet, offset, opcode),
+        opcodes::GUI_AGENT_CHAT => decode_gui_agent_chat_command(packet, offset, opcode),
+        opcodes::GUI_GUTTER_SEP => decode_gui_gutter_sep_command(packet, offset, opcode),
+        opcodes::GUI_CURSORLINE => decode_gui_cursorline_command(packet, offset, opcode),
+        opcodes::GUI_GUTTER => decode_gui_gutter_command(packet, offset, opcode),
+        opcodes::GUI_PICKER_PREVIEW => decode_gui_picker_preview_command(packet, offset, opcode),
+        opcodes::GUI_MINIBUFFER => decode_gui_minibuffer_command(packet, offset, opcode),
+        opcodes::GUI_WINDOW_CONTENT => decode_gui_window_content_command(packet, offset, opcode),
+        opcodes::GUI_HOVER_POPUP => decode_gui_hover_popup_command(packet, offset, opcode),
+        opcodes::GUI_SIGNATURE_HELP => decode_gui_signature_help_command(packet, offset, opcode),
+        opcodes::GUI_FLOAT_POPUP => decode_gui_float_popup_command(packet, offset, opcode),
+        opcodes::GUI_SPLIT_SEPARATORS => decode_gui_split_separators_command(packet, offset, opcode),
+        opcodes::GUI_GIT_STATUS => decode_gui_git_status_command(packet, offset, opcode),
+        opcodes::GUI_AGENT_TRANSCRIPT => decode_gui_agent_transcript_command(packet, offset, opcode),
+        opcodes::GUI_REQUEST => decode_gui_request_command(packet, offset, opcode),
+        opcodes::CLIPBOARD_WRITE => decode_clipboard_write_command(packet, offset, opcode),
+        opcodes::GUI_INDENT_GUIDES => decode_gui_indent_guides_command(packet, offset, opcode),
+        opcodes::GUI_LINE_SPACING => decode_gui_line_spacing_command(packet, offset, opcode),
+        opcodes::GUI_FILE_TREE => decode_gui_file_tree_command(packet, offset, opcode),
+        opcodes::GUI_FILE_TREE_SELECTION => decode_gui_file_tree_selection_command(packet, offset, opcode),
+        opcodes::GUI_CURSOR_ANIMATION => decode_gui_cursor_animation_command(packet, offset, opcode),
+        opcodes::GUI_HOVER_ACTION => decode_gui_hover_action_command(packet, offset, opcode),
+        opcodes::GUI_CONFIG_STATE => decode_gui_config_state_command(packet, offset, opcode),
+        opcodes::GUI_NOTIFICATIONS => decode_gui_notifications_command(packet, offset, opcode),
+        opcodes::GUI_OBSERVATORY => decode_gui_observatory_command(packet, offset, opcode),
+        opcodes::GUI_EDIT_TIMELINE => decode_gui_edit_timeline_command(packet, offset, opcode),
+        opcodes::GUI_EXTENSION_OVERLAY => decode_gui_extension_overlay_command(packet, offset, opcode),
+        opcodes::GUI_EXTENSION_PANEL => decode_gui_extension_panel_command(packet, offset, opcode),
+        opcodes::GUI_SEARCH_STATE => decode_gui_search_state_command(packet, offset, opcode),
+        opcodes::GUI_SIDEBARS => decode_gui_sidebars_command(packet, offset, opcode),
+        opcodes::GUI_WINDOW_OVERLAY_DELTA => decode_gui_window_overlay_delta_command(packet, offset, opcode),
+        opcodes::GUI_WINDOW_VIEWPORT_DELTA => decode_gui_window_viewport_delta_command(packet, offset, opcode),
+        opcodes::GUI_WINDOW_ROWS_DELTA => decode_gui_window_rows_delta_command(packet, offset, opcode),
+        opcodes::GUI_EXTENSION_RUNTIME => decode_gui_extension_runtime_command(packet, offset, opcode),
+        opcodes::GUI_SURFACE_LAYOUT => decode_gui_surface_layout_command(packet, offset, opcode),
+        opcodes::GUI_EMPTY_STATE => decode_gui_empty_state_command(packet, offset, opcode),
+        opcodes::GUI_COMPLETION_SELECTION => decode_gui_completion_selection_command(packet, offset, opcode),
+        opcodes::GUI_PICKER_SELECTION => decode_gui_picker_selection_command(packet, offset, opcode),
+        opcodes::GUI_TEXT_PRESENTATION => decode_gui_text_presentation_command(packet, offset, opcode),
+        opcodes::GUI_RESIDENT_SEMANTICS => decode_gui_resident_semantics_command(packet, offset, opcode),
+        opcodes::GUI_FOCUS_OWNER => decode_gui_focus_owner_command(packet, offset, opcode),
+        opcodes::GUI_AGENT_HELP => decode_gui_agent_help_command(packet, offset, opcode),
+        opcodes::GUI_TASKS_DRAWER => decode_gui_tasks_drawer_command(packet, offset, opcode),
+        opcodes::GUI_MENU_BAR => decode_gui_menu_bar_command(packet, offset, opcode),
+        opcodes::GUI_AGENT_QUEUE => decode_gui_agent_queue_command(packet, offset, opcode),
+        opcodes::GUI_SUBAGENT_PEEK => decode_gui_subagent_peek_command(packet, offset, opcode),
+        opcodes::GUI_SUBAGENT_PEEK_TRANSCRIPT => decode_gui_subagent_peek_transcript_command(packet, offset, opcode),
+        opcodes::GUI_ACT_MENU => decode_gui_act_menu_command(packet, offset, opcode),
+        opcodes::GUI_FILE_LOCATION_ACTION => decode_gui_file_location_action_command(packet, offset, opcode),
+        opcodes::GUI_DIAGNOSTICS_DRAWER => decode_gui_diagnostics_drawer_command(packet, offset, opcode),
+        opcodes::GUI_OUTPUT_DRAWER => decode_gui_output_drawer_command(packet, offset, opcode),
+        opcodes::GUI_QUICKFIX_DRAWER => decode_gui_quickfix_drawer_command(packet, offset, opcode),
+        opcodes::GUI_TASK_REVIEW => decode_gui_task_review_command(packet, offset, opcode),
+        opcodes::GUI_DROP_RESULT => decode_gui_drop_result_command(packet, offset, opcode),
         _ => Err(fail(opcode, offset, ErrorKind::UnknownOpcode)),
+    }
+}
+
+/// Decodes the `begin_frame` command whose opcode byte is at `offset` in `packet`.
+fn decode_begin_frame_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(13)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::begin_frame::decode(&mut body) {
+        Ok(message) => finish(Command::BeginFrame(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `commit_frame` command whose opcode byte is at `offset` in `packet`.
+fn decode_commit_frame_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(9)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::commit_frame::decode(&mut body) {
+        Ok(message) => finish(Command::CommitFrame(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `renderer_shutdown` command whose opcode byte is at `offset` in `packet`.
+fn decode_renderer_shutdown_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(1)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::renderer_shutdown::decode(&mut body) {
+        Ok(message) => finish(Command::RendererShutdown(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `set_cursor_shape` command whose opcode byte is at `offset` in `packet`.
+fn decode_set_cursor_shape_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(2)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::set_cursor_shape::decode(&mut body) {
+        Ok(message) => finish(Command::SetCursorShape(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `set_title` command whose opcode byte is at `offset` in `packet`.
+fn decode_set_title_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::set_title::decode(&mut body) {
+        Ok(message) => finish(Command::SetTitle(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `set_window_bg` command whose opcode byte is at `offset` in `packet`.
+fn decode_set_window_bg_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(4)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::set_window_bg::decode(&mut body) {
+        Ok(message) => finish(Command::SetWindowBg(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `protocol_error` command whose opcode byte is at `offset` in `packet`.
+fn decode_protocol_error_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::protocol_error::decode(&mut body) {
+        Ok(message) => finish(Command::ProtocolError(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `set_link_cursor` command whose opcode byte is at `offset` in `packet`.
+fn decode_set_link_cursor_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(2)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::set_link_cursor::decode(&mut body) {
+        Ok(message) => finish(Command::SetLinkCursor(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `application_quit_response` command whose opcode byte is at `offset` in `packet`.
+fn decode_application_quit_response_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::application_quit_response::decode(&mut body) {
+        Ok(message) => finish(Command::ApplicationQuitResponse(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `presentation_target` command whose opcode byte is at `offset` in `packet`.
+fn decode_presentation_target_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(16)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::presentation_target::decode(&mut body) {
+        Ok(message) => finish(Command::PresentationTarget(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `presentation_operation` command whose opcode byte is at `offset` in `packet`.
+fn decode_presentation_operation_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(24)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::presentation_operation::decode(&mut body) {
+        Ok(message) => finish(Command::PresentationOperation(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `set_font` command whose opcode byte is at `offset` in `packet`.
+fn decode_set_font_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match hand::set_font::decode(&mut body) {
+        Ok(message) => Ok((Command::SetFont(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `set_font_fallback` command whose opcode byte is at `offset` in `packet`.
+fn decode_set_font_fallback_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match hand::set_font_fallback::decode(&mut body) {
+        Ok(message) => Ok((Command::SetFontFallback(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `register_font` command whose opcode byte is at `offset` in `packet`.
+fn decode_register_font_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match hand::register_font::decode(&mut body) {
+        Ok(message) => Ok((Command::RegisterFont(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `agent_desktop_notification` command whose opcode byte is at `offset` in `packet`.
+fn decode_agent_desktop_notification_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(18)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::agent_desktop_notification::decode(&mut body) {
+        Ok(message) => finish(Command::AgentDesktopNotification(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_which_key` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_which_key_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match decode::decode_gui_which_key(&mut body) {
+        Ok(message) => Ok((Command::GuiWhichKey(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_completion` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_completion_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match decode::decode_gui_completion(&mut body) {
+        Ok(message) => Ok((Command::GuiCompletion(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_theme` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_theme_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match hand::gui_theme::decode(&mut body) {
+        Ok(message) => Ok((Command::GuiTheme(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_status_bar` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_status_bar_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::gui_status_bar::decode(&mut body) {
+        Ok(message) => finish(Command::GuiStatusBar(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_picker` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_picker_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match decode::decode_gui_picker(&mut body) {
+        Ok(message) => finish(Command::GuiPicker(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_agent_chat` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_agent_chat_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match hand::gui_agent_chat::decode(&mut body) {
+        Ok(message) => Ok((Command::GuiAgentChat(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_gutter_sep` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_gutter_sep_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(6)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match decode::decode_gui_gutter_sep(&mut body) {
+        Ok(message) => finish(Command::GuiGutterSep(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_cursorline` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_cursorline_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(6)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match decode::decode_gui_cursorline(&mut body) {
+        Ok(message) => finish(Command::GuiCursorline(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_gutter` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_gutter_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match decode::decode_gui_gutter(&mut body) {
+        Ok(message) => finish(Command::GuiGutter(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_picker_preview` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_picker_preview_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match hand::gui_picker_preview::decode(&mut body) {
+        Ok(message) => Ok((Command::GuiPickerPreview(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_minibuffer` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_minibuffer_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match decode::decode_gui_minibuffer(&mut body) {
+        Ok(message) => Ok((Command::GuiMinibuffer(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_window_content` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_window_content_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::gui_window_content::decode(&mut body) {
+        Ok(message) => finish(Command::GuiWindowContent(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_hover_popup` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_hover_popup_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match decode::decode_gui_hover_popup(&mut body) {
+        Ok(message) => Ok((Command::GuiHoverPopup(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_signature_help` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_signature_help_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match decode::decode_gui_signature_help(&mut body) {
+        Ok(message) => Ok((Command::GuiSignatureHelp(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_float_popup` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_float_popup_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match decode::decode_gui_float_popup(&mut body) {
+        Ok(message) => Ok((Command::GuiFloatPopup(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_split_separators` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_split_separators_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match hand::gui_split_separators::decode(&mut body) {
+        Ok(message) => Ok((Command::GuiSplitSeparators(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_git_status` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_git_status_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match decode::decode_gui_git_status(&mut body) {
+        Ok(message) => Ok((Command::GuiGitStatus(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_agent_transcript` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_agent_transcript_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::gui_agent_transcript::decode(&mut body) {
+        Ok(message) => finish(Command::GuiAgentTranscript(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_request` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_request_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_request::decode(&mut body) {
+        Ok(message) => finish(Command::GuiRequest(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `clipboard_write` command whose opcode byte is at `offset` in `packet`.
+fn decode_clipboard_write_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::clipboard_write::decode(&mut body) {
+        Ok(message) => finish(Command::ClipboardWrite(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_indent_guides` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_indent_guides_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_indent_guides::decode(&mut body) {
+        Ok(message) => finish(Command::GuiIndentGuides(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_line_spacing` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_line_spacing_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_line_spacing::decode(&mut body) {
+        Ok(message) => finish(Command::GuiLineSpacing(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_file_tree` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_file_tree_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::gui_file_tree::decode(&mut body) {
+        Ok(message) => finish(Command::GuiFileTree(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_file_tree_selection` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_file_tree_selection_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_file_tree_selection::decode(&mut body) {
+        Ok(message) => finish(Command::GuiFileTreeSelection(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_cursor_animation` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_cursor_animation_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_cursor_animation::decode(&mut body) {
+        Ok(message) => finish(Command::GuiCursorAnimation(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_hover_action` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_hover_action_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_hover_action::decode(&mut body) {
+        Ok(message) => finish(Command::GuiHoverAction(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_config_state` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_config_state_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_config_state::decode(&mut body) {
+        Ok(message) => finish(Command::GuiConfigState(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_notifications` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_notifications_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match decode::decode_gui_notifications(&mut body) {
+        Ok(message) => finish(Command::GuiNotifications(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_observatory` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_observatory_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::gui_observatory::decode(&mut body) {
+        Ok(message) => finish(Command::GuiObservatory(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_edit_timeline` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_edit_timeline_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match decode::decode_gui_edit_timeline(&mut body) {
+        Ok(message) => finish(Command::GuiEditTimeline(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_extension_overlay` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_extension_overlay_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match decode::decode_gui_extension_overlay(&mut body) {
+        Ok(message) => finish(Command::GuiExtensionOverlay(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_extension_panel` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_extension_panel_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match decode::decode_gui_extension_panel(&mut body) {
+        Ok(message) => finish(Command::GuiExtensionPanel(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_search_state` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_search_state_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match decode::decode_gui_search_state(&mut body) {
+        Ok(message) => finish(Command::GuiSearchState(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_sidebars` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_sidebars_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::gui_sidebars::decode(&mut body) {
+        Ok(message) => finish(Command::GuiSidebars(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_window_overlay_delta` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_window_overlay_delta_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let mut body = Cursor {
+        bytes: packet,
+        pos: offset + 1,
+    };
+    match hand::gui_window_overlay_delta::decode(&mut body) {
+        Ok(message) => Ok((Command::GuiWindowOverlayDelta(message), body.pos)),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_window_viewport_delta` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_window_viewport_delta_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::gui_window_viewport_delta::decode(&mut body) {
+        Ok(message) => finish(Command::GuiWindowViewportDelta(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_window_rows_delta` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_window_rows_delta_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::gui_window_rows_delta::decode(&mut body) {
+        Ok(message) => finish(Command::GuiWindowRowsDelta(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_extension_runtime` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_extension_runtime_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::gui_extension_runtime::decode(&mut body) {
+        Ok(message) => finish(Command::GuiExtensionRuntime(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_surface_layout` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_surface_layout_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Sectioned) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match decode::decode_gui_surface_layout(&mut body) {
+        Ok(message) => finish(Command::GuiSurfaceLayout(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_empty_state` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_empty_state_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_empty_state::decode(&mut body) {
+        Ok(message) => finish(Command::GuiEmptyState(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_completion_selection` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_completion_selection_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_completion_selection::decode(&mut body) {
+        Ok(message) => finish(Command::GuiCompletionSelection(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_picker_selection` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_picker_selection_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_picker_selection::decode(&mut body) {
+        Ok(message) => finish(Command::GuiPickerSelection(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_text_presentation` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_text_presentation_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(11)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match hand::gui_text_presentation::decode(&mut body) {
+        Ok(message) => finish(Command::GuiTextPresentation(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_resident_semantics` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_resident_semantics_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::gui_resident_semantics::decode(&mut body) {
+        Ok(message) => finish(Command::GuiResidentSemantics(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_focus_owner` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_focus_owner_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match decode::decode_gui_focus_owner(&mut body) {
+        Ok(message) => finish(Command::GuiFocusOwner(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_agent_help` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_agent_help_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::gui_agent_help::decode(&mut body) {
+        Ok(message) => finish(Command::GuiAgentHelp(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_tasks_drawer` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_tasks_drawer_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_tasks_drawer(&mut body) {
+        Ok(message) => finish(Command::GuiTasksDrawer(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_menu_bar` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_menu_bar_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_menu_bar::decode(&mut body) {
+        Ok(message) => finish(Command::GuiMenuBar(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_agent_queue` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_agent_queue_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_agent_queue(&mut body) {
+        Ok(message) => finish(Command::GuiAgentQueue(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_subagent_peek` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_subagent_peek_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_subagent_peek(&mut body) {
+        Ok(message) => finish(Command::GuiSubagentPeek(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_subagent_peek_transcript` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_subagent_peek_transcript_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::gui_subagent_peek_transcript::decode(&mut body) {
+        Ok(message) => finish(Command::GuiSubagentPeekTranscript(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_act_menu` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_act_menu_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_act_menu(&mut body) {
+        Ok(message) => finish(Command::GuiActMenu(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_file_location_action` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_file_location_action_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match hand::gui_file_location_action::decode(&mut body) {
+        Ok(message) => finish(Command::GuiFileLocationAction(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_diagnostics_drawer` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_diagnostics_drawer_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_diagnostics_drawer(&mut body) {
+        Ok(message) => finish(Command::GuiDiagnosticsDrawer(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_output_drawer` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_output_drawer_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_output_drawer(&mut body) {
+        Ok(message) => finish(Command::GuiOutputDrawer(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_quickfix_drawer` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_quickfix_drawer_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_quickfix_drawer(&mut body) {
+        Ok(message) => finish(Command::GuiQuickfixDrawer(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_task_review` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_task_review_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_task_review(&mut body) {
+        Ok(message) => finish(Command::GuiTaskReview(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_drop_result` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_drop_result_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match hand::gui_drop_result::decode(&mut body) {
+        Ok(message) => finish(Command::GuiDropResult(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
 }
 

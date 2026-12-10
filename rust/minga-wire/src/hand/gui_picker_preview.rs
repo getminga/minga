@@ -140,20 +140,25 @@ fn size_line(cursor: &mut Cursor<'_>) -> Result<(), ErrorKind> {
     };
     let mut segment = 0;
     while segment < segment_count {
-        match cursor.skip(4) {
+        match skip_segment(cursor) {
             Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        match cursor.read_u16() {
-            Ok(len) => match cursor.skip(len as usize) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            },
             Err(e) => return Err(e),
         }
         segment += 1;
     }
     Ok(())
+}
+
+/// Moves past one segment: rgb + flags (4 bytes), then a string16.
+fn skip_segment(cursor: &mut Cursor<'_>) -> Result<(), ErrorKind> {
+    match cursor.skip(4) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match cursor.read_u16() {
+        Ok(len) => cursor.skip(len as usize),
+        Err(e) => Err(e),
+    }
 }
 
 /// The decoded command as the golden fixtures key it: `Visible`, then `Lines` only when visible.
