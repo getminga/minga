@@ -326,7 +326,7 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
                  card_tool::binary-size(tool_length), session_length::16,
                  card_session::binary-size(session_length), request_length::16,
                  card_request::binary-size(request_length), 1, 2::16, 4::16, "-旧", 4::16, "+新",
-                 0::16, 0::16, 0>> = body
+                 0::16, 0::16, 0, 0::16, 0::16>> = body
 
         assert card_tool == tool_call_id
         assert card_session == session_id
