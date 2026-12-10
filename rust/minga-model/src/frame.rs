@@ -12,6 +12,7 @@ use minga_wire::hand::gui_theme::GuiTheme;
 use minga_wire::outbound::{FrameApplied, FrameRejected, Outbound, WindowRefMiss};
 
 use crate::model::{Committed, Font, Identity, Theme, ThemeColor};
+use crate::pure::admission::{Admission, Ending, admit};
 use crate::pure::rows::StoreMode;
 use crate::pure::text::checked_text;
 use crate::pure::theme::has_required_slots;
@@ -39,6 +40,19 @@ pub struct Frame<'a> {
     /// The commands between `begin_frame` and the end of the transaction, in wire order.
     pub commands: &'a [Command],
     pub end: FrameEnd<'a>,
+}
+
+impl FrameEnd<'_> {
+    /// The ending as plain values, for the admission rule (`crate::pure::admission::admit`).
+    pub fn ending(self) -> Ending {
+        match self {
+            FrameEnd::Commit(commit) => Ending::Commit {
+                frame_seq: commit.frame_seq,
+            },
+            FrameEnd::Truncated => Ending::Truncated,
+            FrameEnd::DecodeFailure => Ending::DecodeFailure,
+        }
+    }
 }
 
 impl Frame<'_> {
@@ -82,7 +96,7 @@ pub enum Decision {
     Publish(Committed),
 }
 
-/// Decides one frame against `committed`, without changing it. The checks run in this order, and the first that fails decides the frame:
+/// Decides one frame against `committed`, without changing it. The checks run in this order, and the first that fails decides the frame. Checks 1 to 4 are the admission rule, `crate::pure::admission::admit`, which nothing else decides:
 ///
 /// 1. **Generation.** A frame from a generation lower than the committed frame's is dropped with no status.
 /// 2. **The transaction is whole.** A truncated frame is `truncation`, a frame that did not decode is `decode_failure`, and a `commit_frame` for another `frame_seq` is `commit_sequence_mismatch`.
@@ -93,60 +107,41 @@ pub enum Decision {
 ///
 /// A missing reference is `window_ref_miss` in a delta and `missing_window_reference` in a keyframe, which refers to nothing retained.
 pub fn validate(committed: &Committed, frame: &Frame<'_>) -> Decision {
-    if let Some(identity) = &committed.identity
-        && frame.begin.generation < identity.generation
-    {
-        return Decision::Drop;
-    }
-    match frame.end {
-        FrameEnd::Truncated => return Decision::Reject(FrameRejectionReason::Truncation),
-        FrameEnd::DecodeFailure => return Decision::Reject(FrameRejectionReason::DecodeFailure),
-        FrameEnd::Commit(commit) => {
-            if commit.frame_seq != frame.begin.frame_seq {
-                return Decision::Reject(FrameRejectionReason::CommitSequenceMismatch);
-            }
-        }
-    }
-    if let Some(identity) = &committed.identity
-        && frame.begin.frame_seq <= identity.frame_seq
-    {
-        return Decision::Reject(FrameRejectionReason::FrameSequenceNotIncreasing);
-    }
-    let keyframe = frame.is_keyframe();
-    if !keyframe
-        && committed
-            .identity
-            .is_none_or(|identity| frame.begin.base_frame_seq != identity.frame_seq)
-    {
-        return Decision::Reject(FrameRejectionReason::BaseSequenceMismatch);
-    }
-
+    let begin = frame.begin;
+    let admission = admit(
+        committed.identity,
+        begin.generation,
+        begin.frame_seq,
+        begin.base_frame_seq,
+        frame.end.ending(),
+    );
+    let keyframe = match admission {
+        Admission::Drop => return Decision::Drop,
+        Admission::Reject(reason) => return Decision::Reject(reason),
+        Admission::Keyframe => true,
+        Admission::Delta => false,
+    };
     let mut candidate = Candidate::new(committed, keyframe);
-    let mut outcome = Ok(());
-    for command in frame.commands {
-        outcome = candidate.stage(command);
-        if outcome.is_err() {
-            break;
-        }
-    }
-    if outcome.is_ok() {
-        outcome = candidate.finish(keyframe);
-    }
-    match outcome {
+    match candidate.build(frame.commands, keyframe) {
         Ok(()) => {
             let mut state = candidate.state;
             state.identity = Some(Identity {
-                generation: frame.begin.generation,
-                frame_seq: frame.begin.frame_seq,
+                generation: begin.generation,
+                frame_seq: begin.frame_seq,
             });
             Decision::Publish(state)
         }
         Err(Fault::Reject(reason)) => Decision::Reject(reason),
-        Err(Fault::MissingReference { window_id }) if keyframe => {
-            let _ = window_id;
-            Decision::Reject(FrameRejectionReason::MissingWindowReference)
-        }
-        Err(Fault::MissingReference { window_id }) => Decision::RefMiss { window_id },
+        Err(Fault::MissingReference { window_id }) => missing_reference(keyframe, window_id),
+    }
+}
+
+/// The decision for a missing reference: `missing_window_reference` in a keyframe, which refers to nothing retained, and a reference miss in a delta.
+fn missing_reference(keyframe: bool, window_id: u16) -> Decision {
+    if keyframe {
+        Decision::Reject(FrameRejectionReason::MissingWindowReference)
+    } else {
+        Decision::RefMiss { window_id }
     }
 }
 
@@ -208,14 +203,20 @@ struct Candidate<'c> {
 }
 
 impl<'c> Candidate<'c> {
+    /// The candidate a frame starts from: a keyframe's has no windows and remembers nothing before it, and a delta's is the committed model. Each branch returns its own candidate, so the borrow of `committed` is never joined across the branches.
     fn new(committed: &'c Committed, keyframe: bool) -> Candidate<'c> {
-        let mut state = committed.clone();
         if keyframe {
+            let mut state = committed.clone();
             state.windows = OrdMap::new();
+            return Candidate::starting(state, None);
         }
+        Candidate::starting(committed.clone(), Some(committed))
+    }
+
+    fn starting(state: Committed, before: Option<&'c Committed>) -> Candidate<'c> {
         Candidate {
             state,
-            before: if keyframe { None } else { Some(committed) },
+            before,
             carries_theme: false,
             referenced_windows: Vec::new(),
             touched: Vec::new(),
@@ -223,6 +224,24 @@ impl<'c> Candidate<'c> {
             owed_semantics: Vec::new(),
             owed_wrapped: Vec::new(),
         }
+    }
+
+    /// Stages every command in order and then checks the finished model (`finish`). The first fault stops the frame.
+    fn build(&mut self, commands: &[Command], keyframe: bool) -> Result<(), Fault> {
+        match self.stage_all(commands) {
+            Ok(()) => self.finish(keyframe),
+            Err(fault) => Err(fault),
+        }
+    }
+
+    /// Stages each command in wire order, stopping at the first fault.
+    fn stage_all(&mut self, commands: &[Command]) -> Result<(), Fault> {
+        let mut index = 0;
+        while index < commands.len() {
+            self.stage(&commands[index])?;
+            index += 1;
+        }
+        Ok(())
     }
 
     fn touch(&mut self, window_id: u16) {

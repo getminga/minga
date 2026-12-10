@@ -8,6 +8,7 @@
     clippy::manual_unwrap_or_default
 )]
 
+pub mod admission;
 pub mod anchor;
 pub mod rows;
 pub mod semantics;

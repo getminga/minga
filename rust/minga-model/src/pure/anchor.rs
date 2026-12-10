@@ -53,16 +53,18 @@ pub fn back_to_line<L: LineCounts>(rows: &L, from: LinePosition, line: u64) -> L
     position
 }
 
-/// The counting row whose lines include `line`, walking forward from `from`, whose `lines_before` is at most `line`. `None` when the store has fewer lines.
+/// The counting row whose lines include `line`, walking forward from `from`, whose `lines_before` is at most `line`. `None` when the store has fewer lines, or when `from.lines_before` is above `line`, which no exact position before `line` has.
+///
+/// The walk stops before a row would take `lines_before` past `line`, so it compares `line - lines_before` with the row's count and never adds past `line`.
 pub fn group_of_line<L: LineCounts>(
     rows: &L,
     from: LinePosition,
     line: u64,
 ) -> Option<LinePosition> {
     let mut position = from;
-    while position.index < rows.row_count() {
+    while position.index < rows.row_count() && position.lines_before <= line {
         let count = rows.source_lines_at(position.index) as u64;
-        if count > 0 && line < position.lines_before + count {
+        if count > 0 && line - position.lines_before < count {
             return Some(position);
         }
         position.lines_before += count;
@@ -73,19 +75,19 @@ pub fn group_of_line<L: LineCounts>(
 
 /// Whether no row after `group_row`, up to and including `anchor`, starts a new source line, so the anchor row is still on the group's first line.
 pub fn stays_in_group<L: LineCounts>(rows: &L, group_row: u64, anchor: u64) -> bool {
-    let mut index = group_row + 1;
-    while index <= anchor {
+    let mut index = group_row;
+    while index < anchor {
+        index += 1;
         if rows.source_lines_at(index) > 0 {
             return false;
         }
-        index += 1;
     }
     true
 }
 
 /// The row a resident anchor (`line`, `offset`) names, found by walking from `hint`: the first row of the group that holds `line`, plus `offset` rows, as long as that row is still on the group's first line. Line 0's group starts at row 0, so it also holds the rows before its counting row. `None` when the store has no such line or the offset leaves the line.
 ///
-/// `hint` must be a row of the store, or the end, with its exact `lines_before`; a hint past the end is ignored.
+/// `hint` must be a row of the store, or the end, with its exact `lines_before`; a hint past the end is ignored. No sum can wrap: a hint whose `lines_before` is above every line before it finds no group, and an offset that would pass the end of the store, or of `u64`, names no row.
 pub fn resolve_anchor<L: LineCounts>(
     rows: &L,
     hint: LinePosition,
@@ -105,8 +107,13 @@ pub fn resolve_anchor<L: LineCounts>(
     } else {
         group.index
     };
-    let row = first_index + offset as u64;
-    if row >= rows.row_count() || !stays_in_group(rows, group.index, row) {
+    let offset = offset as u64;
+    let row_count = rows.row_count();
+    if offset >= row_count || first_index >= row_count - offset {
+        return None;
+    }
+    let row = first_index + offset;
+    if !stays_in_group(rows, group.index, row) {
         return None;
     }
     Some(ResolvedAnchor { group, row })
@@ -177,5 +184,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `u64::MAX` rows that `LineCounts` reports without holding them: row 0 and the second-to-last row each start one source line, and every other row continues the line before it.
+    struct Huge;
+
+    impl LineCounts for Huge {
+        fn row_count(&self) -> u64 {
+            u64::MAX
+        }
+
+        fn source_lines_at(&self, index: u64) -> u32 {
+            if index == 0 || index == u64::MAX - 1 {
+                1
+            } else {
+                0
+            }
+        }
+    }
+
+    /// A hint whose `lines_before` is `u64::MAX` used to overflow `lines_before + count`; it now finds no group. A group at the end of `u64` used to overflow `first_index + offset`, and a group row of `u64::MAX` overflowed `group_row + 1`; the anchor is now refused, and the group check holds with no row to read.
+    #[test]
+    fn an_anchor_whose_sums_overflow_is_refused() {
+        let hint = LinePosition {
+            index: 0,
+            lines_before: u64::MAX,
+        };
+        assert_eq!(resolve_anchor(&vec![1, 1, 1], hint, 0, 0), None);
+        assert_eq!(group_of_line(&vec![1, 1, 1], hint, 0), None);
+        // Line 1 starts at the second-to-last row, and the hint is exactly there, so the walk reads one row.
+        let last_line = LinePosition {
+            index: u64::MAX - 1,
+            lines_before: 1,
+        };
+        assert_eq!(resolve_anchor(&Huge, last_line, 1, 2), None);
+        assert_eq!(resolve_anchor(&Huge, last_line, 1, 1), None);
+        assert_eq!(
+            resolve_anchor(&Huge, last_line, 1, 0),
+            Some(ResolvedAnchor {
+                group: last_line,
+                row: u64::MAX - 1,
+            })
+        );
+        assert!(stays_in_group(&Huge, u64::MAX, u64::MAX));
     }
 }

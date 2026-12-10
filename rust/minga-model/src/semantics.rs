@@ -358,7 +358,10 @@ impl Layers {
                     if end < start {
                         return *value;
                     }
-                    let offset = spliced_diagnostic_end(end, start, deleted, inserted) - row;
+                    // A store's rows are far fewer than `u64::MAX` and `start` is above `row`, so the new end is always a row; `end` is a fallback that is never taken.
+                    let moved =
+                        spliced_diagnostic_end(end, start, deleted, inserted).unwrap_or(end);
+                    let offset = moved - row;
                     let offset = u32::try_from(offset).unwrap_or(u32::MAX);
                     self.max_diagnostic_offset = self.max_diagnostic_offset.max(offset);
                     StoredDiagnostic {
