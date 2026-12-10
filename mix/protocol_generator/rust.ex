@@ -983,6 +983,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
         &golden_fn("#{&1["opcode"]}_#{&1["name"]}", section_struct(&1), all_fields(&1))
       ),
       Enum.map(model.command_fields, &golden_fn(cf_fn(&1), cf_type(&1), all_fields(&1))),
+      Enum.map(generated_sectioned(model), &golden_sectioned_fn(model, &1)),
       "/// Decodes `bytes` with the unit's decoder, or `None` when no generated decoder has that name.\n",
       "pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, usize), ErrorKind>> {\n",
       "    let mut cursor = Cursor::new(bytes);\n    let value = match unit {\n",
@@ -1043,6 +1044,34 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
         "        (\"#{go_field_name(f["name"])}\", #{golden_field(f, "value.#{field_ident(f["name"])}")}),\n"
       end),
       "    ])\n}\n\n"
+    ]
+  end
+
+  # A sectioned command's fixture is an object keyed by section name, holding only the sections the frame sent.
+  defp golden_sectioned_fn(model, op) do
+    name = op["name"]
+    sections = opcode_sections(model, name)
+    param = if sections == [], do: "_value", else: "value"
+
+    [
+      "/// The golden value of a whole `#{name}` command: its sections that were sent, keyed by section name.\n",
+      "pub fn golden_#{name}(#{param}: &#{pascal(name)}) -> GoldenValue {\n",
+      "    let mut fields = Vec::new();\n",
+      Enum.map(sections, fn s ->
+        ident = field_ident(s["name"])
+
+        golden =
+          if counted_section?(s),
+            do:
+              "GoldenValue::List(section.iter().map(#{golden_elem_fn(element_field(s["element"]))}).collect())",
+            else: "golden_#{s["opcode"]}_#{s["name"]}(section)"
+
+        [
+          "    if let Some(section) = &value.#{ident} {\n",
+          "        fields.push((\"#{go_field_name(s["name"])}\", #{golden}));\n    }\n"
+        ]
+      end),
+      "    GoldenValue::Map(fields)\n}\n\n"
     ]
   end
 
