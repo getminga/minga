@@ -88,27 +88,6 @@ public struct AnchoredOverlayPlacement: Equatable {
     }
 }
 
-/// Preference key for measuring the right pane's total height.
-/// Basis for the output drawer's committed height, without a greedy GeometryReader.
-private struct PaneHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 600
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        // Single measurement source (one GeometryReader); last write wins.
-        value = nextValue()
-    }
-}
-
-/// Preference key for measuring the editor column's total width.
-/// Used as a stable basis for percent-sized extension panels: the panels live
-/// inside this column, so its width does not shrink when a panel mounts (unlike
-/// the editor NSView, which is the surface left over after the panel takes space).
-private struct PaneWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 800
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
 enum ContentViewFrameProbePoint: Hashable {
     case shell
     case fileTree
@@ -896,18 +875,11 @@ public struct ContentView<EditorSurface: View>: View {
                 )
             }
         }
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .preference(key: PaneHeightKey.self, value: geo.size.height)
-                    .preference(key: PaneWidthKey.self, value: geo.size.width)
-            }
-        )
-        .onPreferenceChange(PaneHeightKey.self) { height in
-            rightPaneHeight = height
-        }
-        .onPreferenceChange(PaneWidthKey.self) { width in
-            workspaceWidth = width
+        // The editor column's size is the basis for percent-sized drawers and panels. They live inside it, so it
+        // does not change when one opens. The preference keys this replaces never updated, so drawers sized against 600 pt.
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            rightPaneHeight = size.height
+            workspaceWidth = size.width
         }
     }
 
