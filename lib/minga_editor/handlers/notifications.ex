@@ -330,7 +330,13 @@ defmodule MingaEditor.Handlers.Notifications do
   defp log_notification(state, %Notification{} = notification) do
     source = if notification.source, do: "[#{notification.source}] ", else: ""
     body = if notification.body in [nil, ""], do: "", else: ": #{notification.body}"
-    Minga.Log.info(:editor, "#{source}#{notification.title}#{body}")
+    log(notification.level, "#{source}#{notification.title}#{body}")
     state
   end
+
+  # An error or warning notification is recorded at its own level, so it does not read as routine output.
+  @spec log(Notification.level(), String.t()) :: :ok
+  defp log(:error, message), do: Minga.Log.error(:editor, message)
+  defp log(:warning, message), do: Minga.Log.warning(:editor, message)
+  defp log(_level, message), do: Minga.Log.info(:editor, message)
 end

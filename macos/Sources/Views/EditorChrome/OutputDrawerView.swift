@@ -430,16 +430,12 @@ private struct OutputDrawerRows: View {
             Button {
                 send(.select(row.id))
             } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: Spacing.lg) {
-                        rowMetadata(level: level, levelColor: levelColor(row.level), subsystem: subsystem, time: time, aligned: true)
-                        messageText(row.text)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: Spacing.hairline) {
-                        rowMetadata(level: level, levelColor: levelColor(row.level), subsystem: subsystem, time: time)
-                        messageText(row.text)
-                    }
+                // A long message wraps within its own column, so every line of it starts under its first word.
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.lg) {
+                    rowMetadata(level: level, levelColor: levelColor(row.level), subsystem: subsystem, time: time)
+                        .fixedSize()
+                    messageText(row.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -473,14 +469,14 @@ private struct OutputDrawerRows: View {
         .accessibilityIdentifier("output-drawer-row-\(row.id)")
     }
 
-    private func rowMetadata(level: String, levelColor: Color, subsystem: String, time: String, aligned: Bool = false) -> some View {
+    private func rowMetadata(level: String, levelColor: Color, subsystem: String, time: String) -> some View {
         HStack(spacing: Spacing.sm) {
             ZStack(alignment: .leading) {
-                if aligned { Text("Warning").hidden() }
+                Text("Warning").hidden()
                 Text(level).foregroundStyle(levelColor)
             }
             ZStack(alignment: .leading) {
-                if aligned { Text("Editor").hidden() }
+                Text("Editor").hidden()
                 Text(subsystem).foregroundStyle(theme.chromeSecondaryFg)
             }
             Text(time)

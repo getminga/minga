@@ -16,6 +16,7 @@ defmodule MingaEditor.ConfigReloadEffect do
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
   alias MingaEditor.Handlers.Notifications
+  alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
 
@@ -83,6 +84,8 @@ defmodule MingaEditor.ConfigReloadEffect do
   Applies user feedback for a completed reload to the current Editor state.
 
   A clean reload means the config loaded. After an error, `config_state` says whether the global config file evaluated: a reload the loader rejected (a restart is required) or one that crashed leaves the last load, and its state, in place.
+
+  A failed reload is logged once at error level, saying whether nothing was applied or the config applied with something left out, and the Messages drawer opens on it without taking keyboard focus. A clean reload does not open it.
   """
   @spec finish(EditorState.t(), reload_result(), config_state()) :: EditorState.t()
   def finish(state, result, config_state \\ :unchanged)
@@ -98,16 +101,32 @@ defmodule MingaEditor.ConfigReloadEffect do
     |> NoticeWorkflow.publish("Config reloaded")
   end
 
+  # A failed reload is one error entry in `*Messages*`, which opens on it without taking the keyboard. A global config
+  # that did not evaluate is that entry already: its notification is logged at error level.
   def finish(state, {:error, message}, config_state) when is_binary(message) do
-    Minga.Log.warning(:config, "Config reload error: #{message}")
-
     state = report_config_state(state, config_state)
 
     case config_state do
-      {:loaded, %LoadFailure{message: ^message}} -> state
-      _ -> NoticeWorkflow.publish(state, "Config reload error: #{message}")
+      {:loaded, %LoadFailure{message: ^message}} -> :ok
+      _other -> Minga.Log.error(:config, failure_entry(message, config_state))
     end
+
+    state
+    |> OutputDrawerWorkflow.open_unfocused(:messages)
+    |> NoticeWorkflow.publish("Config reload failed")
   end
+
+  # Says which outcome the reload had: nothing applied, or the config applied with something left out. A busy extension
+  # is the second outcome; its own text says it kept its previous settings and how to reload it.
+  @spec failure_entry(String.t(), config_state()) :: String.t()
+  defp failure_entry(message, :unchanged),
+    do: "Config reload failed, nothing was applied: #{message}"
+
+  defp failure_entry(message, {:loaded, nil}),
+    do: "Config applied, but not all of it took effect: #{message}"
+
+  defp failure_entry(message, {:loaded, %LoadFailure{}}),
+    do: "Config failed to load: #{message}"
 
   # Says in `*Messages*` which folder project-local configuration came from, or why a folder was refused.
   @spec say_project_config(String.t() | nil) :: :ok

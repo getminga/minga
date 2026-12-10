@@ -3,6 +3,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
 
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
+  alias Minga.Config.LoadFailure
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias MingaEditor.Commands.BufferManagement
@@ -11,7 +12,9 @@ defmodule MingaEditor.ConfigReloadEffectTest do
   alias MingaEditor.Effect.Policy
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
 
   @marker_feature :config_reload_marker
 
@@ -131,6 +134,84 @@ defmodule MingaEditor.ConfigReloadEffectTest do
 
     assert replacement_after == replacement_before
     assert replacement_after.shell_runtime.state.notice.message == nil
+  end
+
+  describe "reload feedback" do
+    test "opens Messages without the keyboard on one error entry that says nothing was applied" do
+      ctx = start_editor("scratch")
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :error], fn ->
+          failed =
+            Call.replace_state(
+              ctx.editor,
+              &ConfigReloadEffect.finish(&1, {:error, "restart Minga first"}, :unchanged)
+            )
+
+          assert drawer_shown(failed) == {true, false, :messages}
+          assert failed.shell_runtime.state.notice.message == "Config reload failed"
+        end)
+
+      assert log =~ "Config reload failed, nothing was applied: restart Minga first"
+    end
+
+    test "says the config applied when the loader evaluated it and an extension did not start" do
+      ctx = start_editor("scratch")
+      message = "Extension :broken did not start: :boom"
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :error], fn ->
+          failed =
+            Call.replace_state(
+              ctx.editor,
+              &ConfigReloadEffect.finish(&1, {:error, message}, {:loaded, nil})
+            )
+
+          assert drawer_shown(failed) == {true, false, :messages}
+        end)
+
+      assert log =~ "Config applied, but not all of it took effect: #{message}"
+      assert length(String.split(log, message)) == 2
+    end
+
+    test "a global config that did not evaluate is one error entry, its notification" do
+      ctx = start_editor("scratch")
+
+      failure =
+        LoadFailure.new("/tmp/config.exs", "Config error in /tmp/config.exs: boom", 3, "boom")
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :error], fn ->
+          failed =
+            Call.replace_state(
+              ctx.editor,
+              &ConfigReloadEffect.finish(&1, {:error, failure.message}, {:loaded, failure})
+            )
+
+          assert drawer_shown(failed) == {true, false, :messages}
+        end)
+
+      assert log =~ "Config failed to load: config.exs:3: boom"
+      refute log =~ "Config error in /tmp/config.exs"
+    end
+
+    test "a successful reload does not open Messages" do
+      ctx = start_editor("scratch")
+      reloaded = Call.replace_state(ctx.editor, &ConfigReloadEffect.finish(&1, :ok))
+
+      assert drawer_shown(reloaded) == {false, false, nil}
+      assert reloaded.shell_runtime.state.notice.message == "Config reloaded"
+    end
+  end
+
+  # Whether output is the drawer on screen, whether it has the keyboard, and its preset.
+  @spec drawer_shown(MingaEditor.State.t()) :: {boolean(), boolean(), atom() | nil}
+  defp drawer_shown(state) do
+    shell = state.shell_runtime.state
+    drawers = ShellState.drawers(shell)
+    preset = if shell.output, do: shell.output.preset
+
+    {Drawers.showing?(drawers, :output), Drawers.focused?(drawers, :output), preset}
   end
 
   # Waits on the Editor's handled messages until it shows `expected`.

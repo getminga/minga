@@ -2082,12 +2082,11 @@ defmodule Minga.Config.LoaderTest do
       end)
 
       assert {:error, msg} = Loader.reload(pid)
-      assert msg =~ "Extension start_all failed"
-      assert msg =~ Atom.to_string(extension_name)
+      assert msg =~ "Extension #{inspect(extension_name)} did not start"
       assert msg =~ "cleanup_failed"
       assert msg =~ "intentional_failure"
       assert msg =~ "cleanup failure"
-      assert Loader.load_error(pid) =~ "Extension start_all failed"
+      assert Loader.load_error(pid) =~ "Extension #{inspect(extension_name)} did not start"
     end
 
     test "reload announces an option the config no longer sets, once, after the reload" do
@@ -2406,7 +2405,7 @@ defmodule Minga.Config.LoaderTest do
       File.write!(config_dir.config_path, config_dir.config.(4))
 
       assert {:rejected, message} = Loader.reload_outcome(loader, :same)
-      assert message =~ "Extension stop_all failed: #{inspect(failing_name)}"
+      assert message =~ "Extension #{inspect(failing_name)} did not stop"
       assert Options.get(test_options_server(), :tab_width) == 2
       assert {:ok, %{status: :running, pid: restarted}} = ExtRegistry.get(other_name)
       refute restarted == other_pid

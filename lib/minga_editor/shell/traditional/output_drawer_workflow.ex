@@ -37,6 +37,24 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflow do
 
   def open(%State{} = state, _preset), do: state
 
+  @doc """
+  Opens output on its latest row for something the user should see, such as a failed config reload, without taking keyboard focus from what the user is typing (`Drawers.offer/2`).
+  """
+  @spec open_unfocused(State.t(), OutputDrawer.preset()) :: State.t()
+  def open_unfocused(
+        %State{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
+        preset
+      ) do
+    state = State.ensure_message_stream(state)
+
+    install(
+      state,
+      ShellState.offer_output(shell, next_offer(), preset, state.render.message_store)
+    )
+  end
+
+  def open_unfocused(%State{} = state, _preset), do: state
+
   @doc "Mints a new offer only when closing this drawer would uncover output."
   @spec offer_on_uncover(ShellState.t(), Drawers.kind()) :: OutputDrawer.offer() | nil
   def offer_on_uncover(%ShellState{} = shell, closing) do
