@@ -437,26 +437,6 @@ fn read_array_u16_inline_object(cursor: &mut Cursor<'_>) -> Result<Vec<InlineObj
     Ok(items)
 }
 
-fn read_array_u16_modeline_segment(cursor: &mut Cursor<'_>) -> Result<Vec<ModelineSegment>, ErrorKind> {
-    let count = match cursor.read_u16() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / 20 {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut items = Vec::new();
-    let mut index = 0;
-    while index < count {
-        match decode_modeline_segment(cursor) {
-            Ok(v) => items.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(items)
-}
-
 fn read_array_u16_output_drawer_row(cursor: &mut Cursor<'_>) -> Result<Vec<OutputDrawerRow>, ErrorKind> {
     let count = match cursor.read_u16() {
         Ok(v) => v as usize,
@@ -3282,27 +3262,6 @@ pub fn decode_gui_status_bar_indent(cursor: &mut Cursor<'_>) -> Result<GuiStatus
     })
 }
 
-/// Decodes one `GuiStatusBarModeline`.
-pub fn decode_gui_status_bar_modeline(cursor: &mut Cursor<'_>) -> Result<GuiStatusBarModeline, ErrorKind> {
-    let f_format = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_left_segments = match read_array_u16_modeline_segment(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_right_segments = match read_array_u16_modeline_segment(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiStatusBarModeline {
-        format: f_format,
-        left_segments: f_left_segments,
-        right_segments: f_right_segments,
-    })
-}
-
 /// Decodes one `GuiStatusBarSelection`.
 pub fn decode_gui_status_bar_selection(cursor: &mut Cursor<'_>) -> Result<GuiStatusBarSelection, ErrorKind> {
     let f_selection_mode = match cursor.read_u8() {
@@ -4194,27 +4153,6 @@ pub fn decode_gui_agent_chat_pending_model_change(cursor: &mut Cursor<'_>) -> Re
     })
 }
 
-/// Decodes one `GuiPickerPreviewHeader`.
-pub fn decode_gui_picker_preview_header(cursor: &mut Cursor<'_>) -> Result<GuiPickerPreviewHeader, ErrorKind> {
-    let f_visible = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_kind = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_title = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiPickerPreviewHeader {
-        visible: f_visible,
-        kind: f_kind,
-        title: f_title,
-    })
-}
-
 /// Decodes one `GuiThemePrefix`.
 pub fn decode_gui_theme_prefix(cursor: &mut Cursor<'_>) -> Result<GuiThemePrefix, ErrorKind> {
     let f_color_count = match cursor.read_u8() {
@@ -4223,6 +4161,17 @@ pub fn decode_gui_theme_prefix(cursor: &mut Cursor<'_>) -> Result<GuiThemePrefix
     };
     Ok(GuiThemePrefix {
         color_count: f_color_count,
+    })
+}
+
+/// Decodes one `GuiPickerPreviewPrefix`.
+pub fn decode_gui_picker_preview_prefix(cursor: &mut Cursor<'_>) -> Result<GuiPickerPreviewPrefix, ErrorKind> {
+    let f_visible = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiPickerPreviewPrefix {
+        visible: f_visible,
     })
 }
 

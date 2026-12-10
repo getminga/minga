@@ -3007,15 +3007,12 @@ fields = [
   { name = "indent_size", type = "u8" },
 ]
 
+# The encoder writes format(u8, currently 3), left_count(u16) and right_count(u16), then the left segments and then the right segments, each a modeline_segment (docs/GUI_PROTOCOL.md, ModelineSegments). A counted_array keeps its count beside its elements, so this layout cannot be described here, and every frontend reads the section by hand.
 [[sections]]
 opcode = "gui_status_bar"
 id = 0x0B
 name = "modeline"
-fields = [
-  { name = "format", type = "u8" },
-  { name = "left_segments", type = "counted_array", count_type = "u16", element = "modeline_segment" },
-  { name = "right_segments", type = "counted_array", count_type = "u16", element = "modeline_segment" },
-]
+layout = "custom"
 
 [[sections]]
 opcode = "gui_status_bar"
@@ -3566,18 +3563,6 @@ fields = [
   { name = "label", type = "string16" },
 ]
 
-# gui_picker_preview (0x7D) sections
-
-[[sections]]
-opcode = "gui_picker_preview"
-id = 0x01
-name = "header"
-fields = [
-  { name = "visible", type = "u8" },
-  { name = "kind", type = "u8" },
-  { name = "title", type = "string16" },
-]
-
 # ── Command field layouts for custom-framed commands ───────────────────────
 #
 # Each [[command_fields]] entry describes the body of one opcode, after its opcode byte and any length prefix. The generator emits a struct and a decoder for it.
@@ -3587,6 +3572,12 @@ fields = [
 opcode = "gui_theme"
 prefix = true
 fields = [{ name = "color_count", type = "u8" }]
+
+[[command_fields]]
+opcode = "gui_picker_preview"
+prefix = true
+# gui_picker_preview is not sectioned: `visible` is the whole hidden command. A visible one continues with line_count(u16), and each line is segment_count(u8) segments of fg(rgb) + flags(u8, bit 0 bold) + text(string16) (docs/GUI_PROTOCOL.md, 0x7D).
+fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
 opcode = "gui_completion"

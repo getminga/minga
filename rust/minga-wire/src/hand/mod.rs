@@ -54,3 +54,5 @@ pub mod window_rows;
 
 #[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod chrome_cut_tests;

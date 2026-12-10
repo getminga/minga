@@ -862,12 +862,6 @@ type GuiStatusBarIndent struct {
 	IndentSize uint8
 }
 
-type GuiStatusBarModeline struct {
-	Format        uint8
-	LeftSegments  []ModelineSegment
-	RightSegments []ModelineSegment
-}
-
 type GuiStatusBarSelection struct {
 	SelectionMode uint8
 	SelectionSize uint32
@@ -1090,14 +1084,12 @@ type GuiAgentChatPendingModelChange struct {
 	Label string
 }
 
-type GuiPickerPreviewHeader struct {
-	Visible uint8
-	Kind    uint8
-	Title   string
-}
-
 type GuiThemeFields struct {
 	ColorCount uint8
+}
+
+type GuiPickerPreviewFields struct {
+	Visible uint8
 }
 
 type GuiCompletionFields struct {
