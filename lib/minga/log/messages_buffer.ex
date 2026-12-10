@@ -17,7 +17,10 @@ defmodule Minga.Log.MessagesBuffer do
   - Archives the successful auto-save notice from the same save event as the
     editor drawer. Manual saves keep their existing log producers.
   - Drains any entries the `Minga.LoggerHandler` ETS pre-subscribe
-    buffer captured before this process was up.
+    buffer captured before this process was up, keeping each entry's
+    own time.
+  - Keeps the newest `@max_lines` archived log events, each with its time, as a structured history.
+    An editor reads it with `history/0` when it subscribes, so its Messages drawer shows what was logged before it started.
   - Trims the buffer to `@max_lines` lines and `@max_bytes` total bytes
     using a single atomic `Buffer.bounded_append/4` call per entry.
 
@@ -51,6 +54,14 @@ defmodule Minga.Log.MessagesBuffer do
   @max_lines 1000
   @max_bytes 512_000
   @max_entry_bytes 8_192
+  @history_timeout 5_000
+
+  @typep state :: %{
+           buffer: pid(),
+           monitor: reference(),
+           history: :queue.queue(LogMessageEvent.t()),
+           history_size: non_neg_integer()
+         }
 
   @doc """
   Returns the pid of the singleton `*Messages*` buffer, or `nil` if the
@@ -74,6 +85,20 @@ defmodule Minga.Log.MessagesBuffer do
   @spec max_entry_bytes() :: pos_integer()
   def max_entry_bytes, do: @max_entry_bytes
 
+  @doc """
+  Returns the archived log events, oldest first, each with the time it was archived under.
+
+  This is a call, not a table read, because the reply comes after the owner has archived every event already in its mailbox.
+  A reader that subscribes to `:log_message` and then calls this gets what was broadcast before it subscribed, except for a narrow window: a broadcaster that looked up subscribers before the reader registered and delivers to this owner after the call arrived.
+  Event `id`s let it recognise a message it receives both ways. Returns `[]` when the owner is not running or does not answer in time.
+  """
+  @spec history() :: [LogMessageEvent.t()]
+  def history do
+    GenServer.call(__MODULE__, :history, @history_timeout)
+  catch
+    :exit, _reason -> []
+  end
+
   @doc false
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -81,7 +106,7 @@ defmodule Minga.Log.MessagesBuffer do
   end
 
   @impl true
-  @spec init(keyword()) :: {:ok, %{buffer: pid(), monitor: reference()}}
+  @spec init(keyword()) :: {:ok, state()}
   def init(_opts) do
     Events.subscribe(:log_message)
     Events.subscribe(:buffer_saved)
@@ -89,26 +114,29 @@ defmodule Minga.Log.MessagesBuffer do
     buffer = start_buffer()
     :persistent_term.put(__MODULE__, buffer)
     monitor = Process.monitor(buffer)
+    state = %{buffer: buffer, monitor: monitor, history: :queue.new(), history_size: 0}
 
-    Enum.each(LoggerHandler.flush_buffer(), fn {text, _level} ->
-      try do
-        append(buffer, text)
-      rescue
-        _ -> :ok
-      end
-    end)
+    state =
+      Enum.reduce(LoggerHandler.flush_buffer(), state, fn event, acc ->
+        try do
+          archive(acc, event)
+        rescue
+          _ -> acc
+        end
+      end)
 
-    {:ok, %{buffer: buffer, monitor: monitor}}
+    {:ok, state}
   end
 
   @impl true
-  @spec handle_info(term(), map()) :: {:noreply, map()} | {:stop, term(), map()}
-  def handle_info(
-        {:minga_event, :log_message, %LogMessageEvent{text: text, occurred_at: occurred_at}},
-        %{buffer: buffer} = state
-      ) do
-    append(buffer, text, occurred_at)
-    {:noreply, state}
+  @spec handle_call(:history, GenServer.from(), state()) ::
+          {:reply, [LogMessageEvent.t()], state()}
+  def handle_call(:history, _from, state), do: {:reply, :queue.to_list(state.history), state}
+
+  @impl true
+  @spec handle_info(term(), state()) :: {:noreply, state()} | {:stop, term(), state()}
+  def handle_info({:minga_event, :log_message, %LogMessageEvent{} = event}, state) do
+    {:noreply, archive(state, event)}
   end
 
   def handle_info(
@@ -125,6 +153,19 @@ defmodule Minga.Log.MessagesBuffer do
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
+
+  # The history and the buffer line share one time.
+  # So a drawer row backfilled from the history shows the clock `*Messages*` shows.
+  @spec archive(state(), LogMessageEvent.t()) :: state()
+  defp archive(%{buffer: buffer, history: history} = state, event) do
+    event = %{event | occurred_at: event.occurred_at || DateTime.utc_now()}
+    append(buffer, event.text, event.occurred_at)
+    history = :queue.in(event, history)
+
+    if state.history_size < @max_lines,
+      do: %{state | history: history, history_size: state.history_size + 1},
+      else: %{state | history: :queue.drop(history)}
+  end
 
   @spec start_buffer() :: pid()
   defp start_buffer do

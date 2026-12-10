@@ -24,14 +24,18 @@ defmodule MingaEditor.UI.Panel.MessageStore do
 
   @type stream_instance :: 1..0xFFFF_FFFF
 
+  @typedoc "Ids of backfilled `:log_message` events whose live broadcast may still be on its way."
+  @type awaited :: %{optional(pos_integer()) => true}
+
   @type t :: %__MODULE__{
           rows: OutputDrawer.rows(),
           sources: %{optional(pos_integer()) => String.t()},
           next_id: pos_integer(),
-          stream_instance: 0 | stream_instance()
+          stream_instance: 0 | stream_instance(),
+          awaited: awaited()
         }
 
-  defstruct rows: :gb_trees.empty(), sources: %{}, next_id: 1, stream_instance: 0
+  defstruct rows: :gb_trees.empty(), sources: %{}, next_id: 1, stream_instance: 0, awaited: %{}
 
   @doc "Creates a message stream with a producer-assigned restart instance."
   @spec new() :: t()
@@ -93,6 +97,22 @@ defmodule MingaEditor.UI.Panel.MessageStore do
 
     IO.iodata_to_binary([prefix, @ellipsis])
   end
+
+  @doc """
+  Remembers backfilled event ids that may also arrive live.
+
+  An editor backfills from the `*Messages*` history after it subscribes to `:log_message`, so a message broadcast in between is in both. `take_awaited/2` then drops its live copy.
+  """
+  @spec await_live(t(), [pos_integer()]) :: t()
+  def await_live(%__MODULE__{} = store, ids),
+    do: %{store | awaited: Enum.reduce(ids, store.awaited, &Map.put(&2, &1, true))}
+
+  @doc "Reports whether a live event was already backfilled, and stops waiting for it."
+  @spec take_awaited(t(), pos_integer() | nil) :: {boolean(), t()}
+  def take_awaited(%__MODULE__{awaited: awaited} = store, id) when is_map_key(awaited, id),
+    do: {true, %{store | awaited: Map.delete(awaited, id)}}
+
+  def take_awaited(%__MODULE__{} = store, _id), do: {false, store}
 
   @doc "Returns the oldest retained row ID (of any level/subsystem), or zero."
   @spec first_retained_id(t()) :: non_neg_integer()
