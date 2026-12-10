@@ -29,26 +29,36 @@ pub fn size(cursor: &mut Cursor<'_>) -> Result<(), ErrorKind> {
     };
     let mut line = 0;
     while line < line_count {
-        let segment_count = match cursor.read_u8() {
-            Ok(v) => v,
+        match size_line(cursor) {
+            Ok(()) => {}
             Err(e) => return Err(e),
-        };
-        let mut segment = 0;
-        while segment < segment_count {
-            match cursor.skip(4) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match cursor.read_u16() {
-                Ok(len) => match cursor.skip(len as usize) {
-                    Ok(()) => {}
-                    Err(e) => return Err(e),
-                },
-                Err(e) => return Err(e),
-            }
-            segment += 1;
         }
         line += 1;
+    }
+    Ok(())
+}
+
+// One line is a u8 segment count, then segments of rgb + flags (4 bytes) and a string16.
+// A helper keeps `return` out of nested loops, which #5399 found Aeneas cannot translate.
+fn size_line(cursor: &mut Cursor<'_>) -> Result<(), ErrorKind> {
+    let segment_count = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut segment = 0;
+    while segment < segment_count {
+        match cursor.skip(4) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match cursor.read_u16() {
+            Ok(len) => match cursor.skip(len as usize) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            },
+            Err(e) => return Err(e),
+        }
+        segment += 1;
     }
     Ok(())
 }

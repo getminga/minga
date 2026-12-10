@@ -110,7 +110,8 @@ impl<'a> Cursor<'a> {
 
     /// A cursor over the next `len` bytes, at the same offsets. It does not move this cursor.
     pub fn window(&self, len: usize) -> Result<Cursor<'a>, ErrorKind> {
-        if len > self.remaining() {
+        // `pos` is public, so a hand decoder could move it past the end; refuse that instead of panicking on the slice.
+        if self.pos > self.bytes.len() || len > self.remaining() {
             return Err(ErrorKind::UnexpectedEnd);
         }
         Ok(Cursor {

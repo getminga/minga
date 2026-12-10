@@ -129,6 +129,18 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
     raise_dupes!(fn_names, "Rust decoder names")
 
     Enum.each(generated_ops(model), &check_fixed_size!(&1, model))
+    Enum.each(generated_ops(model), &check_custom_optional!(&1, model))
+  end
+
+  # A custom-framed body runs to the end of the packet, so an optional trailing field would read the next command.
+  defp check_custom_optional!(op, model) do
+    cf = model.cf_by_opcode[op["name"]]
+
+    if framing(op) == :custom and is_map(cf) and Enum.any?(all_fields(cf), &optional?/1) do
+      Mix.raise(
+        "Rust: #{op["name"]} is custom-framed, so its command_fields cannot have optional fields"
+      )
+    end
   end
 
   defp check_fixed_size!(op, model) do
@@ -884,17 +896,18 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
     end
   end
 
+  # A plain match, not a closure: #5399 keeps closures out of functions the proofs will target.
   defp size_arm(model, op) do
-    call =
+    {call, ok} =
       if MapSet.member?(model.generated, op["name"]),
-        do: "decode::decode_#{op["name"]}(&mut body).map(|_| ())",
-        else: "hand::#{op["name"]}::size(&mut body)"
+        do: {"decode::decode_#{op["name"]}(&mut body)", "Ok(_)"},
+        else: {"hand::#{op["name"]}::size(&mut body)", "Ok(())"}
 
     [
       "        opcodes::#{const_name(op["name"])} => {\n",
       "            let mut body = Cursor {\n                bytes: packet,\n                pos: offset + 1,\n            };\n",
       "            match #{call} {\n",
-      "                Ok(()) => Ok(body.pos),\n",
+      "                #{ok} => Ok(body.pos),\n",
       "                Err(kind) => Err(fail(opcode, body.pos, kind)),\n            }\n        }\n"
     ]
   end

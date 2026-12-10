@@ -172,9 +172,9 @@ fn every_generated_command_in_a_real_session_decodes_whole_and_encodes_to_the_sa
             }
         }
     }
-    // 23 of the 26 generated opcodes are in the corpus today; the rest have golden fixtures or a fixed size the generator checks.
+    // 23 of the 26 generated opcodes are in the corpus today, and none may drop out; the rest have golden fixtures or a fixed size the generator checks.
     assert!(
-        decoded.len() >= 20,
+        decoded.len() >= 23,
         "only {} generated opcodes decoded from the corpus: {decoded:?}",
         decoded.len()
     );

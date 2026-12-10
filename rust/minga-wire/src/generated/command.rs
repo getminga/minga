@@ -1370,8 +1370,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_which_key(&mut body).map(|_| ()) {
-                Ok(()) => Ok(body.pos),
+            match decode::decode_gui_which_key(&mut body) {
+                Ok(_) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1380,8 +1380,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_completion(&mut body).map(|_| ()) {
-                Ok(()) => Ok(body.pos),
+            match decode::decode_gui_completion(&mut body) {
+                Ok(_) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1420,8 +1420,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_minibuffer(&mut body).map(|_| ()) {
-                Ok(()) => Ok(body.pos),
+            match decode::decode_gui_minibuffer(&mut body) {
+                Ok(_) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1430,8 +1430,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_hover_popup(&mut body).map(|_| ()) {
-                Ok(()) => Ok(body.pos),
+            match decode::decode_gui_hover_popup(&mut body) {
+                Ok(_) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1440,8 +1440,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_signature_help(&mut body).map(|_| ()) {
-                Ok(()) => Ok(body.pos),
+            match decode::decode_gui_signature_help(&mut body) {
+                Ok(_) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1450,8 +1450,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_float_popup(&mut body).map(|_| ()) {
-                Ok(()) => Ok(body.pos),
+            match decode::decode_gui_float_popup(&mut body) {
+                Ok(_) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1470,8 +1470,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_git_status(&mut body).map(|_| ()) {
-                Ok(()) => Ok(body.pos),
+            match decode::decode_gui_git_status(&mut body) {
+                Ok(_) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
