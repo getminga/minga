@@ -14,7 +14,7 @@
     body { margin: 24px; }
     h1 { margin: 0 0 6px; font-size: 23px; }
     p { margin: 0 0 18px; color: var(--subtext); }
-    main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+    main { display: grid; grid-template-columns: minmax(0, 1100px); gap: 24px; }
     h2 { margin: 0 0 8px; font-size: 13px; }
     .frame { overflow: hidden; background: var(--base); border: 1px solid var(--surface); border-radius: 6px; }
     .tab, .status { padding: 6px 12px; background: var(--mantle); color: var(--subtext); }
@@ -22,25 +22,28 @@
     pre { margin: 0; padding: 10px 12px; min-height: 74px; line-height: 18px; }
     .drawer { border-top: 1px solid var(--accent); background: var(--base); }
     /* The header is set apart by a subtle fill, not a rule. */
-    .header { display: flex; align-items: center; gap: 8px; padding: 4px 12px; min-height: 28px; background: rgba(198, 208, 245, .045); }
-    .header strong { font-size: 13px; margin-right: 2px; }
-    .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: rgba(198, 208, 245, .08); font-size: 11px; white-space: nowrap; }
-    .pill i { font-style: normal; color: var(--subtext); }
-    .pill kbd { color: var(--accent); font-weight: 600; }
+    /* Measurements from the Chrome_Type proposal: docs/design/anatomy.md, "Output row". */
+    .header { display: flex; align-items: center; gap: 10px; padding: 0 16px; height: 42px; background: rgba(198, 208, 245, .045); }
+    .header strong { font-size: 13px; font-weight: 600; }
+    .pill { display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 11px; border-radius: 12px; background: rgba(198, 208, 245, .08); font-size: 12px; white-space: nowrap; }
+    .pill i { font-style: normal; font-size: 12px; color: var(--subtext); }
+    .pill kbd { font-size: 12px; color: var(--accent); font-weight: 600; }
     .trailing { margin-left: auto; }
     .body { min-height: 82px; padding: 4px 0; display: flex; flex-direction: column; gap: 2px; }
-    /* Each row sits on its own subtle fill; rows are separated by fills, never by rules. */
-    .row { position: relative; display: flex; align-items: baseline; gap: 6px; margin: 0 4px; padding: 6px 12px 6px 8px; border-radius: 4px; background: rgba(198, 208, 245, .035); }
-    .row .icon { width: 12px; text-align: center; color: var(--subtext); }
-    .row .message { flex: 1; font-size: 12px; }
-    .row .meta { display: flex; gap: 6px; align-items: baseline; color: var(--subtext); font-size: 10px; white-space: nowrap; }
-    .row .chip { padding: 1px 4px; border-radius: 4px; background: rgba(198, 208, 245, .08); }
+    /* Each row sits on its own subtle fill; rows are separated by fills and a 2 pt gap, never by rules. */
+    .row { position: relative; background: rgba(198, 208, 245, .035); }
+    .row .line { display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 0 16px; }
+    .row .icon { width: 14px; font-size: 14px; text-align: center; color: var(--subtext); }
+    .row .message { flex: 1; font-size: 13px; }
+    .row .chip { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(198, 208, 245, .08); color: var(--subtext); white-space: nowrap; }
+    .row time { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--subtext); }
     .row.warning { background: rgba(229, 200, 144, .12); box-shadow: inset 3px 0 var(--warning); }
     .row.warning .icon { color: var(--warning); }
     .row.error { background: rgba(231, 130, 132, .12); box-shadow: inset 3px 0 var(--error); }
     .row.error .icon { color: var(--error); }
-    .row.selected::after { content: ""; position: absolute; inset: 0; border-radius: 4px; background: rgba(65, 69, 89, .45); pointer-events: none; }
-    .trace { margin: 4px 0 0; padding: 6px 8px; border-radius: 4px; background: rgba(48, 52, 70, .6); font-size: 11px; line-height: 16px; white-space: pre; color: rgba(198, 208, 245, .85); }
+    /* The selection fill sits over the row's tint and under its content. */
+    .row.error.selected { background: linear-gradient(rgba(65, 69, 89, .45), rgba(65, 69, 89, .45)), rgba(231, 130, 132, .12); }
+    .trace { margin: 0 16px 10px 42px; padding: 8px 12px; border-radius: 6px; background: rgba(48, 52, 70, .6); font-size: 12px; line-height: 18px; white-space: pre; color: rgba(198, 208, 245, .85); }
     .empty { margin: 0; padding: 0 12px; }
     .terminal .drawer { min-height: 128px; background: var(--mantle); }
     .terminal .header, .terminal .filters, .terminal .footer { display: flex; gap: 16px; padding: 0 12px; min-height: 18px; background: none; }
@@ -81,12 +84,12 @@
             <span class="pill" title="Close Messages (q)"><i>×</i>Close <kbd>q</kbd></span>
           </div>
           <div class="body">
-            <div class="row"><span class="icon">ⓘ</span><span class="message">Workspace index is ready.</span><span class="meta"><span class="chip">Editor</span><time>09:41:02</time></span></div>
-            <div class="row"><span class="icon">ⓘ</span><span class="message">Snippet definitions reloaded.</span><span class="meta"><span class="chip">Editor</span><time>09:41:04</time></span></div>
-            <div class="row warning"><span class="icon">⚠</span><span class="message">Could not refresh Git status. Try opening Git status again.</span><span class="meta"><span class="chip">Editor</span><time>09:41:09</time></span></div>
-            <div class="row error selected"><span class="icon">⊗</span><span class="message">elixir-ls failed to start<div class="trace">** (ErlangError) Erlang error: :enoent
+            <div class="row"><div class="line"><span class="icon">ⓘ</span><span class="message">Workspace index is ready.</span><span class="chip">Editor</span><time>09:41:02</time></div></div>
+            <div class="row"><div class="line"><span class="icon">ⓘ</span><span class="message">Snippet definitions reloaded.</span><span class="chip">Editor</span><time>09:41:04</time></div></div>
+            <div class="row warning"><div class="line"><span class="icon">⚠</span><span class="message">Could not refresh Git status. Try opening Git status again.</span><span class="chip">Editor</span><time>09:41:09</time></div></div>
+            <div class="row error selected"><div class="line"><span class="icon">⊗</span><span class="message">elixir-ls failed to start</span><span class="chip">LSP</span><time>09:41:12</time></div><div class="trace">** (ErlangError) Erlang error: :enoent
     (elixir 1.20.5) lib/system.ex:1121: System.cmd/3
-    (minga 0.1.0) lib/minga/lsp/client.ex:212: Minga.LSP.Client.start_server/1</div></span><span class="meta"><span class="chip">LSP</span><time>09:41:12</time></span></div>
+    (minga 0.1.0) lib/minga/lsp/client.ex:212: Minga.LSP.Client.start_server/1</div></div>
           </div>
         </div>
         <div class="status">NORMAL · storyboard.ex</div>
@@ -129,7 +132,7 @@
           </div>
         </div>
       </div>
-      <p style="margin-top:8px">When the header is too narrow, each pill keeps only its icon and key; its tooltip keeps the words.</p>
+      <p style="margin-top:8px">When the header is too narrow, each pill keeps only its icon and key at the same 24 pt height; its tooltip keeps the words.</p>
     </section>
     <section>
       <h2>TUI · Messages · <kbd>SPC b m</kbd></h2>

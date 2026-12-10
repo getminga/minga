@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MingaProtocol
 import SwiftUI
@@ -32,9 +33,8 @@ public struct OutputDrawerView: View {
                     header(presented, compact: false)
                     header(presented, compact: true)
                 }
-                .padding(.horizontal, Spacing.lg)
-                .padding(.vertical, Spacing.xs)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Spacing.xl)
+                .frame(maxWidth: .infinity, minHeight: OutputDrawerMetrics.headerHeight, alignment: .leading)
                 // The header is set apart by a subtle fill, not a rule.
                 .background(theme.editorFg.opacity(OutputDrawerFill.header))
                 .anatomyPart("drawer.header")
@@ -100,7 +100,7 @@ public struct OutputDrawerView: View {
 
     /// Title, then the filters as pills that read in words with their real keys, then following and close.
     private func header(_ presented: OutputDrawerState.Presentation, compact: Bool) -> some View {
-        HStack(spacing: Spacing.md) {
+        HStack(spacing: OutputDrawerMetrics.headerGap) {
             Text(presented.title)
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .lineLimit(1)
@@ -365,104 +365,115 @@ private struct OutputDrawerRows: View {
         let time = String(format: "%02d:%02d:%02d", Int(row.tsSecs / 3600), Int((row.tsSecs / 60) % 60), Int(row.tsSecs % 60))
         let text = OutputDrawerText(row.text)
         let edge = OutputDrawerFill.marksEdge(row.level) || selected
-        return HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-            Button {
-                send(.select(row.id))
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                    Image(systemName: severitySymbol(row.level))
-                        .font(Typography.font(.body, weight: .semibold))
-                        .foregroundStyle(levelColor(row.level))
-                        .frame(width: Spacing.lg)
-                        .accessibilityHidden(true)
-                    // A long message wraps within its own column, so every line of it starts under its first word.
-                    VStack(alignment: .leading, spacing: Spacing.xs) {
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: Spacing.lg) {
+                Button {
+                    send(.select(row.id))
+                } label: {
+                    HStack(alignment: .center, spacing: Spacing.lg) {
+                        Image(systemName: severitySymbol(row.level))
+                            .font(Typography.font(.title, weight: .semibold))
+                            .foregroundStyle(levelColor(row.level))
+                            .frame(width: OutputDrawerMetrics.iconWidth)
+                            .accessibilityHidden(true)
+                        // A long message wraps within its own column, so every line of it starts under its first word.
                         messageText(text.message)
-                        if let trace = text.trace { traceBlock(trace) }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        rowMetadata(subsystem: subsystem, time: time)
+                            .fixedSize()
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    rowMetadata(subsystem: subsystem, time: time)
-                        .fixedSize()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(level), \(text.message), \(subsystem), \(time)")
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            if row.hasSource {
-                Button {
-                    send(.visit(row.id))
-                } label: {
-                    Image(systemName: "arrow.up.right")
-                        .font(Typography.font(.small, weight: .medium))
-                        .foregroundStyle(theme.editorFg)
-                        .padding(Spacing.xs)
-                        .contentShape(Rectangle())
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Open location")
-                .help("Open where this came from (Enter)")
+                .accessibilityLabel("\(level), \(text.message), \(subsystem), \(time)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                if row.hasSource {
+                    Button {
+                        send(.visit(row.id))
+                    } label: {
+                        Image(systemName: "arrow.up.right")
+                            .font(Typography.font(.body, weight: .medium))
+                            .foregroundStyle(theme.editorFg)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open location")
+                    .help("Open where this came from (Enter)")
+                }
+            }
+            .padding(.horizontal, Spacing.xl)
+            .padding(.vertical, Spacing.sm)
+            .frame(minHeight: OutputDrawerMetrics.rowHeight)
+            if let trace = text.trace {
+                // The block starts under the message text: the row inset, the icon column and the gap after it.
+                Button {
+                    send(.select(row.id))
+                } label: {
+                    traceBlock(trace)
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, Spacing.xl + OutputDrawerMetrics.iconWidth + Spacing.lg)
+                .padding(.trailing, Spacing.xl)
+                .padding(.bottom, OutputDrawerMetrics.traceBottom)
             }
         }
-        .padding(.leading, Spacing.md)
-        .padding(.trailing, Spacing.lg)
-        .padding(.vertical, Spacing.sm)
         // Each row sits on its own subtle fill; warnings and errors keep their tint under the selection.
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: Radius.sm).fill(rowFill(row.level))
+                Rectangle().fill(rowFill(row.level))
                 if selected {
-                    RoundedRectangle(cornerRadius: Radius.sm).fill(theme.treeSelectionBg.opacity(OutputDrawerFill.selected))
+                    Rectangle().fill(theme.treeSelectionBg.opacity(OutputDrawerFill.selected))
                 }
             }
         }
         .overlay(alignment: .leading) {
             if edge {
-                UnevenRoundedRectangle(topLeadingRadius: Radius.sm, bottomLeadingRadius: Radius.sm)
+                Rectangle()
                     .fill(levelColor(row.level))
                     .frame(width: TasksDrawerMetrics.selectionEdgeWidth)
                     .allowsHitTesting(false)
             }
         }
-        .padding(.horizontal, Spacing.xs)
         .anatomyPart("listRow")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("output-drawer-row-\(row.id)")
     }
 
     private func rowMetadata(subsystem: String, time: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+        HStack(alignment: .center, spacing: Spacing.lg) {
             Text(subsystem)
-                .padding(.horizontal, Spacing.xs)
-                .padding(.vertical, Spacing.pixel)
+                .font(Typography.font(.small))
+                .padding(.horizontal, OutputDrawerMetrics.chipSide)
+                .padding(.vertical, Spacing.hairline)
                 .background(theme.editorFg.opacity(OutputDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.sm))
             Text(time)
+                .font(Typography.font(.body))
                 .monospacedDigit()
         }
-        .font(Typography.font(.caption, weight: .medium))
         .foregroundStyle(theme.chromeSecondaryFg)
         .lineLimit(1)
     }
 
     private func messageText(_ text: String) -> some View {
         Text(text)
-            .font(Typography.font(.body))
+            .font(Typography.font(.emphasis))
             .foregroundStyle(theme.editorFg)
             .fixedSize(horizontal: false, vertical: true)
-            .anatomyPart("listRow.title", text: text, font: .body)
+            .anatomyPart("listRow.title", text: text, font: .emphasis)
     }
 
     /// A stack trace keeps its own lines and indentation in an inset block under the message.
     private func traceBlock(_ trace: String) -> some View {
         Text(trace)
-            .font(Typography.font(.small, design: .monospaced))
+            .font(Typography.font(.body, design: .monospaced))
+            .lineSpacing(OutputDrawerMetrics.traceLineSpacing)
             .foregroundStyle(theme.editorFg.opacity(OutputDrawerFill.traceText))
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Spacing.md)
-            .padding(.vertical, Spacing.sm)
-            .background(theme.editorBg.opacity(OutputDrawerFill.traceBlock), in: RoundedRectangle(cornerRadius: Radius.sm))
+            .padding(.horizontal, Spacing.lg)
+            .padding(.vertical, Spacing.md)
+            .background(theme.editorBg.opacity(OutputDrawerFill.traceBlock), in: RoundedRectangle(cornerRadius: Radius.md))
             .accessibilityLabel("Stack trace")
             .accessibilityValue(trace)
     }
@@ -521,6 +532,34 @@ enum OutputDrawerFill {
     }
 }
 
+/// The drawer's measurements from the Chrome_Type proposal (docs/design/anatomy.md, "Output row").
+/// Heights are frame metrics with no token; the side insets that fall between two Spacing steps are built from tokens.
+enum OutputDrawerMetrics {
+    /// 42pt: the header band, room for a 24pt pill with 9pt above and below.
+    static let headerHeight: CGFloat = 42
+    /// 10pt between header items, between the `md` and `lg` steps.
+    static let headerGap = Spacing.md + Spacing.hairline
+    /// 24pt: every pill, wide or compact; its 12pt corners (`Radius.xl`) make it fully round.
+    static let pillHeight: CGFloat = 24
+    /// 11pt each side of a pill's contents.
+    static let pillSide = Spacing.lg - Spacing.pixel
+    /// 32pt: the shortest row; a wrapped message grows it.
+    static let rowHeight: CGFloat = 32
+    /// 14pt: the severity icon's column, the `title` step.
+    static let iconWidth = Typography.Step.title.rawValue
+    /// 7pt each side of the source chip's word.
+    static let chipSide = Spacing.md - Spacing.pixel
+    /// 10pt under a stack trace block.
+    static let traceBottom = Spacing.md + Spacing.hairline
+    /// 18pt from one trace line to the next.
+    static let traceLineHeight: CGFloat = 18
+    /// The extra space SwiftUI adds between trace lines to reach `traceLineHeight` from the font's own line height.
+    static let traceLineSpacing: CGFloat = {
+        let font = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+        return max(0, traceLineHeight - (font.ascender - font.descender + font.leading))
+    }()
+}
+
 /// One filter or action in the drawer header: an icon, its words and its real key, with a tooltip.
 private struct OutputDrawerPill: View {
     let label: String
@@ -542,8 +581,9 @@ private struct OutputDrawerPill: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Spacing.xs) {
+            HStack(spacing: Spacing.md) {
                 Image(systemName: symbol)
+                    .font(Typography.font(.body))
                     .foregroundStyle(theme.chromeSecondaryFg)
                     .accessibilityHidden(true)
                 if !compact {
@@ -553,15 +593,15 @@ private struct OutputDrawerPill: View {
                         .foregroundStyle(theme.editorFg)
                 }
                 Text(key)
-                    .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                    .font(Typography.font(.body, weight: .semibold, design: .monospaced))
                     .foregroundStyle(theme.accent)
                     .accessibilityHidden(true)
             }
-            .font(Typography.font(.small))
-            .padding(.horizontal, Spacing.md)
-            .padding(.vertical, Spacing.hairline)
-            .background(theme.editorFg.opacity(OutputDrawerFill.chip), in: Capsule())
-            .contentShape(Capsule())
+            .font(Typography.font(.body))
+            .padding(.horizontal, OutputDrawerMetrics.pillSide)
+            .frame(height: OutputDrawerMetrics.pillHeight)
+            .background(theme.editorFg.opacity(OutputDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.xl))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
         }
         .buttonStyle(.plain)
         .fixedSize()
