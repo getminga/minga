@@ -3,7 +3,7 @@
   Minga
     The scale converts points to cells.
   i System  Session resumed
-    ◐ Thinking…
+    ▾ Thought
     Considering the anatomy table
   ● Read lib/minga.ex
     [Read retained output]  Ctrl+Alt+O reads latest

@@ -95,12 +95,15 @@ func (r *agentTranscriptRenderer) markVisited(slot uint64) {
 	r.work.MessagesVisited++
 }
 
-func (r *agentTranscriptRenderer) messageHeight(m Model, entry *transcriptEntry, width int) int {
+func (r *agentTranscriptRenderer) messageHeight(m Model, transcript *residentTranscript, index int, width int) int {
+	entry := transcript.entry(index)
 	r.markVisited(entry.slot)
-	if entry.heightRevision == entry.revision && entry.heightWidth == width && entry.height > 0 {
+	// A thought stops being live when a message follows it or the turn ends, neither of which revises the thought.
+	live := agentThinkingLive(entry.message, index == transcript.len()-1, m.agentTurnActive())
+	if entry.heightRevision == entry.revision && entry.heightWidth == width && entry.height > 0 && entry.proseLayout.live == live {
 		return entry.height
 	}
-	entry.height, entry.proseLayout = measureAgentMessage(entry.message, r.bodyWidth(m, width))
+	entry.height, entry.proseLayout = measureAgentMessageAt(entry.message, r.bodyWidth(m, width), live)
 	entry.heightWidth = width
 	entry.heightRevision = entry.revision
 	r.work.MessagesMeasured++
@@ -223,12 +226,12 @@ func (r *agentTranscriptRenderer) allFits(m Model, transcript *residentTranscrip
 
 func (r *agentTranscriptRenderer) endPosition(m Model, transcript *residentTranscript, width int) transcriptPosition {
 	last := transcript.len() - 1
-	height := r.messageHeight(m, transcript.entry(last), width)
+	height := r.messageHeight(m, transcript, last, width)
 	return transcriptPosition{index: last, row: height}
 }
 
 func (r *agentTranscriptRenderer) blockHeight(m Model, transcript *residentTranscript, index int, width int) int {
-	height := r.messageHeight(m, transcript.entry(index), width)
+	height := r.messageHeight(m, transcript, index, width)
 	if index < transcript.len()-1 {
 		height += agentTranscriptGapRows(transcript.entry(index).message, transcript.entry(index+1).message)
 	}
@@ -312,7 +315,7 @@ func (r *agentTranscriptRenderer) renderForward(m Model, transcript *residentTra
 	lines := make([]string, 0, limit)
 	for position.index < transcript.len() && len(lines) < limit {
 		entry := transcript.entry(position.index)
-		height := r.messageHeight(m, entry, width)
+		height := r.messageHeight(m, transcript, position.index, width)
 		if position.row < height {
 			count := min(limit-len(lines), height-position.row)
 			if position.row == 0 && r == m.transcriptRenderer {
@@ -465,7 +468,16 @@ func agentMessageAnimated(message protocol.AgentChatMessage) bool {
 	return (message.Kind == agentKindThinking && !message.Collapsed) || ((message.Kind == agentKindTool || message.Kind == agentKindStyledTool) && message.Status == 0)
 }
 
+// measureAgentMessage measures a message that is not a live thought.
 func measureAgentMessage(message protocol.AgentChatMessage, width int) (int, agentProseLayout) {
+	return measureAgentMessageAt(message, width, false)
+}
+
+// measureAgentMessageAt measures a message; live says whether a thought is still being written (agentThinkingLive).
+func measureAgentMessageAt(message protocol.AgentChatMessage, width int, live bool) (int, agentProseLayout) {
+	if message.Kind == agentKindThinking {
+		return 1 + len(agentThinkingBodyRows(message, width, live)), agentProseLayout{live: live}
+	}
 	if message.Kind == agentKindSystem {
 		rows, separate := agentSystemBodyLines(message, width)
 		return len(rows) + boolInt(separate), agentProseLayout{}
@@ -542,12 +554,6 @@ func agentMessageRowCount(message protocol.AgentChatMessage) int {
 		return 1
 	case agentKindAssistant, agentKindStyled, agentKindAssistantMarkdown:
 		return agentAssistantMessageRowCount(message)
-	case agentKindThinking:
-		text := message.Text
-		if text == "" {
-			text = "working through the request"
-		}
-		return 1 + compactTextLineCount(text, agentThinkingBodyLines(message.Collapsed))
 	case agentKindTool, agentKindStyledTool:
 		count := 1 + boolInt(agentToolOffersRetainedOutput(message))
 		if message.Collapsed {
@@ -600,24 +606,6 @@ func cappedRows(length int, limit int) int {
 	return min(length, limit) + boolInt(length > limit)
 }
 
-func compactTextLineCount(text string, limit int) int {
-	text = strings.TrimSpace(text)
-	if text == "" || limit <= 0 {
-		return 0
-	}
-	count := 0
-	for _, raw := range strings.Split(text, "\n") {
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		count++
-		if count == limit {
-			break
-		}
-	}
-	return count
-}
-
 func boolInt(value bool) int {
 	if value {
 		return 1
@@ -631,6 +619,9 @@ func (m Model) renderAgentMessageRows(message protocol.AgentChatMessage, layout 
 	}
 	if layout.plain != nil {
 		return m.renderAgentPlainProseRows(message.Kind, layout.plain, layout.lead, width, start, count)
+	}
+	if layout.live {
+		return sliceRows(m.renderAgentThinkingMessage(message, width, true), start, count)
 	}
 	if !agentMessageHasStyledProse(message) {
 		rows := m.renderAgentMessage(message, width)

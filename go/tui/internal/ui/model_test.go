@@ -1660,22 +1660,47 @@ func TestAgentChatAssistantMixedProseAndInlineCodeOmitsCodeIndicator(t *testing.
 	}
 }
 
-func TestAgentChatThinkingShowsItsNewestLinesWhileOpen(t *testing.T) {
-	model := New(80, 24, nil)
-	msg := protocol.AgentChatMessage{
-		Kind:      agentKindThinking,
-		Text:      "first line\nsecond line\nthird line\nfourth line\nfifth line\nsixth line",
-		Collapsed: false,
+func TestAgentChatLiveThoughtShowsItsNewestLinesAndAnOpenedThoughtShowsAll(t *testing.T) {
+	model := residentModel(t, 0)
+	chat := visibleAgentChat()
+	chat.Status = 1
+	model.chrome[generated.OPGuiAgentChat] = protocol.ChromePayload{AgentChat: chat}
+	text := "first line\nsecond line\nthird line\nfourth line\nfifth line\nsixth line"
+	opened := protocol.AgentChatMessage{ID: 1, Kind: agentKindThinking, Text: text}
+	live := protocol.AgentChatMessage{ID: 2, Kind: agentKindThinking, Text: text}
+	model.transcript.apply(replaceFrame(1, opened, live))
+	model.transcript.pinned = false
+	model.transcript.anchor = transcriptAnchor{slot: model.transcript.entry(0).slot}
+
+	rendered := func() string {
+		t.Helper()
+		got := model.transcriptRenderer.render(model, model.transcript, 30, 80)
+		want := windowTopAnchored(model.agentTranscriptAllLines(testTranscriptMessages(model.transcript), 80), 30, 0)
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("bounded output differs from the full layout:\ngot  %q\nwant %q", ansi.Strip(strings.Join(got, "\n")), ansi.Strip(strings.Join(want, "\n")))
+		}
+		return ansi.Strip(strings.Join(got, "\n"))
 	}
 
-	view := ansi.Strip(strings.Join(model.renderAgentThinkingMessage(msg, 80), "\n"))
-	for _, want := range []string{"Thought", "fourth line", "fifth line", "sixth line"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("open thinking missing %q in %q", want, view)
-		}
+	// The older thought was opened by the user: its whole text under "Thought". The newest one is still being written.
+	view := rendered()
+	openedView, liveView, found := strings.Cut(view, "Thinking…")
+	if !found || strings.Count(view, "Thinking…") != 1 {
+		t.Fatalf("only the newest open thought of a running turn is live: %q", view)
 	}
-	if strings.Contains(view, "third line") {
-		t.Fatalf("open thinking should show only its newest three lines: %q", view)
+	if !strings.Contains(openedView, "▾ Thought") || strings.Count(openedView, "line") != 6 {
+		t.Fatalf("an opened thought that is not live shows its whole text under Thought: %q", openedView)
+	}
+	if strings.Count(liveView, "line") != 3 || strings.Contains(liveView, "third line") || !strings.Contains(liveView, "sixth line") {
+		t.Fatalf("a live thought shows its newest three lines: %q", liveView)
+	}
+
+	// When the turn ends neither thought is live, so both show their whole text, with no "Thinking…".
+	chat.Status = 0
+	model.chrome[generated.OPGuiAgentChat] = protocol.ChromePayload{AgentChat: chat}
+	view = rendered()
+	if strings.Contains(view, "Thinking…") || strings.Count(view, "▾ Thought") != 2 || strings.Count(view, "line") != 12 {
+		t.Fatalf("after the turn both opened thoughts show their whole text: %q", view)
 	}
 }
 
@@ -1687,12 +1712,12 @@ func TestAgentChatThinkingFoldsToOneThoughtRow(t *testing.T) {
 		Collapsed: true,
 	}
 
-	rows := model.renderAgentThinkingMessage(msg, 80)
+	rows := model.renderAgentThinkingMessage(msg, 80, false)
 	view := ansi.Strip(strings.Join(rows, "\n"))
 	if len(rows) != 1 || !strings.Contains(view, "▸ Thought") || strings.Contains(view, "first line") {
 		t.Fatalf("folded thinking should be one Thought row: %q", view)
 	}
-	if got := agentMessageRowCount(msg); got != 1 {
+	if got, _ := measureAgentMessage(msg, 80); got != 1 {
 		t.Fatalf("folded thinking measures %d rows, want 1", got)
 	}
 }

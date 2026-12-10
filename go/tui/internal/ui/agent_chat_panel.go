@@ -99,9 +99,9 @@ const (
 )
 
 const (
-	agentThinkingCollapsedLines = 0
-	agentThinkingExpandedLines  = 3
-	agentToolExpandedLines      = 10
+	// agentThinkingLiveLines is how many of its newest lines a live thought shows.
+	agentThinkingLiveLines = 3
+	agentToolExpandedLines = 10
 )
 
 func (m Model) renderAgentChatPanel(chat protocol.AgentChat) []string {
@@ -616,6 +616,9 @@ func (m Model) agentTranscriptAllLines(messages []protocol.AgentChatMessage, wid
 			body = agentTurnBodyWidth(width)
 		}
 		block := m.renderAgentMessage(msg, body)
+		if live := agentThinkingLive(msg, index == len(messages)-1, m.agentTurnActive()); live {
+			block = m.renderAgentThinkingMessage(msg, body, live)
+		}
 		if len(block) == 0 {
 			continue
 		}
@@ -640,7 +643,7 @@ func (m Model) renderAgentMessage(msg protocol.AgentChatMessage, width int) []st
 	case agentKindAssistant, agentKindStyled, agentKindAssistantMarkdown:
 		return m.renderAgentAssistantMessage(msg, width)
 	case agentKindThinking:
-		return m.renderAgentThinkingMessage(msg, width)
+		return m.renderAgentThinkingMessage(msg, width, false)
 	case agentKindTool, agentKindStyledTool:
 		return m.renderAgentToolMessage(msg, width)
 	case agentKindApprovalTool:
@@ -816,16 +819,20 @@ func agentStyledLineIsAllCode(line protocol.AgentStyledLine) bool {
 	return hasCodeRun
 }
 
-// renderAgentThinkingMessage draws live thinking as "Thinking…" over its newest lines. When the answer starts the BEAM
-// folds it to one "▸ Thought" row, which the user can open again.
-func (m Model) renderAgentThinkingMessage(msg protocol.AgentChatMessage, width int) []string {
-	p := m.palette()
-	text := msg.Text
-	if text == "" {
-		text = "working through the request"
-	}
+// agentThinkingLive reports whether a thought is still being written: it is open, it is the newest message, and a turn is running. The macOS conversation uses the same rule (AgentChatView's thinking row).
+func agentThinkingLive(msg protocol.AgentChatMessage, newest bool, turnActive bool) bool {
+	return msg.Kind == agentKindThinking && !msg.Collapsed && newest && turnActive
+}
+
+// agentTurnActive reports whether the visible conversation is running a turn.
+func (m Model) agentTurnActive() bool {
 	chat, _ := m.agentChat()
-	live := !msg.Collapsed && agentHasActiveTurn(chat.Status)
+	return agentHasActiveTurn(chat.Status)
+}
+
+// renderAgentThinkingMessage draws a live thought as "Thinking…" over its newest lines. When the answer starts the BEAM folds it to one "▸ Thought" row, and a thought the user opens again shows its whole text under "▾ Thought".
+func (m Model) renderAgentThinkingMessage(msg protocol.AgentChatMessage, width int, live bool) []string {
+	p := m.palette()
 	marker, label := "▾", " Thought"
 	switch {
 	case msg.Collapsed:
@@ -844,19 +851,33 @@ func (m Model) renderAgentThinkingMessage(msg protocol.AgentChatMessage, width i
 	bodyStyle := lipgloss.NewStyle().Foreground(p.Muted()).Background(p.AgentPanel())
 	header := rail + markerStyle.Render(marker) + labelStyle.Render(label)
 	lines := []string{lipgloss.NewStyle().Background(p.AgentPanel()).Width(width).Render(fitStyled(header, width))}
-	bodyLines := agentThinkingBodyLines(msg.Collapsed)
-	for _, bodyLine := range lastCompactTextLines(text, max(width-8, 8), bodyLines) {
-		line := rail + bodyStyle.Render(firstCompactLine(bodyLine, agentTranscriptTextWidth(width, rail)))
+	for _, bodyLine := range agentThinkingBodyRows(msg, width, live) {
+		line := rail + bodyStyle.Render(bodyLine)
 		lines = append(lines, lipgloss.NewStyle().Background(p.AgentPanel()).Width(width).Render(fitStyled(line, width)))
 	}
 	return lines
 }
 
-func agentThinkingBodyLines(collapsed bool) int {
-	if collapsed {
-		return agentThinkingCollapsedLines
+// agentThinkingBodyRows are the text rows under a thought's header: none when folded, the newest lines while live, and the whole text, wrapped, when the user opens a finished thought.
+func agentThinkingBodyRows(msg protocol.AgentChatMessage, width int, live bool) []string {
+	if msg.Collapsed {
+		return nil
 	}
-	return agentThinkingExpandedLines
+	text := msg.Text
+	if text == "" {
+		text = "working through the request"
+	}
+	textWidth := agentTranscriptTextWidth(width, agentProseRail)
+	if live {
+		return lastCompactTextLines(text, textWidth, agentThinkingLiveLines)
+	}
+	var rows []string
+	for _, raw := range strings.Split(strings.TrimSpace(text), "\n") {
+		if raw = strings.Join(strings.Fields(raw), " "); raw != "" {
+			rows = append(rows, agentWrappedText(raw, textWidth)...)
+		}
+	}
+	return rows
 }
 
 // renderAgentToolMessage draws a tool call as one calm line: the state's glyph in

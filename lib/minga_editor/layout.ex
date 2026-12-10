@@ -45,7 +45,7 @@ defmodule MingaEditor.Layout do
   - `total` — the full window rect (from WindowTree.layout)
   - `content` — the text area within the window
   - `sidebar` — optional info panel (agent chat dashboard)
-  - `file_label` — the reserved top row, present only in labelled buffer panes
+  - `file_label` — the reserved top row, present in each file or conversation pane when two or more such panes are visible
   """
   @type window_layout :: %{
           optional(:file_label) => rect(),
