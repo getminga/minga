@@ -237,11 +237,13 @@ defmodule MingaEditor.Agent.SlashCommand do
   def model_completion_candidates(input, entries, session) do
     prefix = model_argument_prefix(input)
 
+    selections = Enum.map(entries, &elem(&1, 1))
+
     model_completion_candidates(input, entries) ++
       (session
        |> ProviderChoices.list()
        |> filter_provider_choices(prefix)
-       |> Enum.map(&provider_completion_candidate/1))
+       |> Enum.map(&provider_completion_candidate(&1, selections)))
   end
 
   @spec known_command_name?(String.t()) :: boolean()
@@ -378,8 +380,9 @@ defmodule MingaEditor.Agent.SlashCommand do
   end
 
   # An unavailable provider stays listed with the reason it gave, so the user knows what to fix.
-  @spec provider_completion_candidate(ProviderChoices.Choice.t()) :: completion_candidate()
-  defp provider_completion_candidate(%ProviderChoices.Choice{} = choice) do
+  @spec provider_completion_candidate(ProviderChoices.Choice.t(), [ModelSelection.t()]) ::
+          completion_candidate()
+  defp provider_completion_candidate(%ProviderChoices.Choice{} = choice, selections) do
     label =
       case choice.model_id do
         nil -> "#{choice.label} · agent provider"
@@ -388,7 +391,7 @@ defmodule MingaEditor.Agent.SlashCommand do
 
     %{
       label: label,
-      insert: "model #{ProviderChoices.argument(choice)}",
+      insert: "model #{ProviderChoices.completion_argument(choice, selections)}",
       description: provider_completion_description(choice)
     }
   end
@@ -609,10 +612,14 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp do_model(state, model) do
     model = String.trim(model)
 
-    # The `/model ` list inserts an extension provider as `agent:<id>`; switch to it as the chooser does.
+    # An extension provider is named `id` or `id:model`, or `agent:...` where a catalog model has that name.
     case ProviderChoices.find(Conversations.session(state), model) do
-      {:ok, choice} ->
+      {:explicit, choice} ->
         {:ok, ConnectionAction.schedule_current(state, ProviderChoices.intent(choice))}
+
+      {:plain, choice} ->
+        intent = {:catalog_or_provider, model, ProviderChoices.intent(choice)}
+        {:ok, ConnectionAction.schedule_current(state, intent)}
 
       :unlisted ->
         {:ok,

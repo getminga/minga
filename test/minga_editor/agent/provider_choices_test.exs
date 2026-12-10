@@ -12,6 +12,7 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
   alias MingaAgent.Test.ModelPickerSession
   alias MingaEditor.Agent.ConnectionAction
+  alias MingaEditor.Agent.ProviderChoices
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Effect.Outcome
@@ -24,6 +25,35 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
   alias MingaEditor.UI.Theme
   alias MingaEditor.Viewport
   alias MingaEditor.VimState
+  alias MingaAgent.ModelCandidate
+  alias MingaAgent.Test.ModelSelectionFixture
+
+  # A Session that lists `models` and accepts every model or provider change, telling its owner which.
+  defmodule RecordingSession do
+    use GenServer
+
+    def start_link({owner, models}), do: GenServer.start_link(__MODULE__, {owner, models})
+
+    @impl GenServer
+    def init(state), do: {:ok, state}
+
+    @impl GenServer
+    def handle_call(:get_available_models, _from, {_owner, models} = state),
+      do: {:reply, {:ok, models}, state}
+
+    def handle_call(:inference_route_context, _from, state),
+      do: {:reply, {:error, :unsupported}, state}
+
+    def handle_call({:set_model_for_target, _target, model}, _from, {owner, _} = state) do
+      send(owner, {:session_changed, {:model, model}})
+      {:reply, :ok, state}
+    end
+
+    def handle_call({:set_provider_for_target, _target, id, opts}, _from, {owner, _} = state) do
+      send(owner, {:session_changed, {:provider, id, Keyword.get(opts, :model)}})
+      {:reply, :ok, state}
+    end
+  end
 
   describe "the /model chooser" do
     test "lists registered external providers with their readiness and active state" do
@@ -96,7 +126,7 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
 
   describe "the /model list" do
     test "offers an unavailable provider with its reason, filters it by name, and Enter switches to it" do
-      session = start_supervised!({ModelPickerSession, []})
+      session = start_supervised!({RecordingSession, {self(), []}})
       {id, reporter} = register_provider("Antigravity")
       {other, _reporter} = register_provider("Elsewhere")
 
@@ -111,26 +141,29 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
       {state, scheduler} = composer(connection(session))
       state = state |> type("/model ") |> land_lookup(scheduler)
 
-      assert "model agent:#{id}" in completion(state).candidates
-      assert "model agent:#{other}" in completion(state).candidates
+      assert "model #{id}" in completion(state).candidates
+      assert "model #{other}" in completion(state).candidates
 
       state = type(state, "antigr")
-      assert completion(state).candidates == ["model agent:#{id}"]
+      assert completion(state).candidates == ["model #{id}"]
 
       assert completion(state).slash_candidates == [
                {"Antigravity · agent provider", "Unavailable: Install the agy command-line tool."}
              ]
 
       # The plain completion query offers the same entry.
-      assert [%{insert: "model agent:" <> ^id}] =
+      expected = "model #{id}"
+
+      assert [%{insert: ^expected}] =
                SlashCommand.completion_candidates(state, "model antigr")
 
       {:handled, _state} = walk_surface_handlers(state, 13, 0)
-      assert switched_to(scheduler) == {:provider, id}
+      assert switched_to(scheduler) == {:catalog_or_provider, id, {:provider, id}}
+      assert_receive {:session_changed, {:provider, ^id, nil}}
     end
 
     test "offers each model a provider reports and switches to the chosen one" do
-      session = start_supervised!({ModelPickerSession, []})
+      session = start_supervised!({RecordingSession, {self(), []}})
       {id, reporter} = register_provider("Antigravity")
       :ok = ProviderRegistry.report_status(reporter, {:ready, "user@example.com"})
 
@@ -144,8 +177,8 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
       state = state |> type("/model gemini") |> land_lookup(scheduler)
 
       assert completion(state).candidates == [
-               "model agent:#{id}/gemini-3-pro",
-               "model agent:#{id}/gemini-3-flash"
+               "model #{id}:gemini-3-pro",
+               "model #{id}:gemini-3-flash"
              ]
 
       assert completion(state).slash_candidates == [
@@ -159,7 +192,11 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
       state = Enum.reduce(1..6, state, fn _, state -> backspace(state) end)
       {:handled, state} = walk_surface_handlers(state, 57_353, 0)
       {:handled, _state} = walk_surface_handlers(state, 13, 0)
-      assert switched_to(scheduler) == {:provider_model, id, "gemini-3-flash"}
+
+      assert {:catalog_or_provider, _argument, {:provider_model, ^id, "gemini-3-flash"}} =
+               switched_to(scheduler)
+
+      assert_receive {:session_changed, {:provider, ^id, "gemini-3-flash"}}
     end
 
     test "shows a provider's new status while the list is open" do
@@ -185,6 +222,100 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
                )
 
       assert [{_label, "Ready: user@example.com"}] = completion(state).slash_candidates
+    end
+
+    test "the same model from the catalog and from an extension stays apart by its provider prefix" do
+      claude =
+        ModelSelectionFixture.selection(
+          request_provider: :anthropic,
+          model_id: "claude-sonnet-4-5",
+          display_name: "Claude Sonnet 4.5"
+        )
+
+      catalog = %ModelCandidate{selection: claude, current: false, favorite: false}
+      session = start_supervised!({RecordingSession, {self(), [catalog]}})
+      {id, reporter} = register_provider("Antigravity")
+      :ok = ProviderRegistry.report_status(reporter, {:ready, "user@example.com"})
+
+      :ok =
+        ProviderRegistry.report_models(reporter, [
+          %{id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5"}
+        ])
+
+      {state, scheduler} = composer(connection(session))
+      state = state |> type("/model claude-sonnet") |> land_lookup(scheduler)
+
+      catalog_id = MingaAgent.ModelSelection.id(claude)
+
+      assert completion(state).candidates == [
+               "model #{catalog_id}",
+               "model #{id}:claude-sonnet-4-5"
+             ]
+
+      assert [{catalog_label, _}, {"Claude Sonnet 4.5 · Antigravity", _}] =
+               completion(state).slash_candidates
+
+      assert catalog_label =~ "Claude Sonnet 4.5 · anthropic"
+
+      {{:model, "anthropic:claude-sonnet-4-5"}, state} =
+        run_model(state, scheduler, "/model anthropic:claude-sonnet-4-5")
+
+      assert_receive {:session_changed, {:model, "anthropic:claude-sonnet-4-5"}}
+
+      {_intent, _state} = run_model(state, scheduler, "/model #{id}:claude-sonnet-4-5")
+      assert_receive {:session_changed, {:provider, ^id, "claude-sonnet-4-5"}}
+    end
+
+    test "a catalog model with the same name wins, and the list names the provider explicitly" do
+      gpt = ModelSelectionFixture.selection(model_id: "gpt-4o", display_name: "GPT-4o")
+      catalog = %ModelCandidate{selection: gpt, current: false, favorite: false}
+      session = start_supervised!({RecordingSession, {self(), [catalog]}})
+      {id, reporter} = register_provider("Shadow")
+      :ok = ProviderRegistry.report_models(reporter, [%{id: "gpt-4o", name: "GPT-4o"}])
+
+      # The provider id is random, so give the catalog route the same provider name.
+      shadowing = "#{id}:gpt-4o"
+
+      {state, scheduler} = composer(connection(session))
+      state = state |> type("/model gpt-4o") |> land_lookup(scheduler)
+      assert "model #{shadowing}" in completion(state).candidates
+
+      # A catalog route answering to `<id>:gpt-4o` makes the plain form ambiguous.
+      shadow = ModelSelectionFixture.selection(model_id: "gpt-4o", model_provider: id)
+      assert ProviderChoices.catalog_match?(shadowing, [shadow])
+      choice = Enum.find(ProviderChoices.list(session), &(&1.provider_id == id))
+      assert ProviderChoices.completion_argument(choice, [shadow]) == "agent:" <> shadowing
+
+      # Bare `gpt-4o` is the catalog model, whatever extensions register.
+      {{:model, "gpt-4o"}, state} = run_model(state, scheduler, "/model gpt-4o")
+      assert_receive {:session_changed, {:model, "gpt-4o"}}
+
+      # The explicit form always reaches the provider.
+      assert {{:provider_model, ^id, "gpt-4o"}, _state} =
+               run_model(state, scheduler, "/model agent:#{shadowing}")
+
+      assert_receive {:session_changed, {:provider, ^id, "gpt-4o"}}
+    end
+
+    test "a plain provider argument submitted before the catalog loads is decided once it can be read" do
+      gpt = ModelSelectionFixture.selection(model_id: "gpt-4o", display_name: "GPT-4o")
+      catalog = %ModelCandidate{selection: gpt, current: false, favorite: false}
+      session = start_supervised!({RecordingSession, {self(), [catalog]}})
+      {id, _reporter} = register_provider("Antigravity")
+      {state, scheduler} = composer(connection(session))
+
+      {:ok, _state} = SlashCommand.execute(state, "/model #{id}")
+      assert {:catalog_or_provider, ^id, {:provider, ^id}} = switched_to(scheduler)
+      assert_receive {:session_changed, {:provider, ^id, nil}}
+    end
+
+    test "a typed argument that names neither a provider nor a listed model goes to the catalog as before" do
+      session = start_supervised!({RecordingSession, {self(), []}})
+      _registered = register_provider("Antigravity")
+      {state, scheduler} = composer(connection(session))
+
+      {:ok, _state} = SlashCommand.execute(state, "/model openai:gpt-5")
+      assert {:model, "openai:gpt-5"} = switched_to(scheduler)
     end
 
     test "a typed provider argument that is no longer listed says so instead of searching the catalog" do
@@ -276,6 +407,20 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
   end
 
   # The connection change the Session was asked for, once it applied.
+  # Runs a `/model` command and hands its result back to the Editor, which frees the connection.
+  defp run_model(state, scheduler, command) do
+    {:ok, state} = SlashCommand.execute(state, command)
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{
+                      request: %{effect: %ConnectionAction{intent: intent}},
+                      value: {:completed, :applied}
+                    } = outcome}
+
+    {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
+    {intent, state}
+  end
+
   defp switched_to(scheduler) do
     assert_receive {:effect_result, ^scheduler,
                     %Outcome{
