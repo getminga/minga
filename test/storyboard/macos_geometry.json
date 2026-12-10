@@ -28,7 +28,7 @@
         },
         "agent_chat+edit_timeline": {
           "cols": 183,
-          "rows": 44,
+          "rows": 43,
           "prompt": {"cols": 86, "rows": 8}
         },
         "agent_chat+subagent_peek": {
@@ -54,11 +54,11 @@
           "rows": 45
         },
         "review_confirm": {
-          "rows": 42
+          "rows": 41
         },
         "review_confirm+task_review": {
           "cols": 183,
-          "rows": 42
+          "rows": 41
         },
         "tasks_drawer": {
           "rows": 32
@@ -78,7 +78,7 @@
           "prompt": {"cols": 86, "rows": 8}
         },
         "output_drawer": {
-          "rows": 36
+          "rows": 35
         },
         "tasks_drawer+minibuffer:2": {
           "rows": 28
@@ -92,18 +92,18 @@
       "width": 480,
       "height": 800,
       "cols": 58,
-      "rows": 40,
+      "rows": 39,
       "chrome_grid": {
         "task_review": {
           "cols": 61,
-          "rows": 40
+          "rows": 39
         },
         "review_confirm": {
-          "rows": 36
+          "rows": 35
         },
         "review_confirm+task_review": {
           "cols": 61,
-          "rows": 36
+          "rows": 35
         }
       }
     }
