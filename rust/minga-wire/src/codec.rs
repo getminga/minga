@@ -1,5 +1,6 @@
 //! The byte primitives every decoder and encoder in this crate is built from.
 //!
+// Throwaway comment for the Rust-only CI demonstration on #5463.
 //! `Cursor`, `read_u8`, `read_u32` and `write_u32` are copied from the proof trial (`rust/proofs/aeneas/trial/src/codec.rs`) without changing their shape, so the lemmas proved there carry over. The other widths are built the same way, one `read_u8` or `push` per byte, so one lemma per primitive covers every generated message. Keep this file inside the provable subset recorded on #5399: no `unsafe`, no interior mutability, plain `while` loops with an index, and `match` on error paths in place of `?`.
 
 /// Why a primitive, a decoder or a framing check refused its input.
