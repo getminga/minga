@@ -99,32 +99,69 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       assert MingaEditor.Agent.PromptBuffer.input_text(new_state.workspace.agent_ui.panel) =~ "y"
     end
 
-    # The card's hint (`Minga.Keymap.Scope.Agent.approval_key_hint/1`) promises these keys reach its own.
-    test "the card's hint leaves the composer: esc esc from Insert, esc from Normal", %{
+    # The card's hint (`Minga.Keymap.Scope.Agent.approval_key_hint/1`) promises these keys reach its own,
+    # including the leading esc an open @-mention popup takes first, in both editing models.
+    test "the card's hint leaves the composer, with an esc for an open completion popup", %{
       state: state
     } do
-      state =
-        MingaEditor.Shell.Traditional.Workflow.install_agent_panel(
-          state,
-          %{state.workspace.agent_ui.panel | input_focused: true, visible: true}
+      options = start_supervised!({Minga.Config.Options, name: nil})
+
+      popup =
+        MingaEditor.Agent.MentionCompletion.new(
+          ["lib/test.ex"],
+          %MingaEditor.Agent.MentionRanking.Signals{open: ["lib/test.ex"]},
+          0,
+          0
         )
 
-      for mode <- [:insert, :normal] do
-        focused = %{
+      for {model, mode, popup, focus} <- [
+            {:vim, :insert, nil, :insert},
+            {:vim, :normal, nil, :normal},
+            {:vim, :insert, popup, :insert},
+            {:vim, :normal, popup, :normal},
+            {:cua, nil, nil, :cua},
+            {:cua, nil, popup, :cua}
+          ] do
+        focused =
           state
-          | workspace: %{state.workspace | editing: %{state.workspace.editing | mode: mode}}
-        }
+          |> MingaEditor.Shell.Traditional.Workflow.install_agent_panel(%{
+            state.workspace.agent_ui.panel
+            | input_focused: true,
+              visible: true,
+              mention_completion: popup
+          })
+          # The CUA composer keeps the editor's own mode; only Vim rows set one.
+          |> then(fn s ->
+            if mode,
+              do: %{s | workspace: %{s.workspace | editing: %{s.workspace.editing | mode: mode}}},
+              else: s
+          end)
+          |> then(fn s ->
+            if model == :cua,
+              do: %{
+                s
+                | interaction:
+                    MingaEditor.State.Interaction.new(
+                      editing_model: :cua,
+                      options_server: options
+                    )
+              },
+              else: s
+          end)
 
-        {escs, _action} = Minga.Keymap.Scope.Agent.approval_key_hint(mode)
+        {escs, _action} =
+          Minga.Keymap.Scope.Agent.approval_key_hint(focus, if(popup, do: 1, else: 0))
+
         presses = for "esc" <- String.split(escs), do: {27, 0}
         {last, before} = List.pop_at(presses, -1)
+        label = "#{model} #{mode} popup=#{popup != nil}"
 
         still_focused = walk_keys(focused, before)
-        assert still_focused.workspace.agent_ui.panel.input_focused, "#{mode}"
+        assert still_focused.workspace.agent_ui.panel.input_focused, label
+        assert {:passthrough, _} = MingaEditor.Input.ToolApproval.handle_key(still_focused, ?y, 0)
 
         left = walk_keys(still_focused, [last])
-        refute left.workspace.agent_ui.panel.input_focused, "#{mode}"
-
+        refute left.workspace.agent_ui.panel.input_focused, label
         assert {:handled, _answered} = MingaEditor.Input.ToolApproval.handle_key(left, ?y, 0)
       end
     end

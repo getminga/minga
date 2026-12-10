@@ -1146,6 +1146,45 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       end
     end
 
+    test "a completion popup or an overlay above the composer takes an esc of its own first",
+         %{session: session, agent: agent, panel: panel} do
+      popup =
+        MingaEditor.Agent.MentionCompletion.new(
+          ["lib/a.ex"],
+          %MingaEditor.Agent.MentionRanking.Signals{open: ["lib/a.ex"]},
+          0,
+          0
+        )
+
+      focused = context(session, %{panel | input_focused: true}, agent: agent)
+      picker = %{focused.intent.frame.focus_owner | responder: :picker_query, surface: :picker}
+
+      for {editing_model, mode, popup, owner, keys} <- [
+            {:vim, :insert, popup, nil, "esc esc esc"},
+            {:vim, :normal, popup, nil, "esc esc"},
+            {:cua, :insert, popup, nil, "esc esc"},
+            {:vim, :insert, nil, picker, "esc esc esc"},
+            {:vim, :insert, popup, picker, "esc esc esc esc"},
+            {:cua, :insert, nil, picker, "esc esc"}
+          ] do
+        intent =
+          focused.intent
+          |> put_in([Access.key!(:frame), Access.key!(:editing_model)], editing_model)
+          |> put_in([Access.key!(:workspace), Access.key!(:editing), Access.key!(:mode)], mode)
+          |> put_in(
+            [Access.key!(:workspace), Access.key!(:agent_ui), Access.key!(:panel)],
+            %{intent_panel(focused.intent) | mention_completion: popup}
+          )
+          |> then(fn intent ->
+            if owner, do: put_in(intent.frame.focus_owner, owner), else: intent
+          end)
+
+        assert [{_, {:approval_tool_call, %ApprovalView{key_hint: {^keys, _action}}}} | _] =
+                 seeded_messages(intent, panel.transcript),
+               "#{editing_model} #{mode} popup=#{popup != nil} overlay=#{owner != nil}"
+      end
+    end
+
     test "moving focus re-derives the card without a transcript change",
          %{session: session, agent: agent, panel: panel} do
       ctx = context(session, %{panel | input_focused: true}, agent: agent)
@@ -1408,6 +1447,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     {:ok, root} = AgentChatBuilder.admit(nil, TranscriptUpdate.seed(projection, 0), intent)
     Intent.with_agent_transcript(intent, root)
   end
+
+  defp intent_panel(intent), do: intent.workspace.agent_ui.panel
 
   defp seeded_messages(intent, projection) do
     {:ok, root} = AgentChatBuilder.admit(nil, TranscriptUpdate.seed(projection, 0), intent)

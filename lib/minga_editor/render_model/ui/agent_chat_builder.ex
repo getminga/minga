@@ -325,15 +325,42 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp approval_target(nil, _key_hint), do: nil
 
   # The card's keys answer exactly when `MingaEditor.Input.ToolApproval` takes them: while the
-  # composer is not focused. While it is, the card says how to leave it instead.
+  # composer is not focused. While it is, the card says how to leave it instead, counting an open
+  # completion popup and an overlay that holds the keys above it, since each takes an esc first.
   @spec approval_key_hint(Intent.t(), Panel.t()) :: {String.t(), String.t()} | nil
-  defp approval_key_hint(%Intent{} = intent, %Panel{input_focused: true}) do
+  defp approval_key_hint(%Intent{} = intent, %Panel{input_focused: true} = panel) do
+    closers =
+      Enum.count(
+        [panel.mention_completion != nil, overlay_over_composer?(intent.frame.focus_owner)],
+        & &1
+      )
+
     AgentScope.approval_key_hint(
-      composer_focus(intent.frame.editing_model, intent.workspace.editing.mode)
+      composer_focus(intent.frame.editing_model, intent.workspace.editing.mode),
+      closers
     )
   end
 
   defp approval_key_hint(%Intent{}, %Panel{}), do: nil
+
+  # An overlay that holds the keys above the composer and closes on esc, keeping the composer
+  # focused (`MingaEditor.FocusOwner`). Another surface, such as a file pane, is not above it.
+  @overlay_surfaces [
+    :prompt,
+    :conflict,
+    :act_menu,
+    :inline_edit,
+    :inline_ask,
+    :picker,
+    :completion,
+    :command_completion,
+    :search,
+    :hover_popup
+  ]
+
+  @spec overlay_over_composer?(term()) :: boolean()
+  defp overlay_over_composer?(%{surface: surface}), do: surface in @overlay_surfaces
+  defp overlay_over_composer?(_focus_owner), do: false
 
   # Without a presentation or a Session there is no transcript, so no footer.
   @spec resident_footer(TranscriptUpdate.identity(), pid() | nil) :: [AgentChat.message()]
