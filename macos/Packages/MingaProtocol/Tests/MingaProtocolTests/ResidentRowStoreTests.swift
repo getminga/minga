@@ -667,6 +667,42 @@ struct ResidentRowStoreTests {
         #expect(committed.annotations(at: 4).map(\.text) == ["hint"])
     }
 
+    @Test("a splice moves only the diagnostics that reach it", arguments: [(0, 1), (1, 0), (1, 2)])
+    func residentSemanticSpliceLeavesEarlierDiagnostics(deleted: Int, inserted: Int) throws {
+        let originalRows = rows(0..<6)
+        let original = try semanticContent(rows: originalRows)
+        let keyframe = GUIResidentSemanticsUpdate(
+            version: 1, mode: 0, windowId: 7, contentEpoch: 9, baseRevision: 0, revision: 1, targetRowRevision: 1,
+            rowCount: 6, firstRowId: 1, lastRowId: 6, cursor: GUIResidentCursor(eligible: true, row: 0, col: 0), cursorline: nil, selection: nil,
+            tabWidth: 2, activeGuideCol: 0, guideCols: [], rowSplices: [],
+            guideReplacements: [GUIResidentGuideReplacement(start: 0, end: 6, runs: [GUIResidentGuideRun(start: 0, end: 6, level: 0)])],
+            diagnostics: .replace([
+                GUIResidentDiagnostic(startRow: 1, startCol: 0, endRow: 1, endCol: 4, severity: .warning),
+                GUIResidentDiagnostic(startRow: 1, startCol: 0, endRow: 4, endCol: 2, severity: .error)
+            ]),
+            annotations: .replace([])
+        )
+        let committed = try ResidentSemanticStore().applying(keyframe, content: original)
+        var changedRows = originalRows
+        changedRows.replaceSubrange(2..<(2 + deleted), with: (0..<inserted).map { row(UInt64(90 + $0), bufferLine: 2) })
+        let changed = try semanticContent(rows: changedRows)
+        let rowCount = 6 - deleted + inserted
+        let delta = GUIResidentSemanticsUpdate(
+            version: 1, mode: 1, windowId: 7, contentEpoch: 9, baseRevision: 1, revision: 2, targetRowRevision: 2,
+            rowCount: UInt32(rowCount), firstRowId: 1, lastRowId: 6, cursor: GUIResidentCursor(eligible: true, row: 0, col: 0),
+            cursorline: nil, selection: nil, tabWidth: 2, activeGuideCol: 0, guideCols: [],
+            rowSplices: [GUIResidentRowSplice(start: 2, deleteCount: UInt32(deleted), insertCount: UInt32(inserted))],
+            guideReplacements: inserted == 0 ? [] : [GUIResidentGuideReplacement(
+                start: 2, end: UInt32(2 + inserted), runs: [GUIResidentGuideRun(start: 2, end: UInt32(2 + inserted), level: 0)])],
+            diagnostics: .replaceRanges([]),
+            annotations: .replaceRanges([])
+        )
+        let next = try committed.applying(delta, content: changed)
+
+        #expect(next.diagnostics(at: 1).map(\.endRow).sorted() == [1, UInt32(4 - deleted + inserted)])
+        #expect(next.diagnostics(at: 2).map(\.severity) == [.error])
+    }
+
     @Test("invalid resident semantic candidates preserve the committed value")
     func residentSemanticRejection() throws {
         let content = try semanticContent(rows: rows(0..<2))
