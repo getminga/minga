@@ -538,7 +538,7 @@ FreshConnectionState ==
     /\ stallTime' = 0
     /\ UNCHANGED <<nextIntent, feKind, rewound, wrongBase, ackMismatch>>
 
-\* The 50 ms unwritable budget runs out while the reader is behind. Since #4695 controls keep waiting, and only a frame-only stall asks for recovery. Under the old rule (#4666) a retained control ended the transport, which restarted the connection.
+\* The 50 ms unwritable budget runs out while the reader is behind. Since #4695 controls keep waiting, and only a frame-only stall asks for recovery. Controls still wait only until the 10 s unresponsive limit (output_unresponsive_ms); that cutoff is modelled as an ordinary fault through FreshConnection, not here. Under the old rule (#4666) a retained control ended the transport, which restarted the connection.
 OutputBudgetExpires ==
     /\ ~pipeOpen /\ stallTime > 0
     /\ IF mCtl
