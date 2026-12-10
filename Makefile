@@ -1,6 +1,6 @@
 .PHONY: help clean done lint lint.full lint.format lint.credo lint.credo.changed lint.compile lint.dialyzer lint.dialyzer.incremental lint.ex-dna lint.reach lint.fix test test.llm \
        native.support native.tui native.go-tui native.mcp native.gtk xcodegen-install xcodegen-generate \
-       release release-tui release-mac install install-tui install-mac uninstall
+       release release-tui release-mac install install-tui install-mac install-rust-gtk uninstall
 
 .DEFAULT_GOAL := help
 
@@ -33,6 +33,7 @@ help:
 	@printf "  \033[1mmake release-tui\033[0m   Build the TUI release\n"
 	@printf "  \033[1mmake release-mac\033[0m   Build the macOS GUI app\n"
 	@printf "  \033[1mmake install\033[0m       Install available local artifacts\n"
+	@printf "  \033[1mmake install-rust-gtk\033[0m Install the Rust GTK app with its desktop entry and icon (Linux)\n"
 	@printf "  \033[1mmake uninstall\033[0m     Remove installed local artifacts\n\n"
 	@printf "\033[2mTip: pass a file to a launcher, for example \033[0m\033[1mbin/minga-go README.md\033[0m\n\n"
 
@@ -64,6 +65,12 @@ APP_DIR ?= /Applications
 TUI_RELEASE := _build/prod/rel/minga
 TUI_ARCHIVE := _build/prod/$(TUI_TARGET).tar.gz
 TUI_INSTALL_DIR := $(PREFIX)/libexec/minga-tui
+
+# The Rust GTK app is matched to its desktop entry and icon by its app ID (docs/design/linux.md).
+RUST_GTK_APP_ID := dev.mingacode.Minga
+RUST_GTK_DESKTOP := $(PREFIX)/share/applications/$(RUST_GTK_APP_ID).desktop
+RUST_GTK_ICON_DIR := $(PREFIX)/share/icons/hicolor
+RUST_GTK_ICON := $(RUST_GTK_ICON_DIR)/512x512/apps/$(RUST_GTK_APP_ID).png
 
 # ── Lint ────────────────────────────────────────────────────────────────
 
@@ -212,6 +219,16 @@ else
 	@echo "\033[31mError: make install-mac is only available on macOS.\033[0m"; exit 1
 endif
 
+# Builds the Rust GTK app and installs it with the desktop entry and icon its app ID names, so the desktop shows Minga's name and icon in its frame and task switcher. The entry's Exec is the installed binary's full path, because a desktop session's PATH often lacks $(BINDIR).
+install-rust-gtk:
+	@test "$(OS)" = Linux || { echo "make install-rust-gtk is only available on Linux." >&2; exit 1; }
+	cd rust && cargo build --locked --release -p minga-gtk
+	install -Dm755 rust/target/release/minga-gtk "$(BINDIR)/minga-gtk"
+	@mkdir -p "$(dir $(RUST_GTK_DESKTOP))"
+	sed 's|^Exec=minga-gtk$$|Exec=$(BINDIR)/minga-gtk|' packaging/linux/$(RUST_GTK_APP_ID).desktop > "$(RUST_GTK_DESKTOP)"
+	install -Dm644 packaging/linux/minga.png "$(RUST_GTK_ICON)"
+	-gtk-update-icon-cache -f -t "$(RUST_GTK_ICON_DIR)"
+
 ifeq ($(OS),Darwin)
 install: install-mac
 else
@@ -224,6 +241,7 @@ uninstall:
 	@rm -f "$(BINDIR)/minga" && echo "Removed $(BINDIR)/minga" || true
 	@rm -f "$(BINDIR)/minga-tui" && echo "Removed $(BINDIR)/minga-tui" || true
 	@rm -rf "$(TUI_INSTALL_DIR)"
+	@rm -f "$(BINDIR)/minga-gtk" "$(RUST_GTK_DESKTOP)" "$(RUST_GTK_ICON)"
 ifeq ($(OS),Darwin)
 	@rm -rf "$(APP_DIR)/Minga.app" && echo "Removed $(APP_DIR)/Minga.app" || true
 endif

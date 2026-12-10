@@ -1,0 +1,12 @@
+# The Rust GTK app (rust/minga-gtk). Named after its app ID, so KWin and GNOME Shell match the window to this entry and its icon. Installed by `make install-rust-gtk`.
+[Desktop Entry]
+Type=Application
+Name=Minga
+GenericName=Text Editor
+Comment=Modal code editor with built-in AI agents
+Exec=minga-gtk
+Icon=dev.mingacode.Minga
+Terminal=false
+Categories=Development;TextEditor;
+Keywords=editor;vim;modal;code;agent;
+StartupNotify=true
