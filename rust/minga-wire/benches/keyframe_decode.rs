@@ -34,7 +34,7 @@ fn keyframe(highlighted: bool) -> (Vec<u8>, usize) {
         rows.push(0);
         write_u64(&mut rows, index as u64);
         write_u32(&mut rows, (index - 1) as u32);
-        write_u32(&mut rows, index as u32 * 2_654_435_761);
+        write_u32(&mut rows, (index as u32).wrapping_mul(2_654_435_761));
         write_u32(&mut rows, 1);
         write_string32(&mut rows, text.as_bytes()).unwrap();
         let count = if highlighted {

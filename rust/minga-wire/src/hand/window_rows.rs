@@ -284,6 +284,8 @@ pub fn decode_window_section(
 }
 
 /// Copies the rest of `section` into a buffer of its own: one allocation and one copy for the whole row section. `section` was cut to its declared length before this runs, so the length is already checked against the packet.
+///
+/// `Vec::extend_from_slice` here is the one standard-library primitive in this crate outside `codec.rs`. The Aeneas ticket for the wire crate (#5461) must model or axiomatize it: it appends a copy of the slice and leaves the existing bytes unchanged.
 fn copy_rest(section: &Cursor<'_>) -> Result<Vec<u8>, ErrorKind> {
     if section.pos > section.bytes.len() {
         return Err(ErrorKind::UnexpectedEnd);
