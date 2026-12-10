@@ -322,7 +322,7 @@ package final class EditorNSView: MTKView {
         colorPixelFormat = .bgra8Unorm_srgb
         framebufferOnly = false
         layer?.isOpaque = true
-        (layer as? CAMetalLayer)?.maximumDrawableCount = 3
+        (layer as? CAMetalLayer)?.maximumDrawableCount = CoreTextMetalRenderer.maximumDrawableCount
 
         coreTextRenderer.setCursorAnimationReduceMotionDisabled(reduceMotionEnabled)
         coreTextRenderer.onNativePresentationFailure = { [weak dispatcher] frame, outcome in
@@ -330,6 +330,9 @@ package final class EditorNSView: MTKView {
         }
         coreTextRenderer.onPresentationCapacityAvailable = { [weak self] in
             self?.schedulePendingCapacityRedraw()
+        }
+        coreTextRenderer.onDrawableCapacityDeferred = { [weak self] in
+            self?.retainPendingCapacityRedraw()
         }
         scrollAnimationsReduceMotionDisabled = reduceMotionEnabled
     }

@@ -175,6 +175,13 @@ package final class CoreTextMetalRenderer {
     package var onPresentationCapacityAvailable: (@MainActor () -> Void)?
     /// Number of nonblocking submissions deferred because all native slots were occupied.
     package private(set) var capacityDeferralCount = 0
+    /// Notifies the view that a completed candidate was set aside because no drawable could be taken
+    /// without waiting. The view keeps a capacity redraw pending; `onPresentationCapacityAvailable` runs it.
+    package var onDrawableCapacityDeferred: (@MainActor () -> Void)?
+    /// Number of completed candidates set aside because the drawable limit was reached.
+    package private(set) var drawableDeferralCount = 0
+    /// Drawables taken from the provider whose copy has not reached `present()` yet.
+    package private(set) var unpresentedDrawableCount = 0
     /// Generation of the last GPU-completed presentation whose candidate resources were promoted.
     package private(set) var lastCompletedPresentationGeneration: UInt64 = 0
     private var lastDisplayedInteractionGeneration: UInt64 = 0
@@ -374,6 +381,13 @@ package final class CoreTextMetalRenderer {
 
     /// Number of renderer-owned reusable slots, matching the maximum allowed native generations in flight.
     package static let nativeFrameSlotCount = LineTextureAtlas.textureGenerationCount
+
+    /// Drawable pool size for the editor's CAMetalLayer, which EditorNSView applies.
+    package static let maximumDrawableCount = 3
+    /// Most drawables the renderer holds before presenting them. One pool drawable is usually on screen, and a
+    /// held drawable can only be presented once its copy's completion reaches the main actor. Taking one more
+    /// than this would let `nextDrawable()` block the main actor on a drawable only the main actor can free.
+    package static let unpresentedDrawableLimit = maximumDrawableCount - 1
     private static let quadBufferFrameCount = nativeFrameSlotCount
 
     /// Reusable line-instance buffers, one per native frame slot. Slots grow on demand and are reused after warm-up.
@@ -1357,12 +1371,29 @@ package final class CoreTextMetalRenderer {
                 )
                 return
             }
+            guard self.unpresentedDrawableCount < Self.unpresentedDrawableLimit else {
+                // A newer redraw replaces this candidate once a held drawable is presented.
+                self.drawableDeferralCount += 1
+                latencyRecorder?.discard(seq: presentationInputSeq, reason: .superseded)
+                self.presentationMetrics?.discard(
+                    domain: .editor, outcome: .superseded, frame: presentationFrame
+                )
+                os_signpost(.event, log: renderLog, name: "DrawableLimitDeferral",
+                            "input=%{public}u unpresented=%{public}d", presentationInputSeq,
+                            self.unpresentedDrawableCount)
+                self.onDrawableCapacityDeferred?()
+                return
+            }
             guard let drawable = drawableProvider() else {
                 self.recordNativeFailure(NativePresentationFailure(
                     phase: .drawable, dimension: .drawable,
                     frameSequence: presentationInputSeq, reason: .unavailable
                 ), latencyRecorder: latencyRecorder, presentationFrame: presentationFrame)
                 return
+            }
+            self.unpresentedDrawableCount += 1
+            defer {
+                if !presentationSubmitted { self.releaseUnpresentedDrawable() }
             }
             guard drawable.texture.width == candidateRenderTarget.width else {
                 self.recordNativeFailure(NativePresentationFailure(
@@ -1424,6 +1455,8 @@ package final class CoreTextMetalRenderer {
 
             self.factories.observeCompletion(presentationBuffer) { [weak self] copied, _ in
                 defer {
+                    // Every path through this completion has presented the drawable or dropped it.
+                    self?.releaseUnpresentedDrawable()
                     self?.retirePresentationGeneration(generation)
                     onAttemptFinished()
                 }
@@ -1546,6 +1579,14 @@ package final class CoreTextMetalRenderer {
         let completed = presentationGeneration.complete(generation)
         notifyCapacityAvailableIfNeeded(priorCount: priorCount)
         return completed
+    }
+
+    private func releaseUnpresentedDrawable() {
+        let priorCount = unpresentedDrawableCount
+        unpresentedDrawableCount -= 1
+        if priorCount == Self.unpresentedDrawableLimit {
+            onPresentationCapacityAvailable?()
+        }
     }
 
     private func notifyCapacityAvailableIfNeeded(priorCount: Int) {

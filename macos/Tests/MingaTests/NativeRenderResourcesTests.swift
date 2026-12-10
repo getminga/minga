@@ -1089,6 +1089,94 @@ struct NativeRenderResourcesTests {
         #expect(renderer.lastCompletedPresentationGeneration == 1)
     }
 
+    @Test("each presentation takes its own drawable and never holds more than the pool can spare")
+    @MainActor func presentationsHoldBoundedDistinctDrawables() {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            Issue.record("Metal device is required for drawable limit coverage")
+            return
+        }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm_srgb, width: 64, height: 64, mipmapped: false
+        )
+        descriptor.usage = .renderTarget
+
+        typealias Completion = @MainActor @Sendable (Bool, Int) -> Void
+        let completed = Int(MTLCommandBufferStatus.completed.rawValue)
+        var completions: [Completion] = []
+        var reports: [NativePresentationFailure] = []
+        var presented: [ObjectIdentifier] = []
+        var held = 0
+        var mostHeld = 0
+        var acquisitions = 0
+        var deferrals = 0
+        var capacityAvailableCalls = 0
+        var factories = nativeTestFactories()
+        factories.observeCompletion = { _, completion in completions.append(completion) }
+        factories.reportFailure = { reports.append($0) }
+        factories.present = { drawable in
+            held -= 1
+            presented.append(ObjectIdentifier(drawable))
+            drawable.present()
+        }
+        guard let renderer = CoreTextMetalRenderer(factories: factories) else {
+            Issue.record("Native renderer is required for drawable limit coverage")
+            return
+        }
+        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        renderer.setupRenderers(fontManager: fontManager)
+        renderer.onPresentationCapacityAvailable = { capacityAvailableCalls += 1 }
+        renderer.onDrawableCapacityDeferred = { deferrals += 1 }
+        // Like CAMetalLayer.nextDrawable(): a new drawable per call, which the caller holds until it presents.
+        let provider: @MainActor () -> CAMetalDrawable? = {
+            guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+            acquisitions += 1
+            held += 1
+            mostHeld = max(mostHeld, held)
+            return NativeTestDrawable(texture: texture)
+        }
+        func render(_ sequence: UInt32) -> NativeRenderSubmissionOutcome {
+            renderer.render(
+                frameState: FrameState(cols: 4, rows: 4), fontManager: fontManager,
+                drawableProvider: provider, viewportSize: CGSize(width: 64, height: 64),
+                contentScale: 1, presentationInputSeq: sequence
+            )
+        }
+
+        #expect([render(1), render(2), render(3)] == [.submitted, .submitted, .submitted])
+        // Two candidates finish before either copy does: each takes its own drawable.
+        completions[0](true, completed)
+        completions[1](true, completed)
+        #expect(acquisitions == 2)
+        #expect(renderer.unpresentedDrawableCount == CoreTextMetalRenderer.unpresentedDrawableLimit)
+
+        // The newest candidate must not ask for a third drawable while two wait on the main actor.
+        completions[2](true, completed)
+        #expect(acquisitions == 2)
+        #expect(completions.count == 5, "The deferred candidate must not queue a drawable copy")
+        #expect(deferrals == 1)
+        #expect(renderer.drawableDeferralCount == 1)
+        #expect(reports.isEmpty, "Deferring for drawable capacity is not a presentation failure")
+
+        // Presenting a held drawable makes room and asks the view for the pending redraw.
+        let callsBeforeRelease = capacityAvailableCalls
+        completions[3](true, completed)
+        #expect(renderer.unpresentedDrawableCount == 1)
+        #expect(capacityAvailableCalls > callsBeforeRelease)
+
+        // The redraw of the newest frame takes a drawable and reaches the screen.
+        #expect(render(4) == .submitted)
+        completions[5](true, completed)
+        #expect(acquisitions == 3)
+        completions[6](true, completed)
+        #expect(renderer.lastCompletedPresentationGeneration == 4)
+        completions[4](true, completed)
+
+        #expect(renderer.unpresentedDrawableCount == 0)
+        #expect(mostHeld == CoreTextMetalRenderer.unpresentedDrawableLimit)
+        #expect(Set(presented).count == presented.count, "No drawable may be presented twice")
+        #expect(renderer.inFlightPresentationCount == 0)
+    }
+
     @Test("failed frame preserves a populated completed frame")
     @MainActor func failedFramePreservesPopulatedFrame() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
