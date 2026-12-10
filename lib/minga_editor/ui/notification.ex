@@ -12,6 +12,9 @@ defmodule MingaEditor.UI.Notification do
   @type level :: :info | :warning | :error | :success | :progress
 
   @enforce_keys [:id, :level, :title, :created_at]
+  # The wire carries the count as a u16; a failure repeated more often than that keeps showing the ceiling.
+  @max_repeat_count 65_535
+
   defstruct [
     :id,
     :level,
@@ -103,7 +106,7 @@ defmodule MingaEditor.UI.Notification do
   @doc "Records that the same failure was reported again while `previous` was showing."
   @spec repeat_of(t(), t()) :: t()
   def repeat_of(%__MODULE__{} = notification, %__MODULE__{repeat_count: count}),
-    do: %{notification | repeat_count: count + 1}
+    do: %{notification | repeat_count: min(count + 1, @max_repeat_count)}
 
   @doc "Sets the `*Messages*` entry text that opening Messages from this card selects."
   @spec with_message(t(), String.t() | nil) :: t()

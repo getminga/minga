@@ -50,10 +50,10 @@ defmodule MingaEditor.UI.NotificationCenter do
           |> Notification.with_created_at(previous.created_at)
           |> Notification.with_updated_at(notification.updated_at || notification.created_at)
 
-        %{center | items: rest ++ [repeated]}
+        %{center | items: Enum.concat(rest, [repeated])}
 
       {[], _items} ->
-        %{center | items: items ++ [notification]}
+        %{center | items: Enum.concat(items, [notification])}
     end
   end
 

@@ -9,7 +9,6 @@ defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoder do
   @op_gui_notifications Opcodes.gui_notifications()
 
   @max_u32 4_294_967_295
-  @max_u16 65_535
   @payload_version 2
 
   @spec encode(Notifications.t(), Caches.t()) :: {binary() | nil, Caches.t()}
@@ -60,10 +59,7 @@ defmodule Minga.Frontend.Adapter.GUI.NotificationsEncoder do
       |> Writer.string16(:notification_title, notification.title)
       |> Writer.string16(:notification_body, notification.body)
       |> Writer.string16(:notification_source, notification.source)
-      |> Writer.uint16(
-        :notification_repeat_count,
-        min(Map.get(notification, :repeat_count, 1), @max_u16)
-      )
+      |> Writer.uint16(:notification_repeat_count, Map.get(notification, :repeat_count, 1))
       |> Writer.uint8(:notification_action_count, Enum.count(notification.actions))
 
     Enum.reduce(notification.actions, writer, &encode_notification_action/2)

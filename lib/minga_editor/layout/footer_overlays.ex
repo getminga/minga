@@ -43,7 +43,7 @@ defmodule MingaEditor.Layout.FooterOverlays do
 
   @spec newest_card([NotificationCard.item()]) :: {:card, NotificationCard.item()} | 0
   defp newest_card([]), do: 0
-  defp newest_card(items), do: {:card, List.last(items)}
+  defp newest_card(items), do: {:card, Enum.at(items, -1)}
 
   @spec content_height_observatory(map()) :: non_neg_integer()
   defp content_height_observatory(state) do

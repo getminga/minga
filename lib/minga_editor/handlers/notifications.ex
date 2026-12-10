@@ -427,7 +427,7 @@ defmodule MingaEditor.Handlers.Notifications do
 
     notification =
       notification
-      |> Notification.update(actions: notification.actions ++ [messages])
+      |> Notification.update(actions: Enum.concat(notification.actions, [messages]))
       |> Notification.with_message(entry)
 
     %{state | feedback: Feedback.report_failure(state.feedback, notification)}

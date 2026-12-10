@@ -23,8 +23,7 @@ defmodule MingaEditor.Commands.TestingTest do
     end)
 
     assert_receive {:minga_event, :command_done,
-                    %Events.CommandDoneEvent{name: "*test*", exit_code: 0}},
-                   5_000
+                    %Events.CommandDoneEvent{name: "*test*", exit_code: 0}}
 
     assert editor_state(ctx).feedback.notifications.items == []
   end

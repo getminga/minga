@@ -29,7 +29,7 @@ defmodule MingaEditor.Input.ErrorCardTest do
 
     assert card.repeat_count == 2
     assert card.auto_dismiss_ms == nil
-    assert %{id: "messages", label: "Messages", key: "SPC b m"} = List.last(card.actions)
+    assert [%{id: "messages", label: "Messages", key: "SPC b m"}] = card.actions
     assert state.shell_runtime.state.notice.message == nil
   end
 

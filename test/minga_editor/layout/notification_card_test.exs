@@ -38,7 +38,7 @@ defmodule MingaEditor.Layout.NotificationCardTest do
 
   test "the body wraps at words to at most three rows and splits a word wider than a row" do
     body = String.duplicate("word ", 40)
-    assert length(NotificationCard.body_lines(body, 20)) == 3
+    assert [_first, _second, _third] = NotificationCard.body_lines(body, 20)
     assert NotificationCard.body_lines("abcdefghij", 4) == ["abcd", "efgh", "ij"]
     assert NotificationCard.body_lines(nil, 20) == []
   end

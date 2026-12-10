@@ -42,13 +42,18 @@ defmodule MingaEditor.Layout.NotificationCard do
   """
   @spec rect(Layout.rect(), item(), non_neg_integer()) :: Layout.rect() | nil
   def rect({_row, col, area_width, _rows} = area, item, clamp_rows) do
-    card_width = width(area_width)
+    case width(area_width) do
+      0 ->
+        nil
 
-    with true <- card_width > 0,
-         {row, _col, _width, height} <- OverlayBand.rect(area, rows(item, card_width), clamp_rows) do
-      {row, col + area_width - card_width - 1, card_width, height}
-    else
-      _no_room -> nil
+      card_width ->
+        case OverlayBand.rect(area, rows(item, card_width), clamp_rows) do
+          {row, _col, _width, height} ->
+            {row, col + area_width - card_width - 1, card_width, height}
+
+          nil ->
+            nil
+        end
     end
   end
 
@@ -85,7 +90,7 @@ defmodule MingaEditor.Layout.NotificationCard do
         end
       end)
 
-    if item.level == :error, do: tokens ++ ["esc dismiss"], else: tokens
+    if item.level == :error, do: Enum.concat(tokens, ["esc dismiss"]), else: tokens
   end
 
   @spec split_word(String.t(), pos_integer()) :: [String.t()]
@@ -95,22 +100,25 @@ defmodule MingaEditor.Layout.NotificationCard do
     else
       word
       |> String.graphemes()
-      |> Enum.chunk_while(
-        {[], 0},
-        fn grapheme, {acc, used} ->
-          width = Unicode.display_width(grapheme)
-
-          if used + width > inner and acc != [],
-            do: {:cont, acc |> Enum.reverse() |> Enum.join(), {[grapheme], width}},
-            else: {:cont, {[grapheme | acc], used + width}}
-        end,
-        fn
-          {[], _used} -> {:cont, {[], 0}}
-          {acc, _used} -> {:cont, acc |> Enum.reverse() |> Enum.join(), {[], 0}}
-        end
-      )
+      |> Enum.chunk_while({[], 0}, &take_grapheme(&1, &2, inner), &finish_chunk/1)
     end
   end
+
+  @spec take_grapheme(String.t(), {[String.t()], non_neg_integer()}, pos_integer()) ::
+          {:cont, String.t(), {[String.t()], non_neg_integer()}}
+          | {:cont, {[String.t()], non_neg_integer()}}
+  defp take_grapheme(grapheme, {acc, used}, inner) do
+    width = Unicode.display_width(grapheme)
+
+    if used + width > inner and acc != [],
+      do: {:cont, acc |> Enum.reverse() |> Enum.join(), {[grapheme], width}},
+      else: {:cont, {[grapheme | acc], used + width}}
+  end
+
+  @spec finish_chunk({[String.t()], non_neg_integer()}) ::
+          {:cont, {[], 0}} | {:cont, String.t(), {[], 0}}
+  defp finish_chunk({[], _used}), do: {:cont, {[], 0}}
+  defp finish_chunk({acc, _used}), do: {:cont, acc |> Enum.reverse() |> Enum.join(), {[], 0}}
 
   # Greedy fill: each word joins the current line when it fits after the separator, or starts the next line.
   @spec fill([String.t()], pos_integer(), String.t()) :: [String.t()]
