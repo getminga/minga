@@ -2071,6 +2071,30 @@ values = [
   { name = "conflict", value = 7 },
 ]
 
+# A gui_notifications card's level, from notifications_encoder.ex.
+[[enums]]
+name = "notification_level"
+repr = "u8"
+values = [
+  { name = "info", value = 0 },
+  { name = "warning", value = 1 },
+  { name = "error", value = 2 },
+  { name = "success", value = 3 },
+  { name = "progress", value = 4 },
+]
+
+# A gui_extension_overlay entry's shape, from extension_overlay_encoder.ex, which writes an unknown shape as indicator.
+[[enums]]
+name = "extension_overlay_shape"
+repr = "u8"
+default = "indicator"
+values = [
+  { name = "cursor", value = 0 },
+  { name = "cursor_with_label", value = 1 },
+  { name = "label", value = 2 },
+  { name = "indicator", value = 3 },
+]
+
 # Byte values copied exactly from git_status_encoder.ex encode_repo_state/1.
 [[enums]]
 name = "git_repo_state"
@@ -2705,6 +2729,46 @@ fields = [
   { name = "lines_added", type = "u32" },
   { name = "lines_removed", type = "u32" },
   { name = "review_status", type = "u8" },
+]
+
+# One gui_notifications card (notifications_encoder.ex). flags bit 0 is dismissable; auto_dismiss_ms 0xFFFFFFFF never auto-dismisses.
+[[structures]]
+name = "notification_card"
+fields = [
+  { name = "id", type = "string16" },
+  { name = "level", type = "enum", enum = "notification_level" },
+  { name = "flags", type = "u8" },
+  { name = "created_at", type = "u64" },
+  { name = "updated_at", type = "u64" },
+  { name = "auto_dismiss_ms", type = "u32" },
+  { name = "title", type = "string16" },
+  { name = "body", type = "string16" },
+  { name = "source", type = "string16" },
+  { name = "repeat_count", type = "u16" },
+  { name = "actions", type = "counted_array", count_type = "u8", element = "notification_card_action" },
+]
+
+[[structures]]
+name = "notification_card_action"
+fields = [
+  { name = "id", type = "string16" },
+  { name = "label", type = "string16" },
+  { name = "key", type = "string16" },
+]
+
+# One gui_extension_overlay entry (extension_overlay_encoder.ex), at a cell of a window.
+[[structures]]
+name = "extension_overlay_entry"
+fields = [
+  { name = "extension", type = "string8" },
+  { name = "overlay_id", type = "string8" },
+  { name = "window_id", type = "u16" },
+  { name = "row", type = "u16" },
+  { name = "col", type = "u16" },
+  { name = "shape", type = "enum", enum = "extension_overlay_shape" },
+  { name = "fg", type = "rgb" },
+  { name = "opacity", type = "u8" },
+  { name = "content", type = "string16" },
 ]
 
 [[structures]]
@@ -3625,6 +3689,8 @@ conditional_tail = { guard = "visible == 1", fields = [
 
 [[command_fields]]
 opcode = "gui_which_key"
+prefix = true
+# gui_which_key is not sectioned: `visible` is the whole hidden command, and `visible` is a tag, so the Rust decoder reads a visible panel by hand (docs/GUI_PROTOCOL.md, 0x72).
 fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
@@ -3638,18 +3704,26 @@ fields = [
 
 [[command_fields]]
 opcode = "gui_minibuffer"
+prefix = true
+# `visible` is a tag, and a visible minibuffer ends in one candidate id per candidate, counted by candidate_count, which the schema format cannot share between two lists (docs/GUI_PROTOCOL.md, 0x7F).
 fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
 opcode = "gui_hover_popup"
+prefix = true
+# `visible` is a tag, and a segment's layout depends on its style byte: 13 adds fg(rgb) + flags(u8), 14 and 15 add link_action_id(u16) (docs/GUI_PROTOCOL.md, 0x81).
 fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
 opcode = "gui_signature_help"
+prefix = true
+# `visible` is a tag: a hidden popup is the one byte, and a visible one continues as docs/GUI_PROTOCOL.md (0x82) describes.
 fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
 opcode = "gui_float_popup"
+prefix = true
+# `visible` is a tag: a hidden popup is the one byte, and a visible one continues as docs/GUI_PROTOCOL.md (0x83) describes.
 fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
@@ -3849,6 +3923,8 @@ conditional_tail = { guard = "visible == 1", fields = [
 
 [[command_fields]]
 opcode = "gui_edit_timeline"
+prefix = true
+# A visible timeline (visible == 1) appends generation(u32) and one entry_id(string16) per entry, counted by the entries array, which the schema format cannot share between two lists (docs/GUI_PROTOCOL.md, 0x9B).
 fields = [
   { name = "visible", type = "u8" },
   { name = "viewing_index", type = "u16" },
@@ -3856,11 +3932,12 @@ fields = [
   { name = "files", type = "counted_array", count_type = "u8", element = "edit_timeline_file" },
 ]
 
+# The first byte is the payload version, 2 since protocol_version 102; it is not a visibility flag, and an empty list is a closed stack.
 [[command_fields]]
 opcode = "gui_notifications"
 fields = [
-  { name = "visible", type = "u8" },
-  { name = "notification_count", type = "u16" },
+  { name = "version", type = "u8" },
+  { name = "notifications", type = "counted_array", count_type = "u16", element = "notification_card" },
 ]
 
 [[command_fields]]
@@ -3873,10 +3950,12 @@ fields = [
 
 [[command_fields]]
 opcode = "gui_extension_overlay"
-fields = [{ name = "entry_count", type = "u8" }]
+fields = [{ name = "entries", type = "counted_array", count_type = "u8", element = "extension_overlay_entry" }]
 
 [[command_fields]]
 opcode = "gui_extension_panel"
+prefix = true
+# Each panel is extension(string8) + panel_id(string8) + title(string8) + position(u8) + size_type(u8) + size_value(u8) + visible(u8) + block_count(u8) + blocks. A block is a kind byte and a body that depends on it, and a tree block nests its nodes, so the Rust decoder reads the panels by hand (extension_panel_encoder.ex).
 fields = [{ name = "panel_count", type = "u8" }]
 
 [[command_fields]]

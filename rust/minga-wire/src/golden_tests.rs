@@ -15,62 +15,6 @@ mod spec;
 /// Fixtures whose decoder is not written yet, or does not yet read the whole command, by fixture name, from `manifest.json` and `beam_to_frontend.json`. They must fail; the test fails when one starts passing, so the ticket that lands a decoder adds its arm to `hand_golden` and removes its fixtures from this list.
 const NOT_DECODED_YET: &[&str] = &[
     // BEGIN NOT_DECODED_YET
-    // The schema reads only the visible byte of these custom-framed panels, so a visible command decodes 2 of its bytes (#5508).
-    "gui_which_key.typical",
-    "gui_which_key.empty_lists",
-    "gui_which_key.multibyte_and_invalid_utf8",
-    "gui_which_key.max_counts",
-    "gui_minibuffer.typical",
-    "gui_minibuffer.empty_lists",
-    "gui_minibuffer.no_cursor",
-    "gui_minibuffer.multibyte_and_invalid_utf8",
-    "gui_minibuffer.max_counts",
-    "gui_minibuffer.mode_command",
-    "gui_minibuffer.mode_search_forward",
-    "gui_minibuffer.mode_search_backward",
-    "gui_minibuffer.mode_search_prompt",
-    "gui_minibuffer.mode_eval",
-    "gui_minibuffer.mode_substitute_confirm",
-    "gui_minibuffer.mode_extension_confirm",
-    "gui_minibuffer.mode_describe_key",
-    "gui_minibuffer.mode_delete_confirm",
-    "gui_minibuffer.mode_text_prompt",
-    "gui_minibuffer.mode_review_confirm",
-    "gui_hover_popup.typical",
-    "gui_hover_popup.empty_lists",
-    "gui_hover_popup.every_line_type",
-    "gui_hover_popup.every_segment_style",
-    "gui_hover_popup.multibyte_and_invalid_utf8",
-    "gui_hover_popup.max_counts",
-    "gui_signature_help.typical",
-    "gui_signature_help.empty_lists",
-    "gui_signature_help.multibyte_and_invalid_utf8",
-    "gui_signature_help.max_counts",
-    "gui_float_popup.typical",
-    "gui_float_popup.empty_lists",
-    "gui_float_popup.multibyte_and_invalid_utf8",
-    "gui_float_popup.max_counts",
-    // The schema describes only the start of these len16 payloads: notifications names the version byte `visible` and stops at the count, the edit timeline omits the generation and entry ids a visible timeline appends, and the extension overlay and panel stop at their counts (#5508).
-    "gui_notifications.empty",
-    "gui_notifications.typical",
-    "gui_notifications.every_level",
-    "gui_notifications.multibyte_and_invalid_utf8",
-    "gui_notifications.max_counts",
-    "gui_edit_timeline.typical",
-    "gui_edit_timeline.empty_lists",
-    "gui_edit_timeline.multibyte_and_invalid_utf8",
-    "gui_edit_timeline.max_counts",
-    "gui_extension_overlay.empty",
-    "gui_extension_overlay.typical",
-    "gui_extension_overlay.every_shape",
-    "gui_extension_overlay.multibyte_and_invalid_utf8",
-    "gui_extension_overlay.max_counts",
-    "gui_extension_panel.empty",
-    "gui_extension_panel.typical",
-    "gui_extension_panel.every_block_kind",
-    "gui_extension_panel.every_position_and_size",
-    "gui_extension_panel.multibyte_and_invalid_utf8",
-    "gui_extension_panel.max_counts",
     // END NOT_DECODED_YET
 ];
 
@@ -138,19 +82,19 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiSplitSeparators(v) => Some(crate::hand::gui_split_separators::golden(v)),
         Command::GuiStatusBar(v) => Some(crate::hand::gui_status_bar::golden(v)),
         Command::GuiWindowOverlayDelta(v) => Some(crate::hand::gui_window_overlay_delta::golden(v)),
-        Command::GuiWhichKey(m) => Some(golden::golden_gui_which_key(m)),
+        Command::GuiWhichKey(v) => Some(crate::hand::gui_which_key::golden(v)),
         Command::GuiCompletion(m) => Some(golden::golden_gui_completion(m)),
         Command::GuiGutterSep(m) => Some(golden::golden_gui_gutter_sep(m)),
         Command::GuiCursorline(m) => Some(golden::golden_gui_cursorline(m)),
-        Command::GuiMinibuffer(m) => Some(golden::golden_gui_minibuffer(m)),
-        Command::GuiHoverPopup(m) => Some(golden::golden_gui_hover_popup(m)),
-        Command::GuiSignatureHelp(m) => Some(golden::golden_gui_signature_help(m)),
-        Command::GuiFloatPopup(m) => Some(golden::golden_gui_float_popup(m)),
+        Command::GuiMinibuffer(v) => Some(crate::hand::gui_minibuffer::golden(v)),
+        Command::GuiHoverPopup(v) => Some(crate::hand::gui_hover_popup::golden(v)),
+        Command::GuiSignatureHelp(v) => Some(crate::hand::gui_signature_help::golden(v)),
+        Command::GuiFloatPopup(v) => Some(crate::hand::gui_float_popup::golden(v)),
         Command::GuiGitStatus(m) => Some(golden::golden_gui_git_status(m)),
         Command::GuiNotifications(m) => Some(golden::golden_gui_notifications(m)),
-        Command::GuiEditTimeline(m) => Some(golden::golden_gui_edit_timeline(m)),
+        Command::GuiEditTimeline(v) => Some(crate::hand::gui_edit_timeline::golden(v)),
         Command::GuiExtensionOverlay(m) => Some(golden::golden_gui_extension_overlay(m)),
-        Command::GuiExtensionPanel(m) => Some(golden::golden_gui_extension_panel(m)),
+        Command::GuiExtensionPanel(v) => Some(crate::hand::gui_extension_panel::golden(v)),
         Command::GuiSearchState(m) => Some(golden::golden_gui_search_state(m)),
         Command::GuiFocusOwner(m) => Some(golden::golden_gui_focus_owner(m)),
         Command::GuiTasksDrawer(m) => Some(golden::golden_gui_tasks_drawer(m)),
@@ -175,12 +119,8 @@ fn encode_outbound(fixture: &Json) -> Option<Vec<u8>> {
 /// `beam_to_frontend` opcodes the BEAM never sends, so they have no fixture by design: `gui_cursorline` (0x7A), as in `@never_sent` in `test/minga/protocol/golden_messages_test.exs`.
 const NEVER_SENT: &[u8] = &[crate::generated::opcodes::GUI_CURSORLINE];
 
-/// Opcodes whose every fixture is still in `NOT_DECODED_YET`: `gui_notifications`, `gui_extension_overlay` and `gui_extension_panel`. The ticket that decodes them (#5509) empties the list, and the test below fails if an opcode listed here already has a compared fixture, so that ticket cannot leave this list behind.
-const NO_COMPARED_FIXTURE_YET: &[u8] = &[
-    crate::generated::opcodes::GUI_NOTIFICATIONS,
-    crate::generated::opcodes::GUI_EXTENSION_OVERLAY,
-    crate::generated::opcodes::GUI_EXTENSION_PANEL,
-];
+/// Opcodes whose every fixture is still in `NOT_DECODED_YET`, which is none now that #5509 decodes the last of them. The test below fails if an opcode listed here already has a compared fixture, so a ticket cannot leave this list behind.
+const NO_COMPARED_FIXTURE_YET: &[u8] = &[];
 
 /// The opcodes with at least one fixture that is compared, from the generated `BEAM_TO_FRONTEND` table, which lists every opcode the crate decodes. A fixture listed in `NOT_DECODED_YET` is not compared.
 fn opcodes_without_a_compared_fixture(fixtures: &[Json], not_decoded_yet: &[&str]) -> Vec<u8> {

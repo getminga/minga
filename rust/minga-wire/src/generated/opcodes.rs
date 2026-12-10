@@ -531,7 +531,7 @@ pub const BEAM_TO_FRONTEND: [u8; 73] = [
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
-pub const HAND_WRITTEN: [u8; 47] = [
+pub const HAND_WRITTEN: [u8; 54] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -547,11 +547,16 @@ pub const HAND_WRITTEN: [u8; 47] = [
     SET_FONT_FALLBACK,
     REGISTER_FONT,
     AGENT_DESKTOP_NOTIFICATION,
+    GUI_WHICH_KEY,
     GUI_THEME,
     GUI_STATUS_BAR,
     GUI_AGENT_CHAT,
     GUI_PICKER_PREVIEW,
+    GUI_MINIBUFFER,
     GUI_WINDOW_CONTENT,
+    GUI_HOVER_POPUP,
+    GUI_SIGNATURE_HELP,
+    GUI_FLOAT_POPUP,
     GUI_SPLIT_SEPARATORS,
     GUI_AGENT_TRANSCRIPT,
     GUI_REQUEST,
@@ -564,6 +569,8 @@ pub const HAND_WRITTEN: [u8; 47] = [
     GUI_HOVER_ACTION,
     GUI_CONFIG_STATE,
     GUI_OBSERVATORY,
+    GUI_EDIT_TIMELINE,
+    GUI_EXTENSION_PANEL,
     GUI_SIDEBARS,
     GUI_WINDOW_OVERLAY_DELTA,
     GUI_WINDOW_VIEWPORT_DELTA,

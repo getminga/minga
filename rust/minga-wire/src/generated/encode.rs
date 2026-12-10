@@ -218,6 +218,22 @@ fn write_array_u16_inline_object(out: &mut Vec<u8>, items: &[InlineObject]) -> R
     Ok(())
 }
 
+fn write_array_u16_notification_card(out: &mut Vec<u8>, items: &[NotificationCard]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_notification_card(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u16_output_drawer_row(out: &mut Vec<u8>, items: &[OutputDrawerRow]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -634,6 +650,22 @@ fn write_array_u8_empty_list_action(out: &mut Vec<u8>, items: &[EmptyListAction]
     Ok(())
 }
 
+fn write_array_u8_extension_overlay_entry(out: &mut Vec<u8>, items: &[ExtensionOverlayEntry]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_extension_overlay_entry(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_hit_region(out: &mut Vec<u8>, items: &[HitRegion]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -658,6 +690,22 @@ fn write_array_u8_key_hint(out: &mut Vec<u8>, items: &[KeyHint]) -> Result<(), T
     let mut index = 0;
     while index < items.len() {
         match encode_key_hint(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_notification_card_action(out: &mut Vec<u8>, items: &[NotificationCardAction]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_notification_card_action(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -1652,6 +1700,80 @@ pub fn encode_edit_timeline_file(value: &EditTimelineFile, out: &mut Vec<u8>) ->
     Ok(())
 }
 
+/// Encodes one `NotificationCard`.
+pub fn encode_notification_card(value: &NotificationCard, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.level.to_wire());
+    out.push(value.flags);
+    write_u64(out, value.created_at);
+    write_u64(out, value.updated_at);
+    write_u32(out, value.auto_dismiss_ms);
+    match write_string16(out, &value.title) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.body) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.source) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u16(out, value.repeat_count);
+    match write_array_u8_notification_card_action(out, &value.actions) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `NotificationCardAction`.
+pub fn encode_notification_card_action(value: &NotificationCardAction, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `ExtensionOverlayEntry`.
+pub fn encode_extension_overlay_entry(value: &ExtensionOverlayEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.extension) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.overlay_id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u16(out, value.window_id);
+    write_u16(out, value.row);
+    write_u16(out, value.col);
+    out.push(value.shape.to_wire());
+    match write_u24(out, value.fg) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.opacity);
+    match write_string16(out, &value.content) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GitStatusEntry`.
 pub fn encode_git_status_entry(value: &GitStatusEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u32(out, value.path_hash);
@@ -2490,8 +2612,8 @@ pub fn encode_gui_completion(value: &GuiCompletion, out: &mut Vec<u8>) -> Result
     Ok(())
 }
 
-/// Encodes one `GuiWhichKey`.
-pub fn encode_gui_which_key(value: &GuiWhichKey, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiWhichKeyPrefix`.
+pub fn encode_gui_which_key_prefix(value: &GuiWhichKeyPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     Ok(())
 }
@@ -2505,26 +2627,26 @@ pub fn encode_gui_focus_owner(value: &GuiFocusOwner, out: &mut Vec<u8>) -> Resul
     Ok(())
 }
 
-/// Encodes one `GuiMinibuffer`.
-pub fn encode_gui_minibuffer(value: &GuiMinibuffer, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiMinibufferPrefix`.
+pub fn encode_gui_minibuffer_prefix(value: &GuiMinibufferPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     Ok(())
 }
 
-/// Encodes one `GuiHoverPopup`.
-pub fn encode_gui_hover_popup(value: &GuiHoverPopup, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiHoverPopupPrefix`.
+pub fn encode_gui_hover_popup_prefix(value: &GuiHoverPopupPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     Ok(())
 }
 
-/// Encodes one `GuiSignatureHelp`.
-pub fn encode_gui_signature_help(value: &GuiSignatureHelp, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiSignatureHelpPrefix`.
+pub fn encode_gui_signature_help_prefix(value: &GuiSignatureHelpPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     Ok(())
 }
 
-/// Encodes one `GuiFloatPopup`.
-pub fn encode_gui_float_popup(value: &GuiFloatPopup, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiFloatPopupPrefix`.
+pub fn encode_gui_float_popup_prefix(value: &GuiFloatPopupPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     Ok(())
 }
@@ -2846,8 +2968,8 @@ pub fn encode_gui_act_menu(value: &GuiActMenu, out: &mut Vec<u8>) -> Result<(), 
     Ok(())
 }
 
-/// Encodes one `GuiEditTimeline`.
-pub fn encode_gui_edit_timeline(value: &GuiEditTimeline, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiEditTimelinePrefix`.
+pub fn encode_gui_edit_timeline_prefix(value: &GuiEditTimelinePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
     write_u16(out, value.viewing_index);
     match write_array_u8_edit_timeline_entry(out, &value.entries) {
@@ -2863,8 +2985,11 @@ pub fn encode_gui_edit_timeline(value: &GuiEditTimeline, out: &mut Vec<u8>) -> R
 
 /// Encodes one `GuiNotifications`.
 pub fn encode_gui_notifications(value: &GuiNotifications, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.visible);
-    write_u16(out, value.notification_count);
+    out.push(value.version);
+    match write_array_u16_notification_card(out, &value.notifications) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -2877,12 +3002,15 @@ pub fn encode_gui_sidebars_prefix(value: &GuiSidebarsPrefix, out: &mut Vec<u8>) 
 
 /// Encodes one `GuiExtensionOverlay`.
 pub fn encode_gui_extension_overlay(value: &GuiExtensionOverlay, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.entry_count);
+    match write_array_u8_extension_overlay_entry(out, &value.entries) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
-/// Encodes one `GuiExtensionPanel`.
-pub fn encode_gui_extension_panel(value: &GuiExtensionPanel, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+/// Encodes one `GuiExtensionPanelPrefix`.
+pub fn encode_gui_extension_panel_prefix(value: &GuiExtensionPanelPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.panel_count);
     Ok(())
 }

@@ -37,6 +37,20 @@ fn read_completion_kind(cursor: &mut Cursor<'_>) -> Result<CompletionKind, Error
     }
 }
 
+fn read_extension_overlay_shape(cursor: &mut Cursor<'_>) -> Result<ExtensionOverlayShape, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match ExtensionOverlayShape::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_git_file_status(cursor: &mut Cursor<'_>) -> Result<GitFileStatus, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -85,6 +99,20 @@ fn read_git_toast_level(cursor: &mut Cursor<'_>) -> Result<GitToastLevel, ErrorK
         Err(e) => return Err(e),
     };
     match GitToastLevel::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_notification_level(cursor: &mut Cursor<'_>) -> Result<NotificationLevel, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match NotificationLevel::from_wire(raw) {
         Some(v) => Ok(v),
         None => {
             cursor.pos -= 1;
@@ -429,6 +457,26 @@ fn read_array_u16_inline_object(cursor: &mut Cursor<'_>) -> Result<Vec<InlineObj
     let mut index = 0;
     while index < count {
         match decode_inline_object(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_notification_card(cursor: &mut Cursor<'_>) -> Result<Vec<NotificationCard>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 33 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_notification_card(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -957,6 +1005,26 @@ fn read_array_u8_empty_list_action(cursor: &mut Cursor<'_>) -> Result<Vec<EmptyL
     Ok(items)
 }
 
+fn read_array_u8_extension_overlay_entry(cursor: &mut Cursor<'_>) -> Result<Vec<ExtensionOverlayEntry>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 15 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_extension_overlay_entry(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u8_hit_region(cursor: &mut Cursor<'_>) -> Result<Vec<HitRegion>, ErrorKind> {
     let count = match cursor.read_u8() {
         Ok(v) => v as usize,
@@ -989,6 +1057,26 @@ fn read_array_u8_key_hint(cursor: &mut Cursor<'_>) -> Result<Vec<KeyHint>, Error
     let mut index = 0;
     while index < count {
         match decode_key_hint(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_notification_card_action(cursor: &mut Cursor<'_>) -> Result<Vec<NotificationCardAction>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 6 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_notification_card_action(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -2705,6 +2793,139 @@ pub fn decode_edit_timeline_file(cursor: &mut Cursor<'_>) -> Result<EditTimeline
     })
 }
 
+/// Decodes one `NotificationCard`.
+pub fn decode_notification_card(cursor: &mut Cursor<'_>) -> Result<NotificationCard, ErrorKind> {
+    let f_id = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_level = match read_notification_level(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_created_at = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_updated_at = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_auto_dismiss_ms = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_title = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_body = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_source = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_repeat_count = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_actions = match read_array_u8_notification_card_action(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(NotificationCard {
+        id: f_id,
+        level: f_level,
+        flags: f_flags,
+        created_at: f_created_at,
+        updated_at: f_updated_at,
+        auto_dismiss_ms: f_auto_dismiss_ms,
+        title: f_title,
+        body: f_body,
+        source: f_source,
+        repeat_count: f_repeat_count,
+        actions: f_actions,
+    })
+}
+
+/// Decodes one `NotificationCardAction`.
+pub fn decode_notification_card_action(cursor: &mut Cursor<'_>) -> Result<NotificationCardAction, ErrorKind> {
+    let f_id = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_key = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(NotificationCardAction {
+        id: f_id,
+        label: f_label,
+        key: f_key,
+    })
+}
+
+/// Decodes one `ExtensionOverlayEntry`.
+pub fn decode_extension_overlay_entry(cursor: &mut Cursor<'_>) -> Result<ExtensionOverlayEntry, ErrorKind> {
+    let f_extension = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_overlay_id = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_window_id = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_row = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_col = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_shape = match read_extension_overlay_shape(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_fg = match cursor.read_u24() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_opacity = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_content = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(ExtensionOverlayEntry {
+        extension: f_extension,
+        overlay_id: f_overlay_id,
+        window_id: f_window_id,
+        row: f_row,
+        col: f_col,
+        shape: f_shape,
+        fg: f_fg,
+        opacity: f_opacity,
+        content: f_content,
+    })
+}
+
 /// Decodes one `GitStatusEntry`.
 pub fn decode_git_status_entry(cursor: &mut Cursor<'_>) -> Result<GitStatusEntry, ErrorKind> {
     let f_path_hash = match cursor.read_u32() {
@@ -4299,13 +4520,13 @@ pub fn decode_gui_completion(cursor: &mut Cursor<'_>) -> Result<GuiCompletion, E
     })
 }
 
-/// Decodes one `GuiWhichKey`.
-pub fn decode_gui_which_key(cursor: &mut Cursor<'_>) -> Result<GuiWhichKey, ErrorKind> {
+/// Decodes one `GuiWhichKeyPrefix`.
+pub fn decode_gui_which_key_prefix(cursor: &mut Cursor<'_>) -> Result<GuiWhichKeyPrefix, ErrorKind> {
     let f_visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    Ok(GuiWhichKey {
+    Ok(GuiWhichKeyPrefix {
         visible: f_visible,
     })
 }
@@ -4336,46 +4557,46 @@ pub fn decode_gui_focus_owner(cursor: &mut Cursor<'_>) -> Result<GuiFocusOwner, 
     })
 }
 
-/// Decodes one `GuiMinibuffer`.
-pub fn decode_gui_minibuffer(cursor: &mut Cursor<'_>) -> Result<GuiMinibuffer, ErrorKind> {
+/// Decodes one `GuiMinibufferPrefix`.
+pub fn decode_gui_minibuffer_prefix(cursor: &mut Cursor<'_>) -> Result<GuiMinibufferPrefix, ErrorKind> {
     let f_visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    Ok(GuiMinibuffer {
+    Ok(GuiMinibufferPrefix {
         visible: f_visible,
     })
 }
 
-/// Decodes one `GuiHoverPopup`.
-pub fn decode_gui_hover_popup(cursor: &mut Cursor<'_>) -> Result<GuiHoverPopup, ErrorKind> {
+/// Decodes one `GuiHoverPopupPrefix`.
+pub fn decode_gui_hover_popup_prefix(cursor: &mut Cursor<'_>) -> Result<GuiHoverPopupPrefix, ErrorKind> {
     let f_visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    Ok(GuiHoverPopup {
+    Ok(GuiHoverPopupPrefix {
         visible: f_visible,
     })
 }
 
-/// Decodes one `GuiSignatureHelp`.
-pub fn decode_gui_signature_help(cursor: &mut Cursor<'_>) -> Result<GuiSignatureHelp, ErrorKind> {
+/// Decodes one `GuiSignatureHelpPrefix`.
+pub fn decode_gui_signature_help_prefix(cursor: &mut Cursor<'_>) -> Result<GuiSignatureHelpPrefix, ErrorKind> {
     let f_visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    Ok(GuiSignatureHelp {
+    Ok(GuiSignatureHelpPrefix {
         visible: f_visible,
     })
 }
 
-/// Decodes one `GuiFloatPopup`.
-pub fn decode_gui_float_popup(cursor: &mut Cursor<'_>) -> Result<GuiFloatPopup, ErrorKind> {
+/// Decodes one `GuiFloatPopupPrefix`.
+pub fn decode_gui_float_popup_prefix(cursor: &mut Cursor<'_>) -> Result<GuiFloatPopupPrefix, ErrorKind> {
     let f_visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    Ok(GuiFloatPopup {
+    Ok(GuiFloatPopupPrefix {
         visible: f_visible,
     })
 }
@@ -5033,8 +5254,8 @@ pub fn decode_gui_act_menu(cursor: &mut Cursor<'_>) -> Result<GuiActMenu, ErrorK
     })
 }
 
-/// Decodes one `GuiEditTimeline`.
-pub fn decode_gui_edit_timeline(cursor: &mut Cursor<'_>) -> Result<GuiEditTimeline, ErrorKind> {
+/// Decodes one `GuiEditTimelinePrefix`.
+pub fn decode_gui_edit_timeline_prefix(cursor: &mut Cursor<'_>) -> Result<GuiEditTimelinePrefix, ErrorKind> {
     let f_visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
@@ -5051,7 +5272,7 @@ pub fn decode_gui_edit_timeline(cursor: &mut Cursor<'_>) -> Result<GuiEditTimeli
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    Ok(GuiEditTimeline {
+    Ok(GuiEditTimelinePrefix {
         visible: f_visible,
         viewing_index: f_viewing_index,
         entries: f_entries,
@@ -5061,17 +5282,17 @@ pub fn decode_gui_edit_timeline(cursor: &mut Cursor<'_>) -> Result<GuiEditTimeli
 
 /// Decodes one `GuiNotifications`.
 pub fn decode_gui_notifications(cursor: &mut Cursor<'_>) -> Result<GuiNotifications, ErrorKind> {
-    let f_visible = match cursor.read_u8() {
+    let f_version = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_notification_count = match cursor.read_u16() {
+    let f_notifications = match read_array_u16_notification_card(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
     Ok(GuiNotifications {
-        visible: f_visible,
-        notification_count: f_notification_count,
+        version: f_version,
+        notifications: f_notifications,
     })
 }
 
@@ -5093,22 +5314,22 @@ pub fn decode_gui_sidebars_prefix(cursor: &mut Cursor<'_>) -> Result<GuiSidebars
 
 /// Decodes one `GuiExtensionOverlay`.
 pub fn decode_gui_extension_overlay(cursor: &mut Cursor<'_>) -> Result<GuiExtensionOverlay, ErrorKind> {
-    let f_entry_count = match cursor.read_u8() {
+    let f_entries = match read_array_u8_extension_overlay_entry(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
     Ok(GuiExtensionOverlay {
-        entry_count: f_entry_count,
+        entries: f_entries,
     })
 }
 
-/// Decodes one `GuiExtensionPanel`.
-pub fn decode_gui_extension_panel(cursor: &mut Cursor<'_>) -> Result<GuiExtensionPanel, ErrorKind> {
+/// Decodes one `GuiExtensionPanelPrefix`.
+pub fn decode_gui_extension_panel_prefix(cursor: &mut Cursor<'_>) -> Result<GuiExtensionPanelPrefix, ErrorKind> {
     let f_panel_count = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    Ok(GuiExtensionPanel {
+    Ok(GuiExtensionPanelPrefix {
         panel_count: f_panel_count,
     })
 }

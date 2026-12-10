@@ -1915,6 +1915,164 @@ func DecodeEditTimelineFile(data []byte, offset int, windowEnd int) (EditTimelin
 	}, pos, nil
 }
 
+func DecodeNotificationCard(data []byte, offset int, windowEnd int) (NotificationCard, int, error) {
+	pos := offset
+	id, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return NotificationCard{}, offset, err
+	}
+	if err := decodeRequireWindow(windowEnd, pos+1, "level"); err != nil {
+		return NotificationCard{}, offset, err
+	}
+	level := NotificationLevel(data[pos])
+	pos++
+	if err := decodeRequireWindow(windowEnd, pos+1, "flags"); err != nil {
+		return NotificationCard{}, offset, err
+	}
+	flags := data[pos]
+	pos++
+	if err := decodeRequireWindow(windowEnd, pos+8, "created_at"); err != nil {
+		return NotificationCard{}, offset, err
+	}
+	createdAt := decodeU64(data, pos)
+	pos += 8
+	if err := decodeRequireWindow(windowEnd, pos+8, "updated_at"); err != nil {
+		return NotificationCard{}, offset, err
+	}
+	updatedAt := decodeU64(data, pos)
+	pos += 8
+	if err := decodeRequireWindow(windowEnd, pos+4, "auto_dismiss_ms"); err != nil {
+		return NotificationCard{}, offset, err
+	}
+	autoDismissMs := decodeU32(data, pos)
+	pos += 4
+	title, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return NotificationCard{}, offset, err
+	}
+	body, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return NotificationCard{}, offset, err
+	}
+	source, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return NotificationCard{}, offset, err
+	}
+	if err := decodeRequireWindow(windowEnd, pos+2, "repeat_count"); err != nil {
+		return NotificationCard{}, offset, err
+	}
+	repeatCount := decodeU16(data, pos)
+	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+1, "actions count"); err != nil {
+		return NotificationCard{}, offset, err
+	}
+	actionsCount := int(data[pos])
+	pos += 1
+	if actionsCount < 0 || actionsCount > (windowEnd-pos)/6 {
+		return NotificationCard{}, offset, fmt.Errorf("actions count exceeds decode window")
+	}
+	actions := make([]NotificationCardAction, 0, actionsCount)
+	for i := 0; i < actionsCount; i++ {
+		item, nextPos, err := DecodeNotificationCardAction(data, pos, windowEnd)
+		if err != nil {
+			return NotificationCard{}, offset, err
+		}
+		pos = nextPos
+		actions = append(actions, item)
+	}
+	return NotificationCard{
+		ID:            id,
+		Level:         level,
+		Flags:         flags,
+		CreatedAt:     createdAt,
+		UpdatedAt:     updatedAt,
+		AutoDismissMs: autoDismissMs,
+		Title:         title,
+		Body:          body,
+		Source:        source,
+		RepeatCount:   repeatCount,
+		Actions:       actions,
+	}, pos, nil
+}
+
+func DecodeNotificationCardAction(data []byte, offset int, windowEnd int) (NotificationCardAction, int, error) {
+	pos := offset
+	id, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return NotificationCardAction{}, offset, err
+	}
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return NotificationCardAction{}, offset, err
+	}
+	key, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return NotificationCardAction{}, offset, err
+	}
+	return NotificationCardAction{
+		ID:    id,
+		Label: label,
+		Key:   key,
+	}, pos, nil
+}
+
+func DecodeExtensionOverlayEntry(data []byte, offset int, windowEnd int) (ExtensionOverlayEntry, int, error) {
+	pos := offset
+	extension, pos, err := decodeString8Window(data, pos, windowEnd)
+	if err != nil {
+		return ExtensionOverlayEntry{}, offset, err
+	}
+	overlayID, pos, err := decodeString8Window(data, pos, windowEnd)
+	if err != nil {
+		return ExtensionOverlayEntry{}, offset, err
+	}
+	if err := decodeRequireWindow(windowEnd, pos+2, "window_id"); err != nil {
+		return ExtensionOverlayEntry{}, offset, err
+	}
+	windowID := decodeU16(data, pos)
+	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+2, "row"); err != nil {
+		return ExtensionOverlayEntry{}, offset, err
+	}
+	row := decodeU16(data, pos)
+	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+2, "col"); err != nil {
+		return ExtensionOverlayEntry{}, offset, err
+	}
+	col := decodeU16(data, pos)
+	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+1, "shape"); err != nil {
+		return ExtensionOverlayEntry{}, offset, err
+	}
+	shape := ExtensionOverlayShape(data[pos])
+	pos++
+	if err := decodeRequireWindow(windowEnd, pos+3, "fg"); err != nil {
+		return ExtensionOverlayEntry{}, offset, err
+	}
+	fg := decodeU24(data, pos)
+	pos += 3
+	if err := decodeRequireWindow(windowEnd, pos+1, "opacity"); err != nil {
+		return ExtensionOverlayEntry{}, offset, err
+	}
+	opacity := data[pos]
+	pos++
+	content, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return ExtensionOverlayEntry{}, offset, err
+	}
+	return ExtensionOverlayEntry{
+		Extension: extension,
+		OverlayID: overlayID,
+		WindowID:  windowID,
+		Row:       row,
+		Col:       col,
+		Shape:     shape,
+		FG:        fg,
+		Opacity:   opacity,
+		Content:   content,
+	}, pos, nil
+}
+
 func DecodeGitStatusEntry(data []byte, offset int, windowEnd int) (GitStatusEntry, int, error) {
 	pos := offset
 	if err := decodeRequireWindow(windowEnd, pos+4, "path_hash"); err != nil {
@@ -5285,19 +5443,31 @@ func DecodeGuiEditTimelineFields(data []byte, offset int, windowEnd int) (GuiEdi
 
 func DecodeGuiNotificationsFields(data []byte, offset int, windowEnd int) (GuiNotificationsFields, int, error) {
 	pos := offset
-	if err := decodeRequireWindow(windowEnd, pos+1, "visible"); err != nil {
+	if err := decodeRequireWindow(windowEnd, pos+1, "version"); err != nil {
 		return GuiNotificationsFields{}, offset, err
 	}
-	visible := data[pos]
+	version := data[pos]
 	pos++
-	if err := decodeRequireWindow(windowEnd, pos+2, "notification_count"); err != nil {
+	if err := decodeRequireWindow(windowEnd, pos+2, "notifications count"); err != nil {
 		return GuiNotificationsFields{}, offset, err
 	}
-	notificationCount := decodeU16(data, pos)
+	notificationsCount := int(decodeU16(data, pos))
 	pos += 2
+	if notificationsCount < 0 || notificationsCount > (windowEnd-pos)/33 {
+		return GuiNotificationsFields{}, offset, fmt.Errorf("notifications count exceeds decode window")
+	}
+	notifications := make([]NotificationCard, 0, notificationsCount)
+	for i := 0; i < notificationsCount; i++ {
+		item, nextPos, err := DecodeNotificationCard(data, pos, windowEnd)
+		if err != nil {
+			return GuiNotificationsFields{}, offset, err
+		}
+		pos = nextPos
+		notifications = append(notifications, item)
+	}
 	return GuiNotificationsFields{
-		Visible:           visible,
-		NotificationCount: notificationCount,
+		Version:       version,
+		Notifications: notifications,
 	}, pos, nil
 }
 
@@ -5325,13 +5495,25 @@ func DecodeGuiSidebarsFields(data []byte, offset int, windowEnd int) (GuiSidebar
 
 func DecodeGuiExtensionOverlayFields(data []byte, offset int, windowEnd int) (GuiExtensionOverlayFields, int, error) {
 	pos := offset
-	if err := decodeRequireWindow(windowEnd, pos+1, "entry_count"); err != nil {
+	if err := decodeRequireWindow(windowEnd, pos+1, "entries count"); err != nil {
 		return GuiExtensionOverlayFields{}, offset, err
 	}
-	entryCount := data[pos]
-	pos++
+	entriesCount := int(data[pos])
+	pos += 1
+	if entriesCount < 0 || entriesCount > (windowEnd-pos)/15 {
+		return GuiExtensionOverlayFields{}, offset, fmt.Errorf("entries count exceeds decode window")
+	}
+	entries := make([]ExtensionOverlayEntry, 0, entriesCount)
+	for i := 0; i < entriesCount; i++ {
+		item, nextPos, err := DecodeExtensionOverlayEntry(data, pos, windowEnd)
+		if err != nil {
+			return GuiExtensionOverlayFields{}, offset, err
+		}
+		pos = nextPos
+		entries = append(entries, item)
+	}
 	return GuiExtensionOverlayFields{
-		EntryCount: entryCount,
+		Entries: entries,
 	}, pos, nil
 }
 
