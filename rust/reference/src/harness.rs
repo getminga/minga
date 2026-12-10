@@ -4,8 +4,9 @@ use std::fmt;
 
 use crate::frame::{Frame, Status};
 use crate::generate::Generator;
+use crate::generate_conversation::ConversationGenerator;
 use crate::reference::Reference;
-use crate::state::{Committed, Window};
+use crate::state::{Chat, Committed, Conversation, HeldTranscript, Window};
 
 /// What a model of the committed frontend state has to do to be checked.
 pub trait FrameModel {
@@ -17,6 +18,20 @@ pub trait FrameModel {
 
     /// The committed state, in the neutral form.
     fn committed(&self) -> Committed;
+}
+
+/// What a model has to add to be checked on the agent conversation as well: the chat chrome, the main transcript and the subagent peek (`README.md`, "The agent conversation").
+///
+/// It is a separate trait so that a model which does not hold the conversation yet still implements `FrameModel` and passes `frame_model_tests!` unchanged. A model opts in by implementing this and adding `conversation_model_tests!`. Its `apply` is the same `FrameModel::apply`: a frame changes the committed state and the conversation together or changes neither.
+pub trait ConversationModel: FrameModel {
+    /// The agent conversation the committed frame left, in the neutral form.
+    fn conversation(&self) -> Conversation;
+}
+
+impl ConversationModel for Reference {
+    fn conversation(&self) -> Conversation {
+        Reference::conversation(self).clone()
+    }
 }
 
 impl FrameModel for Reference {
@@ -65,9 +80,43 @@ impl fmt::Display for Divergence {
 ///
 /// After each frame the model must have returned the status the reference returned and hold the committed state the reference holds. It must also keep the rules that need no reference (`check_step_rules`).
 pub fn check_frames<M: FrameModel>(frames: &[Frame]) -> Result<(), Divergence> {
+    check_frames_by::<M>(frames, new_model_difference::<M>, check_step::<M>)
+}
+
+/// `check_frames`, with the agent conversation compared after every frame as well (`check_conversation_step`).
+pub fn check_conversation_frames<M: ConversationModel>(frames: &[Frame]) -> Result<(), Divergence> {
+    check_frames_by::<M>(
+        frames,
+        new_conversation_model_difference::<M>,
+        check_conversation_step::<M>,
+    )
+}
+
+/// What is wrong with a model that has applied nothing, or `None`.
+type NewCheck<M> = fn(&M, &Reference) -> Option<String>;
+/// How one frame is applied to both models and compared.
+type StepCheck<M> = fn(&mut M, &mut Reference, &Frame) -> Result<Option<Status>, String>;
+
+fn new_model_difference<M: FrameModel>(model: &M, reference: &Reference) -> Option<String> {
+    first_difference(reference.committed(), &model.committed())
+}
+
+fn new_conversation_model_difference<M: ConversationModel>(
+    model: &M,
+    reference: &Reference,
+) -> Option<String> {
+    new_model_difference(model, reference)
+        .or_else(|| conversation_difference(reference.conversation(), &model.conversation()))
+}
+
+fn check_frames_by<M: FrameModel>(
+    frames: &[Frame],
+    new_check: NewCheck<M>,
+    step_check: StepCheck<M>,
+) -> Result<(), Divergence> {
     let mut model = M::new();
     let mut reference = Reference::new();
-    if let Some(what) = first_difference(reference.committed(), &model.committed()) {
+    if let Some(what) = new_check(&model, &reference) {
         return Err(Divergence {
             step: 0,
             what: format!("a new model is not empty: {what}"),
@@ -76,7 +125,7 @@ pub fn check_frames<M: FrameModel>(frames: &[Frame]) -> Result<(), Divergence> {
         });
     }
     for (step, frame) in frames.iter().enumerate() {
-        if let Err(what) = check_step(&mut model, &mut reference, frame) {
+        if let Err(what) = step_check(&mut model, &mut reference, frame) {
             return Err(Divergence {
                 step,
                 what,
@@ -107,6 +156,29 @@ pub fn check_step<M: FrameModel>(
     }
     if let Some(what) = first_difference(reference.committed(), &after) {
         return Err(format!("the committed states differ: {what}"));
+    }
+    Ok(status)
+}
+
+/// `check_step`, and then the same for the agent conversation.
+///
+/// The model must hold the conversation the reference holds. And whatever the reference says, a frame that was not answered with `frame_applied` must leave the model's conversation exactly as it was: a rejected frame, a reference miss and a dropped frame change no transcript and no chat.
+pub fn check_conversation_step<M: ConversationModel>(
+    model: &mut M,
+    reference: &mut Reference,
+    frame: &Frame,
+) -> Result<Option<Status>, String> {
+    let before = model.conversation();
+    let status = check_step(model, reference, frame)?;
+    let after = model.conversation();
+    let applied = status.as_ref().is_some_and(Status::is_applied);
+    if !applied && let Some(what) = conversation_difference(&before, &after) {
+        return Err(format!(
+            "the frame was not applied ({status:?}) but the conversation changed: {what}"
+        ));
+    }
+    if let Some(what) = conversation_difference(reference.conversation(), &after) {
+        return Err(format!("the conversations differ: {what}"));
     }
     Ok(status)
 }
@@ -302,6 +374,122 @@ fn window_difference(expected: &Window, actual: &Window) -> Option<String> {
     Some("the windows differ".to_string())
 }
 
+/// The first part in which two conversations differ, described, or `None` when they are equal.
+pub fn conversation_difference(expected: &Conversation, actual: &Conversation) -> Option<String> {
+    if expected == actual {
+        return None;
+    }
+    if let Some(what) = chat_difference(&expected.chat, &actual.chat) {
+        return Some(format!("the chat: {what}"));
+    }
+    if let Some(what) = transcript_difference(&expected.transcript, &actual.transcript) {
+        return Some(format!("the transcript: {what}"));
+    }
+    match (&expected.peek, &actual.peek) {
+        (None, None) => {}
+        (Some(expected), Some(actual)) => {
+            if expected.token != actual.token {
+                return Some(format!(
+                    "the peek pane's token is {:?}, expected {:?}",
+                    actual.token, expected.token
+                ));
+            }
+            if let Some(what) = transcript_difference(&expected.transcript, &actual.transcript) {
+                return Some(format!("the peek transcript: {what}"));
+            }
+        }
+        (None, Some(actual)) => {
+            return Some(format!(
+                "a peek pane is open (token {:?}), expected none",
+                actual.token
+            ));
+        }
+        (Some(expected), None) => {
+            return Some(format!(
+                "no peek pane is open, expected one with token {:?}",
+                expected.token
+            ));
+        }
+    }
+    Some("the conversations differ".to_string())
+}
+
+fn transcript_difference(expected: &HeldTranscript, actual: &HeldTranscript) -> Option<String> {
+    if expected == actual {
+        return None;
+    }
+    if expected.seeded != actual.seeded {
+        return Some(format!(
+            "seeded is {}, expected {}",
+            actual.seeded, expected.seeded
+        ));
+    }
+    if expected.epoch != actual.epoch {
+        return Some(format!(
+            "epoch is {}, expected {}",
+            actual.epoch, expected.epoch
+        ));
+    }
+    if expected.truncated != actual.truncated {
+        return Some(format!(
+            "truncated is {}, expected {}",
+            actual.truncated, expected.truncated
+        ));
+    }
+    let expected_ids: Vec<u32> = expected.messages.iter().map(|m| m.id).collect();
+    let actual_ids: Vec<u32> = actual.messages.iter().map(|m| m.id).collect();
+    if expected_ids != actual_ids {
+        return Some(format!(
+            "the message ids are {actual_ids:?}, expected {expected_ids:?}"
+        ));
+    }
+    for (index, (expected, actual)) in expected.messages.iter().zip(&actual.messages).enumerate() {
+        if expected != actual {
+            return Some(format!(
+                "message {index} (id {}) is {:?}, expected {:?}",
+                expected.id, actual.body, expected.body
+            ));
+        }
+    }
+    Some("the transcripts differ".to_string())
+}
+
+fn chat_difference(expected: &Chat, actual: &Chat) -> Option<String> {
+    if expected == actual {
+        return None;
+    }
+    macro_rules! field {
+        ($name:ident) => {
+            if expected.$name != actual.$name {
+                return Some(format!(
+                    "{} is {:?}, expected {:?}",
+                    stringify!($name),
+                    actual.$name,
+                    expected.$name
+                ));
+            }
+        };
+    }
+    field!(visible);
+    field!(status);
+    field!(model);
+    field!(thinking_level);
+    field!(prompt);
+    field!(input_focused);
+    field!(completion);
+    field!(draft_attachments);
+    field!(question);
+    field!(stop_target);
+    field!(prompt_presentation);
+    field!(queue_target);
+    field!(lifecycle);
+    field!(composer_hints);
+    field!(continue_target);
+    field!(title);
+    field!(context_usage);
+    Some("the chats differ".to_string())
+}
+
 /// How many seeds `assert_matches_reference` runs.
 pub const DEFAULT_SEEDS: u64 = 400;
 /// How many frames each generated sequence holds.
@@ -323,10 +511,96 @@ pub fn generated_frames(seed: u64, count: usize) -> Vec<Frame> {
 /// Checks a model against the reference on the sequence `seed` generates. A failure is shrunk first: frames are removed one at a time for as long as the rest still fails, so the report holds only frames the failure needs.
 pub fn check_seed<M: FrameModel>(seed: u64, count: usize) -> Result<(), Divergence> {
     let frames = generated_frames(seed, count);
-    match check_frames::<M>(&frames) {
+    shrunk_failure(seed, check_frames::<M>(&frames), check_frames::<M>)
+}
+
+/// Generates one sequence of frames that carry agent conversation commands from `seed` (`crate::generate_conversation`). The windows, themes and envelopes are the ones `generated_frames` makes for the same seed.
+pub fn generated_conversation_frames(seed: u64, count: usize) -> Vec<Frame> {
+    let mut generator = ConversationGenerator::new(seed);
+    let mut reference = Reference::new();
+    let mut frames = Vec::new();
+    for _ in 0..count {
+        let frame = generator.next_frame(reference.committed(), reference.conversation());
+        reference.apply(&frame);
+        frames.push(frame);
+    }
+    frames
+}
+
+/// `check_seed` for the agent conversation: the sequence is `generated_conversation_frames`, and the conversation is compared after every frame as well.
+///
+/// A failure is shrunk further than `check_seed` shrinks one. The main transcript outlives keyframes, so a failure here can need a long run of frames that no frame can be taken out of. After whole frames, single commands are removed for as long as the rest still fails, and the two passes repeat until neither removes anything, so the report holds only the commands the failure needs.
+pub fn check_conversation_seed<M: ConversationModel>(
+    seed: u64,
+    count: usize,
+) -> Result<(), Divergence> {
+    let frames = generated_conversation_frames(seed, count);
+    let check = check_conversation_frames::<M>;
+    match check(&frames) {
+        Ok(()) => Ok(()),
+        Err(mut divergence) => {
+            loop {
+                let size = shrink_size(&divergence);
+                divergence = shrink(divergence, check);
+                divergence = shrink_commands(divergence, check);
+                if shrink_size(&divergence) == size {
+                    break;
+                }
+            }
+            divergence.seed = Some(seed);
+            Err(divergence)
+        }
+    }
+}
+
+fn shrink_size(divergence: &Divergence) -> usize {
+    divergence
+        .frames
+        .iter()
+        .map(|frame| 1 + frame.commands().len())
+        .sum()
+}
+
+/// Removes single commands from the frames of a failing sequence while it keeps failing. It is as fair as removing frames: the reference is run on the same commands.
+fn shrink_commands(
+    mut divergence: Divergence,
+    check: fn(&[Frame]) -> Result<(), Divergence>,
+) -> Divergence {
+    let mut frame_index = 0;
+    while frame_index < divergence.frames.len() {
+        let mut command_index = 0;
+        while frame_index < divergence.frames.len()
+            && command_index < divergence.frames[frame_index].commands().len()
+        {
+            let frame = &divergence.frames[frame_index];
+            let mut commands = frame.commands().to_vec();
+            commands.remove(command_index);
+            let Some(lighter) = Frame::new(frame.begin().clone(), commands, frame.end().clone())
+            else {
+                command_index += 1;
+                continue;
+            };
+            let mut fewer = divergence.frames.clone();
+            fewer[frame_index] = lighter;
+            match check(&fewer) {
+                Err(smaller) => divergence = smaller,
+                Ok(()) => command_index += 1,
+            }
+        }
+        frame_index += 1;
+    }
+    divergence
+}
+
+fn shrunk_failure(
+    seed: u64,
+    result: Result<(), Divergence>,
+    check: fn(&[Frame]) -> Result<(), Divergence>,
+) -> Result<(), Divergence> {
+    match result {
         Ok(()) => Ok(()),
         Err(divergence) => {
-            let mut shrunk = shrink::<M>(divergence);
+            let mut shrunk = shrink(divergence, check);
             shrunk.seed = Some(seed);
             Err(shrunk)
         }
@@ -334,12 +608,12 @@ pub fn check_seed<M: FrameModel>(seed: u64, count: usize) -> Result<(), Divergen
 }
 
 /// Removes frames from a failing sequence while it keeps failing. Any sequence of frames is a fair test, because the reference is run on the same frames, so a shorter failing sequence is as much a failure as the one it came from.
-fn shrink<M: FrameModel>(mut divergence: Divergence) -> Divergence {
+fn shrink(mut divergence: Divergence, check: fn(&[Frame]) -> Result<(), Divergence>) -> Divergence {
     let mut index = 0;
     while index < divergence.frames.len() {
         let mut fewer = divergence.frames.clone();
         fewer.remove(index);
-        match check_frames::<M>(&fewer) {
+        match check(&fewer) {
             Err(smaller) => divergence = smaller,
             Ok(()) => index += 1,
         }
@@ -358,6 +632,24 @@ pub fn check_generated<M: FrameModel>(seeds: u64, frames: usize) -> Result<(), D
 /// The property test the state crate runs: `DEFAULT_SEEDS` generated sequences, and a panic that prints the shrunk frames when the model diverges.
 pub fn assert_matches_reference<M: FrameModel>() {
     if let Err(divergence) = check_generated::<M>(DEFAULT_SEEDS, DEFAULT_FRAMES) {
+        panic!("{divergence}");
+    }
+}
+
+/// `check_generated` for the agent conversation.
+pub fn check_generated_conversation<M: ConversationModel>(
+    seeds: u64,
+    frames: usize,
+) -> Result<(), Divergence> {
+    for seed in 0..seeds {
+        check_conversation_seed::<M>(seed, frames)?;
+    }
+    Ok(())
+}
+
+/// The property test a state crate runs once it holds the agent conversation: `DEFAULT_SEEDS` generated sequences that carry conversation commands, and a panic that prints the shrunk frames when the model diverges.
+pub fn assert_conversation_matches_reference<M: ConversationModel>() {
+    if let Err(divergence) = check_generated_conversation::<M>(DEFAULT_SEEDS, DEFAULT_FRAMES) {
         panic!("{divergence}");
     }
 }

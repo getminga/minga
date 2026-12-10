@@ -30,8 +30,8 @@ use crate::rows::{
     SCROLL_WRAPPED, anchor_index, is_hidden, source_lines,
 };
 use crate::state::{
-    Committed, Cursor, Cursorline, HiddenRange, Identity, InlineObject, Row, Semantics, StoreMode,
-    Window,
+    Committed, Conversation, Cursor, Cursorline, HiddenRange, Identity, InlineObject, Row,
+    Semantics, StoreMode, Window,
 };
 use crate::window::{
     DELTA_FLAG_CURSOR_VISIBLE, FLAG_CURSOR_VISIBLE, FLAG_RESIDENT, FLAG_RESIDENT_WRAPPED,
@@ -211,8 +211,9 @@ impl Generator {
             plan.base_frame_seq,
             plan.commands.clone(),
         );
-        match decide(held, &frame) {
-            Decision::Publish(state) => Some(state),
+        // These frames carry no agent conversation command, so the conversation they are judged against does not matter.
+        match decide(held, &Conversation::default(), &frame) {
+            Decision::Publish(state, _) => Some(state),
             _ => None,
         }
     }

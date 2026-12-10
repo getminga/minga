@@ -1,10 +1,16 @@
 //! The neutral form of the committed frontend state.
 //!
-//! Both the reference and the model under test turn their committed state into these types, and the harness compares the two with `==`. Everything here is plain data: `Vec`s, integers and the plain structs `minga-wire` generates. Nothing is shared, nothing borrows a packet, and two states that mean the same thing are equal field for field, because every list has one stated order.
+//! Both the reference and the model under test turn their committed state into these types, and the harness compares the two with `==`. There are two forms: `Committed`, which every model builds, and `Conversation`, the agent conversation, which a model builds once it implements `crate::harness::ConversationModel`. Everything here is plain data: `Vec`s, integers and the plain structs `minga-wire` generates. Nothing is shared, nothing borrows a packet, and two states that mean the same thing are equal field for field, because every list has one stated order.
 
 use minga_wire::generated::messages::{
-    Annotation, DiagnosticRange, DocumentHighlight, GuiWindowContentGeometry,
-    GuiWindowContentScrollPresentation, GuiWindowContentSelection, SearchMatch, Span,
+    Annotation, ComposerHint, DiagnosticRange, DocumentHighlight, GuiAgentChatContextUsage,
+    GuiAgentChatContinueTarget, GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget,
+    GuiWindowContentGeometry, GuiWindowContentScrollPresentation, GuiWindowContentSelection,
+    SearchMatch, Span,
+};
+use minga_wire::hand::agent_conversation::TranscriptMessage;
+use minga_wire::hand::gui_agent_chat::{
+    ChatLifecycle, ChatPrompt, CompletionList, QuestionCard, StopTarget,
 };
 use minga_wire::hand::gui_resident_semantics::{ResidentCursorline, ResidentSelection};
 
@@ -183,4 +189,115 @@ pub struct InlineObject {
     pub object_id: u32,
     pub label: Vec<u8>,
     pub accessibility_label: Vec<u8>,
+}
+
+/// The agent conversation a frontend holds between frames: the chat chrome, the main transcript and the subagent peek.
+///
+/// It is a second neutral form beside `Committed`, compared by `crate::harness::ConversationModel`. It is kept apart from `Committed` so that a model which does not hold the conversation yet still builds a `Committed` and passes `frame_model_tests!`. A frame replaces both or neither.
+///
+/// `Conversation::default()` is the state of a new process: a hidden chat, an unseeded transcript and no peek pane.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Conversation {
+    /// What the last applied `gui_agent_chat` (0x78) left.
+    pub chat: Chat,
+    /// The main transcript (`gui_agent_transcript`, 0x86).
+    pub transcript: HeldTranscript,
+    /// The subagent peek: the open pane and the child transcript it shows (`gui_subagent_peek`, 0xAF, and `gui_subagent_peek_transcript`, 0xB0). `None` while no pane is open.
+    pub peek: Option<Peek>,
+}
+
+/// One resident transcript: the messages a frontend holds, in order, and what an append is checked against.
+///
+/// `HeldTranscript::default()` is a transcript no full replace has set: not seeded, epoch 0, not truncated, no messages. A transcript that is not seeded is always exactly that value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldTranscript {
+    /// Whether a full replace has set this transcript. An append needs a seeded transcript, and a seeded transcript may hold no messages.
+    pub seeded: bool,
+    /// The epoch of the full replace that seeded it.
+    pub epoch: u32,
+    /// The `truncated` flag of the last update applied.
+    pub truncated: bool,
+    /// The messages in order, each with its id and its body exactly as the wire crate decoded it. The store is positional: nothing here requires ids to be unique.
+    pub messages: Vec<TranscriptMessage>,
+}
+
+/// The open subagent peek pane.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Peek {
+    /// The token of the pane's child, as sent. A pane with another token is another child.
+    pub token: Vec<u8>,
+    /// The child's transcript. Not seeded until the child's first full replace.
+    pub transcript: HeldTranscript,
+}
+
+/// The agent chat chrome: what one `gui_agent_chat` says, section by section, with the value an absent section takes.
+///
+/// `Chat::default()` is a hidden chat, and every hidden chat is that value: what a frontend still remembers of a chat it has hidden is not state, because the next visible chat sets every field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chat {
+    /// Section 0x01, `visible` not 0. Absent: hidden.
+    pub visible: bool,
+    /// Section 0x01, the agent status byte as sent. Absent: 0.
+    pub status: u8,
+    /// Section 0x02. Absent: empty.
+    pub model: Vec<u8>,
+    /// Section 0x08. Absent: empty.
+    pub thinking_level: Vec<u8>,
+    /// Section 0x03. Absent: an empty prompt of one line and one visible row, with the cursor at 0, 0 and mode 0.
+    pub prompt: ChatPrompt,
+    /// Section 0x09. Absent: false.
+    pub input_focused: bool,
+    /// Section 0x07, when it is visible. Absent or hidden: `None`.
+    pub completion: Option<CompletionList>,
+    /// Section 0x0A. Absent: no attachments and offer 0.
+    pub draft_attachments: GuiAgentChatDraftAttachments,
+    /// Section 0x0B. Absent: `None`.
+    pub question: Option<QuestionCard>,
+    /// Section 0x0C. Absent: `None`.
+    pub stop_target: Option<StopTarget>,
+    /// Section 0x0D, the generation as sent. Absent: 0, which is also what a section that carries 0 leaves.
+    pub prompt_presentation: u64,
+    /// Section 0x0E. Absent: `None`.
+    pub queue_target: Option<GuiAgentChatQueueTarget>,
+    /// Section 0x0F, as sent. Absent: `None`, a live conversation.
+    pub lifecycle: Option<ChatLifecycle>,
+    /// Section 0x10. Absent: none.
+    pub composer_hints: Vec<ComposerHint>,
+    /// Section 0x11. Absent: `None`.
+    pub continue_target: Option<GuiAgentChatContinueTarget>,
+    /// Section 0x12. Absent: empty.
+    pub title: Vec<u8>,
+    /// Section 0x13. Absent: `None`.
+    pub context_usage: Option<GuiAgentChatContextUsage>,
+}
+
+impl Default for Chat {
+    fn default() -> Chat {
+        Chat {
+            visible: false,
+            status: 0,
+            model: Vec::new(),
+            thinking_level: Vec::new(),
+            prompt: ChatPrompt {
+                prompt: Vec::new(),
+                line_count: 1,
+                cursor_line: 0,
+                cursor_col: 0,
+                vim_mode: 0,
+                visible_rows: 1,
+            },
+            input_focused: false,
+            completion: None,
+            draft_attachments: GuiAgentChatDraftAttachments::default(),
+            question: None,
+            stop_target: None,
+            prompt_presentation: 0,
+            queue_target: None,
+            lifecycle: None,
+            composer_hints: Vec::new(),
+            continue_target: None,
+            title: Vec::new(),
+            context_usage: None,
+        }
+    }
 }

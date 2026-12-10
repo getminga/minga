@@ -1,16 +1,21 @@
 //! The reference model: the committed state, and the one function that decides what a frame does to it.
 //!
-//! The model keeps its state as the neutral form itself (`crate::state::Committed`). Applying a frame copies that state whole, changes the copy command by command, and either replaces the committed state with the copy or throws the copy away. Nothing else ever writes the committed state.
+//! The model keeps its state as the two neutral forms themselves (`crate::state::Committed` and `crate::state::Conversation`). Applying a frame copies that state whole, changes the copy command by command, and either replaces the committed state with the copy or throws the copy away. Nothing else ever writes the committed state.
 
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::hand::gui_resident_semantics::{GuiResidentSemantics, ResidentMode};
 use minga_wire::hand::gui_theme::GuiTheme;
 
+use crate::conversation::{
+    apply_peek, apply_peek_transcript, apply_transcript, chat_of, is_refused,
+};
 use crate::frame::{Frame, FrameEnd, Status};
 use crate::rows::resident_geometry_is_valid;
 use crate::semantics::{apply_semantics, semantics_fit};
-use crate::state::{Committed, Font, Identity, StoreMode, ThemeColor, Window};
+use crate::state::{
+    Committed, Conversation, Font, HeldTranscript, Identity, StoreMode, ThemeColor, Window,
+};
 use crate::window::{
     Fault, stage_overlay_delta, stage_rows_delta, stage_viewport_delta, stage_window_content,
 };
@@ -35,22 +40,23 @@ pub enum Decision {
     Reject(FrameRejectionReason),
     /// A delta refers to a window or row the state does not hold. Nothing changes.
     RefMiss { window_id: u16 },
-    /// The frame is valid, and this is the whole state it leaves.
-    Publish(Committed),
+    /// The frame is valid, and this is the whole state it leaves: the committed state and the agent conversation. The conversation is boxed only to keep the enum small.
+    Publish(Committed, Box<Conversation>),
 }
 
-/// Decides one frame against `committed`, without changing anything. The checks run in this order, and the first that fails decides the frame:
+/// Decides one frame against `committed` and `conversation`, without changing anything. The checks run in this order, and the first that fails decides the frame:
 ///
 /// 1. **Generation.** A frame whose generation is lower than the committed frame's is dropped with no status, whatever else is wrong with it.
-/// 2. **The transaction is whole.** A truncated frame is rejected with `truncation`, a frame that did not decode with `decode_failure`, and a frame whose `commit_frame` names another `frame_seq` with `commit_sequence_mismatch`.
+/// 2. **The transaction is whole.** A frame with an agent conversation command the macOS decoder refuses (`crate::conversation::is_refused`) is a frame that did not decode, and is rejected with `decode_failure` however it ends. A truncated frame is rejected with `truncation`, a frame that did not decode with `decode_failure`, and a frame whose `commit_frame` names another `frame_seq` with `commit_sequence_mismatch`.
 /// 3. **The frame is new.** A `frame_seq` that is not greater than the committed one is rejected with `frame_sequence_not_increasing`, in any generation that is not older.
 /// 4. **The base is the committed frame.** A delta whose `base_frame_seq` is not the committed `frame_seq`, or that arrives before any frame is committed, is rejected with `base_sequence_mismatch`.
-/// 5. **Every command stages.** The frame gets its own copy of the state. A keyframe's copy starts with no windows, whatever is retained; the theme and the fonts are kept. The commands are staged onto the copy in order (`stage_command`), and the first fault stops the frame.
+/// 5. **Every command stages.** The frame gets its own copy of the state. A keyframe's copy starts with no windows and no subagent peek, whatever is retained; the theme, the fonts, the agent chat and the main transcript are kept. The commands are staged onto the copy in order (`stage_command`), and the first fault stops the frame.
 /// 6. **The finished state is valid** (`finish`).
+/// 7. **A hidden chat drops the main transcript.** When the last `gui_agent_chat` of a frame that passed leaves the chat hidden, the main transcript the frame publishes is one that is not seeded, wherever in the frame its transcript commands were.
 ///
 /// A missing reference is answered with `window_ref_miss` for a delta. A keyframe refers to nothing retained, so the same fault in a keyframe is a rejection with `missing_window_reference`.
-pub fn decide(committed: &Committed, frame: &Frame) -> Decision {
-    decide_with(committed, frame, Pairing::Checked)
+pub fn decide(committed: &Committed, conversation: &Conversation, frame: &Frame) -> Decision {
+    decide_with(committed, conversation, frame, Pairing::Checked)
 }
 
 /// Whether `decide_with` holds a frame to the pairing of resident rows and `gui_resident_semantics`.
@@ -62,12 +68,21 @@ pub enum Pairing {
     Skipped,
 }
 
-/// `decide`, with the pairing rule on or off. `Pairing::Skipped` is for the two users named on it, and no frame's status should ever come from it outside the broken copy.
-pub fn decide_with(committed: &Committed, frame: &Frame, pairing: Pairing) -> Decision {
+/// `decide`, with the pairing rule of resident rows and their semantics on or off. `Pairing::Skipped` is for the two users named on it, and no frame's status should ever come from it outside the broken copy.
+pub fn decide_with(
+    committed: &Committed,
+    conversation: &Conversation,
+    frame: &Frame,
+    pairing: Pairing,
+) -> Decision {
     if let Some(identity) = &committed.identity
         && frame.generation() < identity.generation
     {
         return Decision::Drop;
+    }
+
+    if frame.commands().iter().any(is_refused) {
+        return Decision::Reject(FrameRejectionReason::DecodeFailure);
     }
 
     match frame.end() {
@@ -98,6 +113,8 @@ pub fn decide_with(committed: &Committed, frame: &Frame, pairing: Pairing) -> De
 
     let mut candidate = Candidate {
         state: committed.clone(),
+        conversation: conversation.clone(),
+        hides_chat: false,
         carries_theme: false,
         referenced_windows: Vec::new(),
         pairing,
@@ -107,6 +124,7 @@ pub fn decide_with(committed: &Committed, frame: &Frame, pairing: Pairing) -> De
     };
     if frame.is_keyframe() {
         candidate.state.windows = Vec::new();
+        candidate.conversation.peek = None;
     }
     for window in &candidate.state.windows {
         if window.semantics.is_some() {
@@ -130,7 +148,10 @@ pub fn decide_with(committed: &Committed, frame: &Frame, pairing: Pairing) -> De
                 generation: frame.generation(),
                 frame_seq: frame.frame_seq(),
             });
-            Decision::Publish(candidate.state)
+            if candidate.hides_chat {
+                candidate.conversation.transcript = HeldTranscript::default();
+            }
+            Decision::Publish(candidate.state, Box::new(candidate.conversation))
         }
         Err(Fault::Reject(reason)) => Decision::Reject(reason),
         Err(Fault::MissingReference { window_id }) => {
@@ -146,6 +167,10 @@ pub fn decide_with(committed: &Committed, frame: &Frame, pairing: Pairing) -> De
 /// The state a frame is building, and what it has to remember until the frame is whole.
 struct Candidate {
     state: Committed,
+    /// The agent conversation the frame is building.
+    conversation: Conversation,
+    /// Whether the last `gui_agent_chat` staged so far leaves the chat hidden.
+    hides_chat: bool,
     /// Whether the frame carried a `gui_theme`.
     carries_theme: bool,
     /// The windows named by commands that do not themselves hold window content, in the order named.
@@ -170,6 +195,7 @@ enum Owed {
 }
 
 const INVALID_ROWS: Fault = Fault::Reject(FrameRejectionReason::InvalidRetainedRows);
+const DESYNC: Fault = Fault::Reject(FrameRejectionReason::TranscriptDesync);
 
 impl Candidate {
     fn window(&self, window_id: u16) -> Option<&Window> {
@@ -286,6 +312,10 @@ impl Candidate {
 /// - The four window commands do what `crate::window` says, and then the pairing rules of `Candidate::after_window_content` and `Candidate::after_row_delta` record the `gui_resident_semantics` the frame now owes.
 /// - `gui_resident_semantics` does what `Candidate::stage_semantics` says.
 /// - `gui_gutter`, `gui_indent_guides` and `gui_text_presentation` are not modelled beyond the window they name, which `finish` requires the frame to hold.
+/// - `gui_agent_transcript` does to the main transcript what `crate::conversation::apply_transcript` says, against the transcript as the frame has staged it so far. An update that does not fit is `transcript_desync`.
+/// - `gui_subagent_peek` does what `crate::conversation::apply_peek` says: a pane with another token, or no pane, drops the child transcript.
+/// - `gui_subagent_peek_transcript` does what `crate::conversation::apply_peek_transcript` says, against the peek as staged so far. An update that does not fit, or that arrives with no pane open, is `transcript_desync`.
+/// - `gui_agent_chat` replaces the whole chat with what `crate::conversation::chat_of` reads from it. A second one in the same frame replaces the first. The main transcript is not touched while the frame stages; `decide` drops it at the end when the last chat is hidden (`CommandDispatcher.swift:766-777`, where the transcript is published before the chat command runs, and `AgentChatState.swift:1138-1142`, where hiding the chat empties it).
 /// - Every other command changes nothing here and cannot fail (`README.md`, "Not modelled").
 fn stage_command(candidate: &mut Candidate, command: &Command) -> Result<(), Fault> {
     match command {
@@ -347,6 +377,26 @@ fn stage_command(candidate: &mut Candidate, command: &Command) -> Result<(), Fau
         }
         Command::GuiTextPresentation(presentation) => {
             candidate.referenced_windows.push(presentation.window_id);
+            Ok(())
+        }
+        Command::GuiAgentTranscript(update) => {
+            let transcript =
+                apply_transcript(&candidate.conversation.transcript, update).ok_or(DESYNC)?;
+            candidate.conversation.transcript = transcript;
+            Ok(())
+        }
+        Command::GuiSubagentPeek(peek) => {
+            candidate.conversation.peek = apply_peek(&candidate.conversation.peek, peek);
+            Ok(())
+        }
+        Command::GuiSubagentPeekTranscript(update) => {
+            let peek = apply_peek_transcript(&candidate.conversation.peek, update).ok_or(DESYNC)?;
+            candidate.conversation.peek = Some(peek);
+            Ok(())
+        }
+        Command::GuiAgentChat(chat) => {
+            candidate.conversation.chat = chat_of(chat);
+            candidate.hides_chat = !candidate.conversation.chat.visible;
             Ok(())
         }
         _ => Ok(()),
@@ -431,6 +481,7 @@ fn finish(candidate: &Candidate, is_keyframe: bool) -> Result<(), Fault> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reference {
     committed: Committed,
+    conversation: Conversation,
 }
 
 impl Reference {
@@ -444,19 +495,25 @@ impl Reference {
         &self.committed
     }
 
+    /// The agent conversation the committed frame left.
+    pub fn conversation(&self) -> &Conversation {
+        &self.conversation
+    }
+
     /// Applies one frame whole or not at all, and returns the status the frontend must send for it, or `None` when it must send nothing.
     ///
     /// The committed state changes in exactly one place, the `Publish` arm, and `frame_applied` is built in that arm only, after the state is installed.
     pub fn apply(&mut self, frame: &Frame) -> Option<Status> {
         let last_applied = self.committed.last_applied_frame_seq();
-        match decide(&self.committed, frame) {
+        match decide(&self.committed, &self.conversation, frame) {
             Decision::Drop => None,
             Decision::Reject(reason) => Some(Status::rejected(frame, last_applied, reason)),
             Decision::RefMiss { window_id } => {
                 Some(Status::ref_miss(frame, last_applied, window_id))
             }
-            Decision::Publish(state) => {
+            Decision::Publish(state, conversation) => {
                 self.committed = state;
+                self.conversation = *conversation;
                 Some(Status::applied(frame))
             }
         }

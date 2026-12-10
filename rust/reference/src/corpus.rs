@@ -14,9 +14,9 @@ use minga_wire::{Command, decode_command, split_commands};
 use crate::build::{hydration, theme};
 use crate::frame::{Frame, Item, Status, split_transactions};
 use crate::generate::{plain_semantics, semantics_delta, spliced_semantics};
-use crate::harness::{FrameModel, check_step};
+use crate::harness::{ConversationModel, FrameModel, check_conversation_step, check_step};
 use crate::reference::{Decision, Pairing, Reference, decide_with};
-use crate::state::{Committed, StoreMode};
+use crate::state::{Committed, Conversation, StoreMode};
 
 /// Step kinds whose payload is BEAM output.
 const BEAM_STEP_KINDS: [&str; 3] = ["frame", "framed", "transcript_frame"];
@@ -32,7 +32,12 @@ pub struct Report {
     pub applied: usize,
     pub rejected: usize,
     pub ref_misses: usize,
+    /// `gui_agent_chat`, `gui_agent_transcript`, `gui_subagent_peek` and `gui_subagent_peek_transcript` commands inside the whole transactions replayed.
+    pub conversation_commands: usize,
 }
+
+/// How one frame is applied to the model and the reference and compared: `check_step`, or `check_conversation_step` when the agent conversation is compared too.
+type Step<M> = fn(&mut M, &mut Reference, &Frame) -> Result<Option<Status>, String>;
 
 /// The corpus directory, found from this crate's own location in the repository.
 pub fn corpus_dir() -> PathBuf {
@@ -53,8 +58,35 @@ pub fn assert_replays<M: FrameModel>() -> Report {
     }
 }
 
+/// Replays the whole corpus through a model of type `M`, comparing the agent conversation with the reference's after every frame as well, and panics at the first difference.
+///
+/// The corpus says nothing about the conversation a frontend must hold, so the reference is the only expectation here. What the replay adds to the generated frames is real bytes: every `gui_agent_chat` and `gui_agent_transcript` the BEAM's encoders wrote for the corpus, through the wire crate's decoders. The corpus holds no `gui_subagent_peek_transcript`.
+pub fn assert_replays_conversation<M: ConversationModel>() -> Report {
+    match replay_conversation::<M>() {
+        Ok(report) => {
+            assert!(
+                report.transcripts >= 40
+                    && report.transactions >= 50
+                    && report.conversation_commands >= 10,
+                "expected the conformance corpus and its agent conversation commands, found {report:?}"
+            );
+            report
+        }
+        Err(problem) => panic!("{problem}"),
+    }
+}
+
+/// Replays the whole corpus through a model of type `M`, comparing the agent conversation too.
+pub fn replay_conversation<M: ConversationModel>() -> Result<Report, String> {
+    replay_by::<M>(check_conversation_step::<M>)
+}
+
 /// Replays the whole corpus through a model of type `M`.
 pub fn replay<M: FrameModel>() -> Result<Report, String> {
+    replay_by::<M>(check_step::<M>)
+}
+
+fn replay_by<M: FrameModel>(step: Step<M>) -> Result<Report, String> {
     let root = corpus_dir();
     let mut files = Vec::new();
     let families = std::fs::read_dir(&root).map_err(|e| format!("read {}: {e}", root.display()))?;
@@ -84,7 +116,7 @@ pub fn replay<M: FrameModel>() -> Result<Report, String> {
             .to_string();
         let text = std::fs::read_to_string(&file).map_err(|e| format!("{name}: {e}"))?;
         let transcript = parse_json(&text).map_err(|e| format!("{name}: {e}"))?;
-        replay_transcript::<M>(&name, &transcript, &mut report)?;
+        replay_transcript::<M>(&name, &transcript, &mut report, step)?;
         report.transcripts += 1;
     }
     Ok(report)
@@ -94,6 +126,7 @@ fn replay_transcript<M: FrameModel>(
     name: &str,
     transcript: &Json,
     report: &mut Report,
+    apply: Step<M>,
 ) -> Result<(), String> {
     let mut model = M::new();
     let mut reference = Reference::new();
@@ -123,7 +156,12 @@ fn replay_transcript<M: FrameModel>(
         for item in split_transactions(commands) {
             match item {
                 Item::Frame(frame) => {
-                    let status = check_step(&mut model, &mut reference, &frame)
+                    report.conversation_commands += frame
+                        .commands()
+                        .iter()
+                        .filter(|command| is_conversation_command(command))
+                        .count();
+                    let status = apply(&mut model, &mut reference, &frame)
                         .map_err(|what| format!("{label}: {what}\n  {}", frame.describe()))?;
                     report.transactions += 1;
                     count(report, &status);
@@ -137,7 +175,7 @@ fn replay_transcript<M: FrameModel>(
                     };
                     window_id = Some(id);
                     let frame = wrap(reference.committed(), *command);
-                    let status = check_step(&mut model, &mut reference, &frame)
+                    let status = apply(&mut model, &mut reference, &frame)
                         .map_err(|what| format!("{label}: {what}\n  {}", frame.describe()))?;
                     report.wrapped_commands += 1;
                     count(report, &status);
@@ -162,6 +200,16 @@ fn replay_transcript<M: FrameModel>(
         }
     }
     Ok(())
+}
+
+fn is_conversation_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::GuiAgentChat(_)
+            | Command::GuiAgentTranscript(_)
+            | Command::GuiSubagentPeek(_)
+            | Command::GuiSubagentPeekTranscript(_)
+    )
 }
 
 fn count(report: &mut Report, status: &Option<Status>) {
@@ -214,7 +262,13 @@ fn wrap(committed: &Committed, command: Command) -> Frame {
     let Some(window_id) = window_of(&command) else {
         return alone;
     };
-    let Decision::Publish(state) = decide_with(committed, &alone, Pairing::Skipped) else {
+    // The frame holds one window command, so the conversation it is judged against does not matter.
+    let Decision::Publish(state, _) = decide_with(
+        committed,
+        &Conversation::default(),
+        &alone,
+        Pairing::Skipped,
+    ) else {
         return alone;
     };
     let Some(after) = state.window(window_id) else {

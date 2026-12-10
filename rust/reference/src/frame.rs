@@ -2,6 +2,7 @@
 
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::hand::agent_conversation::{Transcript, TranscriptUpdate};
 use minga_wire::hand::begin_frame::BeginFrame;
 use minga_wire::hand::commit_frame::CommitFrame;
 use minga_wire::outbound::{FrameApplied, FrameRejected, WindowRefMiss};
@@ -178,7 +179,48 @@ fn describe_command(command: &Command) -> String {
         Command::GuiTextPresentation(presentation) => {
             format!("gui_text_presentation(window {})", presentation.window_id)
         }
+        Command::GuiAgentTranscript(update) => {
+            format!("gui_agent_transcript({})", describe_transcript(update))
+        }
+        Command::GuiSubagentPeekTranscript(update) => {
+            format!(
+                "gui_subagent_peek_transcript({})",
+                describe_transcript(update)
+            )
+        }
+        Command::GuiSubagentPeek(peek) => match peek.panes.first() {
+            Some(pane) => format!(
+                "gui_subagent_peek(token {})",
+                String::from_utf8_lossy(&pane.token)
+            ),
+            None => "gui_subagent_peek(no pane)".to_string(),
+        },
+        Command::GuiAgentChat(chat) => {
+            let ids: Vec<String> = chat
+                .sections
+                .iter()
+                .map(|section| format!("{:#04x}", section.id()))
+                .collect();
+            format!("gui_agent_chat(sections {})", ids.join(" "))
+        }
         other => other.name().to_string(),
+    }
+}
+
+fn describe_transcript(update: &Transcript) -> String {
+    let ids: Vec<u32> = update.messages.iter().map(|message| message.id).collect();
+    match update.update {
+        TranscriptUpdate::FullReplace => format!(
+            "full replace epoch {} truncated {} ids {ids:?}",
+            update.epoch, update.truncated
+        ),
+        TranscriptUpdate::Append {
+            trim_front,
+            base_count,
+        } => format!(
+            "append epoch {} truncated {} trim_front {trim_front} base_count {base_count} ids {ids:?}",
+            update.epoch, update.truncated
+        ),
     }
 }
 
