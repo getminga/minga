@@ -574,8 +574,18 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       end)
     end
 
+    test "ends the left side even though the default config puts :mcp on the right" do
+      %{left: left, right: right} =
+        @base_data
+        |> Map.merge(%{mcp_mode: :read_only, mcp_control?: true})
+        |> Modeline.gui_segments(@theme)
+
+      assert %Segment{id: :mcp, text: "MCP control", icon: :mcp} = List.last(left)
+      refute Enum.any?(right, &(&1.id == :mcp))
+    end
+
     test "without control the server shows the optional MCP segment" do
-      assert [%Segment{text: "MCP", drop: 1}] =
+      assert [%Segment{text: "MCP on · no clients", drop: 1}] =
                Map.put(@base_data, :mcp_mode, :sessions)
                |> segments()
                |> Enum.filter(&(&1.id == :mcp))

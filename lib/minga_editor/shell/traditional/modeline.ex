@@ -154,12 +154,15 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     ctx = context(data, theme)
 
     {left_names, right_names} =
-      modeline_segments_table |> configured_segment_names() |> place_queue_name(data)
+      modeline_segments_table
+      |> configured_segment_names()
+      |> place_queue_name(data)
+      |> place_mcp_control(data)
 
     left =
       left_names
       |> render_side(ctx, modeline_segments_table)
-      |> ensure_mcp_control(left_names ++ right_names, ctx)
+      |> ensure_mcp_control(ctx)
 
     right = render_side(right_names, ctx, modeline_segments_table)
 
@@ -1055,12 +1058,18 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   # Outside control is a safety fact, not a preference: it shows even when a config leaves `:mcp` out of the
   # modeline, and it never drops when the window narrows (docs/design/surfaces.md, Modeline).
-  @spec ensure_mcp_control([Segment.t()], [atom()], context()) :: [Segment.t()]
-  defp ensure_mcp_control(left, names, %{data: %{mcp_control?: true}} = ctx) do
-    if :mcp in names, do: left, else: left ++ mcp_segment(ctx)
-  end
+  # It ends the left side wherever the config puts `:mcp`, so it is taken out of both configured sides first.
+  @spec place_mcp_control({[atom()], [atom()]}, modeline_data()) :: {[atom()], [atom()]}
+  defp place_mcp_control({left, right}, %{mcp_control?: true}),
+    do: {List.delete(left, :mcp), List.delete(right, :mcp)}
 
-  defp ensure_mcp_control(left, _names, _ctx), do: left
+  defp place_mcp_control(names, _data), do: names
+
+  @spec ensure_mcp_control([Segment.t()], context()) :: [Segment.t()]
+  defp ensure_mcp_control(left, %{data: %{mcp_control?: true}} = ctx),
+    do: left ++ mcp_segment(ctx)
+
+  defp ensure_mcp_control(left, _ctx), do: left
 
   # "MCP on · 1 client" while Minga's MCP server runs; absent when it is off. A narrow window keeps "MCP on".
   @spec mcp_segment(context()) :: [Segment.t()]
