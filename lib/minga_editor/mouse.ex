@@ -1022,7 +1022,31 @@ defmodule MingaEditor.Mouse do
     end
   end
 
-  # Ignore mouse events when no buffer is open.
+  # ── Split dividers ──
+  # Dividers belong to the window layout, so they work when the focused pane has no buffer, such as an agent chat.
+
+  def handle(
+        %{workspace: %{mouse: %MouseState{resize: {:active, target}}}} = state,
+        row,
+        col,
+        :left,
+        _mods,
+        :drag,
+        _cc
+      ) do
+    handle_separator_drag(state, target, row, col)
+  end
+
+  def handle(%{workspace: %{buffers: %{active: nil}}} = state, row, col, :left, _mods, :press, cc) do
+    state = record_left_press(state, row, col, cc)
+
+    case MouseState.click_count(state.workspace.mouse) do
+      2 -> reset_split_or_keep(state, row, col)
+      _count -> maybe_start_separator_drag(state, row, col)
+    end
+  end
+
+  # Ignore other mouse events when no buffer is open.
   def handle(
         %{workspace: %{buffers: %{active: nil}}} = state,
         _row,
@@ -1086,20 +1110,6 @@ defmodule MingaEditor.Mouse do
 
   def handle(state, row, col, :right, _mods, :press, _cc) do
     handle_context_click(state, row, col)
-  end
-
-  # ── Left drag ──
-
-  def handle(
-        %{workspace: %{mouse: %MouseState{resize: {:active, target}}}} = state,
-        row,
-        col,
-        :left,
-        _mods,
-        :drag,
-        _cc
-      ) do
-    handle_separator_drag(state, target, row, col)
   end
 
   # ── Mouse motion (hover tracking + Cmd/Ctrl link preview) ──
@@ -1535,25 +1545,18 @@ defmodule MingaEditor.Mouse do
   @spec handle_left_press(state(), integer(), integer(), non_neg_integer(), pos_integer()) ::
           state()
   defp handle_left_press(original, row, col, mods, native_click_count) do
-    # Record press for multi-click detection
-    mouse =
-      MouseState.record_press_at(
-        original.workspace.mouse,
-        row,
-        col,
-        native_click_count,
-        System.monotonic_time(:millisecond)
-      )
-
-    state = %{
-      original
-      | workspace: MingaEditor.Session.State.set_mouse(original.workspace, mouse)
-    }
-
-    click_count = MouseState.click_count(mouse)
+    state = record_left_press(original, row, col, native_click_count)
+    click_count = MouseState.click_count(state.workspace.mouse)
 
     # Check modifier clicks first
     handle_left_press_modifiers(original, state, row, col, mods, click_count)
+  end
+
+  # Records the press for multi-click detection.
+  @spec record_left_press(state(), integer(), integer(), pos_integer()) :: state()
+  defp record_left_press(state, row, col, native_click_count) do
+    now = System.monotonic_time(:millisecond)
+    update_mouse(state, &MouseState.record_press_at(&1, row, col, native_click_count, now))
   end
 
   @spec handle_left_press_modifiers(
@@ -1867,6 +1870,14 @@ defmodule MingaEditor.Mouse do
         %{state | workspace: MingaEditor.Session.State.set_windows(state.workspace, windows)}
 
       {:ok, Layout.fit_windows(state)}
+    end
+  end
+
+  @spec reset_split_or_keep(state(), non_neg_integer(), non_neg_integer()) :: state()
+  defp reset_split_or_keep(state, row, col) do
+    case reset_split_at_separator(state, row, col) do
+      {:ok, reset_state} -> reset_state
+      :error -> state
     end
   end
 
