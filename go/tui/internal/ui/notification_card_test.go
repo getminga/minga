@@ -103,6 +103,11 @@ func TestNotificationCardRoutesDismissActionsAndBodyClicks(t *testing.T) {
 		}
 	}
 
+	// A click left of the right-aligned card hits no card zone, so it falls through (ok=false) and the buffer beside the card takes it.
+	if packet, ok := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: 2, Y: dismiss.StartY + 1})); ok {
+		t.Fatalf("a click beside the card should not reach a card zone, packet=%v", packet)
+	}
+
 	body := waitForZone(t, model, zoneIDNotificationBody("config:reload"))
 	cmd, ok = model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: body.StartX + 2, Y: body.StartY}))
 	if !ok || !bytes.Equal(cmd, protocol.EncodeGUINotificationAction("config:reload", protocol.NotificationMessagesActionID)) {
