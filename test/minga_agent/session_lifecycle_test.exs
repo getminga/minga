@@ -663,7 +663,12 @@ defmodule MingaAgent.SessionLifecycleTest do
         start_test_session(provider: Minga.Test.SessionSlowMockProvider, provider_opts: [])
 
       :ok = Session.send_prompt(session, "Work on this")
-      assert Session.status(session) != :idle
+
+      # The turn leaves :idle once the session handles AgentStart, which comes after send_prompt returns.
+      assert HandledObserver.await_any([session], fn -> Session.status(session) != :idle end,
+               message: "the turn never left :idle"
+             )
+
       :ok = Session.subscribe(session, self())
 
       # The session sends it while subscribing, so it is already here when subscribe returns.
