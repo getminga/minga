@@ -1014,10 +1014,8 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
     assert %EditorState{} = result
 
-    assert String.starts_with?(
-             MingaEditor.Shell.Traditional.NoticeWorkflow.message(result),
-             "Save failed:"
-           )
+    assert %{title: "Save failed"} =
+             MingaEditor.UI.NotificationCenter.newest_error(result.feedback.notifications)
 
     refute_received {:shutdown, 0}
   end

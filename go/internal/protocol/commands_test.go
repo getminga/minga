@@ -1813,16 +1813,23 @@ func TestDecodeNotificationsAndSidebarChrome(t *testing.T) {
 	note = append(note, string16("Build passed")...)
 	note = append(note, string16("all checks green")...)
 	note = append(note, string16("ci")...)
-	note = append(note, 0)
-	notesPayload := []byte{1, 0, 1}
+	note = append(note, 0, 3, 1)
+	note = append(note, string16("messages")...)
+	note = append(note, string16("Messages")...)
+	note = append(note, string16("SPC b m")...)
+	notesPayload := []byte{2, 0, 1}
 	notesPayload = append(notesPayload, note...)
 	packet := append([]byte{generated.OPGuiNotifications, byte(len(notesPayload) >> 8), byte(len(notesPayload))}, notesPayload...)
 	command, err := DecodeCommand(packet)
 	if err != nil {
 		t.Fatalf("DecodeCommand notifications returned error: %v", err)
 	}
-	if !command.Chrome.Notifications.Visible || len(command.Chrome.Notifications.Items) != 1 || command.Chrome.Notifications.Items[0].Title != "Build passed" {
-		t.Fatalf("notifications decoded incorrectly: %+v", command.Chrome.Notifications)
+	notes := command.Chrome.Notifications
+	if !notes.Visible || len(notes.Items) != 1 || notes.Items[0].Title != "Build passed" || notes.Items[0].RepeatCount != 3 {
+		t.Fatalf("notifications decoded incorrectly: %+v", notes)
+	}
+	if actions := notes.Items[0].Actions; len(actions) != 1 || actions[0].ID != "messages" || actions[0].Key != "SPC b m" {
+		t.Fatalf("notification actions decoded incorrectly: %+v", actions)
 	}
 
 	sidebarEntry := string16("files")

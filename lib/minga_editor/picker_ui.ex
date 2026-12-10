@@ -1117,7 +1117,7 @@ defmodule MingaEditor.PickerUI do
       next
     else
       {:error, :picker_action_unavailable} ->
-        NoticeWorkflow.publish(state, "Could not send the matches to Quickfix")
+        NoticeWorkflow.publish_failure(state, "Could not send the matches to Quickfix")
 
       {:error, :choice_not_found} ->
         stale_activation(state)

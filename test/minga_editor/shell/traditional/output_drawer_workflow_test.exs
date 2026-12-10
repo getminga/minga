@@ -8,7 +8,6 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflowTest do
   alias MingaEditor.MessageLog
   alias MingaEditor.PromptUI
   alias MingaEditor.Session.State, as: SessionState
-  alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow, as: Drawer
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State
@@ -220,31 +219,21 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflowTest do
     assert Drawer.target(editor_state(second)) == {second_offer, second_stream}
   end
 
-  test "output that opens on its own shows the newest row and leaves the keyboard where it was" do
+  test "opening at a row selects that row and holds the view there" do
     state =
       base_state()
       |> MessageLog.append_to_store("first", :info)
       |> MessageLog.append_to_store("reload failed", :error)
-      |> Drawer.open_unfocused(:messages)
+      |> MessageLog.append_to_store("later", :info)
+      |> Drawer.open_at(:messages, 2)
 
-    assert %{selected_id: 2, follow: true, focused: false} = view(state)
-    assert Drawers.showing?(ShellState.drawers(state.shell_runtime.state), :output)
+    assert %{selected_id: 2, follow: false, focused: true} = view(state)
 
-    # Output the user is already reading keeps the keyboard and moves to the newest row.
-    reading = base_state() |> Drawer.open(:warnings) |> Drawer.open_unfocused(:messages)
-    assert %{focused: true} = view(reading)
-    assert reading.shell_runtime.state.output.preset == :messages
-  end
+    # A row the preset does not show leaves the newest row selected.
+    hidden =
+      base_state() |> MessageLog.append_to_store("noise", :info) |> Drawer.open_at(:warnings, 1)
 
-  test "output offered on its own waits beneath a drawer that has the keyboard" do
-    {tasks, nil} = Drawers.open(%Drawers{}, :tasks)
-
-    beneath = Drawers.offer(tasks, :output)
-    assert %Drawers{stack: [:tasks, :output], focused?: true} = beneath
-    assert {%Drawers{stack: [:output], focused?: true}, :output} = Drawers.close(beneath, :tasks)
-
-    covering = tasks |> Drawers.blur() |> Drawers.offer(:output)
-    assert %Drawers{stack: [:output, :tasks], focused?: false} = covering
+    assert %{selected_id: 0} = view(hidden)
   end
 
   defp base_state, do: %State{workspace: %SessionState{}}

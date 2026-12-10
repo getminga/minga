@@ -582,7 +582,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         state
 
       {:error, :picker_action_unavailable} ->
-        NoticeWorkflow.publish(state, "Could not start the picker action")
+        NoticeWorkflow.publish_failure(state, "Could not start the picker action")
     end
   end
 

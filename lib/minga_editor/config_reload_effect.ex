@@ -16,7 +16,6 @@ defmodule MingaEditor.ConfigReloadEffect do
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
   alias MingaEditor.Handlers.Notifications
-  alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
 
@@ -85,7 +84,7 @@ defmodule MingaEditor.ConfigReloadEffect do
 
   A clean reload means the config loaded. After an error, `config_state` says whether the global config file evaluated: a reload the loader rejected (a restart is required) or one that crashed leaves the last load, and its state, in place.
 
-  A failed reload is logged once at error level, saying whether nothing was applied or the config applied with something left out, and the Messages drawer opens on it without taking keyboard focus. A clean reload does not open it.
+  A failed reload is logged once at error level, saying whether nothing was applied or the config applied with something left out, and shows an error card whose Messages action, or a click on the card, opens Messages on that entry. Nothing opens on its own, so the keyboard and the layout stay as they were. A clean reload retires the card.
   """
   @spec finish(EditorState.t(), reload_result(), config_state()) :: EditorState.t()
   def finish(state, result, config_state \\ :unchanged)
@@ -97,23 +96,18 @@ defmodule MingaEditor.ConfigReloadEffect do
     # GUI config.
     state
     |> Notifications.report_config_load(nil)
+    |> Notifications.retire_config_reload()
     |> MingaEditor.refresh_gui_config_state()
     |> NoticeWorkflow.publish("Config reloaded")
   end
 
-  # A failed reload is one error entry per distinct fact in `*Messages*`, published whatever the log level, and the
-  # drawer opens on it without taking the keyboard. The reload records the config-load failure itself, so the
-  # notification it raises is not logged again.
+  # A failed reload is one error entry per distinct fact in `*Messages*`, published whatever the log level, and one
+  # card per entry: the global config's own "Config failed to load" card, and the reload card for the rest. The reload
+  # records each entry itself, so a card names its entry instead of logging it again.
   def finish(state, {:error, message}, config_state) when is_binary(message) do
-    state = report_config_state(state, config_state)
-
-    message
-    |> failure_entries(config_state)
-    |> Enum.each(&Minga.Log.message(:error, :config, &1))
-
-    state
-    |> OutputDrawerWorkflow.open_unfocused(:messages)
-    |> NoticeWorkflow.publish("Config reload failed")
+    entries = failure_entries(message, config_state)
+    Enum.each(entries, &Minga.Log.message(:error, :config, &1))
+    report_entries(state, config_state, entries)
   end
 
   # Says which outcome the reload had: nothing applied, or the config applied with something left out. A global config
@@ -174,11 +168,24 @@ defmodule MingaEditor.ConfigReloadEffect do
   defp perform_reload(reload_module, args),
     do: {apply(reload_module, :reload, args), :unchanged, nil}
 
-  @spec report_config_state(EditorState.t(), config_state()) :: EditorState.t()
-  defp report_config_state(state, {:loaded, failure}),
-    do: Notifications.report_config_load(state, failure, false)
+  @spec report_entries(EditorState.t(), config_state(), [String.t()]) :: EditorState.t()
+  defp report_entries(state, :unchanged, [entry]),
+    do: Notifications.report_config_reload(state, :not_applied, entry)
 
-  defp report_config_state(state, :unchanged), do: state
+  defp report_entries(state, {:loaded, nil}, [entry]) do
+    state
+    |> Notifications.report_config_load(nil)
+    |> Notifications.report_config_reload(:partly_applied, entry)
+  end
+
+  defp report_entries(state, {:loaded, %LoadFailure{} = failure}, [config | rest]) do
+    state = Notifications.report_config_load(state, failure, config)
+
+    case rest do
+      [entry] -> Notifications.report_config_reload(state, :partly_applied, entry)
+      [] -> Notifications.retire_config_reload(state)
+    end
+  end
 
   @spec failure_message(term()) :: String.t()
   defp failure_message({:config_reload_exception, message}), do: message

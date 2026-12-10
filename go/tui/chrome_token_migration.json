@@ -19,6 +19,15 @@
     "productionCapture": "scripts/go_tui_capture.py with test/fixtures/go_tui_capture/agent_workspace.json against renderers built from the baseline and the candidate: all 15 grids (60x24, 80x24 and 140x40; workspace, row-base, row-delta, unknown-opcode and replacement) are identical."
   },
   "snaps": [
+    {
+      "ticket": "#5414",
+      "file": "notification_card.go",
+      "lines": [],
+      "from": "a full-width Notifications panel listing every notification with bracketed actions",
+      "to": "the newest notification as one right-aligned card, 72 columns or the width less one, with its title and x in the top border, actions as label and key, and older cards counted in the bottom border",
+      "reason": "docs/design/anatomy.md Error card: an error waits in a card above the modeline without covering the whole width, and the BEAM places the card's rectangle (MingaEditor.Layout.NotificationCard).",
+      "scenario": "TestChromeTokenFrames notifications_80x24 (golden); notification_card_test.go"
+    },
     {"ticket":"#5234","file":"agent_controls.go","lines":[],"from":"two fixed rows of approval actions: [y] Approve [n] Reject, then [a] Approve session [t] Approve turn","to":"the BEAM-authored actions of the card's offer, in order, as [key] label, filling each row before the next; a label wider than the card is cut to fit a row of its own and stays clickable","reason":"docs/GUI_PROTOCOL.md 0x09 version 93: the card's controls, keys and words come from the BEAM so a shell trust-rule card can offer [l] Trust <rule> for this session and [a] Always for this project.","scenario":"TestChromeTokenFrames agent_messages_80x24 (golden); TestNarrowApprovalCutsLabelsButKeepsEveryDecisionWholeAndClickable"},
     {"ticket":"#4054","file":"render_chrome.go","lines":[],"from":"picker header with a marked count and marked row badges","to":"picker header without mark counts and rows without mark badges","reason":"Tab completes the query, and bulk actions use the matching result set or an exported buffer instead of marks.","scenario":"TestChromeTokenFrames picker_80x24 and picker_120x40"},
     {"ticket":"#2729","file":"render_surfaces.go","lines":[],"from":"an active parameter marked only with >","to":"the parameter ordinal followed by > and its label","reason":"The active argument remains identifiable when earlier parameter rows do not fit or two parameters have the same label.","scenario":"TestChromeTokenFrames signature_80x24; TestOverlaySignatureHelpKeepsActiveParameterVisible"},

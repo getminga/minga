@@ -1295,7 +1295,7 @@ private func decodeNotifications(data: Data, start: Int, end: Int) throws -> [Wi
     guard pos + 3 <= end else { throw ProtocolDecodeError.malformed }
     let version = data[pos]
     pos += 1
-    guard version == 1 else { throw ProtocolDecodeError.malformed }
+    guard version == 2 else { throw ProtocolDecodeError.malformed }
 
     let count = Int(try readU16(data, pos))
     pos += 2
@@ -1321,7 +1321,9 @@ private func decodeNotifications(data: Data, start: Int, end: Int) throws -> [Wi
         let body = try readString16(data: data, pos: &pos, end: end)
         let source = try readString16(data: data, pos: &pos, end: end)
 
-        guard pos + 1 <= end else { throw ProtocolDecodeError.malformed }
+        guard pos + 3 <= end else { throw ProtocolDecodeError.malformed }
+        let repeatCount = try readU16(data, pos)
+        pos += 2
         let actionCount = Int(data[pos])
         pos += 1
 
@@ -1331,8 +1333,9 @@ private func decodeNotifications(data: Data, start: Int, end: Int) throws -> [Wi
         for _ in 0..<actionCount {
             let actionId = try readString16(data: data, pos: &pos, end: end)
             let label = try readString16(data: data, pos: &pos, end: end)
+            let key = try readString16(data: data, pos: &pos, end: end)
             try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-            actions.append(Wire.NotificationAction(id: actionId, label: label))
+            actions.append(Wire.NotificationAction(id: actionId, label: label, key: key))
         }
 
         try FrameDecodeAccounting.reserve(.arrayEntries, 1)
@@ -1346,7 +1349,8 @@ private func decodeNotifications(data: Data, start: Int, end: Int) throws -> [Wi
             title: title,
             body: body,
             source: source,
-            actions: actions
+            actions: actions,
+            repeatCount: repeatCount
         ))
     }
 

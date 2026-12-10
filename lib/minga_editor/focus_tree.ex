@@ -17,6 +17,7 @@ defmodule MingaEditor.FocusTree do
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Layout
   alias MingaEditor.Layout.FooterOverlays
+  alias MingaEditor.Layout.NotificationCard
   alias MingaEditor.Layout.OverlayBand
   alias MingaEditor.SignatureHelp
   alias MingaEditor.SignatureHelp.Presenter, as: SignatureHelpPresenter
@@ -347,12 +348,23 @@ defmodule MingaEditor.FocusTree do
     state
     |> FooterOverlays.visible()
     |> Enum.reduce(root, fn {surface_id, content_height}, acc ->
-      case OverlayBand.rect(area, content_height, terminal_rows) do
+      case footer_rect(area, content_height, terminal_rows) do
         nil -> acc
         rect -> append_root_child(acc, footer_overlay_node(surface_id, rect))
       end
     end)
   end
+
+  @spec footer_rect(
+          Layout.rect(),
+          non_neg_integer() | :max | {:card, NotificationCard.item()},
+          non_neg_integer()
+        ) :: Layout.rect() | nil
+  defp footer_rect(area, {:card, item}, terminal_rows),
+    do: NotificationCard.rect(area, item, terminal_rows)
+
+  defp footer_rect(area, content_height, terminal_rows),
+    do: OverlayBand.rect(area, content_height, terminal_rows)
 
   @spec footer_overlay_node(atom(), Layout.rect()) :: TreeNode.t()
   defp footer_overlay_node(surface_id, rect) do

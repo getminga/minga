@@ -5,7 +5,8 @@ defmodule Minga.RenderModel.UI.Notifications do
 
   @type action :: %{
           id: String.t(),
-          label: String.t()
+          label: String.t(),
+          key: String.t()
         }
 
   @type notification_item :: %{
@@ -14,6 +15,7 @@ defmodule Minga.RenderModel.UI.Notifications do
           title: String.t(),
           body: String.t(),
           source: String.t(),
+          repeat_count: pos_integer(),
           actions: [action()],
           dismissable: boolean(),
           auto_dismiss_ms: non_neg_integer() | nil,

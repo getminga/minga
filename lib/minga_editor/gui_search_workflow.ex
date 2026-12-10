@@ -402,7 +402,7 @@ defmodule MingaEditor.GuiSearchWorkflow do
 
     case Search.fail_gui_search(state.workspace.search, revision, buffer, message) do
       {:accepted, search} ->
-        NoticeWorkflow.publish(put_search(state, search), "Find failed: #{message}")
+        NoticeWorkflow.publish_failure(put_search(state, search), "Find failed: #{message}")
 
       {:stale, _search} ->
         state

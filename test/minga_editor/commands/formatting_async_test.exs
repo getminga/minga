@@ -285,8 +285,8 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
 
     assert File.read!(path) == "old\n"
 
-    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(new_state) ==
-             "Save failed: buffer closed"
+    assert %{title: "Save failed", body: "buffer closed"} =
+             MingaEditor.UI.NotificationCenter.newest_error(new_state.feedback.notifications)
   end
 
   test "external formatter failure continues only if the buffer is still at requested version" do

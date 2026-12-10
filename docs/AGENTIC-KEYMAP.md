@@ -54,7 +54,7 @@ Press `SPC` in Normal mode. These sequences also work from the agent view, the f
 | `SPC b X` | Close the buffer and drop unsaved changes |
 | `SPC b D` | Close the other buffers |
 | `SPC b K` | Close all buffers |
-| `SPC b m` | Focus Messages to read editor output |
+| `SPC b m` | Focus Messages to read editor output; while an error card shows, open it on that error and close the card |
 | `SPC b W` | Focus Warnings to read warnings and errors |
 | `SPC b l` | Set the buffer's language |
 
@@ -539,6 +539,18 @@ One drawer shows at a time. Opening Agents while Messages is open covers Message
 ## In Messages or Warnings
 
 Press `SPC b m` to read recent editor output. Press `SPC b W` or run `:warnings` to see only warnings and errors. Both open the same drawer. New output follows the last matching row but never opens the drawer on its own.
+
+## Error cards
+
+When something you asked for fails, such as a save or a config reload, or something you rely on stops, such as a language server, a card appears at the bottom right of the window, above the modeline. In the terminal it is a rounded box on the rows above the modeline. The card does not take focus, so you keep typing, and it stays until you dismiss it or the problem is fixed. The same failure again updates the card and counts the repeats (`×3`). Every error is also recorded in Messages.
+
+| Keys | Action |
+|------|--------|
+| `esc` in Normal mode | Dismiss the newest card |
+| `SPC b m` | Open Messages on the newest card's error and close the card |
+| The leader key shown on a button | Run that next step, such as `SPC c l r` to restart a language server |
+
+Click the card, or its Messages button, to open Messages on that error. Click ✕ (`x` in the terminal) to dismiss a card. macOS shows the newest three cards and the terminal shows the newest one; the rest are counted in "+N more", which opens Messages.
 
 | Keys | Action |
 |------|--------|

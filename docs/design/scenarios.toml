@@ -3059,17 +3059,19 @@ notes = "Sidebar today; becomes a buffer or drawer under the Spine."
 [[scenario]]
 id = "errors.notice"
 journey = "errors"
-title = "A notice in the notification center"
-surfaces = ["notifications"]
-states = []
+title = "A failure becomes an error card that waits for you"
+surfaces = ["notifications", "modeline"]
+states = ["failed"]
 frontends = ["macos", "tui"]
-status = "existing-only"
-reached_by = "anything that posts a notice"
+status = "designed"
+boards = { macos = "Batch3_errors_notice.dc.html", tui = "Batch3_errors_notice.dc.html" }
+reached_by = "something you asked for fails, or something you rely on stops working"
 transient = true
 exits = [
-  { key = "esc", click = "dismiss", to = "edit.plain" },
+  { key = "SPC b m", click = "the card, or its Messages action", to = "files.messages", note = "opens on that error's row; the card closes" },
+  { key = "esc", click = "✕ (x in the TUI)", to = "edit.plain", note = "Normal mode only; esc dismisses the newest card" },
 ]
-notes = "Every notice must name its next action (flow invariant 4)."
+notes = "Every card names its next action (flow invariant 4) and ends with Messages. It has no timer, never takes focus or bare keys, and retires itself when the problem is fixed. The same failure updates its card (×N, now). macOS shows three cards and the TUI one; the rest fold into +N more. Confirmations and empty answers stay in the echo line."
 
 [[scenario]]
 id = "errors.protocol_error"
@@ -3139,9 +3141,10 @@ exits = [
   { key = "SPC c l r", click = "Restart", to = "edit.plain" },
   { key = "SPC c l i", click = "Details", to = "code.lsp_info" },
   { key = "SPC c l I", click = "Manage tools", to = "code.lsp_tools" },
+  { key = "SPC b m", click = "the card, or its Messages action", to = "files.messages", note = "opens on that error's row" },
   { key = "esc", click = "dismiss", to = "edit.plain", note = "Normal mode only" },
 ]
-notes = "Editing continues. The modeline segment \"elixir-ls failed\" replaces the diagnostics count while the server is down and is never dropped. Notice actions use leader keys, never bare keys."
+notes = "Editing continues. The modeline segment \"elixir-ls failed\" replaces the diagnostics count while the server is down and is never dropped. The error card stays until it is dismissed or the server runs again; its actions use leader keys, never bare keys."
 
 [[scenario]]
 id = "errors.config_error"
@@ -3156,6 +3159,7 @@ reached_by = "the config fails to load"
 exits = [
   { key = "SPC f p", click = "Open config", to = "edit.plain", note = "opens config.exs at the failing line" },
   { key = "SPC h r", click = "Reload", to = "edit.plain" },
+  { key = "SPC b m", click = "the card, or its Messages action", to = "files.messages", note = "opens on that error's row" },
   { key = "esc", click = "dismiss", to = "edit.plain", note = "Normal mode only" },
 ]
 notes = "Minga opens with defaults. The notice names file:line and the error; the existing Open config action visits the exact line inside Minga, not through an external hyperlink. The modeline segment \"config: defaults\" stays until the config loads and is never dropped."

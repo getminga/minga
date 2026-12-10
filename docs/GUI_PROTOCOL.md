@@ -1355,15 +1355,17 @@ Payload:
 Per notification:
   id_len(2) + id + level(1) + flags(1) + created_at(8) + updated_at(8)
   + auto_dismiss_ms(4) + title_len(2) + title + body_len(2) + body
-  + source_len(2) + source + action_count(1) + actions...
+  + source_len(2) + source + repeat_count(2) + action_count(1) + actions...
 
 Per action:
-  id_len(2) + id + label_len(2) + label
+  id_len(2) + id + label_len(2) + label + key_len(2) + key
 ```
 
-`version` is currently 1. `level`: 0 = info, 1 = warning, 2 = error, 3 = success, 4 = progress. Flags: bit 0 = dismissable. `created_at` and `updated_at` are Unix seconds. `auto_dismiss_ms` uses `0xFFFFFFFF` for no auto-dismiss. Errors and progress notifications should normally use no auto-dismiss. Informational and success notifications may auto-dismiss after a short delay.
+`version` is currently 2 (protocol version 102 added `repeat_count` and each action's `key`). `level`: 0 = info, 1 = warning, 2 = error, 3 = success, 4 = progress. Flags: bit 0 = dismissable. `created_at` and `updated_at` are Unix seconds; a repeated failure keeps its `created_at` and moves `updated_at`. `auto_dismiss_ms` uses `0xFFFFFFFF` for no auto-dismiss; error cards never auto-dismiss. `repeat_count` is how often the same failure was reported while its card showed, 1 the first time; frontends show "×N" after the title when it is above 1. `key` is the leader sequence that runs the action (for example `SPC b m`), shown beside its label, and empty when no key runs it.
 
-The Go TUI renders this opcode at its registry placement, with each inline action as a clickable `[Label]` that sends the same `notification_action` as the macOS button. The BEAM should also log important notifications to `*Messages*` so the information survives after a notification is dismissed.
+The order of `notifications` is oldest first, so the last one is the newest. Every error card's last action has id `messages`: it opens `*Messages*` on the card's error entry and closes the card. A click anywhere on an error card's title or body sends `notification_action(id, "messages")` too, so frontends need no extra opcode for it. A "+N more" control for cards the frontend does not show sends `execute_command("view_messages")`.
+
+macOS draws the newest three cards at the bottom right (docs/design/anatomy.md, "Error card"). The Go TUI draws only the newest notification as one card inside its registry placement, which the BEAM right-aligns and sizes with `MingaEditor.Layout.NotificationCard`; each action is a clickable "Label key" that sends the same `notification_action` as the macOS button, and `x` sends `notification_dismiss`. The BEAM records every error card in `*Messages*` at error level, so the error survives after its card is dismissed.
 
 ### 0x9B — gui_edit_timeline
 

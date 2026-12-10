@@ -37,6 +37,32 @@ defmodule MingaEditor.UI.NotificationCenter do
     end
   end
 
+  @doc """
+  Reports a failure: a notification whose id is already showing is replaced with its repeat count raised by one and moves to the newest place, keeping when it first appeared, so one card stands for the repeated failure; an unknown id is added as the newest card.
+  """
+  @spec repeat(t(), Notification.t()) :: t()
+  def repeat(%__MODULE__{items: items} = center, %Notification{id: id} = notification) do
+    case Enum.split_with(items, &(&1.id == id)) do
+      {[previous | _], rest} ->
+        repeated =
+          notification
+          |> Notification.repeat_of(previous)
+          |> Notification.with_created_at(previous.created_at)
+          |> Notification.with_updated_at(notification.updated_at || notification.created_at)
+
+        %{center | items: Enum.concat(rest, [repeated])}
+
+      {[], _items} ->
+        %{center | items: Enum.concat(items, [notification])}
+    end
+  end
+
+  @doc "Returns the newest error notification, the one nearest the modeline, or nil."
+  @spec newest_error(t()) :: Notification.t() | nil
+  def newest_error(%__MODULE__{items: items}) do
+    items |> Enum.reverse() |> Enum.find(&(&1.level == :error))
+  end
+
   @doc "Updates an existing notification or inserts a new one when the id is unknown."
   @spec update(t(), Notification.t()) :: t()
   def update(%__MODULE__{} = center, %Notification{} = notification),

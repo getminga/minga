@@ -864,6 +864,20 @@ defmodule Minga.Test.EditorCase do
     MingaEditor.Shell.Traditional.NoticeWorkflow.message(get_editor_state(editor))
   end
 
+  @doc """
+  Returns the newest error card as its notice would read, "Title: body", or nil without one. A failure is an error card instead of an echo-line notice (`NoticeWorkflow.publish_failure/3`).
+  """
+  @spec error_card(editor_ctx()) :: String.t() | nil
+  def error_card(%{editor: editor}) do
+    case MingaEditor.UI.NotificationCenter.newest_error(
+           get_editor_state(editor).feedback.notifications
+         ) do
+      nil -> nil
+      %{title: title, body: body} when body in [nil, ""] -> title
+      %{title: title, body: body} -> title <> ": " <> body
+    end
+  end
+
   @doc "Returns the tab bar labels."
   @spec tab_labels(editor_ctx()) :: [String.t()]
   def tab_labels(%{editor: editor}) do

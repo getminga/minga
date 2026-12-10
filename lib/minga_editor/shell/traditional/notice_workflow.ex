@@ -70,6 +70,17 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
     MessageLog.append_to_store(state, message, :info)
   end
 
+  @doc """
+  Publishes a failure as an error card instead of an echo-line notice: something the user asked for did not happen, or something they rely on stopped. Confirmations, empty answers and refusals of the key just pressed stay with `publish/4`.
+
+  `message` reads "What failed: detail", and `steps` are built as for `publish/4`; see `MingaEditor.Handlers.Notifications.report_failure/3`.
+  """
+  @spec publish_failure(EditorState.t(), String.t(), [Minga.RenderModel.UI.EmptyList.Action.t()]) ::
+          EditorState.t()
+  def publish_failure(%EditorState{} = state, message, steps \\ [])
+      when is_binary(message) and is_list(steps),
+      do: MingaEditor.Handlers.Notifications.report_failure(state, message, steps)
+
   @doc "Acknowledges a notice before keyboard dispatch."
   @spec acknowledge(EditorState.t()) :: EditorState.t()
   def acknowledge(%EditorState{shell_runtime: %Runtime{state: %ShellState{}}} = state) do

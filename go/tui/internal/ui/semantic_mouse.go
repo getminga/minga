@@ -457,8 +457,10 @@ func (m Model) editTimelineMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 
 // notificationMousePacket maps a click on a notification's dismiss affordance or
 // one of its inline actions to the same semantic gui_action the macOS frontend
-// sends (NotificationCenterView.swift): notification_dismiss for the "x", and
-// notification_action(id, action_id) for an inline action. The dismiss zone is
+// sends (NotificationCenterView.swift): notification_dismiss for the "x",
+// notification_action(id, action_id) for an inline action, the Messages action
+// for a click on the card's title or body, and the view_messages command for
+// the "+N more" count. The dismiss zone is
 // checked first because the "x" sits on the same header row as the title. A
 // click that hits no notification zone returns ok=false so the overlay's BEAM
 // containment swallows it (the surface is registry-placed, #2281), exactly as a
@@ -481,6 +483,13 @@ func (m Model) notificationMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 				return protocol.EncodeGUINotificationAction(note.ID, action.ID), true
 			}
 		}
+		// The card's title and body open Messages on its entry, as its Messages action does.
+		if zoneInfo := m.zones.Get(zoneIDNotificationBody(note.ID)); zoneInfo != nil && zoneInfo.InBounds(msg) {
+			return protocol.EncodeGUINotificationAction(note.ID, protocol.NotificationMessagesActionID), true
+		}
+	}
+	if zoneInfo := m.zones.Get(zoneNotificationMore); zoneInfo != nil && zoneInfo.InBounds(msg) {
+		return protocol.EncodeGUIExecuteCommand("view_messages"), true
 	}
 	return nil, false
 }

@@ -122,7 +122,7 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
     send_file_dialog_result(ctx.editor, 1, {:save_as, target})
 
     refute File.exists?(target)
-    assert notice_message(ctx) == "Save As failed: original buffer is no longer open"
+    assert error_card(ctx) == "Save As failed: original buffer is no longer open"
   end
 
   test "failed Save As preserves contents and dirty state", %{tmp_dir: root} do
@@ -140,7 +140,7 @@ defmodule MingaEditor.Commands.BufferManagementFileDialogTest do
     assert Buffer.content(ctx.buffer) == "changed draft"
     assert Buffer.file_path(ctx.buffer) == nil
     assert Buffer.dirty?(ctx.buffer)
-    assert notice_message(ctx) =~ "Save failed:"
+    assert error_card(ctx) =~ "Save failed:"
     assert File.dir?(invalid_target)
   end
 

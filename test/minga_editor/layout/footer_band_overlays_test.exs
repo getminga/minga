@@ -155,42 +155,61 @@ defmodule MingaEditor.Layout.FooterBandOverlaysTest do
       assert placement.hit_kind == :overlay
     end
 
-    test "the notifications placement is the full-width bottom band sized to its content" do
+    test "the notifications placement is the newest card, right-aligned above the modeline" do
       state = with_notifications(base_state(rows: 24, cols: 80))
       {row, col, width, height} = SurfaceRegistry.rect_for(state, :notifications)
 
-      # Full width, bottom-anchored. With ONE notification item the BEAM content
-      # height is title bar (1) + 2 lines per item = 3, plus the terminal frontend's
-      # top and bottom border rows (2) = 5, under the band ceiling (24/3 = 8), so
-      # the band is content-sized (5) and hugs the status row. This is the position
-      # fix: a short notification no longer spans the full band and renders rows
-      # above the bottom (#2281).
-      assert col == 0
-      assert width == 80
-      assert height == 5
+      # The terminal draws the newest notification as one card (anatomy.md "Error card"): 72 columns wide with
+      # one free column at the trailing edge, so clicks to its left still reach the buffer. A title-only card is
+      # its two border rows.
+      assert width == 72
+      assert col + width == 80 - 1
+      assert height == 2
       assert row + height == band_floor(state)
     end
 
-    test "an item with inline actions adds one row to the notifications band" do
-      # The Go renderer draws an actions row for items carrying inline actions
-      # (#2333). The BEAM height must count it: an undercounted rect clips the
-      # actions row out of the band and its click zones become unreachable.
+    test "the card grows by its wrapped body and action rows, and only the newest card counts" do
+      older =
+        Notification.new(%{
+          id: "older",
+          level: :error,
+          title: "Older failure",
+          body: String.duplicate("long words here ", 30),
+          created_at: System.system_time(:millisecond)
+        })
+
       note =
         Notification.new(%{
           id: "n-actions",
           level: :error,
-          title: "Build failed",
+          title: "Config reload failed",
+          body: "Nothing was applied.",
           created_at: System.system_time(:millisecond),
-          actions: [%{id: "retry", label: "Retry", dispatch: {:command, :test_rerun}}]
+          actions: [
+            %{
+              id: "open_config",
+              label: "Open config",
+              key: "SPC f p",
+              dispatch: {:command, :noop}
+            },
+            %{id: "messages", label: "Messages", key: "SPC b m", dispatch: {:command, :noop}}
+          ]
         })
 
       state = base_state(rows: 24, cols: 80)
-      state = %{state | feedback: Feedback.upsert_notification(state.feedback, note)}
+
+      feedback =
+        state.feedback
+        |> Feedback.upsert_notification(older)
+        |> Feedback.upsert_notification(note)
+
+      state = %{state | feedback: feedback}
 
       {row, _col, _width, height} = SurfaceRegistry.rect_for(state, :notifications)
 
-      # title bar (1) + header+body (2) + actions row (1) + border frame (2) = 6
-      assert height == 6
+      # The Go card keeps every action row, so an undercounted rect would clip them out: border (2) + one body
+      # row + one action row ("Open config SPC f p · Messages SPC b m · esc dismiss") = 4.
+      assert height == 4
       assert row + height == band_floor(state)
     end
 
@@ -304,8 +323,8 @@ defmodule MingaEditor.Layout.FooterBandOverlaysTest do
     end
 
     test "across the full shared overlap the higher-z surface always wins" do
-      # Wherever the two bands overlap (both are full-width, bottom-anchored, so the
-      # shorter band's rows are a subset of the taller band's), the hit-test must
+      # Wherever the two bands overlap (both are bottom-anchored and the card sits inside
+      # the full-width observatory band), the hit-test must
       # return the higher-z observatory, never the lower-z notifications. This is
       # the exact inversion the bug produced: appending visible/1 in descending z
       # made the lowest-z node the last child, so the reversed hit-test picked it.
@@ -335,16 +354,14 @@ defmodule MingaEditor.Layout.FooterBandOverlaysTest do
       state = with_notifications(base_state(rows: 24, cols: 80))
       {row, _col, _w, height} = SurfaceRegistry.rect_for(state, :notifications)
 
-      # One notification: band is content-sized (3 content rows + 2 border rows),
-      # not the :max ceiling (8), and its bottom edge sits directly above the
-      # status row and minibuffer, matching where the old footer-append put it.
-      assert height == 5
+      # One title-only card: its two border rows, not the :max ceiling (8), and its
+      # bottom edge sits directly above the status row and minibuffer.
+      assert height == 2
       assert row + height == band_floor(state)
-      assert row == band_floor(state) - 5
     end
 
     test "a click immediately above a short notification reaches the buffer" do
-      # The notification band is the lowest 5 rows; the row directly above it is
+      # The notification card is the lowest rows of the band; the row directly above it is
       # outside the tightened rect, so a click there is NOT swallowed and
       # reaches the buffer underneath. Before the fix the rect spanned the full band
       # and this row phantom-swallowed the click.
@@ -368,6 +385,22 @@ defmodule MingaEditor.Layout.FooterBandOverlaysTest do
 
       assert cur_line > 0,
              "a click above the tightened notifications band should reach the buffer"
+    end
+
+    test "a click left of the right-aligned card reaches the buffer" do
+      state =
+        [rows: 24, cols: 80, content: long_content(200)]
+        |> base_state()
+        |> seed_state(0)
+        |> with_notifications()
+
+      {n_row, n_col, _w, _h} = SurfaceRegistry.rect_for(state, :notifications)
+      assert n_col > 0
+      refute SurfaceRegistry.within?(state, :notifications, n_row, 0)
+
+      new_state = Router.dispatch_mouse(state, n_row, 2, :left, 0, :press, 1)
+      {cur_line, _cur_col} = BufferProcess.cursor(new_state.workspace.buffers.active)
+      assert cur_line > 0, "a click beside the card should reach the buffer"
     end
   end
 

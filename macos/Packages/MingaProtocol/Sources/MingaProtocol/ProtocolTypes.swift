@@ -872,10 +872,12 @@ public enum Wire {
         public let body: String
         public let source: String
         public let actions: [NotificationAction]
+        /// How often the same failure was reported while its card showed; 1 the first time.
+        public let repeatCount: UInt16
 
         public var dismissable: Bool { flags & 0x01 != 0 }
 
-        public init(id: String, level: NotificationLevel, flags: UInt8, createdAt: UInt64, updatedAt: UInt64, autoDismissMs: UInt32?, title: String, body: String, source: String, actions: [NotificationAction]) {
+        public init(id: String, level: NotificationLevel, flags: UInt8, createdAt: UInt64, updatedAt: UInt64, autoDismissMs: UInt32?, title: String, body: String, source: String, actions: [NotificationAction], repeatCount: UInt16 = 1) {
             self.id = id
             self.level = level
             self.flags = flags
@@ -886,6 +888,7 @@ public enum Wire {
             self.body = body
             self.source = source
             self.actions = actions
+            self.repeatCount = repeatCount
         }
     }
 
@@ -893,10 +896,13 @@ public enum Wire {
     public struct NotificationAction: Sendable {
         public let id: String
         public let label: String
+        /// The leader sequence that runs the action, shown beside its label; empty when none does.
+        public let key: String
 
-        public init(id: String, label: String) {
+        public init(id: String, label: String, key: String = "") {
             self.id = id
             self.label = label
+            self.key = key
         }
     }
 

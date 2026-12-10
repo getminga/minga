@@ -140,6 +140,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
       refresh = candidate(state, :refresh)
       waiting = TaskReviewWorkflow.open(state)
       refute NoticeWorkflow.message(waiting) == "Task review failed: :queue_full"
+      assert MingaEditor.UI.NotificationCenter.newest_error(waiting.feedback.notifications) == nil
 
       handed_off =
         case unquote(handoff) do
@@ -253,6 +254,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     refresh = candidate(state, :refresh)
     state = state |> TaskReviewWorkflow.open() |> TaskReviewWorkflow.open()
     refute NoticeWorkflow.message(state) == "Task review failed: :queue_full"
+    assert MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications) == nil
     state = apply_candidate(state, refresh)
     assert_receive {:retry_task_review_refresh, 1}
     state = state |> TaskReviewWorkflow.retry_refresh(1) |> finish(:open) |> settle()

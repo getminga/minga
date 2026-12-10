@@ -14,9 +14,11 @@ defmodule MingaEditor.LspActions.CodeActionTest do
   end
 
   describe "handle_code_action_response/2" do
-    test "error sets status message" do
+    test "error shows an error card" do
       state = LspActions.handle_code_action_response(stub_state(), {:error, "timeout"})
-      assert state.shell_runtime.state.notice.message == "Code action request failed"
+
+      assert %{title: "Code action request failed"} =
+               MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
     end
 
     test "no code actions answer in the echo line and name the next step, opening nothing" do

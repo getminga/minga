@@ -174,7 +174,7 @@ defmodule MingaEditor.ProjectHomeTest do
 
     send_keys_sync(editor, ":e #{path}<CR>")
     assert active_window_buffer(editor) == buffer
-    assert notice_message(editor) =~ "Could not open #{path}"
+    assert error_card(editor) =~ "Could not open #{path}"
   end
 
   for command <-
