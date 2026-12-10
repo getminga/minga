@@ -57,7 +57,7 @@ defmodule Minga.Extension.Providers do
   @doc """
   Reports availability through a reporter returned by `register/2`. Works from any process.
 
-  `availability` is `{:ready, label}` or `{:unavailable, reason, remedy}`. A reporter from an earlier registration, or for a removed provider, is rejected.
+  `availability` is `{:ready, label}` or `{:unavailable, reason, remedy}`. A reporter from an earlier registration, or for a removed provider, is rejected. Becoming unavailable, or changing to a different `reason`, writes a warning with the display name and `remedy` to `*Messages*`; repeating the same reason does not.
   """
   @spec report_status(Reporter.t(), term(), keyword()) ::
           :ok | {:error, ProviderRegistry.report_error()}

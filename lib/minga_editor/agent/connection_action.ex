@@ -25,6 +25,8 @@ defmodule MingaEditor.Agent.ConnectionAction do
           {:model, String.t() | ModelSelection.t()}
           | {:provider, provider_id :: String.t()}
           | {:provider_model, provider_id :: String.t(), model_id :: String.t()}
+          | {:catalog_or_provider, argument :: String.t(),
+             MingaEditor.Agent.ProviderChoices.intent()}
           | :retry
           | {:cancel, reference()}
           | {:check_route, route_id :: String.t(), short_name :: String.t()}
@@ -193,6 +195,14 @@ defmodule MingaEditor.Agent.ConnectionAction do
   defp execute(target, {:provider_model, provider_id, model_id}),
     do: Session.set_provider_for_target(target.session, target, provider_id, model: model_id)
 
+  # `/model antigravity` names an extension provider unless a catalog model answers to the same
+  # name; the catalog wins. The Editor may not have the catalog yet, so the choice is made here.
+  defp execute(target, {:catalog_or_provider, argument, provider_intent}) do
+    if MingaEditor.Agent.ProviderChoices.catalog_match?(argument, catalog(target.session)),
+      do: execute(target, {:model, argument}),
+      else: execute(target, provider_intent)
+  end
+
   defp execute(target, :retry), do: Session.retry_connection(target.session, target)
 
   defp execute(target, {:check_route, route_id, name}) do
@@ -217,6 +227,21 @@ defmodule MingaEditor.Agent.ConnectionAction do
 
       {:error, _reason} ->
         {:error, "Could not remove the #{provider_name(provider)} credential."}
+    end
+  end
+
+  @spec catalog(pid()) :: [ModelSelection.t()]
+  defp catalog(session) do
+    case Session.cached_available_models(session) do
+      {:ok, models, _notice, _validity} ->
+        Enum.map(models, & &1.selection)
+
+      :unavailable ->
+        # minga:allow-blocking — runs in ConnectionAction.run/1 under EffectScheduler, not in the Editor
+        case Session.get_available_models(session) do
+          {:ok, models} -> Enum.map(models, & &1.selection)
+          {:error, _reason} -> []
+        end
     end
   end
 
