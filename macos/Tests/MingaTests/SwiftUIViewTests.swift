@@ -1197,6 +1197,9 @@ struct AgentChatViewTests {
         state.visible = true
         state.model = "anthropic:claude-sonnet-4"
         state.thinkingLevel = "high"
+        state.setThinkingOptions(["low", "medium", "high"].map {
+            AgentThinkingOption(level: $0, label: $0.capitalized)
+        })
         state.status = .idle
 
         let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
@@ -1208,6 +1211,21 @@ struct AgentChatViewTests {
         #expect(strings.contains("claude-sonnet-4"))
         #expect(!strings.contains("anthropic:claude-sonnet-4"))
         #expect(strings.contains("High"))
+    }
+
+    /// #5453: the BEAM sends the levels the model offers; a model that offers none has no thinking menu.
+    @Test("Header hides the thinking menu when the model offers no levels")
+    @MainActor func headerHidesThinkingWithoutOptions() throws {
+        let state = AgentChatState()
+        state.visible = true
+        state.model = "claude-sonnet-4"
+        state.thinkingLevel = "high"
+        state.status = .idle
+
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        #expect(body.findAll(ViewType.Menu.self).isEmpty)
     }
 
     /// #3782: the BEAM sends a contributed route's display name as the provider half of `model`.
@@ -1280,6 +1298,9 @@ struct AgentChatViewTests {
         state.visible = true
         state.model = "claude-sonnet-4"
         state.thinkingLevel = "medium"
+        state.setThinkingOptions(["low", "medium", "high"].map {
+            AgentThinkingOption(level: $0, label: $0.capitalized)
+        })
         state.status = .idle
         state.promptMode = .insert
         state.prompt = "unfinished draft"
