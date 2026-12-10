@@ -20,6 +20,8 @@ package struct BEAMLaunchInputs: Sendable {
     package let appInstanceID: String
     package let launchNonce: String?
     package let releaseCookie: String
+    /// Whether a terminal is attached to the app's standard streams, as when its executable is run from a shell.
+    package let startedFromTerminal: Bool
 
     package init(
         executableURL: URL,
@@ -34,7 +36,8 @@ package struct BEAMLaunchInputs: Sendable {
         appEUID: UInt32,
         appInstanceID: String,
         launchNonce: String?,
-        releaseCookie: String
+        releaseCookie: String,
+        startedFromTerminal: Bool = false
     ) {
         self.executableURL = executableURL
         self.appArguments = appArguments
@@ -49,6 +52,7 @@ package struct BEAMLaunchInputs: Sendable {
         self.appInstanceID = appInstanceID
         self.launchNonce = launchNonce
         self.releaseCookie = releaseCookie
+        self.startedFromTerminal = startedFromTerminal
     }
 }
 
@@ -88,7 +92,9 @@ package enum BEAMLaunchInputAcquirer {
             appEUID: geteuid(),
             appInstanceID: appInstanceID,
             launchNonce: launchNonce,
-            releaseCookie: freshReleaseCookie()
+            releaseCookie: freshReleaseCookie(),
+            startedFromTerminal: isatty(STDIN_FILENO) == 1 || isatty(STDOUT_FILENO) == 1
+                || isatty(STDERR_FILENO) == 1
         )
     }
 
@@ -217,12 +223,31 @@ package struct BEAMLaunchConfiguration: Equatable, Sendable {
             environment["MINGA_SAFE_MODE"] = "1"
         }
 
+        applyProgramSearchPath(to: &environment, inputs: inputs)
+
         return BEAMLaunchConfiguration(
             executableURL: inputs.executableURL,
             arguments: ["start"],
             environment: environment,
             workingDirectoryURL: workingDirectoryURL
         )
+    }
+
+    /// Chooses where the BEAM searches for programs, the way VS Code and Zed do.
+    ///
+    /// The `minga` command hands its terminal's `PATH` over as `MINGA_TERMINAL_PATH`, because Launch Services
+    /// starts the app without the terminal's environment; an executable run straight from a shell already has it.
+    /// Any other launch (Dock, Finder, Spotlight) asks the BEAM to read the user's login shell path, which it does
+    /// before anything looks a program up. See `Minga.LoginShellPath`.
+    private static func applyProgramSearchPath(to environment: inout [String: String], inputs: BEAMLaunchInputs) {
+        environment.removeValue(forKey: "MINGA_TERMINAL_PATH")
+        environment.removeValue(forKey: "MINGA_READ_LOGIN_SHELL_PATH")
+
+        if let terminalPath = inputs.inheritedEnvironment["MINGA_TERMINAL_PATH"], !terminalPath.isEmpty {
+            environment["PATH"] = terminalPath
+        } else if !inputs.startedFromTerminal {
+            environment["MINGA_READ_LOGIN_SHELL_PATH"] = "1"
+        }
     }
 
     /// Extracts the launcher nonce without forwarding the internal flag to Minga.CLI.

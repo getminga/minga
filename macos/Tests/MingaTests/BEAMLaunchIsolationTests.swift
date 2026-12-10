@@ -71,11 +71,39 @@ struct BEAMLaunchIsolationTests {
         #expect(!EmbeddedCoreProfile.permitsLaunch(profile, required: true))
     }
 
-    private func inputs(arguments: [String]) -> BEAMLaunchInputs {
+    @Test("an app launch asks the BEAM for the login shell path; a terminal launch keeps the terminal's")
+    func choosesTheProgramSearchPath() {
+        let launchd = ["HOME": "/Users/alice", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+
+        let dock = BEAMLaunchConfiguration.build(from: inputs(arguments: ["Minga"], environment: launchd))
+        #expect(dock.environment["MINGA_READ_LOGIN_SHELL_PATH"] == "1")
+        #expect(dock.environment["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin")
+
+        var command = launchd
+        command["MINGA_TERMINAL_PATH"] = "/Users/alice/.local/bin:/usr/bin:/bin"
+        let fromCommand = BEAMLaunchConfiguration.build(from: inputs(arguments: ["Minga"], environment: command))
+        #expect(fromCommand.environment["PATH"] == "/Users/alice/.local/bin:/usr/bin:/bin")
+        #expect(fromCommand.environment["MINGA_READ_LOGIN_SHELL_PATH"] == nil)
+        #expect(fromCommand.environment["MINGA_TERMINAL_PATH"] == nil)
+
+        var shell = launchd
+        shell["MINGA_READ_LOGIN_SHELL_PATH"] = "1"
+        let fromShell = BEAMLaunchConfiguration.build(
+            from: inputs(arguments: ["Minga"], environment: shell, startedFromTerminal: true)
+        )
+        #expect(fromShell.environment["MINGA_READ_LOGIN_SHELL_PATH"] == nil)
+        #expect(fromShell.environment["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin")
+    }
+
+    private func inputs(
+        arguments: [String],
+        environment: [String: String] = ["HOME": "/Users/alice"],
+        startedFromTerminal: Bool = false
+    ) -> BEAMLaunchInputs {
         BEAMLaunchInputs(
             executableURL: URL(fileURLWithPath: "/Applications/Minga.app/Contents/Resources/release/bin/minga_macos"),
             appArguments: arguments,
-            inheritedEnvironment: ["HOME": "/Users/alice"],
+            inheritedEnvironment: environment,
             currentDirectoryURL: URL(fileURLWithPath: "/Users/alice/code/minga"),
             bundleURL: URL(fileURLWithPath: "/Applications/Minga.app"),
             validHomeDirectoryURL: URL(fileURLWithPath: "/Users/alice"),
@@ -85,7 +113,8 @@ struct BEAMLaunchIsolationTests {
             appEUID: 501,
             appInstanceID: "instance-123",
             launchNonce: nil,
-            releaseCookie: "cookie-1"
+            releaseCookie: "cookie-1",
+            startedFromTerminal: startedFromTerminal
         )
     }
 }

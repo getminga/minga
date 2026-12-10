@@ -545,7 +545,9 @@ defmodule Minga.LSP.Client do
         {:ok, state}
 
       :error ->
-        msg = "#{server_config.name}: #{server_config.command} not found on PATH"
+        msg =
+          "#{server_config.name}: #{server_config.command} not found on PATH. #{Minga.SearchPath.looked_in()}"
+
         Log.message(:warning, :lsp, msg)
 
         {:stop, {:server_not_found, server_config.command}}
