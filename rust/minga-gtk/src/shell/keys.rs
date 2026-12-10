@@ -1,0 +1,340 @@
+//! Keys and input method text, turned into what the BEAM reads.
+//!
+//! The rules are the macOS app's (`macos/Sources/Views/Editor/KeyPressIdentity.swift`, `EditorNSView+Keyboard.swift`, `IMEComposition.swift`) with the Linux differences of `docs/design/linux.md` ("Keys"):
+//!
+//! - **Named keys** (Return, Tab, arrows, F1 to F12 and so on) go as `key_press` with their kitty codepoint and every modifier bit.
+//! - **Chords** with Control, Alt or Super go as `key_press` with the unshifted, lowercase key and every modifier bit, Shift included, as macOS sends Control chords. Super is reported as ⌘ (0x08).
+//! - **⌃⇧C and ⌃⇧V** copy and paste before the keymap sees them, as in every Linux terminal.
+//! - **Text** goes through the input method, so dead keys and compose sequences work; what it commits is routed by [`commit`].
+
+use gtk::gdk;
+use gtk4 as gtk;
+
+/// The modifier bits of the input protocol (`docs/PROTOCOL.md`, `key_press`).
+pub mod mods {
+    pub const SHIFT: u8 = 0x01;
+    pub const CTRL: u8 = 0x02;
+    pub const ALT: u8 = 0x04;
+    /// ⌘ on macOS; Super on Linux.
+    pub const SUPER: u8 = 0x08;
+}
+
+/// What the shell does with one key press the input method did not take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyRoute {
+    /// Send `key_press` with this codepoint and these modifier bits.
+    Key { codepoint: char, modifiers: u8 },
+    /// ⌃⇧C: ask the BEAM to copy the selection (`gui_action` cmd_copy); it answers with `clipboard_write`.
+    Copy,
+    /// ⌃⇧V: paste the clipboard (`paste_event`).
+    Paste,
+    /// A bare modifier, or a key with nothing to send.
+    Ignore,
+}
+
+/// The protocol's modifier bits for a GDK modifier state.
+pub fn modifier_bits(state: gdk::ModifierType) -> u8 {
+    let mut bits = 0;
+    if state.contains(gdk::ModifierType::SHIFT_MASK) {
+        bits |= mods::SHIFT;
+    }
+    if state.contains(gdk::ModifierType::CONTROL_MASK) {
+        bits |= mods::CTRL;
+    }
+    if state.contains(gdk::ModifierType::ALT_MASK) {
+        bits |= mods::ALT;
+    }
+    if state.contains(gdk::ModifierType::SUPER_MASK) {
+        bits |= mods::SUPER;
+    }
+    bits
+}
+
+/// The kitty codepoint of a named key (`KeyPressIdentity.namedCodepoint`), or `None` for a key that types text.
+pub fn named_codepoint(key: gdk::Key) -> Option<u32> {
+    use gdk::Key as K;
+    let code = match key {
+        K::Return | K::KP_Enter | K::ISO_Enter => 13,
+        K::Tab | K::ISO_Left_Tab | K::KP_Tab => 9,
+        K::BackSpace => 127,
+        K::Escape => 27,
+        K::Left | K::KP_Left => 57_350,
+        K::Right | K::KP_Right => 57_351,
+        K::Up | K::KP_Up => 57_352,
+        K::Down | K::KP_Down => 57_353,
+        K::Home | K::KP_Home => 57_360,
+        K::End | K::KP_End => 57_361,
+        K::Page_Up | K::KP_Page_Up => 57_362,
+        K::Page_Down | K::KP_Page_Down => 57_363,
+        K::Delete | K::KP_Delete => 57_376,
+        K::F1 => 57_364,
+        K::F2 => 57_365,
+        K::F3 => 57_366,
+        K::F4 => 57_367,
+        K::F5 => 57_368,
+        K::F6 => 57_369,
+        K::F7 => 57_370,
+        K::F8 => 57_371,
+        K::F9 => 57_372,
+        K::F10 => 57_373,
+        K::F11 => 57_374,
+        K::F12 => 57_375,
+        _ => return None,
+    };
+    Some(code)
+}
+
+fn is_modifier(key: gdk::Key) -> bool {
+    use gdk::Key as K;
+    matches!(
+        key,
+        K::Shift_L
+            | K::Shift_R
+            | K::Control_L
+            | K::Control_R
+            | K::Alt_L
+            | K::Alt_R
+            | K::Meta_L
+            | K::Meta_R
+            | K::Super_L
+            | K::Super_R
+            | K::Hyper_L
+            | K::Hyper_R
+            | K::Caps_Lock
+            | K::Num_Lock
+            | K::ISO_Level3_Shift
+            | K::ISO_Level5_Shift
+    )
+}
+
+/// Routes a key press the input method did not take.
+///
+/// `unshifted` is the key the same physical key types with no modifier, which the caller looks up in the keymap; a chord sends it, lowercased, so ⌃⇧. is `.` with Shift and Control whatever the layout puts on Shift.
+pub fn route(key: gdk::Key, unshifted: Option<gdk::Key>, state: gdk::ModifierType) -> KeyRoute {
+    if is_modifier(key) {
+        return KeyRoute::Ignore;
+    }
+    let modifiers = modifier_bits(state);
+    if let Some(code) = named_codepoint(key) {
+        return match char::from_u32(code) {
+            Some(codepoint) => KeyRoute::Key {
+                codepoint,
+                modifiers,
+            },
+            None => KeyRoute::Ignore,
+        };
+    }
+    let base = unshifted
+        .and_then(|k| k.to_unicode())
+        .or_else(|| key.to_unicode())
+        .map(|c| c.to_lowercase().next().unwrap_or(c));
+    let Some(base) = base else {
+        return KeyRoute::Ignore;
+    };
+    if modifiers == mods::CTRL | mods::SHIFT {
+        match base {
+            'c' => return KeyRoute::Copy,
+            'v' => return KeyRoute::Paste,
+            _ => {}
+        }
+    }
+    if modifiers & (mods::CTRL | mods::ALT | mods::SUPER) != 0 {
+        return KeyRoute::Key {
+            codepoint: base,
+            modifiers,
+        };
+    }
+    // A text key the input method let through, which only happens with no input method at all: send the character it types.
+    match key.to_unicode() {
+        Some(c) if !c.is_control() => KeyRoute::Key {
+            codepoint: c,
+            modifiers: 0,
+        },
+        _ => KeyRoute::Ignore,
+    }
+}
+
+/// Who owns the text an input method commits, from the committed focus owner (`IMEComposition.CommitOwner`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitOwner {
+    /// A document has keyboard focus: its window and the presentation the user saw, when known.
+    Document {
+        window_id: Option<u16>,
+        presentation_id: Option<u64>,
+    },
+    /// The BEAM has not named a focus owner yet.
+    Unknown,
+    /// Something other than a document has focus, such as a prompt.
+    Other,
+}
+
+/// What to send for one input method commit (`IMEComposition.commitDisposition`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Commit {
+    /// One `key_press` per character, with no modifiers, in order.
+    Keys(Vec<char>),
+    /// One `text_commit` with no document target.
+    Ordered(String),
+    /// One `text_commit` into the presented document.
+    Document {
+        window_id: u16,
+        presentation_id: u64,
+        text: String,
+    },
+    /// Nothing: a composition with nowhere it can safely land.
+    Discard,
+}
+
+/// Routes `text` the input method committed. `was_composing` is true when a preedit was showing, which means the text was composed rather than typed key by key.
+pub fn commit(text: &str, was_composing: bool, owner: CommitOwner) -> Commit {
+    if text.is_empty() {
+        return Commit::Discard;
+    }
+    let several = text.chars().nth(1).is_some();
+    match owner {
+        CommitOwner::Document {
+            window_id,
+            presentation_id,
+        } if was_composing => match (window_id, presentation_id) {
+            (Some(window_id), Some(presentation_id)) if window_id != 0 && presentation_id != 0 => {
+                Commit::Document {
+                    window_id,
+                    presentation_id,
+                    text: text.to_string(),
+                }
+            }
+            _ => Commit::Discard,
+        },
+        CommitOwner::Unknown if was_composing => Commit::Discard,
+        CommitOwner::Document { .. } | CommitOwner::Unknown if several => {
+            Commit::Ordered(text.to_string())
+        }
+        CommitOwner::Document { .. } | CommitOwner::Unknown | CommitOwner::Other => {
+            Commit::Keys(text.chars().collect())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gdk::Key as K;
+    use gdk::ModifierType as M;
+
+    fn key(codepoint: char, modifiers: u8) -> KeyRoute {
+        KeyRoute::Key {
+            codepoint,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn named_keys_carry_their_kitty_codepoint_and_every_modifier() {
+        assert_eq!(route(K::Return, None, M::empty()), key('\r', 0));
+        assert_eq!(route(K::KP_Enter, None, M::empty()), key('\r', 0));
+        assert_eq!(route(K::Escape, None, M::empty()), key('\u{1b}', 0));
+        assert_eq!(route(K::BackSpace, None, M::empty()), key('\u{7f}', 0));
+        assert_eq!(
+            route(K::ISO_Left_Tab, None, M::SHIFT_MASK),
+            key('\t', mods::SHIFT)
+        );
+        assert_eq!(
+            route(K::Left, None, M::ALT_MASK),
+            key('\u{e006}', mods::ALT)
+        );
+        assert_eq!(route(K::Up, None, M::empty()), key('\u{e008}', 0));
+        assert_eq!(route(K::Down, None, M::empty()), key('\u{e009}', 0));
+        assert_eq!(route(K::Delete, None, M::empty()), key('\u{e020}', 0));
+        assert_eq!(route(K::F12, None, M::empty()), key('\u{e01f}', 0));
+    }
+
+    #[test]
+    fn control_chords_send_the_unshifted_lowercase_key_with_shift_as_a_bit() {
+        assert_eq!(
+            route(K::s, Some(K::s), M::CONTROL_MASK),
+            key('s', mods::CTRL)
+        );
+        assert_eq!(
+            route(K::P, Some(K::p), M::CONTROL_MASK | M::SHIFT_MASK),
+            key('p', mods::CTRL | mods::SHIFT)
+        );
+        // ⌃⇧. arrives as ⌃> on a US layout; the physical key's unshifted symbol is sent.
+        assert_eq!(
+            route(K::greater, Some(K::period), M::CONTROL_MASK | M::SHIFT_MASK),
+            key('.', mods::CTRL | mods::SHIFT)
+        );
+        assert_eq!(route(K::x, Some(K::x), M::ALT_MASK), key('x', mods::ALT));
+    }
+
+    #[test]
+    fn super_is_reported_as_command() {
+        assert_eq!(
+            route(K::s, Some(K::s), M::SUPER_MASK),
+            key('s', mods::SUPER)
+        );
+    }
+
+    #[test]
+    fn control_shift_c_and_v_are_the_clipboard_before_the_keymap() {
+        assert_eq!(
+            route(K::C, Some(K::c), M::CONTROL_MASK | M::SHIFT_MASK),
+            KeyRoute::Copy
+        );
+        assert_eq!(
+            route(K::V, Some(K::v), M::CONTROL_MASK | M::SHIFT_MASK),
+            KeyRoute::Paste
+        );
+        // Without Shift they are ordinary chords the keymap owns.
+        assert_eq!(
+            route(K::c, Some(K::c), M::CONTROL_MASK),
+            key('c', mods::CTRL)
+        );
+        assert_eq!(
+            route(
+                K::V,
+                Some(K::v),
+                M::CONTROL_MASK | M::SHIFT_MASK | M::ALT_MASK
+            ),
+            key('v', mods::CTRL | mods::SHIFT | mods::ALT)
+        );
+    }
+
+    #[test]
+    fn bare_modifiers_send_nothing() {
+        assert_eq!(route(K::Shift_L, None, M::SHIFT_MASK), KeyRoute::Ignore);
+        assert_eq!(route(K::Control_R, None, M::CONTROL_MASK), KeyRoute::Ignore);
+    }
+
+    #[test]
+    fn typed_text_is_keys_and_composed_text_goes_to_its_document() {
+        let doc = CommitOwner::Document {
+            window_id: Some(3),
+            presentation_id: Some(9),
+        };
+        assert_eq!(commit("a", false, doc), Commit::Keys(vec!['a']));
+        assert_eq!(commit("é", false, doc), Commit::Keys(vec!['é']));
+        assert_eq!(commit("ab", false, doc), Commit::Ordered("ab".into()));
+        assert_eq!(
+            commit("猫", true, doc),
+            Commit::Document {
+                window_id: 3,
+                presentation_id: 9,
+                text: "猫".into()
+            }
+        );
+        let unpresented = CommitOwner::Document {
+            window_id: Some(3),
+            presentation_id: None,
+        };
+        assert_eq!(commit("猫", true, unpresented), Commit::Discard);
+        assert_eq!(commit("猫", true, CommitOwner::Unknown), Commit::Discard);
+        assert_eq!(
+            commit("ab", false, CommitOwner::Unknown),
+            Commit::Ordered("ab".into())
+        );
+        assert_eq!(
+            commit("ab", true, CommitOwner::Other),
+            Commit::Keys(vec!['a', 'b'])
+        );
+    }
+}

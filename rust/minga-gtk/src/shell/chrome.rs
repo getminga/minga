@@ -1,0 +1,321 @@
+//! What the shell keeps beside the committed model: the chrome commands `minga_model::Committed` does not hold, staged with the same frame and published with it.
+//!
+//! The model holds the windows' rows, the theme and the fonts. A frame also carries each window's gutter, indent guides and text presentation identity, the focus owner, cursor animation, line spacing and the surfaces' payloads. [`Chrome::stage`] builds the chrome a frame leaves from the chrome before it, as `minga_model::frame::validate` builds the model, and refuses the frame when a retained gutter does not match what it retains (`docs/GUI_PROTOCOL.md`, 0x7B). The shell runs it inside `Model::handle_checked`, so a refusal publishes neither the text nor the chrome.
+//!
+//! A keyframe starts from empty retained chrome, as it starts from no windows; the cursor animation and line spacing, which are settings rather than retained state, are kept until a frame changes them.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+
+use minga_model::{Committed, Frame};
+use minga_wire::Command;
+use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::generated::messages::{GuiFocusOwner, GuiGutter, GuiGutterWindow, GutterEntry};
+use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
+use minga_wire::hand::clipboard_write::ClipboardTarget;
+use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
+use minga_wire::hand::set_font::SetFont;
+
+use crate::editor::authorship::Authorship;
+use crate::editor::columns::checked_text;
+use crate::editor::source::{GutterLayout, LineNumberStyle};
+use crate::surface::SurfaceKind;
+
+const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
+
+/// One window's committed gutter.
+#[derive(Clone, Debug)]
+pub struct Gutter {
+    pub window: GuiGutterWindow,
+    pub layout: GutterLayout,
+    /// The source line of the cursor, from the config section; `None` when the gutter sent no config.
+    pub cursor_line: Option<u32>,
+    pub number_style: LineNumberStyle,
+    /// The dense entries or the resident exceptions, by source line.
+    pub entries: Rc<HashMap<u32, GutterEntry>>,
+    /// `(content_epoch, line_count)` of a resident gutter.
+    pub resident: Option<(u32, u32)>,
+    pub authorship: Option<Rc<Authorship>>,
+    /// The revision of the committed diagnostic overview, which a later retain must name.
+    pub overview_revision: Option<u64>,
+}
+
+/// What the shell keeps for one window beside its committed content.
+#[derive(Clone, Debug, Default)]
+pub struct WindowChrome {
+    pub gutter: Option<Rc<Gutter>>,
+    pub guides: Option<Rc<GuiIndentGuides>>,
+    /// The last `gui_text_presentation` identity, which pointer and input method intents name.
+    pub presentation_id: Option<u64>,
+}
+
+/// The chrome a published frame left.
+#[derive(Clone, Debug, Default)]
+pub struct Chrome {
+    windows: BTreeMap<u16, WindowChrome>,
+    focus: Option<GuiFocusOwner>,
+    cursor_animation: Option<bool>,
+    /// Line spacing times 100.
+    line_spacing: Option<u16>,
+    /// Which surfaces the BEAM last said are open.
+    open: BTreeMap<SurfaceKind, bool>,
+}
+
+/// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Title(String),
+    WindowBackground(u32),
+    Clipboard {
+        target: ClipboardTarget,
+        text: String,
+    },
+    Font(SetFont),
+    FontFallback(Vec<String>),
+    ProtocolError(String),
+    QuitResponse(ApplicationQuitResponse),
+    Shutdown,
+}
+
+/// What a frame leaves: its chrome, and the effects to run once it is published.
+#[derive(Clone, Debug, Default)]
+pub struct Staged {
+    pub chrome: Chrome,
+    pub effects: Vec<Effect>,
+}
+
+impl Chrome {
+    pub fn window(&self, window_id: u16) -> Option<&WindowChrome> {
+        self.windows.get(&window_id)
+    }
+
+    pub fn focus(&self) -> Option<&GuiFocusOwner> {
+        self.focus.as_ref()
+    }
+
+    pub fn cursor_animation(&self) -> Option<bool> {
+        self.cursor_animation
+    }
+
+    /// The BEAM's line spacing multiplier, at least 1.
+    pub fn line_spacing(&self) -> f64 {
+        self.line_spacing
+            .map_or(1.0, |x100| (f64::from(x100) / 100.0).max(1.0))
+    }
+
+    /// Whether the BEAM last said `kind` is open.
+    pub fn is_open(&self, kind: SurfaceKind) -> bool {
+        self.open.get(&kind).copied().unwrap_or(false)
+    }
+
+    /// The surfaces that are open, in [`SurfaceKind`] order.
+    pub fn open_surfaces(&self) -> impl Iterator<Item = SurfaceKind> + '_ {
+        self.open
+            .iter()
+            .filter_map(|(kind, open)| open.then_some(*kind))
+    }
+
+    /// The chrome `frame` leaves on top of this one, given `next`, the model the frame leaves, or the reason the frame is rejected.
+    pub fn stage(
+        &self,
+        next: &Committed,
+        frame: &Frame<'_>,
+    ) -> Result<Staged, FrameRejectionReason> {
+        let keyframe = frame.is_keyframe();
+        let mut chrome = if keyframe {
+            Chrome {
+                cursor_animation: self.cursor_animation,
+                line_spacing: self.line_spacing,
+                ..Chrome::default()
+            }
+        } else {
+            self.clone()
+        };
+        let mut effects = Vec::new();
+        let mut gutters_seen = HashSet::new();
+        for command in frame.commands {
+            match command {
+                Command::GuiGutter(gutter) => {
+                    let window_id = gutter.window.as_ref().ok_or(INVALID_ROWS)?.window_id;
+                    if !gutters_seen.insert(window_id) {
+                        return Err(INVALID_ROWS);
+                    }
+                    // A retain is always against the published gutter, never one the same frame staged.
+                    let previous = if keyframe {
+                        None
+                    } else {
+                        self.windows
+                            .get(&window_id)
+                            .and_then(|w| w.gutter.as_deref())
+                    };
+                    let staged = stage_gutter(previous, gutter, next)?;
+                    chrome.windows.entry(window_id).or_default().gutter = Some(Rc::new(staged));
+                }
+                Command::GuiIndentGuides(guides) => {
+                    chrome.windows.entry(guides.window_id).or_default().guides =
+                        Some(Rc::new(guides.clone()));
+                }
+                Command::GuiTextPresentation(presentation) => {
+                    chrome
+                        .windows
+                        .entry(presentation.window_id)
+                        .or_default()
+                        .presentation_id = Some(presentation.presentation_id);
+                }
+                Command::GuiFocusOwner(owner) => chrome.focus = Some(owner.clone()),
+                Command::GuiCursorAnimation(animation) => {
+                    chrome.cursor_animation = Some(animation.enabled)
+                }
+                Command::GuiLineSpacing(spacing) => {
+                    chrome.line_spacing = Some(spacing.spacing_x100)
+                }
+                other => {
+                    if let Some((kind, open)) = SurfaceKind::of(other) {
+                        if let Some(open) = open {
+                            chrome.open.insert(kind, open);
+                        }
+                    } else if let Some(effect) = effect_of(other) {
+                        effects.push(effect);
+                    }
+                }
+            }
+        }
+        // Chrome for a window the model no longer holds goes with it.
+        chrome
+            .windows
+            .retain(|window_id, _| next.window(*window_id).is_some());
+        Ok(Staged { chrome, effects })
+    }
+}
+
+/// The effect of a command that is not frame state, or `None` for one that is.
+pub fn effect_of(command: &Command) -> Option<Effect> {
+    let effect = match command {
+        Command::SetTitle(title) => Effect::Title(checked_text(&title.title).into_owned()),
+        Command::SetWindowBg(bg) => Effect::WindowBackground(
+            (u32::from(bg.r) << 16) | (u32::from(bg.g) << 8) | u32::from(bg.b),
+        ),
+        Command::ClipboardWrite(write) => Effect::Clipboard {
+            target: write.target,
+            text: checked_text(&write.text).into_owned(),
+        },
+        Command::SetFont(font) => Effect::Font(font.clone()),
+        Command::SetFontFallback(fallback) => Effect::FontFallback(
+            fallback
+                .families
+                .iter()
+                .map(|f| checked_text(f).into_owned())
+                .filter(|f| !f.is_empty())
+                .collect(),
+        ),
+        Command::ProtocolError(error) => {
+            Effect::ProtocolError(checked_text(&error.message).into_owned())
+        }
+        Command::ApplicationQuitResponse(response) => Effect::QuitResponse(response.clone()),
+        Command::RendererShutdown(_) => Effect::Shutdown,
+        _ => return None,
+    };
+    Some(effect)
+}
+
+/// The gutter one `gui_gutter` leaves, checked against `previous`, the window's published gutter (`None` on a keyframe), and `next`, the model the frame leaves.
+fn stage_gutter(
+    previous: Option<&Gutter>,
+    gutter: &GuiGutter,
+    next: &Committed,
+) -> Result<Gutter, FrameRejectionReason> {
+    let window = gutter.window.clone().ok_or(INVALID_ROWS)?;
+    let (layout, cursor_line, number_style) = match &gutter.config {
+        Some(config) => (
+            GutterLayout {
+                line_number_width: u16::from(config.line_number_width),
+                sign_col_width: u16::from(config.sign_col_width),
+            },
+            Some(config.cursor_line),
+            LineNumberStyle::from_wire(config.line_number_style),
+        ),
+        None => (GutterLayout::default(), None, LineNumberStyle::Hybrid),
+    };
+    let (entries, resident) = match &gutter.resident {
+        None => {
+            if gutter.resident_overrides.is_some() {
+                return Err(INVALID_ROWS);
+            }
+            let mut entries = HashMap::new();
+            for entry in gutter.entries.iter().flatten() {
+                entries
+                    .entry(entry.buf_line)
+                    .or_insert_with(|| entry.clone());
+            }
+            (Rc::new(entries), None)
+        }
+        Some(resident) => {
+            if gutter.entries.is_some() {
+                return Err(INVALID_ROWS);
+            }
+            // A resident gutter follows the final staged resident store of its window: same epoch, same source-line count.
+            let staged = next.window(window.window_id).ok_or(INVALID_ROWS)?;
+            if staged.mode() == minga_model::pure::rows::StoreMode::Windowed
+                || staged.content_epoch() != resident.content_epoch
+                || staged.store().line_total() != u64::from(resident.line_count)
+            {
+                return Err(INVALID_ROWS);
+            }
+            let identity = (resident.content_epoch, resident.line_count);
+            let entries = if resident.retain_overrides == 1 {
+                if gutter.resident_overrides.is_some() {
+                    return Err(INVALID_ROWS);
+                }
+                match previous {
+                    Some(prior) if prior.resident == Some(identity) => Rc::clone(&prior.entries),
+                    _ => return Err(INVALID_ROWS),
+                }
+            } else {
+                let overrides = gutter.resident_overrides.as_ref().ok_or(INVALID_ROWS)?;
+                let mut entries = HashMap::with_capacity(overrides.len());
+                for entry in overrides {
+                    if entry.buf_line >= resident.line_count
+                        || entries.insert(entry.buf_line, entry.clone()).is_some()
+                    {
+                        return Err(INVALID_ROWS);
+                    }
+                }
+                Rc::new(entries)
+            };
+            (entries, Some(identity))
+        }
+    };
+    let authorship = Authorship::resolve(previous.and_then(|p| p.authorship.as_deref()), gutter)
+        .map_err(|_| INVALID_ROWS)?
+        .map(Rc::new);
+    let overview_revision = match &gutter.diagnostic_overview {
+        None => None,
+        Some(overview) if overview.retain == 1 => {
+            if gutter.diagnostic_overview_marks.is_some()
+                || previous.and_then(|p| p.overview_revision) != Some(overview.revision)
+            {
+                return Err(INVALID_ROWS);
+            }
+            Some(overview.revision)
+        }
+        Some(overview) => {
+            if overview.revision == 0 || gutter.diagnostic_overview_marks.is_none() {
+                return Err(INVALID_ROWS);
+            }
+            Some(overview.revision)
+        }
+    };
+    Ok(Gutter {
+        window,
+        layout,
+        cursor_line,
+        number_style,
+        entries,
+        resident,
+        authorship,
+        overview_revision,
+    })
+}
+
+#[cfg(test)]
+mod tests;

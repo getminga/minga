@@ -30,6 +30,8 @@ pub struct SpanStyle {
     pub attrs: u8,
     /// The wire `font_weight`; 6 or more is bold, as in the macOS app.
     pub font_weight: u8,
+    /// The font the span is drawn in: 0 is the primary font, and any other id is the family a `register_font` named ([`super::text::FontSpec::registered`]).
+    pub font_id: u8,
 }
 
 impl SpanStyle {
@@ -218,6 +220,22 @@ impl GutterCell {
     }
 }
 
+/// A line annotation drawn after a row's text (`docs/GUI_PROTOCOL.md`, 0x80 section 0x07, and 0xA9 annotations).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineAnnotation {
+    /// The wire kind: 0 inline pill, 1 inline text, 2 gutter icon. The widget draws a kind it does not know as a pill, as macOS does (`ProtocolDecoder+Editor.swift` line 874).
+    pub kind: u8,
+    pub fg: Rgb,
+    pub bg: Rgb,
+    pub text: String,
+}
+
+/// Annotation kinds the widget treats specially; every other kind is a pill.
+pub mod annotation_kind {
+    pub const INLINE_TEXT: u8 = 1;
+    pub const GUTTER_ICON: u8 = 2;
+}
+
 /// One window's indent guides (`gui_indent_guides`, 0x91).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IndentGuides {
@@ -315,6 +333,12 @@ pub trait EditorSource {
     fn authorship(&self, index: usize, pin: bool) -> Option<AuthorMark> {
         let _ = (index, pin);
         None
+    }
+
+    /// The line annotations drawn after the row at `index`, in the order sent.
+    fn annotations(&self, index: usize) -> Vec<LineAnnotation> {
+        let _ = index;
+        Vec::new()
     }
 }
 

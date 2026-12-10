@@ -1,0 +1,399 @@
+//! Tests for chrome staging: what a frame leaves beside the model, and the frames it refuses.
+
+use minga_model::{FrameEnd, Model, Status};
+use minga_reference::bugs::text_window;
+use minga_reference::build::theme;
+use minga_reference::frame::Frame as ReferenceFrame;
+use minga_reference::generate::full_window;
+use minga_reference::state::StoreMode;
+use minga_wire::Command;
+use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::generated::messages::{
+    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow, GuiWhichKey,
+    GutterEntry,
+};
+use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
+use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
+use minga_wire::hand::set_title::SetTitle;
+
+use super::{Chrome, Effect, Staged};
+use crate::surface::SurfaceKind;
+
+/// Applies `frame` to `model` with `chrome` staged beside it, as the shell does, and returns the staged chrome or the reason the frame was refused. A refused frame must leave the model where it was.
+fn stage(
+    model: &mut Model,
+    chrome: &Chrome,
+    frame: &ReferenceFrame,
+) -> Result<Staged, FrameRejectionReason> {
+    let end = match frame.end() {
+        minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
+        other => panic!("tests stage only committed frames, got {other:?}"),
+    };
+    let before = model.committed().last_applied_frame_seq();
+    let (status, staged) = model.apply_checked(
+        &minga_model::Frame {
+            begin: frame.begin(),
+            commands: frame.commands(),
+            end,
+        },
+        |next, frame| chrome.stage(next, frame),
+    );
+    match (status, staged) {
+        (Some(Status::Applied(_)), Some(staged)) => Ok(staged),
+        (Some(Status::Rejected(rejected)), None) => {
+            assert_eq!(model.committed().last_applied_frame_seq(), before);
+            Err(FrameRejectionReason::from_wire(rejected.reason).expect("a known reason"))
+        }
+        other => panic!("unexpected outcome {other:?}"),
+    }
+}
+
+fn keyframe(frame_seq: u32, mut commands: Vec<Command>) -> ReferenceFrame {
+    commands.insert(0, theme(1));
+    ReferenceFrame::committed(1, frame_seq, 0, commands)
+}
+
+fn delta(frame_seq: u32, commands: Vec<Command>) -> ReferenceFrame {
+    ReferenceFrame::committed(1, frame_seq, frame_seq - 1, commands)
+}
+
+fn resident_window(window_id: u16) -> Command {
+    full_window(&text_window(
+        window_id,
+        4,
+        StoreMode::Resident,
+        &["one", "two", "three"],
+    ))
+}
+
+fn gutter_window(window_id: u16) -> GuiGutterWindow {
+    GuiGutterWindow {
+        window_id,
+        content_height: 3,
+        content_width: 20,
+        is_active: 1,
+        ..GuiGutterWindow::default()
+    }
+}
+
+fn sign(buf_line: u32) -> GutterEntry {
+    GutterEntry {
+        buf_line,
+        sign_text: b"E".to_vec(),
+        ..GutterEntry::default()
+    }
+}
+
+/// A resident gutter for `window_id`, which sends `overrides` or, with `None`, retains the committed ones.
+fn resident_gutter(
+    window_id: u16,
+    line_count: u32,
+    overrides: Option<Vec<GutterEntry>>,
+) -> Command {
+    Command::GuiGutter(GuiGutter {
+        window: Some(gutter_window(window_id)),
+        resident: Some(GuiGutterResident {
+            content_epoch: 4,
+            line_count,
+            retain_overrides: u8::from(overrides.is_none()),
+        }),
+        resident_overrides: overrides,
+        ..GuiGutter::default()
+    })
+}
+
+#[test]
+fn a_resident_gutter_is_published_with_its_window_and_retained_by_the_next_frame() {
+    let mut model = Model::new();
+    let staged = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                resident_gutter(1, 3, Some(vec![sign(2)])),
+            ],
+        ),
+    )
+    .unwrap();
+    let gutter = staged
+        .chrome
+        .window(1)
+        .and_then(|w| w.gutter.clone())
+        .unwrap();
+    assert_eq!(gutter.resident, Some((4, 3)));
+    assert_eq!(
+        gutter.entries.get(&2).map(|e| e.sign_text.clone()),
+        Some(b"E".to_vec())
+    );
+
+    let retained = stage(
+        &mut model,
+        &staged.chrome,
+        &delta(2, vec![resident_gutter(1, 3, None)]),
+    )
+    .unwrap();
+    let kept = retained
+        .chrome
+        .window(1)
+        .and_then(|w| w.gutter.clone())
+        .unwrap();
+    assert!(std::rc::Rc::ptr_eq(&kept.entries, &gutter.entries));
+}
+
+#[test]
+fn a_gutter_that_does_not_match_its_window_refuses_the_frame() {
+    let mut model = Model::new();
+    let refused = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![resident_window(1), resident_gutter(1, 7, Some(Vec::new()))],
+        ),
+    );
+    assert_eq!(
+        refused.unwrap_err(),
+        FrameRejectionReason::InvalidRetainedRows
+    );
+}
+
+#[test]
+fn a_retain_with_nothing_committed_to_retain_refuses_the_frame() {
+    let mut model = Model::new();
+    let refused = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), resident_gutter(1, 3, None)]),
+    );
+    assert_eq!(
+        refused.unwrap_err(),
+        FrameRejectionReason::InvalidRetainedRows
+    );
+}
+
+#[test]
+fn an_override_past_the_last_line_or_twice_on_one_line_refuses_the_frame() {
+    for overrides in [vec![sign(3)], vec![sign(1), sign(1)]] {
+        let mut model = Model::new();
+        let refused = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), resident_gutter(1, 3, Some(overrides))],
+            ),
+        );
+        assert_eq!(
+            refused.unwrap_err(),
+            FrameRejectionReason::InvalidRetainedRows
+        );
+    }
+}
+
+#[test]
+fn two_gutters_for_one_window_in_a_frame_refuse_it() {
+    let mut model = Model::new();
+    let refused = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                resident_gutter(1, 3, Some(Vec::new())),
+                resident_gutter(1, 3, Some(Vec::new())),
+            ],
+        ),
+    );
+    assert_eq!(
+        refused.unwrap_err(),
+        FrameRejectionReason::InvalidRetainedRows
+    );
+}
+
+#[test]
+fn a_keyframe_clears_retained_chrome_but_keeps_the_settings() {
+    let mut model = Model::new();
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiTextPresentation(GuiTextPresentation {
+                    window_id: 1,
+                    presentation_id: 9,
+                }),
+                Command::GuiFocusOwner(GuiFocusOwner {
+                    surface: 0,
+                    window_id: 1,
+                    ..GuiFocusOwner::default()
+                }),
+                Command::GuiLineSpacing(GuiLineSpacing { spacing_x100: 120 }),
+                Command::GuiWhichKey(GuiWhichKey { visible: 0 }),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        first.chrome.window(1).and_then(|w| w.presentation_id),
+        Some(9)
+    );
+    assert!(first.chrome.focus().is_some());
+    assert!(!first.chrome.is_open(SurfaceKind::WhichKey));
+
+    let second = stage(
+        &mut model,
+        &first.chrome,
+        &keyframe(2, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert_eq!(
+        second.chrome.window(1).and_then(|w| w.presentation_id),
+        None
+    );
+    assert!(second.chrome.focus().is_none());
+    assert_eq!(second.chrome.line_spacing(), 1.2);
+}
+
+#[test]
+fn chrome_goes_with_its_window() {
+    let mut model = Model::new();
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                resident_window(2),
+                Command::GuiTextPresentation(GuiTextPresentation {
+                    window_id: 2,
+                    presentation_id: 5,
+                }),
+            ],
+        ),
+    )
+    .unwrap();
+    assert!(first.chrome.window(2).is_some());
+    let second = stage(
+        &mut model,
+        &first.chrome,
+        &keyframe(2, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert!(second.chrome.window(2).is_none());
+}
+
+#[test]
+fn a_frames_effects_run_after_it_and_surfaces_follow_what_the_beam_says_is_open() {
+    let mut model = Model::new();
+    let staged = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::SetTitle(SetTitle {
+                    title: b"draft.txt - Minga".to_vec(),
+                }),
+                Command::GuiWhichKey(GuiWhichKey { visible: 1 }),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        staged.effects,
+        vec![Effect::Title("draft.txt - Minga".to_string())]
+    );
+    assert!(staged.chrome.is_open(SurfaceKind::WhichKey));
+    assert_eq!(
+        staged.chrome.open_surfaces().collect::<Vec<_>>(),
+        vec![SurfaceKind::WhichKey]
+    );
+}
+
+/// A resident gutter with an authorship update of `kind` (0 snapshot, 1 retain) at `revision`.
+fn authored_gutter(kind: u8, revision: u64) -> Command {
+    let Command::GuiGutter(mut gutter) = resident_gutter(1, 3, Some(Vec::new())) else {
+        unreachable!()
+    };
+    gutter.authorship = Some(GuiGutterAuthorship {
+        kind,
+        base_revision: 0,
+        revision,
+    });
+    Command::GuiGutter(gutter)
+}
+
+/// Applies `frame` as the shell does: the staged chrome replaces `chrome` only when the frame is published.
+fn publish(
+    model: &mut Model,
+    chrome: &mut Chrome,
+    frame: &ReferenceFrame,
+) -> Result<(), FrameRejectionReason> {
+    let staged = stage(model, chrome, frame)?;
+    *chrome = staged.chrome;
+    Ok(())
+}
+
+fn authorship_revision(chrome: &Chrome) -> Option<u64> {
+    chrome
+        .window(1)
+        .and_then(|w| w.gutter.as_ref())
+        .and_then(|g| g.authorship.as_ref())
+        .map(|a| a.revision)
+}
+
+#[test]
+fn an_authorship_retain_that_does_not_match_refuses_the_frame_and_changes_nothing() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(1, vec![resident_window(1), authored_gutter(0, 1)]),
+    )
+    .unwrap();
+    assert_eq!(authorship_revision(&chrome), Some(1));
+
+    // The frame also adds a window, changes window 1's presentation and retains a revision that was never published.
+    let refused = publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            2,
+            vec![
+                resident_window(2),
+                Command::GuiTextPresentation(GuiTextPresentation {
+                    window_id: 1,
+                    presentation_id: 3,
+                }),
+                authored_gutter(1, 7),
+            ],
+        ),
+    );
+    assert_eq!(
+        refused.unwrap_err(),
+        FrameRejectionReason::InvalidRetainedRows
+    );
+    assert_eq!(model.committed().last_applied_frame_seq(), 1);
+    assert!(model.committed().window(1).is_some());
+    assert!(model.committed().window(2).is_none());
+    assert_eq!(chrome.window(1).and_then(|w| w.presentation_id), None);
+    assert_eq!(authorship_revision(&chrome), Some(1));
+
+    // A retain of the published revision is accepted on the same model.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(2, vec![authored_gutter(1, 1)]),
+    )
+    .unwrap();
+    assert_eq!(model.committed().last_applied_frame_seq(), 2);
+    assert_eq!(authorship_revision(&chrome), Some(1));
+}

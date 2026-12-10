@@ -241,6 +241,7 @@ impl EditorSource for WireSource {
                 bg: (s.bg != 0).then(|| rgb24(s.bg)),
                 attrs: s.attrs,
                 font_weight: s.font_weight,
+                font_id: s.font_id,
             })
             .collect();
         let inline_objects = (0..row.inline_object_count)

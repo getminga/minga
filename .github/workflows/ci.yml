@@ -61,6 +61,9 @@ jobs:
               ".github/docker/gtk4-ci/**", "go/gtk4/**", "go/internal/**", "go/go.*", "bin/**", "Makefile", "zig/**",
               "lib/**", "mix/**", "generated/**", "config/**", "sdk/lib/declarations/**",
               "scripts/dev_profile.py", "scripts/smoke-gtk4-source",
+              # The Rust GTK app's end-to-end smoke builds these crates and runs them against the BEAM.
+              "rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/.cargo/**",
+              "rust/minga-wire/**", "rust/minga-model/**", "rust/minga-gtk/**", "scripts/smoke-rust-gtk",
           ]
 
           # Swift correctness and protocol integration: native sources plus every BEAM input they build or replay (protocol codegen, GUI encoders, render model, native IPC, renderer recovery, conformance corpus).
@@ -836,6 +839,20 @@ jobs:
           CGO_CFLAGS: -O0 -g0
       - run: mix compile --warnings-as-errors
       - run: bash scripts/smoke-gtk4-source
+      # The Rust GTK app (rust/minga-gtk) against the same BEAM, drawn with Cairo under Xvfb, so no GPU is needed.
+      - name: Install the pinned Rust toolchain
+        working-directory: rust
+        run: |
+          if ! command -v curl > /dev/null; then apt-get update && apt-get install --yes --no-install-recommends curl ca-certificates; fi
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          "$HOME/.cargo/bin/rustup" toolchain install
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build the Rust GTK app
+        working-directory: rust
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo build --locked -p minga-gtk
+      - run: bash scripts/smoke-rust-gtk
 
   swift-tests:
     name: Swift (macOS worker)
