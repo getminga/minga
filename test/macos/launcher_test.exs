@@ -77,14 +77,29 @@ defmodule Minga.MacOSLauncherTest do
      open_log: open_log,
      standalone_log: standalone_log,
      ipc_log: ipc_log,
+     terminal_path: "MINGA_TERMINAL_PATH=" <> System.get_env("PATH", ""),
      env: env}
   end
 
   test "a directory target uses Launch Services without forcing a second app instance", ctx do
     assert {_, 0} = run_launcher(["."], ctx)
 
-    assert read_args(ctx.open_log) == ["-a", ctx.app, ctx.workspace]
+    assert read_args(ctx.open_log) == ["-a", ctx.app, "--env", ctx.terminal_path, ctx.workspace]
     refute "-n" in read_args(ctx.open_log)
+  end
+
+  test "a fresh launch hands the app the terminal's program search path", ctx do
+    env = put_env(ctx.env, "PATH", "/home/alice/.local/bin:/usr/bin:/bin")
+
+    assert {_, 0} = run_launcher(["."], %{ctx | env: env})
+
+    assert read_args(ctx.open_log) == [
+             "-a",
+             ctx.app,
+             "--env",
+             "MINGA_TERMINAL_PATH=/home/alice/.local/bin:/usr/bin:/bin",
+             ctx.workspace
+           ]
   end
 
   test "a probe that loses the app before acceptance falls back to a cold launch", ctx do
@@ -95,6 +110,8 @@ defmodule Minga.MacOSLauncherTest do
     assert read_args(ctx.open_log) == [
              "-a",
              ctx.app,
+             "--env",
+             ctx.terminal_path,
              Path.join(ctx.workspace, "README.md")
            ]
   end
@@ -138,6 +155,8 @@ defmodule Minga.MacOSLauncherTest do
     assert read_args(ctx.open_log) == [
              "-a",
              ctx.app,
+             "--env",
+             ctx.terminal_path,
              Path.join(ctx.workspace, "README.md")
            ]
   end
@@ -162,6 +181,8 @@ defmodule Minga.MacOSLauncherTest do
     assert read_args(ctx.open_log) == [
              "-a",
              ctx.app,
+             "--env",
+             ctx.terminal_path,
              "--args",
              "--editor",
              "--minimal",
@@ -234,6 +255,8 @@ defmodule Minga.MacOSLauncherTest do
     assert read_args(ctx.open_log) == [
              "-a",
              ctx.app,
+             "--env",
+             ctx.terminal_path,
              Path.join(ctx.workspace, "README.md")
            ]
   end
@@ -258,6 +281,8 @@ defmodule Minga.MacOSLauncherTest do
     assert read_args(ctx.open_log) == [
              "-a",
              ctx.app,
+             "--env",
+             ctx.terminal_path,
              "--args",
              "--editor",
              "--minga-launch-nonce",
@@ -286,6 +311,8 @@ defmodule Minga.MacOSLauncherTest do
     assert read_args(ctx.open_log) == [
              "-a",
              ctx.app,
+             "--env",
+             ctx.terminal_path,
              "--args",
              "--minimal",
              "--minga-launch-nonce",
@@ -350,6 +377,8 @@ defmodule Minga.MacOSLauncherTest do
     assert read_args(ctx.open_log) == [
              "-a",
              ctx.app,
+             "--env",
+             ctx.terminal_path,
              "--args",
              "--minga-launch-nonce",
              "launch-nonce-test"
@@ -377,6 +406,8 @@ defmodule Minga.MacOSLauncherTest do
     assert read_args(ctx.open_log) == [
              "-a",
              ctx.app,
+             "--env",
+             ctx.terminal_path,
              "--args",
              "--minga-launch-nonce",
              "launch-nonce-test"

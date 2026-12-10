@@ -16,6 +16,7 @@ defmodule MingaEditor.ConfigReloadEffect do
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
   alias MingaEditor.Handlers.Notifications
+  alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
 
@@ -83,6 +84,8 @@ defmodule MingaEditor.ConfigReloadEffect do
   Applies user feedback for a completed reload to the current Editor state.
 
   A clean reload means the config loaded. After an error, `config_state` says whether the global config file evaluated: a reload the loader rejected (a restart is required) or one that crashed leaves the last load, and its state, in place.
+
+  A failed reload is logged once at error level, saying whether nothing was applied or the config applied with something left out, and the Messages drawer opens on it without taking keyboard focus. A clean reload does not open it.
   """
   @spec finish(EditorState.t(), reload_result(), config_state()) :: EditorState.t()
   def finish(state, result, config_state \\ :unchanged)
@@ -98,14 +101,57 @@ defmodule MingaEditor.ConfigReloadEffect do
     |> NoticeWorkflow.publish("Config reloaded")
   end
 
+  # A failed reload is one error entry per distinct fact in `*Messages*`, published whatever the log level, and the
+  # drawer opens on it without taking the keyboard. The reload records the config-load failure itself, so the
+  # notification it raises is not logged again.
   def finish(state, {:error, message}, config_state) when is_binary(message) do
-    Minga.Log.warning(:config, "Config reload error: #{message}")
-
     state = report_config_state(state, config_state)
 
-    case config_state do
-      {:loaded, %LoadFailure{message: ^message}} -> state
-      _ -> NoticeWorkflow.publish(state, "Config reload error: #{message}")
+    message
+    |> failure_entries(config_state)
+    |> Enum.each(&Minga.Log.message(:error, :config, &1))
+
+    state
+    |> OutputDrawerWorkflow.open_unfocused(:messages)
+    |> NoticeWorkflow.publish("Config reload failed")
+  end
+
+  # Says which outcome the reload had: nothing applied, or the config applied with something left out. A global config
+  # that did not evaluate is its own entry, and anything else that failed is the applied-with-something-left-out one. A
+  # busy extension is that second outcome; its own text says it kept its previous settings and how to reload it.
+  @spec failure_entries(String.t(), config_state()) :: [String.t()]
+  defp failure_entries(message, :unchanged),
+    do: ["Config reload failed, nothing was applied: #{message}"]
+
+  defp failure_entries(message, {:loaded, nil}), do: [applied_entry(message)]
+
+  defp failure_entries(message, {:loaded, %LoadFailure{message: failed}}) do
+    config =
+      "Config failed to load, so its settings are on defaults and the rest of the config was applied: #{failed}"
+
+    case without_part(message, failed) do
+      nil -> [config]
+      rest -> [config, applied_entry(rest)]
+    end
+  end
+
+  @spec applied_entry(String.t()) :: String.t()
+  defp applied_entry(message), do: "Config applied, but not all of it took effect: #{message}"
+
+  # The reload result joins each failure with "; "; this leaves out the global config's own.
+  @spec without_part(String.t(), String.t()) :: String.t() | nil
+  defp without_part(part, part), do: nil
+
+  defp without_part(message, part) do
+    cond do
+      String.starts_with?(message, part <> "; ") ->
+        String.replace_prefix(message, part <> "; ", "")
+
+      String.contains?(message, "; " <> part) ->
+        String.replace(message, "; " <> part, "", global: false)
+
+      true ->
+        message
     end
   end
 
@@ -130,7 +176,7 @@ defmodule MingaEditor.ConfigReloadEffect do
 
   @spec report_config_state(EditorState.t(), config_state()) :: EditorState.t()
   defp report_config_state(state, {:loaded, failure}),
-    do: Notifications.report_config_load(state, failure)
+    do: Notifications.report_config_load(state, failure, false)
 
   defp report_config_state(state, :unchanged), do: state
 

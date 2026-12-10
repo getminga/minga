@@ -1,5 +1,7 @@
 defmodule MingaAgent.SessionSourceLeaseTest do
-  use Minga.Test.SessionCase, async: true
+  # The Session leases providers from the application-wide registry, which `/model` lists, so these
+  # tests run alone rather than adding providers to another module's `/model` list.
+  use Minga.Test.SessionCase, async: false
 
   defmodule ControlledStopProvider do
     @behaviour MingaAgent.Provider

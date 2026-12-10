@@ -409,6 +409,10 @@ if [ ! -x "$OPEN_BIN" ]; then
   exit 1
 fi
 
+# Launch Services starts the app without this terminal's environment, so a fresh launch carries the terminal's
+# program search path for the app to use instead of the login shell's. A running app keeps the path it started with.
+terminal_path_env=(--env "MINGA_TERMINAL_PATH=${PATH:-}")
+
 IPC_BIN=$(resolve_ipc) || {
   echo "error: Minga.app is missing its authenticated native IPC helper." >&2
   exit 1
@@ -472,7 +476,7 @@ if ! $wait_mode; then
       echo "error: could not create a launch nonce" >&2
       exit 1
     }
-    open_args=(-a "$APP_PATH" --args)
+    open_args=(-a "$APP_PATH" "${terminal_path_env[@]}" --args)
     if [ ${#flags[@]} -gt 0 ]; then
       open_args+=("${flags[@]}")
     fi
@@ -505,7 +509,7 @@ if ! $wait_mode; then
     exit 0
   fi
 
-  open_args=(-a "$APP_PATH")
+  open_args=(-a "$APP_PATH" "${terminal_path_env[@]}")
   if [ ${#files[@]} -gt 0 ]; then
     open_args+=("${files[@]}")
   fi
@@ -552,7 +556,7 @@ launch_nonce=$("$IPC_BIN" nonce) || {
   echo "error: could not create a launch nonce" >&2
   exit 1
 }
-open_args=(-a "$APP_PATH" --args)
+open_args=(-a "$APP_PATH" "${terminal_path_env[@]}" --args)
 if [ ${#flags[@]} -gt 0 ]; then
   open_args+=("${flags[@]}")
 fi

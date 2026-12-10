@@ -19,6 +19,9 @@ defmodule Mix.Tasks.Dialyzer.Incremental do
   @default_warnings [:unknown]
   @dialyxir_core_apps [:erts, :kernel, :stdlib, :crypto, :elixir]
 
+  # A lock without a readable PID is treated as stale only after this many seconds.
+  @unparseable_lock_seconds 600
+
   @type cache_paths :: %{
           root: Path.t(),
           plt: Path.t(),
@@ -109,29 +112,18 @@ defmodule Mix.Tasks.Dialyzer.Incremental do
   defp seed_label(%{legacy_plt: legacy_plt}, legacy_plt), do: "legacy exact cache"
   defp seed_label(_cache, _initial_plt), do: "same-toolchain cache"
 
-  @doc "Runs a function while exclusively holding the incremental cache lock."
+  @doc """
+  Runs a function while exclusively holding the incremental cache lock.
+
+  A lock left behind by a run that was killed before its `after` block could
+  release it is reclaimed. The lock holds the owner's PID, so a lock whose PID
+  is no longer alive is stale. A lock with no readable PID is stale only once it
+  is older than #{@unparseable_lock_seconds} seconds, because a run may still be
+  writing its PID.
+  """
   @spec with_lock(Path.t(), (-> term())) :: term()
   def with_lock(lock_path, fun) when is_function(fun, 0) do
-    case File.open(lock_path, [:write, :exclusive]) do
-      {:ok, lock} ->
-        try do
-          IO.write(lock, "#{System.pid()}\n")
-          fun.()
-        after
-          release_lock!(lock, lock_path)
-        end
-
-      {:error, :eexist} ->
-        Mix.raise(
-          "incremental Dialyzer cache is already locked by another run (#{lock_path}); " <>
-            "if no run is active, use `mix dialyzer.incremental.clean --force`"
-        )
-
-      {:error, reason} ->
-        Mix.raise(
-          "could not lock incremental Dialyzer cache #{lock_path}: #{:file.format_error(reason)}"
-        )
-    end
+    acquire_lock(lock_path, fun, true)
   end
 
   @doc "Atomically promotes a completed temporary PLT to the active cache."
@@ -313,6 +305,99 @@ defmodule Mix.Tasks.Dialyzer.Incremental do
 
   defp report(:ok, text), do: Mix.shell().info(text)
   defp report(:warn, text), do: Mix.shell().error(text)
+
+  # `may_reclaim?` lets the second attempt run once after a stale lock is removed,
+  # so a second stale lock cannot loop forever.
+  defp acquire_lock(lock_path, fun, may_reclaim?) do
+    case File.open(lock_path, [:write, :exclusive]) do
+      {:ok, lock} ->
+        try do
+          IO.write(lock, "#{System.pid()}\n")
+          fun.()
+        after
+          release_lock!(lock, lock_path)
+        end
+
+      {:error, :eexist} when may_reclaim? ->
+        if reclaim_stale_lock(lock_path) do
+          acquire_lock(lock_path, fun, false)
+        else
+          raise_locked(lock_path)
+        end
+
+      {:error, :eexist} ->
+        raise_locked(lock_path)
+
+      {:error, reason} ->
+        Mix.raise(
+          "could not lock incremental Dialyzer cache #{lock_path}: #{:file.format_error(reason)}"
+        )
+    end
+  end
+
+  defp raise_locked(lock_path) do
+    Mix.raise(
+      "incremental Dialyzer cache is already locked by another run (#{lock_path}); " <>
+        "if no run is active, use `mix dialyzer.incremental.clean --force`"
+    )
+  end
+
+  # Returns true when the caller should try to take the lock again.
+  defp reclaim_stale_lock(lock_path) do
+    case File.read(lock_path) do
+      {:ok, contents} ->
+        stale? = stale_lock?(lock_path, contents)
+
+        # Read again just before removing: if another run replaced the lock since our first read, it is live and stays.
+        # A lock that vanished meanwhile was released normally, so retrying the open is the right move.
+        stale? and remove_if_unchanged(lock_path, contents)
+
+      # The lock disappeared between the failed open and this read, so retry the open.
+      {:error, :enoent} ->
+        true
+
+      {:error, _reason} ->
+        false
+    end
+  end
+
+  defp stale_lock?(lock_path, contents) do
+    case Integer.parse(String.trim(contents)) do
+      {pid, ""} -> not process_alive?(pid)
+      _unreadable -> lock_older_than?(lock_path, @unparseable_lock_seconds)
+    end
+  end
+
+  defp remove_if_unchanged(lock_path, contents) do
+    case File.read(lock_path) do
+      {:ok, ^contents} -> File.rm(lock_path) == :ok
+      {:ok, _other_owner} -> false
+      {:error, :enoent} -> true
+      {:error, _reason} -> false
+    end
+  end
+
+  # `kill -0` sends no signal. Exit status 0 means the PID exists.
+  # "Operation not permitted" also means it exists, owned by another user.
+  # LC_ALL=C keeps that message in English so the check works under any locale.
+  defp process_alive?(pid) do
+    case System.cmd("kill", ["-0", Integer.to_string(pid)],
+           stderr_to_stdout: true,
+           env: [{"LC_ALL", "C"}]
+         ) do
+      {_output, 0} -> true
+      {output, _status} -> String.contains?(output, "Operation not permitted")
+    end
+  end
+
+  defp lock_older_than?(lock_path, seconds) do
+    case File.stat(lock_path, time: :posix) do
+      {:ok, %File.Stat{mtime: mtime}} -> System.os_time(:second) - mtime > seconds
+      # Released between the read and the stat: report stale so the caller retries the open.
+      {:error, :enoent} -> true
+      {:error, _reason} -> false
+    end
+  end
 
   defp release_lock!(lock, lock_path) do
     case File.close(lock) do

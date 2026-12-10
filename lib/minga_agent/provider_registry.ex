@@ -199,6 +199,7 @@ defmodule MingaAgent.ProviderRegistry do
       {{:ok, entry}, {:ok, ^reporter}} ->
         updated = %{entry | status: status}
         next = %{state | entries: Map.put(state.entries, id, updated)}
+        warn_if_newly_unavailable(next.events, entry.spec, entry.status, status)
         publish_status(next.events, id, entry.spec.display_name, status)
         {:reply, :ok, next}
 
@@ -299,6 +300,33 @@ defmodule MingaAgent.ProviderRegistry do
 
     Minga.Events.broadcast(:agent_provider_status_changed, event, events)
   end
+
+  # A provider re-reports its status on every refresh, so only a change into unavailability, or to a
+  # different reason, reaches `*Messages*` and the Messages drawer. Like status events, only a
+  # registry that publishes events warns, so a private registry in a test stays out of `*Messages*`.
+  @spec warn_if_newly_unavailable(Minga.Events.registry() | nil, Spec.t(), Status.t(), Status.t()) ::
+          :ok
+  defp warn_if_newly_unavailable(nil, _spec, _previous, _status), do: :ok
+
+  defp warn_if_newly_unavailable(
+         _events,
+         _spec,
+         %Status{availability: {:unavailable, reason, _previous}},
+         %Status{availability: {:unavailable, reason, _remedy}}
+       ),
+       do: :ok
+
+  defp warn_if_newly_unavailable(_events, spec, _previous, %Status{
+         availability: {:unavailable, _, remedy}
+       }),
+       do:
+         Minga.Log.message(
+           :warning,
+           :agent,
+           "Agent provider #{spec.display_name} (#{spec.id}) is unavailable: #{remedy}"
+         )
+
+  defp warn_if_newly_unavailable(_events, _spec, _previous, _status), do: :ok
 
   @spec maybe_register_cleanup_callback(server()) :: :ok
   defp maybe_register_cleanup_callback(__MODULE__) do

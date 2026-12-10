@@ -156,10 +156,7 @@ defmodule MingaEditor.Frontend.Emit do
         [surface_layout_command, Protocol.encode_commit_frame(frame_seq, input_seq)]
 
     if keyframe? do
-      Minga.Log.info(
-        :render,
-        "Emitting complete keyframe #{frame_seq}"
-      )
+      Minga.Log.debug(:render, "Emitting complete keyframe #{frame_seq}")
     end
 
     caches = %{caches | last_emitted_frame_seq: frame_seq, last_frame_keyframe?: keyframe?}

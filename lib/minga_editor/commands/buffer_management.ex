@@ -1053,9 +1053,10 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec config_reload_admission_failure(state(), term()) :: state()
   defp config_reload_admission_failure(state, reason) do
-    message = "could not schedule config reload: #{inspect(reason)}"
-    Minga.Log.warning(:config, message)
-    NoticeWorkflow.publish(state, "Config reload error: #{message}")
+    ConfigReloadEffect.finish(
+      state,
+      {:error, "could not schedule config reload: #{inspect(reason)}"}
+    )
   end
 
   @spec cleanup_reload_state(state()) :: state()

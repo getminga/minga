@@ -118,6 +118,10 @@ defmodule Minga.Application do
     Grammar.init_registry()
     DevHandler.attach()
 
+    # An app launch searches the user's login shell path, as a terminal launch does. Done before any supervisor
+    # starts, because extensions, LSP and formatter code look programs up while they start.
+    use_login_shell_path()
+
     # Prepend managed tools bin directory to PATH so System.find_executable
     # discovers managed tools. Done before supervisors start so LSP and
     # formatter code can find tools immediately.
@@ -388,6 +392,17 @@ defmodule Minga.Application do
   @spec minimal_mode?() :: boolean()
   defp minimal_mode? do
     Application.get_env(:minga, :minimal_mode, false) or standalone_minimal?()
+  end
+
+  @spec use_login_shell_path() :: :ok
+  defp use_login_shell_path do
+    case Minga.LoginShellPath.apply_to_environment() do
+      {:error, reason, shell} ->
+        Minga.Log.message(:warning, :editor, Minga.LoginShellPath.explain(reason, shell))
+
+      _used_or_unchanged ->
+        :ok
+    end
   end
 
   @spec store_startup_safe_mode() :: :ok
