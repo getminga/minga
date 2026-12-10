@@ -2,10 +2,7 @@ defmodule MingaEditor.Input.MentionCompletion do
   @moduledoc """
   Input handler for @-mention file completion in the agent prompt.
 
-  Active when `panel.mention_completion` is non-nil and the panel
-  input is focused. Handles Tab (next), Shift+Tab (prev), Enter
-  (accept), Escape (cancel), Backspace (narrow/cancel), and
-  printable chars (narrow candidates).
+  Active when `panel.mention_completion` is non-nil and the panel input is focused. Handles Up and Down (move), Tab (select: fill the row in without running it), Shift+Tab (previous), Enter (accept), Escape (cancel), Backspace (narrow/cancel), and printable chars (narrow candidates). `MingaEditor.Agent.MentionCompletion.key_hints/1` names these keys on the composer's border.
 
   Enter with a modifier (⌥↩ queue, ⌘↩ send) is the composer's own key, not the popup's: it closes the completion and passes through, so a press right after typing a mention is never swallowed (#4260).
   """

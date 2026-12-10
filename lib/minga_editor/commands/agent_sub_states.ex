@@ -76,6 +76,9 @@ defmodule MingaEditor.Commands.AgentSubStates do
       ),
       do: accept_model_completion(state, comp, false)
 
+  # Tab selects the highlighted row: it goes into the draft and nothing runs.
+  def handle_mention_key(state, 9, 0), do: accept_completion(state, false)
+
   def handle_mention_key(state, cp, 0) when cp in [57_352, 0xF700, 0x415B1B],
     do:
       update_panel(state, fn p ->
@@ -116,7 +119,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
     accept_model_completion(state, comp, true)
   end
 
-  def handle_mention_key(state, 13, _mods), do: accept_completion(state)
+  def handle_mention_key(state, 13, _mods), do: accept_completion(state, true)
 
   def handle_mention_key(state, 27, _mods) do
     update_panel(state, fn p -> %{p | mention_completion: nil} end)
@@ -520,12 +523,13 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @spec slash_completion?(map() | nil) :: boolean()
   defp slash_completion?(comp), do: is_map(comp) and Map.has_key?(comp, :slash_candidates)
 
-  @spec accept_completion(state()) :: state()
-  defp accept_completion(state) do
+  # `run?` is true for Enter, which also runs a thinking level row; Tab only fills the row in.
+  @spec accept_completion(state(), boolean()) :: state()
+  defp accept_completion(state, run?) do
     comp = state.workspace.agent_ui.panel.mention_completion
 
     if slash_completion?(comp) do
-      accept_slash_completion(state, comp)
+      accept_slash_completion(state, comp, run?)
     else
       accept_mention_completion(state)
     end
@@ -732,7 +736,8 @@ defmodule MingaEditor.Commands.AgentSubStates do
       selected: selected,
       anchor_line: line,
       anchor_col: col,
-      slash_candidates: Enum.map(candidates, &{&1.label, &1.description})
+      slash_candidates: Enum.map(candidates, &{&1.label, &1.description}),
+      slash_tags: Enum.map(candidates, &Map.get(&1, :tag, ""))
     }
   end
 
@@ -767,7 +772,8 @@ defmodule MingaEditor.Commands.AgentSubStates do
   defp leading_slash_token?("/model " <> _argument), do: true
 
   defp leading_slash_token?("/" <> rest) do
-    SlashCommand.model_argument_input?(rest) or not String.contains?(rest, [" ", "\t", "\n"])
+    SlashCommand.model_argument_input?(rest) or SlashCommand.thinking_argument_input?(rest) or
+      not String.contains?(rest, [" ", "\t", "\n"])
   end
 
   defp leading_slash_token?(_text), do: false
@@ -801,14 +807,19 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   defp current_model_lookup?(_lookup), do: true
 
-  @spec accept_slash_completion(state(), map()) :: state()
-  defp accept_slash_completion(state, comp) do
+  @spec accept_slash_completion(state(), map(), boolean()) :: state()
+  defp accept_slash_completion(state, comp, run?) do
     case Enum.at(comp.candidates, comp.selected) do
       nil ->
         update_panel(state, fn p -> %{p | mention_completion: nil} end)
 
       insert ->
-        replace_slash_input(state, comp, insert)
+        state = replace_slash_input(state, comp, insert)
+
+        # A thinking level row sets the level, as a model row switches the model.
+        if run? and SlashCommand.thinking_argument_input?(comp.prefix),
+          do: AgentCommands.submit_slash_command(state, "/" <> insert),
+          else: state
     end
   end
 
@@ -836,7 +847,12 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
     state = sync_mention_to_buffer(state, new_content, line, new_col)
     state = update_slash_completion(nil, state)
-    if insert == "model", do: refresh_model_argument(state), else: state
+
+    case insert do
+      "model" -> refresh_model_argument(state)
+      "thinking" -> trigger_slash_completion(state)
+      _other -> state
+    end
   end
 
   @spec mention_insert_char(state(), String.t()) :: state()

@@ -536,9 +536,7 @@ type AgentPromptCompletion struct {
 	Note       string
 }
 
-// AgentPromptCandidate is one completion row. Name leads, Description follows
-// in the secondary colour (a file's directory or a command's description), Tag
-// sits on the right ("open", "edited" or "M"), and ID is what a click sends back.
+// AgentPromptCandidate is one completion row. Name leads, Description follows in the secondary colour (a file's directory or a command's description), Tag sits on the right ("open", "edited" or "M" on a file, "current" on the thinking level in use), and ID is what a click sends back.
 type AgentPromptCandidate struct {
 	Name        string
 	Description string

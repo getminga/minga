@@ -85,10 +85,14 @@ defmodule MingaEditor.UI.Picker.ThinkingLevelSource do
     %Item{
       id: level,
       label: display_name(level),
-      description: Map.get(@descriptions, level, "Provider-specific reasoning control"),
+      description: description(level),
       active: level == current_level
     }
   end
+
+  @doc "The line that says what a thinking level does, in the picker and the `/thinking` completion list."
+  @spec description(String.t()) :: String.t()
+  def description(level), do: Map.get(@descriptions, level, "Provider-specific reasoning control")
 
   @doc "The name a thinking level is shown by, in the picker and the chat header's menu."
   @spec display_name(String.t()) :: String.t()

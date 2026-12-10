@@ -295,12 +295,9 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       refute SlashCommand.known_command?("/modle")
     end
 
-    test "suggests close slash command names" do
-      assert SlashCommand.unknown_command_message("/modle") ==
-               "Unknown command: /modle. Did you mean /model?"
-    end
-
-    test "returns a plain unknown command message when there is no close match" do
+    test "names the unknown command and suggests nothing, even for a near miss" do
+      assert SlashCommand.unknown_command_message("/modle") == "Unknown command: /modle"
+      assert SlashCommand.unknown_command_message("/mo") == "Unknown command: /mo"
       assert SlashCommand.unknown_command_message("/zzzz") == "Unknown command: /zzzz"
     end
   end
@@ -310,6 +307,44 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       labels = SlashCommand.completion_candidates(mock_state(), "mo") |> Enum.map(& &1.label)
       assert "model" in labels
       refute "help" in labels
+    end
+
+    test "lists every command once, grouped by purpose, each with one line and no slash" do
+      candidates = SlashCommand.completion_candidates(mock_state(), "")
+      groups = candidates |> Enum.map(& &1.group) |> Enum.dedup()
+
+      # Each group's commands sit together, so each group has one heading.
+      assert groups == Enum.uniq(groups)
+      assert Enum.take(groups, 4) == ["Conversation", "Agent", "Project", "Account"]
+
+      for candidate <- candidates do
+        refute candidate.label =~ "/"
+        refute candidate.description =~ "/"
+        refute candidate.description =~ "\n"
+      end
+
+      assert %{group: "Agent", description: "Change model and provider"} =
+               Enum.find(candidates, &(&1.label == "model"))
+    end
+
+    test "after /thinking and a space, lists the levels the shown model supports and marks the current one" do
+      state =
+        update_in(mock_state().workspace.agent_ui.panel, fn panel ->
+          %{panel | thinking_options: ["off", "low", "high"], thinking_level: "low"}
+        end)
+
+      assert [
+               %{label: "off", insert: "thinking off", tag: ""},
+               %{label: "low", insert: "thinking low", tag: "current"},
+               %{label: "high", insert: "thinking high", tag: ""}
+             ] = SlashCommand.completion_candidates(state, "thinking ")
+
+      assert [%{label: "high", description: "High reasoning effort"}] =
+               SlashCommand.completion_candidates(state, "thinking h")
+    end
+
+    test "a model with no thinking levels lists none" do
+      assert SlashCommand.completion_candidates(mock_state(), "thinking ") == []
     end
 
     test "returns exact model route candidates after model and a space", %{tmp_dir: dir} do
@@ -406,6 +441,15 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     test "/help returns ok and sets status message" do
       {:ok, state} = SlashCommand.execute(mock_state(), "/help")
       assert state.shell_runtime.state.notice.message == "Commands listed in chat"
+    end
+
+    test "/help keeps each command's usage, which the completion list leaves out" do
+      {:ok, session} = Minga.Test.StubServer.start_link(notify: self())
+      {:ok, _state} = SlashCommand.execute(mock_state(session: session), "/help")
+
+      assert_receive {:stub_system_message, help, _level}
+      assert help =~ "/thinking — Set the thinking level: /thinking <level>"
+      assert help =~ "/clear — Start a fresh session\n"
     end
 
     for {reason, words} <- [

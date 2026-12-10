@@ -327,14 +327,28 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       {:ok, state: state}
     end
 
-    test "Tab moves to the next candidate before toggling a paste token", %{state: state} do
+    test "Tab goes to the popup before it toggles a paste token", %{state: state} do
       ui = PromptBuffer.insert_paste(state.workspace.agent_ui, "one\ntwo\nthree")
       state = MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
 
       assert {:handled, updated} = walk_surface_handlers(state, 9, 0)
-      assert updated.workspace.agent_ui.panel.mention_completion.selected == 1
-      assert PromptBuffer.input_text(updated.workspace.agent_ui) == "\0PASTE:0"
+      assert updated.workspace.agent_ui.panel.mention_completion == nil
       assert [%{expanded: false}] = updated.workspace.agent_ui.panel.pasted_blocks
+    end
+
+    test "Tab selects the highlighted file: it goes into the draft and the list closes", %{
+      state: state
+    } do
+      assert {:handled, updated} = walk_surface_handlers(state, 9, 0)
+      assert updated.workspace.agent_ui.panel.mention_completion == nil
+      assert PromptBuffer.input_text(updated.workspace.agent_ui) == "@lib/test.ex "
+    end
+
+    test "Up and Down move the highlight", %{state: state} do
+      assert {:handled, down} = walk_surface_handlers(state, 57_353, 0)
+      assert down.workspace.agent_ui.panel.mention_completion.selected == 1
+      assert {:handled, up} = walk_surface_handlers(down, 57_352, 0)
+      assert up.workspace.agent_ui.panel.mention_completion.selected == 0
     end
 
     test "clicking a row accepts it as Enter does", %{state: state} do
@@ -406,7 +420,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       {:handled, state} = walk_surface_handlers(state, ?m, 0)
       {:handled, state} = walk_surface_handlers(state, ?o, 0)
       comp = state.workspace.agent_ui.panel.mention_completion
-      assert comp.slash_candidates == [{"model", "Set the model: /model <name>"}]
+      assert comp.slash_candidates == [{"model", "Change model and provider"}]
 
       {:handled, state} = walk_surface_handlers(state, 13, 0)
       assert Minga.Buffer.content(state.workspace.agent_ui.panel.prompt_buffer) == "/model "
@@ -427,11 +441,64 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
 
       assert Minga.Buffer.content(state.workspace.agent_ui.panel.prompt_buffer) == "/mo"
       assert comp.prefix == "mo"
-      assert comp.slash_candidates == [{"model", "Set the model: /model <name>"}]
+      assert comp.slash_candidates == [{"model", "Change model and provider"}]
     end
   end
 
   describe "agent scope — slash command completion sub-state" do
+    defp thinking_state do
+      {:ok, session} = Minga.Test.StubServer.start_link(notify: self())
+
+      state =
+        base_state(keymap_scope: :agent, input_focused: true)
+        |> mount_conversation(session)
+
+      MingaEditor.Shell.Traditional.Workflow.install_agent_panel(state, %{
+        state.workspace.agent_ui.panel
+        | thinking_options: ["off", "low", "high"],
+          thinking_level: "off"
+      })
+    end
+
+    defp type_keys(state, keys) do
+      Enum.reduce(keys, state, fn key, acc ->
+        {:handled, acc} = walk_surface_handlers(acc, key, 0)
+        acc
+      end)
+    end
+
+    test "choosing thinking lists the model's levels, the current one marked, and Enter sets one" do
+      state = thinking_state() |> type_keys([?/, ?t, ?h, 13])
+
+      comp = state.workspace.agent_ui.panel.mention_completion
+      assert Minga.Buffer.content(state.workspace.agent_ui.panel.prompt_buffer) == "/thinking "
+      assert Enum.map(comp.slash_candidates, &elem(&1, 0)) == ["off", "low", "high"]
+      assert comp.slash_tags == ["current", "", ""]
+
+      assert MingaEditor.Agent.MentionCompletion.key_hints(comp) == [
+               {"↑↓", "move"},
+               {"⇥", "select"},
+               {"↩", "set"},
+               {"esc", "close"}
+             ]
+
+      state = type_keys(state, [57_353, 13])
+
+      assert_receive {:stub_system_message, "Thinking: low", _level}
+      assert state.workspace.agent_ui.panel.mention_completion == nil
+      assert Minga.Buffer.content(state.workspace.agent_ui.panel.prompt_buffer) == ""
+    end
+
+    test "Tab fills a thinking level in without setting it" do
+      state = thinking_state() |> type_keys([?/, ?t, ?h, 9, 57_353, 57_353, 9])
+
+      assert Minga.Buffer.content(state.workspace.agent_ui.panel.prompt_buffer) ==
+               "/thinking high "
+
+      assert state.workspace.agent_ui.panel.mention_completion == nil
+      refute_received {:stub_system_message, "Thinking: " <> _, _level}
+    end
+
     test "re-summons slash completion inside a partially typed command token" do
       state = base_state(keymap_scope: :agent, agentic_active: true, input_focused: true)
 
@@ -446,7 +513,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
 
       assert Minga.Buffer.content(state.workspace.agent_ui.panel.prompt_buffer) == "/mo"
       assert comp.prefix == "mo"
-      assert comp.slash_candidates == [{"model", "Set the model: /model <name>"}]
+      assert comp.slash_candidates == [{"model", "Change model and provider"}]
     end
 
     test "typing or accepting model opens provider-labelled argument suggestions and filters the current query" do

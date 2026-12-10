@@ -529,14 +529,18 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   # The focused composer's key hints come from the Agent scope, which binds the
-  # keys they name; a composer without the keys shows none.
+  # keys they name; a composer without the keys shows none. While the completion
+  # popup is open they are the popup's keys, from `MentionCompletion.key_hints/1`.
   @spec composer_hints(Context.t(), Panel.t(), boolean(), boolean()) :: [
           AgentChat.composer_hint()
         ]
   defp composer_hints(ctx, panel, stoppable?, continuable?) do
-    if composer_focused?(ctx, panel),
-      do: focused_composer_hints(ctx, stoppable?, continuable?),
-      else: []
+    cond do
+      not composer_focused?(ctx, panel) -> []
+      # An open completion popup takes ↑↓, Tab, ↩ and esc, so the border names its keys instead.
+      panel.mention_completion != nil -> MentionCompletion.key_hints(panel.mention_completion)
+      true -> focused_composer_hints(ctx, stoppable?, continuable?)
+    end
   end
 
   # Stop is hinted exactly when this conversation has a turn to stop: the stop
@@ -689,13 +693,16 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp more_note(more) when more > 0, do: "+#{more} more"
   defp more_note(_none), do: ""
 
-  # Slash rows insert `candidates` and show `slash_candidates`, index for index.
+  # Slash rows insert `candidates` and show `slash_candidates` and `slash_tags`, index for index.
   # A file row leads with the file name and follows with its directory.
   @spec completion_rows(map()) :: {:mention | :slash, [PromptCompletion.Candidate.t()]}
-  defp completion_rows(%{slash_candidates: [_ | _] = labels, candidates: inserts}) do
+  defp completion_rows(%{slash_candidates: [_ | _] = labels, candidates: inserts} = comp) do
+    tags = Map.get(comp, :slash_tags, [])
+
     rows =
-      Enum.zip_with(inserts, labels, fn insert, {label, description} ->
-        %PromptCompletion.Candidate{id: insert, name: label, detail: description}
+      [inserts, labels, tags ++ List.duplicate("", length(inserts) - length(tags))]
+      |> Enum.zip_with(fn [insert, {label, description}, tag] ->
+        %PromptCompletion.Candidate{id: insert, name: label, detail: description, tag: tag}
       end)
 
     {:slash, rows}

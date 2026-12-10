@@ -280,9 +280,9 @@ defmodule Minga.RenderModel.UI.AgentChat do
 
     defmodule Candidate do
       @moduledoc """
-      One completion row: `id` is what accepting the row inserts and what a click sends back, `name` leads the row, and `detail` follows it in the secondary colour. `tag` is a quiet word on the right that says why the row ranked (`open`, `edited` or `M`), empty for none.
+      One completion row: `id` is what accepting the row inserts and what a click sends back, `name` leads the row, and `detail` follows it in the secondary colour. `tag` is a quiet word on the right: why a file ranked (`open`, `edited` or `M`), or `current` on the thinking level in use; empty for none.
 
-      A file mention's `name` is the file name and its `detail` the project-relative directory (empty at the project root); a folder's `name` ends in `/`. A slash command's `detail` is its description.
+      A file mention's `name` is the file name and its `detail` the project-relative directory (empty at the project root); a folder's `name` ends in `/`. A slash command's `name` has no slash and its `detail` is its one-line description.
       """
 
       @enforce_keys [:id, :name]

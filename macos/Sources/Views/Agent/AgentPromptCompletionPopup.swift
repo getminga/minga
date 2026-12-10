@@ -5,6 +5,7 @@ import MingaProtocol
 ///
 /// The BEAM sends at most 8 rows around the selection and the selection within them; this view never filters or reorders.
 /// Rows follow the list row anatomy: 24 pt pitch, the name first, its detail in the secondary colour and the tag right-aligned.
+/// There is no icon column: the name says what the row is, and a folder's name ends in `/`.
 /// A file row's directory shortens in the middle and the name keeps its width.
 struct AgentPromptCompletionPopup: View {
     let completion: Wire.PromptCompletion
@@ -14,9 +15,6 @@ struct AgentPromptCompletionPopup: View {
 
     /// Row pitch for clickable rows (docs/design/anatomy.md, "Row pitch").
     private static let rowPitch: CGFloat = 24
-
-    /// Width of the leading glyph column; the note row aligns its text with the row titles past it.
-    private static let glyphWidth: CGFloat = 14
 
     private var isSlash: Bool { completion.type == 1 }
 
@@ -30,7 +28,7 @@ struct AgentPromptCompletionPopup: View {
                     .font(Typography.font(.small))
                     .foregroundStyle(theme.popupMutedFg)
                     .lineLimit(1)
-                    .padding(.leading, Spacing.md + Self.glyphWidth + Spacing.sm)
+                    .padding(.leading, Spacing.md)
                     .padding(.trailing, Spacing.md)
                     .frame(maxWidth: .infinity, minHeight: Self.rowPitch, alignment: .leading)
                     .accessibilityLabel(completion.note)
@@ -57,11 +55,6 @@ struct AgentPromptCompletionPopup: View {
             accept(candidate.id)
         } label: {
             HStack(spacing: Spacing.sm) {
-                Image(systemName: glyph(for: candidate))
-                    .font(Typography.font(.caption))
-                    .foregroundStyle(theme.popupMutedFg)
-                    .frame(width: Self.glyphWidth)
-
                 Text(candidate.name)
                     .font(Typography.font(.body))
                     .foregroundStyle(selected ? theme.popupSelFg : theme.popupFg)
@@ -99,11 +92,6 @@ struct AgentPromptCompletionPopup: View {
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel(candidate))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
-    private func glyph(for candidate: Wire.PromptCompletion.Candidate) -> String {
-        if isSlash { return "command" }
-        return candidate.name.hasSuffix("/") ? "folder" : "doc"
     }
 
     private func accessibilityLabel(_ candidate: Wire.PromptCompletion.Candidate) -> String {

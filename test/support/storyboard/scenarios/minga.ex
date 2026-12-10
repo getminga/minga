@@ -128,6 +128,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   defp mention_open?(%Model{ui: %{agent_chat: %{prompt_completion: %{type: :mention}}}}), do: true
   defp mention_open?(%Model{}), do: false
 
+  @spec slash_open?(Model.t()) :: boolean()
+  defp slash_open?(%Model{ui: %{agent_chat: %{prompt_completion: %{type: :slash}}}}), do: true
+  defp slash_open?(%Model{}), do: false
+
   @spec whole_window_conversation?(Model.t()) :: boolean()
   defp whole_window_conversation?(%Model{ui: %{split_separators: %{verticals: []}}} = model),
     do: Model.open?(model, :agent_chat) and not Model.open?(model, :subagent_peek)
@@ -1263,6 +1267,42 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             assert model.ui.agent_chat.input_focused
             assert_mode(model, :insert)
           end)
+        ]
+      ),
+      # Before minga.conversation: the same conversation with the slash command list open.
+      Entry.built("minga.conversation.slash",
+        start: [conversation: turn_scene(:working)],
+        reach: "esc cc /",
+        recognize: &(slash_open?(&1) and conversation?(&1, :working)),
+        checks: [
+          Check.new(
+            "typing / lists commands by purpose, one line each, with no slash or icon to read past",
+            fn model ->
+              completion = model.ui.agent_chat.prompt_completion
+              assert completion.type == :slash
+              assert Enum.count(completion.candidates) == 8
+              assert hd(completion.candidates).name == "clear"
+
+              for candidate <- completion.candidates do
+                refute candidate.name =~ "/"
+                refute candidate.detail =~ "/"
+              end
+
+              model
+            end
+          ),
+          Check.new(
+            "the composer's border names the list's keys, Tab first among the choices",
+            fn model ->
+              assert model.ui.agent_chat.composer_hints == [
+                       {"↑↓", "move"},
+                       {"⇥", "select"},
+                       {"esc", "close"}
+                     ]
+
+              assert_mode(model, :insert)
+            end
+          )
         ]
       ),
       Entry.built("minga.conversation.whole_window",

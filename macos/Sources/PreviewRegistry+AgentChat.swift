@@ -150,12 +150,12 @@ extension PreviewRegistry {
                 anchorLine: 0,
                 anchorCol: 0,
                 candidates: [
-                    .init(name: "/clear", detail: "Clear conversation history", id: "clear"),
-                    .init(name: "/compact", detail: "Summarize and compact context", id: "compact"),
-                    .init(name: "/cost", detail: "Show session cost breakdown", id: "cost"),
-                    .init(name: "/help", detail: "Show available commands", id: "help"),
-                    .init(name: "/model", detail: "Switch the active model", id: "model"),
-                    .init(name: "/thinking", detail: "Set thinking level", id: "thinking"),
+                    .init(name: "clear", detail: "Start a fresh session", id: "clear"),
+                    .init(name: "compact", detail: "Summarise older history to free context", id: "compact"),
+                    .init(name: "resume", detail: "Resume a saved agent session", id: "resume"),
+                    .init(name: "model", detail: "Change model and provider", id: "model"),
+                    .init(name: "thinking", detail: "Set the thinking level", id: "thinking"),
+                    .init(name: "plan", detail: "Plan mode: destructive tools blocked", id: "plan"),
                 ]
             )
         )

@@ -358,11 +358,9 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       assert MingaEditor.Agent.PromptBuffer.prompt_text(new_state.workspace.agent_ui.panel) ==
                "/modle"
 
-      assert new_state.shell_runtime.state.notice.message ==
-               "Unknown command: /modle. Did you mean /model?"
+      assert new_state.shell_runtime.state.notice.message == "Unknown command: /modle"
 
-      assert_receive {:stub_system_message, "Unknown command: /modle. Did you mean /model?",
-                      :error}
+      assert_receive {:stub_system_message, "Unknown command: /modle", :error}
     end
 
     test "blocks submit and preserves draft when no model is configured" do

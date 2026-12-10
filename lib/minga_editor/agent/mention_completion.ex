@@ -17,6 +17,8 @@ defmodule MingaEditor.Agent.MentionCompletion do
   # A bare `@` offers at most this many likely files.
   @likely 8
 
+  @close_hint {"esc", "close"}
+
   @type t :: %{
           required(:prefix) => String.t(),
           required(:candidates) => [String.t()],
@@ -75,6 +77,27 @@ defmodule MingaEditor.Agent.MentionCompletion do
   @doc "Returns the selected candidate, or nil when there is none."
   @spec selected_path(t()) :: String.t() | nil
   def selected_path(%{candidates: candidates, selected: sel}), do: Enum.at(candidates, sel)
+
+  @doc """
+  The keys the open popup answers to, as `{keys, action}` pairs in the order the composer's border shows them.
+
+  While the popup is open these replace the composer's own hints, whose `↩ send` would be wrong. They follow `MingaEditor.Commands.AgentSubStates.handle_mention_key/3`: ↑↓ move the highlight, Tab puts the highlighted row in the draft without running anything, and Enter does the same except on a model row, which switches, and a thinking level row, which sets the level. Enter on a command row only fills it in, so the command list names no Enter action. A popup with no rows only closes.
+  """
+  @spec key_hints(t()) :: [{String.t(), String.t()}]
+  def key_hints(%{candidates: []}), do: [@close_hint]
+  def key_hints(%{model_session: _}), do: choice_hints({"↩", "switch"})
+
+  def key_hints(%{slash_candidates: _, prefix: prefix}) do
+    if MingaEditor.Agent.SlashCommand.thinking_argument_input?(prefix),
+      do: choice_hints({"↩", "set"}),
+      else: choice_hints(nil)
+  end
+
+  def key_hints(_mention), do: choice_hints({"↩", "attach"})
+
+  @spec choice_hints({String.t(), String.t()} | nil) :: [{String.t(), String.t()}]
+  defp choice_hints(nil), do: [{"↑↓", "move"}, {"⇥", "select"}, @close_hint]
+  defp choice_hints(enter), do: [{"↑↓", "move"}, {"⇥", "select"}, enter, @close_hint]
 
   @doc "Returns why an `@` row ranked: `:open`, `:edited`, `:changed` or nil."
   @spec tag(t(), String.t()) :: MentionRanking.tag()

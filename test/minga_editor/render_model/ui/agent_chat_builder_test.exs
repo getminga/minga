@@ -541,6 +541,47 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       selected = Enum.at(model.candidates, model.selected)
       assert {selected.id, selected.name, selected.detail} == {"cmd11", "/cmd11", "Run cmd11"}
     end
+
+    test "a slash row carries its tag, such as the current thinking level" do
+      comp =
+        ["thinking off", "thinking low"]
+        |> mention(0)
+        |> Map.merge(%{
+          prefix: "thinking ",
+          slash_candidates: [{"off", "No additional reasoning effort"}, {"low", "Low"}],
+          slash_tags: ["", "current"]
+        })
+
+      assert [%{name: "off", tag: ""}, %{name: "low", tag: "current"}] =
+               completion(comp).candidates
+    end
+
+    test "while the popup is open the composer's border names the popup's keys, not send" do
+      session = fake_session_pid()
+      comp = mention(["lib/a.ex", "lib/b.ex"], 0)
+
+      panel = %{
+        synced_panel([{:assistant, "hi"}])
+        | input_focused: true,
+          mention_completion: comp
+      }
+
+      model = context(session, panel) |> AgentChatBuilder.build()
+
+      assert model.composer_hints == [
+               {"↑↓", "move"},
+               {"⇥", "select"},
+               {"↩", "attach"},
+               {"esc", "close"}
+             ]
+
+      commands = Map.put(comp, :slash_candidates, [{"clear", "Start"}, {"compact", "Summarise"}])
+
+      model =
+        context(session, %{panel | mention_completion: commands}) |> AgentChatBuilder.build()
+
+      assert model.composer_hints == [{"↑↓", "move"}, {"⇥", "select"}, {"esc", "close"}]
+    end
   end
 
   describe "context usage" do

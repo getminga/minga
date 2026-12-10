@@ -1783,6 +1783,23 @@ exits = [
 notes = "A bare @ lists at most 8 files: the open file and other open buffers first, then files this conversation mentioned or edited, then uncommitted changes, each tagged open, edited or M; with none of those it says Type to search files. Typing narrows with the file name weighted (exact name, then name prefix, then fuzzy), the full path only once the query has a /, and a +N more line when the list is cut off. Folders end in / and keep completing after you accept one. The popup floats over the transcript above the composer, so the transcript and composer keep their size and position (compare minga.conversation). The boards are the conversation's: the popup itself has no board yet and follows the popover and list row anatomy, so this scenario renders on both frontends against the conversation it floats over."
 
 [[scenario]]
+id = "minga.conversation.slash"
+journey = "minga"
+title = "Typing / in the composer lists the commands by purpose"
+surfaces = ["split:conversation", "composer", "popover:slash"]
+states = ["working"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Chrome_Chat_Complete.dc.html", tui = "Chrome_Chat_Complete.dc.html" }
+reached_by = "typing / at the start of an empty composer"
+transient = true
+exits = [
+  { key = "⇥ or ↩", click = "a command row", to = "minga.conversation", note = "the command goes into the draft followed by a space; model and thinking open their own list instead" },
+  { key = "esc", click = "", to = "minga.conversation", keyboard_only = "Escape closes the popup and keeps the draft; a click elsewhere in the composer keeps typing" },
+]
+notes = "Commands are grouped by purpose (Conversation, Agent, Project, Account, then an extension's commands) and each has one line saying what it does, with no slash before the name, no usage syntax and no icon column; /help still gives each command's usage. Typing narrows the list by name and keeps the group order. While the popup is open the composer's border names the popup's keys (↑↓ move, ⇥ select, esc close) instead of ↩ send. An unknown command reports Unknown command: /name and suggests nothing. /thinking and a space lists the levels the current model supports, the one in use tagged current; ↩ sets one and ⇥ only fills it in. The board also draws a heading over each group, highlights the typed letters and puts the keys in a row inside the popup; the popup does not draw those yet, and the keys sit on the composer's border."
+
+[[scenario]]
 id = "minga.conversation.whole_window"
 journey = "minga"
 title = "A new agent opened from the project home fills the window"
