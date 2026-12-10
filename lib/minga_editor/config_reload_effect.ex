@@ -101,32 +101,59 @@ defmodule MingaEditor.ConfigReloadEffect do
     |> NoticeWorkflow.publish("Config reloaded")
   end
 
-  # A failed reload is one error entry in `*Messages*`, which opens on it without taking the keyboard. A global config
-  # that did not evaluate is that entry already: its notification is logged at error level.
+  # A failed reload is one error entry per distinct fact in `*Messages*`, published whatever the log level, and the
+  # drawer opens on it without taking the keyboard. The reload records the config-load failure itself, so the
+  # notification it raises is not logged again.
   def finish(state, {:error, message}, config_state) when is_binary(message) do
     state = report_config_state(state, config_state)
 
-    case config_state do
-      {:loaded, %LoadFailure{message: ^message}} -> :ok
-      _other -> Minga.Log.error(:config, failure_entry(message, config_state))
-    end
+    message
+    |> failure_entries(config_state)
+    |> Enum.each(&Minga.Log.message(:error, :config, &1))
 
     state
     |> OutputDrawerWorkflow.open_unfocused(:messages)
     |> NoticeWorkflow.publish("Config reload failed")
   end
 
-  # Says which outcome the reload had: nothing applied, or the config applied with something left out. A busy extension
-  # is the second outcome; its own text says it kept its previous settings and how to reload it.
-  @spec failure_entry(String.t(), config_state()) :: String.t()
-  defp failure_entry(message, :unchanged),
-    do: "Config reload failed, nothing was applied: #{message}"
+  # Says which outcome the reload had: nothing applied, or the config applied with something left out. A global config
+  # that did not evaluate is its own entry, and anything else that failed is the applied-with-something-left-out one. A
+  # busy extension is that second outcome; its own text says it kept its previous settings and how to reload it.
+  @spec failure_entries(String.t(), config_state()) :: [String.t()]
+  defp failure_entries(message, :unchanged),
+    do: ["Config reload failed, nothing was applied: #{message}"]
 
-  defp failure_entry(message, {:loaded, nil}),
-    do: "Config applied, but not all of it took effect: #{message}"
+  defp failure_entries(message, {:loaded, nil}), do: [applied_entry(message)]
 
-  defp failure_entry(message, {:loaded, %LoadFailure{}}),
-    do: "Config failed to load: #{message}"
+  defp failure_entries(message, {:loaded, %LoadFailure{message: failed}}) do
+    config =
+      "Config failed to load, so its settings are on defaults and the rest of the config was applied: #{failed}"
+
+    case without_part(message, failed) do
+      nil -> [config]
+      rest -> [config, applied_entry(rest)]
+    end
+  end
+
+  @spec applied_entry(String.t()) :: String.t()
+  defp applied_entry(message), do: "Config applied, but not all of it took effect: #{message}"
+
+  # The reload result joins each failure with "; "; this leaves out the global config's own.
+  @spec without_part(String.t(), String.t()) :: String.t() | nil
+  defp without_part(part, part), do: nil
+
+  defp without_part(message, part) do
+    cond do
+      String.starts_with?(message, part <> "; ") ->
+        String.replace_prefix(message, part <> "; ", "")
+
+      String.contains?(message, "; " <> part) ->
+        String.replace(message, "; " <> part, "", global: false)
+
+      true ->
+        message
+    end
+  end
 
   # Says in `*Messages*` which folder project-local configuration came from, or why a folder was refused.
   @spec say_project_config(String.t() | nil) :: :ok
@@ -149,7 +176,7 @@ defmodule MingaEditor.ConfigReloadEffect do
 
   @spec report_config_state(EditorState.t(), config_state()) :: EditorState.t()
   defp report_config_state(state, {:loaded, failure}),
-    do: Notifications.report_config_load(state, failure)
+    do: Notifications.report_config_load(state, failure, false)
 
   defp report_config_state(state, :unchanged), do: state
 

@@ -174,7 +174,7 @@ defmodule MingaEditor.ConfigReloadEffectTest do
       assert length(String.split(log, message)) == 2
     end
 
-    test "a global config that did not evaluate is one error entry, its notification" do
+    test "a global config that did not evaluate is one error entry that says the rest applied" do
       ctx = start_editor("scratch")
 
       failure =
@@ -191,8 +191,33 @@ defmodule MingaEditor.ConfigReloadEffectTest do
           assert drawer_shown(failed) == {true, false, :messages}
         end)
 
-      assert log =~ "Config failed to load: config.exs:3: boom"
-      refute log =~ "Config error in /tmp/config.exs"
+      assert log =~
+               "Config failed to load, so its settings are on defaults and the rest of the config was applied: " <>
+                 failure.message
+
+      assert length(String.split(log, failure.message)) == 2
+      refute log =~ "not all of it took effect"
+    end
+
+    test "a global config failure and another failure are one entry each, not repeating each other" do
+      ctx = start_editor("scratch")
+      failure = LoadFailure.new("/tmp/config.exs", "Config error in /tmp/config.exs: boom", 3)
+      other = "Extension :broken did not start: :boom"
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :error], fn ->
+          Call.replace_state(
+            ctx.editor,
+            &ConfigReloadEffect.finish(
+              &1,
+              {:error, "#{failure.message}; #{other}"},
+              {:loaded, failure}
+            )
+          )
+        end)
+
+      assert length(String.split(log, failure.message)) == 2
+      assert log =~ "Config applied, but not all of it took effect: #{other}\n"
     end
 
     test "a successful reload does not open Messages" do
