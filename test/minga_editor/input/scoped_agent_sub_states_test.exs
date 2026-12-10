@@ -473,7 +473,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       comp = state.workspace.agent_ui.panel.mention_completion
       assert Minga.Buffer.content(state.workspace.agent_ui.panel.prompt_buffer) == "/thinking "
       assert Enum.map(comp.slash_candidates, &elem(&1, 0)) == ["off", "low", "high"]
-      assert comp.slash_tags == ["current", "", ""]
+      assert Enum.map(comp.slash_presentation, & &1.tag) == ["current", "", ""]
 
       assert MingaEditor.Agent.MentionCompletion.key_hints(comp) == [
                {"↑↓", "move"},

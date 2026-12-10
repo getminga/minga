@@ -6,6 +6,8 @@ import MingaProtocol
 /// The BEAM sends at most 8 rows around the selection and the selection within them; this view never filters or reorders.
 /// Rows follow the list row anatomy: 24 pt pitch, the name first, its detail in the secondary colour and the tag right-aligned.
 /// There is no icon column: the name says what the row is, and a folder's name ends in `/`.
+/// A group heading sits above the first row of each group, and above the first row shown, so a scrolled list still names its group. Headings are not rows: selection and clicks address the rows only.
+/// The letters the BEAM says the typed text matched are drawn in the accent colour.
 /// A file row's directory shortens in the middle and the name keeps its width.
 struct AgentPromptCompletionPopup: View {
     let completion: Wire.PromptCompletion
@@ -16,11 +18,17 @@ struct AgentPromptCompletionPopup: View {
     /// Row pitch for clickable rows (docs/design/anatomy.md, "Row pitch").
     private static let rowPitch: CGFloat = 24
 
+    /// Height of a group heading, as in the picker's section headers.
+    private static let headingHeight: CGFloat = 22
+
     private var isSlash: Bool { completion.type == 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(completion.candidates.enumerated()), id: \.offset) { index, candidate in
+                if let heading = Self.heading(completion.candidates, at: index) {
+                    groupHeading(heading)
+                }
                 row(candidate, selected: index == Int(completion.selected))
             }
             if !completion.note.isEmpty {
@@ -55,9 +63,7 @@ struct AgentPromptCompletionPopup: View {
             accept(candidate.id)
         } label: {
             HStack(spacing: Spacing.sm) {
-                Text(candidate.name)
-                    .font(Typography.font(.body))
-                    .foregroundStyle(selected ? theme.popupSelFg : theme.popupFg)
+                name(candidate, selected: selected)
                     .lineLimit(1)
                     .layoutPriority(2)
 
@@ -92,6 +98,42 @@ struct AgentPromptCompletionPopup: View {
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel(candidate))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    /// The heading drawn above row `index`: its group, when it starts a group or is the first row shown.
+    static func heading(_ candidates: [Wire.PromptCompletion.Candidate], at index: Int) -> String? {
+        guard index >= 0, index < candidates.count else { return nil }
+        let group = candidates[index].group
+        if group.isEmpty { return nil }
+        if index > 0 && candidates[index - 1].group == group { return nil }
+        return group
+    }
+
+    private func groupHeading(_ title: String) -> some View {
+        Text(title)
+            .font(Typography.font(.small, weight: .semibold))
+            .foregroundStyle(theme.popupMutedFg)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.horizontal, Spacing.md)
+            .padding(.top, Spacing.xs)
+            .frame(maxWidth: .infinity, minHeight: Self.headingHeight, alignment: .bottomLeading)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func name(_ candidate: Wire.PromptCompletion.Candidate, selected: Bool) -> Text {
+        let base = selected ? theme.popupSelFg : theme.popupFg
+        guard !candidate.matches.isEmpty else {
+            return Text(candidate.name).font(Typography.font(.body)).foregroundStyle(base)
+        }
+        return Text(TextHighlighting.attributedString(
+            candidate.name,
+            matchPositions: Set(candidate.matches.map(Int.init)),
+            baseFont: Typography.font(.body),
+            matchFont: Typography.font(.body, weight: .semibold),
+            baseColor: base,
+            matchColor: selected ? theme.popupSelFg : theme.accent
+        ))
     }
 
     private func accessibilityLabel(_ candidate: Wire.PromptCompletion.Candidate) -> String {

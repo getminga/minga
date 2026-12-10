@@ -737,7 +737,21 @@ defmodule MingaEditor.Commands.AgentSubStates do
       anchor_line: line,
       anchor_col: col,
       slash_candidates: Enum.map(candidates, &{&1.label, &1.description}),
-      slash_tags: Enum.map(candidates, &Map.get(&1, :tag, ""))
+      slash_presentation: Enum.map(candidates, &slash_presentation/1)
+    }
+  end
+
+  # What a slash row shows beyond its label and description; model rows carry none yet.
+  @spec slash_presentation(SlashCommand.completion_candidate()) :: %{
+          tag: String.t(),
+          group: String.t(),
+          matches: [non_neg_integer()]
+        }
+  defp slash_presentation(candidate) do
+    %{
+      tag: Map.get(candidate, :tag, ""),
+      group: Map.get(candidate, :group, ""),
+      matches: Map.get(candidate, :matches, [])
     }
   end
 

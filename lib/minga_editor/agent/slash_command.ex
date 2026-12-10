@@ -43,14 +43,15 @@ defmodule MingaEditor.Agent.SlashCommand do
   @typedoc """
   A completion candidate for agent slash input.
 
-  `group` is the purpose a command row is filed under, absent on an argument row, and `tag` a quiet word on the row's right, such as `current` on the thinking level in use.
+  `group` is the heading the row sits under (a command's purpose, or the model a thinking level is for), `tag` a quiet word on the row's right, such as `current` on the thinking level in use, and `matches` the grapheme indices of `label` the typed letters matched.
   """
   @type completion_candidate :: %{
           required(:label) => String.t(),
           required(:insert) => String.t(),
           required(:description) => String.t(),
           optional(:group) => String.t(),
-          optional(:tag) => String.t()
+          optional(:tag) => String.t(),
+          optional(:matches) => [non_neg_integer()]
         }
 
   # Grouped by purpose, in the order the completion list shows them; `completions/1` keeps this order.
@@ -228,9 +229,11 @@ defmodule MingaEditor.Agent.SlashCommand do
         thinking_completion_candidates(state.workspace.agent_ui.panel, input)
 
       true ->
+        matches = typed_matches(String.trim_leading(input, "/"))
+
         input
         |> completions()
-        |> Enum.map(&command_completion_candidate/1)
+        |> Enum.map(&command_completion_candidate(&1, matches))
     end
   end
 
@@ -248,13 +251,40 @@ defmodule MingaEditor.Agent.SlashCommand do
       |> String.trim_leading()
       |> String.downcase()
 
+    group = thinking_group(panel)
+    matches = typed_matches(prefix)
+
     for level <- panel.thinking_options, String.starts_with?(level, prefix) do
       %{
         label: level,
         insert: "thinking #{level}",
         description: ThinkingLevelSource.description(level),
-        tag: if(level == panel.thinking_level, do: "current", else: "")
+        tag: if(level == panel.thinking_level, do: "current", else: ""),
+        group: group,
+        matches: matches
       }
+    end
+  end
+
+  # The heading says which model the levels are for, and on which provider when the panel names one.
+  @spec thinking_group(UIState.Panel.t()) :: String.t()
+  defp thinking_group(%{model_name: model, provider_label: provider})
+       when is_binary(model) and model not in ["", "unknown"] and is_binary(provider) and
+              provider != "",
+       do: "Thinking · #{model} on #{provider}"
+
+  defp thinking_group(%{model_name: model})
+       when is_binary(model) and model not in ["", "unknown"],
+       do: "Thinking · #{model}"
+
+  defp thinking_group(_panel), do: "Thinking"
+
+  # Command and level rows match by prefix, so the typed letters are the label's first ones.
+  @spec typed_matches(String.t()) :: [non_neg_integer()]
+  defp typed_matches(typed) do
+    case String.length(typed) do
+      0 -> []
+      count -> Enum.to_list(0..(count - 1))
     end
   end
 
@@ -291,9 +321,18 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   def execute(_state, _text, _config_dir), do: {:error, "Not a slash command"}
 
-  @spec command_completion_candidate(command()) :: completion_candidate()
-  defp command_completion_candidate(%Command{name: name, description: description} = command) do
-    %{label: name, insert: name, description: description, group: command_group(command)}
+  @spec command_completion_candidate(command(), [non_neg_integer()]) :: completion_candidate()
+  defp command_completion_candidate(
+         %Command{name: name, description: description} = command,
+         matches
+       ) do
+    %{
+      label: name,
+      insert: name,
+      description: description,
+      group: command_group(command),
+      matches: matches
+    }
   end
 
   @spec command_group(command()) :: String.t()

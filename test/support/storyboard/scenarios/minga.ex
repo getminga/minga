@@ -1282,6 +1282,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert completion.type == :slash
               assert Enum.count(completion.candidates) == 8
               assert hd(completion.candidates).name == "clear"
+              assert hd(completion.candidates).group == "Conversation"
+              assert Enum.all?(completion.candidates, &(&1.group != "" and &1.matches == []))
 
               for candidate <- completion.candidates do
                 refute candidate.name =~ "/"

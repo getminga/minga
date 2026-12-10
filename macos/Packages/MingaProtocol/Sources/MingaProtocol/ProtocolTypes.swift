@@ -2217,12 +2217,18 @@ public enum Wire {
             public let detail: String
             public let id: String
             public let tag: String
+            /// The heading this row sits under, such as "Conversation"; empty for none. Rows of one group arrive together.
+            public let group: String
+            /// Grapheme indices of `name` the typed letters matched, ascending, for highlighting.
+            public let matches: [UInt16]
 
-            public init(name: String, detail: String = "", id: String, tag: String = "") {
+            public init(name: String, detail: String = "", id: String, tag: String = "", group: String = "", matches: [UInt16] = []) {
                 self.name = name
                 self.detail = detail
                 self.id = id
                 self.tag = tag
+                self.group = group
+                self.matches = matches
             }
         }
 

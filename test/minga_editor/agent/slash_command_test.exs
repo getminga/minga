@@ -327,6 +327,12 @@ defmodule MingaEditor.Agent.SlashCommandTest do
                Enum.find(candidates, &(&1.label == "model"))
     end
 
+    test "marks the typed letters, which are each command's first ones" do
+      candidates = SlashCommand.completion_candidates(mock_state(), "mo")
+      assert [%{label: "model", matches: [0, 1]}] = candidates
+      assert Enum.all?(SlashCommand.completion_candidates(mock_state(), ""), &(&1.matches == []))
+    end
+
     test "after /thinking and a space, lists the levels the shown model supports and marks the current one" do
       state =
         update_in(mock_state().workspace.agent_ui.panel, fn panel ->
@@ -339,8 +345,29 @@ defmodule MingaEditor.Agent.SlashCommandTest do
                %{label: "high", insert: "thinking high", tag: ""}
              ] = SlashCommand.completion_candidates(state, "thinking ")
 
-      assert [%{label: "high", description: "High reasoning effort"}] =
+      assert [%{label: "high", description: "High reasoning effort", matches: [0]}] =
                SlashCommand.completion_candidates(state, "thinking h")
+    end
+
+    test "the thinking levels sit under a heading naming the model and its provider" do
+      state =
+        update_in(mock_state().workspace.agent_ui.panel, fn panel ->
+          %{
+            panel
+            | thinking_options: ["low"],
+              thinking_level: "low",
+              model_name: "Claude Sonnet 5",
+              provider_label: "Anthropic"
+          }
+        end)
+
+      assert [%{group: "Thinking · Claude Sonnet 5 on Anthropic"}] =
+               SlashCommand.completion_candidates(state, "thinking ")
+
+      state = update_in(state.workspace.agent_ui.panel, &%{&1 | provider_label: nil})
+
+      assert [%{group: "Thinking · Claude Sonnet 5"}] =
+               SlashCommand.completion_candidates(state, "thinking ")
     end
 
     test "a model with no thinking levels lists none" do

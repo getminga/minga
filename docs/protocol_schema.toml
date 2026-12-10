@@ -149,7 +149,8 @@ version = "2.0.0"
 # protocol_version 105 (#5436) appends text_inset(u8) to ready and resize: the columns at the end of every editor pane's text area that the frontend's gutter margins cover. The BEAM wraps and scrolls each pane's text that many columns short of its edge; a frontend that draws no such margin omits it (Go TUI).
 # protocol_version 106 (#5431) appends level_label(string16), subsystem_label(string16) and filters_changed(u8) to gui_output_drawer: the BEAM's words for the level and source filters, such as "Info and up" and "All sources", and whether any filter differs from the preset's defaults, which is when Reset filters is offered.
 # protocol_version 107 (#5432) adds gui_agent_chat section 0x16 (pane_label): sent while the conversation's pane carries the one-row window label because another window is beside it, with whether the conversation is the focused window. Omitted when the conversation fills the window, which then has no header.
-protocol_version = 107
+# protocol_version 108 (#5434) appends a group heading (string16) and the matched grapheme indices of the name (match_count u8, then u16 each) to each gui_agent_chat prompt completion candidate.
+protocol_version = 108
 description = "Minga port protocol opcode registry"
 
 # Directions:

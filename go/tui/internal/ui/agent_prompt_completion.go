@@ -34,15 +34,63 @@ func agentPromptCompletionZonePacket(zoneID string) []byte {
 	return protocol.EncodeGUISemanticItemActivate(semanticSurfaceAgentPromptCompletion, 1, 0, []byte(id))
 }
 
-// agentPromptCompletionRows is how many rows the popup paints over the rows
-// above the composer: its candidates, then its note, within available.
-func agentPromptCompletionRows(completion protocol.AgentPromptCompletion, available int) int {
-	available = max(available, 0)
-	rows := min(len(completion.Candidates), min(available, agentPromptCompletionMaxRows))
-	if completion.Note != "" && rows < available {
+// agentPromptCompletionLayout is which candidates the popup shows within
+// available rows: candidates first to first+shown-1, each group heading above
+// them, and the note when a row is left for it. The window keeps the selection
+// in view, giving up rows from the top first.
+type agentPromptCompletionLayout struct {
+	first, shown int
+	note         bool
+}
+
+// agentPromptHeading is the group heading drawn above candidate index, or ""
+// for none: a row starts a heading when its group is not empty and differs from
+// the row above it, or when it is the first row shown.
+func agentPromptHeading(candidates []protocol.AgentPromptCandidate, first, index int) string {
+	group := candidates[index].Group
+	if group == "" || (index > first && candidates[index-1].Group == group) {
+		return ""
+	}
+	return group
+}
+
+func (l agentPromptCompletionLayout) rows(candidates []protocol.AgentPromptCandidate) int {
+	rows := l.shown
+	for index := l.first; index < l.first+l.shown; index++ {
+		if agentPromptHeading(candidates, l.first, index) != "" {
+			rows++
+		}
+	}
+	if l.note {
 		rows++
 	}
 	return rows
+}
+
+func layoutAgentPromptCompletion(completion protocol.AgentPromptCompletion, available int) agentPromptCompletionLayout {
+	available = max(available, 0)
+	candidates := completion.Candidates
+	layout := agentPromptCompletionLayout{shown: min(len(candidates), agentPromptCompletionMaxRows)}
+	selected := int(completion.Selected)
+	if selected < len(candidates) {
+		layout.first = max(selected-layout.shown+1, 0)
+	}
+	for layout.shown > 0 && layout.rows(candidates) > available {
+		if selected > layout.first {
+			layout.first++
+		}
+		layout.shown--
+	}
+	if completion.Note != "" && layout.rows(candidates) < available {
+		layout.note = true
+	}
+	return layout
+}
+
+// agentPromptCompletionRows is how many rows the popup paints over the rows
+// above the composer: its headings and candidates, then its note, within available.
+func agentPromptCompletionRows(completion protocol.AgentPromptCompletion, available int) int {
+	return layoutAgentPromptCompletion(completion, available).rows(completion.Candidates)
 }
 
 // renderAgentPromptCompletion draws the popup. It floats: callers paint these
@@ -51,26 +99,39 @@ func agentPromptCompletionRows(completion protocol.AgentPromptCompletion, availa
 // sends the visible window and the selection within it; nothing is filtered or
 // reordered here.
 func (m Model) renderAgentPromptCompletion(completion protocol.AgentPromptCompletion, width, available int) []string {
-	rows := agentPromptCompletionRows(completion, available)
+	layout := layoutAgentPromptCompletion(completion, available)
+	rows := layout.rows(completion.Candidates)
 	if rows == 0 {
 		return nil
 	}
 	selected := int(completion.Selected)
-	shown := min(len(completion.Candidates), rows)
-	first := 0
-	if selected < len(completion.Candidates) {
-		first = max(selected-shown+1, 0)
-	}
 	lines := make([]string, 0, rows)
-	for index := first; index < first+shown; index++ {
+	for index := layout.first; index < layout.first+layout.shown; index++ {
 		candidate := completion.Candidates[index]
+		// A heading is not a row: it has no zone, so a click on it accepts nothing.
+		if heading := agentPromptHeading(completion.Candidates, layout.first, index); heading != "" {
+			lines = append(lines, m.renderAgentPromptHeading(heading, width))
+		}
 		line := m.renderAgentPromptCandidate(candidate, completion.Type == 0, index == selected, width)
 		lines = append(lines, m.zones.Mark(agentPromptCompletionZoneID(candidate.ID), line))
 	}
-	if len(lines) < rows {
+	if layout.note {
 		lines = append(lines, m.renderAgentPromptCompletionNote(completion.Note, width))
 	}
 	return lines
+}
+
+// A group heading ("Conversation", "Thinking · Claude Sonnet 5") is bold in
+// the quiet colour, aligned with the row titles.
+func (m Model) renderAgentPromptHeading(heading string, width int) string {
+	p := m.palette()
+	style := lipgloss.NewStyle().Foreground(p.PopupMutedText()).Background(p.PopupSurface()).ColorWhitespace(true)
+	lead := ""
+	if width > 2 {
+		lead = " " + gap(spaceXS)
+	}
+	text := ansi.Truncate(sanitizeTerminalText(heading), max(width-lipgloss.Width(lead), 0), "…")
+	return renderPadded(style.Width(width), style.Render(lead)+style.Bold(true).Render(text), width)
 }
 
 // The note ("+N more" or "Type to search files") is drawn exactly as sent, in
@@ -117,7 +178,13 @@ func (m Model) renderAgentPromptCandidate(candidate protocol.AgentPromptCandidat
 	if lipgloss.Width(name)+tagRoom > room {
 		tag, tagRoom = "", 0
 	}
-	line := lead + base.Bold(selected).Render(name)
+	// The letters the typed text matched are drawn in the accent colour, bold;
+	// the selected row is already bold in its own colour, so they keep that.
+	match := base.Bold(true).Foreground(p.Accent())
+	if selected {
+		match = base.Bold(true)
+	}
+	line := lead + switcherMatchedLabel(name, candidate.Matches, base.Bold(selected), match)
 	used := lipgloss.Width(name)
 
 	detail := strings.TrimSpace(sanitizeTerminalText(candidate.Description))

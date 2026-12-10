@@ -2815,6 +2815,10 @@ struct GUIAgentChatDecoderTests {
         appendString16(&completion, "run command")
         appendString16(&completion, "write-id")
         appendString16(&completion, "open")
+        appendString16(&completion, "Conversation")
+        completion.append(2)
+        appendU16(&completion, 0)
+        appendU16(&completion, 1)
         appendString16(&completion, "+3 more")
         var data = buildChatData(status: 1, model: "claude", thinkingLevel: "high", prompt: "fix",
                                  promptLineCount: 4, promptCursorLine: 2, promptCursorCol: 5,
@@ -2852,7 +2856,7 @@ struct GUIAgentChatDecoderTests {
         #expect(promptCompletion?.anchorLine == 3)
         #expect(promptCompletion?.anchorCol == 7)
         #expect(promptCompletion?.candidates.first?.name == "write")
-        #expect(promptCompletion?.candidates.first == Wire.PromptCompletion.Candidate(name: "write", detail: "run command", id: "write-id", tag: "open"))
+        #expect(promptCompletion?.candidates.first == Wire.PromptCompletion.Candidate(name: "write", detail: "run command", id: "write-id", tag: "open", group: "Conversation", matches: [0, 1]))
         #expect(promptCompletion?.note == "+3 more")
     }
 

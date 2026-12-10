@@ -268,15 +268,21 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
   end
 
   describe "prompt completion section" do
-    test "encodes each candidate's name, detail, id and tag, then the note" do
+    test "encodes each candidate's name, detail, id, tag, group and matches, then the note" do
       candidates = [
         %PromptCompletion.Candidate{
           id: "macos/Sources/Views/Agent/AgentPromptView.swift",
           name: "AgentPromptView.swift",
           detail: "macos/Sources/Views/Agent",
-          tag: "open"
+          tag: "open",
+          matches: [0, 5]
         },
-        %PromptCompletion.Candidate{id: "help", name: "/help", detail: "Show help"}
+        %PromptCompletion.Candidate{
+          id: "help",
+          name: "help",
+          detail: "Show help",
+          group: "Account"
+        }
       ]
 
       binary =
@@ -297,8 +303,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert decode_rows(rows, 2) == {
                [
                  {"AgentPromptView.swift", "macos/Sources/Views/Agent",
-                  "macos/Sources/Views/Agent/AgentPromptView.swift", "open"},
-                 {"/help", "Show help", "help", ""}
+                  "macos/Sources/Views/Agent/AgentPromptView.swift", "open", "", [0, 5]},
+                 {"help", "Show help", "help", "", "Account", []}
                ],
                "+40 more"
              }
@@ -334,11 +340,13 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
 
   defp decode_rows(
          <<nlen::16, name::binary-size(nlen), dlen::16, detail::binary-size(dlen), ilen::16,
-           id::binary-size(ilen), tlen::16, tag::binary-size(tlen), rest::binary>>,
+           id::binary-size(ilen), tlen::16, tag::binary-size(tlen), glen::16,
+           group::binary-size(glen), mcount::8, matches::binary-size(mcount * 2), rest::binary>>,
          count
        ) do
     {rows, note} = decode_rows(rest, count - 1)
-    {[{name, detail, id, tag} | rows], note}
+    positions = for <<position::16 <- matches>>, do: position
+    {[{name, detail, id, tag, group, positions} | rows], note}
   end
 
   describe "pending approval section" do

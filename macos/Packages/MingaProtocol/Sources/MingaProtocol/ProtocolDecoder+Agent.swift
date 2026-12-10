@@ -74,7 +74,7 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
             let tLen = Int(try readU16(data, csStart))
             if csLen >= 2 + tLen { chatThinkingLevel = try decodeUTF8(data[(csStart + 2)..<(csStart + 2 + tLen)]) ?? "" }
 
-        case 0x07: // Completion: visible(1) [type(1) selected(1) anchor_line(2) anchor_col(2) count(1) candidates...]
+        case 0x07: // Completion: visible(1) [type(1) selected(1) anchor_line(2) anchor_col(2) count(1) candidates... note]; a candidate is name, detail, id, tag, group (string16 each), then match_count(1) and u16 matches
             guard csLen >= 1 else { break }
             let hasCompletion = data[csStart] != 0
             if hasCompletion, csLen >= 8 {
@@ -93,11 +93,26 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
                     defer { cp += 2 + len }
                     return try decodeUTF8(data[(cp + 2)..<(cp + 2 + len)]) ?? ""
                 }
+                // Match positions: a u8 count, then a u16 grapheme index of the name each.
+                func matches() throws -> [UInt16]? {
+                    guard cp + 1 <= csEnd else { return nil }
+                    let count = Int(data[cp])
+                    guard cp + 1 + count * 2 <= csEnd else { return nil }
+                    try FrameDecodeAccounting.reserve(.arrayEntries, count)
+                    var positions: [UInt16] = []
+                    positions.reserveCapacity(count)
+                    for index in 0..<count {
+                        positions.append(try readU16(data, cp + 1 + index * 2))
+                    }
+                    cp += 1 + count * 2
+                    return positions
+                }
                 var candidates: [Wire.PromptCompletion.Candidate] = []
                 for _ in 0..<compCount {
-                    guard let name = try field(), let detail = try field(), let id = try field(), let tag = try field() else { break }
+                    guard let name = try field(), let detail = try field(), let id = try field(), let tag = try field(),
+                          let group = try field(), let positions = try matches() else { break }
                     try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-                    candidates.append(Wire.PromptCompletion.Candidate(name: name, detail: detail, id: id, tag: tag))
+                    candidates.append(Wire.PromptCompletion.Candidate(name: name, detail: detail, id: id, tag: tag, group: group, matches: positions))
                 }
                 let note = candidates.count == compCount ? (try field() ?? "") : ""
                 promptCompletion = Wire.PromptCompletion(type: compType, selected: compSelected, anchorLine: compAnchorLine, anchorCol: compAnchorCol, candidates: candidates, note: note)

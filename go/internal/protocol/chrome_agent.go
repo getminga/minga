@@ -248,22 +248,45 @@ func decodeAgentCompletion(section []byte) AgentPromptCompletion {
 		Candidates: make([]AgentPromptCandidate, 0, count),
 	}
 	for range count {
-		var fields [4]string
-		next := offset
-		for i := range fields {
-			field, after, ok := readString16(section, next)
-			if !ok {
-				return completion
-			}
-			fields[i], next = field, after
+		candidate, next, ok := decodeAgentCandidate(section, offset)
+		if !ok {
+			return completion
 		}
-		completion.Candidates = append(completion.Candidates, AgentPromptCandidate{Name: fields[0], Description: fields[1], ID: fields[2], Tag: fields[3]})
+		completion.Candidates = append(completion.Candidates, candidate)
 		offset = next
 	}
 	if note, _, ok := readString16(section, offset); ok {
 		completion.Note = note
 	}
 	return completion
+}
+
+// decodeAgentCandidate reads one completion row: name, detail, id, tag and
+// group (string16 each), then a u8 count of u16 matched grapheme indices.
+func decodeAgentCandidate(section []byte, offset int) (AgentPromptCandidate, int, bool) {
+	var fields [5]string
+	next := offset
+	for i := range fields {
+		field, after, ok := readString16(section, next)
+		if !ok {
+			return AgentPromptCandidate{}, 0, false
+		}
+		fields[i], next = field, after
+	}
+	if next >= len(section) {
+		return AgentPromptCandidate{}, 0, false
+	}
+	matchCount := int(section[next])
+	next++
+	if next+matchCount*2 > len(section) {
+		return AgentPromptCandidate{}, 0, false
+	}
+	matches := make([]uint16, matchCount)
+	for i := range matches {
+		matches[i] = u16(section, next+i*2)
+	}
+	next += matchCount * 2
+	return AgentPromptCandidate{Name: fields[0], Description: fields[1], ID: fields[2], Tag: fields[3], Group: fields[4], Matches: matches}, next, true
 }
 
 // decodeAgentMessageBody decodes a message from its id and its kind-first body

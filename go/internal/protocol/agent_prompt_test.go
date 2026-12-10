@@ -24,3 +24,34 @@ func TestAgentPromptScrollSignedRowsWire(t *testing.T) {
 		}
 	}
 }
+
+// A completion row carries its group heading and the grapheme indices of its
+// name that the typed letters matched (protocol 108).
+func TestDecodeAgentCompletionGroupAndMatches(t *testing.T) {
+	section := []byte{1, 1, 0, 0, 2, 0, 3, 2}
+	section = append(section, str16("clear")...)
+	section = append(section, str16("Start a fresh session")...)
+	section = append(section, str16("clear")...)
+	section = append(section, str16("")...)
+	section = append(section, str16("Conversation")...)
+	section = append(section, 2, 0, 0, 0, 1)
+	section = append(section, str16("café.ex")...)
+	section = append(section, str16("lib")...)
+	section = append(section, str16("lib/café.ex")...)
+	section = append(section, str16("open")...)
+	section = append(section, str16("")...)
+	section = append(section, 0)
+	section = append(section, str16("+3 more")...)
+
+	got := decodeAgentCompletion(section)
+	if len(got.Candidates) != 2 || got.Note != "+3 more" {
+		t.Fatalf("completion = %+v", got)
+	}
+	first, second := got.Candidates[0], got.Candidates[1]
+	if first.Group != "Conversation" || len(first.Matches) != 2 || first.Matches[0] != 0 || first.Matches[1] != 1 {
+		t.Fatalf("first = %+v", first)
+	}
+	if second.Group != "" || len(second.Matches) != 0 || second.Tag != "open" {
+		t.Fatalf("second = %+v", second)
+	}
+}
