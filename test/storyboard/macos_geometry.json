@@ -64,30 +64,30 @@
           "rows": 41
         },
         "tasks_drawer": {
-          "rows": 32
+          "rows": 27
         },
         "diagnostics_drawer": {
-          "rows": 32
+          "rows": 27
         },
         "quickfix_drawer": {
-          "rows": 32
+          "rows": 27
         },
         "switcher_drawer": {
-          "rows": 32
+          "rows": 27
         },
         "tasks_drawer+agent_chat": {
           "cols": 183,
-          "rows": 32,
+          "rows": 27,
           "prompt": {"cols": 86, "rows": 8}
         },
         "output_drawer": {
-          "rows": 35
+          "rows": 27
         },
         "tasks_drawer+minibuffer:2": {
-          "rows": 28
+          "rows": 22
         },
         "tasks_drawer+new_task": {
-          "rows": 29
+          "rows": 24
         }
       }
     },
