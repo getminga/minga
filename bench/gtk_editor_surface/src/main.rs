@@ -2,7 +2,7 @@
 //!
 //! `decode KEYFRAME [RUNS]` times decoding the rows of a captured `gui_window_content` keyframe two ways (see `wire.rs`).
 //!
-//! `scroll KEYFRAME ROWS LABEL` opens a GTK window with the editor surface over a store of ROWS rows built from the keyframe's rows, runs a series of fast flings, and prints frame times as one JSON line. Choose the renderer with `GSK_RENDERER` (`gl`, `vulkan`, `cairo`) and the scale with the compositor.
+//! `scroll KEYFRAME ROWS LABEL` opens a GTK window with the editor surface over a store of ROWS rows built from the keyframe's rows, runs a series of fast flings, and prints frame times as one JSON line. Choose the renderer with `GSK_RENDERER` (`gl`, `vulkan`, `cairo`) and the scale with the compositor. Set `MINGA_BENCH_BLANK=1` for a control run that draws only the background.
 //!
 //! Capture keyframes with `MIX_ENV=test mix run bench/gtk_editor_surface/capture_keyframe.exs OUTPUT_DIR`.
 
@@ -181,6 +181,8 @@ struct Recorder {
     paint_started: Option<Instant>,
     in_fling: bool,
     intervals_ms: Vec<f64>,
+    /// Per fling, including the unmeasured warmup: wall-clock start (Unix seconds), frames, and frames over 1.5 refresh intervals.
+    per_fling: Vec<(f64, usize, usize)>,
     paint_ms: Vec<f64>,
     counters: Vec<i64>,
     snapshot_us: Vec<f64>,
@@ -237,8 +239,16 @@ fn run_flings(app: gtk::Application, surface: EditorSurface, label: String) {
         };
 
         let measured = recorder.fling > 0;
-        if measured && let Some(last) = recorder.last_frame_time_us {
-            recorder.intervals_ms.push((now - last) as f64 / 1e3);
+        if let Some(last) = recorder.last_frame_time_us {
+            let interval = (now - last) as f64 / 1e3;
+            let refresh = clock.refresh_info(now).0 as f64 / 1e3;
+            if let Some(fling) = recorder.per_fling.last_mut() {
+                fling.1 += 1;
+                fling.2 += usize::from(interval > refresh * 1.5);
+            }
+            if measured {
+                recorder.intervals_ms.push(interval);
+            }
         }
         recorder.in_fling = measured;
         recorder.last_frame_time_us = Some(now);
@@ -274,6 +284,10 @@ fn start_fling(recorder: &mut Recorder, surface: &EditorSurface, now: i64) {
     let stride = surface.row_count() as f64 / FLINGS as f64;
     recorder.fling_origin = (recorder.fling as f64 * stride) * surface.line_height();
     recorder.fling_start_us = Some(now);
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64());
+    recorder.per_fling.push((wall, 0, 0));
     surface.set_offset(recorder.fling_origin);
 }
 
@@ -309,7 +323,7 @@ fn report(surface: &EditorSurface, clock: &gtk::gdk::FrameClock, recorder: &Reco
         .filter(|interval| **interval > refresh_ms * 1.5)
         .count();
     println!(
-        "{{\"label\":\"{label}\",\"renderer\":\"{renderer}\",\"scale\":{scale},\"rows\":{},\"size\":[{},{}],\"line_height\":{},\"refresh_interval_ms\":{refresh_ms},\"frames\":{},\"missed_frames\":{missed},\"frame_interval\":{},\"paint\":{},\"snapshot\":{},\"presented\":{},\"rows_drawn\":{},\"cache_misses\":{}}}",
+        "{{\"label\":\"{label}\",\"renderer\":\"{renderer}\",\"scale\":{scale},\"rows\":{},\"size\":[{},{}],\"line_height\":{},\"refresh_interval_ms\":{refresh_ms},\"frames\":{},\"missed_frames\":{missed},\"frame_interval\":{},\"paint\":{},\"snapshot\":{},\"presented\":{},\"rows_drawn\":{},\"cache_misses\":{},\"per_fling\":{}}}",
         surface.row_count(),
         surface.width(),
         surface.height(),
@@ -328,7 +342,16 @@ fn report(surface: &EditorSurface, clock: &gtk::gdk::FrameClock, recorder: &Reco
         Stats::of(&presented).json(),
         recorder.rows_drawn,
         recorder.cache_misses,
+        per_fling_json(&recorder.per_fling),
     );
+}
+
+fn per_fling_json(flings: &[(f64, usize, usize)]) -> String {
+    let entries: Vec<String> = flings
+        .iter()
+        .map(|(start, frames, missed)| format!("[{start:.3},{frames},{missed}]"))
+        .collect();
+    format!("[{}]", entries.join(","))
 }
 
 // ── Statistics ────────────────────────────────────────────────────────────────

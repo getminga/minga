@@ -54,6 +54,8 @@ pub struct SurfaceState {
     cache: HashMap<CacheKey, CachedRow>,
     frame: u64,
     samples: Vec<SnapshotSample>,
+    /// A control run: draw only the background, so the frame cost is GTK's and the compositor's alone.
+    blank: bool,
 }
 
 impl SurfaceState {
@@ -67,6 +69,7 @@ impl SurfaceState {
             cache: HashMap::new(),
             frame: 0,
             samples: Vec::new(),
+            blank: std::env::var_os("MINGA_BENCH_BLANK").is_some(),
         }
     }
 }
@@ -182,7 +185,11 @@ fn draw(widget: &EditorSurface, state: &mut SurfaceState, snapshot: &gtk::Snapsh
 
     let first = (state.offset / state.line_height).floor() as usize;
     let visible = (height / state.line_height).ceil() as usize + 1;
-    let last = (first + visible).min(state.rows.len());
+    let last = if state.blank {
+        first
+    } else {
+        (first + visible).min(state.rows.len())
+    };
     let top = first as f64 * state.line_height - state.offset;
     let mut misses = 0;
 
