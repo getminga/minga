@@ -22,7 +22,7 @@ The Rust they check is `aeneas/trial/`. The translation in `aeneas/lean/MingaPro
 The tool versions are pinned in `tools.env`, and CI runs the same commands in the "Rust proofs (Aeneas)" and "Rust proofs (Anneal)" jobs.
 
 ```sh
-rust/proofs/check install   # Aeneas with its Charon, Charon's rustc nightly, elan, cargo-anneal and its toolchain
+rust/proofs/check install   # the pinned stable Rust, Aeneas with its Charon, Charon's rustc nightly, elan, cargo-anneal and its toolchain
 rust/proofs/check tests     # the trial crates' Rust tests, including the imbl equivalence test
 rust/proofs/check aeneas    # translate the trial crate to Lean and check the Lean proofs
 rust/proofs/check anneal    # verify the Anneal proof and print its receipt

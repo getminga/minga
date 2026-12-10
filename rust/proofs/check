@@ -33,9 +33,15 @@ download() {
 check_pins() {
   [ "$(cat "$lean_dir/lean-toolchain")" = "$LEAN_TOOLCHAIN" ] || fail "aeneas/lean/lean-toolchain does not match LEAN_TOOLCHAIN in tools.env"
   grep -q "rev = \"$AENEAS_COMMIT\"" "$lean_dir/lakefile.toml" || fail "aeneas/lean/lakefile.toml does not pin AENEAS_COMMIT from tools.env"
+  grep -q "\"rev\": \"$AENEAS_COMMIT\"" "$lean_dir/lake-manifest.json" || fail "aeneas/lean/lake-manifest.json does not resolve aeneas to AENEAS_COMMIT from tools.env"
+}
+
+install_rust() {
+  rustup toolchain install --no-self-update "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
 }
 
 install_aeneas() {
+  install_rust
   if [ ! -x "$aeneas_dir/aeneas" ]; then
     local scratch
     scratch=$(mktemp -d)
@@ -46,18 +52,20 @@ install_aeneas() {
     mv "$aeneas_dir.partial" "$aeneas_dir"
   fi
   rustup toolchain install --no-self-update "$CHARON_RUST_TOOLCHAIN" --profile minimal --component rustc-dev,llvm-tools,rust-src,miri
-  if ! command -v elan >/dev/null; then
+  if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
     local scratch
     scratch=$(mktemp -d)
-    curl --fail --silent --show-error --location --output "$scratch/elan-init.sh" https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
-    sh "$scratch/elan-init.sh" -y --default-toolchain none
+    download "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz" "$ELAN_SHA256" "$scratch/elan.tar.gz"
+    tar -xzf "$scratch/elan.tar.gz" -C "$scratch"
+    "$scratch/elan-init" -y --no-modify-path --default-toolchain none
     rm -rf "$scratch"
   fi
 }
 
 install_anneal() {
   if [ ! -x "$anneal_root/bin/cargo-anneal" ]; then
-    cargo install --locked cargo-anneal --version "=$ANNEAL_VERSION" --root "$anneal_root"
+    install_rust
+    cargo "+$RUST_TOOLCHAIN" install --locked cargo-anneal --version "=$ANNEAL_VERSION" --root "$anneal_root"
   fi
   local scratch
   scratch=$(mktemp -d)
@@ -88,14 +96,19 @@ aeneas() {
 
 anneal() {
   [ -x "$anneal_root/bin/cargo-anneal" ] || fail "cargo-anneal $ANNEAL_VERSION is not installed; run rust/proofs/check install anneal"
-  "$anneal_root/bin/cargo-anneal" anneal verify --manifest-path "$here/anneal/status/Cargo.toml" --proof-dir "$here/anneal/status/proof"
+  # cargo-anneal exits 0 on a downgraded [WARN] receipt too, including "Specs.property reduces to True", so require the clean verdict.
+  local log
+  log=$(mktemp)
+  "$anneal_root/bin/cargo-anneal" anneal verify --manifest-path "$here/anneal/status/Cargo.toml" --proof-dir "$here/anneal/status/proof" | tee "$log"
+  grep -q '^\[OK\] CRATE VERIFIED' "$log" || { rm -f "$log"; fail "Anneal did not report [OK] CRATE VERIFIED"; }
+  rm -f "$log"
 }
 
 tests() {
   for crate in aeneas/trial aeneas/imbl_trial anneal/status; do
-    cargo fmt --check --manifest-path "$here/$crate/Cargo.toml"
-    cargo clippy --locked --all-targets --manifest-path "$here/$crate/Cargo.toml" -- -D warnings
-    cargo test --locked --manifest-path "$here/$crate/Cargo.toml"
+    cargo "+$RUST_TOOLCHAIN" fmt --check --manifest-path "$here/$crate/Cargo.toml"
+    cargo "+$RUST_TOOLCHAIN" clippy --locked --all-targets --manifest-path "$here/$crate/Cargo.toml" -- -D warnings
+    cargo "+$RUST_TOOLCHAIN" test --locked --manifest-path "$here/$crate/Cargo.toml"
   done
 }
 
