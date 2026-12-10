@@ -78,9 +78,14 @@ defmodule Minga.Log.MessagesBufferTest do
     test ":log_message broadcasts append to the shared buffer" do
       tag = unique_tag("event-broadcast")
 
-      Events.broadcast(:log_message, %LogMessageEvent{text: tag, level: :info})
+      # The test config pins message times to UTC, so the event's own time appears unshifted.
+      Events.broadcast(:log_message, %LogMessageEvent{
+        text: tag,
+        level: :info,
+        occurred_at: ~U[2026-11-30 23:25:07Z]
+      })
 
-      assert_messages_buffer_contains(tag)
+      assert_messages_buffer_contains("[23:25:07] " <> tag)
     end
   end
 

@@ -12,7 +12,8 @@ defmodule Minga.Log.MessagesBuffer do
   - Starts and supervises a single `Minga.Buffer` process under
     `Minga.Buffer.Supervisor` with `buffer_name: "*Messages*"`.
   - Subscribes to the `:log_message` Events topic and appends every
-    broadcast entry to that buffer with a timestamp prefix.
+    broadcast entry to that buffer with a local-time prefix, the clock
+    `minga.log` uses.
   - Archives the successful auto-save notice from the same save event as the
     editor drawer. Manual saves keep their existing log producers.
   - Drains any entries the `Minga.LoggerHandler` ETS pre-subscribe
@@ -44,6 +45,7 @@ defmodule Minga.Log.MessagesBuffer do
   alias Minga.Events
   alias Minga.Events.BufferEvent
   alias Minga.Events.LogMessageEvent
+  alias Minga.Log.LocalTime
   alias Minga.LoggerHandler
 
   @max_lines 1000
@@ -102,10 +104,10 @@ defmodule Minga.Log.MessagesBuffer do
   @impl true
   @spec handle_info(term(), map()) :: {:noreply, map()} | {:stop, term(), map()}
   def handle_info(
-        {:minga_event, :log_message, %LogMessageEvent{text: text}},
+        {:minga_event, :log_message, %LogMessageEvent{text: text, occurred_at: occurred_at}},
         %{buffer: buffer} = state
       ) do
-    append(buffer, text)
+    append(buffer, text, occurred_at)
     {:noreply, state}
   end
 
@@ -141,9 +143,10 @@ defmodule Minga.Log.MessagesBuffer do
     end
   end
 
-  @spec append(pid(), String.t()) :: :ok
-  defp append(buffer, text) do
-    time = Calendar.strftime(DateTime.utc_now(), "%H:%M:%S")
+  # Stamps the event's own time when it has one, in local time like `minga.log`.
+  @spec append(pid(), String.t(), DateTime.t() | nil) :: :ok
+  defp append(buffer, text, occurred_at \\ nil) do
+    time = LocalTime.format_hms(occurred_at || DateTime.utc_now())
     entry = truncate_entry("[#{time}] #{text}")
     Buffer.bounded_append(buffer, entry <> "\n", @max_lines, @max_bytes)
     :ok

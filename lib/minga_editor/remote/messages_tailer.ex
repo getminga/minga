@@ -11,6 +11,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
   alias Minga.Distribution.Events.{NodeConnectedEvent, NodeDisconnectedEvent}
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
+  alias Minga.Log.LocalTime
   alias Minga.Log.MessagesBuffer
   alias MingaAgent.RemoteAPI.LogSubscriber
 
@@ -290,7 +291,7 @@ defmodule MingaEditor.Remote.MessagesTailer do
   @spec format_entry(LogMessageEvent.t()) :: String.t()
   defp format_entry(%LogMessageEvent{} = event) do
     timestamp = Map.get(event, :occurred_at) || DateTime.utc_now()
-    time = Calendar.strftime(timestamp, "%H:%M:%S")
+    time = LocalTime.format_hms(timestamp)
     truncate_entry("[#{time}] #{event.text}")
   end
 

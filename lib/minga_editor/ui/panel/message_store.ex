@@ -9,6 +9,7 @@ defmodule MingaEditor.UI.Panel.MessageStore do
   This limit does not change the independently managed raw `*Messages*` archive.
   """
 
+  alias Minga.Log.LocalTime
   alias Minga.RenderModel.UI.OutputDrawer
 
   @max_entries 1000
@@ -113,11 +114,12 @@ defmodule MingaEditor.UI.Panel.MessageStore do
 
   defp evict(rows, sources, _id), do: {rows, sources}
 
+  # Rows carry local seconds after midnight, so both frontends show the clock time `minga.log` shows.
   @spec seconds_after_midnight(DateTime.t() | nil) :: 0..86_399
-  defp seconds_after_midnight(nil), do: Integer.mod(System.os_time(:second), 86_400)
+  defp seconds_after_midnight(nil), do: LocalTime.seconds_of_day(DateTime.utc_now())
 
   defp seconds_after_midnight(%DateTime{} = occurred_at),
-    do: Integer.mod(DateTime.to_unix(occurred_at), 86_400)
+    do: LocalTime.seconds_of_day(occurred_at)
 
   @doc "Parse level and subsystem from a log message text prefix."
   @spec parse_prefix(String.t()) :: {level(), subsystem(), String.t()}
