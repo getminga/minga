@@ -17,8 +17,9 @@ def api(path):
 
 
 def run_for_source(run, repo, source):
-    return (run.get("path") == WORKFLOW and run.get("event") == "push" and run.get("head_branch") == "main"
-            and run.get("head_sha") == source and (run.get("repository") or {}).get("full_name") == repo
+    return (run.get("path") == WORKFLOW and run.get("event") in ("push", "schedule", "workflow_dispatch")
+            and run.get("head_branch") == "main" and run.get("head_sha") == source
+            and (run.get("repository") or {}).get("full_name") == repo
             and (run.get("head_repository") or {}).get("full_name") == repo)
 
 
@@ -45,7 +46,7 @@ def require_coverage(repo, source, run_id, attempt, *, latest=False):
         raise ValueError("the exact CI attempt did not pass release coverage")
 
     if latest:
-        data = api(f"{root}/workflows/ci.yml/runs?branch=main&event=push&head_sha={source}&per_page=100")
+        data = api(f"{root}/workflows/ci.yml/runs?branch=main&head_sha={source}&per_page=100")
         if data["total_count"] != len(data["workflow_runs"]):
             raise ValueError("incomplete source CI run inventory")
         runs = [candidate for candidate in data["workflow_runs"] if run_for_source(candidate, repo, source)]

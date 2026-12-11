@@ -75,7 +75,8 @@ def fixture_gh(args):
         assert args[2] == TAG
         assert args[args.index("--repo") + 1] == f"github.com/{REPO}"
         assert args[args.index("--target") + 1] == SHA
-        assert {"--draft", "--prerelease", "--latest=false"}.issubset(args)
+        assert {"--draft", "--prerelease", "--latest=false", "--generate-notes"}.issubset(args)
+        assert "--notes" not in args
         assert not current
         state["release"] = release()
         reply(201, state["release"])

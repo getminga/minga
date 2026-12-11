@@ -18,7 +18,7 @@ SOURCE = "a" * 40
 ROOT = f"repos/{REPO}/actions"
 RUN = f"{ROOT}/runs/100/attempts/2"
 JOBS = f"{RUN}/jobs?per_page=100"
-LATEST = f"{ROOT}/workflows/ci.yml/runs?branch=main&event=push&head_sha={SOURCE}&per_page=100"
+LATEST = f"{ROOT}/workflows/ci.yml/runs?branch=main&head_sha={SOURCE}&per_page=100"
 
 
 class ReleaseCoverageTest(unittest.TestCase):
@@ -65,6 +65,11 @@ class ReleaseCoverageTest(unittest.TestCase):
         self.job["run_attempt"] = 1
         with self.assertRaisesRegex(ValueError, "did not pass release coverage"):
             coverage.require_coverage(REPO, SOURCE, 100, 2)
+
+    def test_scheduled_and_manual_main_runs_qualify_for_release_coverage(self):
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event), patch.dict(self.run, {"event": event}):
+                coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True)
 
     def test_superseded_attempt_cannot_publish_but_retains_historical_provenance(self):
         self.responses[LATEST]["workflow_runs"] = [dict(self.run, run_attempt=3, status="in_progress")]
