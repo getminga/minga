@@ -234,6 +234,39 @@ fn cover_chat(coverage: &mut Coverage, chat: &GuiAgentChat, applied: bool) {
             if header_visible_byte.is_some_and(|byte| byte > 1) {
                 coverage.count("a header whose visible byte is above 1");
             }
+            let mut has_group = false;
+            let mut has_matches = false;
+            for section in &chat.sections {
+                match section {
+                    AgentChatSection::Completion(PromptCompletion::Visible(list)) => {
+                        for candidate in &list.candidates {
+                            if !candidate.group.is_empty() {
+                                has_group = true;
+                            }
+                            if !candidate.matches.is_empty() {
+                                has_matches = true;
+                            }
+                        }
+                    }
+                    AgentChatSection::PaneLabel(label) => {
+                        if label.focused == 0 {
+                            coverage.count("a pane label unfocused");
+                        } else {
+                            coverage.count("a pane label focused");
+                            if label.focused > 1 {
+                                coverage.count("a pane label with focused byte above 1");
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if has_group {
+                coverage.count("a completion candidate with a group");
+            }
+            if has_matches {
+                coverage.count("a completion candidate with match positions");
+            }
         }
     }
 }
@@ -427,6 +460,11 @@ fn the_conversation_generator_reaches_every_rule() {
         "a pane that changes child",
         "a keyframe that starts with no peek",
         "a header whose visible byte is above 1",
+        "a completion candidate with a group",
+        "a completion candidate with match positions",
+        "a pane label focused",
+        "a pane label unfocused",
+        "a pane label with focused byte above 1",
     ] {
         assert!(coverage.seen(case) >= 20, "{case}\n{report}");
     }

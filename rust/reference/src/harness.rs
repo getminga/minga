@@ -6,7 +6,7 @@ use crate::frame::{Frame, Status};
 use crate::generate::Generator;
 use crate::generate_conversation::ConversationGenerator;
 use crate::reference::Reference;
-use crate::state::{Chat, Committed, Conversation, HeldTranscript, Window};
+use crate::state::{Chat, ChatExtensions, Committed, Conversation, HeldTranscript, Window};
 
 /// What a model of the committed frontend state has to do to be checked.
 pub trait FrameModel {
@@ -31,6 +31,20 @@ pub trait ConversationModel: FrameModel {
 impl ConversationModel for Reference {
     fn conversation(&self) -> Conversation {
         Reference::conversation(self).clone()
+    }
+}
+
+/// What a model adds to be checked on the Protocol 107 to 109 chat sections (`0x14` to `0x17`) as well.
+///
+/// Kept separate from `ConversationModel` so a model that does not store `0x14` to `0x17` yet still passes `conversation_model_tests!`. A model opts in by implementing this trait and adding `conversation_109_model_tests!`.
+pub trait ConversationProto109Model: ConversationModel {
+    /// The Protocol 107 to 109 chat sections the committed frame left, in the neutral form.
+    fn chat_extensions(&self) -> ChatExtensions;
+}
+
+impl ConversationProto109Model for Reference {
+    fn chat_extensions(&self) -> ChatExtensions {
+        Reference::chat_extensions(self).clone()
     }
 }
 
@@ -92,6 +106,17 @@ pub fn check_conversation_frames<M: ConversationModel>(frames: &[Frame]) -> Resu
     )
 }
 
+/// `check_conversation_frames`, with the Protocol 107 to 109 chat extensions compared after every frame as well (`check_conversation_109_step`).
+pub fn check_conversation_109_frames<M: ConversationProto109Model>(
+    frames: &[Frame],
+) -> Result<(), Divergence> {
+    check_frames_by::<M>(
+        frames,
+        new_conversation_109_model_difference::<M>,
+        check_conversation_109_step::<M>,
+    )
+}
+
 /// What is wrong with a model that has applied nothing, or `None`.
 type NewCheck<M> = fn(&M, &Reference) -> Option<String>;
 /// How one frame is applied to both models and compared.
@@ -107,6 +132,15 @@ fn new_conversation_model_difference<M: ConversationModel>(
 ) -> Option<String> {
     new_model_difference(model, reference)
         .or_else(|| conversation_difference(reference.conversation(), &model.conversation()))
+}
+
+fn new_conversation_109_model_difference<M: ConversationProto109Model>(
+    model: &M,
+    reference: &Reference,
+) -> Option<String> {
+    new_conversation_model_difference(model, reference).or_else(|| {
+        chat_extensions_difference(reference.chat_extensions(), &model.chat_extensions())
+    })
 }
 
 fn check_frames_by<M: FrameModel>(
@@ -179,6 +213,27 @@ pub fn check_conversation_step<M: ConversationModel>(
     }
     if let Some(what) = conversation_difference(reference.conversation(), &after) {
         return Err(format!("the conversations differ: {what}"));
+    }
+    Ok(status)
+}
+
+/// `check_conversation_step`, and then the same for the Protocol 107 to 109 chat extensions.
+pub fn check_conversation_109_step<M: ConversationProto109Model>(
+    model: &mut M,
+    reference: &mut Reference,
+    frame: &Frame,
+) -> Result<Option<Status>, String> {
+    let before = model.chat_extensions();
+    let status = check_conversation_step(model, reference, frame)?;
+    let after = model.chat_extensions();
+    let applied = status.as_ref().is_some_and(Status::is_applied);
+    if !applied && let Some(what) = chat_extensions_difference(&before, &after) {
+        return Err(format!(
+            "the frame was not applied ({status:?}) but the chat extensions changed: {what}"
+        ));
+    }
+    if let Some(what) = chat_extensions_difference(reference.chat_extensions(), &after) {
+        return Err(format!("the chat extensions differ: {what}"));
     }
     Ok(status)
 }
@@ -490,6 +545,41 @@ fn chat_difference(expected: &Chat, actual: &Chat) -> Option<String> {
     Some("the chats differ".to_string())
 }
 
+/// The first field in which two Protocol 107 to 109 chat extension states differ, or `None` when they are equal.
+pub fn chat_extensions_difference(
+    expected: &ChatExtensions,
+    actual: &ChatExtensions,
+) -> Option<String> {
+    if expected == actual {
+        return None;
+    }
+    if expected.pending_model_change != actual.pending_model_change {
+        return Some(format!(
+            "pending_model_change is {:?}, expected {:?}",
+            actual.pending_model_change, expected.pending_model_change
+        ));
+    }
+    if expected.thinking_options != actual.thinking_options {
+        return Some(format!(
+            "thinking_options is {:?}, expected {:?}",
+            actual.thinking_options, expected.thinking_options
+        ));
+    }
+    if expected.pane_label != actual.pane_label {
+        return Some(format!(
+            "pane_label is {:?}, expected {:?}",
+            actual.pane_label, expected.pane_label
+        ));
+    }
+    if expected.model_pill != actual.model_pill {
+        return Some(format!(
+            "model_pill is {:?}, expected {:?}",
+            actual.model_pill, expected.model_pill
+        ));
+    }
+    Some("the chat extensions differ".to_string())
+}
+
 /// How many seeds `assert_matches_reference` runs.
 pub const DEFAULT_SEEDS: u64 = 400;
 /// How many frames each generated sequence holds.
@@ -534,8 +624,23 @@ pub fn check_conversation_seed<M: ConversationModel>(
     seed: u64,
     count: usize,
 ) -> Result<(), Divergence> {
+    check_conversation_seed_with(seed, count, check_conversation_frames::<M>)
+}
+
+/// `check_conversation_seed`, with the Protocol 107 to 109 chat extensions compared after every frame as well.
+pub fn check_conversation_109_seed<M: ConversationProto109Model>(
+    seed: u64,
+    count: usize,
+) -> Result<(), Divergence> {
+    check_conversation_seed_with(seed, count, check_conversation_109_frames::<M>)
+}
+
+fn check_conversation_seed_with(
+    seed: u64,
+    count: usize,
+    check: fn(&[Frame]) -> Result<(), Divergence>,
+) -> Result<(), Divergence> {
     let frames = generated_conversation_frames(seed, count);
-    let check = check_conversation_frames::<M>;
     match check(&frames) {
         Ok(()) => Ok(()),
         Err(mut divergence) => {
@@ -650,6 +755,24 @@ pub fn check_generated_conversation<M: ConversationModel>(
 /// The property test a state crate runs once it holds the agent conversation: `DEFAULT_SEEDS` generated sequences that carry conversation commands, and a panic that prints the shrunk frames when the model diverges.
 pub fn assert_conversation_matches_reference<M: ConversationModel>() {
     if let Err(divergence) = check_generated_conversation::<M>(DEFAULT_SEEDS, DEFAULT_FRAMES) {
+        panic!("{divergence}");
+    }
+}
+
+/// `check_generated_conversation`, with the Protocol 107 to 109 chat extensions compared after every frame as well.
+pub fn check_generated_conversation_109<M: ConversationProto109Model>(
+    seeds: u64,
+    frames: usize,
+) -> Result<(), Divergence> {
+    for seed in 0..seeds {
+        check_conversation_109_seed::<M>(seed, frames)?;
+    }
+    Ok(())
+}
+
+/// The property test a state crate runs once it holds Protocol 107 to 109 chat extensions (`0x14` to `0x17`): `DEFAULT_SEEDS` generated sequences compared against `Reference::chat_extensions`.
+pub fn assert_conversation_109_matches_reference<M: ConversationProto109Model>() {
+    if let Err(divergence) = check_generated_conversation_109::<M>(DEFAULT_SEEDS, DEFAULT_FRAMES) {
         panic!("{divergence}");
     }
 }

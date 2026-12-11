@@ -15,10 +15,6 @@ mod spec;
 /// Fixtures whose decoder is not written yet, or does not yet read the whole command, by fixture name, from `manifest.json` and `beam_to_frontend.json`. They must fail; the test fails when one starts passing, so the ticket that lands a decoder adds its arm to `hand_golden` and removes its fixtures from this list.
 pub(crate) const NOT_DECODED_YET: &[&str] = &[
     // BEGIN NOT_DECODED_YET
-    // Protocol 108 (#5434) adds a group and match positions to each prompt completion candidate.
-    "gui_agent_chat.every_section",
-    // Protocol 109 (#5433) adds message body kind 0x10 (user_sent_now).
-    "gui_agent_transcript.full_replace_every_body",
     // END NOT_DECODED_YET
 ];
 
@@ -27,7 +23,6 @@ const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
     "resize.text_inset",
     "ready.caps_v2_text_inset",
-    "gui_action.agent_queue_action.send_now",
     // END NOT_ENCODED_YET
 ];
 
@@ -118,10 +113,6 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
 
 /// The bytes the crate's encoder writes for one `frontend_to_beam.json` fixture's expected values, or `None` while that encoder is not written. The ticket that writes an encoder adds an arm here, keyed by the fixture's `message` (and `action` for a `gui_action`), that calls a conversion it writes beside the encoder to build its value from `expected`, then encodes it.
 fn encode_outbound(fixture: &Json) -> Option<Vec<u8>> {
-    if fixture.get("name").and_then(Json::as_str) == Some("gui_action.agent_queue_action.send_now")
-    {
-        return None;
-    }
     crate::outbound::golden::encode_fixture(fixture)
 }
 
