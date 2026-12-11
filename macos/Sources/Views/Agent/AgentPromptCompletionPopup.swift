@@ -18,6 +18,9 @@ struct AgentPromptCompletionPopup: View {
     /// Row pitch for clickable rows (docs/design/anatomy.md, "Row pitch").
     private static let rowPitch: CGFloat = 24
 
+    /// Minimum width of the name column so descriptions align vertically.
+    private static let nameColumnWidth: CGFloat = 110
+
     private var isSlash: Bool { completion.type == 1 }
 
     var body: some View {
@@ -33,24 +36,21 @@ struct AgentPromptCompletionPopup: View {
                     .font(Typography.font(.small))
                     .foregroundStyle(theme.popupMutedFg)
                     .lineLimit(1)
-                    .padding(.leading, Spacing.md)
-                    .padding(.trailing, Spacing.md)
+                    .padding(.horizontal, Spacing.lg)
                     .frame(maxWidth: .infinity, minHeight: Self.rowPitch, alignment: .leading)
                     .accessibilityLabel(completion.note)
             }
         }
-        .padding(.vertical, Spacing.xs)
-        .frame(minWidth: 280, maxWidth: 420, alignment: .leading)
+        .padding(.bottom, Spacing.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .background(
-            RoundedRectangle(cornerRadius: Radius.lg)
-                .fill(theme.popupBg)
-                .shadow(radius: Spacing.md, y: -Spacing.hairline)
-        )
+        .background(theme.popupBg)
+        .clipShape(RoundedRectangle(cornerRadius: Radius.lg))
         .overlay(
             RoundedRectangle(cornerRadius: Radius.lg)
                 .strokeBorder(theme.popupBorder, lineWidth: Spacing.pixel)
         )
+        .shadow(radius: Spacing.lg, y: Spacing.xs)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(isSlash ? "Slash command completion" : "File mention completion")
     }
@@ -59,37 +59,34 @@ struct AgentPromptCompletionPopup: View {
         Button {
             accept(candidate.id)
         } label: {
-            HStack(spacing: Spacing.sm) {
-                name(candidate, selected: selected)
+            HStack(spacing: Spacing.md) {
+                name(candidate)
                     .lineLimit(1)
+                    .frame(minWidth: Self.nameColumnWidth, alignment: .leading)
                     .layoutPriority(2)
 
                 if !candidate.detail.isEmpty {
                     Text(candidate.detail)
                         .font(Typography.font(.small))
-                        .foregroundStyle(selected ? theme.popupSelFg.opacity(0.75) : theme.popupMutedFg)
+                        .foregroundStyle(selected ? theme.popupFg.opacity(0.85) : theme.popupMutedFg)
                         .lineLimit(1)
                         .truncationMode(isSlash ? .tail : .middle)
                 }
 
-                Spacer(minLength: Spacing.xl)
+                Spacer(minLength: Spacing.lg)
 
                 if !candidate.tag.isEmpty {
                     Text(candidate.tag)
                         .font(Typography.font(.small))
-                        .foregroundStyle(selected ? theme.popupSelFg.opacity(0.75) : theme.popupMutedFg)
+                        .foregroundStyle(theme.popupMutedFg)
                         .lineLimit(1)
                         .fixedSize()
                         .layoutPriority(1)
                 }
             }
-            .padding(.horizontal, Spacing.md)
-            .frame(height: Self.rowPitch)
-            .background(
-                RoundedRectangle(cornerRadius: Radius.sm)
-                    .fill(selected ? theme.popupSelBg : Color.clear)
-                    .padding(.horizontal, Spacing.xs)
-            )
+            .padding(.horizontal, Spacing.lg)
+            .frame(maxWidth: .infinity, minHeight: Self.rowPitch, alignment: .leading)
+            .background(selected ? theme.accent.opacity(0.16) : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -112,25 +109,24 @@ struct AgentPromptCompletionPopup: View {
             .foregroundStyle(theme.popupGroupFg)
             .lineLimit(1)
             .truncationMode(.tail)
-            .padding(.horizontal, Spacing.md)
-            .padding(.top, isFirst ? Spacing.xs : Spacing.lg)
-            .padding(.bottom, Spacing.md)
+            .padding(.horizontal, Spacing.lg)
+            .padding(.top, isFirst ? Spacing.md : Spacing.lg)
+            .padding(.bottom, Spacing.xs)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func name(_ candidate: Wire.PromptCompletion.Candidate, selected: Bool) -> Text {
-        let base = selected ? theme.popupSelFg : theme.popupFg
+    private func name(_ candidate: Wire.PromptCompletion.Candidate) -> Text {
         guard !candidate.matches.isEmpty else {
-            return Text(candidate.name).font(Typography.font(.body)).foregroundStyle(base)
+            return Text(candidate.name).font(Typography.font(.body)).foregroundStyle(theme.popupFg)
         }
         return Text(TextHighlighting.attributedString(
             candidate.name,
             matchPositions: Set(candidate.matches.map(Int.init)),
             baseFont: Typography.font(.body),
             matchFont: Typography.font(.body, weight: .semibold),
-            baseColor: base,
-            matchColor: selected ? theme.popupSelFg : theme.accent
+            baseColor: theme.popupFg,
+            matchColor: theme.accent
         ))
     }
 
