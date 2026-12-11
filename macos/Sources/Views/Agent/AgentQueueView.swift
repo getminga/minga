@@ -9,6 +9,7 @@ struct AgentQueueView: View {
 
     @Environment(\.themeColors) private var theme
     @State private var contentHeight: CGFloat?
+    @State private var headerHeight: CGFloat = 0
 
     /// Every row shows the lines the BEAM sends (at most four, line breaks kept); this bounds a removed row to one.
     private static let removedPreviewLines = 1
@@ -60,6 +61,8 @@ struct AgentQueueView: View {
                             Label("\(first.attachmentCount)", systemImage: "paperclip")
                                 .font(Typography.font(.small))
                                 .foregroundStyle(theme.agentMutedFg)
+                                .lineLimit(1)
+                                .fixedSize()
                                 .padding(.horizontal, Spacing.sm)
                                 .padding(.vertical, Spacing.hairline)
                                 .background(theme.agentTextFg.opacity(0.08), in: Capsule())
@@ -68,6 +71,8 @@ struct AgentQueueView: View {
                             Text("+\(extraCount) queued")
                                 .font(Typography.font(.small, weight: .medium))
                                 .foregroundStyle(theme.agentMutedFg)
+                                .lineLimit(1)
+                                .fixedSize()
                                 .padding(.horizontal, Spacing.md)
                                 .padding(.vertical, Spacing.hairline)
                                 .background(theme.agentTextFg.opacity(0.08), in: Capsule())
@@ -127,7 +132,9 @@ struct AgentQueueView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(sendAction == nil)
+                .pointingHandCursor(isEnabled: sendAction != nil)
                 .padding(.horizontal, Spacing.xl + Spacing.hairline)
+                .accessibilityIdentifier("queue.peek")
                 .accessibilityHidden(true)
             }
         }
@@ -150,8 +157,10 @@ struct AgentQueueView: View {
     // MARK: - Expanded queue
 
     private var expandedQueue: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
+        let scrollBudget = max(0, maximumHeight - (headerHeight > 0 ? headerHeight + Spacing.sm : 0))
+        return VStack(alignment: .leading, spacing: Spacing.sm) {
             header
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
             ScrollViewReader { scroll in
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: Spacing.sm) {
@@ -198,7 +207,7 @@ struct AgentQueueView: View {
                     if let id { scroll.scrollTo(id) }
                 }
             }
-            .frame(height: min(maximumHeight, contentHeight ?? maximumHeight))
+            .frame(height: min(scrollBudget, contentHeight ?? scrollBudget))
         }
     }
 
@@ -271,6 +280,7 @@ struct AgentQueueView: View {
             }
             .buttonStyle(.plain)
             .disabled(sendAction == nil)
+            .pointingHandCursor(isEnabled: sendAction != nil)
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
 
             HStack(spacing: Spacing.xs) {

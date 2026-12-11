@@ -258,6 +258,27 @@ struct AgentQueueTests {
         try expandButton.tap()
         #expect(recorded == [unfocused.select(row1)])
 
+        // Clicking the stepped peek edge underneath also requests .select on the first item.
+        recorded.removeAll()
+        let peekButton = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
+            (try? btn.accessibilityIdentifier()) == "queue.peek"
+        }
+        try peekButton.tap()
+        #expect(recorded == [unfocused.select(row1)])
+
+        // Unfocused queues with removed entries stay expanded rather than collapsing.
+        let unfocusedWithRemoved = Wire.AgentQueue(
+            focused: false, origin: .init(workspaceID: 1, recordID: "c"),
+            title: "Queued", summary: "1 queued", removedNote: "Removed, not sent.",
+            selectedID: nil, hints: [], pending: [row1], removed: [row2], empty: nil
+        )
+        let removedView = AgentQueueView(queue: unfocusedWithRemoved, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let removedTexts = try removedView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(removedTexts.contains("Queued"))
+        #expect(removedTexts.contains("Removed, not sent."))
+        #expect(removedTexts.contains("second queued draft"))
+
         for helpText in ["Send now: Minga reads it after its current step", "Edit in the composer", "Remove, not sent"] {
             let button = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
                 (try? btn.accessibilityLabel().string()) == helpText
