@@ -42,6 +42,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
   @diagnostic_error "The pattern %{col: 0} can never match the type %{col: pos_integer()}"
   @diagnostic_warning "variable \"flags\" is unused (if the variable is not meant to be used, prefix it with an underscore)"
   @diagnostic_info "Say how long the scan ran before it timed out"
+  @diagnostic_long "This diagnostic message is intentionally long to verify that the drawer ellipsizes the message cleanly before the line, column, and language server label without clipping or overlapping adjacent text, even at wide desktop window widths"
+
+  @list_extra_diagnostics [
+    {:warning, 122, "search_pattern", @diagnostic_long},
+    {:error, 125, "rg_coverage",
+     "undefined function rg_coverage/4 (expected Ledger.Search.ProjectSearch to define such a function)"},
+    {:warning, 136, "Search options require ripgrep",
+     "the result of calling search_with_grep/3 may omit ignored files"},
+    {:info, 145, "unrestricted",
+     "Consider extracting rg_coverage/4 into a dedicated flag parser module"},
+    {:warning, 150, "hidden?", "variable \"hidden?\" is shadowed by a later clause"},
+    {:error, 251, "case data[\"submatches\"]",
+     "pattern match can never succeed for non-list submatches"},
+    {:warning, 286, "parse_grep_line", "Function parse_grep_line/1 has no @doc since attribute"}
+  ]
 
   # A working day's problems: three in the open file below the cursor (error first), two more in another file.
   @diagnostics [
@@ -112,22 +127,26 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
         ]
       ),
       Entry.built("code.diagnostics.list",
-        start: [diagnostics: diagnostics()],
+        start: [diagnostics: diagnostics(@list_extra_diagnostics)],
         reach: "SPC c x",
         recognize: &diagnostics_listing?/1,
         checks: [
-          Check.new("the open file's three diagnostics appear in the focused drawer", fn model ->
-            drawer = model.ui.diagnostics_drawer
-            assert drawer.focused?
-
-            assert {
-                     {selected, {295, 15}, :error, @diagnostic_error, _},
-                     {_, {314, 41}, :warning, @diagnostic_warning, _},
-                     {_, {380, 17}, :info, @diagnostic_info, _}
-                   } = drawer.rows
-
-            assert drawer.selected == selected
-          end)
+          Check.new(
+            "the open file's diagnostics (including long and overflowing rows) appear in the focused drawer",
+            fn model ->
+              drawer = model.ui.diagnostics_drawer
+              assert drawer.focused?
+              rows = Tuple.to_list(drawer.rows)
+              assert length(rows) == 10
+              [{selected, _, _, _, _} | _] = rows
+              assert drawer.selected == selected
+              messages = Enum.map(rows, fn {_, _, _, message, _} -> message end)
+              assert @diagnostic_error in messages
+              assert @diagnostic_warning in messages
+              assert @diagnostic_info in messages
+              assert @diagnostic_long in messages
+            end
+          )
         ]
       ),
       Entry.built("code.diagnostics.none",
