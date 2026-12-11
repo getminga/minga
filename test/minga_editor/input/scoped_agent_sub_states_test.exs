@@ -584,7 +584,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
         assert {:noreply, state} =
                  MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
 
-        assert [{"Sonnet · anthropic API", _}] =
+        assert [{"Sonnet", "200k context"}] =
                  state.workspace.agent_ui.panel.mention_completion.slash_candidates
 
         state = walk_keys(state, [{?z, 0}])
@@ -610,7 +610,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
         state = AgentSubStates.refresh_model_argument(state)
         assert PromptBuffer.input_text(state.workspace.agent_ui) == "/model sonnetjunk"
 
-        assert [{"Sonnet · anthropic API", _}] =
+        assert [{"Sonnet", "200k context"}] =
                  state.workspace.agent_ui.panel.mention_completion.slash_candidates
 
         if origin == :pasted do
@@ -691,6 +691,314 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
         assert PromptBuffer.input_text(state.workspace.agent_ui) == "/model sol"
         assert PromptBuffer.input_cursor(state.workspace.agent_ui.panel) == {0, 9}
       end
+    end
+
+    test "Enter on a bare /model opens the provider-grouped /model completion" do
+      alias MingaAgent.ModelCandidate
+      alias MingaAgent.Test.{ModelPickerSession, ModelSelectionFixture}
+      alias MingaEditor.Agent.SlashModelCompletion
+      alias MingaEditor.Effect.Outcome
+      alias MingaEditor.EffectScheduler
+
+      candidates = [
+        %ModelCandidate{
+          selection:
+            ModelSelectionFixture.selection(
+              model_id: "claude-sonnet-4",
+              display_name: "Claude Sonnet 5",
+              model_provider: "anthropic",
+              request_provider: :anthropic
+            ),
+          favorite: false,
+          current: false
+        },
+        %ModelCandidate{
+          selection:
+            ModelSelectionFixture.selection(
+              model_id: "gpt-4o",
+              display_name: "GPT-4o",
+              model_provider: "openai"
+            ),
+          favorite: false,
+          current: false
+        }
+      ]
+
+      session = start_supervised!({ModelPickerSession, candidates})
+      task_supervisor = start_supervised!({Task.Supervisor, []})
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      state =
+        base_state(keymap_scope: :agent, input_focused: true)
+        |> mount_conversation(session)
+        |> focus_prompt("/model")
+
+      state = %{
+        state
+        | effect_scheduler: scheduler,
+          frontend: %{state.frontend | rendering: :disabled}
+      }
+
+      state = MingaEditor.Commands.Agent.submit_slash_command(state, "/model")
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "/model "
+      assert %{model_session: ^session} = state.workspace.agent_ui.panel.mention_completion
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{effect: %SlashModelCompletion{}}} = outcome}
+
+      assert {:noreply, state} =
+               MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
+
+      comp = state.workspace.agent_ui.panel.mention_completion
+
+      assert [{"Claude Sonnet 5", "200k context"}, {"GPT-4o", "200k context"}] =
+               comp.slash_candidates
+
+      assert Enum.map(comp.slash_presentation, & &1.group) == ["anthropic API", "openai API"]
+    end
+
+    test "Right opens a model's thinking levels, Left returns, and Enter switches model and level" do
+      alias MingaAgent.ModelCandidate
+      alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+      alias MingaAgent.Test.{ModelPickerSession, ModelSelectionFixture}
+      alias MingaEditor.Agent.{ConnectionAction, SlashModelCompletion, UIState}
+      alias MingaEditor.Commands.AgentSubStates
+      alias MingaEditor.Effect.Outcome
+      alias MingaEditor.EffectScheduler
+      alias MingaEditor.Shell.Traditional.Workflow
+
+      candidates = [
+        %ModelCandidate{
+          selection:
+            ModelSelectionFixture.selection(
+              model_id: "claude-sonnet-4",
+              display_name: "Claude Sonnet 5",
+              model_provider: "anthropic",
+              request_provider: :anthropic
+            ),
+          favorite: false,
+          current: false
+        },
+        %ModelCandidate{
+          selection:
+            ModelSelectionFixture.selection(
+              model_id: "gpt-4o",
+              display_name: "GPT-4o",
+              model_provider: "openai"
+            ),
+          favorite: false,
+          current: false
+        }
+      ]
+
+      session = start_supervised!({ModelPickerSession, candidates})
+      task_supervisor = start_supervised!({Task.Supervisor, []})
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      state =
+        base_state(keymap_scope: :agent, input_focused: true)
+        |> mount_conversation(session)
+        |> focus_prompt("/model ")
+
+      state = %{
+        state
+        | effect_scheduler: scheduler,
+          frontend: %{state.frontend | rendering: :disabled}
+      }
+
+      Minga.Buffer.move_to(state.workspace.agent_ui.panel.prompt_buffer, {0, 7})
+      state = AgentSubStates.refresh_model_argument(state)
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{effect: %SlashModelCompletion{}}} = outcome}
+
+      assert {:noreply, state} =
+               MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
+
+      # Select the second model (GPT-4o) and press Right (→) to open its levels.
+      state = walk_keys(state, [{57_353, 0}])
+      comp = state.workspace.agent_ui.panel.mention_completion
+      assert comp.selected == 1
+      assert {"→", "thinking"} in MingaEditor.Agent.MentionCompletion.key_hints(comp)
+
+      state = walk_keys(state, [{57_351, 0}])
+      level_comp = state.workspace.agent_ui.panel.mention_completion
+      assert %MingaEditor.Agent.ModelChoices{name: "GPT-4o"} = level_comp.model_level_choice
+
+      assert Enum.map(level_comp.slash_candidates, &elem(&1, 0)) == [
+               "Off",
+               "None",
+               "Minimal",
+               "Low",
+               "Medium",
+               "High",
+               "XHigh",
+               "Max"
+             ]
+
+      assert Enum.all?(
+               level_comp.slash_presentation,
+               &(&1.group == "Thinking · GPT-4o on openai API")
+             )
+
+      assert {"←", "back"} in MingaEditor.Agent.MentionCompletion.key_hints(level_comp)
+
+      # Left (←) returns to the model list with GPT-4o still selected.
+      state = walk_keys(state, [{57_350, 0}])
+      back_comp = state.workspace.agent_ui.panel.mention_completion
+      refute Map.has_key?(back_comp, :model_level_choice)
+      assert back_comp.selected == 1
+
+      # Re-open levels with Right, move down to a different level, and press Enter to switch model + level.
+      state = walk_keys(state, [{57_351, 0}])
+      level_comp = state.workspace.agent_ui.panel.mention_completion
+      chosen_idx = level_comp.selected
+
+      state = walk_keys(state, [{57_353, 0}])
+      moved_comp = state.workspace.agent_ui.panel.mention_completion
+      expected_level = Enum.at(moved_comp.candidates, moved_comp.selected)
+      assert expected_level != Enum.at(moved_comp.candidates, chosen_idx)
+
+      target =
+        ConnectionTarget.new(
+          session,
+          "fixture-agent",
+          moved_comp.model_level_choice.selection,
+          make_ref()
+        )
+
+      connection = %ConnectionSnapshot{
+        target: target,
+        credential_readiness: :configured,
+        model_selection: moved_comp.model_level_choice.selection,
+        provider_phase: :running,
+        operation: :idle,
+        problem: nil
+      }
+
+      state =
+        Workflow.install_agent_ui(
+          state,
+          UIState.project_connection(state.workspace.agent_ui, connection)
+        )
+
+      state = walk_keys(state, [{13, 0}])
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{
+                        request: %{
+                          effect: %ConnectionAction{intent: {:model_level, _, ^expected_level}}
+                        },
+                        value: {:completed, :applied}
+                      }}
+
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == ""
+      assert state.workspace.agent_ui.panel.mention_completion == nil
+    end
+
+    test "level sub-view ignores typing, backspace, and Tab, preserves state on lookup refresh, and Right is a no-op on single-level models" do
+      alias MingaAgent.ModelCandidate
+      alias MingaAgent.Test.{ModelPickerSession, ModelSelectionFixture}
+      alias MingaEditor.Agent.SlashModelCompletion
+      alias MingaEditor.Commands.AgentSubStates
+      alias MingaEditor.Effect.Outcome
+      alias MingaEditor.EffectScheduler
+
+      single_level =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "plain",
+            display_name: "Plain",
+            model_provider: "openai"
+          ).policy.reasoning,
+          %MingaAgent.ModelSelection.Policy.Reasoning{effort: nil, options: []}
+        )
+
+      multi_level =
+        ModelSelectionFixture.selection(
+          model_id: "gpt-4o",
+          display_name: "GPT-4o",
+          model_provider: "openai"
+        )
+
+      candidates = [
+        %ModelCandidate{selection: single_level, favorite: false, current: false},
+        %ModelCandidate{selection: multi_level, favorite: false, current: false}
+      ]
+
+      session = start_supervised!({ModelPickerSession, candidates})
+      task_supervisor = start_supervised!({Task.Supervisor, []})
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      state =
+        base_state(keymap_scope: :agent, input_focused: true)
+        |> mount_conversation(session)
+        |> focus_prompt("/model ")
+
+      state = %{
+        state
+        | effect_scheduler: scheduler,
+          frontend: %{state.frontend | rendering: :disabled}
+      }
+
+      Minga.Buffer.move_to(state.workspace.agent_ui.panel.prompt_buffer, {0, 7})
+      state = AgentSubStates.refresh_model_argument(state)
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{effect: %SlashModelCompletion{}}} = outcome}
+
+      assert {:noreply, state} =
+               MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
+
+      # Single-level model: no Right hint, Right is a no-op.
+      comp = state.workspace.agent_ui.panel.mention_completion
+      refute Enum.any?(MingaEditor.Agent.MentionCompletion.key_hints(comp), &(elem(&1, 0) == "→"))
+      state = walk_keys(state, [{57_351, 0}])
+      refute Map.has_key?(state.workspace.agent_ui.panel.mention_completion, :model_level_choice)
+
+      # Move to multi-level GPT-4o and open levels.
+      state = walk_keys(state, [{57_353, 0}, {57_351, 0}])
+
+      assert %MingaEditor.Agent.ModelChoices{name: "GPT-4o"} =
+               state.workspace.agent_ui.panel.mention_completion.model_level_choice
+
+      # Typing, Backspace, and Tab do not mutate buffer or exit level sub-view.
+      state = walk_keys(state, [{?a, 0}, {127, 0}, {9, 0}])
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "/model "
+
+      assert %MingaEditor.Agent.ModelChoices{name: "GPT-4o"} =
+               state.workspace.agent_ui.panel.mention_completion.model_level_choice
+
+      # Async discovery refresh preserves the open level sub-view.
+      refreshed_entries = MingaEditor.Agent.SlashCommand.model_entries(candidates)
+      req_id = make_ref()
+
+      state =
+        MingaEditor.Shell.Traditional.Workflow.install_agent_panel(state, %{
+          state.workspace.agent_ui.panel
+          | mention_completion: %{
+              state.workspace.agent_ui.panel.mention_completion
+              | model_lookup: {:pending, session, req_id, refreshed_entries}
+            }
+        })
+
+      assert {:ok, refreshed_state} =
+               AgentSubStates.finish_model_lookup(
+                 state,
+                 session,
+                 req_id,
+                 {refreshed_entries, nil}
+               )
+
+      assert %MingaEditor.Agent.ModelChoices{name: "GPT-4o"} =
+               refreshed_state.workspace.agent_ui.panel.mention_completion.model_level_choice
+
+      # Escape closes the popup cleanly.
+      esc_state = walk_keys(refreshed_state, [{27, 0}])
+      assert esc_state.workspace.agent_ui.panel.mention_completion == nil
     end
   end
 

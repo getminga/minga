@@ -382,11 +382,64 @@ defmodule MingaEditor.Agent.SlashCommandTest do
                SlashCommand.completion_candidates(mock_state(session: session), "model gpt")
 
       id = MingaAgent.ModelSelection.id(candidate.selection)
-      assert completion.label == "GPT-4o · openai"
+      assert completion.label == "GPT-4o"
+      assert completion.group == "openai API"
       assert completion.insert == "model #{id}"
-      assert completion.description =~ "GPT-4o"
-      assert completion.description =~ "openai:env"
-      assert completion.description =~ "tools yes, images no, streaming yes"
+      assert completion.matches == [0, 1, 2]
+      refute completion.description =~ "openai:env"
+      refute completion.description =~ "tools"
+      assert completion.description == "" or completion.description =~ "context"
+    end
+
+    test "formats thinking tags for multi-level, single-level, and non-thinking models", %{
+      tmp_dir: dir
+    } do
+      alias MingaAgent.ModelCandidate
+      alias MingaAgent.Test.ModelSelectionFixture
+
+      multi =
+        ModelSelectionFixture.selection(
+          model_id: "sonnet",
+          display_name: "Sonnet",
+          model_provider: "anthropic",
+          request_provider: :anthropic
+        )
+
+      fixed =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "fixed",
+            display_name: "Fixed",
+            model_provider: "openai"
+          ).policy.reasoning,
+          %MingaAgent.ModelSelection.Policy.Reasoning{effort: "medium", options: ["medium"]}
+        )
+
+      none =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "plain",
+            display_name: "Plain",
+            model_provider: "openai"
+          ).policy.reasoning,
+          %MingaAgent.ModelSelection.Policy.Reasoning{effort: nil, options: []}
+        )
+
+      entries =
+        SlashCommand.model_entries([
+          %ModelCandidate{selection: multi, favorite: false, current: false},
+          %ModelCandidate{selection: fixed, favorite: false, current: false},
+          %ModelCandidate{selection: none, favorite: false, current: false}
+        ])
+
+      session = start_native_models(dir, [{"gpt-4o", "GPT-4o"}])
+
+      assert [c_multi, c_fixed, c_none] =
+               SlashCommand.model_completion_candidates("model ", entries, session)
+
+      assert c_multi.tag =~ "›"
+      assert c_fixed.tag == "Medium"
+      assert c_none.tag == ""
     end
 
     test "renders every exact route when many are available", %{tmp_dir: dir} do
