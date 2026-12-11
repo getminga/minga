@@ -346,7 +346,8 @@ fn modeline() -> String {
 .minga-modeline button.minga-review-btn.minga-review-icon {{ padding: 0; }}
 .minga-modeline button.minga-review-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
 .minga-modeline button.minga-review-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
-.minga-modeline button.minga-review-btn:disabled {{ background-color: transparent; color: alpha(@minga_text, 0.42); opacity: 0.4; }}
+.minga-modeline button.minga-review-btn:disabled {{ background-color: transparent; color: @minga_text; opacity: 0.4; }}
+.minga-modeline button.minga-review-btn:disabled label {{ color: inherit; }}
 .minga-modeline:backdrop button.minga-review-btn {{ color: @minga_text_muted; }}
 ",
         dot_radius = sm / 2,
@@ -458,5 +459,32 @@ mod tests {
         ] {
             assert!(rules.contains(selector), "no rule for `{selector}`");
         }
+    }
+
+    #[test]
+    fn disabled_review_button_dims_once_with_opacity_only() {
+        let rules = rules();
+        let selector = ".minga-modeline button.minga-review-btn:disabled {";
+        let (_, after) = rules
+            .split_once(selector)
+            .expect("disabled review button rule should exist");
+        let body = after
+            .split_once('}')
+            .map(|(body, _)| body)
+            .expect("disabled review button rule should close");
+        assert!(
+            body.contains("color: @minga_text;") && body.contains("opacity: 0.4;"),
+            "expected full text colour with single 0.4 opacity, got: {body}"
+        );
+        assert!(
+            !body.contains("alpha("),
+            "disabled review button should not combine alpha() with opacity: {body}"
+        );
+        assert!(
+            rules.contains(
+                ".minga-modeline button.minga-review-btn:disabled label { color: inherit; }"
+            ),
+            "child labels inside disabled review buttons must inherit colour instead of applying label:disabled alpha"
+        );
     }
 }
