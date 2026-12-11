@@ -28,40 +28,73 @@ def diag_modeline():
     )
 
 
+def sev_svg(sev, col):
+    if sev == "E":
+        return f'<svg width="14" height="14" viewBox="0 0 16 16" style="flex:none"><polygon points="5,1 11,1 15,5 15,11 11,15 5,15 1,11 1,5" fill="{col}"/><path d="M5.5 5.5 L10.5 10.5 M10.5 5.5 L5.5 10.5" stroke="#1e1f24" stroke-width="1.6" stroke-linecap="round"/></svg>'
+    if sev == "W":
+        return f'<svg width="14" height="14" viewBox="0 0 16 16" style="flex:none"><path d="M8 1.5 L14.8 13.5 L1.2 13.5 Z" fill="{col}"/><path d="M8 6 L8 9.6" stroke="#1e1f24" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.6" r="0.9" fill="#1e1f24"/></svg>'
+    return f'<svg width="14" height="14" viewBox="0 0 16 16" style="flex:none"><circle cx="8" cy="8" r="6.3" fill="none" stroke="{col}" stroke-width="1.4"/><path d="M8 7 L8 11.2" stroke="{col}" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="4.8" r="0.9" fill="{col}"/></svg>'
+
+
+def diag_pill(key, label):
+    return f'<span style="display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 11px;border-radius:12px;background:rgba(236,235,232,0.08);font-size:12px"><span style="font-family:ui-monospace,\'SF Mono\',Menlo,monospace;font-weight:600;color:#6cb8f5">{H.escape(key)}</span><span style="color:#ecebe8">{H.escape(label)}</span></span>'
+
+
 def diag_row(sev, msg, loc, producer="Expert", selected=False):
     col = {"E": R, "W": A, "I": "#8f8d88"}[sev]
-    bg = "background:rgba(44,62,87,0.55);border-radius:6px;" if selected else ""
-    edge = f'<span style="position:absolute;left:4px;top:3px;bottom:3px;width:3px;border-radius:1.5px;background:{col}"></span>' if selected else ""
-    return f'''<div style="position:relative;height:24px;display:flex;align-items:center;gap:6px;padding:0 12px;{bg}">
+    if sev == "E":
+        tint = "rgba(229,112,122,0.12)"
+    elif sev == "W":
+        tint = "rgba(242,181,68,0.12)"
+    else:
+        tint = "rgba(236,235,232,0.035)"
+    sel = "rgba(44,62,87,0.45)" if selected else "transparent"
+    edge = f'<span style="position:absolute;left:0;top:0;bottom:0;width:3px;background:{col}"></span>' if (sev in ("E", "W") or selected) else ""
+    chip = f'<span style="font-size:11px;padding:2px 7px;border-radius:4px;background:rgba(236,235,232,0.08);color:#a5a39e">{H.escape(producer)}</span>' if producer else ""
+    return f'''<div style="position:relative;min-height:32px;display:flex;align-items:center;gap:12px;padding:6px 16px;background:linear-gradient({sel},{sel}),{tint}">
   {edge}
-  <span style="width:16px;flex:none;text-align:center;font-weight:600;font-size:11.5px;color:{col}">{sev}</span>
+  {sev_svg(sev, col)}
   <span style="flex:1;min-width:0;color:#ecebe8;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{H.escape(msg)}</span>
-  <span style="flex:none;margin-left:16px;color:#8f8d88;font-size:11.5px;white-space:nowrap">{H.escape(loc)} &nbsp;{H.escape(producer)}</span>
+  <span style="flex:none;margin-left:16px;display:inline-flex;align-items:center;gap:12px;color:#a5a39e;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap">{chip}<span style="min-width:44px;text-align:right">{H.escape(loc)}</span></span>
 </div>'''
 
 
 ROWS = [
+    ("W", "This diagnostic message is intentionally long to verify that the drawer ellipsizes the message cleanly before the line, column, and language server label without clipping or overlapping adjacent text, even at wide desktop window widths", "123:8"),
+    ("E", "undefined function rg_coverage/4 (expected Ledger.Search.ProjectSearch to define such a function)", "126:33"),
+    ("W", "the result of calling search_with_grep/3 may omit ignored files", "137:19"),
+    ("I", "Consider extracting rg_coverage/4 into a dedicated flag parser module", "146:24"),
+    ("W", 'variable "hidden?" is shadowed by a later clause', "151:29"),
+    ("E", "pattern match can never succeed for non-list submatches", "252:11"),
+    ("W", "Function parse_grep_line/1 has no @doc since attribute", "287:7"),
     ("E", "The pattern %{col: 0} can never match the type %{col: pos_integer()}", "296:16"),
     ("W", 'variable "flags" is unused (if the variable is not meant to be used, prefix it with an underscore)', "315:42"),
     ("I", "Say how long the scan ran before it timed out", "381:18"),
-    ("W", "This diagnostic message is intentionally long to verify that the drawer ellipsizes the message cleanly before the line, column, and language server label without clipping or overlapping adjacent text, even at wide desktop window widths", "110:7"),
-    ("E", "undefined function normalize_query/2 (expected Ledger.Search.ProjectSearch to define such a function or for it to be imported)", "142:9"),
-    ("W", "the result of calling String.trim_trailing/2 is ignored; bind it or use _ =", "198:11"),
-    ("I", "Consider extracting parse_rg_json_line/1 into a dedicated JSON stream decoder module", "241:5"),
-    ("W", "module attribute @default_timeout was set but never used", "19:3"),
 ]
 
 
 def gen_diagnostics_list():
-    body = "".join(diag_row(sev, msg, loc, selected=(i == 0)) for i, (sev, msg, loc) in enumerate(ROWS))
-    body_wrap = f'<div style="position:absolute;inset:0;padding:6px 12px;overflow:hidden">{body}</div>'
-    hints = " &nbsp;&nbsp; ".join([hint("j/k", "move"), hint("↩", "open"), hint("q", "close")])
-    drw = drawer(("", "Diagnostics"), "", hints, body_wrap, h=196, focus=True)
+    body = '<div style="display:flex;flex-direction:column;gap:2px;padding:6px 0">' + "".join(
+        diag_row(sev, msg, loc, selected=(i == 0)) for i, (sev, msg, loc) in enumerate(ROWS[:6])
+    ) + "</div>"
+    hints = '<div style="display:flex;align-items:center;gap:10px">' + "".join([
+        diag_pill("j/k", "move"),
+        diag_pill("↩", "open"),
+        diag_pill("q", "close"),
+    ]) + "</div>"
+    drw = f'''<div style="flex:none;height:248px;background:#1e1f24;border-top:1px solid #5b9bd5;display:flex;flex-direction:column">
+  <div style="height:42px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;background:rgba(236,235,232,0.045)">
+    <span style="font-size:13px;font-weight:600;color:#ecebe8">Diagnostics</span>
+    <span style="flex:1"></span>
+    {hints}
+  </div>
+  <div style="flex:1;min-height:0;overflow:hidden">{body}</div>
+</div>'''
     mac = macwin(
-        editor_area(code(8, dim=True)) + drw + diag_modeline(),
+        editor_area(code(6, dim=True)) + drw + diag_modeline(),
         title="project_search.ex",
         path="lib/ledger/search",
-        h=398,
+        h=430,
     )
 
     g = G.Grid(128, 20)
@@ -108,7 +141,7 @@ def gen_diagnostics_list():
         "Batch11_code_diagnostics_list.dc.html",
         board(
             "Batch 11: populated Diagnostics drawer",
-            ("SPC c x", "Diagnostics drawer for the current file: errors, warnings, info, a long message, and an overflowing list"),
+            ("SPC c x", "Diagnostics drawer for the current file: brand severity icons, Chrome_Type row spacing, a long message, and an overflowing list"),
             mac,
             "",
             tui,
@@ -117,7 +150,7 @@ def gen_diagnostics_list():
                 ("j/k or ↑/↓", "code.diagnostics.list (moves selection)"),
                 ("q / esc / click editor", "edit.plain (closes the drawer)"),
             ],
-            "Diagnostics describes the current file's problems in document order. Long messages ellipsize cleanly before the line:column and checker label; lists taller than the drawer scroll to keep the selected row in view.",
+            "Diagnostics describes the current file's problems in document order. macOS uses the Chrome_Type drawer header (42 pt) and row proportions (32 pt minimum height, 14 pt severity icons, 13 pt message, 11 pt producer chip, 12 pt location) matching *Messages*; long messages ellipsize cleanly before the metadata.",
         ),
     )
 

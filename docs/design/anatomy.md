@@ -155,6 +155,8 @@ One row of Messages or Warnings. It reads in this order: a severity icon, the me
 
 Warning and error rows are tinted with their level colour at about 12% and carry the leading edge in that colour. The tint stays under the selection fill, so a selected warning is still a warning. Debug and info rows take the edge only when selected. Rows are separated by fills and the 2 pt gap, never by rules, and a row's own height does the spacing.
 
+Diagnostics shares these Chrome_Type drawer header and row measurements on macOS (42 pt header with 24 pt hint pills, 32 pt minimum row height, 14 pt SF Symbol severity icons, 13 pt message, 11 pt producer chip, 12 pt location, 12% warning/error tint, and 3 pt leading edge), while keeping single-line message truncation before the metadata so every row fits on one line.
+
 The drawer header holds the title and then the filters, each a pill with an icon, its words and its real key: the levels (`Info and up` `l`), the sources (`All sources` `s`) and the search (`Search` `/`, or the query in quotes once there is one). The BEAM names the filters, so every frontend reads them the same way. `Reset filters` `r` appears only while a filter differs from the preset's defaults. Following (or Latest while held) `G` and Close `q` sit at the trailing end as pills too. When the header is too narrow, each pill drops its words and keeps its icon and key at the same 24 pt height, with the words in its tooltip. The TUI writes the same filters as key and words, `l Info and up  s All sources  / Search`, with `r Reset filters` only after a change. The header has a subtle fill of its own instead of a rule under it.
 
 ## Conversation queue
