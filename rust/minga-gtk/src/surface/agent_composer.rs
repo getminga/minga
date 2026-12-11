@@ -21,7 +21,7 @@ use minga_wire::outbound::{GuiAction, QueueKind};
 use super::{IntentSink, Presented};
 use crate::editor::columns::checked_text;
 use crate::editor::source::{Caret, EditorSource, Row};
-use crate::editor::{CellMetrics, EditorTheme, EditorView, FontSpec, PointerEvent};
+use crate::editor::{CellMetrics, EditorTheme, EditorView, FontSpec, GridSize, PointerEvent};
 use crate::shell::pointer::{PaneOrigin, PointerIntent, ScrollRemainder, translate};
 use crate::shell::source::ModelSource;
 use crate::style::{Rgb, RoleColors, bundled_themes, metrics};
@@ -651,6 +651,7 @@ struct SharedState {
     pointer_remainder: ScrollRemainder,
     scroll_remainder_y: f64,
     prompt_presentation: u64,
+    last_grid: Option<GridSize>,
     last_fit: Option<(u64, u16, u16)>,
     primary_action: Option<PrimaryAction>,
     stop_target: Option<(Vec<u8>, Vec<u8>)>,
@@ -924,6 +925,7 @@ impl AgentComposer {
             pointer_remainder: ScrollRemainder::default(),
             scroll_remainder_y: 0.0,
             prompt_presentation: 0,
+            last_grid: None,
             last_fit: None,
             primary_action: None,
             stop_target: None,
@@ -981,21 +983,8 @@ impl AgentComposer {
             let shared = Rc::clone(&state);
             editor_view.connect_grid_size(move |grid| {
                 let mut s = shared.borrow_mut();
-                let generation = s.prompt_presentation;
-                if generation == 0 || grid.cols == 0 {
-                    return;
-                }
-                let next_fit = (generation, grid.cols, u16::from(MAX_VISIBLE_ROWS));
-                if s.last_fit == Some(next_fit) {
-                    return;
-                }
-                s.last_fit = Some(next_fit);
-                sink.action(GuiAction::AgentPromptFit {
-                    window_id: PROMPT_WINDOW_ID,
-                    generation,
-                    columns: grid.cols,
-                    max_rows: u16::from(MAX_VISIBLE_ROWS),
-                });
+                s.last_grid = Some(grid);
+                maybe_report_fit(&mut s, &sink);
             });
         }
 
@@ -1003,7 +992,7 @@ impl AgentComposer {
         {
             let sink = sink.clone();
             let shared = Rc::clone(&state);
-            let root_ref = root.clone();
+            let root_weak = root.downgrade();
             editor_view.connect_pointer(move |event| {
                 if let PointerEvent::Scroll {
                     dy, unit, pitch, ..
@@ -1073,6 +1062,9 @@ impl AgentComposer {
                             });
                         }
                         PointerIntent::PastePrimary => {
+                            let Some(root_ref) = root_weak.upgrade() else {
+                                continue;
+                            };
                             let sink = sink.clone();
                             let clipboard = root_ref.display().primary_clipboard();
                             clipboard.read_text_async(
@@ -1238,6 +1230,7 @@ impl AgentComposer {
             }
             state.prompt_presentation = chat.prompt_presentation;
             state.prompt_source = prompt_source.clone();
+            maybe_report_fit(&mut state, &self.sink);
         }
         if let Some(source) = prompt_source {
             self.editor_view.set_source(source);
@@ -1439,10 +1432,12 @@ impl AgentComposer {
                 ))]);
 
                 let sink = self.sink.clone();
-                let popover = self.overflow_popover.clone();
+                let popover_weak = self.overflow_popover.downgrade();
                 let command = format!("agent_thinking_{level}");
                 btn.connect_clicked(move |_| {
-                    popover.popdown();
+                    if let Some(popover) = popover_weak.upgrade() {
+                        popover.popdown();
+                    }
                     sink.action(GuiAction::ExecuteCommand {
                         name: command.as_bytes().to_vec(),
                     });
@@ -1472,9 +1467,11 @@ impl AgentComposer {
             btn.update_property(&[gtk::accessible::Property::Label(a11y)]);
 
             let sink = self.sink.clone();
-            let popover = self.overflow_popover.clone();
+            let popover_weak = self.overflow_popover.downgrade();
             btn.connect_clicked(move |_| {
-                popover.popdown();
+                if let Some(popover) = popover_weak.upgrade() {
+                    popover.popdown();
+                }
                 sink.action(GuiAction::ExecuteCommand {
                     name: command.as_bytes().to_vec(),
                 });
@@ -1568,6 +1565,27 @@ fn apply_pill_attrs(label: &gtk::Label, text: &str, roles: &RoleColors, is_backd
         attrs.insert(weight);
     }
     label.set_attributes(Some(&attrs));
+}
+
+fn maybe_report_fit(state: &mut SharedState, sink: &IntentSink) {
+    let generation = state.prompt_presentation;
+    let Some(grid) = state.last_grid else {
+        return;
+    };
+    if generation == 0 || grid.cols == 0 {
+        return;
+    }
+    let next_fit = (generation, grid.cols, u16::from(MAX_VISIBLE_ROWS));
+    if state.last_fit == Some(next_fit) {
+        return;
+    }
+    state.last_fit = Some(next_fit);
+    sink.action(GuiAction::AgentPromptFit {
+        window_id: PROMPT_WINDOW_ID,
+        generation,
+        columns: grid.cols,
+        max_rows: u16::from(MAX_VISIBLE_ROWS),
+    });
 }
 
 fn clear_box(container: &gtk::Box) {

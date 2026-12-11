@@ -355,17 +355,26 @@ fn child() {
         .build();
     window.present();
 
-    // 1. Empty focused INSERT composer
+    // 1. Empty focused INSERT composer (regression: prompt_presentation 0 -> 42 -> 43 at unchanged GridSize)
+    let mut zero_gen = base_chat();
+    zero_gen.prompt_presentation = 0;
+    composer.present_chat(&zero_gen, None, Some(frappe.roles.clone()), false);
+    completion.present_completion(None, Some(popup_colors(&frappe.roles)));
+    settle(&window);
+    assert!(
+        sent.borrow().is_empty(),
+        "prompt_presentation == 0 must not emit AgentPromptFit"
+    );
+
     let empty_chat = base_chat();
     composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
-    completion.present_completion(None, Some(popup_colors(&frappe.roles)));
     settle(&window);
 
     assert!(composer.widget().is_visible());
     assert!(!completion.is_open());
 
-    // Realized EditorView reports column fit back to the BEAM via AgentPromptFit.
-    {
+    // Transition 0 -> 42 at unchanged GridSize reports AgentPromptFit immediately.
+    let fit_cols_42 = {
         let messages = sent.borrow();
         assert_eq!(messages.len(), 1);
         match &messages[0] {
@@ -382,11 +391,46 @@ fn child() {
                 assert_eq!(*generation, 42);
                 assert!(*columns > 0);
                 assert_eq!(*max_rows, u16::from(MAX_VISIBLE_ROWS));
+                *columns
             }
-            other => panic!("expected AgentPromptFit on initial settle, got {other:?}"),
+            other => panic!("expected AgentPromptFit for 0 -> 42, got {other:?}"),
+        }
+    };
+    sent.borrow_mut().clear();
+
+    // Transition 42 -> 43 at unchanged GridSize must also emit AgentPromptFit without waiting for resize.
+    let mut gen_43 = empty_chat.clone();
+    gen_43.prompt_presentation = 43;
+    composer.present_chat(&gen_43, None, Some(frappe.roles.clone()), false);
+    {
+        let messages = sent.borrow();
+        assert_eq!(messages.len(), 1);
+        match &messages[0] {
+            Outbound::GuiAction(GuiAction::AgentPromptFit {
+                window_id,
+                generation,
+                columns,
+                max_rows,
+            }) => {
+                assert_eq!(
+                    *window_id,
+                    minga_gtk::surface::agent_composer::PROMPT_WINDOW_ID
+                );
+                assert_eq!(*generation, 43);
+                assert_eq!(*columns, fit_cols_42);
+                assert_eq!(*max_rows, u16::from(MAX_VISIBLE_ROWS));
+            }
+            other => panic!("expected AgentPromptFit for 42 -> 43, got {other:?}"),
         }
     }
     sent.borrow_mut().clear();
+
+    // Restore generation 42 and confirm duplicate frame with same (generation, cols, max_rows) is suppressed.
+    composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
+    assert_eq!(sent.borrow().len(), 1);
+    sent.borrow_mut().clear();
+    composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
+    assert!(sent.borrow().is_empty());
 
     let mode_lbl: gtk::Label = find_descendant(&composer.widget(), |l: &gtk::Label| {
         l.has_css_class("minga-composer-mode")
