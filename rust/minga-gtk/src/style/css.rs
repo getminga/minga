@@ -46,7 +46,10 @@ pub fn rules() -> String {
     css.push_str(&scrollbars());
     css.push_str(&popovers());
     css.push_str(&window_frame());
+    css.push_str(&modeline());
     css.push_str(&shell());
+    css.push_str(&which_key());
+    css.push_str(&minibuffer());
     css
 }
 
@@ -196,9 +199,7 @@ fn window_frame() -> String {
     let tight = spacing::XS + spacing::HAIRLINE + spacing::PIXEL;
     let close = spacing::PANEL;
     let bar = spacing::SECTION + spacing::SM;
-    let modeline = spacing::PANEL + spacing::HAIRLINE;
     let mark = TypeStep::Toolbar.px();
-    let pill = TypeStep::Caption.px();
     let line = spacing::XL + spacing::HAIRLINE;
     format!(
         "
@@ -248,26 +249,116 @@ window.csd.maximized, window.csd.fullscreen, window.csd.tiled, window.csd.tiled-
 .minga-gutter {{ color: @minga_text_muted; }}
 .minga-cursor {{ min-width: {cursor_w}px; min-height: {cursor_h}px; border: 1px solid @minga_you; background-color: @minga_you; }}
 .minga-cursor:backdrop {{ background-color: transparent; }}
-
-.minga-modeline {{ min-height: {modeline}px; background-color: @minga_surface_bar; color: @minga_text_muted; }}
-.minga-mode-pill {{
-  font-size: {pill}px;
-  font-weight: 700;
-  padding: 0 {md}px;
-  min-height: {pill_height}px;
-  border-radius: {pill_radius}px;
-  background-color: alpha(@minga_you, 0.22);
-  color: @minga_you;
-}}
 ",
         control_margin = (spacing::SECTION + spacing::SM - spacing::PANEL) / 2,
         md_gap = spacing::SM,
         pixel = spacing::PIXEL,
         cursor_w = spacing::MD - 2 * spacing::PIXEL,
         cursor_h = spacing::XL - 2 * spacing::PIXEL,
-        pill_height = spacing::XL + spacing::HAIRLINE,
-        pill_radius = (spacing::XL + spacing::HAIRLINE) / 2,
     )
+}
+
+fn modeline() -> String {
+    let height = spacing::SECTION;
+    let side = spacing::XL;
+    let hairline = spacing::HAIRLINE;
+    let xs = spacing::XS;
+    let sm = spacing::SM;
+    let radius_sm = radius::SM;
+    let pitch = metrics::ROW_PITCH;
+    let body = TypeStep::Body.px();
+    let emphasis = TypeStep::Emphasis.px();
+    let mut css = format!(
+        "
+.minga-semibold {{ font-weight: 600; }}
+.minga-medium {{ font-weight: 500; }}
+.minga-underline {{ text-decoration: underline; }}
+.minga-italic {{ font-style: italic; }}
+
+.minga-modeline {{
+  min-height: {height}px;
+  padding: 0 {side}px;
+  background-color: @minga_surface_bar;
+  color: @minga_text_muted;
+}}
+.minga-modeline:backdrop {{
+  background-color: @minga_surface_bar;
+  color: @minga_text_muted;
+}}
+
+.minga-modeline button.minga-modeline-btn {{
+  min-height: {height}px;
+  padding: 0;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+  color: inherit;
+}}
+.minga-modeline button.minga-modeline-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
+.minga-modeline button.minga-modeline-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
+.minga-modeline button.minga-modeline-btn:disabled {{ background-color: transparent; color: alpha(@minga_text, 0.42); }}
+
+.minga-modeline button.minga-mode-pill-btn:hover,
+.minga-modeline button.minga-mode-pill-btn:active {{
+  background-color: transparent;
+}}
+.minga-modeline button.minga-mode-pill-btn:hover .minga-mode-pill {{ opacity: 0.9; }}
+.minga-modeline button.minga-mode-pill-btn:active .minga-mode-pill {{ opacity: 0.8; }}
+
+.minga-mode-pill {{
+  font-size: {body}px;
+  font-weight: 600;
+  padding: {hairline}px {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: @minga_focus;
+  color: @minga_surface_bar;
+}}
+.minga-mode-pill.minga-mode-normal {{ background-color: @minga_focus; color: @minga_surface_bar; }}
+.minga-mode-pill.minga-mode-insert {{ background-color: @minga_done; color: @minga_surface_bar; }}
+.minga-mode-pill.minga-mode-visual {{ background-color: @minga_minga; color: @minga_surface_bar; }}
+.minga-mode-pill.minga-mode-command {{ background-color: @minga_warning; color: @minga_surface_bar; }}
+.minga-mode-pill.minga-mode-search {{ background-color: @minga_info; color: @minga_surface_bar; }}
+.minga-mode-pill.minga-mode-replace {{ background-color: @minga_failure; color: @minga_surface_bar; }}
+.minga-mode-pill:backdrop {{ opacity: 0.78; }}
+
+.minga-modeline-primary {{ font-size: {emphasis}px; font-weight: 600; }}
+.minga-modeline-body {{ font-size: {body}px; }}
+.minga-modeline-fg {{ color: @minga_text; }}
+.minga-modeline:backdrop .minga-modeline-fg {{ color: @minga_text_muted; }}
+.minga-modeline-echo {{ color: alpha(@minga_text, 0.9); }}
+.minga-modeline:backdrop .minga-modeline-echo {{ color: @minga_text_muted; }}
+.minga-modeline-action-key {{ font-size: {body}px; font-weight: 500; font-family: monospace; color: @minga_focus; }}
+.minga-modeline-pending {{ font-size: {body}px; font-family: monospace; color: @minga_text_muted; }}
+.minga-recording-dot {{
+  min-width: {sm}px;
+  min-height: {sm}px;
+  border-radius: {dot_radius}px;
+  background-color: @minga_you;
+}}
+
+.minga-modeline button.minga-review-btn {{
+  min-height: {pitch}px;
+  min-width: {pitch}px;
+  padding: 0 {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+  color: @minga_text;
+  font-size: {body}px;
+}}
+.minga-modeline button.minga-review-btn.minga-review-compact {{ padding: 0 {xs}px; }}
+.minga-modeline button.minga-review-btn.minga-review-icon {{ padding: 0; }}
+.minga-modeline button.minga-review-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
+.minga-modeline button.minga-review-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
+.minga-modeline button.minga-review-btn:disabled {{ background-color: transparent; color: @minga_text; opacity: 0.4; }}
+.minga-modeline button.minga-review-btn:disabled label {{ color: inherit; }}
+.minga-modeline:backdrop button.minga-review-btn {{ color: @minga_text_muted; }}
+",
+        dot_radius = sm / 2,
+    );
+    for role in ColorRole::ALL {
+        let id = role.id();
+        css.push_str(&format!(".minga-role-{id} {{ color: @minga_{id}; }}\n"));
+    }
+    css
 }
 
 /// The shell's own chrome: a surface's fallback card (the empty-state anatomy of `docs/design/anatomy.md`), the protocol error, and the notice. The editor draws its caret as its focus, so it has no focus ring.
@@ -302,6 +393,128 @@ minga-editor:focus:focus-visible {{ outline: none; }}
   border: 1px solid alpha(@minga_border, 0.5);
   color: @minga_text;
 }}
+"
+    )
+}
+
+fn which_key() -> String {
+    let pitch = metrics::ROW_PITCH;
+    let (xs, md, lg) = (spacing::XS, spacing::MD, spacing::LG);
+    let (radius_sm, radius_lg) = (radius::SM, radius::LG);
+    format!(
+        "
+.minga-which-key {{
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  border: 1px solid @minga_border;
+  border-radius: {radius_lg}px;
+  padding: {md}px {lg}px;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}}
+.minga-which-key.minga-wk-open {{ opacity: 1; }}
+.minga-which-key.minga-wk-instant {{ transition: none; }}
+.minga-which-key:backdrop {{
+  background-color: @minga_surface;
+  border-color: alpha(@minga_border, 0.5);
+}}
+.minga-wk-header {{ min-height: {pitch}px; margin-bottom: {xs}px; padding: 0 {xs}px; }}
+.minga-wk-crumb {{
+  padding: 0 {xs}px;
+  min-height: {pitch}px;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+}}
+.minga-wk-crumb:hover {{ background-color: alpha(@minga_text, 0.08); }}
+.minga-wk-crumb-key {{ color: @minga_focus; }}
+.minga-wk-crumb-key:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-crumb-label {{ font-weight: 600; color: @minga_text; }}
+.minga-wk-crumb-label:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-hint-key {{ color: @minga_focus; }}
+.minga-wk-hint-key:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-group-name {{ font-weight: 600; color: @minga_text_muted; margin: 0 {xs}px {xs}px {xs}px; }}
+.minga-wk-list {{ background-color: transparent; }}
+.minga-wk-list row {{
+  min-height: {pitch}px;
+  padding: 0 {xs}px;
+  border-radius: {radius_sm}px;
+}}
+.minga-wk-list row:hover {{ background-color: alpha(@minga_focus, 0.20); }}
+.minga-wk-list row:hover:backdrop {{ background-color: alpha(@minga_text, 0.08); }}
+.minga-wk-key {{ color: @minga_focus; }}
+.minga-wk-key:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-label {{ color: @minga_text; }}
+.minga-wk-label:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-label-group {{ color: @minga_group; }}
+.minga-wk-label-group:backdrop {{ color: alpha(@minga_group, 0.78); }}
+.minga-wk-platform-key {{ color: @minga_text; font-weight: 700; }}
+.minga-wk-platform-key:backdrop {{ color: @minga_text_muted; }}
+.minga-tone-needs-you {{ color: @minga_needs_you; }}
+.minga-tone-failure {{ color: @minga_failure; }}
+"
+    )
+}
+
+fn minibuffer() -> String {
+    let pitch = metrics::ROW_PITCH;
+    let bar_h = spacing::SECTION;
+    let row_h = spacing::PANEL + spacing::HAIRLINE;
+    let (pixel, hairline, xs, sm, md, lg) = (
+        spacing::PIXEL,
+        spacing::HAIRLINE,
+        spacing::XS,
+        spacing::SM,
+        spacing::MD,
+        spacing::LG,
+    );
+    let radius_sm = radius::SM;
+    format!(
+        "
+.minga-minibuffer {{
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  border-top: 1px solid alpha(@minga_border, 0.45);
+}}
+.minga-minibuffer:backdrop {{
+  background-color: @minga_surface;
+  border-top-color: alpha(@minga_border, 0.25);
+}}
+.minga-mb-bar {{ min-height: {bar_h}px; padding: 0 {lg}px; border-top: 1px solid alpha(@minga_border, 0.35); }}
+.minga-mb-prompt {{ font-weight: 600; color: @minga_focus; }}
+.minga-mb-prompt-text {{ font-weight: 600; color: @minga_text; }}
+.minga-mb-prompt:backdrop, .minga-mb-prompt-text:backdrop {{ color: @minga_text_muted; }}
+minga-minibuffer-input {{ color: @minga_text; min-height: {bar_h}px; }}
+minga-minibuffer-input:backdrop {{ color: @minga_text_muted; }}
+.minga-mb-context {{ color: @minga_text_muted; }}
+.minga-mb-error {{ color: @minga_failure; }}
+.minga-mb-badge {{
+  padding: {hairline}px {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: alpha(@minga_text, 0.10);
+  color: alpha(@minga_text, 0.80);
+}}
+.minga-mb-badge:backdrop {{ color: @minga_text_muted; }}
+.minga-mb-count {{ color: @minga_text_muted; padding: {hairline}px {lg}px; }}
+.minga-mb-candidates {{ background-color: transparent; }}
+.minga-mb-candidates row {{
+  min-height: {row_h}px;
+  margin: 0 {xs}px;
+  padding: 0 {md}px;
+  border-radius: {radius_sm}px;
+}}
+.minga-mb-candidates row:hover {{ background-color: alpha(@minga_text, 0.06); }}
+.minga-mb-candidates row:selected {{ background-color: alpha(@minga_focus, 0.28); color: @minga_text; }}
+.minga-mb-candidates row:selected:backdrop {{ background-color: alpha(@minga_text, 0.12); color: @minga_text_muted; }}
+.minga-mb-desc {{ color: @minga_text_muted; }}
+.minga-mb-annotation {{
+  padding: {pixel}px {xs}px;
+  border-radius: {radius_sm}px;
+  background-color: alpha(@minga_text, 0.06);
+  color: @minga_text_muted;
+}}
+.minga-mb-review {{ padding: {sm}px {lg}px; border-top: 1px solid alpha(@minga_border, 0.35); }}
+.minga-mb-new-task-controls {{ min-height: {row_h}px; padding: 0 {lg}px; }}
+.minga-mb-action {{ min-height: {pitch}px; padding: {hairline}px {md}px; border-radius: {radius_sm}px; }}
 "
     )
 }
@@ -370,5 +583,32 @@ mod tests {
         ] {
             assert!(rules.contains(selector), "no rule for `{selector}`");
         }
+    }
+
+    #[test]
+    fn disabled_review_button_dims_once_with_opacity_only() {
+        let rules = rules();
+        let selector = ".minga-modeline button.minga-review-btn:disabled {";
+        let (_, after) = rules
+            .split_once(selector)
+            .expect("disabled review button rule should exist");
+        let body = after
+            .split_once('}')
+            .map(|(body, _)| body)
+            .expect("disabled review button rule should close");
+        assert!(
+            body.contains("color: @minga_text;") && body.contains("opacity: 0.4;"),
+            "expected full text colour with single 0.4 opacity, got: {body}"
+        );
+        assert!(
+            !body.contains("alpha("),
+            "disabled review button should not combine alpha() with opacity: {body}"
+        );
+        assert!(
+            rules.contains(
+                ".minga-modeline button.minga-review-btn:disabled label { color: inherit; }"
+            ),
+            "child labels inside disabled review buttons must inherit colour instead of applying label:disabled alpha"
+        );
     }
 }

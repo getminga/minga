@@ -189,8 +189,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
     assert [completion] = SlashCommand.completion_candidates(opened, "model apple")
     assert completion.insert == "model #{apple.id}"
-    assert completion.description =~ "On device"
-    assert completion.description =~ "No credentials"
+    assert completion.group == "On device"
+    assert completion.description == "4k context"
     refute_received {:apple_probe, _}
 
     opened = AgentModelSource.on_select(apple, opened)

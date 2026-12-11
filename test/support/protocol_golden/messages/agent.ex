@@ -2,7 +2,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
   @moduledoc """
   Message golden fixtures for the agent surfaces: the chat chrome, the resident transcript and its subagent twin, and Agent Help.
 
-  The transcript fixtures cover every message body type (0x01 to 0x0F), every markdown block kind, every preview kind, tool status, auto-approval scope and approval decision, styled runs with and without a link, a run longer than 65,535 bytes that the encoder splits, and the full-replace and append modes with eviction.
+  The transcript fixtures cover every message body type (0x01 to 0x10), every markdown block kind, every preview kind, tool status, auto-approval scope and approval decision, styled runs with and without a link, a run longer than 65,535 bytes that the encoder splits, and the full-replace and append modes with eviction.
   """
 
   import Bitwise
@@ -110,6 +110,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
     everything = %AgentChat{
       visible?: true,
       title: "Fix the λ parser",
+      pane_label: :focused,
       context_usage: {"62k / 200k context · 31%", "60k reported, 2k estimated"},
       lifecycle:
         {:failed, "The provider rejected the key.",
@@ -118,7 +119,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       draft_note: "Your draft is saved.",
       status: :approval_waiting,
       model_name: "claude-λ",
+      model_pill: "Sonnet 5 · High",
       thinking_level: "high",
+      thinking_options: [{"off", "Off"}, {"low", "Low"}, {"high", "High"}],
+      pending_model_change: "Next request: Sonnet 4.5 · thinking high",
       prompt: "line one\nline two",
       prompt_line_count: 2,
       prompt_cursor_line: 1,
@@ -240,6 +244,21 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       |> maybe(m.context_usage != nil, fn ->
         {label, detail} = m.context_usage
         s.("context_usage", %{label: label, detail: detail})
+      end)
+      |> maybe(m.pending_model_change not in [nil, ""], fn ->
+        s.("pending_model_change", %{label: m.pending_model_change})
+      end)
+      |> maybe(m.thinking_options != [], fn ->
+        s.("thinking_options", %{
+          options:
+            Enum.map(m.thinking_options, fn {level, label} -> %{level: level, label: label} end)
+        })
+      end)
+      |> maybe(m.pane_label in [:focused, :unfocused], fn ->
+        s.("pane_label", %{focused: bool(m.pane_label == :focused)})
+      end)
+      |> maybe(m.model_pill not in [nil, ""], fn ->
+        s.("model_pill", %{label: m.model_pill})
       end)
       |> maybe(m.prompt_presentation != nil, fn ->
         s.("prompt_presentation", %{generation: m.prompt_presentation})
@@ -595,7 +614,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
                 n <- 1..255,
                 do: %{key: "k#{n}", decision: :approve, label: "Action #{n}"}
               )
-        }}}
+        }}},
+      {26, {:user, "Steer now λ", [], :sent_now}}
     ]
   end
 
@@ -614,6 +634,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
 
   defp body_node({:user, text}), do: record(type: u8(0x01), text: str32(text))
   defp body_node({:user, text, _attachments}), do: body_node({:user, text})
+
+  defp body_node({:user, text, _attachments, :sent_now}),
+    do: record(type: u8(0x10), text: str32(text))
+
   defp body_node({:assistant, text}), do: record(type: u8(0x02), text: str32(text))
 
   defp body_node({:thinking, text, collapsed}),

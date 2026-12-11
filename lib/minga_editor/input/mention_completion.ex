@@ -66,6 +66,24 @@ defmodule MingaEditor.Input.MentionCompletion do
        when cp in [@enter, 9],
        do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
 
+  # In model completion, → opens the selected model's thinking levels, and ← returns from them.
+  defp complete_or_pass(
+         %{workspace: %{agent_ui: %{panel: %{mention_completion: %{model_level_choice: _}}}}} =
+           state,
+         cp,
+         0
+       )
+       when cp in [57_350, 0xF702, 0x445B1B],
+       do: {:handled, AgentCommands.handle_mention_key(state, cp, 0)}
+
+  defp complete_or_pass(
+         %{workspace: %{agent_ui: %{panel: %{mention_completion: %{model_session: _}}}}} = state,
+         cp,
+         0
+       )
+       when cp in [57_351, 0xF703, 0x435B1B],
+       do: {:handled, AgentCommands.handle_mention_key(state, cp, 0)}
+
   # Horizontal movement belongs to the composer, not the completion query.
   defp complete_or_pass(state, cp, _mods)
        when cp in [57_350, 57_351, 0xF702, 0xF703, 0x435B1B, 0x445B1B],

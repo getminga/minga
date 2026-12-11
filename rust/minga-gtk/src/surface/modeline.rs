@@ -1,22 +1,2027 @@
-//! The modeline (`gui_status_bar`, `gui_search_state`; `docs/design/surfaces.md`, "Modeline").
+//! The modeline (`gui_status_bar`, `gui_search_state`; `docs/design/surfaces.md`, "Modeline"; `docs/design/anatomy.md`, "Modeline segments").
 //!
-//! Not drawn yet. The window always shows the modeline bar, so its fallback is one line in that bar, and the bar keeps its place under the panes. The crash board's "Reconnecting to the editor core" is modeline content, so it arrives with the modeline's own ticket.
+//! Renders format 4 modeline segments (`0x0B`), drop-rank fitting (`ModelineFit` in `macos/Sources/Views/EditorChrome/ModelineSegmentView.swift`), compact fallbacks, `More ›` inspection, center status (macro recording, echo message, clickable `message_actions`), `pending_keys` badge, state marks (`docs/design/marks.md`), all 15 segment icons, and Review / ReviewConflict controls (`0x10`, `0x11`, `0x12`), plus the connecting state before the first `gui_status_bar` arrives.
 
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{cairo, glib, pango};
 use gtk4 as gtk;
+use minga_model::design_tokens::{ColorRole, SpineState, StateShape};
+use minga_model::model::Theme;
+use minga_wire::hand::gui_status_bar::{GuiStatusBar, MODELINE_FORMAT_3, MODELINE_FORMAT_4};
+use minga_wire::outbound::{GuiAction, SemanticActivation};
 
-use super::fallback::Fallback;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
+use crate::style::metrics::{TypeStep, spacing};
+use crate::style::{self};
+
+/// Side of the square box a state mark or icon sits in (`ModelineSegmentView.markSize`, 12 px).
+const MARK_SIZE: f64 = TypeStep::Body.px() as f64;
+/// Side of a state mark inside that box (`ModelineSegmentView.stateMarkSize`, 10 px).
+const STATE_MARK_SIZE: f64 = TypeStep::Caption.px() as f64;
+/// Side of a compact review button (`EmptyStateMetrics.actionPitch`, 24 px).
+const REVIEW_ICON_BUTTON_SIZE: i32 = 24;
+/// Fallback layout width before the widget has been mapped and allocated.
+const INITIAL_WIDTH: f64 = 1200.0;
+
+/// One decoded format 3/4 segment, converted to UTF-8 for layout and display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segment {
+    pub kind: String,
+    pub fg: u32,
+    pub bg: u32,
+    pub attrs: u8,
+    pub text: String,
+    pub command: String,
+    pub drop: u8,
+    pub state: Option<SpineState>,
+    pub compact: Option<String>,
+    pub key: String,
+    pub label: String,
+    pub icon: String,
+    pub detail: String,
+}
+
+impl Segment {
+    fn from_wire(raw: &minga_wire::hand::gui_status_bar::ModelineSegment) -> Segment {
+        let has_compact = raw.flags & 0x01 != 0;
+        Segment {
+            kind: String::from_utf8_lossy(&raw.name).into_owned(),
+            fg: raw.fg,
+            bg: raw.bg,
+            attrs: raw.attrs,
+            text: String::from_utf8_lossy(&raw.text).into_owned(),
+            command: String::from_utf8_lossy(&raw.target).into_owned(),
+            drop: raw.drop,
+            state: SpineState::from_wire(raw.state),
+            compact: has_compact.then(|| String::from_utf8_lossy(&raw.compact).into_owned()),
+            key: String::from_utf8_lossy(&raw.key).into_owned(),
+            label: String::from_utf8_lossy(&raw.label).into_owned(),
+            icon: String::from_utf8_lossy(&raw.icon).into_owned(),
+            detail: String::from_utf8_lossy(&raw.detail).into_owned(),
+        }
+    }
+
+    pub fn is_bold(&self) -> bool {
+        self.attrs & 0x01 != 0
+    }
+
+    pub fn is_underline(&self) -> bool {
+        self.attrs & 0x02 != 0
+    }
+
+    pub fn is_italic(&self) -> bool {
+        self.attrs & 0x04 != 0
+    }
+
+    /// True for items set in `emphasis` (13 px) semibold (`ModelineMetrics.isPrimary`).
+    pub fn is_primary(&self) -> bool {
+        self.kind == "filename" || self.kind == "needs_you"
+    }
+
+    /// The typography step and semibold flag for this segment's words (`ModelineMetrics.face`).
+    pub fn face(&self) -> (TypeStep, bool) {
+        if self.is_primary() {
+            (TypeStep::Emphasis, true)
+        } else {
+            (TypeStep::Body, self.is_bold())
+        }
+    }
+
+    pub fn has_mark(&self) -> bool {
+        self.state.is_some() || SegmentIcon::from_name(&self.icon).is_some()
+    }
+
+    pub fn words(&self, compact: bool) -> &str {
+        if compact {
+            self.compact.as_deref().unwrap_or("")
+        } else {
+            &self.text
+        }
+    }
+
+    pub fn tooltip(&self) -> String {
+        let meaning = if self.label.is_empty() {
+            &self.text
+        } else {
+            &self.label
+        };
+        if self.key.is_empty() {
+            meaning.clone()
+        } else {
+            format!("{meaning} \u{b7} {}", self.key)
+        }
+    }
+
+    pub fn accessibility_label(&self) -> &str {
+        if self.label.is_empty() {
+            &self.text
+        } else {
+            &self.label
+        }
+    }
+
+    pub fn accessibility_hint(&self) -> Option<String> {
+        if self.command.is_empty() || self.key.is_empty() {
+            None
+        } else {
+            Some(format!("Press {}", self.key))
+        }
+    }
+}
+
+/// One clickable action in a notice message (`0x13`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageAction {
+    pub id: String,
+    pub key: String,
+    pub label: String,
+}
+
+/// Review and conflict mode state (`0x10`, `0x11`, `0x12`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewSnapshot {
+    pub path: String,
+    pub stale: bool,
+    pub generation: u32,
+    pub item_id: Vec<u8>,
+    pub conflict_index: Option<u32>,
+    pub keep_mine_key: String,
+    pub use_agent_key: String,
+}
+
+/// All modeline inputs extracted from one `GuiStatusBar`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusSnapshot {
+    pub mode: u8,
+    pub left_segments: Vec<Segment>,
+    pub right_segments: Vec<Segment>,
+    pub inspection_key: String,
+    pub message: String,
+    pub message_actions: Vec<MessageAction>,
+    pub macro_register: Option<char>,
+    pub pending_keys: String,
+    pub review: Option<ReviewSnapshot>,
+}
+
+impl StatusSnapshot {
+    pub fn from_wire(bar: &GuiStatusBar) -> StatusSnapshot {
+        let mode = bar.identity.as_ref().map_or(0, |id| id.mode);
+        let (left_segments, mut right_segments) = match &bar.modeline {
+            Some(m) if m.format == MODELINE_FORMAT_4 || m.format == MODELINE_FORMAT_3 => (
+                m.left_segments.iter().map(Segment::from_wire).collect(),
+                m.right_segments.iter().map(Segment::from_wire).collect(),
+            ),
+            _ => (Vec::new(), Vec::new()),
+        };
+
+        let mut inspection_key = String::new();
+        if let Some(last) = right_segments.last()
+            && last.kind == "modeline_inspection"
+            && last.text.is_empty()
+            && last.command == "inspect_modeline"
+        {
+            inspection_key = last.key.clone();
+            right_segments.pop();
+        }
+
+        let message = bar
+            .message
+            .as_ref()
+            .map(|m| String::from_utf8_lossy(&m.text).into_owned())
+            .unwrap_or_default();
+
+        let message_actions = bar
+            .message_actions
+            .as_ref()
+            .map(|actions| {
+                actions
+                    .iter()
+                    .map(|a| MessageAction {
+                        id: String::from_utf8_lossy(&a.id).into_owned(),
+                        key: String::from_utf8_lossy(&a.key).into_owned(),
+                        label: String::from_utf8_lossy(&a.label).into_owned(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let macro_register = bar.recording.as_ref().and_then(|r| {
+            if (1..=26).contains(&r.macro_register) {
+                Some(char::from(b'a' + r.macro_register - 1))
+            } else {
+                None
+            }
+        });
+
+        let pending_keys = bar
+            .pending_keys
+            .as_ref()
+            .map(|p| String::from_utf8_lossy(&p.keys).into_owned())
+            .unwrap_or_default();
+
+        let review = bar.review.as_ref().map(|r| {
+            let (keep_mine_key, use_agent_key) = bar
+                .review_conflict_keys
+                .as_ref()
+                .map(|k| {
+                    (
+                        String::from_utf8_lossy(&k.keep_mine_key).into_owned(),
+                        String::from_utf8_lossy(&k.use_agent_key).into_owned(),
+                    )
+                })
+                .unwrap_or_default();
+            ReviewSnapshot {
+                path: String::from_utf8_lossy(&r.path).into_owned(),
+                stale: r.freshness != 0,
+                generation: r.generation,
+                item_id: r.item_id.clone(),
+                conflict_index: bar.review_conflict.map(|c| c.conflict_index),
+                keep_mine_key,
+                use_agent_key,
+            }
+        });
+
+        StatusSnapshot {
+            mode,
+            left_segments,
+            right_segments,
+            inspection_key,
+            message,
+            message_actions,
+            macro_register,
+            pending_keys,
+            review,
+        }
+    }
+
+    fn has_center_status(&self) -> bool {
+        self.macro_register.is_some() || !self.message.is_empty()
+    }
+
+    fn center_text(&self) -> String {
+        if let Some(reg) = self.macro_register {
+            format!("recording @{reg}")
+        } else {
+            self.message.clone()
+        }
+    }
+
+    fn needs_you_label(&self) -> Option<&str> {
+        self.left_segments
+            .iter()
+            .chain(self.right_segments.iter())
+            .find(|s| s.kind == "needs_you")
+            .map(|s| s.label.as_str())
+    }
+}
+
+/// Returns the announcement text if `needs_you` transitioned from absent (`None`) to present (`Some(non_empty)`).
+pub fn needs_you_announcement(previous: Option<&str>, current: Option<&str>) -> Option<String> {
+    if previous.is_some() {
+        return None;
+    }
+    current
+        .filter(|label| !label.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// The 15 segment icons (`docs/GUI_PROTOCOL.md`, `ModelineSegments`) plus compact review icons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentIcon {
+    File,
+    Minga,
+    MingaEdit,
+    Branch,
+    Error,
+    Warning,
+    Problem,
+    Filetype,
+    Mcp,
+    BackgroundAgents,
+    PlanLimit,
+    Scroll,
+    Indent,
+    MergeConflict,
+    Results,
+}
+
+impl SegmentIcon {
+    pub fn from_name(name: &str) -> Option<SegmentIcon> {
+        match name {
+            "file" => Some(SegmentIcon::File),
+            "minga" => Some(SegmentIcon::Minga),
+            "minga_edit" => Some(SegmentIcon::MingaEdit),
+            "branch" => Some(SegmentIcon::Branch),
+            "error" => Some(SegmentIcon::Error),
+            "warning" => Some(SegmentIcon::Warning),
+            "problem" => Some(SegmentIcon::Problem),
+            "filetype" => Some(SegmentIcon::Filetype),
+            "mcp" => Some(SegmentIcon::Mcp),
+            "background_agents" => Some(SegmentIcon::BackgroundAgents),
+            "plan_limit" => Some(SegmentIcon::PlanLimit),
+            "scroll" => Some(SegmentIcon::Scroll),
+            "indent" => Some(SegmentIcon::Indent),
+            "merge_conflict" => Some(SegmentIcon::MergeConflict),
+            "results" => Some(SegmentIcon::Results),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReviewIcon {
+    Back,
+    Refresh,
+    Help,
+}
+
+/// How a segment's icon is coloured (AC 4; `ModelineSegmentView.iconColor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconColorKind {
+    Role(ColorRole),
+    InheritSegment,
+}
+
+pub fn icon_color_kind(icon: SegmentIcon) -> IconColorKind {
+    match icon {
+        SegmentIcon::Error => IconColorKind::Role(ColorRole::Failure),
+        SegmentIcon::Warning => IconColorKind::Role(ColorRole::Warning),
+        SegmentIcon::Problem | SegmentIcon::MingaEdit | SegmentIcon::PlanLimit => {
+            IconColorKind::InheritSegment
+        }
+        _ => IconColorKind::Role(ColorRole::TextMuted),
+    }
+}
+
+/// Fitted segment entry: its index in the BEAM's order and whether it renders compactly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fitted<'a> {
+    pub id: usize,
+    pub segment: &'a Segment,
+    pub compact: bool,
+}
+
+/// Kept segments split back into the left and right clusters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FitResult<'a> {
+    pub left: Vec<Fitted<'a>>,
+    pub right: Vec<Fitted<'a>>,
+}
+
+impl<'a> FitResult<'a> {
+    pub fn kinds(&self) -> Vec<&str> {
+        self.left
+            .iter()
+            .chain(self.right.iter())
+            .map(|f| f.segment.kind.as_str())
+            .collect()
+    }
+
+    pub fn width<F>(&self, gap: f64, measure: &F) -> f64
+    where
+        F: Fn(&Segment, bool) -> f64,
+    {
+        let count = self.left.len() + self.right.len();
+        let sum: f64 = self
+            .left
+            .iter()
+            .chain(self.right.iter())
+            .map(|f| measure(f.segment, f.compact))
+            .sum();
+        sum + f64::from(u32::try_from(count.saturating_sub(1)).unwrap_or(u32::MAX)) * gap
+    }
+
+    /// Keeps only whole chips that fit within `width` before `More ›` (`ModelineFit.Result.prefix`).
+    pub fn prefix<F>(&self, width: f64, gap: f64, measure: &F) -> FitResult<'a>
+    where
+        F: Fn(&Segment, bool) -> f64,
+    {
+        let mut kept = Vec::new();
+        let mut used = 0.0;
+        for item in self.left.iter().chain(self.right.iter()) {
+            let size =
+                measure(item.segment, item.compact) + if kept.is_empty() { 0.0 } else { gap };
+            if used + size > width {
+                break;
+            }
+            used += size;
+            kept.push(item.clone());
+        }
+        let split = self.left.len().min(kept.len());
+        let right = kept.split_off(split);
+        FitResult { left: kept, right }
+    }
+}
+
+/// Applies drop ranks in ascending order until the segments fit (`ModelineFit.fit`).
+pub fn fit_segments<'a, F>(
+    segments: &'a [Segment],
+    left_count: usize,
+    width: f64,
+    essential_width: f64,
+    gap: f64,
+    measure: &F,
+) -> FitResult<'a>
+where
+    F: Fn(&Segment, bool) -> f64,
+{
+    let mut compact = vec![false; segments.len()];
+    let mut dropped = vec![false; segments.len()];
+
+    let total = |compact: &[bool], dropped: &[bool]| -> f64 {
+        let mut sum = 0.0;
+        let mut left_n = 0usize;
+        let mut right_n = 0usize;
+        for (idx, seg) in segments.iter().enumerate() {
+            if dropped[idx] {
+                continue;
+            }
+            sum += measure(seg, compact[idx]);
+            if idx < left_count {
+                left_n += 1;
+            } else {
+                right_n += 1;
+            }
+        }
+        let internal_gaps = left_n.saturating_sub(1) + right_n.saturating_sub(1);
+        sum += internal_gaps as f64 * gap;
+        if left_n > 0 && right_n > 0 {
+            sum += gap;
+        }
+        sum
+    };
+
+    let ranks: BTreeSet<u8> = segments
+        .iter()
+        .filter(|s| s.drop > 0)
+        .map(|s| s.drop)
+        .collect();
+    for rank in ranks {
+        if total(&compact, &dropped) <= width {
+            break;
+        }
+        for (idx, seg) in segments.iter().enumerate() {
+            if seg.drop == rank {
+                if seg.compact.is_some() {
+                    compact[idx] = true;
+                } else {
+                    dropped[idx] = true;
+                }
+            }
+        }
+    }
+
+    if total(&compact, &dropped) > essential_width {
+        for (idx, seg) in segments.iter().enumerate() {
+            if seg.drop == 0 && seg.compact.is_some() {
+                compact[idx] = true;
+            }
+        }
+    }
+
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for (idx, seg) in segments.iter().enumerate() {
+        if dropped[idx] {
+            continue;
+        }
+        let entry = Fitted {
+            id: idx,
+            segment: seg,
+            compact: compact[idx],
+        };
+        if idx < left_count {
+            left.push(entry);
+        } else {
+            right.push(entry);
+        }
+    }
+    FitResult { left, right }
+}
+
+/// How the center notice actions fit in the allocated echo width (`StatusBarView.NoticeFit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeFit {
+    Labels,
+    Keys,
+    Details,
+}
+
+/// Complete layout decision for a resting modeline row (`StatusBarView.rowFit`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowFit<'a> {
+    pub segments: FitResult<'a>,
+    pub echo_width: f64,
+    pub echo_gap: f64,
+    pub more_target: Option<String>,
+    pub pending_width: f64,
+    pub notice_minimum_width: f64,
+}
+
+pub trait TextMetrics {
+    fn text_width(&self, text: &str, step: TypeStep, weight: pango::Weight, mono: bool) -> f64;
+}
+
+struct PangoMetrics {
+    context: pango::Context,
+    base: pango::FontDescription,
+}
+
+impl PangoMetrics {
+    fn new(context: pango::Context) -> PangoMetrics {
+        let base = context
+            .font_description()
+            .unwrap_or_else(|| pango::FontDescription::from_string("sans 12"));
+        PangoMetrics { context, base }
+    }
+}
+
+impl TextMetrics for PangoMetrics {
+    fn text_width(&self, text: &str, step: TypeStep, weight: pango::Weight, mono: bool) -> f64 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let mut desc = self.base.clone();
+        if mono {
+            desc.set_family("monospace");
+        }
+        desc.set_absolute_size(f64::from(step.px()) * f64::from(pango::SCALE));
+        desc.set_weight(weight);
+        let layout = pango::Layout::new(&self.context);
+        layout.set_font_description(Some(&desc));
+        layout.set_text(text);
+        let width_px = f64::from(layout.extents().1.width()) / f64::from(pango::SCALE);
+        width_px.ceil()
+    }
+}
+
+pub fn measure_segment(metrics: &dyn TextMetrics, segment: &Segment, compact: bool) -> f64 {
+    if segment.kind == "mode" {
+        return metrics.text_width(
+            &segment.text,
+            TypeStep::Body,
+            pango::Weight::Semibold,
+            false,
+        ) + 2.0 * f64::from(spacing::SM);
+    }
+    let words = segment.words(compact);
+    let (step, semibold) = segment.face();
+    let weight = if semibold {
+        pango::Weight::Semibold
+    } else {
+        pango::Weight::Normal
+    };
+    let mark = if segment.has_mark() {
+        MARK_SIZE
+            + if words.is_empty() {
+                0.0
+            } else {
+                f64::from(spacing::SM)
+            }
+    } else {
+        0.0
+    };
+    let detail = if compact || segment.detail.is_empty() {
+        0.0
+    } else {
+        f64::from(spacing::SM)
+            + metrics.text_width(
+                &segment.detail,
+                TypeStep::Body,
+                pango::Weight::Normal,
+                false,
+            )
+    };
+    mark + metrics.text_width(words, step, weight, false) + detail
+}
+
+fn notice_keys_width(snapshot: &StatusSnapshot, metrics: &dyn TextMetrics) -> f64 {
+    let dot_w = metrics.text_width("\u{b7}", TypeStep::Body, pango::Weight::Normal, false)
+        + 2.0 * f64::from(spacing::MD - spacing::XS);
+    snapshot.message_actions.iter().fold(0.0, |acc, action| {
+        let key_w = if action.key.is_empty() {
+            metrics.text_width(&action.label, TypeStep::Body, pango::Weight::Normal, false)
+        } else {
+            metrics.text_width(&action.key, TypeStep::Body, pango::Weight::Medium, true)
+        };
+        acc + dot_w + key_w + 2.0 * f64::from(spacing::XS)
+    })
+}
+
+fn full_notice_width(snapshot: &StatusSnapshot, metrics: &dyn TextMetrics) -> f64 {
+    let shortest = metrics.text_width(
+        &snapshot.message,
+        TypeStep::Body,
+        pango::Weight::Normal,
+        false,
+    ) + notice_keys_width(snapshot, metrics);
+    snapshot.message_actions.iter().fold(shortest, |acc, a| {
+        if a.key.is_empty() {
+            acc
+        } else {
+            acc + f64::from(spacing::XS)
+                + metrics.text_width(&a.label, TypeStep::Body, pango::Weight::Normal, false)
+        }
+    })
+}
+
+pub fn fit_notice(snapshot: &StatusSnapshot, width: f64, metrics: &dyn TextMetrics) -> NoticeFit {
+    if width >= full_notice_width(snapshot, metrics) {
+        return NoticeFit::Labels;
+    }
+    let ellipsis = metrics.text_width("\u{2026}", TypeStep::Body, pango::Weight::Normal, false);
+    if width >= notice_keys_width(snapshot, metrics) + ellipsis {
+        return NoticeFit::Keys;
+    }
+    NoticeFit::Details
+}
+
+fn pending_width(snapshot: &StatusSnapshot, width: f64, metrics: &dyn TextMetrics) -> f64 {
+    if snapshot.pending_keys.is_empty() {
+        0.0
+    } else {
+        metrics
+            .text_width(
+                &snapshot.pending_keys,
+                TypeStep::Body,
+                pango::Weight::Normal,
+                true,
+            )
+            .min(width / 3.0)
+            + f64::from(spacing::MD)
+    }
+}
+
+fn notice_minimum_width(snapshot: &StatusSnapshot, metrics: &dyn TextMetrics) -> f64 {
+    if snapshot.message_actions.is_empty()
+        || snapshot.macro_register.is_some()
+        || snapshot.message.is_empty()
+    {
+        return 0.0;
+    }
+    metrics.text_width(
+        "Actions\u{2026}",
+        TypeStep::Body,
+        pango::Weight::Normal,
+        false,
+    ) + 2.0 * f64::from(spacing::MD)
+}
+
+fn echo_width(
+    snapshot: &StatusSnapshot,
+    width: f64,
+    notice_min: f64,
+    metrics: &dyn TextMetrics,
+) -> f64 {
+    if !snapshot.has_center_status() {
+        return 0.0;
+    }
+    let center = snapshot.center_text();
+    let side = 2.0 * f64::from(spacing::XL);
+    let plain = (metrics.text_width(&center, TypeStep::Body, pango::Weight::Normal, false) + side)
+        .min(width * 0.34);
+    if snapshot.message_actions.is_empty() || snapshot.macro_register.is_some() {
+        return plain;
+    }
+    let full = (full_notice_width(snapshot, metrics) + side).min(width * 0.75);
+    notice_min.max(plain).max(full)
+}
+
+/// Computes the fitted segments, echo lane width, pending keys width, and overflow `More ›` target (`StatusBarView.rowFit`).
+pub fn compute_row_fit<'a>(
+    snapshot: &'a StatusSnapshot,
+    all_segments: &'a [Segment],
+    left_count: usize,
+    width: f64,
+    metrics: &dyn TextMetrics,
+) -> RowFit<'a> {
+    let side_inset = f64::from(spacing::XL);
+    let gap = f64::from(spacing::MD);
+    let pending_w = pending_width(snapshot, width, metrics);
+    let notice_min = notice_minimum_width(snapshot, metrics);
+    let budget = (width - 2.0 * side_inset - pending_w).max(0.0);
+    let essential_budget = (budget - notice_min).max(0.0);
+    let desired_echo = echo_width(snapshot, width, notice_min, metrics);
+    let segment_budget = (budget - desired_echo).max(0.0);
+    let measure = |seg: &Segment, compact: bool| measure_segment(metrics, seg, compact);
+
+    let full = fit_segments(
+        all_segments,
+        left_count,
+        segment_budget,
+        essential_budget,
+        gap,
+        &measure,
+    );
+    let more_w = metrics.text_width(
+        "More \u{203a}",
+        TypeStep::Body,
+        pango::Weight::Normal,
+        false,
+    ) + gap;
+    let pending_raw = metrics.text_width(
+        &snapshot.pending_keys,
+        TypeStep::Body,
+        pango::Weight::Normal,
+        true,
+    );
+    let overflow = full.width(gap, &measure) > essential_budget || pending_raw > width / 3.0;
+
+    let protected: Vec<&Fitted<'a>> = full
+        .left
+        .iter()
+        .take_while(|f| f.segment.kind == "mode" || f.segment.kind == "needs_you")
+        .collect();
+    let protected_w: f64 = protected
+        .iter()
+        .map(|f| measure(f.segment, f.compact))
+        .sum::<f64>()
+        + protected.len().saturating_sub(1) as f64 * gap;
+    let combined = overflow && notice_min > 0.0 && essential_budget - more_w < protected_w;
+
+    let fitted = if overflow {
+        let prefix_budget = ((if combined { budget } else { essential_budget }) - more_w).max(0.0);
+        full.prefix(prefix_budget, gap, &measure)
+    } else {
+        full
+    };
+
+    let available =
+        (budget - fitted.width(gap, &measure) - if overflow { more_w } else { 0.0 }).max(0.0);
+    let echo = if combined {
+        0.0
+    } else {
+        desired_echo.min(available)
+    };
+    let echo_gap =
+        if notice_min > 0.0 && echo < notice_min + 2.0 * f64::from(spacing::XL - spacing::MD) {
+            f64::from(spacing::MD)
+        } else {
+            f64::from(spacing::XL)
+        };
+    let more_target = if combined {
+        snapshot
+            .message_actions
+            .first()
+            .map(|a| format!("inspect_modeline_notice:{}", a.id))
+    } else if overflow {
+        Some("inspect_modeline".to_string())
+    } else {
+        None
+    };
+
+    RowFit {
+        segments: fitted,
+        echo_width: echo,
+        echo_gap,
+        more_target,
+        pending_width: pending_w,
+        notice_minimum_width: notice_min,
+    }
+}
+
+fn role_class(role: ColorRole) -> String {
+    format!("minga-role-{}", role.id())
+}
+
+fn mode_class(mode: u8) -> &'static str {
+    match mode {
+        1 => "minga-mode-insert",
+        2 => "minga-mode-visual",
+        3 | 4 => "minga-mode-command",
+        5 => "minga-mode-search",
+        6 => "minga-mode-replace",
+        _ => "minga-mode-normal",
+    }
+}
+
+/// Resolves the segment's semantic colour role (`state`, known `kind`, or matching slot in `theme`).
+fn resolve_segment_role(segment: &Segment, theme: Option<&Theme>) -> Option<ColorRole> {
+    if let Some(state) = segment.state {
+        return Some(state.token().role);
+    }
+    match segment.kind.as_str() {
+        "needs_you" => return Some(ColorRole::NeedsYou),
+        "change" => return Some(ColorRole::Minga),
+        "errors" | "problem" => return Some(ColorRole::Failure),
+        "warnings" => return Some(ColorRole::Warning),
+        "mcp" if segment.drop == 0 => return Some(ColorRole::Warning),
+        "plan_limit" => {
+            return Some(if segment.is_bold() {
+                ColorRole::Failure
+            } else {
+                ColorRole::Warning
+            });
+        }
+        "parser" => {
+            return Some(if segment.drop == 0 {
+                ColorRole::Failure
+            } else {
+                ColorRole::Warning
+            });
+        }
+        _ => {}
+    }
+    if let Some(theme) = theme {
+        for role in ColorRole::ALL {
+            if theme.color(role.slot()) == Some(segment.fg) {
+                return Some(role);
+            }
+        }
+    }
+    None
+}
+
+/// Builds a 12x12 `DrawingArea` for a `SpineState` mark (`docs/design/marks.md`; `ModelineSegmentView.swift` lines 310-350).
+/// The `orbit` mark rotates 360 deg in 1s unless `style::motion::reduce_motion()` is true.
+fn build_state_mark(state: SpineState) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(MARK_SIZE as i32)
+        .content_height(MARK_SIZE as i32)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    let angle = Rc::new(Cell::new(0.0_f64));
+    let shape = state.token().shape;
+
+    if shape == StateShape::Orbit && !style::motion::reduce_motion() {
+        let angle_tick = Rc::clone(&angle);
+        area.add_tick_callback(move |widget, clock| {
+            if style::motion::reduce_motion() {
+                angle_tick.set(0.0);
+                widget.queue_draw();
+                return glib::ControlFlow::Break;
+            }
+            let us = clock.frame_time();
+            let phase = (us.rem_euclid(1_000_000) as f64) / 1_000_000.0;
+            angle_tick.set(phase * TAU);
+            widget.queue_draw();
+            glib::ControlFlow::Continue
+        });
+    }
+
+    let angle_draw = Rc::clone(&angle);
+    area.set_draw_func(move |widget, cr, width, height| {
+        let rgba = widget.color();
+        let (r, g, b, a) = (
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let cx = f64::from(width) / 2.0;
+        let cy = f64::from(height) / 2.0;
+        let half = STATE_MARK_SIZE / 2.0;
+        match shape {
+            StateShape::Orbit => {
+                cr.set_source_rgba(r, g, b, a);
+                cr.set_line_width(1.5);
+                cr.set_line_cap(cairo::LineCap::Round);
+                let start = -FRAC_PI_2 + angle_draw.get();
+                let end = start + 0.7 * TAU;
+                cr.arc(cx, cy, half - 0.75, start, end);
+                let _ = cr.stroke();
+            }
+            StateShape::HaloDot => {
+                cr.set_source_rgba(r, g, b, a * 0.45);
+                cr.set_line_width(1.0);
+                cr.arc(cx, cy, half - 0.5, 0.0, TAU);
+                let _ = cr.stroke();
+                cr.set_source_rgba(r, g, b, a);
+                cr.arc(cx, cy, half - f64::from(spacing::HAIRLINE), 0.0, TAU);
+                let _ = cr.fill();
+            }
+            StateShape::HollowDot => {
+                cr.set_source_rgba(r, g, b, a);
+                cr.set_line_width(1.5);
+                cr.arc(cx, cy, half - 0.75, 0.0, TAU);
+                let _ = cr.stroke();
+            }
+            StateShape::Diamond => {
+                let side = STATE_MARK_SIZE - 2.0 * f64::from(spacing::PIXEL);
+                let _ = cr.save();
+                cr.translate(cx, cy);
+                cr.rotate(PI / 4.0);
+                cr.rectangle(-side / 2.0, -side / 2.0, side, side);
+                cr.set_source_rgba(r, g, b, a);
+                let _ = cr.fill();
+                let _ = cr.restore();
+            }
+            StateShape::SolidDot => {
+                cr.set_source_rgba(r, g, b, a);
+                cr.arc(cx, cy, half, 0.0, TAU);
+                let _ = cr.fill();
+            }
+        }
+    });
+    area
+}
+
+/// Builds a 12x12 `DrawingArea` for a `SegmentIcon` (or 14x14 for compact review button icons).
+fn build_icon_area(draw_fn: impl Fn(&cairo::Context) + 'static, box_px: i32) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(box_px)
+        .content_height(box_px)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    area.set_draw_func(move |widget, cr, width, height| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
+        draw_fn(cr);
+        let _ = cr.restore();
+    });
+    area
+}
+
+fn draw_segment_icon(cr: &cairo::Context, icon: SegmentIcon) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    match icon {
+        SegmentIcon::File => {
+            cr.set_line_width(1.4);
+            cr.move_to(3.5, 1.5);
+            cr.line_to(9.5, 1.5);
+            cr.line_to(12.5, 4.5);
+            cr.line_to(12.5, 14.5);
+            cr.line_to(3.5, 14.5);
+            cr.close_path();
+            let _ = cr.stroke();
+            cr.move_to(9.5, 1.5);
+            cr.line_to(9.5, 4.5);
+            cr.line_to(12.5, 4.5);
+            let _ = cr.stroke();
+        }
+        SegmentIcon::Minga => {
+            // Primary 4-point star + small secondary star.
+            cr.move_to(7.0, 1.5);
+            cr.curve_to(7.4, 5.2, 8.8, 6.6, 12.5, 7.0);
+            cr.curve_to(8.8, 7.4, 7.4, 8.8, 7.0, 12.5);
+            cr.curve_to(6.6, 8.8, 5.2, 7.4, 1.5, 7.0);
+            cr.curve_to(5.2, 6.6, 6.6, 5.2, 7.0, 1.5);
+            cr.close_path();
+            let _ = cr.fill();
+
+            cr.move_to(12.5, 9.5);
+            cr.curve_to(12.7, 11.2, 13.3, 11.8, 15.0, 12.0);
+            cr.curve_to(13.3, 12.2, 12.7, 12.8, 12.5, 14.5);
+            cr.curve_to(12.3, 12.8, 11.7, 12.2, 10.0, 12.0);
+            cr.curve_to(11.7, 11.8, 12.3, 11.2, 12.5, 9.5);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        SegmentIcon::MingaEdit => {
+            cr.set_line_width(1.4);
+            cr.move_to(10.5, 2.5);
+            cr.line_to(13.5, 5.5);
+            cr.line_to(6.0, 13.0);
+            cr.line_to(3.0, 13.0);
+            cr.line_to(3.0, 10.0);
+            cr.close_path();
+            let _ = cr.stroke();
+            cr.move_to(3.0, 14.5);
+            cr.line_to(13.0, 14.5);
+            let _ = cr.stroke();
+        }
+        SegmentIcon::Branch => {
+            cr.set_line_width(1.4);
+            cr.arc(4.0, 3.5, 2.0, 0.0, TAU);
+            let _ = cr.stroke();
+            cr.arc(4.0, 12.5, 2.0, 0.0, TAU);
+            let _ = cr.stroke();
+            cr.arc(12.0, 5.5, 2.0, 0.0, TAU);
+            let _ = cr.stroke();
+            cr.move_to(4.0, 5.5);
+            cr.line_to(4.0, 10.5);
+            let _ = cr.stroke();
+            cr.move_to(12.0, 7.5);
+            cr.curve_to(12.0, 10.0, 4.0, 9.0, 4.0, 10.5);
+            let _ = cr.stroke();
+        }
+        SegmentIcon::Error => {
+            cr.push_group();
+            cr.arc(8.0, 8.0, 7.0, 0.0, TAU);
+            let _ = cr.fill();
+            cr.set_operator(cairo::Operator::Clear);
+            cr.set_line_width(1.7);
+            cr.move_to(5.5, 5.5);
+            cr.line_to(10.5, 10.5);
+            let _ = cr.stroke();
+            cr.move_to(10.5, 5.5);
+            cr.line_to(5.5, 10.5);
+            let _ = cr.stroke();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
+        }
+        SegmentIcon::Warning => {
+            cr.push_group();
+            cr.move_to(8.0, 1.4);
+            cr.line_to(15.2, 14.4);
+            cr.line_to(0.8, 14.4);
+            cr.close_path();
+            let _ = cr.fill();
+            cr.set_operator(cairo::Operator::Clear);
+            cr.set_line_width(1.7);
+            cr.move_to(8.0, 6.0);
+            cr.line_to(8.0, 9.8);
+            let _ = cr.stroke();
+            cr.arc(8.0, 12.2, 0.9, 0.0, TAU);
+            let _ = cr.fill();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
+        }
+        SegmentIcon::Problem => {
+            cr.push_group();
+            let pts = [
+                (5.2, 1.5),
+                (10.8, 1.5),
+                (14.5, 5.2),
+                (14.5, 10.8),
+                (10.8, 14.5),
+                (5.2, 14.5),
+                (1.5, 10.8),
+                (1.5, 5.2),
+            ];
+            cr.move_to(pts[0].0, pts[0].1);
+            for p in &pts[1..] {
+                cr.line_to(p.0, p.1);
+            }
+            cr.close_path();
+            let _ = cr.fill();
+            cr.set_operator(cairo::Operator::Clear);
+            cr.set_line_width(1.7);
+            cr.move_to(8.0, 4.8);
+            cr.line_to(8.0, 9.0);
+            let _ = cr.stroke();
+            cr.arc(8.0, 11.4, 0.9, 0.0, TAU);
+            let _ = cr.fill();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
+        }
+        SegmentIcon::Filetype => {
+            cr.set_line_width(1.4);
+            cr.move_to(5.0, 4.5);
+            cr.line_to(1.8, 8.0);
+            cr.line_to(5.0, 11.5);
+            let _ = cr.stroke();
+            cr.move_to(11.0, 4.5);
+            cr.line_to(14.2, 8.0);
+            cr.line_to(11.0, 11.5);
+            let _ = cr.stroke();
+            cr.move_to(9.2, 3.2);
+            cr.line_to(6.8, 12.8);
+            let _ = cr.stroke();
+        }
+        SegmentIcon::Mcp => {
+            cr.set_line_width(1.4);
+            cr.move_to(5.5, 1.5);
+            cr.line_to(5.5, 5.0);
+            let _ = cr.stroke();
+            cr.move_to(10.5, 1.5);
+            cr.line_to(10.5, 5.0);
+            let _ = cr.stroke();
+            cr.move_to(3.5, 5.0);
+            cr.line_to(12.5, 5.0);
+            cr.line_to(12.5, 7.0);
+            cr.arc(8.0, 7.0, 4.5, 0.0, PI);
+            cr.close_path();
+            let _ = cr.stroke();
+            cr.move_to(8.0, 11.5);
+            cr.line_to(8.0, 14.5);
+            let _ = cr.stroke();
+        }
+        SegmentIcon::BackgroundAgents => {
+            cr.set_line_width(1.4);
+            cr.rectangle(5.0, 5.0, 9.0, 9.0);
+            let _ = cr.stroke();
+            cr.move_to(2.0, 10.5);
+            cr.line_to(2.0, 2.0);
+            cr.line_to(10.5, 2.0);
+            let _ = cr.stroke();
+        }
+        SegmentIcon::PlanLimit => {
+            cr.set_line_width(1.4);
+            cr.arc(8.0, 9.0, 6.2, PI * 0.82, PI * 2.18);
+            let _ = cr.stroke();
+            cr.move_to(8.0, 9.0);
+            cr.line_to(12.0, 5.4);
+            let _ = cr.stroke();
+            cr.arc(8.0, 9.0, 1.3, 0.0, TAU);
+            let _ = cr.fill();
+        }
+        SegmentIcon::Scroll => {
+            cr.set_line_width(1.4);
+            cr.move_to(8.0, 2.0);
+            cr.line_to(8.0, 14.0);
+            let _ = cr.stroke();
+            cr.move_to(5.0, 5.0);
+            cr.line_to(8.0, 2.0);
+            cr.line_to(11.0, 5.0);
+            let _ = cr.stroke();
+            cr.move_to(5.0, 11.0);
+            cr.line_to(8.0, 14.0);
+            cr.line_to(11.0, 11.0);
+            let _ = cr.stroke();
+        }
+        SegmentIcon::Indent => {
+            cr.set_line_width(1.4);
+            cr.move_to(2.0, 3.0);
+            cr.line_to(14.0, 3.0);
+            let _ = cr.stroke();
+            cr.move_to(7.5, 6.5);
+            cr.line_to(14.0, 6.5);
+            let _ = cr.stroke();
+            cr.move_to(7.5, 9.5);
+            cr.line_to(14.0, 9.5);
+            let _ = cr.stroke();
+            cr.move_to(2.0, 13.0);
+            cr.line_to(14.0, 13.0);
+            let _ = cr.stroke();
+            cr.move_to(2.0, 5.5);
+            cr.line_to(5.0, 8.0);
+            cr.line_to(2.0, 10.5);
+            let _ = cr.stroke();
+        }
+        SegmentIcon::MergeConflict => {
+            cr.set_line_width(1.4);
+            cr.move_to(4.0, 14.0);
+            cr.line_to(4.0, 3.0);
+            let _ = cr.stroke();
+            cr.move_to(2.0, 5.0);
+            cr.line_to(4.0, 3.0);
+            cr.line_to(6.0, 5.0);
+            let _ = cr.stroke();
+            cr.move_to(12.0, 14.0);
+            cr.curve_to(12.0, 9.5, 4.0, 9.5, 4.0, 6.5);
+            let _ = cr.stroke();
+        }
+        SegmentIcon::Results => {
+            cr.set_line_width(1.4);
+            for y in [4.0, 8.0, 12.0] {
+                cr.arc(2.8, y, 0.9, 0.0, TAU);
+                let _ = cr.fill();
+                cr.move_to(5.8, y);
+                cr.line_to(14.0, y);
+                let _ = cr.stroke();
+            }
+        }
+    }
+}
+
+fn draw_review_icon(cr: &cairo::Context, icon: ReviewIcon) {
+    cr.set_line_width(1.4);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    match icon {
+        ReviewIcon::Back => {
+            cr.move_to(6.5, 3.5);
+            cr.line_to(3.0, 6.5);
+            cr.line_to(6.5, 9.5);
+            let _ = cr.stroke();
+            cr.move_to(3.5, 6.5);
+            cr.line_to(9.5, 6.5);
+            cr.arc(9.5, 9.75, 3.25, -FRAC_PI_2, FRAC_PI_2);
+            cr.line_to(5.5, 13.0);
+            let _ = cr.stroke();
+        }
+        ReviewIcon::Refresh => {
+            cr.arc(8.0, 8.0, 5.2, -0.35, 1.75 * PI);
+            let _ = cr.stroke();
+            cr.move_to(10.5, 2.5);
+            cr.line_to(13.5, 5.0);
+            cr.line_to(10.5, 7.0);
+            let _ = cr.stroke();
+        }
+        ReviewIcon::Help => {
+            cr.arc(8.0, 8.0, 6.2, 0.0, TAU);
+            let _ = cr.stroke();
+            cr.move_to(6.1, 6.2);
+            cr.curve_to(6.1, 4.6, 9.9, 4.6, 9.9, 6.4);
+            cr.curve_to(9.9, 7.8, 8.0, 8.0, 8.0, 9.4);
+            let _ = cr.stroke();
+            cr.arc(8.0, 11.7, 0.8, 0.0, TAU);
+            let _ = cr.fill();
+        }
+    }
+}
+
+struct ModelineInner {
+    root: gtk::Overlay,
+    sizer: gtk::DrawingArea,
+    row_box: gtk::Box,
+    sink: IntentSink,
+    snapshot: RefCell<Option<StatusSnapshot>>,
+    theme: RefCell<Option<Theme>>,
+    last_width: Cell<i32>,
+    refit_pending: Cell<bool>,
+    last_needs_you: RefCell<Option<String>>,
+    reduce_motion_handler: RefCell<Option<glib::SignalHandlerId>>,
+}
+
+impl Drop for ModelineInner {
+    fn drop(&mut self) {
+        if let Some(handler) = self.reduce_motion_handler.borrow_mut().take()
+            && let Some(settings) = gtk::Settings::default()
+        {
+            settings.disconnect(handler);
+        }
+    }
+}
+
+impl ModelineInner {
+    fn current_width(&self) -> f64 {
+        let root_w = self.root.width();
+        if root_w > 0 {
+            return f64::from(root_w);
+        }
+        let sizer_w = self.sizer.width();
+        if sizer_w > 0 {
+            return f64::from(sizer_w) + 2.0 * f64::from(spacing::XL);
+        }
+        INITIAL_WIDTH
+    }
+
+    fn clear_row(&self) {
+        while let Some(child) = self.row_box.first_child() {
+            self.row_box.remove(&child);
+        }
+    }
+
+    fn rebuild(&self) {
+        self.clear_row();
+        let snapshot_ref = self.snapshot.borrow();
+        let Some(snapshot) = snapshot_ref.as_ref() else {
+            self.build_connecting_state();
+            return;
+        };
+        let width = self.current_width();
+        if let Some(review) = &snapshot.review {
+            self.build_review_row(review, width);
+            return;
+        }
+        let theme_ref = self.theme.borrow();
+        let theme = theme_ref.as_ref();
+        self.build_modeline_row(snapshot, theme, width);
+    }
+
+    fn build_connecting_state(&self) {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, spacing::SM as i32);
+        row.set_valign(gtk::Align::Center);
+        let mark = build_state_mark(SpineState::Waiting);
+        mark.add_css_class(&role_class(ColorRole::Waiting));
+        let label = gtk::Label::builder()
+            .label("Connecting to the editor core\u{2026}")
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-modeline-body", "minga-muted"])
+            .build();
+        row.append(&mark);
+        row.append(&label);
+        row.update_property(&[gtk::accessible::Property::Label(
+            "Connecting to the editor core",
+        )]);
+        self.row_box.append(&row);
+    }
+
+    fn build_modeline_row(&self, snapshot: &StatusSnapshot, theme: Option<&Theme>, width: f64) {
+        let mut all_segments =
+            Vec::with_capacity(snapshot.left_segments.len() + snapshot.right_segments.len());
+        all_segments.extend(snapshot.left_segments.iter().cloned());
+        all_segments.extend(snapshot.right_segments.iter().cloned());
+        let left_count = snapshot.left_segments.len();
+
+        let metrics = PangoMetrics::new(self.row_box.pango_context());
+        let fit = compute_row_fit(snapshot, &all_segments, left_count, width, &metrics);
+
+        let left_cluster = self.build_cluster(&fit.segments.left, snapshot.mode, theme);
+        self.row_box.append(&left_cluster);
+
+        if fit.echo_width > 2.0 * fit.echo_gap {
+            let echo_inner = (fit.echo_width - 2.0 * fit.echo_gap).floor().max(0.0) as i32;
+            let echo_gap = fit.echo_gap.round() as i32;
+            let center = self.build_center_status(snapshot, f64::from(echo_inner), &metrics);
+            let frame = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::External)
+                .vscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_width(true)
+                .max_content_width(echo_inner)
+                .min_content_width(0)
+                .valign(gtk::Align::Center)
+                .halign(gtk::Align::Start)
+                .margin_start(echo_gap)
+                .margin_end(echo_gap)
+                .child(&center)
+                .build();
+            self.row_box.append(&frame);
+        }
+
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        self.row_box.append(&spacer);
+
+        if !snapshot.pending_keys.is_empty() {
+            let pending = gtk::Label::builder()
+                .label(&snapshot.pending_keys)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-modeline-pending"])
+                .build();
+            let pending_w = (fit.pending_width - f64::from(spacing::MD))
+                .max(0.0)
+                .floor() as i32;
+            pending.set_width_request(pending_w);
+            pending.set_margin_end(spacing::MD as i32);
+            pending.set_tooltip_text(Some(&format!("Pending keys: {}", snapshot.pending_keys)));
+            pending.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Pending keys {}",
+                snapshot.pending_keys
+            ))]);
+            self.row_box.append(&pending);
+        }
+
+        let right_cluster = self.build_cluster(&fit.segments.right, snapshot.mode, theme);
+        self.row_box.append(&right_cluster);
+
+        if let Some(target) = fit.more_target {
+            let title = if target == "inspect_modeline" {
+                "Inspect modeline"
+            } else {
+                "Inspect modeline and notice"
+            };
+            let label = gtk::Label::builder()
+                .label("More \u{203a}")
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-modeline-body", "minga-modeline-fg"])
+                .build();
+            let button = self.make_command_button(&target, label.upcast(), false);
+            button.set_margin_start(spacing::MD as i32);
+            let tooltip = if target == "inspect_modeline" && !snapshot.inspection_key.is_empty() {
+                format!("{title} \u{b7} {}", snapshot.inspection_key)
+            } else {
+                title.to_string()
+            };
+            button.set_tooltip_text(Some(&tooltip));
+            button.update_property(&[gtk::accessible::Property::Label(title)]);
+            if target == "inspect_modeline" && !snapshot.inspection_key.is_empty() {
+                button.update_property(&[gtk::accessible::Property::Description(&format!(
+                    "Press {}",
+                    snapshot.inspection_key
+                ))]);
+            }
+            self.row_box.append(&button);
+        }
+    }
+
+    fn build_cluster(&self, fitted: &[Fitted<'_>], mode: u8, theme: Option<&Theme>) -> gtk::Box {
+        let cluster = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
+        cluster.set_valign(gtk::Align::Fill);
+        for item in fitted {
+            cluster.append(&self.build_segment_widget(item.segment, item.compact, mode, theme));
+        }
+        cluster
+    }
+
+    fn build_segment_widget(
+        &self,
+        segment: &Segment,
+        compact: bool,
+        mode: u8,
+        theme: Option<&Theme>,
+    ) -> gtk::Widget {
+        let inner: gtk::Widget = if segment.kind == "mode" {
+            let pill = gtk::Label::builder()
+                .label(&segment.text)
+                .single_line_mode(true)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-mode-pill", mode_class(mode)])
+                .build();
+            pill.upcast()
+        } else {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, spacing::SM as i32);
+            row.set_valign(gtk::Align::Center);
+            let seg_role = resolve_segment_role(segment, theme);
+            let fg_class = seg_role.map_or_else(|| "minga-modeline-fg".to_string(), role_class);
+
+            if let Some(state) = segment.state {
+                let mark = build_state_mark(state);
+                mark.add_css_class(&role_class(state.token().role));
+                row.append(&mark);
+            } else if let Some(icon) = SegmentIcon::from_name(&segment.icon) {
+                let icon_area =
+                    build_icon_area(move |cr| draw_segment_icon(cr, icon), MARK_SIZE as i32);
+                match icon_color_kind(icon) {
+                    IconColorKind::Role(role) => icon_area.add_css_class(&role_class(role)),
+                    IconColorKind::InheritSegment => icon_area.add_css_class(&fg_class),
+                }
+                row.append(&icon_area);
+            }
+
+            let words = segment.words(compact);
+            if !words.is_empty() {
+                let word_label = gtk::Label::builder()
+                    .label(words)
+                    .single_line_mode(true)
+                    .valign(gtk::Align::Center)
+                    .build();
+                if segment.is_primary() {
+                    word_label.add_css_class("minga-modeline-primary");
+                } else {
+                    word_label.add_css_class("minga-modeline-body");
+                    if segment.is_bold() {
+                        word_label.add_css_class("minga-semibold");
+                    }
+                }
+                if segment.is_underline() {
+                    word_label.add_css_class("minga-underline");
+                }
+                if segment.is_italic() {
+                    word_label.add_css_class("minga-italic");
+                }
+                word_label.add_css_class(&fg_class);
+                row.append(&word_label);
+            }
+
+            if !compact && !segment.detail.is_empty() {
+                let detail_label = gtk::Label::builder()
+                    .label(&segment.detail)
+                    .single_line_mode(true)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["minga-modeline-body", "minga-muted"])
+                    .build();
+                row.append(&detail_label);
+            }
+            row.upcast()
+        };
+
+        let widget: gtk::Widget = if segment.command.is_empty() {
+            inner
+        } else {
+            self.make_command_button(&segment.command, inner, segment.kind == "mode")
+        };
+
+        let tooltip = segment.tooltip();
+        if !tooltip.is_empty() {
+            widget.set_tooltip_text(Some(&tooltip));
+        }
+        let acc_label = segment.accessibility_label();
+        if !acc_label.is_empty() {
+            widget.update_property(&[gtk::accessible::Property::Label(acc_label)]);
+        }
+        if let Some(hint) = segment.accessibility_hint() {
+            widget.update_property(&[gtk::accessible::Property::Description(&hint)]);
+        }
+        widget
+    }
+
+    fn make_command_button(
+        &self,
+        command: &str,
+        child: gtk::Widget,
+        is_mode_pill: bool,
+    ) -> gtk::Widget {
+        let button = gtk::Button::new();
+        button.add_css_class("minga-modeline-btn");
+        if is_mode_pill {
+            button.add_css_class("minga-mode-pill-btn");
+        }
+        button.set_focus_on_click(false);
+        button.set_can_focus(false);
+        button.set_cursor_from_name(Some("pointer"));
+        button.set_child(Some(&child));
+        let sink = self.sink.clone();
+        let command_bytes = command.as_bytes().to_vec();
+        button.connect_clicked(move |_| {
+            sink.action(GuiAction::ExecuteCommand {
+                name: command_bytes.clone(),
+            });
+        });
+        button.upcast()
+    }
+
+    fn build_center_status(
+        &self,
+        snapshot: &StatusSnapshot,
+        width: f64,
+        metrics: &dyn TextMetrics,
+    ) -> gtk::Box {
+        let box_row = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
+        box_row.set_valign(gtk::Align::Center);
+        if let Some(reg) = snapshot.macro_register {
+            let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            dot.add_css_class("minga-recording-dot");
+            dot.set_valign(gtk::Align::Center);
+            let text = gtk::Label::builder()
+                .label(format!("recording @{reg}"))
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-modeline-body", "minga-modeline-echo"])
+                .build();
+            box_row.append(&dot);
+            box_row.append(&text);
+            return box_row;
+        }
+
+        if snapshot.message.is_empty() {
+            return box_row;
+        }
+
+        let has_actions = !snapshot.message_actions.is_empty();
+        let message_label = gtk::Label::builder()
+            .label(&snapshot.message)
+            .single_line_mode(true)
+            .ellipsize(if has_actions {
+                pango::EllipsizeMode::Middle
+            } else {
+                pango::EllipsizeMode::End
+            })
+            .valign(gtk::Align::Center)
+            .css_classes([
+                "minga-modeline-body",
+                if has_actions {
+                    "minga-modeline-fg"
+                } else {
+                    "minga-modeline-echo"
+                },
+            ])
+            .build();
+
+        if let Some(first) = snapshot.message_actions.first() {
+            let details_cmd = format!("notice_details:{}", first.id);
+            let fit = fit_notice(snapshot, width, metrics);
+            match fit {
+                NoticeFit::Labels | NoticeFit::Keys => {
+                    let msg_btn =
+                        self.make_command_button(&details_cmd, message_label.upcast(), false);
+                    msg_btn.set_tooltip_text(Some(&format!(
+                        "Inspect notice and next steps: {}",
+                        snapshot.message
+                    )));
+                    msg_btn.update_property(&[
+                        gtk::accessible::Property::Label(&snapshot.message),
+                        gtk::accessible::Property::Description("Inspect notice and next steps"),
+                    ]);
+                    box_row.append(&msg_btn);
+                    self.append_notice_actions(
+                        &box_row,
+                        &snapshot.message_actions,
+                        fit == NoticeFit::Labels,
+                    );
+                }
+                NoticeFit::Details => {
+                    let inner = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
+                    inner.set_valign(gtk::Align::Center);
+                    let min_msg = metrics.text_width(
+                        "Actions\u{2026}",
+                        TypeStep::Body,
+                        pango::Weight::Normal,
+                        false,
+                    ) + f64::from(spacing::XS)
+                        + metrics.text_width(
+                            "\u{2026}",
+                            TypeStep::Body,
+                            pango::Weight::Normal,
+                            false,
+                        );
+                    if width >= min_msg {
+                        inner.append(&message_label);
+                    }
+                    let actions_lbl = gtk::Label::builder()
+                        .label("Actions\u{2026}")
+                        .single_line_mode(true)
+                        .valign(gtk::Align::Center)
+                        .css_classes(["minga-modeline-body"])
+                        .build();
+                    actions_lbl.add_css_class(&role_class(ColorRole::Focus));
+                    inner.append(&actions_lbl);
+                    let btn = self.make_command_button(&details_cmd, inner.upcast(), false);
+                    btn.set_tooltip_text(Some(&format!(
+                        "Inspect notice and next steps: {}",
+                        snapshot.message
+                    )));
+                    btn.update_property(&[gtk::accessible::Property::Label(&format!(
+                        "Inspect notice and next steps: {}",
+                        snapshot.message
+                    ))]);
+                    box_row.append(&btn);
+                }
+            }
+        } else {
+            box_row.append(&message_label);
+        }
+        box_row
+    }
+
+    fn append_notice_actions(
+        &self,
+        container: &gtk::Box,
+        actions: &[MessageAction],
+        show_words: bool,
+    ) {
+        let dot_margin = (spacing::MD - spacing::XS) as i32;
+        for action in actions {
+            let dot = gtk::Label::builder()
+                .label("\u{b7}")
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-modeline-body", "minga-muted"])
+                .build();
+            dot.set_margin_start(dot_margin);
+            dot.set_margin_end(dot_margin);
+            container.append(&dot);
+
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
+            content.set_valign(gtk::Align::Center);
+            if !action.key.is_empty() {
+                let key_lbl = gtk::Label::builder()
+                    .label(&action.key)
+                    .single_line_mode(true)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["minga-modeline-action-key"])
+                    .build();
+                content.append(&key_lbl);
+            }
+            if show_words || action.key.is_empty() {
+                let word_lbl = gtk::Label::builder()
+                    .label(&action.label)
+                    .single_line_mode(true)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["minga-modeline-body", "minga-modeline-fg"])
+                    .build();
+                content.append(&word_lbl);
+            }
+
+            let btn = self.make_command_button(&action.id, content.upcast(), false);
+            let tooltip = if action.key.is_empty() {
+                action.label.clone()
+            } else {
+                format!("{} \u{b7} {}", action.label, action.key)
+            };
+            let acc_label = if action.key.is_empty() {
+                action.label.clone()
+            } else {
+                format!("{}, {}", action.label, action.key)
+            };
+            btn.set_tooltip_text(Some(&tooltip));
+            btn.update_property(&[gtk::accessible::Property::Label(&acc_label)]);
+            container.append(&btn);
+        }
+    }
+
+    fn build_review_row(&self, review: &ReviewSnapshot, width: f64) {
+        let compact = width
+            < if review.conflict_index.is_some() {
+                520.0
+            } else {
+                420.0
+            };
+        let tight = width < 240.0;
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
+        row.set_valign(gtk::Align::Center);
+        if review.conflict_index.is_some() {
+            row.set_margin_start(spacing::MD as i32);
+        }
+
+        if let Some(index) = review.conflict_index {
+            let text = match (tight, review.stale) {
+                (true, true) => format!("S{index}"),
+                (true, false) => format!("C{index}"),
+                (false, true) => format!("Stale conflict {index}"),
+                (false, false) => format!("Conflict {index}"),
+            };
+            let acc = if review.stale {
+                format!("Stale conflict {index}")
+            } else {
+                format!("Conflict {index} selected")
+            };
+            let lbl = gtk::Label::builder()
+                .label(&text)
+                .single_line_mode(true)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-modeline-body", "minga-modeline-fg"])
+                .build();
+            lbl.update_property(&[gtk::accessible::Property::Label(&acc)]);
+            row.append(&lbl);
+        } else {
+            let text = match (compact, review.stale) {
+                (true, true) => "RO \u{b7} Stale",
+                (true, false) => "RO \u{b7} Current",
+                (false, true) => "Read-only \u{b7} Stale",
+                (false, false) => "Read-only \u{b7} Current",
+            };
+            let acc = if review.stale {
+                "Read-only Review, stale"
+            } else {
+                "Read-only Review, current"
+            };
+            let lbl = gtk::Label::builder()
+                .label(text)
+                .single_line_mode(true)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-modeline-body", "minga-modeline-fg"])
+                .build();
+            lbl.update_property(&[gtk::accessible::Property::Label(acc)]);
+            row.append(&lbl);
+        }
+
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        buttons.set_valign(gtk::Align::Center);
+
+        if review.conflict_index.is_some() {
+            let keep_title = if compact {
+                "Keep mine".to_string()
+            } else {
+                with_key("Keep mine", &review.keep_mine_key)
+            };
+            let keep_acc = with_key("Keep my version", &review.keep_mine_key);
+            let keep_btn = self.make_review_button(
+                &keep_title,
+                None,
+                &keep_acc,
+                Some(&review.keep_mine_key),
+                compact,
+                tight,
+                !review.stale,
+                {
+                    let sink = self.sink.clone();
+                    let generation = review.generation;
+                    let item_id = review.item_id.clone();
+                    move || {
+                        sink.action(GuiAction::SemanticItemActivate {
+                            activation: SemanticActivation::ReviewKeepMine,
+                            generation,
+                            item_id: item_id.clone(),
+                        });
+                    }
+                },
+            );
+            buttons.append(&keep_btn);
+
+            let agent_title = if compact {
+                "Use Agent".to_string()
+            } else {
+                with_key("Use Agent version", &review.use_agent_key)
+            };
+            let agent_acc = with_key("Use Agent version", &review.use_agent_key);
+            let agent_btn = self.make_review_button(
+                &agent_title,
+                None,
+                &agent_acc,
+                Some(&review.use_agent_key),
+                compact,
+                tight,
+                !review.stale,
+                {
+                    let sink = self.sink.clone();
+                    let generation = review.generation;
+                    let item_id = review.item_id.clone();
+                    move || {
+                        sink.action(GuiAction::SemanticItemActivate {
+                            activation: SemanticActivation::ReviewUseAgentVersion,
+                            generation,
+                            item_id: item_id.clone(),
+                        });
+                    }
+                },
+            );
+            buttons.append(&agent_btn);
+        }
+
+        let back_btn = self.make_review_button(
+            "Back to chat",
+            Some(ReviewIcon::Back),
+            "Back to chat",
+            None,
+            compact,
+            tight,
+            true,
+            {
+                let sink = self.sink.clone();
+                let generation = review.generation;
+                let item_id = review.item_id.clone();
+                move || {
+                    sink.action(GuiAction::SemanticItemActivate {
+                        activation: SemanticActivation::ReviewBackToChat,
+                        generation,
+                        item_id: item_id.clone(),
+                    });
+                }
+            },
+        );
+        buttons.append(&back_btn);
+
+        let latest_acc = format!("Review latest changes in {}", review.path);
+        let latest_btn = self.make_review_button(
+            "Review latest",
+            Some(ReviewIcon::Refresh),
+            &latest_acc,
+            None,
+            compact,
+            tight,
+            review.stale,
+            {
+                let sink = self.sink.clone();
+                let generation = review.generation;
+                let item_id = review.item_id.clone();
+                move || {
+                    sink.action(GuiAction::SemanticItemActivate {
+                        activation: SemanticActivation::ReviewReviewFile,
+                        generation,
+                        item_id: item_id.clone(),
+                    });
+                }
+            },
+        );
+        buttons.append(&latest_btn);
+
+        let help_btn = self.make_review_button(
+            "Help",
+            Some(ReviewIcon::Help),
+            "Agent help",
+            None,
+            compact,
+            tight,
+            true,
+            {
+                let sink = self.sink.clone();
+                move || {
+                    sink.action(GuiAction::ExecuteCommand {
+                        name: b"agent_toggle_help".to_vec(),
+                    });
+                }
+            },
+        );
+        buttons.append(&help_btn);
+
+        row.append(&buttons);
+
+        if width >= 560.0 && !review.path.is_empty() {
+            let path_lbl = gtk::Label::builder()
+                .label(&review.path)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::Middle)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-modeline-body", "minga-muted"])
+                .build();
+            row.append(&path_lbl);
+        }
+
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        row.append(&spacer);
+
+        self.row_box.append(&row);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_review_button(
+        &self,
+        title: &str,
+        icon: Option<ReviewIcon>,
+        accessibility: &str,
+        key: Option<&str>,
+        compact: bool,
+        tight: bool,
+        enabled: bool,
+        on_click: impl Fn() + 'static,
+    ) -> gtk::Button {
+        let button = gtk::Button::new();
+        button.add_css_class("minga-review-btn");
+        button.set_focus_on_click(false);
+        button.set_can_focus(false);
+        button.set_sensitive(enabled);
+        if enabled {
+            button.set_cursor_from_name(Some("pointer"));
+        }
+
+        if tight
+            && let Some(k) = key
+            && k.chars().count() == 1
+        {
+            button.add_css_class("minga-review-icon");
+            button.set_size_request(REVIEW_ICON_BUTTON_SIZE, REVIEW_ICON_BUTTON_SIZE);
+            let lbl = gtk::Label::builder()
+                .label(k)
+                .single_line_mode(true)
+                .valign(gtk::Align::Center)
+                .build();
+            button.set_child(Some(&lbl));
+        } else if compact && let Some(icon) = icon {
+            button.add_css_class("minga-review-icon");
+            button.set_size_request(REVIEW_ICON_BUTTON_SIZE, REVIEW_ICON_BUTTON_SIZE);
+            let area = build_icon_area(move |cr| draw_review_icon(cr, icon), 14);
+            button.set_child(Some(&area));
+        } else {
+            if compact {
+                button.add_css_class("minga-review-compact");
+            }
+            let lbl = gtk::Label::builder()
+                .label(title)
+                .single_line_mode(true)
+                .valign(gtk::Align::Center)
+                .build();
+            button.set_child(Some(&lbl));
+        }
+
+        button.set_tooltip_text(Some(accessibility));
+        button.update_property(&[gtk::accessible::Property::Label(accessibility)]);
+        button.connect_clicked(move |_| on_click());
+        button
+    }
+}
+
+fn with_key(title: &str, key: &str) -> String {
+    if key.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title} ({key})")
+    }
+}
 
 pub struct Modeline {
-    fallback: Fallback,
+    inner: Rc<ModelineInner>,
 }
 
 impl Modeline {
     pub fn new(sink: IntentSink) -> Modeline {
-        let _ = sink;
-        Modeline {
-            fallback: Fallback::bar(SurfaceKind::Modeline),
-        }
+        let root = gtk::Overlay::builder()
+            .hexpand(true)
+            .vexpand(false)
+            .valign(gtk::Align::End)
+            .css_classes(["minga-modeline"])
+            .build();
+        let sizer = gtk::DrawingArea::builder()
+            .hexpand(true)
+            .vexpand(false)
+            .width_request(0)
+            .height_request(spacing::SECTION as i32)
+            .can_target(false)
+            .build();
+        let row_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .hexpand(true)
+            .vexpand(true)
+            .valign(gtk::Align::Fill)
+            .overflow(gtk::Overflow::Hidden)
+            .build();
+        root.set_child(Some(&sizer));
+        root.add_overlay(&row_box);
+
+        let inner = Rc::new(ModelineInner {
+            root,
+            sizer,
+            row_box,
+            sink,
+            snapshot: RefCell::new(None),
+            theme: RefCell::new(None),
+            last_width: Cell::new(0),
+            refit_pending: Cell::new(false),
+            last_needs_you: RefCell::new(None),
+            reduce_motion_handler: RefCell::new(None),
+        });
+
+        let weak = Rc::downgrade(&inner);
+        inner.sizer.connect_resize(move |_, _, _| {
+            let Some(inner) = weak.upgrade() else { return };
+            let w = inner.current_width().round() as i32;
+            if w != inner.last_width.get() && !inner.refit_pending.get() {
+                inner.refit_pending.set(true);
+                let weak_idle = Rc::downgrade(&inner);
+                glib::idle_add_local_once(move || {
+                    if let Some(inner) = weak_idle.upgrade() {
+                        inner.refit_pending.set(false);
+                        inner.last_width.set(inner.current_width().round() as i32);
+                        inner.rebuild();
+                    }
+                });
+            }
+        });
+
+        let weak_motion = Rc::downgrade(&inner);
+        let handler = style::watch_reduce_motion(move |_| {
+            if let Some(inner) = weak_motion.upgrade() {
+                inner.rebuild();
+            }
+        });
+        *inner.reduce_motion_handler.borrow_mut() = handler;
+
+        inner.rebuild();
+        Modeline { inner }
     }
 }
 
@@ -26,10 +2031,445 @@ impl Surface for Modeline {
     }
 
     fn widget(&self) -> gtk::Widget {
-        self.fallback.widget()
+        self.inner.root.clone().upcast()
     }
 
     fn present(&self, model: Presented<'_>) {
-        let _ = model;
+        let next_snapshot = model.chrome.status_bar().map(StatusSnapshot::from_wire);
+        let next_theme = model.committed.theme();
+
+        let prev_needs_you = self.inner.last_needs_you.borrow().clone();
+        let cur_needs_you = next_snapshot
+            .as_ref()
+            .and_then(|s| s.needs_you_label())
+            .map(ToOwned::to_owned);
+        if let Some(announcement) =
+            needs_you_announcement(prev_needs_you.as_deref(), cur_needs_you.as_deref())
+        {
+            self.inner
+                .root
+                .announce(&announcement, gtk::AccessibleAnnouncementPriority::Medium);
+        }
+        *self.inner.last_needs_you.borrow_mut() = cur_needs_you;
+
+        let snapshot_changed = *self.inner.snapshot.borrow() != next_snapshot;
+        let theme_changed = self.inner.theme.borrow().as_ref() != Some(next_theme);
+        if !snapshot_changed && !theme_changed {
+            return;
+        }
+
+        *self.inner.snapshot.borrow_mut() = next_snapshot;
+        *self.inner.theme.borrow_mut() = Some(next_theme.clone());
+        self.inner
+            .last_width
+            .set(self.inner.current_width().round() as i32);
+        self.inner.rebuild();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use minga_model::{FrameEnd, Model, Status};
+    use minga_reference::bugs::text_window;
+    use minga_reference::build::theme;
+    use minga_reference::frame::Frame as ReferenceFrame;
+    use minga_reference::generate::full_window;
+    use minga_reference::state::StoreMode;
+    use minga_wire::Command;
+    use minga_wire::generated::messages::{
+        EmptyListAction, GuiSearchState, GuiStatusBarIdentity, GuiStatusBarMessage,
+        GuiStatusBarPendingKeys, GuiStatusBarRecording, GuiStatusBarReview,
+    };
+    use minga_wire::hand::gui_status_bar::{
+        Modeline as WireModeline, ModelineSegment as WireSegment, ReviewConflict,
+        ReviewConflictKeys,
+    };
+
+    use crate::shell::chrome::Chrome;
+
+    struct FixedMetrics;
+
+    impl TextMetrics for FixedMetrics {
+        fn text_width(
+            &self,
+            text: &str,
+            step: TypeStep,
+            _weight: pango::Weight,
+            _mono: bool,
+        ) -> f64 {
+            let char_w = if step == TypeStep::Emphasis { 8.0 } else { 7.0 };
+            text.chars().count() as f64 * char_w
+        }
+    }
+
+    fn seg(kind: &str, text: &str) -> Segment {
+        Segment {
+            kind: kind.to_string(),
+            fg: 0,
+            bg: 0,
+            attrs: 0,
+            text: text.to_string(),
+            command: String::new(),
+            drop: 0,
+            state: None,
+            compact: None,
+            key: String::new(),
+            label: String::new(),
+            icon: String::new(),
+            detail: String::new(),
+        }
+    }
+
+    #[test]
+    fn drop_ranks_collapse_compact_and_drop_non_compact_in_order() {
+        let mut minga = seg("minga", "Minga here 2/3");
+        minga.drop = 5;
+        minga.state = Some(SpineState::Working);
+        minga.compact = Some("2/3".to_string());
+
+        let mut git = seg("git", "main");
+        git.drop = 4;
+        git.icon = "branch".to_string();
+
+        let mut filetype = seg("filetype", "Elixir");
+        filetype.drop = 2;
+        filetype.icon = "filetype".to_string();
+
+        let mut position = seg("position", "Ln 240, Col 31");
+        position.drop = 3;
+
+        let all = vec![
+            seg("mode", "NORMAL"),
+            seg("filename", "chrome_state.ex"),
+            git,
+            minga,
+            filetype,
+            position,
+        ];
+        let metrics = FixedMetrics;
+        let measure = |s: &Segment, c: bool| measure_segment(&metrics, s, c);
+
+        // Wide enough for all 6 segments.
+        let wide = fit_segments(&all, 4, 800.0, 800.0, 8.0, &measure);
+        assert_eq!(
+            wide.kinds(),
+            ["mode", "filename", "git", "minga", "filetype", "position"]
+        );
+        assert!(wide.left.iter().all(|f| !f.compact));
+
+        // Narrower: filetype (drop 2) drops first, then position (drop 3), then git (drop 4).
+        let medium = fit_segments(&all, 4, 340.0, 340.0, 8.0, &measure);
+        assert_eq!(medium.kinds(), ["mode", "filename", "minga"]);
+        assert!(!medium.left[2].compact);
+
+        // Tighter: minga (drop 5) collapses to its compact form instead of dropping.
+        let compact = fit_segments(&all, 4, 240.0, 240.0, 8.0, &measure);
+        assert_eq!(compact.kinds(), ["mode", "filename", "minga"]);
+        assert!(compact.left[2].compact);
+    }
+
+    #[test]
+    fn empty_compact_flag_keeps_segment_as_mark_alone() {
+        let wire_seg = WireSegment {
+            name: b"minga".to_vec(),
+            text: b"Minga working".to_vec(),
+            drop: 5,
+            flags: 0x01,
+            state: 1,
+            compact: Vec::new(),
+            ..WireSegment::default()
+        };
+        let parsed = Segment::from_wire(&wire_seg);
+        assert_eq!(parsed.compact.as_deref(), Some(""));
+
+        let all = vec![seg("mode", "NORMAL"), seg("filename", "a.ex"), parsed];
+        let metrics = FixedMetrics;
+        let measure = |s: &Segment, c: bool| measure_segment(&metrics, s, c);
+        let fitted = fit_segments(&all, 3, 130.0, 130.0, 8.0, &measure);
+        assert_eq!(fitted.kinds(), ["mode", "filename", "minga"]);
+        assert!(fitted.left[2].compact);
+        assert_eq!(fitted.left[2].segment.words(true), "");
+    }
+
+    #[test]
+    fn rank_zero_compact_triggers_when_exceeding_essential_width() {
+        let mut file = seg("filename", "chrome_state.ex");
+        file.detail = "lib/minga_editor/session".to_string();
+        file.icon = "file".to_string();
+        file.compact = Some("chrome_state.ex".to_string());
+
+        let all = vec![seg("mode", "NORMAL"), file];
+        let metrics = FixedMetrics;
+        let measure = |s: &Segment, c: bool| measure_segment(&metrics, s, c);
+        let fitted = fit_segments(&all, 2, 500.0, 220.0, 8.0, &measure);
+        assert!(fitted.left[1].compact);
+    }
+
+    #[test]
+    fn narrow_overflow_shows_whole_prefix_and_more_control() {
+        let mut file = seg("filename", "very_long_filename_in_narrow_window.ex");
+        file.icon = "file".to_string();
+        let snap = StatusSnapshot {
+            mode: 0,
+            left_segments: vec![seg("mode", "NORMAL"), file],
+            right_segments: vec![seg("position", "Ln 1, Col 1")],
+            inspection_key: "SPC h m".to_string(),
+            message: String::new(),
+            message_actions: Vec::new(),
+            macro_register: None,
+            pending_keys: String::new(),
+            review: None,
+        };
+        let mut all = snap.left_segments.clone();
+        all.extend(snap.right_segments.clone());
+        let fit = compute_row_fit(&snap, &all, 2, 180.0, &FixedMetrics);
+        assert_eq!(fit.more_target.as_deref(), Some("inspect_modeline"));
+        assert_eq!(fit.segments.kinds(), ["mode"]);
+    }
+
+    #[test]
+    fn notice_actions_fit_labels_then_keys_then_actions_overflow() {
+        let snap = StatusSnapshot {
+            mode: 0,
+            left_segments: vec![seg("mode", "NORMAL"), seg("filename", "a.ex")],
+            right_segments: Vec::new(),
+            inspection_key: String::new(),
+            message: "No code actions at 3:7".to_string(),
+            message_actions: vec![MessageAction {
+                id: "ask_minga".to_string(),
+                key: "SPC a ?".to_string(),
+                label: "Ask Minga".to_string(),
+            }],
+            macro_register: None,
+            pending_keys: String::new(),
+            review: None,
+        };
+        assert_eq!(fit_notice(&snap, 500.0, &FixedMetrics), NoticeFit::Labels);
+        assert_eq!(fit_notice(&snap, 120.0, &FixedMetrics), NoticeFit::Keys);
+        assert_eq!(fit_notice(&snap, 40.0, &FixedMetrics), NoticeFit::Details);
+
+        // Very narrow bar with notice actions routes More to inspect_modeline_notice:<id>.
+        let mut all = snap.left_segments.clone();
+        all.extend(snap.right_segments.clone());
+        let row_fit = compute_row_fit(&snap, &all, 2, 160.0, &FixedMetrics);
+        assert_eq!(
+            row_fit.more_target.as_deref(),
+            Some("inspect_modeline_notice:ask_minga")
+        );
+    }
+
+    #[test]
+    fn snapshot_extracts_inspection_key_recording_review_and_conflict_keys() {
+        let bar = GuiStatusBar {
+            identity: Some(GuiStatusBarIdentity {
+                content_kind: 0,
+                mode: 1,
+                flags: 0,
+            }),
+            recording: Some(GuiStatusBarRecording { macro_register: 17 }), // 'q'
+            message: Some(GuiStatusBarMessage {
+                text: b"Saved".to_vec(),
+            }),
+            pending_keys: Some(GuiStatusBarPendingKeys {
+                keys: b"SPC a".to_vec(),
+            }),
+            modeline: Some(WireModeline {
+                format: MODELINE_FORMAT_4,
+                left_segments: vec![WireSegment {
+                    name: b"mode".to_vec(),
+                    text: b"INSERT".to_vec(),
+                    target: b"which_key_open".to_vec(),
+                    ..WireSegment::default()
+                }],
+                right_segments: vec![
+                    WireSegment {
+                        name: b"position".to_vec(),
+                        text: b"Ln 4, Col 2".to_vec(),
+                        ..WireSegment::default()
+                    },
+                    WireSegment {
+                        name: b"modeline_inspection".to_vec(),
+                        text: Vec::new(),
+                        target: b"inspect_modeline".to_vec(),
+                        key: b"SPC h m".to_vec(),
+                        ..WireSegment::default()
+                    },
+                ],
+            }),
+            review: Some(GuiStatusBarReview {
+                path: b"lib/foo.ex".to_vec(),
+                freshness: 1,
+                generation: 42,
+                item_id: b"item-7".to_vec(),
+            }),
+            review_conflict: Some(ReviewConflict { conflict_index: 2 }),
+            review_conflict_keys: Some(ReviewConflictKeys {
+                keep_mine_key: b"x".to_vec(),
+                use_agent_key: b"y".to_vec(),
+            }),
+            message_actions: Some(vec![EmptyListAction {
+                id: b"open_log".to_vec(),
+                key: b"SPC b m".to_vec(),
+                label: b"log".to_vec(),
+            }]),
+            ..GuiStatusBar::default()
+        };
+
+        let snap = StatusSnapshot::from_wire(&bar);
+        assert_eq!(snap.mode, 1);
+        assert_eq!(snap.macro_register, Some('q'));
+        assert_eq!(snap.center_text(), "recording @q");
+        assert_eq!(snap.pending_keys, "SPC a");
+        assert_eq!(snap.inspection_key, "SPC h m");
+        assert_eq!(snap.right_segments.len(), 1);
+        assert_eq!(snap.right_segments[0].kind, "position");
+        assert_eq!(snap.message_actions.len(), 1);
+        let review = snap.review.expect("review present");
+        assert!(review.stale);
+        assert_eq!(review.conflict_index, Some(2));
+        assert_eq!(review.keep_mine_key, "x");
+        assert_eq!(review.use_agent_key, "y");
+    }
+
+    #[test]
+    fn tooltips_and_accessibility_strings_follow_spec() {
+        let mut s = seg("needs_you", "Needs you");
+        s.command = "agent_tasks".to_string();
+        s.key = "SPC a l".to_string();
+        s.label = "1 agent needs you".to_string();
+        assert_eq!(s.tooltip(), "1 agent needs you \u{b7} SPC a l");
+        assert_eq!(s.accessibility_label(), "1 agent needs you");
+        assert_eq!(s.accessibility_hint().as_deref(), Some("Press SPC a l"));
+
+        let mut no_key = seg("position", "Ln 1, Col 1");
+        no_key.label = "Line 1, column 1".to_string();
+        assert_eq!(no_key.tooltip(), "Line 1, column 1");
+        assert_eq!(no_key.accessibility_hint(), None);
+    }
+
+    #[test]
+    fn all_15_icons_resolve_and_color_roles_match_spec() {
+        let expected = [
+            ("file", IconColorKind::Role(ColorRole::TextMuted)),
+            ("minga", IconColorKind::Role(ColorRole::TextMuted)),
+            ("minga_edit", IconColorKind::InheritSegment),
+            ("branch", IconColorKind::Role(ColorRole::TextMuted)),
+            ("error", IconColorKind::Role(ColorRole::Failure)),
+            ("warning", IconColorKind::Role(ColorRole::Warning)),
+            ("problem", IconColorKind::InheritSegment),
+            ("filetype", IconColorKind::Role(ColorRole::TextMuted)),
+            ("mcp", IconColorKind::Role(ColorRole::TextMuted)),
+            (
+                "background_agents",
+                IconColorKind::Role(ColorRole::TextMuted),
+            ),
+            ("plan_limit", IconColorKind::InheritSegment),
+            ("scroll", IconColorKind::Role(ColorRole::TextMuted)),
+            ("indent", IconColorKind::Role(ColorRole::TextMuted)),
+            ("merge_conflict", IconColorKind::Role(ColorRole::TextMuted)),
+            ("results", IconColorKind::Role(ColorRole::TextMuted)),
+        ];
+        for (name, color) in expected {
+            let icon = SegmentIcon::from_name(name).expect("known icon");
+            assert_eq!(icon_color_kind(icon), color);
+        }
+        assert_eq!(SegmentIcon::from_name("unknown_icon"), None);
+    }
+
+    #[test]
+    fn needs_you_announces_only_on_zero_to_nonzero_transition() {
+        assert_eq!(
+            needs_you_announcement(None, Some("1 agent needs you")).as_deref(),
+            Some("1 agent needs you")
+        );
+        assert_eq!(
+            needs_you_announcement(Some("1 agent needs you"), Some("2 agents need you")),
+            None
+        );
+        assert_eq!(needs_you_announcement(None, Some("")), None);
+        assert_eq!(
+            needs_you_announcement(Some("1 agent needs you"), None),
+            None
+        );
+    }
+
+    #[test]
+    fn chrome_stages_and_retains_status_bar_and_search_state() {
+        let mut model = Model::new();
+        let bar = GuiStatusBar {
+            pending_keys: Some(GuiStatusBarPendingKeys {
+                keys: b"SPC".to_vec(),
+            }),
+            ..GuiStatusBar::default()
+        };
+        let search = GuiSearchState {
+            active: 1,
+            match_count: 5,
+            current_index: 2,
+            query: b"limit".to_vec(),
+            ..GuiSearchState::default()
+        };
+        let win = full_window(&text_window(1, 1, StoreMode::Resident, &["hi"]));
+        let kf = ReferenceFrame::committed(
+            1,
+            1,
+            0,
+            vec![
+                theme(1),
+                win.clone(),
+                Command::GuiStatusBar(bar.clone()),
+                Command::GuiSearchState(search.clone()),
+            ],
+        );
+        let minga_reference::FrameEnd::Commit(c1) = kf.end() else {
+            panic!()
+        };
+        let (st1, staged1) = model.apply_checked(
+            &minga_model::Frame {
+                begin: kf.begin(),
+                commands: kf.commands(),
+                end: FrameEnd::Commit(c1),
+            },
+            |next, frame| Chrome::default().stage(next, frame),
+        );
+        assert!(matches!(st1, Some(Status::Applied(_))));
+        let chrome1 = staged1.unwrap().chrome;
+        assert_eq!(chrome1.status_bar(), Some(&bar));
+        assert_eq!(chrome1.search_state(), Some(&search));
+
+        // Delta frame without status bar retains both.
+        let df = ReferenceFrame::committed(1, 2, 1, vec![]);
+        let minga_reference::FrameEnd::Commit(c2) = df.end() else {
+            panic!()
+        };
+        let (_, staged2) = model.apply_checked(
+            &minga_model::Frame {
+                begin: df.begin(),
+                commands: df.commands(),
+                end: FrameEnd::Commit(c2),
+            },
+            |next, frame| chrome1.stage(next, frame),
+        );
+        let chrome2 = staged2.unwrap().chrome;
+        assert_eq!(chrome2.status_bar(), Some(&bar));
+        assert_eq!(chrome2.search_state(), Some(&search));
+
+        // New keyframe without status bar clears both.
+        let kf2 = ReferenceFrame::committed(1, 3, 0, vec![theme(1), win]);
+        let minga_reference::FrameEnd::Commit(c3) = kf2.end() else {
+            panic!()
+        };
+        let (_, staged3) = model.apply_checked(
+            &minga_model::Frame {
+                begin: kf2.begin(),
+                commands: kf2.commands(),
+                end: FrameEnd::Commit(c3),
+            },
+            |next, frame| chrome2.stage(next, frame),
+        );
+        let chrome3 = staged3.unwrap().chrome;
+        assert_eq!(chrome3.status_bar(), None);
+        assert_eq!(chrome3.search_state(), None);
     }
 }

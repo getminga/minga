@@ -25,5 +25,9 @@ minga-reference = { path = "../reference" }
 name = "ime_simple"
 harness = false
 
+[[test]]
+name = "which_key_minibuffer"
+harness = false
+
 [lints]
 workspace = true

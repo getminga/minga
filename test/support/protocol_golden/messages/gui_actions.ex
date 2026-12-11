@@ -575,6 +575,13 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         {0, 0},
         {0, 0},
         {:agent_queue_action, {4, "rec-1"}, :composer, nil, nil}
+      ),
+      queue(
+        "send_now",
+        7,
+        {5, 6},
+        {0, 0},
+        {:agent_queue_action, {4, "rec-1"}, :send_now, {5, 6}, nil}
       )
     ]
 

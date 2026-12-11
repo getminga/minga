@@ -260,7 +260,10 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
       assert [{catalog_label, _}, {"Claude Sonnet 4.5 · Antigravity", _}] =
                completion(state).slash_candidates
 
-      assert catalog_label =~ "Claude Sonnet 4.5 · anthropic"
+      assert catalog_label == "Claude Sonnet 4.5"
+
+      assert [%{group: "anthropic API"}, %{group: "Agent providers"}] =
+               completion(state).slash_presentation
 
       {{:model, "anthropic:claude-sonnet-4-5"}, state} =
         run_model(state, scheduler, "/model anthropic:claude-sonnet-4-5")
