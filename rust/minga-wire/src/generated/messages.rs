@@ -1258,6 +1258,9 @@ pub struct GuiOutputDrawer {
     pub anchor_id: u32,
     pub resume_generation: u32,
     pub scroll_sequence: u32,
+    pub level_label: Vec<u8>,
+    pub subsystem_label: Vec<u8>,
+    pub filters_changed: u8,
 }
 
 /// The `gui_agent_queue` command.

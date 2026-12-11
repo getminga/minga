@@ -1,0 +1,52 @@
+module
+import MingaModelProofs.ModelFrame
+import MingaModelProofs.ModelAnchor
+import MingaModelProofs.ModelSemantics
+import MingaModelProofs.ModelAuditTools
+open MingaProofs
+
+/-! # What the proofs of `minga-model` rest on
+
+A proof that used `sorry` would rest on `sorryAx`, and one that used `bv_decide` or `native_decide` on a native-evaluation axiom. The commands here fail the build for either. -/
+
+/-! ## The pure rules
+
+`audit_total` fails if a translated function under the namespace has no theorem that it returns, or if that theorem rests on anything but Lean's three standard axioms. So none of these theorems uses an axiom of `Model/FunsExternal.lean` or `Model/TypesExternal.lean`. -/
+
+audit_total minga_model.pure.admission
+audit_total minga_model.pure.anchor
+audit_total minga_model.pure.rows
+audit_total minga_model.pure.semantics
+audit_total minga_model.pure.seq
+audit_total minga_model.pure.text
+audit_total minga_model.pure.theme
+-- The `Vec` implementations of `Seq` and `LineCounts`.
+audit_total minga_model.alloc
+-- The two `to_wire` functions `status` calls.
+audit_total minga_model.minga_wire
+-- What a splice returns, and the `Vec<u32>` row store.
+audit_theorems minga_model.pure.seq.splice.spec minga_model.pure.anchor.resolve_anchor.vec_total
+  minga_model.alloc.vec.VecU32.Insts.Minga_modelPureAnchorLineCounts.returns
+
+/-! ## The functions of `frame.rs` and `model.rs` that return on every input
+
+Their statements mention a frame or a model, which hold `imbl` maps, an `Arc` and a row buffer: types declared in `Model/TypesExternal.lean` with no model. A theorem about a value of such a type holds whatever the type is. No function without a model is involved, and `audit_over_types` fails if one is. -/
+
+audit_over_types minga_model.pure.admission.admit.decides
+
+/-! Every translated function of `frame.rs` and `model.rs` needs such a theorem, so a helper added to either without one fails the build. The functions named here are the exceptions: each calls staging, finishing, the conversation or `imbl`, which have no model, so it cannot be shown to return (`stage_all_loop` is the loop of `stage_all`, which Aeneas writes as a function of its own). `model.Model.apply.spec` exists, but it is about the runs that return, so `apply` is named too, and so is `apply_checked`, which `apply` is a call of. The command checks the reason: it fails for a named function whose definition rests on no function without a model. -/
+
+audit_total_over_types minga_model.frame except Candidate.stage_all_loop Candidate.stage_all Candidate.build
+  Candidate.starting Candidate.new validate
+audit_total_over_types minga_model.model except Model.apply_checked Model.apply
+
+/-! ## The frame rules
+
+The theorems about `validate` and `Model::apply` are about functions that call `Candidate::stage`, `Candidate::finish`, the agent conversation and `imbl`, which are declared in `Model/FunsExternal.lean` and `Model/TypesExternal.lean` with no stated property. A statement that mentions such a function rests on its declaration, so these theorems are allowed those declarations, and nothing else beyond the three standard axioms. `audit_over_externals` prints the ones they rest on. -/
+
+audit_over_externals minga_model.frame.validate.older_generation minga_model.frame.validate.refused
+  minga_model.model.Model.apply.spec minga_model.model.Model.apply.unchanged_unless_applied
+  minga_model.model.Model.apply.applied_only_when_published minga_model.model.Model.apply.refused
+  minga_model.model.Model.apply.older_generation minga_model.model.Model.apply.repeated_frame_seq
+  minga_model.model.Model.apply.wrong_base minga_model.frame.Candidate.new.keyframe_ignores_windows
+  minga_model.frame.validate.keyframe_ignores_windows minga_model.model.Model.apply.keyframe_ignores_windows

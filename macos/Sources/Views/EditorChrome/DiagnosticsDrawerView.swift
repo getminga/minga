@@ -110,6 +110,7 @@ public struct DiagnosticsDrawerView: View {
                     .font(Typography.font(.small))
                     .foregroundStyle(theme.editorFg)
                     .lineLimit(1)
+                    .layoutPriority(1)
             }
             .padding(.horizontal, Spacing.lg)
             .frame(height: TasksDrawerMetrics.rowPitch)

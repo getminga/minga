@@ -35,8 +35,8 @@ defmodule Minga.Storyboard.RenderGeometryTest do
       {mac, [:empty_state], {183, 45}},
       {tui, [:empty_state], {tui.cols, tui.rows}},
       {target(:tui, "80x24"), [:empty_state], {80, 24}},
-      {mac, [:tasks_drawer], {183, 32}},
-      {mac, [:output_drawer], {183, 35}},
+      {mac, [:tasks_drawer], {183, 27}},
+      {mac, [:output_drawer], {183, 27}},
       {tui, [:output_drawer], {tui.cols, tui.grid_rows}},
       {mac, [:task_review], {183, 45}},
       {tui, [:tasks_drawer, :minibuffer], {tui.cols, tui.grid_rows}}

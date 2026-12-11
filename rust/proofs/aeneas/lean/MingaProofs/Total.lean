@@ -276,7 +276,7 @@ meta def isDerivedImpl (fn : Name) : Bool :=
     s.startsWith "CoreCloneClone" || s.startsWith "CoreCmpPartialEq" || s.startsWith "CoreCmpEq" ||
       s.startsWith "CoreMarkerStructuralPartialEq"
 
-/-- The translated functions under the namespace `ns`, callee before caller, so each proof finds the theorems of the functions it calls. Loop bodies are left out: a loop is proved as a whole. So are derived `Clone` and `==` impls. With `part`, just the functions whose name contains it. -/
+/-- The translated functions under the namespace `ns`, callee before caller, so each proof finds the theorems of the functions it calls. Loop bodies are left out: a loop is proved as a whole. So are derived `Clone` and `==` impls. With `part`, just the functions whose name contains it. So is a method of a trait, which is a field of the trait's structure and not a function of the crate: each implementation of it is a function, and is listed. -/
 meta partial def translatedFunctions (ns : Name) (part : Option String := none) : MetaM (Array Name) := do
   let env ← getEnv
   let roots := (env.constants.map₁.toList.filterMap fun (fn, _) =>
@@ -291,7 +291,8 @@ meta partial def translatedFunctions (ns : Name) (part : Option String := none) 
     let wanted := match part with
       | some p => (fn.toString.splitOn p).length > 1
       | none => true
-    if ns.isPrefixOf fn && wanted && fn.getString! != "body" && !isDerivedImpl fn && (← returnsResult info) then
+    if ns.isPrefixOf fn && wanted && fn.getString! != "body" && !isDerivedImpl fn && !env.isProjectionFn fn
+        && (← returnsResult info) then
       modify fun (seen, out) => (seen, out.push fn)
   let (_, (_, out)) ← (roots.forM visit).run ({}, #[])
   return out
@@ -569,22 +570,26 @@ elab "prove_total_report " ns:ident part:(str)? : command => do
 /-- The axioms Lean's own logic uses. A proof that used `sorry` would add `sorryAx`, one that used `bv_decide` or `native_decide` a native-evaluation axiom, and one that called an untranslated function that function's axiom. -/
 meta def standardAxioms : Array Name := #[``propext, ``Classical.choice, ``Quot.sound]
 
-/-- `audit_total ns` fails unless every translated function under `ns` has an `f.total` or `f.spec` theorem that rests on Lean's three standard axioms only. It prints how many functions it checked, so the count is in the build log. -/
+/-- `audit_total ns` fails unless every translated function under `ns` has an `f.total` or `f.spec` theorem that rests on Lean's three standard axioms only. It prints how many functions it checked, so the count is in the build log.
+
+It checks that the theorem exists and what it rests on, not what it says. An `f.total` is stated by `prove_total` against `total_of% f`, so it has no precondition. An `f.spec` is written by hand and may have preconditions, or be about one implementation of a trait, so the log counts the two apart and names the functions with an `f.spec`. -/
 elab "audit_total " ns:ident part:(str)? : command => do
   let fns ← liftTermElabM (translatedFunctions ns.getId (part.map (·.getString)))
   let env ← getEnv
   let mut bad : Array MessageData := #[]
+  let mut byHand : Array Name := #[]
   for fn in fns do
     let thm := if env.contains (fn ++ `spec) then fn ++ `spec else fn ++ `total
     if !env.contains thm then
       bad := bad.push m!"{fn} has no theorem"
       continue
+    if env.contains (fn ++ `spec) then byHand := byHand.push fn
     let extra := (← liftCoreM (collectAxioms thm)).filter (!standardAxioms.contains ·)
     unless extra.isEmpty do bad := bad.push m!"{thm} depends on {extra}"
   if fns.isEmpty then
     logError m!"no translated function under {ns.getId}"
   else if bad.isEmpty then
-    logInfo m!"{ns.getId}: {fns.size} functions, each with a theorem that it returns a value, on the standard axioms only"
+    logInfo m!"{ns.getId}: {fns.size} functions, each with a theorem on the standard axioms only. {fns.size - byHand.size} have a generated `total` theorem, that the function returns a value on every input. {byHand.size} have a hand-written `spec`, which may have preconditions or be about one implementation of a trait (rust/proofs/README.md says which): {byHand}"
   else
     logError m!"{ns.getId}: {MessageData.joinSep bad.toList ", "}"
 

@@ -2,9 +2,10 @@
 # Runs the machine-checked proofs of the Rust crates, and the fuzzer that covers what they do not reach, with the tool versions pinned in tools.env.
 #
 #   rust/proofs/check install        install the pinned tools under $MINGA_PROOF_TOOLS
-#   rust/proofs/check aeneas         translate minga-wire and the trial crate to Lean, then check the Lean proofs against them
+#   rust/proofs/check aeneas         translate minga-wire, minga-model and the trial crate to Lean, then check the Lean proofs against them
+#   rust/proofs/check aeneas model   the same for minga-model alone, which takes about a minute where the wire crate takes most of the run
 #   rust/proofs/check anneal         verify the Anneal proof and print its receipt
-#   rust/proofs/check tests          format-check, lint and test the trial crates, including the imbl equivalence test
+#   rust/proofs/check tests          format-check, lint and test the trial crates and the imbl equivalence tests
 #   rust/proofs/check fuzz [SECONDS] fuzz the minga-wire decoders from the fixture seeds (default: FUZZ_SECONDS in tools.env)
 #
 # Tools install under $MINGA_PROOF_TOOLS (default ~/.local/share/minga-proof-tools); Lean comes from elan.
@@ -21,6 +22,7 @@ fuzz_root="$tools/cargo-fuzz-$CARGO_FUZZ_VERSION"
 lean_dir="$here/aeneas/lean"
 generated="MingaProofs/Trial"
 wire_generated="MingaProofs/Wire"
+model_generated="MingaModelProofs/Model"
 
 fail() {
   echo "rust/proofs/check: $*" >&2
@@ -109,16 +111,47 @@ translate_wire() {
   rm -rf "$scratch"
 }
 
+# Translates minga-model to Lean into $lean_dir/$model_generated, keeping the committed FunsExternal.lean and
+# TypesExternal.lean beside it. aeneas/model.charon lists what is translated and what is left opaque, and
+# aeneas/model_fixups.py repairs the three places where the translation is not Lean that elaborates.
+translate_model() {
+  local scratch args=() line
+  # Every module of `pure` is translated and audited, or left out by name: a new one that is neither fails here, named.
+  python3 "$here/aeneas/model_modules.py" "$here/../minga-model/src/pure" "$here/aeneas/model.charon" "$lean_dir/MingaModelProofs/ModelAudit.lean"
+  scratch=$(mktemp -d)
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) ;; *) args+=("${line%% *}" "${line#* }") ;; esac
+  done < "$here/aeneas/model.charon"
+  (cd "$here/../minga-model" && "$aeneas_dir/charon" cargo --preset=aeneas "${args[@]}" --dest-file "$scratch/model.llbc")
+  rm -f "$lean_dir/$model_generated"/{Types,Funs,TypesExternal_Template,FunsExternal_Template}.lean
+  "$aeneas_dir/aeneas" -backend lean -dest "$lean_dir" -subdir "$model_generated" -split-files -no-progress-bar "$scratch/model.llbc"
+  rm -rf "$scratch"
+  python3 "$here/aeneas/model_fixups.py" "$lean_dir/$model_generated/Types.lean" "$lean_dir/$model_generated/Funs.lean"
+}
+
 # The translation is generated on every run and never committed: it belongs to the code, so a change to the
 # Rust changes what the unchanged proofs are checked against, and a proof that no longer holds fails the build.
+# The proofs of minga-model are their own Lean library (MingaModelProofs) and import nothing of the wire crate's,
+# so `aeneas model` checks them without translating minga-wire.
 aeneas() {
+  local part=${1:-all}
   check_pins
   [ -x "$aeneas_dir/aeneas" ] || fail "Aeneas $AENEAS_RELEASE is not installed; run rust/proofs/check install aeneas"
-  rm -rf "${lean_dir:?}/$generated"
-  translate "$lean_dir"
-  translate_wire
   export PATH="$HOME/.elan/bin:$PATH"
-  (cd "$lean_dir" && lake exe cache get && lake build --wfail)
+  case "$part" in
+    all)
+      rm -rf "${lean_dir:?}/$generated"
+      translate "$lean_dir"
+      translate_wire
+      translate_model
+      (cd "$lean_dir" && lake exe cache get && lake build --wfail)
+      ;;
+    model)
+      translate_model
+      (cd "$lean_dir" && lake exe cache get && lake build --wfail MingaModelProofs)
+      ;;
+    *) fail "unknown part: $part (expected all or model)" ;;
+  esac
 }
 
 anneal() {
@@ -132,7 +165,8 @@ anneal() {
 }
 
 tests() {
-  for crate in aeneas/trial aeneas/imbl_trial anneal/status; do
+  python3 "$here/aeneas/model_modules.py" --self-test
+  for crate in aeneas/trial aeneas/imbl_trial aeneas/model_imbl anneal/status; do
     cargo "+$RUST_TOOLCHAIN" fmt --check --manifest-path "$here/$crate/Cargo.toml"
     cargo "+$RUST_TOOLCHAIN" clippy --locked --all-targets --manifest-path "$here/$crate/Cargo.toml" -- -D warnings
     cargo "+$RUST_TOOLCHAIN" test --locked --manifest-path "$here/$crate/Cargo.toml"
@@ -162,9 +196,9 @@ case "${1:-}" in
       *) fail "unknown tool: $2" ;;
     esac
     ;;
-  aeneas) aeneas ;;
+  aeneas) aeneas "${2:-all}" ;;
   anneal) anneal ;;
   tests) tests ;;
   fuzz) fuzz "${2:-}" ;;
-  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

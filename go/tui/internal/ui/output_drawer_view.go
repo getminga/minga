@@ -15,7 +15,7 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-var outputLevelNames = [protocol.OutputLevelCount]string{"DEBUG", "INFO", "WARN", "ERROR"}
+var outputLevelNames = [protocol.OutputLevelCount]string{"DEBUG", "INFO ", "WARN ", "ERROR"}
 var outputSubsystemNames = [protocol.OutputSubsystemCount]string{"editor", "lsp", "parser", "git", "render", "agent", "zig", "gui"}
 
 const outputDrawerLayerZ = 2
@@ -106,11 +106,7 @@ func (m Model) presentOutputDrawer() outputDrawerPresentation {
 	var controlsFit bool
 	if controls > 0 {
 		var line string
-		line, controlsFit = view.controls(button, width, 1,
-			outputControl{"/ Search", outputDrawerIntent{action: protocol.OutputOpenQuery}},
-			outputControl{"l Levels", outputDrawerIntent{action: protocol.OutputOpenLevels}},
-			outputControl{"s Subsystems", outputDrawerIntent{action: protocol.OutputOpenSubsystems}},
-			outputControl{"r Reset", outputDrawerIntent{action: protocol.OutputResetFilters}}, other)
+		line, controlsFit = view.controls(button, width, 1, outputFilterControls(d.GuiOutputDrawerFields, other)...)
 		body = append(body, line)
 		if controls == 2 {
 			body = append(body, text.Render(clipWithEllipsis(inset+"Search:"+gap(promptLabelToQuery)+sanitizeTerminalText(d.Query), width)))
@@ -121,8 +117,9 @@ func (m Model) presentOutputDrawer() outputDrawerPresentation {
 		body = append(body, text.Render(clipText(inset+"No matching messages", width)))
 	}
 	first := d.start(height)
-	for _, row := range d.Rows[first:min(first+height, len(d.Rows))] {
-		body = append(body, view.row(p, row, d.SelectedID == row.ID, focused, 1+len(body), width))
+	for index := first; index < min(first+height, len(d.Rows)); index++ {
+		row := d.Rows[index]
+		body = append(body, view.row(p, row, outputRowFill(p, row.Level, index), d.SelectedID == row.ID, focused, 1+len(body), width))
 	}
 	var footer string
 	if !controlsFit && other.label != "" {
@@ -147,6 +144,27 @@ func (m Model) presentOutputDrawer() outputDrawerPresentation {
 type outputControl struct {
 	label  string
 	intent outputDrawerIntent
+}
+
+// The filters read in the BEAM's words, each after its real key, and Reset
+// filters is offered only once a filter differs from the preset's defaults.
+func outputFilterControls(d generated.GuiOutputDrawerFields, other outputControl) []outputControl {
+	levels, sources := sanitizeTerminalText(d.LevelLabel), sanitizeTerminalText(d.SubsystemLabel)
+	if levels == "" {
+		levels = "Levels"
+	}
+	if sources == "" {
+		sources = "Sources"
+	}
+	controls := []outputControl{
+		{"l " + levels, outputDrawerIntent{action: protocol.OutputOpenLevels}},
+		{"s " + sources, outputDrawerIntent{action: protocol.OutputOpenSubsystems}},
+		{"/ Search", outputDrawerIntent{action: protocol.OutputOpenQuery}},
+	}
+	if d.FiltersChanged != 0 {
+		controls = append(controls, outputControl{"r Reset filters", outputDrawerIntent{action: protocol.OutputResetFilters}})
+	}
+	return append(controls, other)
 }
 
 func (p *outputDrawerPresentation) controls(style lipgloss.Style, width, y int, controls ...outputControl) (string, bool) {
@@ -174,50 +192,83 @@ func (p *outputDrawerPresentation) controls(style lipgloss.Style, width, y int, 
 	return line.String(), true
 }
 
-func (v *outputDrawerPresentation) row(p palette, row generated.OutputDrawerRow, selected, focused bool, y, width int) string {
-	background := p.Surface()
-	foreground := p.Text()
+// A row reads severity, message, then its source and time dimmed at the
+// right. Alternate rows share a faint fill so neighbours stay apart, and a
+// warning or error row is tinted and marked at its leading edge.
+func (v *outputDrawerPresentation) row(p palette, row generated.OutputDrawerRow, fill color.Color, selected, focused bool, y, width int) string {
+	background := fill
 	if selected {
 		background = p.SurfaceAlt()
 		if focused {
 			background = p.AccentWash()
 		}
 	}
-	style := lipgloss.NewStyle().Background(background).Foreground(foreground)
-	mark := gap(listRowGlyphToTitle)
-	if selected {
+	style := lipgloss.NewStyle().Background(background).Foreground(p.Text())
+	dim := style.Foreground(p.Muted())
+	mark := style.Render(gap(listRowGlyphToTitle))
+	if selected || row.Level >= 2 {
 		mark = style.Foreground(outputLevelColor(p, row.Level)).Render("▌")
 	}
-	lead := mark + style.Render(gap(listRowGlyphToTitle))
 	levelStyle := style.Bold(true)
 	if row.Level >= 2 {
 		levelStyle = levelStyle.Foreground(outputLevelColor(p, row.Level))
 	}
-	label := levelStyle.Render(outputLevelNames[row.Level]) + style.Render(gap(listRowGlyphToTitle)+outputSubsystemNames[row.Subsystem])
+	lead := mark + style.Render(gap(listRowGlyphToTitle)) + levelStyle.Render(outputLevelNames[row.Level]) +
+		style.Render(gap(listRowGlyphToTitle))
+	meta := outputSubsystemNames[row.Subsystem]
 	if row.TsSecs != 0 && width >= 72 {
-		label = style.Render(time.Unix(int64(row.TsSecs), 0).UTC().Format("15:04:05")+gap(listRowGlyphToTitle)) + label
+		meta += gap(listRowGlyphToTitle) + time.Unix(int64(row.TsSecs), 0).UTC().Format("15:04:05")
 	}
-	room := width - displayWidth(lead)
 	visit := "Visit"
-	visitWidth := displayWidth(visit) + listRowTitleToMeta.cols() + listRowTrailingInset.cols()
-	source := row.HasSource != 0 && room > visitWidth
-	if source {
-		room -= visitWidth
+	trailing := listRowTrailingInset.cols()
+	source := row.HasSource != 0
+	room := width - displayWidth(lead) - trailing
+	if source && room > displayWidth(visit)+listRowTitleToMeta.cols() {
+		room -= displayWidth(visit) + listRowTitleToMeta.cols()
+	} else {
+		source = false
 	}
-	label = clipText(label, room)
-	lead += label
-	messageWidth := max(room-displayWidth(label)-listRowGlyphToTitle.cols(), 0)
-	line := lead
+	metaWidth := displayWidth(meta)
+	if room < metaWidth+listRowTitleToMeta.cols()+1 {
+		metaWidth = 0
+	}
+	messageWidth := room
+	if metaWidth > 0 {
+		messageWidth -= metaWidth + listRowTitleToMeta.cols()
+	}
+	line := clipText(lead, width)
 	if messageWidth > 0 {
-		line += style.Render(gap(listRowGlyphToTitle) + fitOutputText(row.Text, messageWidth))
+		line += style.Render(fitOutputText(row.Text, messageWidth))
 	}
 	v.hit(1, y, width, outputDrawerIntent{action: protocol.OutputSelect, value: row.ID})
+	right := width - trailing
 	if source {
-		x := width - displayWidth(visit) - listRowTrailingInset.cols()
+		right -= displayWidth(visit) + listRowTitleToMeta.cols()
+	}
+	if metaWidth > 0 {
+		line = padTo(line, right-metaWidth, style) + dim.Render(meta)
+	}
+	if source {
+		x := width - displayWidth(visit) - trailing
 		line = padTo(line, x, style) + style.Bold(true).Underline(true).Render(visit)
 		v.hit(1+x, y, displayWidth(visit), outputDrawerIntent{action: protocol.OutputVisit, value: row.ID})
 	}
 	return padTo(line, width, style)
+}
+
+// outputRowFill separates neighbouring rows with a faint alternate fill and
+// tints warnings and errors, all on the drawer's own surface.
+func outputRowFill(p palette, level byte, index int) color.Color {
+	switch {
+	case level == 2:
+		return p.blendSlots(themePopupBG, themeWarningFG, 0.12)
+	case level >= 3:
+		return p.blendSlots(themePopupBG, themeDiagnosticError, 0.12)
+	case index%2 == 1:
+		return p.blendSlots(themePopupBG, themeEditorFG, 0.05)
+	default:
+		return p.PopupSurface()
+	}
 }
 
 // Log rows are already plain text. Read only enough graphemes to establish

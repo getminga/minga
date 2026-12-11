@@ -43,6 +43,9 @@ func outputWirePacket(offer uint64, focused byte, rows ...[]byte) []byte {
 	body = appendWireU32(body, 21)
 	body = appendWireU32(body, 3)
 	body = appendWireU32(body, 4)
+	body = append(body, string16("Warnings and errors")...)
+	body = append(body, string16("All sources")...)
+	body = append(body, 1)
 	return section32(0xb4, body)
 }
 
@@ -58,7 +61,8 @@ func TestDecodeOutputDrawerExactFrame(t *testing.T) {
 	if command.Kind != CommandChrome || command.Size != len(packet) || got.Offer != outputWireOffer || got.StreamInstance != outputWireStream ||
 		got.Focused != 1 || got.Title != "Warnings" || got.LevelMask != 12 || got.SubsystemMask != 255 || got.Query != "error" ||
 		got.SelectedID != 21 || got.Follow != 0 || got.HeightPercent != 30 || got.ReplaceRows != 1 ||
-		got.FirstRetainedID != 19 || got.AnchorID != 21 || got.ResumeGeneration != 3 || got.ScrollSequence != 4 {
+		got.FirstRetainedID != 19 || got.AnchorID != 21 || got.ResumeGeneration != 3 || got.ScrollSequence != 4 ||
+		got.LevelLabel != "Warnings and errors" || got.SubsystemLabel != "All sources" || got.FiltersChanged != 1 {
 		t.Fatalf("output drawer fields or frame boundary lost: size=%d title=%q offer=%x stream=%x", command.Size, got.Title, got.Offer, got.StreamInstance)
 	}
 	want := generated.OutputDrawerRow{ID: 21, Level: 3, Subsystem: 4, TsSecs: 73, HasSource: 1, Text: text}
@@ -66,20 +70,23 @@ func TestDecodeOutputDrawerExactFrame(t *testing.T) {
 		t.Fatalf("output drawer row lost: rows=%d", len(got.Rows))
 	}
 	if _, err := DecodeCommand(packet[:len(packet)-1]); err == nil {
-		t.Fatal("truncated scroll sequence was accepted")
+		t.Fatal("truncated filters-changed flag was accepted")
 	}
 }
 
 func TestDecodeOutputDrawerRejectsInvalidRowsAndFlags(t *testing.T) {
 	row := outputWireRow(21, 2, 7, 1, "warning")
+	changedFlag := outputWirePacket(outputWireOffer, 1, row)
+	changedFlag[len(changedFlag)-1] = 2
 	fixtures := map[string][]byte{
-		"invalid focus flag":  outputWirePacket(outputWireOffer, 2, row),
-		"rows while hidden":   outputWirePacket(0, 0, row),
-		"duplicate id":        outputWirePacket(outputWireOffer, 1, row, row),
-		"evicted id":          outputWirePacket(outputWireOffer, 1, outputWireRow(18, 2, 7, 1, "old")),
-		"invalid level":       outputWirePacket(outputWireOffer, 1, outputWireRow(21, 4, 7, 1, "warning")),
-		"invalid subsystem":   outputWirePacket(outputWireOffer, 1, outputWireRow(21, 2, 8, 1, "warning")),
-		"invalid source flag": outputWirePacket(outputWireOffer, 1, outputWireRow(21, 2, 7, 2, "warning")),
+		"invalid filters flag": changedFlag,
+		"invalid focus flag":   outputWirePacket(outputWireOffer, 2, row),
+		"rows while hidden":    outputWirePacket(0, 0, row),
+		"duplicate id":         outputWirePacket(outputWireOffer, 1, row, row),
+		"evicted id":           outputWirePacket(outputWireOffer, 1, outputWireRow(18, 2, 7, 1, "old")),
+		"invalid level":        outputWirePacket(outputWireOffer, 1, outputWireRow(21, 4, 7, 1, "warning")),
+		"invalid subsystem":    outputWirePacket(outputWireOffer, 1, outputWireRow(21, 2, 8, 1, "warning")),
+		"invalid source flag":  outputWirePacket(outputWireOffer, 1, outputWireRow(21, 2, 7, 2, "warning")),
 	}
 	for name, packet := range fixtures {
 		t.Run(name, func(t *testing.T) {

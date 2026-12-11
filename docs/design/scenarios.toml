@@ -1018,9 +1018,10 @@ id = "code.diagnostics.list"
 journey = "code"
 title = "SPC c x: diagnostics list"
 surfaces = ["drawer:diagnostics"]
-states = []
+states = ["error", "warning"]
 frontends = ["macos", "tui"]
-status = "existing-only"
+status = "designed"
+boards = { macos = "Batch11_code_diagnostics_list.dc.html", tui = "Batch11_code_diagnostics_list.dc.html" }
 transient = true
 list = true
 empty_state = "code.diagnostics.none"
@@ -1029,7 +1030,7 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Enter or row click already visits the exact diagnostic location from the captured publication inside Minga; the line:column label is not an external hyperlink."
+notes = "Shows the current file's diagnostics in document order (reusing code.diagnostics.in_file's errors, warnings, and info plus a long message and enough rows to overflow the drawer, while a second file also holds diagnostics). Enter or row click visits the exact diagnostic location from the captured publication inside Minga; the line:column label is not an external hyperlink."
 
 [[scenario]]
 id = "code.diagnostics.none"
@@ -1045,7 +1046,7 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "No language server applies. Install a language server is selected; j/k or arrows move to Show what ran, and Return or a row click activates the exact remedy. Neither row has a direct shortcut."
+notes = "Proves the :no_server empty state, distinct from code.diagnostics.clean: no language server applies, so the title reads 'This file is not checked.', Install a language server is selected, j/k or arrows move to Show what ran, Return or a row click activates the exact remedy, and neither row has a direct shortcut."
 
 [[scenario]]
 id = "code.diagnostics.clean"
@@ -1062,7 +1063,7 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "The headline reports the last actual empty publication and the reason names the file and checker. Restart language server is selected; r or Return activates it, j/k or arrows move to Show what ran, and each row is clickable."
+notes = "Proves the explicit empty-report state, distinct from code.diagnostics.none: the headline reports 'No problems reported.', the reason names the file and checker, Restart language server is selected with its direct r shortcut active, j/k or arrows move to Show what ran, and each row is clickable."
 
 [[scenario]]
 id = "code.actions"
@@ -2727,7 +2728,7 @@ empty_state = "files.warnings"
 exits = [
   { key = "q", click = "Close", to = "edit.plain" },
 ]
-notes = "SPC b m opens and focuses one output list while the file stays on screen. The latest row is selected; Debug is off by default. The Warnings scenario shows this same drawer's empty-list treatment. Closing restores the pane or drawer it covered."
+notes = "SPC b m opens and focuses one output list while the file stays on screen, at 40% of the editor column, so every row and the error's whole trace show. Each row reads severity, message, then its source and time dimmed at the right; the warning and the error are tinted and marked at their leading edge, and the error's stack trace sits in its own inset block. The latest row, the error, is selected; Debug is off by default, so the levels filter reads Info and up beside l, the sources filter All sources beside s, and there is no Reset filters. The Warnings scenario shows this same drawer's empty-list treatment. Closing restores the pane or drawer it covered."
 
 [[scenario]]
 id = "files.warnings"
@@ -2742,7 +2743,7 @@ transient = true
 exits = [
   { key = "q", click = "Close", to = "edit.plain" },
 ]
-notes = "SPC b W and :warnings open the same drawer with only warnings and errors enabled. Informational output alone leaves the list empty. The list says No matching messages and still offers Close."
+notes = "SPC b W and :warnings open the same drawer with only warnings and errors enabled, so the levels filter reads Warnings and errors. Informational output alone leaves the list empty. The list says No matching messages and still offers Close."
 
 [[scenario]]
 id = "files.buffers"

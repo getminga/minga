@@ -18,6 +18,7 @@ import (
 func outputDrawerFixture() generated.GuiOutputDrawerFields {
 	return generated.GuiOutputDrawerFields{
 		Offer: 42, StreamInstance: 7, Focused: 1, Title: "Warnings", LevelMask: 12, SubsystemMask: 255,
+		LevelLabel: "Warnings and errors", SubsystemLabel: "All sources",
 		Follow: 1, HeightPercent: 30, ReplaceRows: 1, FirstRetainedID: 5, SelectedID: 11,
 		Rows: []generated.OutputDrawerRow{
 			{ID: 5, Level: 2, Subsystem: 1, Text: "Service needs a newer version"},
@@ -164,11 +165,10 @@ func TestOutputDrawerPaintedActionsUsePhysicalCellsWithSidebar(t *testing.T) {
 				{"Warnings", "Close", protocol.OutputClose, 0},
 				{"H Hold", "Hold", protocol.OutputScrolledAway, 5},
 				{"/ Search", "Search", protocol.OutputOpenQuery, 0},
-				{"/ Search", "Levels", protocol.OutputOpenLevels, 0},
-				{"/ Search", "Subsystems", protocol.OutputOpenSubsystems, 0},
-				{"/ Search", "Reset", protocol.OutputResetFilters, 0},
+				{"/ Search", "Warnings and errors", protocol.OutputOpenLevels, 0},
+				{"/ Search", "All sources", protocol.OutputOpenSubsystems, 0},
 				{"Format failed", "Visit", protocol.OutputVisit, 11},
-				{"WARN lsp", "WARN lsp", protocol.OutputSelect, 5},
+				{"Service needs", "Service needs", protocol.OutputSelect, 5},
 			} {
 				click := outputDrawerPaintedClick(t, view, item.near, item.label)
 				if click.X < box.X {
@@ -182,11 +182,54 @@ func TestOutputDrawerPaintedActionsUsePhysicalCellsWithSidebar(t *testing.T) {
 				}
 			}
 			for _, line := range grid {
-				if strings.Contains(line, "WARN lsp") && strings.Contains(line, "Visit") {
+				if strings.Contains(line, "Service needs") && strings.Contains(line, "Visit") {
 					t.Fatal("source-less row offered Visit")
+				}
+				if strings.Contains(line, "Reset") {
+					t.Fatal("Reset filters was offered before any filter changed")
 				}
 			}
 		})
+	}
+}
+
+func TestOutputDrawerOffersResetOnlyAfterAFilterChanges(t *testing.T) {
+	out := make(chan []byte, 16)
+	m := outputDrawerModel(120, 40, out)
+	fields := outputDrawerFixture()
+	fields.FiltersChanged, fields.SubsystemMask, fields.SubsystemLabel = 1, 2, "LSP only"
+	m.output.apply(fields)
+	view := m.View()
+	click := outputDrawerPaintedClick(t, view, "s LSP only", "Reset filters")
+	_, _ = updateFromPublishedView(m, view, click)
+	assertOutputAction(t, out, protocol.OutputResetFilters, 0)
+	for _, line := range strings.Split(ansi.Strip(view.Content), "\n") {
+		if strings.Contains(line, "Reset filters") && !strings.Contains(line, "l Warnings and errors  s LSP only  / Search  r Reset filters") {
+			t.Fatalf("filters did not read in words after their keys: %q", line)
+		}
+	}
+}
+
+func TestOutputDrawerRowsReadMessageFirstWithSourceOnTheRight(t *testing.T) {
+	m := outputDrawerModel(120, 40, make(chan []byte, 16))
+	fields := outputDrawerFixture()
+	fields.Rows[0].TsSecs = 9*3600 + 41*60 + 2
+	m.output.apply(fields)
+	var row string
+	for _, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		if strings.Contains(line, "Service needs") {
+			row = line
+		}
+	}
+	message, meta := strings.Index(row, "Service needs"), strings.Index(row, "lsp 09:41:02")
+	if message < 0 || meta < message || !strings.Contains(row, "▌ WARN  Service needs") {
+		t.Fatalf("row does not read severity, message, then source and time: %q", row)
+	}
+	p := m.palette()
+	plain, alternate := outputRowFill(p, 1, 0), outputRowFill(p, 1, 1)
+	warning, failure := outputRowFill(p, 2, 0), outputRowFill(p, 3, 1)
+	if plain == alternate || warning == plain || failure == plain || warning == failure {
+		t.Fatalf("rows are not separated or tinted: %v %v %v %v", plain, alternate, warning, failure)
 	}
 }
 

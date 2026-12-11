@@ -305,6 +305,12 @@ extension PreviewRegistry {
                       text: "Snippet definitions reloaded."),
                 .init(id: 3, level: .warning, subsystem: .git, tsSecs: 34869, hasSource: true,
                       text: "Could not refresh Git status. Try opening Git status again."),
+                .init(id: 4, level: .error, subsystem: .lsp, tsSecs: 34878, hasSource: false,
+                      text: """
+                      elixir-ls failed to start
+                      ** (ErlangError) Erlang error: :enoent
+                          (elixir 1.20.5) lib/system.ex:1121: System.cmd/3
+                      """),
             ]
         }
         let height: CGFloat = 250
@@ -312,7 +318,9 @@ extension PreviewRegistry {
             offer: 1, streamInstance: 1, focused: true, title: title, levelMask: warnings ? 12 : 14,
             subsystemMask: 255, query: empty ? "ownership" : "", selectedID: rows.last?.id ?? 0,
             follow: !narrow, heightPercent: 50, replaceRows: true, firstRetainedID: 1, rows: rows,
-            anchorID: narrow ? rows.first?.id ?? 0 : 0, resumeGeneration: 0, scrollSequence: 0
+            anchorID: narrow ? rows.first?.id ?? 0 : 0, resumeGeneration: 0, scrollSequence: 0,
+            levelLabel: warnings ? "Warnings and errors" : "Info and up", subsystemLabel: "All sources",
+            filtersChanged: empty
         ))
         return OutputDrawerView(state: state, sendAction: { _ in }, availableHeight: height * 2)
             .frame(width: narrow ? 180 : 800, height: height)

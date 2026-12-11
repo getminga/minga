@@ -1,5 +1,5 @@
 name = "minga_proofs"
-defaultTargets = ["MingaProofs"]
+defaultTargets = ["MingaProofs", "MingaModelProofs"]
 
 # Pinned to the Aeneas commit whose release binaries rust/proofs/tools.env names.
 [[require]]
@@ -10,3 +10,7 @@ subDir = "backends/lean"
 
 [[lean_lib]]
 name = "MingaProofs"
+
+# The proofs of rust/minga-model. A library of its own, which imports nothing of the wire crate's translation, so it builds without it.
+[[lean_lib]]
+name = "MingaModelProofs"

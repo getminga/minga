@@ -5061,6 +5061,18 @@ pub fn decode_gui_output_drawer(cursor: &mut Cursor<'_>) -> Result<GuiOutputDraw
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_level_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_subsystem_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_filters_changed = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(GuiOutputDrawer {
         offer: f_offer,
         stream_instance: f_stream_instance,
@@ -5078,6 +5090,9 @@ pub fn decode_gui_output_drawer(cursor: &mut Cursor<'_>) -> Result<GuiOutputDraw
         anchor_id: f_anchor_id,
         resume_generation: f_resume_generation,
         scroll_sequence: f_scroll_sequence,
+        level_label: f_level_label,
+        subsystem_label: f_subsystem_label,
+        filters_changed: f_filters_changed,
     })
 }
 

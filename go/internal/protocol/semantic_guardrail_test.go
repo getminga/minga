@@ -121,7 +121,7 @@ func TestSemanticFrontendOpcodesAreAccountedFor(t *testing.T) {
 		generated.OPGuiDiagnosticsDrawer:    append([]byte{generated.OPGuiDiagnosticsDrawer, 0, 0, 0, 32}, make([]byte, 32)...),
 		generated.OPGuiQuickfixDrawer:       append([]byte{generated.OPGuiQuickfixDrawer, 0, 0, 0, 25}, make([]byte, 25)...),
 		generated.OPGuiTaskReview:           taskReviewPacket(),
-		generated.OPGuiOutputDrawer:         append([]byte{generated.OPGuiOutputDrawer, 0, 0, 0, 44}, make([]byte, 44)...),
+		generated.OPGuiOutputDrawer:         append([]byte{generated.OPGuiOutputDrawer, 0, 0, 0, 49}, make([]byte, 49)...),
 		generated.OPGuiAgentQueue:           {generated.OPGuiAgentQueue, 0, 0, 0, 1, 0},
 		generated.OPGuiSubagentPeek:         {generated.OPGuiSubagentPeek, 0, 0, 0, 5, 0, 0, 0, 0, 0},
 		generated.OPGuiGutterSep:            {generated.OPGuiGutterSep, 0, 0, 0, 0, 0},

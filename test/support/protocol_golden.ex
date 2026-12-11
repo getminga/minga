@@ -223,6 +223,9 @@ defmodule Minga.Test.ProtocolGolden do
       level_mask: 12,
       subsystem_mask: 4,
       query: "PARSE",
+      level_label: "Warnings and errors",
+      subsystem_label: "Parser only",
+      filters_changed: true,
       selected_id: 45,
       follow: false,
       anchor_id: 42,
@@ -257,7 +260,10 @@ defmodule Minga.Test.ProtocolGolden do
         rows: [%{earlier | has_source: 0}, %{row | has_source: 1}],
         anchor_id: 42,
         resume_generation: 3,
-        scroll_sequence: 5
+        scroll_sequence: 5,
+        level_label: "Warnings and errors",
+        subsystem_label: "Parser only",
+        filters_changed: 1
       }
     }
   end

@@ -75,6 +75,7 @@ Lists open in a bottom drawer: the agents list, diagnostics, the switcher and th
 - One drawer at a time. Opening another drawer replaces the current one, and closing it returns to the drawer it replaced, the way Doom's popups behave. To see two things at once, use a split.
 - When a drawer opens on its own (for example from a notification), single-letter actions are ignored for 300 ms, so a letter you were typing cannot approve something.
 - Selection uses the system accent while the list is focused, the muted selection when it is not.
+- Messages and Warnings are the output drawer. Each row is its own area: a severity icon, the message, and its source and time dimmed at the right, with warnings and errors tinted and marked at their leading edge and a stack trace in its own inset block ([anatomy](anatomy.md#output-row)). Its filters say what they show in words, such as `Info and up` and `All sources`, next to their keys, and `Reset filters` appears only once you have changed one. It first opens at 40% of the editor column, tall enough in a 900 pt window for six rows, or four and a stack trace; once you resize it, it reopens at that height for the rest of the session.
 
 ## Live prompts
 
