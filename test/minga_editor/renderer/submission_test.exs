@@ -125,7 +125,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
 
     changes = [
       Highlight.put_names(highlight, ["function"]),
-      Highlight.retheme(highlight, Theme.get!(:one_light)),
+      Highlight.retheme(highlight, Theme.get!(:catppuccin_latte)),
       Highlight.with_face_registry(
         highlight,
         Registry.from_syntax(%{"keyword" => [fg: 0x123456]})

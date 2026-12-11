@@ -27,7 +27,7 @@ defmodule MingaEditor.UI.Picker.ThemeSourceTest do
   describe "candidates/1" do
     test "returns all bundled themes including fallback" do
       items = ThemeSource.candidates(%{})
-      assert Enum.count(items) >= 8
+      assert Enum.count(items) >= 4
     end
 
     test "items are sorted alphabetically by name" do
@@ -38,8 +38,8 @@ defmodule MingaEditor.UI.Picker.ThemeSourceTest do
 
     test "each item has a human-readable label" do
       items = ThemeSource.candidates(%{})
-      %Item{label: label} = Enum.find(items, fn %Item{id: n} -> n == :doom_one end)
-      assert label == "󰏘 Doom One"
+      %Item{label: label} = Enum.find(items, fn %Item{id: n} -> n == :catppuccin_frappe end)
+      assert label == "󰏘 Catppuccin Frappe"
     end
 
     test "each item has a description with dark/light classification" do
@@ -51,15 +51,15 @@ defmodule MingaEditor.UI.Picker.ThemeSourceTest do
 
   describe "on_select/2" do
     test "changes state.theme to the selected theme" do
-      state = base_state() |> EditorState.apply_theme(Theme.get!(:doom_one))
+      state = base_state() |> EditorState.apply_theme(Theme.get!(:catppuccin_frappe))
 
       new_state =
         ThemeSource.on_select(
-          %Item{id: :one_dark, label: "One Dark", description: "Dark, Atom"},
+          %Item{id: :astrodark, label: "Astrodark", description: "Dark, AstroNvim"},
           state
         )
 
-      assert new_state.appearance.theme.name == :one_dark
+      assert new_state.appearance.theme.name == :astrodark
     end
 
     test "does not write renderer state into editor windows" do
@@ -70,7 +70,7 @@ defmodule MingaEditor.UI.Picker.ThemeSourceTest do
 
       new_state =
         ThemeSource.on_select(
-          %Item{id: :one_dark, label: "One Dark", description: "Dark, Atom"},
+          %Item{id: :astrodark, label: "Astrodark", description: "Dark, AstroNvim"},
           state
         )
 
@@ -82,21 +82,21 @@ defmodule MingaEditor.UI.Picker.ThemeSourceTest do
 
   describe "on_cancel/1" do
     test "restores the original theme from picker state" do
-      original = Theme.get!(:doom_one)
+      original = Theme.get!(:catppuccin_frappe)
 
       state =
         base_state()
-        |> EditorState.apply_theme(Theme.get!(:one_dark))
+        |> EditorState.apply_theme(Theme.get!(:astrodark))
         |> ModalWorkflow.open({:picker, PickerPayload.new(%PickerState{restore_theme: original})})
 
       restored = ThemeSource.on_cancel(state)
-      assert restored.appearance.theme.name == :doom_one
+      assert restored.appearance.theme.name == :catppuccin_frappe
     end
 
     test "cancel restore marks editor window retained state reset-pending" do
-      original = Theme.get!(:doom_one)
+      original = Theme.get!(:catppuccin_frappe)
 
-      state = base_state() |> EditorState.apply_theme(Theme.get!(:one_dark))
+      state = base_state() |> EditorState.apply_theme(Theme.get!(:astrodark))
 
       state =
         ModalWorkflow.open(
@@ -106,7 +106,7 @@ defmodule MingaEditor.UI.Picker.ThemeSourceTest do
 
       restored = ThemeSource.on_cancel(state)
 
-      assert restored.appearance.theme.name == :doom_one
+      assert restored.appearance.theme.name == :catppuccin_frappe
 
       assert Enum.all?(Map.values(restored.workspace.windows.map), fn %Window{} = window ->
                match?(%MingaEditor.Window.RenderCache{}, window.render_cache)
@@ -114,7 +114,7 @@ defmodule MingaEditor.UI.Picker.ThemeSourceTest do
     end
 
     test "returns state unchanged when no restore_theme" do
-      state = base_state() |> EditorState.apply_theme(Theme.get!(:one_dark))
+      state = base_state() |> EditorState.apply_theme(Theme.get!(:astrodark))
 
       assert ThemeSource.on_cancel(state) == state
     end

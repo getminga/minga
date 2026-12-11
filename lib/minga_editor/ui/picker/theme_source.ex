@@ -73,13 +73,9 @@ defmodule MingaEditor.UI.Picker.ThemeSource do
   @spec description(atom()) :: String.t()
   defp description(name) do
     case name do
+      :astrodark -> "Dark, AstroNvim"
       :catppuccin_frappe -> "Dark, Catppuccin family"
       :catppuccin_latte -> "Light, Catppuccin family"
-      :catppuccin_macchiato -> "Dark, Catppuccin family"
-      :catppuccin_mocha -> "Dark, Catppuccin family"
-      :doom_one -> "Dark, Doom Emacs"
-      :one_dark -> "Dark, Atom"
-      :one_light -> "Light, Atom"
       _ -> ""
     end
   end

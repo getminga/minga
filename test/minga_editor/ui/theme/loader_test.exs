@@ -23,7 +23,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
       File.write!(path, """
       %{
         name: :minimal_test,
-        inherits: :doom_one,
+        inherits: :catppuccin_frappe,
         faces: %{
           "keyword" => [fg: 0xFF0000, bold: true]
         }
@@ -43,7 +43,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
       File.write!(path, """
       %{
         name: :custom_test,
-        inherits: :doom_one,
+        inherits: :catppuccin_frappe,
         faces: %{
           "keyword" => [fg: 0xFF0000]
         }
@@ -61,7 +61,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
       File.write!(path, """
       %{
         name: :dark_test,
-        inherits: :doom_one,
+        inherits: :catppuccin_frappe,
         editor: %{bg: 0x111111, fg: 0xEEEEEE, tilde_fg: 0x000000}
       }
       """)
@@ -77,7 +77,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
 
       for {source, expected_bg} <- [
             {%{palette: @palette}, 0x111111},
-            {%{inherits: :doom_one}, 0x222222},
+            {%{inherits: :catppuccin_frappe}, 0x222222},
             {%{}, 0x222222}
           ] do
         data =
@@ -100,7 +100,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
 
       for {source, first_field} <- [
             {%{palette: @palette}, :concrete_typo},
-            {%{inherits: :doom_one}, :top_level_typo},
+            {%{inherits: :catppuccin_frappe}, :top_level_typo},
             {%{}, :top_level_typo}
           ] do
         data =
@@ -188,7 +188,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
       File.write!(path, """
       %{
         name: :bad_editor_test,
-        inherits: :doom_one,
+        inherits: :catppuccin_frappe,
         editor: %{backround: 0x101010}
       }
       """)
@@ -203,7 +203,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
       File.write!(path, """
       %{
         name: :bad_editor_value_test,
-        inherits: :doom_one,
+        inherits: :catppuccin_frappe,
         editor: %{bg: :oops}
       }
       """)
@@ -216,7 +216,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
       File.write!(deprecated_path, """
       %{
         name: :bad_deprecated_editor_value_test,
-        inherits: :doom_one,
+        inherits: :catppuccin_frappe,
         editor: %{tilde_fg: :oops}
       }
       """)
@@ -278,7 +278,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
       File.write!(path, """
       %{
         name: :bad_section_test,
-        inherits: :doom_one,
+        inherits: :catppuccin_frappe,
         overrides: %{picker: %{title_fg: 0x123456}}
       }
       """)
@@ -293,7 +293,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
       File.write!(path, """
       %{
         name: :ambiguous_test,
-        inherits: :doom_one,
+        inherits: :catppuccin_frappe,
         palette: %{
           variant: :dark,
           bg: 0x101010,
@@ -316,7 +316,7 @@ defmodule MingaEditor.UI.Theme.LoaderTest do
       File.write!(path, """
       %{
         name: :inherits_override_test,
-        inherits: :doom_one,
+        inherits: :catppuccin_frappe,
         overrides: %{
           popup: %{title_fg: 0x123456},
           editor: %{bg: 0x111111, tilde_fg: 0x000000},

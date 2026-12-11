@@ -35,7 +35,7 @@ defmodule MingaEditor.UI.Picker.OptionScopeSourceTest do
       viewport: Viewport.new(24, 80),
       picker_ui: %{context: ctx},
       capabilities: %{},
-      theme: Theme.get!(:doom_one)
+      theme: Theme.get!(:catppuccin_frappe)
     }
   end
 

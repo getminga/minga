@@ -15,9 +15,7 @@ defmodule Minga.Extensions.ThemePacks do
 
   @packs [
     Minga.Extensions.ThemePacks.AstroNvim,
-    Minga.Extensions.ThemePacks.Catppuccin,
-    Minga.Extensions.ThemePacks.Doom,
-    Minga.Extensions.ThemePacks.One
+    Minga.Extensions.ThemePacks.Catppuccin
   ]
 
   @doc false

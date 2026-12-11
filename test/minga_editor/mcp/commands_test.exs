@@ -235,7 +235,7 @@ defmodule MingaEditor.MCP.CommandsTest do
       agent_session: session,
       picker_ui: %{context: %{target: target, connection: snapshot, connection_prompt: nil}},
       capabilities: %{},
-      theme: MingaEditor.UI.Theme.get!(:doom_one)
+      theme: MingaEditor.UI.Theme.get!(:catppuccin_frappe)
     }
   end
 end

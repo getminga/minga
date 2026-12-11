@@ -468,7 +468,7 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
 
     test "the label is tinted like the fold capsule", %{images: images, one: one} do
       panel = %{panel("see " <> one) | draft_images: images}
-      theme = Theme.get!(:doom_one)
+      theme = Theme.get!(:catppuccin_frappe)
       colors = Theme.fold_summary_colors(theme)
 
       {model, _lease} =
@@ -497,7 +497,7 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
     %ViewContext{
       ui_state: %UIState{panel: panel},
       capabilities: Capabilities.default(),
-      theme: Theme.get!(:doom_one),
+      theme: Theme.get!(:catppuccin_frappe),
       editing: VimState.transition(VimState.new(), :insert),
       buffers: nil
     }

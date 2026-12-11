@@ -15,7 +15,7 @@ defmodule MingaEditor.Agent.View.PromptRendererTest do
     %ViewContext{
       ui_state: %UIState{panel: %UIState.Panel{prompt_buffer: prompt}},
       capabilities: %Capabilities{},
-      theme: Theme.get!(:doom_one),
+      theme: Theme.get!(:catppuccin_frappe),
       editing: VimState.new()
     }
   end

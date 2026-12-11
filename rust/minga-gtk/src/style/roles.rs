@@ -143,19 +143,7 @@ mod tests {
     fn every_bundled_theme_colours_every_role() {
         let themes = bundled_themes().expect("fixture parses");
         let ids: Vec<&str> = themes.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "astrodark",
-                "catppuccin_frappe",
-                "catppuccin_latte",
-                "catppuccin_macchiato",
-                "catppuccin_mocha",
-                "doom_one",
-                "one_dark",
-                "one_light"
-            ]
-        );
+        assert_eq!(ids, ["astrodark", "catppuccin_frappe", "catppuccin_latte"]);
         let frappe = &themes[1].roles;
         assert_eq!(frappe.get(ColorRole::Surface), Rgb(0x30, 0x34, 0x46));
         assert_eq!(frappe.get(ColorRole::Minga), Rgb(0xCA, 0x9E, 0xE6));

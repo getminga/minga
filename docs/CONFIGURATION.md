@@ -80,7 +80,7 @@ set :line_numbers, :hybrid
 set :autopair, true
 set :autopair_block, true
 set :scroll_margin, 5
-set :theme, :catppuccin_mocha
+set :theme, :astrodark
 set :font_family, "JetBrains Mono"
 set :font_size, 14
 set :font_weight, :regular
@@ -442,22 +442,17 @@ Both layouts respond to mouse clicks. In float mode, clicking outside the popup 
 
 ## Themes
 
-Minga ships 7 built-in color themes. Set one in your config and restart, or browse them live with `SPC h t`.
+Minga ships 3 built-in color themes. Set one in your config and restart, or browse them live with `SPC h t`.
 
 ```elixir
-set :theme, :catppuccin_mocha
+set :theme, :astrodark
 ```
 
 | Theme | Style |
 |-------|-------|
-| `:astrodark` | Dark, AstroNvim |
-| `:doom_one` | Dark, Doom Emacs |
 | `:catppuccin_frappe` | Dark (default), Catppuccin family |
 | `:catppuccin_latte` | Light, Catppuccin family |
-| `:catppuccin_macchiato` | Dark, Catppuccin family |
-| `:catppuccin_mocha` | Dark, Catppuccin family |
-| `:one_dark` | Dark, Atom |
-| `:one_light` | Light, Atom |
+| `:astrodark` | Dark, AstroNvim |
 
 The theme picker (`SPC h t`) live-previews each theme as you navigate the list. Selecting one applies it for the current session. To make it permanent, add the `set :theme` line to your config file.
 
@@ -723,7 +718,7 @@ Each row is one grammar, except Markdown, which uses two: one for block structur
 
 ### Customizing highlight colors
 
-Highlight colors come from your theme. Switching themes (`set :theme, :catppuccin_mocha`) changes all syntax colors at once. See [Themes](#themes) above.
+Highlight colors come from your theme. Switching themes (`set :theme, :astrodark`) changes all syntax colors at once. See [Themes](#themes) above.
 
 ### Overriding highlight queries
 
@@ -1515,7 +1510,7 @@ set :line_numbers, :relative
 set :scroll_margin, 5
 set :autopair, true
 set :autopair_block, true
-set :theme, :catppuccin_mocha
+set :theme, :astrodark
 set :whichkey_layout, :float        # centered floating window (or :bottom)
 
 # Font (GUI backend only; no effect in TUI mode)

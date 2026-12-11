@@ -61,7 +61,10 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       fp_before = Input.chrome_fingerprint(input)
 
       input2 =
-        put_frame(input, %{input.intent.frame | theme: MingaEditor.UI.Theme.get!(:one_light)})
+        put_frame(input, %{
+          input.intent.frame
+          | theme: MingaEditor.UI.Theme.get!(:catppuccin_latte)
+        })
 
       fp_after = Input.chrome_fingerprint(input2)
 
