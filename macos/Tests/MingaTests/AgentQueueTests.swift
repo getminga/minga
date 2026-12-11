@@ -227,31 +227,50 @@ struct AgentQueueTests {
         return framed(payload)
     }
 
-    @Test("Unfocused queue hides header chrome when no removals exist, and focused queue shows human title and 28x28 row buttons")
+    @Test("Unfocused queue collapses into a dashed outbox strip that expands on click, and focused queue shows inline hints and draft cards")
     func queueViewHeaderAndButtons() throws {
-        let row = Wire.AgentQueue.Row(
+        let row1 = Wire.AgentQueue.Row(
             identity: .init(id: 1, revision: 1), kind: .followUp, label: "1",
             preview: "first line\n  indented", attachmentCount: 1,
             moreLines: 3, sendNow: true, attachments: ["retry-graph.png"]
         )
+        let row2 = Wire.AgentQueue.Row(
+            identity: .init(id: 2, revision: 1), kind: .followUp, label: "2",
+            preview: "second queued draft", attachmentCount: 0,
+            moreLines: 0, sendNow: true, attachments: []
+        )
         let unfocused = Wire.AgentQueue(
             focused: false, origin: .init(workspaceID: 1, recordID: "c"),
-            title: "Queued", summary: "1 queued", removedNote: "",
-            selectedID: nil, hints: [], pending: [row], removed: [], empty: nil
+            title: "Queued", summary: "2 queued", removedNote: "",
+            selectedID: nil, hints: [], pending: [row1, row2], removed: [], empty: nil
         )
-        let unfocusedView = AgentQueueView(queue: unfocused, maximumHeight: 260, sendAction: { _ in })
+        var recorded: [AgentQueueRequest] = []
+        let unfocusedView = AgentQueueView(queue: unfocused, maximumHeight: 260, sendAction: { recorded.append($0) })
             .environment(\.themeColors, PreviewFixtures.theme())
         let unfocusedTexts = try unfocusedView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
         #expect(!unfocusedTexts.contains("Queued"))
-        #expect(!unfocusedTexts.contains("1 queued"))
-        #expect(unfocusedTexts.contains("3 more lines"))
-        #expect(unfocusedTexts.contains("retry-graph.png"))
+        #expect(unfocusedTexts.contains("+1 queued"))
+
+        // Clicking the collapsed strip body / +N queued badge requests .select on the first item to expand.
+        let expandButton = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
+            ((try? btn.accessibilityLabel().string()) ?? "").hasPrefix("Queued:")
+        }
+        try expandButton.tap()
+        #expect(recorded == [unfocused.select(row1)])
+
+        for helpText in ["Send now: Minga reads it after its current step", "Edit in the composer", "Remove, not sent"] {
+            let button = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
+                (try? btn.accessibilityLabel().string()) == helpText
+            }
+            let frame = try button.labelView().fixedFrame()
+            #expect(frame.width == 24 && frame.height == 24)
+        }
 
         let focused = Wire.AgentQueue(
             focused: true, origin: .init(workspaceID: 1, recordID: "c"),
-            title: "Queued", summary: "1 queued", removedNote: "",
+            title: "Queued", summary: "2 queued", removedNote: "",
             selectedID: 1, hints: [.init(action: .close, key: "q", label: "close")],
-            pending: [row], removed: [], empty: nil
+            pending: [row1, row2], removed: [], empty: nil
         )
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder
@@ -261,18 +280,15 @@ struct AgentQueueTests {
         host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
         host.layoutSubtreeIfNeeded()
         #expect(recorder.frames.contains { $0.name == "queue.title" && $0.text == "Queued" })
-        #expect(recorder.frames.contains { $0.name == "queue.summary" && $0.text == "1 queued" })
+        #expect(recorder.frames.contains { $0.name == "queue.summary" && $0.text == "2 queued" })
         #expect(recorder.frames.contains { $0.name == "queue.hintLabel" && $0.text == "close" })
         #expect(recorder.frames.contains { $0.name == "queue.hintKey" && $0.text == "q" })
 
         let focusedView = AgentQueueView(queue: focused, maximumHeight: 260, sendAction: { _ in })
             .environment(\.themeColors, PreviewFixtures.theme())
-        for helpText in ["Send now: Minga reads it after its current step", "Edit in the composer", "Remove, not sent"] {
-            let button = try focusedView.inspect().find(ViewType.Button.self) { btn in
-                (try? btn.accessibilityLabel().string()) == helpText
-            }
-            let frame = try button.labelView().fixedFrame()
-            #expect(frame.width == 28 && frame.height == 28)
-        }
+        let focusedTexts = try focusedView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(focusedTexts.contains("+3 more lines"))
+        #expect(focusedTexts.contains("retry-graph.png"))
+        #expect(focusedTexts.contains("Send"))
     }
 }

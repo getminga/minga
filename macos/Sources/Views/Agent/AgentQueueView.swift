@@ -17,68 +17,189 @@ struct AgentQueueView: View {
     private var selectedID: UInt64? {
         queue.focused && maximumHeight > 0 ? queue.selectedRow?.id : nil
     }
-    /// Show the status header when focused, empty, or when removed entries exist; keep unfocused queues quiet above the composer.
-    private var showsHeader: Bool {
-        queue.focused || !queue.removed.isEmpty || queue.empty != nil || queue.pending.isEmpty
+    /// Unfocused queues with pending items and no removals collapse into a single dashed outbox strip.
+    private var isCollapsed: Bool {
+        !queue.focused && !queue.pending.isEmpty && queue.removed.isEmpty && queue.empty == nil
     }
 
     var body: some View {
-        ScrollViewReader { scroll in
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: Spacing.xs) {
-                    if showsHeader {
-                        header
-                    }
-                    if let empty = queue.empty {
-                        EmptyListPanel(
-                            empty: empty, textColor: theme.agentTextFg, accentColor: accent,
-                            selectionColor: accent.opacity(0.12), mutedColor: theme.agentMutedFg
-                        ) { action in
-                            if let request = queue.request(forEmptyAction: action) { sendAction?(request) }
-                        }
-                        .disabled(sendAction == nil)
-                    }
-                    ForEach(queue.pending) { row in
-                        pendingRow(row)
-                            .id(row.id)
-                    }
-                    if !queue.removedNote.isEmpty {
-                        Text(queue.removedNote)
-                            .font(Typography.font(.small))
-                            .foregroundStyle(theme.agentSecondaryFg)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, Spacing.lg)
-                            .padding(.top, Spacing.xs)
-                            .anatomyPart("queue.removedNote", text: queue.removedNote, font: .small)
-                    }
-                    ForEach(queue.removed) { row in
-                        removedRow(row)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Spacing.xs)
-                .padding(.vertical, Spacing.xs)
+        Group {
+            if isCollapsed, let first = queue.pending.first {
+                collapsedOutbox(first)
+            } else {
+                expandedQueue
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
-                contentHeight = height
-            }
-            .onChange(of: selectedID, initial: true) { _, id in
-                if let id { scroll.scrollTo(id) }
-            }
-        }
-        .frame(height: min(maximumHeight, contentHeight ?? maximumHeight))
-        .background(theme.agentCodeBg)
-        .clipShape(.rect(cornerRadius: Radius.lg))
-        .overlay {
-            RoundedRectangle(cornerRadius: Radius.lg)
-                .strokeBorder(queue.focused ? accent.opacity(0.55) : theme.agentCodeBorder.opacity(0.35))
-                .allowsHitTesting(false)
         }
         .background { Color.clear.anatomyPart("conversation.queue").accessibilityHidden(true).allowsHitTesting(false) }
         .padding(.horizontal, Spacing.xl)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(queue.title))
+    }
+
+    // MARK: - Collapsed outbox strip
+
+    private func collapsedOutbox(_ first: Wire.AgentQueue.Row) -> some View {
+        let expand = { _ = sendAction?(queue.select(first)) }
+        let extraCount = max(queue.pending.count - 1, 0)
+
+        return VStack(spacing: 0) {
+            HStack(spacing: Spacing.sm) {
+                Button(action: expand) {
+                    HStack(spacing: Spacing.sm) {
+                        Image(systemName: "clock")
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.agentMutedFg)
+                        Text(singleLinePreview(first.preview))
+                            .font(Typography.font(.emphasis))
+                            .foregroundStyle(theme.agentTextFg)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .anatomyPart("queue.rowPreview", text: first.preview, font: .emphasis)
+                        if first.attachmentCount > 0 {
+                            Label("\(first.attachmentCount)", systemImage: "paperclip")
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.agentMutedFg)
+                                .padding(.horizontal, Spacing.sm)
+                                .padding(.vertical, Spacing.hairline)
+                                .background(theme.agentTextFg.opacity(0.08), in: Capsule())
+                        }
+                        if extraCount > 0 {
+                            Text("+\(extraCount) queued")
+                                .font(Typography.font(.small, weight: .medium))
+                                .foregroundStyle(theme.agentMutedFg)
+                                .padding(.horizontal, Spacing.md)
+                                .padding(.vertical, Spacing.hairline)
+                                .background(theme.agentTextFg.opacity(0.08), in: Capsule())
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(sendAction == nil)
+                .pointingHandCursor(isEnabled: sendAction != nil)
+                .accessibilityLabel(Text(collapsedAccessibilityLabel(first, extraCount: extraCount)))
+                .accessibilityHint(Text("Expands the queued drafts"))
+
+                HStack(spacing: Spacing.xs) {
+                    if first.sendNow {
+                        rowIconCircleButton(
+                            first, .sendNow, systemImage: "arrow.up",
+                            help: "Send now: Minga reads it after its current step", primary: true
+                        )
+                    }
+                    rowIconCircleButton(
+                        first, .edit, systemImage: "pencil",
+                        help: "Edit in the composer", primary: false
+                    )
+                    rowIconCircleButton(
+                        first, .remove, systemImage: "xmark",
+                        help: "Remove, not sent", primary: false
+                    )
+                }
+            }
+            .padding(.horizontal, Spacing.lg + Spacing.hairline)
+            .padding(.vertical, Spacing.sm)
+            .background(theme.editorBg, in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(theme.agentCodeBorder.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .allowsHitTesting(false)
+            }
+
+            if extraCount > 0 {
+                let peekRadius = Radius.md + Radius.sm
+                let peekShape = UnevenRoundedRectangle(
+                    topLeadingRadius: 0, bottomLeadingRadius: peekRadius,
+                    bottomTrailingRadius: peekRadius, topTrailingRadius: 0
+                )
+                Button(action: expand) {
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 5)
+                        .background(theme.editorBg, in: peekShape)
+                        .overlay { peekShape.fill(theme.agentTextFg.opacity(0.03)) }
+                        .overlay {
+                            OutboxPeekBorder(cornerRadius: peekRadius)
+                                .stroke(theme.agentCodeBorder.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        }
+                        .contentShape(peekShape)
+                }
+                .buttonStyle(.plain)
+                .disabled(sendAction == nil)
+                .padding(.horizontal, Spacing.xl + Spacing.hairline)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func collapsedAccessibilityLabel(_ first: Wire.AgentQueue.Row, extraCount: Int) -> String {
+        let preview = singleLinePreview(first.preview)
+        if extraCount > 0 { return "Queued: \(preview), plus \(extraCount) more" }
+        return "Queued: \(preview)"
+    }
+
+    private func singleLinePreview(_ preview: String) -> String {
+        preview
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    // MARK: - Expanded queue
+
+    private var expandedQueue: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            header
+            ScrollViewReader { scroll in
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: Spacing.sm) {
+                        if let empty = queue.empty {
+                            EmptyListPanel(
+                                empty: empty, textColor: theme.agentTextFg, accentColor: accent,
+                                selectionColor: accent.opacity(0.12), mutedColor: theme.agentMutedFg
+                            ) { action in
+                                if let request = queue.request(forEmptyAction: action) { sendAction?(request) }
+                            }
+                            .disabled(sendAction == nil)
+                            .padding(.vertical, Spacing.xs)
+                            .background(theme.editorBg, in: RoundedRectangle(cornerRadius: Radius.xl))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: Radius.xl)
+                                    .strokeBorder(theme.agentCodeBorder.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        ForEach(queue.pending) { row in
+                            pendingCard(row)
+                                .id(row.id)
+                        }
+                        if !queue.removedNote.isEmpty {
+                            Text(queue.removedNote)
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.agentSecondaryFg)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, Spacing.xs)
+                                .padding(.top, Spacing.hairline)
+                                .anatomyPart("queue.removedNote", text: queue.removedNote, font: .small)
+                        }
+                        ForEach(queue.removed) { row in
+                            removedStrip(row)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+                    contentHeight = height
+                }
+                .onChange(of: selectedID, initial: true) { _, id in
+                    if let id { scroll.scrollTo(id) }
+                }
+            }
+            .frame(height: min(maximumHeight, contentHeight ?? maximumHeight))
+        }
     }
 
     private var header: some View {
@@ -87,32 +208,36 @@ struct AgentQueueView: View {
                 titleAndSummary
                 if !queue.hints.isEmpty {
                     Spacer(minLength: Spacing.md)
-                    HStack(spacing: Spacing.xs) { hints }
+                    HStack(spacing: Spacing.md) { hints }
                 }
             }
-            VStack(alignment: .leading, spacing: Spacing.sm) {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
                 titleAndSummary
                 if !queue.hints.isEmpty {
-                    TasksActionFlow(horizontalSpacing: Spacing.xs, verticalSpacing: Spacing.xs) {
+                    TasksActionFlow(horizontalSpacing: Spacing.md, verticalSpacing: Spacing.xs) {
                         hints
                     }
                 }
             }
         }
-        .padding(.horizontal, Spacing.lg)
-        .padding(.vertical, Spacing.xs)
+        .padding(.horizontal, Spacing.xs)
     }
 
     private var titleAndSummary: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
-            Text(queue.title)
-                .font(Typography.font(.body, weight: .semibold))
-                .foregroundStyle(theme.agentTextFg)
-                .anatomyPart("queue.title", text: queue.title, font: .body)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                Image(systemName: "clock")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.agentMutedFg)
+                Text(queue.title)
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.agentMutedFg)
+                    .anatomyPart("queue.title", text: queue.title, font: .small)
+            }
             Text(queue.summary)
-                .font(Typography.font(.body))
+                .font(Typography.font(.small))
                 .foregroundStyle(theme.agentMutedFg)
-                .anatomyPart("queue.summary", text: queue.summary, font: .body)
+                .anatomyPart("queue.summary", text: queue.summary, font: .small)
         }
     }
 
@@ -120,7 +245,7 @@ struct AgentQueueView: View {
         ForEach(queue.hints.indices, id: \.self) { index in
             let hint = queue.hints[index]
             let request = queue.request(for: hint.action)
-            QueueHintPill(
+            QueueInlineHintButton(
                 key: hint.key,
                 label: hint.label,
                 accent: accent,
@@ -131,113 +256,152 @@ struct AgentQueueView: View {
         }
     }
 
-    private func pendingRow(_ row: Wire.AgentQueue.Row) -> some View {
+    private func pendingCard(_ row: Wire.AgentQueue.Row) -> some View {
         let selected = queue.focused && queue.selectedID == row.id
         let request = queue.select(row)
+        let cardShape = RoundedRectangle(cornerRadius: Radius.xl)
+
         return HStack(alignment: .top, spacing: Spacing.sm) {
             Button {
                 sendAction?(request)
             } label: {
-                rowLabel(row, removed: false)
-                    .frame(minHeight: 20, alignment: .leading)
+                pendingCardBody(row, selected: selected)
+                    .frame(minHeight: 24, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(sendAction == nil)
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            rowActions(row)
-        }
-        .padding(.vertical, Spacing.md)
-        .padding(.leading, Spacing.lg)
-        .padding(.trailing, Spacing.md)
-        .background(selected ? accent.opacity(0.10) : theme.agentTextFg.opacity(0.04))
-        .overlay(alignment: .leading) {
-            if selected {
-                Rectangle()
-                    .fill(accent)
-                    .frame(width: TasksDrawerMetrics.selectionEdgeWidth)
-                    .accessibilityHidden(true)
-            }
-        }
-        .clipShape(.rect(cornerRadius: Radius.sm))
-    }
 
-    private func removedRow(_ row: Wire.AgentQueue.Row) -> some View {
-        rowLabel(row, removed: true)
-            .padding(.vertical, Spacing.md)
-            .padding(.leading, Spacing.lg)
-            .padding(.trailing, Spacing.md)
-            .background(theme.agentTextFg.opacity(0.02))
-            .clipShape(.rect(cornerRadius: Radius.sm))
-    }
-
-    /// Send now, edit and remove act on the row they are drawn on, whatever is selected.
-    private func rowActions(_ row: Wire.AgentQueue.Row) -> some View {
-        HStack(spacing: Spacing.xs) {
-            if row.sendNow {
-                rowAction(
-                    row, .sendNow, systemImage: "arrow.up",
-                    help: "Send now: Minga reads it after its current step",
-                    primary: true
+            HStack(spacing: Spacing.xs) {
+                if row.sendNow {
+                    if selected {
+                        sendNowPillButton(row)
+                    } else {
+                        rowIconCircleButton(
+                            row, .sendNow, systemImage: "arrow.up",
+                            help: "Send now: Minga reads it after its current step", primary: true
+                        )
+                    }
+                }
+                rowIconCircleButton(
+                    row, .edit, systemImage: "pencil",
+                    help: "Edit in the composer", primary: false
+                )
+                rowIconCircleButton(
+                    row, .remove, systemImage: "xmark",
+                    help: "Remove, not sent", primary: false
                 )
             }
-            rowAction(
-                row, .edit, systemImage: "pencil",
-                help: "Edit in the composer",
-                primary: false
-            )
-            rowAction(
-                row, .remove, systemImage: "xmark",
-                help: "Remove, not sent",
-                primary: false
-            )
         }
-        .padding(.vertical, -Spacing.xs)
+        .padding(.horizontal, Spacing.lg + Spacing.hairline)
+        .padding(.vertical, Spacing.md)
+        .background(selected ? accent.opacity(0.10) : theme.editorBg, in: cardShape)
+        .overlay {
+            if selected {
+                cardShape
+                    .strokeBorder(accent, lineWidth: 1)
+                    .allowsHitTesting(false)
+            } else {
+                cardShape
+                    .strokeBorder(theme.agentCodeBorder.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
-    private func rowAction(
-        _ row: Wire.AgentQueue.Row, _ action: Wire.AgentQueue.Action,
-        systemImage: String, help: String, primary: Bool
-    ) -> some View {
-        let request = queue.request(for: action, row: row)
-        return QueueRowActionButton(
-            systemImage: systemImage, help: help, primary: primary, accent: accent,
+    private func pendingCardBody(_ row: Wire.AgentQueue.Row, selected: Bool) -> some View {
+        let isCodeLike = row.preview.contains("\n") || row.preview.hasPrefix("  ")
+        return HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+            Image(systemName: "clock")
+                .font(Typography.font(.body))
+                .foregroundStyle(selected ? accent : theme.agentMutedFg)
+            Text(row.label)
+                .font(Typography.monospacedSmall)
+                .foregroundStyle(theme.agentMutedFg)
+                .anatomyPart("queue.rowLabel", text: row.label, font: .small, monospaced: true)
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                if isCodeLike {
+                    Text(row.preview)
+                        .font(Typography.font(.emphasis, design: .monospaced))
+                        .lineSpacing(Spacing.xs)
+                        .foregroundStyle(theme.agentTextFg)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Spacing.sm)
+                        .padding(.vertical, Spacing.xs)
+                        .background(theme.agentCodeBg.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.sm))
+                        .anatomyPart("queue.rowPreview", text: row.preview, font: .emphasis, monospaced: true)
+                } else {
+                    Text(row.preview)
+                        .font(Typography.font(.emphasis))
+                        .lineSpacing(Spacing.xs)
+                        .foregroundStyle(theme.agentTextFg)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .anatomyPart("queue.rowPreview", text: row.preview, font: .emphasis)
+                }
+                if row.moreLines > 0 {
+                    HStack(spacing: Spacing.xs) {
+                        Image(systemName: "chevron.down")
+                            .font(Typography.font(.caption))
+                        Text("+\(row.moreLines) more \(row.moreLines == 1 ? "line" : "lines")")
+                            .font(Typography.font(.body))
+                    }
+                    .foregroundStyle(accent)
+                }
+                if !row.attachments.isEmpty {
+                    attachmentChips(row.attachments)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func removedStrip(_ row: Wire.AgentQueue.Row) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.xl)
+        return HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+            Text(row.label)
+                .font(Typography.monospacedSmall)
+                .foregroundStyle(theme.agentMutedFg)
+                .anatomyPart("queue.rowLabel", text: row.label, font: .small, monospaced: true)
+            Text(row.preview)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.agentMutedFg)
+                .strikethrough()
+                .lineLimit(Self.removedPreviewLines)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .anatomyPart("queue.rowPreview", text: row.preview, font: .body)
+        }
+        .padding(.horizontal, Spacing.lg + Spacing.hairline)
+        .padding(.vertical, Spacing.sm)
+        .background(theme.agentTextFg.opacity(0.03), in: shape)
+        .overlay {
+            shape.strokeBorder(theme.agentCodeBorder.opacity(0.35), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func sendNowPillButton(_ row: Wire.AgentQueue.Row) -> some View {
+        let request = queue.request(for: .sendNow, row: row)
+        return QueueSendPillButton(
+            accent: accent,
+            help: "Send now: Minga reads it after its current step",
             enabled: request != nil && sendAction != nil
         ) {
             if let request { sendAction?(request) }
         }
     }
 
-    private func rowLabel(_ row: Wire.AgentQueue.Row, removed: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
-            Text(row.label)
-                .font(Typography.font(.body, design: .monospaced))
-                .foregroundStyle(theme.agentMutedFg)
-                .frame(minWidth: 16, alignment: .leading)
-                .anatomyPart("queue.rowLabel", text: row.label, font: .body, monospaced: true)
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                Text(row.preview)
-                    .font(Typography.font(.emphasis, design: .monospaced))
-                    .lineSpacing(Spacing.xs)
-                    .foregroundStyle(removed ? theme.agentMutedFg : theme.agentTextFg)
-                    .strikethrough(removed)
-                    .lineLimit(removed ? Self.removedPreviewLines : nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .anatomyPart("queue.rowPreview", text: row.preview, font: .emphasis, monospaced: true)
-                if row.moreLines > 0 {
-                    HStack(spacing: Spacing.xs) {
-                        Image(systemName: "chevron.down")
-                            .font(Typography.font(.caption))
-                        Text(row.moreLines == 1 ? "1 more line" : "\(row.moreLines) more lines")
-                            .font(Typography.font(.body))
-                    }
-                    .foregroundStyle(accent)
-                }
-                if !row.attachments.isEmpty && !removed {
-                    attachmentChips(row.attachments)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private func rowIconCircleButton(
+        _ row: Wire.AgentQueue.Row, _ action: Wire.AgentQueue.Action,
+        systemImage: String, help: String, primary: Bool
+    ) -> some View {
+        let request = queue.request(for: action, row: row)
+        return QueueCircleActionButton(
+            systemImage: systemImage, help: help, primary: primary, accent: accent,
+            enabled: request != nil && sendAction != nil
+        ) {
+            if let request { sendAction?(request) }
         }
     }
 
@@ -253,7 +417,7 @@ struct AgentQueueView: View {
     private func chips(_ labels: [String]) -> some View {
         ForEach(labels.indices, id: \.self) { index in
             Label(labels[index], systemImage: "paperclip")
-                .font(Typography.font(.body))
+                .font(Typography.font(.small))
                 .foregroundStyle(theme.agentTextFg)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -264,7 +428,29 @@ struct AgentQueueView: View {
     }
 }
 
-private struct QueueHintPill: View {
+private struct OutboxPeekBorder: Shape {
+    let cornerRadius: CGFloat
+
+    nonisolated func path(in rect: CGRect) -> Path {
+        let r = min(cornerRadius, min(rect.width / 2, rect.height))
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - r))
+        path.addArc(
+            center: CGPoint(x: rect.minX + r, y: rect.maxY - r),
+            radius: r, startAngle: .degrees(180), endAngle: .degrees(90), clockwise: true
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.maxY))
+        path.addArc(
+            center: CGPoint(x: rect.maxX - r, y: rect.maxY - r),
+            radius: r, startAngle: .degrees(90), endAngle: .degrees(0), clockwise: true
+        )
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        return path
+    }
+}
+
+private struct QueueInlineHintButton: View {
     let key: String
     let label: String
     let accent: Color
@@ -276,29 +462,17 @@ private struct QueueHintPill: View {
 
     var body: some View {
         Button(action: perform) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                Text(label)
-                    .font(Typography.font(.body))
-                    .foregroundStyle(theme.agentTextFg)
-                    .lineLimit(1)
-                    .anatomyPart("queue.hintLabel", text: label, font: .body)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
                 Text(key)
-                    .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                    .font(Typography.monospacedSmall)
                     .foregroundStyle(accent)
-                    .lineLimit(1)
-                    .anatomyPart("queue.hintKey", text: key, font: .body, monospaced: true)
+                    .anatomyPart("queue.hintKey", text: key, font: .small, monospaced: true)
+                Text(label)
+                    .font(Typography.font(.small))
+                    .foregroundStyle(isHovered && enabled ? theme.agentTextFg : theme.agentMutedFg)
+                    .anatomyPart("queue.hintLabel", text: label, font: .small)
             }
-            .padding(.horizontal, OutputDrawerMetrics.pillSide)
-            .frame(height: OutputDrawerMetrics.pillHeight)
-            .background(
-                RoundedRectangle(cornerRadius: Radius.xl)
-                    .fill(theme.agentTextFg.opacity(isHovered && enabled ? 0.14 : OutputDrawerFill.chip))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Radius.xl)
-                    .strokeBorder(theme.agentCodeBorder.opacity(isHovered && enabled ? 0.70 : 0.45), lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -309,7 +483,39 @@ private struct QueueHintPill: View {
     }
 }
 
-private struct QueueRowActionButton: View {
+private struct QueueSendPillButton: View {
+    let accent: Color
+    let help: String
+    let enabled: Bool
+    let perform: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: perform) {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "arrow.up")
+                    .font(Typography.font(.small, weight: .semibold))
+                Text("Send")
+                    .font(Typography.font(.small, weight: .semibold))
+            }
+            .foregroundStyle(accent)
+            .padding(.horizontal, Spacing.md)
+            .frame(height: 24)
+            .background(accent.opacity(isHovered && enabled ? 0.26 : 0.16), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!enabled)
+        .onHover { isHovered = $0 }
+        .pointingHandCursor(isEnabled: enabled)
+        .help(help)
+        .accessibilityLabel(Text(help))
+    }
+}
+
+private struct QueueCircleActionButton: View {
     let systemImage: String
     let help: String
     let primary: Bool
@@ -324,28 +530,22 @@ private struct QueueRowActionButton: View {
 
     private var iconColor: Color {
         if primary { return accent }
-        return activeHover ? theme.agentTextFg : theme.agentSecondaryFg
+        return activeHover ? theme.agentTextFg : theme.agentMutedFg
     }
 
     private var fillColor: Color {
         if primary { return accent.opacity(activeHover ? 0.26 : 0.16) }
-        return theme.agentTextFg.opacity(activeHover ? 0.14 : 0.07)
-    }
-
-    private var borderColor: Color {
-        if primary { return accent.opacity(activeHover ? 0.60 : 0.35) }
-        return theme.agentCodeBorder.opacity(activeHover ? 0.65 : 0.40)
+        return theme.agentTextFg.opacity(activeHover ? 0.08 : 0)
     }
 
     var body: some View {
         Button(action: perform) {
             Image(systemName: systemImage)
-                .font(Typography.font(.emphasis, weight: primary ? .semibold : .medium))
+                .font(Typography.font(.body, weight: primary ? .semibold : .medium))
                 .foregroundStyle(iconColor)
-                .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: Radius.md).fill(fillColor))
-                .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(borderColor, lineWidth: 1))
-                .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                .frame(width: 24, height: 24)
+                .background(fillColor, in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
