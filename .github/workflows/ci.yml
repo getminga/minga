@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
   schedule:
     - cron: '17 * * * *'
@@ -26,6 +27,8 @@ jobs:
       actions: read
     outputs:
       should_run: ${{ steps.skip_check.outputs.should_run }}
+      draft_pr: ${{ steps.skip_check.outputs.draft_pr }}
+      changed_tests: ${{ steps.classify.outputs.changed_tests }}
       native_detection: ${{ steps.classify.outcome }}
       full_suite: ${{ steps.classify.outputs.full_suite }}
       swift: ${{ steps.classify.outputs.swift }}
@@ -46,16 +49,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           TARGET_SHA: ${{ github.sha }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           python3 - <<'PY'
           import json
           import os
           import subprocess
 
+          draft_pr = "true" if (os.environ["EVENT_NAME"] == "pull_request" and os.environ.get("IS_DRAFT") == "true") else "false"
           if os.environ["EVENT_NAME"] != "schedule":
-              print("Not a scheduled run; running CI.")
+              print(f"Not a scheduled run; running CI (draft_pr={draft_pr}).")
               with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-                  out.write("should_run=true\n")
+                  out.write(f"should_run=true\ndraft_pr={draft_pr}\n")
               raise SystemExit(0)
 
           repo = os.environ["GITHUB_REPOSITORY"]
@@ -80,7 +85,7 @@ jobs:
           should_run = "false" if covered else "true"
           print(f"Scheduled CI for main {sha}: should_run={should_run}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write(f"should_run={should_run}\n")
+              out.write(f"should_run={should_run}\ndraft_pr=false\n")
           PY
 
       - uses: actions/checkout@v7
@@ -376,6 +381,13 @@ jobs:
               tla = " ".join(name for name, patterns in models.items() if affected(changed, patterns))
           decisions["tla_models"] = tla
           decisions["rust_proofs_aeneas_part"] = aeneas_part(changed)
+          changed_tests = []
+          if changed is not None:
+              changed_tests = [
+                  path for path in changed
+                  if path.startswith("test/") and path.endswith("_test.exs") and os.path.isfile(path)
+              ]
+          decisions["changed_tests"] = " ".join(changed_tests)
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as github_output:
               for name, required in decisions.items():
@@ -448,7 +460,7 @@ jobs:
   elixir-conformance:
     name: Elixir conformance and render gates
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       # The Elixir suite does not exercise the Go renderer binary; the
@@ -516,7 +528,7 @@ jobs:
   elixir-native-support:
     name: Build Linux Elixir test artifacts
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       MINGA_SKIP_GO_TUI_BUILD: "1"
@@ -564,11 +576,12 @@ jobs:
   # report success for the matrix even when another lane is still failed.
   elixir-partition-1:
     name: Elixir partition 1
-    needs: elixir-native-support
+    needs: [changes, elixir-native-support]
     if: ${{ !cancelled() && needs.elixir-native-support.result == 'success' }}
     uses: ./.github/workflows/elixir-suite.yml
     with:
       lane: '1'
+      changed_tests: ${{ needs.changes.outputs.changed_tests }}
 
   elixir-partition-2:
     name: Elixir partition 2
@@ -636,7 +649,7 @@ jobs:
   test-extensions:
     name: Test (Extension SDK and GitExtended)
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       # Keep the workspace root free of mix.exs while setup-beam installs Hex.
@@ -692,7 +705,7 @@ jobs:
   keystroke-latency-baseline:
     name: Keystroke Latency Baseline
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     # Symmetric same-runner A/B latency gate. The reusable runner alternates
     # base→HEAD and HEAD→base rounds, warms both revisions through the same
@@ -747,7 +760,7 @@ jobs:
   conformance:
     name: Neovim Conformance
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -780,7 +793,7 @@ jobs:
   test-zig:
     name: Test (Zig)
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -803,7 +816,7 @@ jobs:
   test-go-tui:
     name: Test (Go TUI)
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -849,7 +862,7 @@ jobs:
   test-gtk4:
     name: GTK4 editor smoke
     needs: changes
-    if: needs.changes.outputs.should_run == 'true' && needs.changes.outputs.gtk == 'true'
+    if: needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.gtk == 'true'
     runs-on: ubuntu-24.04
     # GTK, X11 and AT-SPI packages come preinstalled; the image is built by ci-image.yml.
     container:
@@ -1024,7 +1037,7 @@ jobs:
   dialyzer:
     name: Dialyzer
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     # A warm run takes about 5 to 8 minutes; a cold PLT build adds the OTP, Elixir, and dependency PLTs. The bound turns a hang into an explicit timeout.
     timeout-minutes: 40
@@ -1090,7 +1103,7 @@ jobs:
   release-prerequisites-linux-x64:
     name: Native release prerequisites (ubuntu-24.04)
     needs: changes
-    if: &release-prerequisites-linux-required ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' }}
+    if: &release-prerequisites-linux-required ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     # The Linux x86_64 runner also builds package repositories and installs from them in four containers.
     timeout-minutes: 30
@@ -1151,7 +1164,7 @@ jobs:
   tla-models:
     name: TLA+ models
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.tla_models != '' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.tla_models != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1278,7 +1291,7 @@ jobs:
   test-rust:
     name: Test (Rust)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1359,7 +1372,7 @@ jobs:
   rust-proofs-aeneas:
     name: Rust proofs (Aeneas)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_proofs == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1400,7 +1413,7 @@ jobs:
   rust-proofs-anneal:
     name: Rust proofs (Anneal)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_proofs == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1426,7 +1439,7 @@ jobs:
   rust-wire-fuzz:
     name: Rust wire fuzz
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_fuzz == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_fuzz == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1467,7 +1480,7 @@ jobs:
   ci-gate:
     name: CI gate
     # Superseded pull request runs should stop without queuing another runner.
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' }}
     runs-on: ubuntu-latest
     permissions: {}
     outputs:

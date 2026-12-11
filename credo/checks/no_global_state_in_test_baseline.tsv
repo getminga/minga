@@ -1,0 +1,16 @@
+# Legacy EX9011 global-state calls in tests.
+# Never add rows here; delete a row when its call is removed or isolated.
+test/minga/extension/hex_isolated_install_test.exs	System.put_env	2
+test/minga/extension/hex_isolated_install_test.exs	System.delete_env	1
+test/minga/logger_handler/stderr_redirect_test.exs	Process.register	1
+test/minga/logger_handler/stderr_redirect_test.exs	:persistent_term.erase	1
+test/minga_agent/session_branch_switch_hook_test.exs	Process.register	1
+test/minga_agent/session_branch_switch_hook_test.exs	:persistent_term.erase	1
+test/minga_agent/session_branch_switch_hook_test.exs	:persistent_term.put	2
+test/minga_agent/session_start_off_path_test.exs	Process.register	1
+test/minga_editor/agent/startup_catalog_boundary_test.exs	Application.put_env	2
+test/minga_editor/agent/startup_catalog_boundary_test.exs	:persistent_term.put	1
+test/minga_editor/startup_directory_test.exs	System.put_env	2
+test/minga_editor/startup_directory_test.exs	System.delete_env	1
+test/mix/release_erts_test.exs	System.put_env	3
+test/mix/release_erts_test.exs	System.delete_env	1

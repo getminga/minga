@@ -50,7 +50,7 @@ Do not skip a failing check because your diff did not cause it. Follow `AGENTS.m
 
 ## Deliver
 
-Open one PR that says `Closes #N` and gives the outcome, the changes, the checks, and the dropped findings. When the PR changes GUI or TUI visuals, attach screenshots (or TUI renders) of the affected surface to the PR.
+Open one PR that says `Closes #N` and gives the outcome, the changes, the checks, and the dropped findings. When the PR changes GUI or TUI visuals, attach screenshots (or TUI renders) of the affected surface to the PR. If you push before local validation and review are finished, open it as a draft (`gh pr create --draft`) and run `gh pr ready` only when ready for the full CI gate.
 
 Watch CI on the PR head. When a job fails, read its log, fix the cause, and push. Merge only when the request includes merging; green CI alone is not permission.
 

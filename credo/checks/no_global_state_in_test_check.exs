@@ -12,10 +12,25 @@ defmodule Minga.Credo.NoGlobalStateInTestCheck do
   tables created with `:ets.new` and a unique name per test.
   """
 
+  @baseline_path Path.join(__DIR__, "no_global_state_in_test_baseline.tsv")
+  @external_resource @baseline_path
+  @baseline @baseline_path
+            |> File.stream!()
+            |> Stream.map(&String.trim/1)
+            |> Stream.reject(&(&1 == "" or String.starts_with?(&1, "#")))
+            |> Enum.reduce(%{}, fn line, files ->
+              [filename, trigger, count] = String.split(line, "\t", parts: 3)
+
+              Map.update(files, filename, %{trigger => String.to_integer(count)}, fn triggers ->
+                Map.update(triggers, trigger, String.to_integer(count), &(&1 + String.to_integer(count)))
+              end)
+            end)
+
   use Credo.Check,
     id: "EX9011",
     base_priority: :high,
     category: :warning,
+    param_defaults: [legacy: @baseline],
     explanations: [
       check: """
       Global-state mutations in tests cause intermittent failures that depend
@@ -43,10 +58,35 @@ defmodule Minga.Credo.NoGlobalStateInTestCheck do
   def run(%SourceFile{} = source_file, params) do
     if test_file?(source_file) do
       issue_meta = IssueMeta.for(source_file, params)
+      legacy = Map.get(Params.get(params, :legacy, __MODULE__), source_file.filename, %{})
 
-      source_file
-      |> Credo.Code.prewalk(&find_global_state_calls(&1, &2, issue_meta))
-      |> List.flatten()
+      {issues, unused} =
+        source_file
+        |> Credo.Code.prewalk(&find_global_state_calls/2)
+        |> Enum.sort_by(fn {_trigger, line} -> line end)
+        |> Enum.reduce({[], legacy}, fn {trigger, line}, {issues, unused} ->
+          case unused do
+            %{^trigger => 1} ->
+              {issues, Map.delete(unused, trigger)}
+
+            %{^trigger => count} when count > 1 ->
+              {issues, %{unused | trigger => count - 1}}
+
+            %{} ->
+              {[make_issue(issue_meta, trigger, line) | issues], unused}
+          end
+        end)
+
+      Enum.reduce(unused, issues, fn {trigger, count}, acc ->
+        issue =
+          format_issue(issue_meta,
+            message:
+              "Remove #{count} stale baseline count(s) for #{trigger} from credo/checks/no_global_state_in_test_baseline.tsv.",
+            trigger: Issue.no_trigger()
+          )
+
+        [issue | acc]
+      end)
     else
       []
     end
@@ -56,52 +96,47 @@ defmodule Minga.Credo.NoGlobalStateInTestCheck do
   # Flagged because named tables are global singletons.
   defp find_global_state_calls(
          {{:., _, [:ets, func]}, meta, [first_arg | _rest]} = ast,
-         issues,
-         issue_meta
+         findings
        )
        when func in @ets_mutation_funcs and is_atom(first_arg) do
-    trigger = ":ets.#{func}"
-    {ast, [make_issue(issue_meta, trigger, meta[:line]) | issues]}
+    {ast, [{":ets.#{func}", meta[:line]} | findings]}
   end
 
   # ETS mutations on a variable reference: :ets.insert(table, ...)
   # Allowed because the table is assumed test-local (created per-test).
   defp find_global_state_calls(
          {{:., _, [:ets, func]}, _meta, _args} = ast,
-         issues,
-         _issue_meta
+         findings
        )
        when func in @ets_mutation_funcs do
-    {ast, issues}
+    {ast, findings}
   end
 
   # Erlang module calls: :persistent_term.put(...)
   defp find_global_state_calls(
          {{:., _, [mod_atom, func]}, meta, _args} = ast,
-         issues,
-         issue_meta
+         findings
        )
        when is_atom(mod_atom) and is_atom(func) do
     case find_match([mod_atom], func) do
-      nil -> {ast, issues}
-      trigger -> {ast, [make_issue(issue_meta, trigger, meta[:line]) | issues]}
+      nil -> {ast, findings}
+      trigger -> {ast, [{trigger, meta[:line]} | findings]}
     end
   end
 
   # Elixir module calls: Application.put_env(...), EventBus.broadcast(...)
   defp find_global_state_calls(
          {{:., _, [{:__aliases__, _, mod_parts}, func]}, meta, _args} = ast,
-         issues,
-         issue_meta
+         findings
        )
        when is_atom(func) do
     case find_match(mod_parts, func) do
-      nil -> {ast, issues}
-      trigger -> {ast, [make_issue(issue_meta, trigger, meta[:line]) | issues]}
+      nil -> {ast, findings}
+      trigger -> {ast, [{trigger, meta[:line]} | findings]}
     end
   end
 
-  defp find_global_state_calls(ast, issues, _issue_meta), do: {ast, issues}
+  defp find_global_state_calls(ast, findings), do: {ast, findings}
 
   defp find_match(mod_parts, func) do
     Enum.find_value(@global_state_calls, fn {expected_parts, expected_func, trigger} ->
