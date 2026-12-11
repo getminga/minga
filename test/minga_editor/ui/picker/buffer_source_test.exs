@@ -45,7 +45,7 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
       agent_session: nil,
       picker_ui: %{},
       capabilities: %{},
-      theme: Theme.get!(:doom_one)
+      theme: Theme.get!(:catppuccin_frappe)
     }
   end
 

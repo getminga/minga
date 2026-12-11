@@ -2140,7 +2140,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       state = 300 |> resident_state() |> fresh_state() |> warm() |> decorate([{:fold, 100, 180}])
       {_model, state} = build_frame(state)
       held = fresh_resident_frame(state.editor).rows
-      theme = Theme.OneLight.theme()
+      theme = Theme.CatppuccinLatte.theme()
       old_colors = Theme.fold_summary_colors(state.editor.appearance.theme)
       colors = Theme.fold_summary_colors(theme)
       refute colors == old_colors

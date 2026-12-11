@@ -148,12 +148,7 @@ mod tests {
             [
                 "astrodark",
                 "catppuccin_frappe",
-                "catppuccin_latte",
-                "catppuccin_macchiato",
-                "catppuccin_mocha",
-                "doom_one",
-                "one_dark",
-                "one_light"
+                "catppuccin_latte"
             ]
         );
         let frappe = &themes[1].roles;

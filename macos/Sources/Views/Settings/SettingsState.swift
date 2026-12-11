@@ -70,7 +70,7 @@ public final class SettingsState {
 
     public var selectedTab: SettingsTab = .appearance
     public var isLoading: Bool = true
-    public var currentThemeName: String = "doom_one"
+    public var currentThemeName: String = "catppuccin_frappe"
     public var fontFamily: String = "Menlo"
     public var fontSize: CGFloat = 13
     public var fontWeight: String = "regular"

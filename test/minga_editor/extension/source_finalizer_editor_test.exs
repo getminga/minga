@@ -74,7 +74,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
 
     @spec apply_unload_theme(MingaEditor.State.t()) :: {:handled, MingaEditor.State.t()}
     defp apply_unload_theme(state) do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+      theme = MingaEditor.UI.Theme.get!(:astrodark)
       {:handled, MingaEditor.State.apply_theme(state, theme)}
     end
   end
@@ -222,7 +222,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     ctx = start_editor("scratch", name: MingaEditor)
 
     Call.replace_state(ctx.editor, fn state ->
-      MingaEditor.State.apply_theme(state, MingaEditor.UI.Theme.get!(:catppuccin_mocha))
+      MingaEditor.State.apply_theme(state, MingaEditor.UI.Theme.get!(:catppuccin_latte))
     end)
 
     assert :ok =
@@ -280,7 +280,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
 
     finalized_state = Call.state(ctx.editor)
     assert finalized_state.shell_runtime.state.modal == :none
-    assert finalized_state.appearance.theme.name == :doom_one
+    assert finalized_state.appearance.theme.name == :astrodark
     assert Minga.Extension.CallbackRegistry.callbacks_for_source(:source_unload, source) == []
 
     assert {:error, {:source_inactive, ^source}} =

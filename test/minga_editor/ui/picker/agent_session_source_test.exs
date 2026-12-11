@@ -159,7 +159,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
         context: %{persisted_only: true, session_store_dir: dir, archive_view: archive_view?}
       },
       capabilities: %{},
-      theme: Theme.get!(:doom_one)
+      theme: Theme.get!(:catppuccin_frappe)
     }
   end
 end

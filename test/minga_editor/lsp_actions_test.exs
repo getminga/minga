@@ -355,7 +355,7 @@ defmodule MingaEditor.LspActionsTest do
       viewport: Viewport.new(24, 80),
       picker_ui: %{context: %{actions: actions}},
       capabilities: %{},
-      theme: MingaEditor.UI.Theme.get!(:doom_one)
+      theme: MingaEditor.UI.Theme.get!(:catppuccin_frappe)
     }
   end
 

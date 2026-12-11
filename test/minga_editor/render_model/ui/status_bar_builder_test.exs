@@ -70,7 +70,7 @@ defmodule MingaEditor.RenderModel.UI.StatusBarBuilderTest do
 
   defp put_common(%EditorStatusData{} = data, fun), do: %{data | common: fun.(data.common)}
   defp put_status(%Common{} = common, fun), do: %{common | status: fun.(common.status)}
-  defp minimal_theme, do: MingaEditor.UI.Theme.get!(:doom_one)
+  defp minimal_theme, do: MingaEditor.UI.Theme.get!(:catppuccin_frappe)
 
   defp expected_buffer_model(%EditorStatusData{common: %Common{status: status}}) do
     %StatusBar{content_kind: :buffer, data: semantic_expected_data(status)}

@@ -176,8 +176,8 @@ describe("Lesson 03 config builder", () => {
 
   it("falls back to the default for a value the builder does not offer", () => {
     assert.deepEqual(parseConfig({ theme: "solarized", lines: "fancy", goTab: "3" }), DEFAULT_CONFIG);
-    assert.deepEqual(parseConfig({ theme: "one_light", lines: "none", goTab: "2", goFormat: false }), {
-      theme: "one_light",
+    assert.deepEqual(parseConfig({ theme: "catppuccin_latte", lines: "none", goTab: "2", goFormat: false }), {
+      theme: "catppuccin_latte",
       lines: "none",
       goTab: 2,
       goFormat: false,

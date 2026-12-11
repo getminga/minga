@@ -412,7 +412,7 @@ defmodule MingaEditor.StatusBar.DataTest do
              content: %StatusBuffer{}
            } = home_data
 
-    theme = MingaEditor.UI.Theme.get!(:doom_one)
+    theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
 
     %{left: home_left, right: home_right} =
       Data.with_modeline_segments(home_data, theme).common.status.modeline_segments

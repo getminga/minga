@@ -1833,7 +1833,7 @@ defmodule Minga.Config.LoaderTest do
 
         bind :insert, "C-j", :loader_reload_keybind, "Loader reload keybind"
 
-        doom = MingaEditor.UI.Theme.get!(:doom_one)
+        doom = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
 
         MingaEditor.UI.Theme.register_themes(%{
           loader_reload_theme: %{doom | name: :loader_reload_theme, editor: %{doom.editor | fg: 0x111111}}
@@ -1895,7 +1895,7 @@ defmodule Minga.Config.LoaderTest do
 
       bind :insert, "C-k", :loader_reload_keybind, "Loader reload keybind"
 
-      doom = MingaEditor.UI.Theme.get!(:doom_one)
+      doom = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
 
       MingaEditor.UI.Theme.register_themes(%{
         loader_reload_theme: %{doom | name: :loader_reload_theme, editor: %{doom.editor | fg: 0x222222}}

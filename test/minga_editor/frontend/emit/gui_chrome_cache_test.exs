@@ -81,7 +81,7 @@ defmodule MingaEditor.Frontend.Emit.AdapterGUIChromeCacheTest do
       state = gui_state(content: long_content(50))
       {_ctx, caches, _cmds} = encode_via_adapter(state)
 
-      changed_state = EditorState.apply_theme(state, MingaEditor.UI.Theme.get!(:one_dark))
+      changed_state = EditorState.apply_theme(state, MingaEditor.UI.Theme.get!(:astrodark))
       {_ctx, _caches2, cmds} = encode_via_adapter(changed_state, caches)
 
       assert opcode_count(cmds, 0x74) == 1,

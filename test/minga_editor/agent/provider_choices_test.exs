@@ -409,7 +409,7 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
       agent_session: session,
       picker_ui: %{context: %{target: target, connection: snapshot, connection_prompt: nil}},
       capabilities: %{},
-      theme: Theme.get!(:doom_one)
+      theme: Theme.get!(:catppuccin_frappe)
     }
   end
 

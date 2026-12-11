@@ -206,8 +206,8 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
     end
 
     test "typed text sits on the editor background even when the theme's agent input colour differs" do
-      # The loader's documented override changes only editor.bg, so agent.input_bg keeps doom_one's colour.
-      theme = Builder.apply_overrides(Theme.get!(:doom_one), %{editor: %{bg: 0x282A36}})
+      # The loader's documented override changes only editor.bg, so agent.input_bg keeps catppuccin_frappe's colour.
+      theme = Builder.apply_overrides(Theme.get!(:catppuccin_frappe), %{editor: %{bg: 0x282A36}})
       assert theme.agent.input_bg != theme.editor.bg
 
       ctx =
@@ -358,7 +358,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
     %ViewContext{
       ui_state: %UIState{panel: panel},
       capabilities: Capabilities.default(),
-      theme: Keyword.get_lazy(opts, :theme, fn -> Theme.get!(:doom_one) end),
+      theme: Keyword.get_lazy(opts, :theme, fn -> Theme.get!(:catppuccin_frappe) end),
       editing: editing,
       buffers: nil,
       agent_status: :idle,

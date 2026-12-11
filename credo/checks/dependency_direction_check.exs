@@ -180,8 +180,6 @@ defmodule Minga.Credo.DependencyDirectionCheck do
     # Built-in theme packs register concrete presentation theme modules as data.
     "Minga.Extensions.ThemePacks.AstroNvim" => ["MingaEditor.UI.Theme"],
     "Minga.Extensions.ThemePacks.Catppuccin" => ["MingaEditor.UI.Theme"],
-    "Minga.Extensions.ThemePacks.Doom" => ["MingaEditor.UI.Theme"],
-    "Minga.Extensions.ThemePacks.One" => ["MingaEditor.UI.Theme"],
     # Editing operators call the Buffer facade for existing edit operations; Buffer.Process remains separately blocked.
     "Minga.Editing.Operator" => ["Minga.Buffer"],
     # Mode exposes recipe labels through the existing recipe registry bridge.

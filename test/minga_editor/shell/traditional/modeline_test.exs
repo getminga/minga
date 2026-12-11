@@ -1131,7 +1131,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
   end
 
   defp registry_segments(table, data \\ @base_data) do
-    Modeline.gui_segments(data, MingaEditor.UI.Theme.get!(:doom_one), table)
+    Modeline.gui_segments(data, MingaEditor.UI.Theme.get!(:catppuccin_frappe), table)
   end
 
   defp gui_segments(data, nil), do: Modeline.gui_segments(data, @theme)

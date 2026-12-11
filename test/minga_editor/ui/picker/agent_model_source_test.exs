@@ -1693,7 +1693,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
         }
       },
       capabilities: %{},
-      theme: Theme.get!(:doom_one)
+      theme: Theme.get!(:catppuccin_frappe)
     }
   end
 

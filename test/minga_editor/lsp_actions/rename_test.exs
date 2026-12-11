@@ -18,7 +18,9 @@ defmodule MingaEditor.LspActions.RenameTest do
     %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: nil},
       workspace: %SessionState{},
-      appearance: %MingaEditor.State.Appearance{theme: MingaEditor.UI.Theme.get!(:doom_one)}
+      appearance: %MingaEditor.State.Appearance{
+        theme: MingaEditor.UI.Theme.get!(:catppuccin_frappe)
+      }
     }
   end
 

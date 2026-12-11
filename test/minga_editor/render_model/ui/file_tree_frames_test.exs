@@ -85,7 +85,7 @@ defmodule MingaEditor.RenderModel.UI.FileTreeFramesTest do
   end
 
   test "file icons and colors match per-path filetype detection", %{tree: tree} do
-    theme = Theme.get!(:doom_one)
+    theme = Theme.get!(:catppuccin_frappe)
     {:full_tree, model, _caches} = frame(context(open(tree)), Caches.new())
 
     files = Enum.reject(model.rows, & &1.flags.directory?)
@@ -221,12 +221,15 @@ defmodule MingaEditor.RenderModel.UI.FileTreeFramesTest do
   end
 
   test "a theme change recolors file icons on the next frame", %{tree: tree} do
-    doom = Theme.icon_color(Theme.get!(:doom_one), :python)
+    doom = Theme.icon_color(Theme.get!(:catppuccin_frappe), :python)
     astrodark = Theme.icon_color(Theme.get!(:astrodark), :python)
     refute doom == astrodark
 
     file_tree = open(tree)
-    {:full_tree, model, caches} = frame(context(file_tree, theme: :doom_one), Caches.new())
+
+    {:full_tree, model, caches} =
+      frame(context(file_tree, theme: :catppuccin_frappe), Caches.new())
+
     assert python_color(model) == doom
 
     {:full_tree, model, _caches} = frame(context(file_tree, theme: :astrodark), caches)
@@ -278,7 +281,7 @@ defmodule MingaEditor.RenderModel.UI.FileTreeFramesTest do
     ctx = TestHelpers.base_state(port_manager: nil) |> Context.from_editor_state()
     buffers = Keyword.get(opts, :buffers, %Buffers{})
     workspace = %{ctx.workspace | file_tree: file_tree, buffers: buffers}
-    frame = %{ctx.intent.frame | theme: Theme.get!(Keyword.get(opts, :theme, :doom_one))}
+    frame = %{ctx.intent.frame | theme: Theme.get!(Keyword.get(opts, :theme, :catppuccin_frappe))}
     %{ctx | workspace: workspace, intent: %{ctx.intent | frame: frame, workspace: workspace}}
   end
 

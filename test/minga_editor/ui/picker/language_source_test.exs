@@ -115,7 +115,7 @@ defmodule MingaEditor.UI.Picker.LanguageSourceTest do
       agent_session: nil,
       picker_ui: %{},
       capabilities: %{},
-      theme: Theme.get!(:doom_one)
+      theme: Theme.get!(:catppuccin_frappe)
     }
   end
 
