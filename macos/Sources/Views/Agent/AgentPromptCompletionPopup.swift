@@ -15,12 +15,6 @@ struct AgentPromptCompletionPopup: View {
 
     @Environment(\.themeColors) private var theme
 
-    /// Row pitch for clickable rows (docs/design/anatomy.md, "Row pitch").
-    private static let rowPitch: CGFloat = 24
-
-    /// Minimum width of the name column so descriptions align vertically.
-    private static let nameColumnWidth: CGFloat = 110
-
     private var isSlash: Bool { completion.type == 1 }
 
     var body: some View {
@@ -33,11 +27,11 @@ struct AgentPromptCompletionPopup: View {
             }
             if !completion.note.isEmpty {
                 Text(completion.note)
-                    .font(Typography.font(.small))
+                    .font(Typography.font(.body))
                     .foregroundStyle(theme.popupMutedFg)
                     .lineLimit(1)
                     .padding(.horizontal, Spacing.lg)
-                    .frame(maxWidth: .infinity, minHeight: Self.rowPitch, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: ConversationMetrics.completionRowHeight, alignment: .leading)
                     .accessibilityLabel(completion.note)
             }
         }
@@ -45,9 +39,9 @@ struct AgentPromptCompletionPopup: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .background(theme.popupBg)
-        .clipShape(RoundedRectangle(cornerRadius: Radius.lg))
+        .clipShape(RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius))
         .overlay(
-            RoundedRectangle(cornerRadius: Radius.lg)
+            RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
                 .strokeBorder(theme.popupBorder, lineWidth: Spacing.pixel)
         )
         .shadow(radius: Spacing.lg, y: Spacing.xs)
@@ -59,15 +53,15 @@ struct AgentPromptCompletionPopup: View {
         Button {
             accept(candidate.id)
         } label: {
-            HStack(spacing: Spacing.md) {
+            HStack(spacing: ConversationMetrics.completionColumnGap) {
                 name(candidate)
                     .lineLimit(1)
-                    .frame(minWidth: Self.nameColumnWidth, alignment: .leading)
+                    .frame(minWidth: ConversationMetrics.completionNameColumnWidth, alignment: .leading)
                     .layoutPriority(2)
 
                 if !candidate.detail.isEmpty {
                     Text(candidate.detail)
-                        .font(Typography.font(.small))
+                        .font(Typography.font(.body))
                         .foregroundStyle(selected ? theme.popupFg.opacity(0.85) : theme.popupMutedFg)
                         .lineLimit(1)
                         .truncationMode(isSlash ? .tail : .middle)
@@ -77,7 +71,7 @@ struct AgentPromptCompletionPopup: View {
 
                 if !candidate.tag.isEmpty {
                     Text(candidate.tag)
-                        .font(Typography.font(.small))
+                        .font(Typography.font(.body))
                         .foregroundStyle(theme.popupMutedFg)
                         .lineLimit(1)
                         .fixedSize()
@@ -85,7 +79,7 @@ struct AgentPromptCompletionPopup: View {
                 }
             }
             .padding(.horizontal, Spacing.lg)
-            .frame(maxWidth: .infinity, minHeight: Self.rowPitch, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: ConversationMetrics.completionRowHeight, alignment: .leading)
             .background(selected ? theme.accent.opacity(0.16) : Color.clear)
             .contentShape(Rectangle())
         }
@@ -105,26 +99,26 @@ struct AgentPromptCompletionPopup: View {
 
     private func groupHeading(_ title: String, isFirst: Bool) -> some View {
         Text(title)
-            .font(Typography.font(.small, weight: .bold))
+            .font(Typography.font(.small, weight: .semibold))
             .foregroundStyle(theme.popupGroupFg)
             .lineLimit(1)
             .truncationMode(.tail)
             .padding(.horizontal, Spacing.lg)
             .padding(.top, isFirst ? Spacing.md : Spacing.lg)
-            .padding(.bottom, Spacing.xs)
+            .padding(.bottom, Spacing.hairline)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }
 
     private func name(_ candidate: Wire.PromptCompletion.Candidate) -> Text {
         guard !candidate.matches.isEmpty else {
-            return Text(candidate.name).font(Typography.font(.body)).foregroundStyle(theme.popupFg)
+            return Text(candidate.name).font(Typography.font(.emphasis)).foregroundStyle(theme.popupFg)
         }
         return Text(TextHighlighting.attributedString(
             candidate.name,
             matchPositions: Set(candidate.matches.map(Int.init)),
-            baseFont: Typography.font(.body),
-            matchFont: Typography.font(.body, weight: .semibold),
+            baseFont: Typography.font(.emphasis),
+            matchFont: Typography.font(.emphasis, weight: .semibold),
             baseColor: theme.popupFg,
             matchColor: theme.accent
         ))

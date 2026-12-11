@@ -159,6 +159,33 @@ Diagnostics shares these Chrome_Type drawer header and row measurements on macOS
 
 The drawer header holds the title and then the filters, each a pill with an icon, its words and its real key: the levels (`Info and up` `l`), the sources (`All sources` `s`) and the search (`Search` `/`, or the query in quotes once there is one). The BEAM names the filters, so every frontend reads them the same way. `Reset filters` `r` appears only while a filter differs from the preset's defaults. Following (or Latest while held) `G` and Close `q` sit at the trailing end as pills too. When the header is too narrow, each pill drops its words and keeps its icon and key at the same 24 pt height, with the words in its tooltip. The TUI writes the same filters as key and words, `l Info and up  s All sources  / Search`, with `r Reset filters` only after a change. The header has a subtle fill of its own instead of a rule under it.
 
+## Conversation and composer
+
+The conversation pane, transcript, tool steps, approval card, question card, composer, and completion popup follow the Chrome_Chat boards (`Chrome_Chat`, `Chrome_Chat_States`, `Chrome_Chat_Complete`). On macOS, frame metrics and 10 pt card radii live in `ConversationMetrics` (`ChromeTokens.swift`) so shared drawer, tree, and picker tokens stay unchanged.
+
+| Part | Token | macOS | TUI |
+|---|---|---|---|
+| Outer horizontal inset | `ConversationMetrics.outerInset` (`xl`) | 16 pt, shared across pane label, transcript, queue, question card, and composer | 0 columns; full pane width |
+| Pane label text | `emphasis` | 13 pt (semibold `Minga` when focused, regular muted otherwise), 12 pt state mark | bold / normal in top label row |
+| Turn box corner | `ConversationMetrics.cardRadius` | 10 pt | 1-column coloured leading edge |
+| Turn box inner padding | `ConversationMetrics.turnPaddingH` / `turnPaddingTop` / `turnPaddingBottom` | 14 pt horizontal (past the 3 pt leading edge bar), 9 pt top, 11 pt bottom | 1 column after edge bar |
+| Speaker label | `emphasis` semibold | 13 pt (`You` / `Minga`), 5 pt gap above body | bold speaker label |
+| Conversation prose | `title` | 14 pt on a 21 pt line height (`ConversationMetrics.proseLineSpacing`), full inner width | normal text |
+| Inline code in prose | `emphasis` monospaced | 13 pt monospaced on dark code surface (`agentCodeBg`) | styled code span |
+| Thinking header | `emphasis` medium | 13 pt, at least 24 pt tall, 12 pt mark column, 10 pt mark gap, tinted in `minga` while live | normal / bold in `minga` while live |
+| Thinking body | `emphasis` | 13 pt on a 20 pt line height, 2 pt left rule inset 5 pt with 16 pt inner leading padding | muted text |
+| Tool step row | `emphasis` | 13 pt sentence, at least 26 pt tall, 12 pt mark column, 10 pt mark gap, 12 pt duration | 1 row per step |
+| Expanded tool output | `body` monospaced, `Radius.md` | 12 pt monospaced on an 18 pt line height in a rounded dark inset card (6 pt corners, 8 pt vertical by 10 pt horizontal padding, 22 pt leading margin) | indented output lines |
+| Approval card | `ConversationMetrics.cardRadius` | 10 pt corners, 12 pt padding, subtle `needs-you` fill tint (10%), 14 pt headline, 12 pt access lines | rounded border in `needs-you` |
+| Approval diff preview | `body` monospaced, `Radius.md` | 12 pt monospaced on a 22 pt line height, 6 pt corners, 10 pt horizontal row padding | shaded diff rows |
+| Approval pill buttons | `ConversationMetrics.pillHeight` | 28 pt tall capsules, 12 pt text, 11 pt horizontal padding, 7 pt internal gap, leading icon, trailing monospaced key, 12 pt below preview | `[key] label` chips |
+| Question card | `ConversationMetrics.cardRadius` | 16 pt outer inset, 10 pt corners, 13 pt header, 14 pt prompt, 13 pt semibold option labels, 12 pt step strip, descriptions, and footer hints | bordered panel above composer |
+| Agent help sheet | `ConversationMetrics.cardRadius` | 14 pt title, 13 pt semibold group headings and descriptions, 12 pt monospaced keys, 10 pt corners | help buffer |
+| Composer capsule | `ConversationMetrics.composerRadius` (`Radius.xl`), `composerTextPaddingV` / `composerTextPaddingH` | 16 pt outer horizontal inset (8 pt top, 12 pt bottom), 12 pt corners, 14 pt placeholder and draft text with 14 pt writing-zone padding all around, 1 pt divider, tinted footer toolbar (8 pt vertical by 12 pt horizontal padding), 6 pt hint gap with 11 pt key hints | bordered prompt above modeline |
+| Composer controls | `ConversationMetrics.composerControlHeight` / `sendButtonSize` | 24 pt borderless attachments and overflow buttons (hover-tinted; subtle capsule when attachments > 0), 24 pt borderless model pill (12 pt text, 10 pt horizontal padding), 6 pt left control gaps, 26 pt circular Send/Continue/Stop buttons (12 pt Send/Continue icon, 10 pt Stop icon, 6 pt gap; disabled Send hidden while Minga works with an empty draft) | inline model label and hints |
+| Model hover card | `ConversationMetrics.cardRadius` | 340 pt min width, 10 pt corners, 13 pt detail rows (Provider, Model, Thinking, Context), 12 pt footer with `SPC a S m` and `SPC a S t` | echo / inspect |
+| Completion popup | `ConversationMetrics.cardRadius` | 10 pt corners, 28 pt row height, 10 pt column gaps, 13 pt candidate names, 12 pt descriptions and tags | floating candidate list |
+
 ## Conversation queue
 
 A bounded list inside the conversation, after the transcript and before the composer. The header title and summary share a line, with the title first. Use the drawer's `md` title-to-summary spacing and `xs` inside each hint. Use list-row treatment for the selected message. The ordinal is muted, the preview is body text, and the removal note uses the secondary text colour. The empty queue uses the [empty state](#empty-state) anatomy.

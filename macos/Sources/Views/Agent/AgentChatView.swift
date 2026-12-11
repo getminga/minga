@@ -94,6 +94,8 @@ public struct AgentChatView: View {
                     queue: queue, maximumHeight: min(156, spareHeight * 0.55),
                     sendAction: childAction { .queue($0) }
                 )
+                // Aligns AgentQueueView's Spacing.lg inset with ConversationMetrics.outerInset (Spacing.xl); remove if AgentQueueView adopts Spacing.xl directly.
+                .padding(.horizontal, Spacing.xs)
                 .id(queue.origin)
                 .layoutPriority(1)
             }
@@ -185,7 +187,8 @@ public struct AgentChatView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(Spacing.lg)
+        .padding(.horizontal, ConversationMetrics.outerInset)
+        .padding(.vertical, Spacing.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityActions {
@@ -264,7 +267,7 @@ struct AgentConversationList: View {
                     }
 
                 }
-                .padding(.horizontal, Spacing.xl)
+                .padding(.horizontal, ConversationMetrics.outerInset)
                 .padding(.top, Spacing.lg)
                 .padding(.bottom, Spacing.xl)
             }
@@ -353,20 +356,22 @@ struct AgentConversationList: View {
     private func turnRow(_ msg: ChatMessageEntry, placement: AgentTurnPlacement, index: Int) -> some View {
         let role: ColorRole = placement.speaker == .you ? .you : .minga
         let shape = UnevenRoundedRectangle(
-            topLeadingRadius: placement.opens ? Radius.lg : 0, bottomLeadingRadius: placement.closes ? Radius.lg : 0,
-            bottomTrailingRadius: placement.closes ? Radius.lg : 0, topTrailingRadius: placement.opens ? Radius.lg : 0
+            topLeadingRadius: placement.opens ? ConversationMetrics.cardRadius : 0,
+            bottomLeadingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
+            bottomTrailingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
+            topTrailingRadius: placement.opens ? ConversationMetrics.cardRadius : 0
         )
-        return VStack(alignment: .leading, spacing: Spacing.xs) {
+        return VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
             if placement.opens {
                 turnSpeaker(placement.speaker)
             }
             messageView(msg, index: index)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, Spacing.lg + Self.turnEdgeWidth)
-        .padding(.trailing, Spacing.lg)
-        .padding(.top, placement.opens ? Spacing.md : Spacing.xs)
-        .padding(.bottom, placement.closes ? Spacing.md : Spacing.xs)
+        .padding(.leading, ConversationMetrics.turnPaddingH + Self.turnEdgeWidth)
+        .padding(.trailing, ConversationMetrics.turnPaddingH)
+        .padding(.top, placement.opens ? ConversationMetrics.turnPaddingTop : Spacing.xs)
+        .padding(.bottom, placement.closes ? ConversationMetrics.turnPaddingBottom : Spacing.xs)
         .background {
             shape.fill(theme.roleColor(role).opacity(placement.speaker == .you ? Self.youFill : Self.mingaFill))
                 .overlay(alignment: .leading) {
@@ -387,7 +392,7 @@ struct AgentConversationList: View {
 
     private func turnSpeaker(_ speaker: AgentTurnPlacement.Speaker) -> some View {
         Text(speaker == .you ? "You" : "Minga")
-            .font(Typography.font(.small, weight: .semibold))
+            .font(Typography.font(.emphasis, weight: .semibold))
             .foregroundStyle(theme.roleColor(speaker == .you ? .you : .minga))
             .accessibilityAddTraits(.isHeader)
     }
@@ -475,9 +480,10 @@ struct AgentConversationList: View {
 
     private func userMessage(_ text: String) -> some View {
         Text(text)
-            .font(Typography.font(.emphasis))
+            .font(Typography.font(.title))
             .foregroundStyle(theme.agentTextFg)
             .textSelection(.enabled)
+            .lineSpacing(ConversationMetrics.proseLineSpacing)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityLabel("You: \(text)")
     }
@@ -488,22 +494,23 @@ struct AgentConversationList: View {
         return VStack(alignment: .leading, spacing: Spacing.xs) {
             HStack(spacing: Spacing.sm) {
                 Text("You")
-                    .font(Typography.font(.small, weight: .semibold))
+                    .font(Typography.font(.body, weight: .semibold))
                     .foregroundStyle(theme.roleColor(.you))
                 Spacer(minLength: Spacing.sm)
                 HStack(spacing: Spacing.hairline) {
                     Image(systemName: "arrow.up")
-                        .font(Typography.font(.caption))
-                    Text("sent now")
                         .font(Typography.font(.small))
+                    Text("sent now")
+                        .font(Typography.font(.body))
                 }
                 .foregroundStyle(theme.roleColor(.warning))
             }
             .accessibilityHidden(true)
             Text(text)
-                .font(Typography.font(.emphasis))
+                .font(Typography.font(.title))
                 .foregroundStyle(theme.agentTextFg)
                 .textSelection(.enabled)
+                .lineSpacing(ConversationMetrics.proseLineSpacing)
         }
         .padding(.vertical, Spacing.sm)
         .padding(.leading, Spacing.md)
@@ -524,55 +531,49 @@ struct AgentConversationList: View {
 
     @ViewBuilder
     private func assistantBlock(_ text: String) -> some View {
-        HStack {
-            Text(text)
-                .font(Typography.font(.emphasis))
-                .foregroundStyle(theme.agentTextFg)
-                .textSelection(.enabled)
-                .lineSpacing(4)
-            Spacer(minLength: 40)
-        }
+        Text(text)
+            .font(Typography.font(.title))
+            .foregroundStyle(theme.agentTextFg)
+            .textSelection(.enabled)
+            .lineSpacing(ConversationMetrics.proseLineSpacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
     private func styledAssistantBlock(_ lines: [[Wire.StyledTextRun]]) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: Spacing.hairline) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
-                    styledLineView(runs, baseFontSize: Typography.Step.emphasis.rawValue, monospaced: false)
-                }
+        VStack(alignment: .leading, spacing: Spacing.hairline) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
+                styledLineView(runs, baseFontSize: Typography.Step.title.rawValue, monospaced: false)
             }
-            Spacer(minLength: 40)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
     private func assistantMarkdownBlock(_ blocks: [Wire.AgentMarkdownBlock]) -> some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: Spacing.md) {
-                ForEach(blocks) { block in
-                    markdownBlockView(block)
-                }
+        VStack(alignment: .leading, spacing: Spacing.md) {
+            ForEach(blocks) { block in
+                markdownBlockView(block)
             }
-            Spacer(minLength: 40)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
     private func markdownBlockView(_ block: Wire.AgentMarkdownBlock) -> some View {
         switch block.kind {
         case .paragraph:
-            markdownLines(block.lines, baseFontSize: Typography.Step.emphasis.rawValue, monospaced: false)
+            markdownLines(block.lines, baseFontSize: Typography.Step.title.rawValue, monospaced: false)
         case .heading:
-            markdownLines(block.lines, baseFontSize: block.level == 1 ? Typography.Step.toolbar.rawValue : Typography.Step.title.rawValue, monospaced: false)
+            markdownLines(block.lines, baseFontSize: block.level == 1 ? Typography.Step.heading.rawValue : Typography.Step.toolbar.rawValue, monospaced: false)
         case .listItem:
-            markdownLines(block.lines, baseFontSize: Typography.Step.emphasis.rawValue, monospaced: false)
+            markdownLines(block.lines, baseFontSize: Typography.Step.title.rawValue, monospaced: false)
                 .padding(.leading, CGFloat(block.indent) * Spacing.lg)
         case .blockquote:
-            markdownLines(block.lines, baseFontSize: Typography.Step.emphasis.rawValue, monospaced: false)
+            markdownLines(block.lines, baseFontSize: Typography.Step.title.rawValue, monospaced: false)
                 .padding(.leading, Spacing.md)
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(theme.agentToolBorder.opacity(0.35)).frame(width: 2)
+                    Rectangle().fill(theme.agentToolBorder.opacity(0.35)).frame(width: ConversationMetrics.thinkingRuleWidth)
                 }
         case .rule:
             Rectangle().fill(theme.agentToolBorder.opacity(0.25)).frame(height: 1)
@@ -650,35 +651,52 @@ struct AgentConversationList: View {
                     sendAction?(.agentToolToggle(messageID: messageID))
                 }
             } label: {
-                HStack(spacing: Spacing.xs) {
-                    if live {
-                        StateMark(state: .working)
-                            .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
-                    } else {
-                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                            .font(Typography.font(.micro))
+                HStack(spacing: ConversationMetrics.stepMarkGap) {
+                    Group {
+                        if live {
+                            StateMark(state: .working)
+                                .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
+                        } else {
+                            Image(systemName: "brain")
+                                .font(Typography.font(.emphasis))
+                        }
                     }
+                    .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
                     Text(live ? "Thinking…" : "Thought")
-                        .font(Typography.font(.small, weight: .medium))
+                        .font(Typography.font(.emphasis, weight: .medium))
                     Spacer(minLength: 0)
+                    if !live {
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                            .font(Typography.font(.small, weight: .medium))
+                            .foregroundStyle(theme.agentMutedFg)
+                    }
                 }
+                .frame(minHeight: ConversationMetrics.thinkingHeaderMinHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(live || sendAction == nil)
-            .foregroundStyle(theme.roleColor(.textMuted))
+            .foregroundStyle(theme.roleColor(live ? .minga : .textMuted))
             .accessibilityLabel(live ? "Thinking" : (collapsed ? "Thought, folded" : "Thought"))
             .accessibilityHint(live ? "" : (collapsed ? "Opens what Minga thought" : "Folds what Minga thought"))
 
             if !collapsed && !text.isEmpty {
                 Text(live ? Self.lastLines(of: text, count: Self.liveThinkingLines) : text)
-                    .font(Typography.font(.body))
+                    .font(Typography.font(.emphasis))
                     .foregroundStyle(theme.roleColor(.textMuted))
                     .textSelection(.enabled)
-                    .lineSpacing(Spacing.hairline)
+                    .lineSpacing(ConversationMetrics.thinkingLineSpacing)
                     .lineLimit(live ? Self.liveThinkingLines : nil)
                     .truncationMode(.head)
-                    .padding(.leading, Spacing.lg)
+                    .padding(.vertical, Spacing.hairline)
+                    .padding(.leading, ConversationMetrics.outerInset)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(theme.roleColor(live ? .minga : .border).opacity(live ? 0.65 : 0.85))
+                            .frame(width: ConversationMetrics.thinkingRuleWidth)
+                    }
+                    .padding(.leading, ConversationMetrics.thinkingRuleLeadingOffset)
+                    .padding(.bottom, Spacing.xs)
             }
         }
     }

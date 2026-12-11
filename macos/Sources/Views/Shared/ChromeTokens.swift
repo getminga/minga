@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Frontend-owned chrome gaps. Editor cells and scroll tracks keep their own metrics.
@@ -103,4 +104,111 @@ public enum EmptyStateMetrics {
     public static let actionPitch: CGFloat = 24
     /// The key column is as wide as the widest key plus this gap.
     public static let keyColumnGap = Spacing.lg
+}
+
+/// Conversation, composer, tool step, approval, question, and completion metrics from the Chrome_Chat boards (docs/design/anatomy.md).
+/// Frame heights, line heights, and 10pt/14pt card radii live here so shared chrome tokens for other surfaces stay unchanged.
+public enum ConversationMetrics {
+    /// 16pt: shared horizontal outer inset for pane label, transcript, queue, question card, and composer.
+    public static let outerInset = Spacing.xl
+    /// 10pt: rounded corner radius for turn boxes, approval cards, question cards, completion popups, and hover cards.
+    public static let cardRadius: CGFloat = Spacing.md + Spacing.hairline
+    /// 12pt: rounded corner radius for the composer capsule and its footer toolbar.
+    public static let composerRadius: CGFloat = Radius.xl
+    /// 14pt: horizontal padding inside turn boxes (beyond the 3pt leading edge bar).
+    public static let turnPaddingH: CGFloat = Spacing.lg + Spacing.hairline
+    /// 9pt: top padding inside the opening row of a turn box.
+    public static let turnPaddingTop: CGFloat = Spacing.md + Spacing.pixel
+    /// 11pt: bottom padding inside the closing row of a turn box.
+    public static let turnPaddingBottom: CGFloat = Spacing.lg - Spacing.pixel
+    /// 5pt: gap between speaker header and body inside a turn box.
+    public static let turnSpeakerGap: CGFloat = Spacing.xs + Spacing.pixel
+    /// 21pt: line height for 14pt conversation prose.
+    public static let proseLineHeight: CGFloat = 21
+    /// Line spacing added to 14pt system prose to reach 21pt leading.
+    public static let proseLineSpacing: CGFloat = lineSpacing(
+        for: NSFont.systemFont(ofSize: Typography.Step.title.rawValue, weight: .regular),
+        lineHeight: proseLineHeight
+    )
+    /// Scale factor for 13pt inline code spans inside 14pt prose.
+    public static let inlineCodeScale: CGFloat = Typography.Step.emphasis.rawValue / Typography.Step.title.rawValue
+    /// 12pt: fixed leading mark column width for tool steps and thinking headers.
+    public static let stepMarkColumnWidth: CGFloat = Typography.Step.body.rawValue
+    /// 10pt: gap after the status mark in tool steps and thinking headers.
+    public static let stepMarkGap: CGFloat = Spacing.md + Spacing.hairline
+    /// 26pt: minimum row height for a single tool step.
+    public static let toolStepMinHeight: CGFloat = 26
+    /// 24pt: minimum row height for a thinking block header.
+    public static let thinkingHeaderMinHeight: CGFloat = 24
+    /// 20pt: line height for 13pt thinking body text.
+    public static let thinkingLineHeight: CGFloat = 20
+    /// Line spacing added to 13pt system text to reach 20pt line height.
+    public static let thinkingLineSpacing: CGFloat = lineSpacing(
+        for: NSFont.systemFont(ofSize: Typography.Step.emphasis.rawValue, weight: .regular),
+        lineHeight: thinkingLineHeight
+    )
+    /// 2pt: left accent rule width for thinking body text.
+    public static let thinkingRuleWidth: CGFloat = Spacing.hairline
+    /// 5pt: leading offset aligning the thinking rule under the 12pt mark column center.
+    public static let thinkingRuleLeadingOffset: CGFloat = Spacing.sm - Spacing.pixel
+    /// 10pt: horizontal padding inside expanded tool output and diff preview rows.
+    public static let insetCodePaddingH: CGFloat = Spacing.md + Spacing.hairline
+    /// 18pt: line height for 12pt monospaced expanded tool output.
+    public static let monoOutputLineHeight: CGFloat = 18
+    /// Line spacing added to 12pt monospaced text to reach 18pt line height.
+    public static let monoOutputLineSpacing: CGFloat = lineSpacing(
+        for: NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular),
+        lineHeight: monoOutputLineHeight
+    )
+    /// 200pt: maximum scroll height for expanded tool output.
+    public static let toolOutputMaxHeight: CGFloat = 200
+    /// 22pt: line height for 12pt monospaced approval diff preview lines.
+    public static let approvalDiffLineHeight: CGFloat = 22
+    /// Line spacing added to 12pt monospaced diff lines to reach 22pt line height.
+    public static let approvalDiffLineSpacing: CGFloat = lineSpacing(
+        for: NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular),
+        lineHeight: approvalDiffLineHeight
+    )
+    /// 3pt: vertical padding per single-line diff preview row so one line measures ~22pt.
+    public static let approvalDiffRowPaddingV: CGFloat = Spacing.xs - Spacing.pixel
+    /// 10pt: vertical gap between approval header, preview, and access lines.
+    public static let approvalSectionGap: CGFloat = Spacing.md + Spacing.hairline
+    /// 22pt: compact pill height for inline trailing action chips inside a 26pt tool step row.
+    public static let toolActionChipHeight: CGFloat = 22
+    /// 28pt: height of standalone approval action pills.
+    public static let pillHeight: CGFloat = 28
+    /// 11pt: horizontal padding inside standalone approval action pills.
+    public static let pillPaddingH: CGFloat = Spacing.lg - Spacing.pixel
+    /// 7pt: gap between icon, label, and key inside pill controls.
+    public static let pillContentGap: CGFloat = Spacing.md - Spacing.pixel
+    /// 24pt: height of composer controls (attachments button, model pill, and overflow menu).
+    public static let composerControlHeight: CGFloat = 24
+    /// 10pt: horizontal padding inside the composer model pill.
+    public static let composerPillPaddingH: CGFloat = Spacing.md + Spacing.hairline
+    /// 26pt: diameter of circular Send, Continue, and Stop composer buttons.
+    public static let sendButtonSize: CGFloat = 26
+    /// 24pt: fallback single-row text height in the composer when geometry is unavailable.
+    public static let composerFallbackRowHeight: CGFloat = 24
+    /// 14pt: vertical top and bottom padding around the composer text writing zone.
+    public static let composerTextPaddingV: CGFloat = Spacing.lg + Spacing.hairline
+    /// 14pt: horizontal padding around the composer text writing zone.
+    public static let composerTextPaddingH: CGFloat = Spacing.lg + Spacing.hairline
+    /// 12pt: state mark box in the pane label.
+    public static let paneLabelMarkSize: CGFloat = Typography.Step.body.rawValue
+    /// 28pt: row height in the composer completion popup.
+    public static let completionRowHeight: CGFloat = 28
+    /// 10pt: column gap in the composer completion popup.
+    public static let completionColumnGap: CGFloat = Spacing.md + Spacing.hairline
+    /// 110pt: fixed minimum width of the name column in completion popups.
+    public static let completionNameColumnWidth: CGFloat = 110
+    /// 70pt: label column width in the model hover card.
+    public static let hoverLabelWidth: CGFloat = 70
+    /// 340pt: ideal width of the model hover card.
+    public static let hoverCardWidth: CGFloat = 340
+    /// 3pt: vertical padding inside model hover card rows.
+    public static let hoverRowPaddingV: CGFloat = Spacing.xs - Spacing.pixel
+
+    private static func lineSpacing(for font: NSFont, lineHeight: CGFloat) -> CGFloat {
+        max(0, lineHeight - (font.ascender - font.descender + font.leading))
+    }
 }
