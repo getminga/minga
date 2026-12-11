@@ -341,8 +341,10 @@ fn chat_section_values(section: &AgentChatSection) -> (u8, ChatSectionPayload) {
         ),
         AgentChatSection::ConversationTitle(_) => (0x12, ChatSectionPayload::Other),
         AgentChatSection::ContextUsage(_) => (0x13, ChatSectionPayload::Other),
-        #[allow(unreachable_patterns)]
-        _ => (section.id(), ChatSectionPayload::Other),
+        AgentChatSection::PendingModelChange(_) => (0x14, ChatSectionPayload::Other),
+        AgentChatSection::ThinkingOptions(_) => (0x15, ChatSectionPayload::Other),
+        AgentChatSection::PaneLabel(_) => (0x16, ChatSectionPayload::Other),
+        AgentChatSection::ModelPill(_) => (0x17, ChatSectionPayload::Other),
     }
 }
 
@@ -418,7 +420,8 @@ fn transcript_entry(message: &TranscriptMessage) -> TranscriptEntry {
         | MessageBody::Usage(_)
         | MessageBody::StyledAssistant { .. }
         | MessageBody::StyledToolCall(_)
-        | MessageBody::AssistantMarkdown { .. } => TranscriptPayload::Other,
+        | MessageBody::AssistantMarkdown { .. }
+        | MessageBody::UserSentNow { .. } => TranscriptPayload::Other,
         MessageBody::ApprovalToolCall(card) => approval_payload(card),
         MessageBody::ToolCallWithRetainedOutput { .. }
         | MessageBody::StyledToolCallWithRetainedOutput { .. } => TranscriptPayload::NeedsNonZeroId,
@@ -434,8 +437,6 @@ fn transcript_entry(message: &TranscriptMessage) -> TranscriptEntry {
             label_empty: source.label.is_empty(),
             retained_output_offer: source.retained_output_offer,
         },
-        #[allow(unreachable_patterns)]
-        _ => TranscriptPayload::Other,
     };
     TranscriptEntry {
         id: message.id,

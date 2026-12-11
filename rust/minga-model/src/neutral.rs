@@ -1,9 +1,9 @@
-//! The model under the reference harness: `FrameModel` and `ConversationModel` for `Model`, and the committed model and its agent conversation turned into the reference's neutral forms (`rust/reference/src/state.rs`).
+//! The model under the reference harness: `FrameModel`, `ConversationModel` and `ConversationProto109Model` for `Model`, and the committed model and its agent conversation turned into the reference's neutral forms (`rust/reference/src/state.rs`).
 
 use minga_reference::frame::{
     Frame as ReferenceFrame, FrameEnd as ReferenceEnd, Status as ReferenceStatus,
 };
-use minga_reference::harness::{ConversationModel, FrameModel};
+use minga_reference::harness::{ConversationModel, ConversationProto109Model, FrameModel};
 use minga_reference::state as neutral;
 
 use crate::conversation::{Chat, Conversation, HeldTranscript};
@@ -56,6 +56,12 @@ impl ConversationModel for Model {
     }
 }
 
+impl ConversationProto109Model for Model {
+    fn chat_extensions(&self) -> neutral::ChatExtensions {
+        chat_extensions(Model::committed(self).conversation().chat())
+    }
+}
+
 /// The agent conversation in the neutral form.
 pub fn conversation_to_neutral(conversation: &Conversation) -> neutral::Conversation {
     neutral::Conversation {
@@ -100,6 +106,10 @@ fn chat(chat: &Chat) -> neutral::Chat {
         continue_target,
         title,
         context_usage,
+        pending_model_change: _,
+        thinking_options: _,
+        pane_label: _,
+        model_pill: _,
     } = chat.clone();
     neutral::Chat {
         visible,
@@ -119,6 +129,15 @@ fn chat(chat: &Chat) -> neutral::Chat {
         continue_target,
         title,
         context_usage,
+    }
+}
+
+fn chat_extensions(chat: &Chat) -> neutral::ChatExtensions {
+    neutral::ChatExtensions {
+        pending_model_change: chat.pending_model_change.clone(),
+        thinking_options: chat.thinking_options.clone(),
+        pane_label: chat.pane_label,
+        model_pill: chat.model_pill.clone(),
     }
 }
 
@@ -264,3 +283,4 @@ fn semantics(semantics: &ResidentSemantics) -> neutral::Semantics {
 
 minga_reference::frame_model_tests!(Model);
 minga_reference::conversation_model_tests!(Model);
+minga_reference::conversation_109_model_tests!(Model);
