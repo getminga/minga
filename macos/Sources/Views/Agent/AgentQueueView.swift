@@ -82,29 +82,25 @@ struct AgentQueueView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Spacing.md) {
-                    titleAndSummary
-                    if !queue.hints.isEmpty {
-                        Spacer(minLength: Spacing.md)
-                        HStack(spacing: Spacing.md) { hints }
-                    }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: Spacing.md) {
+                titleAndSummary
+                if !queue.hints.isEmpty {
+                    Spacer(minLength: Spacing.md)
+                    HStack(spacing: Spacing.xs) { hints }
                 }
-                VStack(alignment: .leading, spacing: Spacing.xs) {
-                    titleAndSummary
-                    if !queue.hints.isEmpty {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: Spacing.md) { hints }
-                            VStack(alignment: .leading, spacing: Spacing.xs) { hints }
-                        }
+            }
+            VStack(alignment: .leading, spacing: Spacing.sm) {
+                titleAndSummary
+                if !queue.hints.isEmpty {
+                    TasksActionFlow(horizontalSpacing: Spacing.xs, verticalSpacing: Spacing.xs) {
+                        hints
                     }
                 }
             }
         }
         .padding(.horizontal, Spacing.lg)
-        .padding(.top, Spacing.xs)
-        .padding(.bottom, Spacing.xs)
+        .padding(.vertical, Spacing.xs)
     }
 
     private var titleAndSummary: some View {
@@ -124,26 +120,14 @@ struct AgentQueueView: View {
         ForEach(queue.hints.indices, id: \.self) { index in
             let hint = queue.hints[index]
             let request = queue.request(for: hint.action)
-            Button {
+            QueueHintPill(
+                key: hint.key,
+                label: hint.label,
+                accent: accent,
+                enabled: request != nil && sendAction != nil
+            ) {
                 if let request { sendAction?(request) }
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-                    Text(hint.key)
-                        .font(Typography.monospacedSmall)
-                        .foregroundStyle(accent)
-                        .anatomyPart("queue.hintKey", text: hint.key, font: .small, monospaced: true)
-                    Text(hint.label)
-                        .font(Typography.font(.small))
-                        .foregroundStyle(theme.agentSecondaryFg)
-                        .anatomyPart("queue.hintLabel", text: hint.label, font: .small)
-                }
-                .frame(minHeight: 24)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(request == nil || sendAction == nil)
-            .pointingHandCursor(isEnabled: request != nil && sendAction != nil)
-            .accessibilityLabel(Text("\(hint.label), \(hint.key)"))
         }
     }
 
@@ -189,23 +173,23 @@ struct AgentQueueView: View {
 
     /// Send now, edit and remove act on the row they are drawn on, whatever is selected.
     private func rowActions(_ row: Wire.AgentQueue.Row) -> some View {
-        HStack(spacing: Spacing.hairline) {
+        HStack(spacing: Spacing.xs) {
             if row.sendNow {
                 rowAction(
                     row, .sendNow, systemImage: "arrow.up",
                     help: "Send now: Minga reads it after its current step",
-                    tint: accent, hoverTint: accent
+                    primary: true
                 )
             }
             rowAction(
                 row, .edit, systemImage: "pencil",
                 help: "Edit in the composer",
-                tint: theme.agentSecondaryFg, hoverTint: theme.agentTextFg
+                primary: false
             )
             rowAction(
                 row, .remove, systemImage: "xmark",
                 help: "Remove, not sent",
-                tint: theme.agentSecondaryFg, hoverTint: theme.agentTextFg
+                primary: false
             )
         }
         .padding(.vertical, -Spacing.xs)
@@ -213,12 +197,11 @@ struct AgentQueueView: View {
 
     private func rowAction(
         _ row: Wire.AgentQueue.Row, _ action: Wire.AgentQueue.Action,
-        systemImage: String, help: String, tint: Color, hoverTint: Color
+        systemImage: String, help: String, primary: Bool
     ) -> some View {
         let request = queue.request(for: action, row: row)
         return QueueRowActionButton(
-            systemImage: systemImage, help: help, tint: tint, hoverTint: hoverTint,
-            hoverSurface: theme.agentTextFg,
+            systemImage: systemImage, help: help, primary: primary, accent: accent,
             enabled: request != nil && sendAction != nil
         ) {
             if let request { sendAction?(request) }
@@ -281,25 +264,88 @@ struct AgentQueueView: View {
     }
 }
 
-private struct QueueRowActionButton: View {
-    let systemImage: String
-    let help: String
-    let tint: Color
-    let hoverTint: Color
-    let hoverSurface: Color
+private struct QueueHintPill: View {
+    let key: String
+    let label: String
+    let accent: Color
     let enabled: Bool
     let perform: () -> Void
 
+    @Environment(\.themeColors) private var theme
     @State private var isHovered = false
 
     var body: some View {
         Button(action: perform) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                Text(label)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.agentTextFg)
+                    .lineLimit(1)
+                    .anatomyPart("queue.hintLabel", text: label, font: .body)
+                Text(key)
+                    .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                    .anatomyPart("queue.hintKey", text: key, font: .body, monospaced: true)
+            }
+            .padding(.horizontal, OutputDrawerMetrics.pillSide)
+            .frame(height: OutputDrawerMetrics.pillHeight)
+            .background(
+                RoundedRectangle(cornerRadius: Radius.xl)
+                    .fill(theme.agentTextFg.opacity(isHovered && enabled ? 0.14 : OutputDrawerFill.chip))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.xl)
+                    .strokeBorder(theme.agentCodeBorder.opacity(isHovered && enabled ? 0.70 : 0.45), lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!enabled)
+        .onHover { isHovered = $0 }
+        .pointingHandCursor(isEnabled: enabled)
+        .accessibilityLabel(Text("\(label), \(key)"))
+    }
+}
+
+private struct QueueRowActionButton: View {
+    let systemImage: String
+    let help: String
+    let primary: Bool
+    let accent: Color
+    let enabled: Bool
+    let perform: () -> Void
+
+    @Environment(\.themeColors) private var theme
+    @State private var isHovered = false
+
+    private var activeHover: Bool { isHovered && enabled }
+
+    private var iconColor: Color {
+        if primary { return accent }
+        return activeHover ? theme.agentTextFg : theme.agentSecondaryFg
+    }
+
+    private var fillColor: Color {
+        if primary { return accent.opacity(activeHover ? 0.26 : 0.16) }
+        return theme.agentTextFg.opacity(activeHover ? 0.14 : 0.07)
+    }
+
+    private var borderColor: Color {
+        if primary { return accent.opacity(activeHover ? 0.60 : 0.35) }
+        return theme.agentCodeBorder.opacity(activeHover ? 0.65 : 0.40)
+    }
+
+    var body: some View {
+        Button(action: perform) {
             Image(systemName: systemImage)
-                .font(Typography.font(.emphasis, weight: .medium))
-                .foregroundStyle(isHovered && enabled ? hoverTint : tint)
+                .font(Typography.font(.emphasis, weight: primary ? .semibold : .medium))
+                .foregroundStyle(iconColor)
                 .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: Radius.md).fill(hoverSurface.opacity(isHovered && enabled ? 0.14 : 0)))
-                .contentShape(.rect(cornerRadius: Radius.md))
+                .background(RoundedRectangle(cornerRadius: Radius.md).fill(fillColor))
+                .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(borderColor, lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)

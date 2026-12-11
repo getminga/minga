@@ -262,6 +262,8 @@ struct AgentQueueTests {
         host.layoutSubtreeIfNeeded()
         #expect(recorder.frames.contains { $0.name == "queue.title" && $0.text == "Queued" })
         #expect(recorder.frames.contains { $0.name == "queue.summary" && $0.text == "1 queued" })
+        #expect(recorder.frames.contains { $0.name == "queue.hintLabel" && $0.text == "close" })
+        #expect(recorder.frames.contains { $0.name == "queue.hintKey" && $0.text == "q" })
 
         let focusedView = AgentQueueView(queue: focused, maximumHeight: 260, sendAction: { _ in })
             .environment(\.themeColors, PreviewFixtures.theme())

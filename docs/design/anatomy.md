@@ -170,8 +170,7 @@ A bounded list inside the conversation, after the transcript and before the comp
 | Container maximum height | frame | `min(260, spareHeight * 0.55)` | `min(budget - composer, max(budget / 2, 2))` |
 | Header inset | `lg` horizontal, `xs` vertical | 12 pt, 4 pt | 1 column, 0 rows |
 | Title to summary | `md` | 8 pt | 1 column |
-| Key to hint label | `xs` | 4 pt | 1 column |
-| Hint to next hint | `md` / `xl` | 8 pt | 2 columns |
+| Hint pill | `OutputDrawerMetrics.pillHeight`, `Radius.xl` | 24 pt tall pill (`OutputDrawerMetrics.pillSide` side inset), `body` label + bold monospaced key (`sm` gap), `xs` between pills | `xs` inside each hint, `xl` between hints |
 | Row card inset from container | `xs` | 4 pt | 0 columns |
 | Row corner | `Radius.sm` | 4 pt | square |
 | Row vertical padding | `md` | 8 pt | 0 rows |
@@ -179,7 +178,7 @@ A bounded list inside the conversation, after the transcript and before the comp
 | Ordinal to preview | `md` / `xs` | 8 pt | 1 column |
 | Preview text | `emphasis` monospaced | 13 pt on 19 pt line height (`xs` line spacing) | normal |
 | More lines and attachment chips | `body` | 12 pt; chips use `hairline` by `md` (2 by 8 pt) pill padding | normal (`+ attachments` / `N more lines` when selected) |
-| Row action hit target | frame | 28 by 28 pt (Send now, Edit, Remove) with hover fill | hints in header |
+| Row action hit target | frame, `Radius.md` | 28 by 28 pt rounded buttons (`xs` apart) with resting fill, hairline border, and hover feedback | hints in header |
 | Selection edge and fill | `TasksDrawerMetrics.selectionEdgeWidth` | 3 pt leading accent bar on a ~10% accent tint | accent `›` marker on `AccentWash` |
 
 The title uses `body` semibold on macOS and `emphasis` bold in the TUI, with the summary in the secondary colour. The ordinal is muted, and the removal note uses `small` on macOS and `body` in the TUI in the secondary text colour. The selected row keeps its text, chips, and action icons in normal readable colours in both light and dark themes rather than inverting to a solid foreground fill. The empty queue uses the [empty state](#empty-state) anatomy.
