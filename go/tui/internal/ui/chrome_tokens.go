@@ -314,7 +314,8 @@ const (
 	agentTranscriptBodyIndent = spaceSection
 
 	// Queue header and row spacing inside the conversation column.
-	agentQueueInset     = spaceMD
-	agentQueueHeaderGap = spaceXL
-	agentQueueHintGap   = spaceXS
+	agentQueueInset          = spaceLG
+	agentQueueTitleToSummary = spaceMD
+	agentQueueHeaderGap      = spaceXL
+	agentQueueHintGap        = spaceXS
 )

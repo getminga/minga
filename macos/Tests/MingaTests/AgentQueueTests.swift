@@ -3,7 +3,9 @@ import AppKit
 import Foundation
 import MingaProtocol
 @testable import MingaUI
+import SwiftUI
 import Testing
+import ViewInspector
 
 @Suite("Agent queue")
 @MainActor
@@ -223,5 +225,52 @@ struct AgentQueueTests {
             string16("Back to the composer")
         }
         return framed(payload)
+    }
+
+    @Test("Unfocused queue hides header chrome when no removals exist, and focused queue shows human title and 28x28 row buttons")
+    func queueViewHeaderAndButtons() throws {
+        let row = Wire.AgentQueue.Row(
+            identity: .init(id: 1, revision: 1), kind: .followUp, label: "1",
+            preview: "first line\n  indented", attachmentCount: 1,
+            moreLines: 3, sendNow: true, attachments: ["retry-graph.png"]
+        )
+        let unfocused = Wire.AgentQueue(
+            focused: false, origin: .init(workspaceID: 1, recordID: "c"),
+            title: "Queued", summary: "1 queued", removedNote: "",
+            selectedID: nil, hints: [], pending: [row], removed: [], empty: nil
+        )
+        let unfocusedView = AgentQueueView(queue: unfocused, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let unfocusedTexts = try unfocusedView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(!unfocusedTexts.contains("Queued"))
+        #expect(!unfocusedTexts.contains("1 queued"))
+        #expect(unfocusedTexts.contains("3 more lines"))
+        #expect(unfocusedTexts.contains("retry-graph.png"))
+
+        let focused = Wire.AgentQueue(
+            focused: true, origin: .init(workspaceID: 1, recordID: "c"),
+            title: "Queued", summary: "1 queued", removedNote: "",
+            selectedID: 1, hints: [.init(action: .close, key: "q", label: "close")],
+            pending: [row], removed: [], empty: nil
+        )
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let host = NSHostingView(rootView: AgentQueueView(queue: focused, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme()))
+        host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
+        host.layoutSubtreeIfNeeded()
+        #expect(recorder.frames.contains { $0.name == "queue.title" && $0.text == "Queued" })
+        #expect(recorder.frames.contains { $0.name == "queue.summary" && $0.text == "1 queued" })
+
+        let focusedView = AgentQueueView(queue: focused, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        for helpText in ["Send now: Minga reads it after its current step", "Edit in the composer", "Remove, not sent"] {
+            let button = try focusedView.inspect().find(ViewType.Button.self) { btn in
+                (try? btn.accessibilityLabel().string()) == helpText
+            }
+            let frame = try button.labelView().fixedFrame()
+            #expect(frame.width == 28 && frame.height == 28)
+        }
     }
 }
