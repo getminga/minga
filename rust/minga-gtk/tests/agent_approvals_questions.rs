@@ -657,5 +657,56 @@ fn child() {
     );
     root.unset_state_flags(gtk::StateFlags::BACKDROP);
 
+    // ── 7. Overflowing question card scrolls highlighted row into view after allocation ─────
+    approval.widget().set_visible(false);
+    let mut overflow_q = QuestionCard {
+        offer: 303,
+        focused: true,
+        step: 0,
+        steps: vec![WireStep {
+            header: b"Overflow".to_vec(),
+            answered: false,
+        }],
+        prompt: b"Pick one of these seven options inside a short card:".to_vec(),
+        multi_select: false,
+        options: (1..=7)
+            .map(|i| QuestionOption {
+                label: format!("Option {i}").into_bytes(),
+                description: format!("Full explanation for option {i} that wraps nicely.")
+                    .into_bytes(),
+                recommended: i == 1,
+                checked: false,
+            })
+            .collect(),
+        highlight: 0,
+        typed: Vec::new(),
+        editing: false,
+        cursor: 0,
+        submit_label: Vec::new(),
+        queue_note: Vec::new(),
+    };
+    window.set_default_size(400, 280);
+    question.set_question(Some(&overflow_q), Some(&frappe.roles));
+    settle(&window);
+    assert_eq!(question.body_vadjustment().value(), 0.0);
+
+    overflow_q.highlight = 6;
+    question.set_question(Some(&overflow_q), None);
+    settle(&window);
+    assert!(
+        question.body_vadjustment().value() > 0.0,
+        "moving highlight to bottom option in overflowing card must scroll after allocation, got {}",
+        question.body_vadjustment().value()
+    );
+
+    overflow_q.highlight = 0;
+    question.set_question(Some(&overflow_q), None);
+    settle(&window);
+    assert_eq!(
+        question.body_vadjustment().value(),
+        0.0,
+        "moving highlight back to top option must scroll back to top"
+    );
+
     window.destroy();
 }

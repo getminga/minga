@@ -2,7 +2,7 @@
 //!
 //! Pinned between the transcript and composer (`question_slot`), never floating over files. Shows `"Minga asks"` in the `needs_you` role, multi-question step strip (`✓` / `○`, clickable tabs, `"N of M"` counter), fully wrapped prompt and option rows (`1` to `9` fixed key column, bold labels, hanging indent, neutral bordered `"Recommended"` pill glued to the label's final word), multi-select checkboxes, a typed answer field growing up to 6 lines before scrolling inside itself, clickable footer hints + Submit button, and the 300 ms single-key guard on card appearance.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -707,7 +707,9 @@ pub struct AgentQuestionCard {
     sink: IntentSink,
     current: RefCell<Option<QuestionCard>>,
     guard: Rc<RefCell<SingleKeyGuard>>,
-    row_widgets: RefCell<Vec<gtk::Widget>>,
+    row_widgets: Rc<RefCell<Vec<gtk::Widget>>>,
+    pending_highlight_scroll: Rc<Cell<Option<usize>>>,
+    scroll_tick_active: Rc<Cell<bool>>,
     answer_view: QuestionAnswerView,
 }
 
@@ -767,6 +769,10 @@ impl AgentQuestionCard {
         body_overlay.add_overlay(&fade_top);
         body_overlay.add_overlay(&fade_bottom);
 
+        let row_widgets: Rc<RefCell<Vec<gtk::Widget>>> = Rc::new(RefCell::new(Vec::new()));
+        let pending_highlight_scroll: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
+        let scroll_tick_active: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+
         let vadj = body_scroll.vadjustment();
         let top_ref = fade_top.clone();
         let bottom_ref = fade_bottom.clone();
@@ -780,7 +786,14 @@ impl AgentQuestionCard {
         let f1 = update_fades.clone();
         vadj.connect_value_changed(move |adj| f1(adj));
         let f2 = update_fades;
-        vadj.connect_changed(move |adj| f2(adj));
+        let scroll_ref = body_scroll.clone();
+        let box_ref = body_box.clone();
+        let rows_ref = Rc::clone(&row_widgets);
+        let pending_ref = Rc::clone(&pending_highlight_scroll);
+        vadj.connect_changed(move |adj| {
+            f2(adj);
+            flush_highlight_scroll(&scroll_ref, &box_ref, &rows_ref, &pending_ref);
+        });
 
         let footer_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -804,7 +817,9 @@ impl AgentQuestionCard {
             sink,
             current: RefCell::new(None),
             guard: Rc::new(RefCell::new(SingleKeyGuard::new())),
-            row_widgets: RefCell::new(Vec::new()),
+            row_widgets,
+            pending_highlight_scroll,
+            scroll_tick_active,
             answer_view: QuestionAnswerView::new(),
         }
     }
@@ -821,6 +836,10 @@ impl AgentQuestionCard {
         &self.answer_view
     }
 
+    pub fn body_vadjustment(&self) -> gtk::Adjustment {
+        self.body_scroll.vadjustment()
+    }
+
     /// Updates the card for `question`. Hides the card when `None`.
     pub fn set_question(&self, question: Option<&QuestionCard>, roles: Option<&RoleColors>) {
         self.guard
@@ -828,6 +847,7 @@ impl AgentQuestionCard {
             .record_card(question.map(|q| q.offer), Instant::now());
 
         let Some(question) = question else {
+            self.pending_highlight_scroll.set(None);
             if self.current.borrow().is_some() {
                 *self.current.borrow_mut() = None;
                 clear_box(&self.header_box);
@@ -855,8 +875,11 @@ impl AgentQuestionCard {
         self.rebuild_body(question, roles);
         self.rebuild_footer(question);
 
-        if question.focused {
-            self.scroll_highlighted_into_view(question.highlight as usize);
+        let on_submit = usize::from(question.step) >= question.steps.len();
+        if question.focused && !on_submit {
+            self.schedule_highlight_scroll(question.highlight as usize);
+        } else {
+            self.pending_highlight_scroll.set(None);
         }
     }
 
@@ -1325,28 +1348,71 @@ impl AgentQuestionCard {
         self.footer_box.append(&row);
     }
 
-    fn scroll_highlighted_into_view(&self, index: usize) {
-        let widgets = self.row_widgets.borrow();
-        let Some(target) = widgets.get(index) else {
-            return;
-        };
-        let Some(bounds) = target.compute_bounds(&self.body_box) else {
-            return;
-        };
-        let adj = self.body_scroll.vadjustment();
-        let top = f64::from(bounds.y());
-        let bottom = top + f64::from(bounds.height());
-        let val = adj.value();
-        let page = adj.page_size();
-        if page <= 0.0 {
+    fn schedule_highlight_scroll(&self, index: usize) {
+        self.pending_highlight_scroll.set(Some(index));
+        if flush_highlight_scroll(
+            &self.body_scroll,
+            &self.body_box,
+            &self.row_widgets,
+            &self.pending_highlight_scroll,
+        ) {
             return;
         }
-        if top < val {
-            adj.set_value(top);
-        } else if bottom > val + page {
-            adj.set_value((bottom - page).max(0.0));
+        if self.scroll_tick_active.replace(true) {
+            return;
         }
+        let scroll = self.body_scroll.clone();
+        let body_box = self.body_box.clone();
+        let rows = Rc::clone(&self.row_widgets);
+        let pending = Rc::clone(&self.pending_highlight_scroll);
+        let tick_active = Rc::clone(&self.scroll_tick_active);
+        self.body_box.add_tick_callback(move |_, _| {
+            if flush_highlight_scroll(&scroll, &body_box, &rows, &pending) {
+                tick_active.set(false);
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
     }
+}
+
+fn flush_highlight_scroll(
+    body_scroll: &gtk::ScrolledWindow,
+    body_box: &gtk::Box,
+    row_widgets: &Rc<RefCell<Vec<gtk::Widget>>>,
+    pending: &Rc<Cell<Option<usize>>>,
+) -> bool {
+    let Some(index) = pending.get() else {
+        return true;
+    };
+    let widgets = row_widgets.borrow();
+    let Some(target) = widgets.get(index) else {
+        pending.set(None);
+        return true;
+    };
+    let adj = body_scroll.vadjustment();
+    let page = adj.page_size();
+    if page <= 0.0 || target.height() <= 0 {
+        return false;
+    }
+    let Some(bounds) = target.compute_bounds(body_box) else {
+        return false;
+    };
+    if bounds.height() <= 0.0 {
+        return false;
+    }
+    let top = f64::from(bounds.y());
+    let bottom = top + f64::from(bounds.height());
+    let val = adj.value();
+    let target_top = if index == 0 { 0.0 } else { top };
+    if target_top < val {
+        adj.set_value(target_top);
+    } else if bottom > val + page {
+        adj.set_value((bottom - page).max(0.0));
+    }
+    pending.set(None);
+    true
 }
 
 fn roles_focus_flag(focused: bool) -> &'static str {

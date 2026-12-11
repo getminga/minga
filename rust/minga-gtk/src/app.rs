@@ -34,6 +34,7 @@ use minga_model::design_tokens::ColorRole;
 use minga_model::model::Theme;
 use minga_wire::generated::opcodes::PROTOCOL_VERSION;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
+use minga_wire::hand::gui_agent_chat::QuestionCard;
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
     ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground, GuiAction,
@@ -663,28 +664,7 @@ impl Shell {
                     codepoint,
                     modifiers,
                 } => {
-                    let guarded = {
-                        let model = shell.model.borrow();
-                        model
-                            .committed()
-                            .conversation()
-                            .chat()
-                            .question
-                            .as_ref()
-                            .is_some_and(|q| {
-                                q.focused
-                                    && shell.question_guard.borrow().is_guarded(
-                                        codepoint,
-                                        modifiers,
-                                        q.editing,
-                                        q.multi_select,
-                                        Instant::now(),
-                                    )
-                            })
-                    };
-                    if !guarded {
-                        shell.sink.key(codepoint, modifiers);
-                    }
+                    shell.send_key(codepoint, modifiers);
                 }
                 KeyRoute::Copy => {
                     shell.sink.action(GuiAction::CmdCopy);
@@ -742,32 +722,78 @@ impl Shell {
         }
     }
 
-    /// Sends input method text as `Ime` routed it.
+    /// Sends a key press unless the 300 ms question-card single-key guard rejects it.
+    fn send_key(&self, codepoint: char, modifiers: u8) -> bool {
+        let model = self.model.borrow();
+        let question = model.committed().conversation().chat().question.as_ref();
+        let guard = self.question_guard.borrow();
+        send_key_with_guard(
+            &self.sink,
+            &guard,
+            question,
+            codepoint,
+            modifiers,
+            Instant::now(),
+        )
+    }
+
+    /// Sends input method text as `Ime` routed it, honoring the 300 ms question-card guard on `Commit::Keys`.
     fn commit(&self, routed: Commit) {
-        match routed {
-            Commit::Keys(chars) => {
-                for c in chars {
-                    self.sink.key(c, 0);
-                }
+        let model = self.model.borrow();
+        let question = model.committed().conversation().chat().question.as_ref();
+        let guard = self.question_guard.borrow();
+        commit_with_guard(&self.sink, &guard, question, routed, Instant::now());
+    }
+}
+
+fn send_key_with_guard(
+    sink: &IntentSink,
+    guard: &SingleKeyGuard,
+    question: Option<&QuestionCard>,
+    codepoint: char,
+    modifiers: u8,
+    now: Instant,
+) -> bool {
+    let guarded = question.is_some_and(|q| {
+        q.focused && guard.is_guarded(codepoint, modifiers, q.editing, q.multi_select, now)
+    });
+    if guarded {
+        false
+    } else {
+        sink.key(codepoint, modifiers)
+    }
+}
+
+fn commit_with_guard(
+    sink: &IntentSink,
+    guard: &SingleKeyGuard,
+    question: Option<&QuestionCard>,
+    routed: Commit,
+    now: Instant,
+) {
+    match routed {
+        Commit::Keys(chars) => {
+            for c in chars {
+                send_key_with_guard(sink, guard, question, c, 0, now);
             }
-            Commit::Ordered(text) => {
-                self.sink.text_commit(TextCommit::Ordered {
-                    text: text.into_bytes(),
-                });
-            }
-            Commit::Document {
+        }
+        Commit::Ordered(text) => {
+            sink.text_commit(TextCommit::Ordered {
+                text: text.into_bytes(),
+            });
+        }
+        Commit::Document {
+            window_id,
+            presentation_id,
+            text,
+        } => {
+            sink.text_commit(TextCommit::DocumentComposition {
                 window_id,
                 presentation_id,
-                text,
-            } => {
-                self.sink.text_commit(TextCommit::DocumentComposition {
-                    window_id,
-                    presentation_id,
-                    text: text.into_bytes(),
-                });
-            }
-            Commit::Discard => {}
+                text: text.into_bytes(),
+            });
         }
+        Commit::Discard => {}
     }
 }
 
@@ -830,4 +856,75 @@ fn layout(surfaces: &[Box<dyn Surface>], error: &ErrorOverlay, notice: &Notice) 
     root.add_overlay(&notice.widget());
     root.add_overlay(&error.widget());
     root.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn recording_sink() -> (IntentSink, Rc<RefCell<Vec<char>>>) {
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&sent);
+        let sink = IntentSink::new(move |msg| {
+            if let Outbound::KeyPress(key) = msg {
+                log.borrow_mut().push(key.codepoint);
+            }
+            true
+        });
+        (sink, sent)
+    }
+
+    fn focused_question(multi_select: bool) -> QuestionCard {
+        QuestionCard {
+            offer: 77,
+            focused: true,
+            step: 0,
+            steps: Vec::new(),
+            prompt: b"Pick one".to_vec(),
+            multi_select,
+            options: Vec::new(),
+            highlight: 0,
+            typed: Vec::new(),
+            editing: false,
+            cursor: 0,
+            submit_label: Vec::new(),
+            queue_note: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn commit_keys_and_route_keys_both_honor_300ms_single_key_guard() {
+        let (sink, sent) = recording_sink();
+        let mut guard = SingleKeyGuard::new();
+        let t0 = Instant::now();
+        guard.record_card(Some(77), t0);
+        let question = focused_question(true);
+
+        // Within 300 ms: IM-committed answer keys ('1', 'n', ' ') are dropped; navigation ('j') passes.
+        let before = t0 + Duration::from_millis(150);
+        commit_with_guard(
+            &sink,
+            &guard,
+            Some(&question),
+            Commit::Keys(vec!['1', 'n', ' ', 'j']),
+            before,
+        );
+        send_key_with_guard(&sink, &guard, Some(&question), '\r', 0, before);
+        assert_eq!(sent.borrow().as_slice(), &['j']);
+
+        // At >= 300 ms: IM-committed answer keys and Return pass through.
+        sent.borrow_mut().clear();
+        let after = t0 + Duration::from_millis(300);
+        commit_with_guard(
+            &sink,
+            &guard,
+            Some(&question),
+            Commit::Keys(vec!['1', 'n', ' ']),
+            after,
+        );
+        send_key_with_guard(&sink, &guard, Some(&question), '\r', 0, after);
+        assert_eq!(sent.borrow().as_slice(), &['1', 'n', ' ', '\r']);
+    }
 }
