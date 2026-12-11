@@ -217,6 +217,27 @@ const (
 	GitFileStatusConflict  GitFileStatus = 7
 )
 
+// NotificationLevel is a generated enum (repr u8).
+type NotificationLevel uint8
+
+const (
+	NotificationLevelInfo     NotificationLevel = 0
+	NotificationLevelWarning  NotificationLevel = 1
+	NotificationLevelError    NotificationLevel = 2
+	NotificationLevelSuccess  NotificationLevel = 3
+	NotificationLevelProgress NotificationLevel = 4
+)
+
+// ExtensionOverlayShape is a generated enum (repr u8).
+type ExtensionOverlayShape uint8
+
+const (
+	ExtensionOverlayShapeCursor          ExtensionOverlayShape = 0
+	ExtensionOverlayShapeCursorWithLabel ExtensionOverlayShape = 1
+	ExtensionOverlayShapeLabel           ExtensionOverlayShape = 2
+	ExtensionOverlayShapeIndicator       ExtensionOverlayShape = 3
+)
+
 // GitRepoState is a generated enum (repr u8).
 type GitRepoState uint8
 
@@ -698,6 +719,38 @@ type EditTimelineFile struct {
 	LinesAdded   uint32
 	LinesRemoved uint32
 	ReviewStatus uint8
+}
+
+type NotificationCard struct {
+	ID            string
+	Level         NotificationLevel
+	Flags         uint8
+	CreatedAt     uint64
+	UpdatedAt     uint64
+	AutoDismissMs uint32
+	Title         string
+	Body          string
+	Source        string
+	RepeatCount   uint16
+	Actions       []NotificationCardAction
+}
+
+type NotificationCardAction struct {
+	ID    string
+	Label string
+	Key   string
+}
+
+type ExtensionOverlayEntry struct {
+	Extension string
+	OverlayID string
+	WindowID  uint16
+	Row       uint16
+	Col       uint16
+	Shape     ExtensionOverlayShape
+	FG        uint32
+	Opacity   uint8
+	Content   string
 }
 
 type GitStatusEntry struct {
@@ -1307,8 +1360,8 @@ type GuiEditTimelineFields struct {
 }
 
 type GuiNotificationsFields struct {
-	Visible           uint8
-	NotificationCount uint16
+	Version       uint8
+	Notifications []NotificationCard
 }
 
 type GuiSidebarsFields struct {
@@ -1317,7 +1370,7 @@ type GuiSidebarsFields struct {
 }
 
 type GuiExtensionOverlayFields struct {
-	EntryCount uint8
+	Entries []ExtensionOverlayEntry
 }
 
 type GuiExtensionPanelFields struct {

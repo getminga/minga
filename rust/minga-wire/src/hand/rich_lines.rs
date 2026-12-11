@@ -1,6 +1,6 @@
 //! Styled documentation lines, the layout `gui_completion_selection` (0xA6) carries in its `documentation` field and `gui_hover_popup` (0x81) uses for its content (docs/GUI_PROTOCOL.md, 0xA6; `Minga.Frontend.Adapter.GUI.RichLineEncoder` writes it).
 //!
-//! The field is `line_count(u16)` and then the lines, each `line_type(u8) + segment_count(u16) + segments`. A segment starts with `style(u8)`: style 13 adds `rgb(u24) + flags(u8)` before the text, styles 14 and 15 add `link_id(u16)`, and the text is always a `string16`. An empty field means there are no lines. This is not an opcode, so it has no `decode` of its own: `decode_lines` takes the field's bytes, which `gui_completion_selection::decode` returns as they were sent.
+//! The field is `line_count(u16)` and then the lines, each `line_type(u8) + segment_count(u16) + segments`. A segment starts with `style(u8)`: style 13 adds `rgb(u24) + flags(u8)` before the text, styles 14 and 15 add `link_id(u16)`, and the text is always a `string16`. An empty field means there are no lines. This is not an opcode, so it has no `decode` of its own: `decode_lines` takes the field's bytes, which `gui_completion_selection::decode` returns as they were sent, and `read_lines` and `skip_lines` read the same layout in place for `gui_hover_popup`.
 
 use crate::codec::{Cursor, ErrorKind};
 
@@ -96,7 +96,8 @@ pub fn decode_lines(bytes: &[u8]) -> Result<Vec<Line>, ErrorKind> {
     Ok(lines)
 }
 
-fn read_lines(cursor: &mut Cursor<'_>) -> Result<Vec<Line>, ErrorKind> {
+/// Reads `line_count(u16)` and the lines from `cursor`, which `gui_hover_popup` carries inline after its header.
+pub fn read_lines(cursor: &mut Cursor<'_>) -> Result<Vec<Line>, ErrorKind> {
     let count = match cursor.read_u16() {
         Ok(v) => v as usize,
         Err(e) => return Err(e),
@@ -215,6 +216,65 @@ fn read_link(cursor: &mut Cursor<'_>, selected: bool) -> Result<SegmentStyle, Er
         Err(e) => return Err(e),
     };
     Ok(SegmentStyle::Link { link_id, selected })
+}
+
+/// Moves `cursor` past `line_count(u16)` and the lines without decoding them, for a custom-framed opcode's `size`.
+pub fn skip_lines(cursor: &mut Cursor<'_>) -> Result<(), ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut index = 0;
+    while index < count {
+        match skip_line(cursor) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn skip_line(cursor: &mut Cursor<'_>) -> Result<(), ErrorKind> {
+    // line_type(1), then the segment count.
+    match cursor.skip(1) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let count = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut index = 0;
+    while index < count {
+        match skip_segment(cursor) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn skip_segment(cursor: &mut Cursor<'_>) -> Result<(), ErrorKind> {
+    let style = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    // Style 13 adds rgb(3) + flags(1), styles 14 and 15 add link_id(2); an unknown style is the decoder's to refuse.
+    let extra = match style {
+        13 => 4,
+        14 | 15 => 2,
+        _ => 0,
+    };
+    match cursor.skip(extra) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match cursor.read_u16() {
+        Ok(len) => cursor.skip(len as usize),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]

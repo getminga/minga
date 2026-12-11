@@ -527,6 +527,44 @@ pub struct EditTimelineFile {
     pub review_status: u8,
 }
 
+/// The `notification_card` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotificationCard {
+    pub id: Vec<u8>,
+    pub level: NotificationLevel,
+    pub flags: u8,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub auto_dismiss_ms: u32,
+    pub title: Vec<u8>,
+    pub body: Vec<u8>,
+    pub source: Vec<u8>,
+    pub repeat_count: u16,
+    pub actions: Vec<NotificationCardAction>,
+}
+
+/// The `notification_card_action` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotificationCardAction {
+    pub id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub key: Vec<u8>,
+}
+
+/// The `extension_overlay_entry` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtensionOverlayEntry {
+    pub extension: Vec<u8>,
+    pub overlay_id: Vec<u8>,
+    pub window_id: u16,
+    pub row: u16,
+    pub col: u16,
+    pub shape: ExtensionOverlayShape,
+    pub fg: u32,
+    pub opacity: u8,
+    pub content: Vec<u8>,
+}
+
 /// The `git_status_entry` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitStatusEntry {
@@ -1055,9 +1093,9 @@ pub struct GuiCompletion {
     pub generation: u32,
 }
 
-/// The `gui_which_key` command.
+/// The leading fields of the `gui_which_key` command; the rest is decoded by hand in `crate::hand::gui_which_key`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiWhichKey {
+pub struct GuiWhichKeyPrefix {
     pub visible: u8,
 }
 
@@ -1070,27 +1108,27 @@ pub struct GuiFocusOwner {
     pub generation: u32,
 }
 
-/// The `gui_minibuffer` command.
+/// The leading fields of the `gui_minibuffer` command; the rest is decoded by hand in `crate::hand::gui_minibuffer`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiMinibuffer {
+pub struct GuiMinibufferPrefix {
     pub visible: u8,
 }
 
-/// The `gui_hover_popup` command.
+/// The leading fields of the `gui_hover_popup` command; the rest is decoded by hand in `crate::hand::gui_hover_popup`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiHoverPopup {
+pub struct GuiHoverPopupPrefix {
     pub visible: u8,
 }
 
-/// The `gui_signature_help` command.
+/// The leading fields of the `gui_signature_help` command; the rest is decoded by hand in `crate::hand::gui_signature_help`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiSignatureHelp {
+pub struct GuiSignatureHelpPrefix {
     pub visible: u8,
 }
 
-/// The `gui_float_popup` command.
+/// The leading fields of the `gui_float_popup` command; the rest is decoded by hand in `crate::hand::gui_float_popup`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiFloatPopup {
+pub struct GuiFloatPopupPrefix {
     pub visible: u8,
 }
 
@@ -1272,9 +1310,9 @@ pub struct GuiActMenu {
     pub rows: Vec<ActMenuRow>,
 }
 
-/// The `gui_edit_timeline` command.
+/// The leading fields of the `gui_edit_timeline` command; the rest is decoded by hand in `crate::hand::gui_edit_timeline`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiEditTimeline {
+pub struct GuiEditTimelinePrefix {
     pub visible: u8,
     pub viewing_index: u16,
     pub entries: Vec<EditTimelineEntry>,
@@ -1284,8 +1322,8 @@ pub struct GuiEditTimeline {
 /// The `gui_notifications` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiNotifications {
-    pub visible: u8,
-    pub notification_count: u16,
+    pub version: u8,
+    pub notifications: Vec<NotificationCard>,
 }
 
 /// The leading fields of the `gui_sidebars` command; the rest is decoded by hand in `crate::hand::gui_sidebars`.
@@ -1298,12 +1336,12 @@ pub struct GuiSidebarsPrefix {
 /// The `gui_extension_overlay` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiExtensionOverlay {
-    pub entry_count: u8,
+    pub entries: Vec<ExtensionOverlayEntry>,
 }
 
-/// The `gui_extension_panel` command.
+/// The leading fields of the `gui_extension_panel` command; the rest is decoded by hand in `crate::hand::gui_extension_panel`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiExtensionPanel {
+pub struct GuiExtensionPanelPrefix {
     pub panel_count: u8,
 }
 

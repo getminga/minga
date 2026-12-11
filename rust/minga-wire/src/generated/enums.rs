@@ -692,6 +692,75 @@ impl GitFileStatus {
     }
 }
 
+/// The `notification_level` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotificationLevel {
+    #[default]
+    Info,
+    Warning,
+    Error,
+    Success,
+    Progress,
+}
+
+impl NotificationLevel {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<NotificationLevel> {
+        match raw {
+            0 => Some(NotificationLevel::Info),
+            1 => Some(NotificationLevel::Warning),
+            2 => Some(NotificationLevel::Error),
+            3 => Some(NotificationLevel::Success),
+            4 => Some(NotificationLevel::Progress),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            NotificationLevel::Info => 0,
+            NotificationLevel::Warning => 1,
+            NotificationLevel::Error => 2,
+            NotificationLevel::Success => 3,
+            NotificationLevel::Progress => 4,
+        }
+    }
+}
+
+/// The `extension_overlay_shape` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExtensionOverlayShape {
+    Cursor,
+    CursorWithLabel,
+    Label,
+    #[default]
+    Indicator,
+}
+
+impl ExtensionOverlayShape {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<ExtensionOverlayShape> {
+        match raw {
+            0 => Some(ExtensionOverlayShape::Cursor),
+            1 => Some(ExtensionOverlayShape::CursorWithLabel),
+            2 => Some(ExtensionOverlayShape::Label),
+            3 => Some(ExtensionOverlayShape::Indicator),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            ExtensionOverlayShape::Cursor => 0,
+            ExtensionOverlayShape::CursorWithLabel => 1,
+            ExtensionOverlayShape::Label => 2,
+            ExtensionOverlayShape::Indicator => 3,
+        }
+    }
+}
+
 /// The `git_repo_state` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GitRepoState {

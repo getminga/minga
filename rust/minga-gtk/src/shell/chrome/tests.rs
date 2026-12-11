@@ -9,11 +9,11 @@ use minga_reference::state::StoreMode;
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow, GuiWhichKey,
-    GutterEntry,
+    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow, GutterEntry,
 };
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
+use minga_wire::hand::gui_which_key::GuiWhichKey;
 use minga_wire::hand::set_title::SetTitle;
 
 use super::{Chrome, Effect, Staged};
@@ -233,7 +233,7 @@ fn a_keyframe_clears_retained_chrome_but_keeps_the_settings() {
                     ..GuiFocusOwner::default()
                 }),
                 Command::GuiLineSpacing(GuiLineSpacing { spacing_x100: 120 }),
-                Command::GuiWhichKey(GuiWhichKey { visible: 0 }),
+                Command::GuiWhichKey(GuiWhichKey::Hidden),
             ],
         ),
     )
@@ -301,7 +301,7 @@ fn a_frames_effects_run_after_it_and_surfaces_follow_what_the_beam_says_is_open(
                 Command::SetTitle(SetTitle {
                     title: b"draft.txt - Minga".to_vec(),
                 }),
-                Command::GuiWhichKey(GuiWhichKey { visible: 1 }),
+                Command::GuiWhichKey(GuiWhichKey::Visible(Default::default())),
             ],
         ),
     )

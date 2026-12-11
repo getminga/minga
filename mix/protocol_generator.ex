@@ -3616,11 +3616,17 @@ defmodule Minga.Mix.ProtocolGenerator do
   # Swift convention: lowerCamelCase fields. Acronyms stay uppercase only when the
   # whole word is the acronym; mirrors the Go acronym set so field intent reads the
   # same across languages.
-  @spec swift_field_name(String.t()) :: String.t()
-  defp swift_field_name(name), do: swift_lower_camel(name)
-
   @swift_reserved_locals ~w(pos offset data item nextPos count)
-  @swift_keywords ~w(default case enum struct func let var if for in return guard try throw)
+  # Swift's reserved words, which cannot name a field, local or case without backticks.
+  @swift_keywords ~w(associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private precedencegroup protocol public rethrows static struct subscript typealias var break case catch continue default defer do else fallthrough for guard if in repeat return throw switch where while as false is nil self Self super throws true try)
+  # A field named like a Swift keyword (`extension`, for one) is declared and labelled
+  # with backticks; member access after a dot needs none.
+  @spec swift_field_name(String.t()) :: String.t()
+  defp swift_field_name(name) do
+    camel = swift_lower_camel(name)
+    if camel in @swift_keywords, do: "`#{camel}`", else: camel
+  end
+
   @spec swift_local_name(String.t()) :: String.t()
   defp swift_local_name(name) do
     camel = swift_lower_camel(name)

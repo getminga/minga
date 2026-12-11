@@ -541,6 +541,44 @@ pub fn golden_edit_timeline_file(value: &EditTimelineFile) -> GoldenValue {
     ])
 }
 
+pub fn golden_notification_card(value: &NotificationCard) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Level", GoldenValue::Int(u64::from(value.level.to_wire()))),
+        ("Flags", GoldenValue::Int(u64::from(value.flags))),
+        ("CreatedAt", GoldenValue::Int(value.created_at)),
+        ("UpdatedAt", GoldenValue::Int(value.updated_at)),
+        ("AutoDismissMs", GoldenValue::Int(u64::from(value.auto_dismiss_ms))),
+        ("Title", GoldenValue::Bytes(value.title.clone())),
+        ("Body", GoldenValue::Bytes(value.body.clone())),
+        ("Source", GoldenValue::Bytes(value.source.clone())),
+        ("RepeatCount", GoldenValue::Int(u64::from(value.repeat_count))),
+        ("Actions", GoldenValue::List(value.actions.iter().map(golden_notification_card_action).collect())),
+    ])
+}
+
+pub fn golden_notification_card_action(value: &NotificationCardAction) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+    ])
+}
+
+pub fn golden_extension_overlay_entry(value: &ExtensionOverlayEntry) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Extension", GoldenValue::Bytes(value.extension.clone())),
+        ("OverlayID", GoldenValue::Bytes(value.overlay_id.clone())),
+        ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
+        ("Row", GoldenValue::Int(u64::from(value.row))),
+        ("Col", GoldenValue::Int(u64::from(value.col))),
+        ("Shape", GoldenValue::Int(u64::from(value.shape.to_wire()))),
+        ("FG", GoldenValue::Int(u64::from(value.fg))),
+        ("Opacity", GoldenValue::Int(u64::from(value.opacity))),
+        ("Content", GoldenValue::Bytes(value.content.clone())),
+    ])
+}
+
 pub fn golden_git_status_entry(value: &GitStatusEntry) -> GoldenValue {
     GoldenValue::Map(vec![
         ("PathHash", GoldenValue::Int(u64::from(value.path_hash))),
@@ -1069,7 +1107,7 @@ pub fn golden_gui_completion(value: &GuiCompletion) -> GoldenValue {
     ])
 }
 
-pub fn golden_gui_which_key(value: &GuiWhichKey) -> GoldenValue {
+pub fn golden_gui_which_key_prefix(value: &GuiWhichKeyPrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
     ])
@@ -1084,25 +1122,25 @@ pub fn golden_gui_focus_owner(value: &GuiFocusOwner) -> GoldenValue {
     ])
 }
 
-pub fn golden_gui_minibuffer(value: &GuiMinibuffer) -> GoldenValue {
+pub fn golden_gui_minibuffer_prefix(value: &GuiMinibufferPrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
     ])
 }
 
-pub fn golden_gui_hover_popup(value: &GuiHoverPopup) -> GoldenValue {
+pub fn golden_gui_hover_popup_prefix(value: &GuiHoverPopupPrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
     ])
 }
 
-pub fn golden_gui_signature_help(value: &GuiSignatureHelp) -> GoldenValue {
+pub fn golden_gui_signature_help_prefix(value: &GuiSignatureHelpPrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
     ])
 }
 
-pub fn golden_gui_float_popup(value: &GuiFloatPopup) -> GoldenValue {
+pub fn golden_gui_float_popup_prefix(value: &GuiFloatPopupPrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
     ])
@@ -1286,7 +1324,7 @@ pub fn golden_gui_act_menu(value: &GuiActMenu) -> GoldenValue {
     ])
 }
 
-pub fn golden_gui_edit_timeline(value: &GuiEditTimeline) -> GoldenValue {
+pub fn golden_gui_edit_timeline_prefix(value: &GuiEditTimelinePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
         ("ViewingIndex", GoldenValue::Int(u64::from(value.viewing_index))),
@@ -1297,8 +1335,8 @@ pub fn golden_gui_edit_timeline(value: &GuiEditTimeline) -> GoldenValue {
 
 pub fn golden_gui_notifications(value: &GuiNotifications) -> GoldenValue {
     GoldenValue::Map(vec![
-        ("Visible", GoldenValue::Int(u64::from(value.visible))),
-        ("NotificationCount", GoldenValue::Int(u64::from(value.notification_count))),
+        ("Version", GoldenValue::Int(u64::from(value.version))),
+        ("Notifications", GoldenValue::List(value.notifications.iter().map(golden_notification_card).collect())),
     ])
 }
 
@@ -1311,11 +1349,11 @@ pub fn golden_gui_sidebars_prefix(value: &GuiSidebarsPrefix) -> GoldenValue {
 
 pub fn golden_gui_extension_overlay(value: &GuiExtensionOverlay) -> GoldenValue {
     GoldenValue::Map(vec![
-        ("EntryCount", GoldenValue::Int(u64::from(value.entry_count))),
+        ("Entries", GoldenValue::List(value.entries.iter().map(golden_extension_overlay_entry).collect())),
     ])
 }
 
-pub fn golden_gui_extension_panel(value: &GuiExtensionPanel) -> GoldenValue {
+pub fn golden_gui_extension_panel_prefix(value: &GuiExtensionPanelPrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("PanelCount", GoldenValue::Int(u64::from(value.panel_count))),
     ])
@@ -1437,11 +1475,11 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiCompletionFields" => decode_gui_completion(&mut cursor).map(|v| golden_gui_completion(&v)),
         "GuiCursorlineFields" => decode_gui_cursorline(&mut cursor).map(|v| golden_gui_cursorline(&v)),
         "GuiDiagnosticsDrawerFields" => decode_gui_diagnostics_drawer(&mut cursor).map(|v| golden_gui_diagnostics_drawer(&v)),
-        "GuiEditTimelineFields" => decode_gui_edit_timeline(&mut cursor).map(|v| golden_gui_edit_timeline(&v)),
+        "GuiEditTimelineFields" => decode_gui_edit_timeline_prefix(&mut cursor).map(|v| golden_gui_edit_timeline_prefix(&v)),
         "GuiExtensionOverlayFields" => decode_gui_extension_overlay(&mut cursor).map(|v| golden_gui_extension_overlay(&v)),
-        "GuiExtensionPanelFields" => decode_gui_extension_panel(&mut cursor).map(|v| golden_gui_extension_panel(&v)),
+        "GuiExtensionPanelFields" => decode_gui_extension_panel_prefix(&mut cursor).map(|v| golden_gui_extension_panel_prefix(&v)),
         "GuiFileTreeFields" => decode_gui_file_tree_prefix(&mut cursor).map(|v| golden_gui_file_tree_prefix(&v)),
-        "GuiFloatPopupFields" => decode_gui_float_popup(&mut cursor).map(|v| golden_gui_float_popup(&v)),
+        "GuiFloatPopupFields" => decode_gui_float_popup_prefix(&mut cursor).map(|v| golden_gui_float_popup_prefix(&v)),
         "GuiFocusOwnerFields" => decode_gui_focus_owner(&mut cursor).map(|v| golden_gui_focus_owner(&v)),
         "GuiGitStatusFields" => decode_gui_git_status(&mut cursor).map(|v| golden_gui_git_status(&v)),
         "GuiGutterAuthorship" => decode_gui_gutter_authorship(&mut cursor).map(|v| golden_gui_gutter_authorship(&v)),
@@ -1458,8 +1496,8 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiGutterReviewMarks" => decode_gui_gutter_review_marks(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_gutter_review_mark).collect())),
         "GuiGutterSepFields" => decode_gui_gutter_sep(&mut cursor).map(|v| golden_gui_gutter_sep(&v)),
         "GuiGutterWindow" => decode_gui_gutter_window(&mut cursor).map(|v| golden_gui_gutter_window(&v)),
-        "GuiHoverPopupFields" => decode_gui_hover_popup(&mut cursor).map(|v| golden_gui_hover_popup(&v)),
-        "GuiMinibufferFields" => decode_gui_minibuffer(&mut cursor).map(|v| golden_gui_minibuffer(&v)),
+        "GuiHoverPopupFields" => decode_gui_hover_popup_prefix(&mut cursor).map(|v| golden_gui_hover_popup_prefix(&v)),
+        "GuiMinibufferFields" => decode_gui_minibuffer_prefix(&mut cursor).map(|v| golden_gui_minibuffer_prefix(&v)),
         "GuiNotificationsFields" => decode_gui_notifications(&mut cursor).map(|v| golden_gui_notifications(&v)),
         "GuiOutputDrawerFields" => decode_gui_output_drawer(&mut cursor).map(|v| golden_gui_output_drawer(&v)),
         "GuiPickerEmpty" => decode_gui_picker_empty(&mut cursor).map(|v| golden_gui_picker_empty(&v)),
@@ -1475,7 +1513,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiQuickfixDrawerFields" => decode_gui_quickfix_drawer(&mut cursor).map(|v| golden_gui_quickfix_drawer(&v)),
         "GuiSearchStateFields" => decode_gui_search_state(&mut cursor).map(|v| golden_gui_search_state(&v)),
         "GuiSidebarsFields" => decode_gui_sidebars_prefix(&mut cursor).map(|v| golden_gui_sidebars_prefix(&v)),
-        "GuiSignatureHelpFields" => decode_gui_signature_help(&mut cursor).map(|v| golden_gui_signature_help(&v)),
+        "GuiSignatureHelpFields" => decode_gui_signature_help_prefix(&mut cursor).map(|v| golden_gui_signature_help_prefix(&v)),
         "GuiSplitSeparatorsFields" => decode_gui_split_separators_prefix(&mut cursor).map(|v| golden_gui_split_separators_prefix(&v)),
         "GuiStatusBarCursor" => decode_gui_status_bar_cursor(&mut cursor).map(|v| golden_gui_status_bar_cursor(&v)),
         "GuiStatusBarDiagnostics" => decode_gui_status_bar_diagnostics(&mut cursor).map(|v| golden_gui_status_bar_diagnostics(&v)),
@@ -1496,7 +1534,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiTaskReviewFields" => decode_gui_task_review(&mut cursor).map(|v| golden_gui_task_review(&v)),
         "GuiTasksDrawerFields" => decode_gui_tasks_drawer(&mut cursor).map(|v| golden_gui_tasks_drawer(&v)),
         "GuiThemeFields" => decode_gui_theme_prefix(&mut cursor).map(|v| golden_gui_theme_prefix(&v)),
-        "GuiWhichKeyFields" => decode_gui_which_key(&mut cursor).map(|v| golden_gui_which_key(&v)),
+        "GuiWhichKeyFields" => decode_gui_which_key_prefix(&mut cursor).map(|v| golden_gui_which_key_prefix(&v)),
         "GuiWindowContentAccessibility" => decode_gui_window_content_accessibility(&mut cursor).map(|v| golden_gui_window_content_accessibility(&v)),
         "GuiWindowContentAnnotations" => decode_gui_window_content_annotations(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_annotation).collect())),
         "GuiWindowContentCursorline" => decode_gui_window_content_cursorline(&mut cursor).map(|v| golden_gui_window_content_cursorline(&v)),
@@ -1744,14 +1782,14 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
-        "GuiEditTimelineFields" => Some(match decode_gui_edit_timeline(&mut Cursor::new(bytes)) {
+        "GuiEditTimelineFields" => Some(match decode_gui_edit_timeline_prefix(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
-                if encode_gui_edit_timeline(&v, &mut out).is_err() {
+                if encode_gui_edit_timeline_prefix(&v, &mut out).is_err() {
                     false
                 } else {
                     let mut again = Cursor::new(&out);
-                    decode_gui_edit_timeline(&mut again) == Ok(v) && again.is_at_end()
+                    decode_gui_edit_timeline_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -1768,14 +1806,14 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
-        "GuiExtensionPanelFields" => Some(match decode_gui_extension_panel(&mut Cursor::new(bytes)) {
+        "GuiExtensionPanelFields" => Some(match decode_gui_extension_panel_prefix(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
-                if encode_gui_extension_panel(&v, &mut out).is_err() {
+                if encode_gui_extension_panel_prefix(&v, &mut out).is_err() {
                     false
                 } else {
                     let mut again = Cursor::new(&out);
-                    decode_gui_extension_panel(&mut again) == Ok(v) && again.is_at_end()
+                    decode_gui_extension_panel_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -1792,14 +1830,14 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
-        "GuiFloatPopupFields" => Some(match decode_gui_float_popup(&mut Cursor::new(bytes)) {
+        "GuiFloatPopupFields" => Some(match decode_gui_float_popup_prefix(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
-                if encode_gui_float_popup(&v, &mut out).is_err() {
+                if encode_gui_float_popup_prefix(&v, &mut out).is_err() {
                     false
                 } else {
                     let mut again = Cursor::new(&out);
-                    decode_gui_float_popup(&mut again) == Ok(v) && again.is_at_end()
+                    decode_gui_float_popup_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -1996,26 +2034,26 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
-        "GuiHoverPopupFields" => Some(match decode_gui_hover_popup(&mut Cursor::new(bytes)) {
+        "GuiHoverPopupFields" => Some(match decode_gui_hover_popup_prefix(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
-                if encode_gui_hover_popup(&v, &mut out).is_err() {
+                if encode_gui_hover_popup_prefix(&v, &mut out).is_err() {
                     false
                 } else {
                     let mut again = Cursor::new(&out);
-                    decode_gui_hover_popup(&mut again) == Ok(v) && again.is_at_end()
+                    decode_gui_hover_popup_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
         }),
-        "GuiMinibufferFields" => Some(match decode_gui_minibuffer(&mut Cursor::new(bytes)) {
+        "GuiMinibufferFields" => Some(match decode_gui_minibuffer_prefix(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
-                if encode_gui_minibuffer(&v, &mut out).is_err() {
+                if encode_gui_minibuffer_prefix(&v, &mut out).is_err() {
                     false
                 } else {
                     let mut again = Cursor::new(&out);
-                    decode_gui_minibuffer(&mut again) == Ok(v) && again.is_at_end()
+                    decode_gui_minibuffer_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -2200,14 +2238,14 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
-        "GuiSignatureHelpFields" => Some(match decode_gui_signature_help(&mut Cursor::new(bytes)) {
+        "GuiSignatureHelpFields" => Some(match decode_gui_signature_help_prefix(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
-                if encode_gui_signature_help(&v, &mut out).is_err() {
+                if encode_gui_signature_help_prefix(&v, &mut out).is_err() {
                     false
                 } else {
                     let mut again = Cursor::new(&out);
-                    decode_gui_signature_help(&mut again) == Ok(v) && again.is_at_end()
+                    decode_gui_signature_help_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -2452,14 +2490,14 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
-        "GuiWhichKeyFields" => Some(match decode_gui_which_key(&mut Cursor::new(bytes)) {
+        "GuiWhichKeyFields" => Some(match decode_gui_which_key_prefix(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
-                if encode_gui_which_key(&v, &mut out).is_err() {
+                if encode_gui_which_key_prefix(&v, &mut out).is_err() {
                     false
                 } else {
                     let mut again = Cursor::new(&out);
-                    decode_gui_which_key(&mut again) == Ok(v) && again.is_at_end()
+                    decode_gui_which_key_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

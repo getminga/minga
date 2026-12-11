@@ -42,7 +42,7 @@ pub enum Command {
     /// `agent_desktop_notification` (0x61).
     AgentDesktopNotification(hand::agent_desktop_notification::AgentDesktopNotification),
     /// `gui_which_key` (0x72).
-    GuiWhichKey(messages::GuiWhichKey),
+    GuiWhichKey(hand::gui_which_key::GuiWhichKey),
     /// `gui_completion` (0x73).
     GuiCompletion(messages::GuiCompletion),
     /// `gui_theme` (0x74).
@@ -62,15 +62,15 @@ pub enum Command {
     /// `gui_picker_preview` (0x7D).
     GuiPickerPreview(hand::gui_picker_preview::GuiPickerPreview),
     /// `gui_minibuffer` (0x7F).
-    GuiMinibuffer(messages::GuiMinibuffer),
+    GuiMinibuffer(hand::gui_minibuffer::GuiMinibuffer),
     /// `gui_window_content` (0x80).
     GuiWindowContent(hand::gui_window_content::GuiWindowContent),
     /// `gui_hover_popup` (0x81).
-    GuiHoverPopup(messages::GuiHoverPopup),
+    GuiHoverPopup(hand::gui_hover_popup::GuiHoverPopup),
     /// `gui_signature_help` (0x82).
-    GuiSignatureHelp(messages::GuiSignatureHelp),
+    GuiSignatureHelp(hand::gui_signature_help::GuiSignatureHelp),
     /// `gui_float_popup` (0x83).
-    GuiFloatPopup(messages::GuiFloatPopup),
+    GuiFloatPopup(hand::gui_float_popup::GuiFloatPopup),
     /// `gui_split_separators` (0x84).
     GuiSplitSeparators(hand::gui_split_separators::GuiSplitSeparators),
     /// `gui_git_status` (0x85).
@@ -100,11 +100,11 @@ pub enum Command {
     /// `gui_observatory` (0x9A).
     GuiObservatory(hand::gui_observatory::GuiObservatory),
     /// `gui_edit_timeline` (0x9B).
-    GuiEditTimeline(messages::GuiEditTimeline),
+    GuiEditTimeline(hand::gui_edit_timeline::GuiEditTimeline),
     /// `gui_extension_overlay` (0x9C).
     GuiExtensionOverlay(messages::GuiExtensionOverlay),
     /// `gui_extension_panel` (0x9D).
-    GuiExtensionPanel(messages::GuiExtensionPanel),
+    GuiExtensionPanel(hand::gui_extension_panel::GuiExtensionPanel),
     /// `gui_search_state` (0x9E).
     GuiSearchState(messages::GuiSearchState),
     /// `gui_sidebars` (0x9F).
@@ -663,7 +663,7 @@ fn decode_gui_which_key_command(packet: &[u8], offset: usize, opcode: u8) -> Res
         bytes: packet,
         pos: offset + 1,
     };
-    match decode::decode_gui_which_key(&mut body) {
+    match hand::gui_which_key::decode(&mut body) {
         Ok(message) => Ok((Command::GuiWhichKey(message), body.pos)),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
@@ -803,7 +803,7 @@ fn decode_gui_minibuffer_command(packet: &[u8], offset: usize, opcode: u8) -> Re
         bytes: packet,
         pos: offset + 1,
     };
-    match decode::decode_gui_minibuffer(&mut body) {
+    match hand::gui_minibuffer::decode(&mut body) {
         Ok(message) => Ok((Command::GuiMinibuffer(message), body.pos)),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
@@ -831,7 +831,7 @@ fn decode_gui_hover_popup_command(packet: &[u8], offset: usize, opcode: u8) -> R
         bytes: packet,
         pos: offset + 1,
     };
-    match decode::decode_gui_hover_popup(&mut body) {
+    match hand::gui_hover_popup::decode(&mut body) {
         Ok(message) => Ok((Command::GuiHoverPopup(message), body.pos)),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
@@ -843,7 +843,7 @@ fn decode_gui_signature_help_command(packet: &[u8], offset: usize, opcode: u8) -
         bytes: packet,
         pos: offset + 1,
     };
-    match decode::decode_gui_signature_help(&mut body) {
+    match hand::gui_signature_help::decode(&mut body) {
         Ok(message) => Ok((Command::GuiSignatureHelp(message), body.pos)),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
@@ -855,7 +855,7 @@ fn decode_gui_float_popup_command(packet: &[u8], offset: usize, opcode: u8) -> R
         bytes: packet,
         pos: offset + 1,
     };
-    match decode::decode_gui_float_popup(&mut body) {
+    match hand::gui_float_popup::decode(&mut body) {
         Ok(message) => Ok((Command::GuiFloatPopup(message), body.pos)),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
@@ -1087,7 +1087,7 @@ fn decode_gui_edit_timeline_command(packet: &[u8], offset: usize, opcode: u8) ->
         bytes: &packet[..end],
         pos: offset + 3,
     };
-    match decode::decode_gui_edit_timeline(&mut body) {
+    match hand::gui_edit_timeline::decode(&mut body) {
         Ok(message) => finish(Command::GuiEditTimeline(message), opcode, &body),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
@@ -1119,7 +1119,7 @@ fn decode_gui_extension_panel_command(packet: &[u8], offset: usize, opcode: u8) 
         bytes: &packet[..end],
         pos: offset + 3,
     };
-    match decode::decode_gui_extension_panel(&mut body) {
+    match hand::gui_extension_panel::decode(&mut body) {
         Ok(message) => finish(Command::GuiExtensionPanel(message), opcode, &body),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
@@ -1589,8 +1589,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_which_key(&mut body) {
-                Ok(_) => Ok(body.pos),
+            match hand::gui_which_key::size(&mut body) {
+                Ok(()) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1639,8 +1639,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_minibuffer(&mut body) {
-                Ok(_) => Ok(body.pos),
+            match hand::gui_minibuffer::size(&mut body) {
+                Ok(()) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1649,8 +1649,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_hover_popup(&mut body) {
-                Ok(_) => Ok(body.pos),
+            match hand::gui_hover_popup::size(&mut body) {
+                Ok(()) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1659,8 +1659,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_signature_help(&mut body) {
-                Ok(_) => Ok(body.pos),
+            match hand::gui_signature_help::size(&mut body) {
+                Ok(()) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1669,8 +1669,8 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 bytes: packet,
                 pos: offset + 1,
             };
-            match decode::decode_gui_float_popup(&mut body) {
-                Ok(_) => Ok(body.pos),
+            match hand::gui_float_popup::size(&mut body) {
+                Ok(()) => Ok(body.pos),
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
@@ -1726,13 +1726,6 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
     let start = out.len();
     let opcode = command.opcode();
     match command {
-        Command::GuiWhichKey(message) => {
-            out.push(opcode);
-            if encode::encode_gui_which_key(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
         Command::GuiCompletion(message) => {
             out.push(opcode);
             if encode::encode_gui_completion(message, out).is_err() {
@@ -1768,34 +1761,6 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
             }
             Ok(())
         }
-        Command::GuiMinibuffer(message) => {
-            out.push(opcode);
-            if encode::encode_gui_minibuffer(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
-        Command::GuiHoverPopup(message) => {
-            out.push(opcode);
-            if encode::encode_gui_hover_popup(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
-        Command::GuiSignatureHelp(message) => {
-            out.push(opcode);
-            if encode::encode_gui_signature_help(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
-        Command::GuiFloatPopup(message) => {
-            out.push(opcode);
-            if encode::encode_gui_float_popup(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
         Command::GuiGitStatus(message) => {
             out.push(opcode);
             if encode::encode_gui_git_status(message, out).is_err() {
@@ -1814,32 +1779,10 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
             }
             Ok(())
         }
-        Command::GuiEditTimeline(message) => {
-            out.push(opcode);
-            out.extend_from_slice(&[0, 0]);
-            if encode::encode_gui_edit_timeline(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            if crate::codec::patch_len16(out, start + 1).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
         Command::GuiExtensionOverlay(message) => {
             out.push(opcode);
             out.extend_from_slice(&[0, 0]);
             if encode::encode_gui_extension_overlay(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            if crate::codec::patch_len16(out, start + 1).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
-        Command::GuiExtensionPanel(message) => {
-            out.push(opcode);
-            out.extend_from_slice(&[0, 0]);
-            if encode::encode_gui_extension_panel(message, out).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             if crate::codec::patch_len16(out, start + 1).is_err() {
