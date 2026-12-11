@@ -34,11 +34,11 @@ Their statements mention a frame or a model, which hold `imbl` maps, an `Arc` an
 
 audit_over_types minga_model.pure.admission.admit.decides
 
-/-! Every translated function of `frame.rs` and `model.rs` needs such a theorem, so a helper added to either without one fails the build. The six named here are the exceptions: each calls staging, finishing, the conversation or `imbl`, which have no model, so it cannot be shown to return (`stage_all_loop` is the loop of `stage_all`, which Aeneas writes as a function of its own). `model.Model.apply.spec` exists, but it is about the runs that return, so `apply` is named too. The command checks the reason: it fails for a named function whose definition rests on no function without a model. -/
+/-! Every translated function of `frame.rs` and `model.rs` needs such a theorem, so a helper added to either without one fails the build. The functions named here are the exceptions: each calls staging, finishing, the conversation or `imbl`, which have no model, so it cannot be shown to return (`stage_all_loop` is the loop of `stage_all`, which Aeneas writes as a function of its own). `model.Model.apply.spec` exists, but it is about the runs that return, so `apply` is named too, and so is `apply_checked`, which `apply` is a call of. The command checks the reason: it fails for a named function whose definition rests on no function without a model. -/
 
 audit_total_over_types minga_model.frame except Candidate.stage_all_loop Candidate.stage_all Candidate.build
   Candidate.starting Candidate.new validate
-audit_total_over_types minga_model.model except Model.apply
+audit_total_over_types minga_model.model except Model.apply_checked Model.apply
 
 /-! ## The frame rules
 
