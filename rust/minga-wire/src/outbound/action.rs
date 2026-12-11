@@ -542,6 +542,11 @@ pub enum AgentQueueAction {
         workspace_id: u32,
         record_id: Vec<u8>,
     },
+    SendNow {
+        workspace_id: u32,
+        record_id: Vec<u8>,
+        row: QueueRow,
+    },
 }
 
 fn write_queue_action(
@@ -629,6 +634,11 @@ impl AgentQueueAction {
                 workspace_id,
                 record_id,
             } => write_queue_action(out, 6, *workspace_id, record_id, None, None),
+            AgentQueueAction::SendNow {
+                workspace_id,
+                record_id,
+                row,
+            } => write_queue_action(out, 7, *workspace_id, record_id, Some(row), None),
         }
     }
 }

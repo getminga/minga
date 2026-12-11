@@ -1,4 +1,4 @@
-//! The agent conversation's shared payload: the resident transcript that `gui_agent_transcript` (0x86) and `gui_subagent_peek_transcript` (0xB0) both carry, its 15 message body types, and the small readers `gui_agent_chat` (0x78) uses too.
+//! The agent conversation's shared payload: the resident transcript that `gui_agent_transcript` (0x86) and `gui_subagent_peek_transcript` (0xB0) both carry, its 16 message body types, and the small readers `gui_agent_chat` (0x78) uses too.
 //!
 //! The layout is `docs/GUI_PROTOCOL.md` "0x86 — gui_agent_transcript", written by `Minga.Frontend.Adapter.GUI.AgentChatMessageCodec`. Every tag on the wire (the transcript mode, a body's type, a markdown block's kind, a run's link flag, a source link's retained-output byte) is a Rust `enum` or `Option`, so a reader cannot reach a field its tag left out. Vocabularies this payload owns are closed enums. Two bytes stay raw because another owner defines them: a tool call's `state` is a design-token state id (`docs/design_tokens.toml`), and an approval card's `status` is always 0 today.
 //!
@@ -41,7 +41,7 @@ pub struct TranscriptMessage {
     pub body: MessageBody,
 }
 
-/// A message body, one variant per body type byte (0x01 to 0x0F).
+/// A message body, one variant per body type byte (0x01 to 0x10).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MessageBody {
     /// 0x01.
@@ -88,6 +88,8 @@ pub enum MessageBody {
         source: SourceLink,
         call: StyledToolCall,
     },
+    /// 0x10.
+    UserSentNow { text: Vec<u8> },
 }
 
 /// The in-app file link a finished tool call carries in bodies 0x0E and 0x0F.
@@ -372,6 +374,7 @@ impl MessageBody {
             MessageBody::ToolCallWithFolderRecovery { .. } => 0x0D,
             MessageBody::ToolCallWithSource { .. } => 0x0E,
             MessageBody::StyledToolCallWithSource { .. } => 0x0F,
+            MessageBody::UserSentNow { .. } => 0x10,
         }
     }
 }
@@ -586,6 +589,10 @@ pub fn read_body(cursor: &mut Cursor<'_>) -> Result<MessageBody, ErrorKind> {
         0x0D => read_tool_call_with_folder_recovery(cursor),
         0x0E => read_tool_call_with_source(cursor),
         0x0F => read_styled_tool_call_with_source(cursor),
+        0x10 => match cursor.read_string32() {
+            Ok(text) => Ok(MessageBody::UserSentNow { text }),
+            Err(e) => Err(e),
+        },
         _ => Err(ErrorKind::UnknownEnumValue),
     }
 }
@@ -1270,7 +1277,9 @@ pub(crate) mod golden {
     fn body(b: &MessageBody) -> GoldenValue {
         let mut fields = vec![("Type", int(b.type_byte()))];
         match b {
-            MessageBody::User { text } | MessageBody::Assistant { text } => {
+            MessageBody::User { text }
+            | MessageBody::Assistant { text }
+            | MessageBody::UserSentNow { text } => {
                 fields.push(("Text", bytes(text)));
             }
             MessageBody::Thinking { collapsed, text } => {

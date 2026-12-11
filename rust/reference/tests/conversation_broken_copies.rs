@@ -2,15 +2,15 @@
 //!
 //! Every copy applies frames with the reference's own `decide` and then gets one thing wrong. None of the mistakes touches a frame that carries no conversation command, so `frame_model_tests!` passes all seven, which the last test here checks: without the conversation harness nothing would catch them.
 
-use minga_reference::conversation::{apply_transcript, chat_of};
+use minga_reference::conversation::{apply_transcript, chat_extensions_of, chat_of};
 use minga_reference::conversation_rules;
 use minga_reference::frame::{Frame, Status};
 use minga_reference::harness::{
-    ConversationModel, DEFAULT_FRAMES, DEFAULT_SEEDS, Divergence, FrameModel, check_generated,
-    check_generated_conversation,
+    ConversationModel, ConversationProto109Model, DEFAULT_FRAMES, DEFAULT_SEEDS, Divergence,
+    FrameModel, check_generated, check_generated_conversation, check_generated_conversation_109,
 };
 use minga_reference::reference::{Decision, decide};
-use minga_reference::state::{Committed, Conversation, HeldTranscript};
+use minga_reference::state::{ChatExtensions, Committed, Conversation, HeldTranscript};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::hand::agent_conversation::{Transcript, TranscriptUpdate};
@@ -21,6 +21,7 @@ use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
 struct Held {
     committed: Committed,
     conversation: Conversation,
+    chat_extensions: ChatExtensions,
 }
 
 /// What the reference does with a frame, written out so that each copy below can change one line of it.
@@ -33,6 +34,9 @@ fn apply_correctly(held: &mut Held, frame: &Frame) -> Option<Status> {
         Decision::Publish(committed, conversation) => {
             held.committed = committed;
             held.conversation = *conversation;
+            if let Some(chat) = last_chat(frame) {
+                held.chat_extensions = chat_extensions_of(chat);
+            }
             Some(Status::applied(frame))
         }
     }
@@ -118,6 +122,12 @@ macro_rules! copy {
         impl ConversationModel for $name {
             fn conversation(&self) -> Conversation {
                 self.0.conversation.clone()
+            }
+        }
+
+        impl ConversationProto109Model for $name {
+            fn chat_extensions(&self) -> ChatExtensions {
+                self.0.chat_extensions.clone()
             }
         }
     };
@@ -422,4 +432,115 @@ fn the_frame_harness_alone_catches_none_of_them() {
     passes::<UpsertsById>();
     passes::<KeyframeKeepsPeek>();
     passes::<GrantsRepeatedTargets>();
+}
+
+// ── Protocol 107 to 109 extension broken copies ─────────────────────────────
+
+fn harness_catches_109<M: ConversationProto109Model>() -> Divergence {
+    let divergence = check_generated_conversation_109::<M>(DEFAULT_SEEDS, DEFAULT_FRAMES)
+        .expect_err("the proto 109 conversation harness passed a broken copy");
+    let report = divergence.to_string();
+    assert!(divergence.seed.is_some(), "{report}");
+    assert!(!divergence.frames.is_empty(), "{report}");
+    assert!(
+        divergence.frames.len() <= 12,
+        "the failing sequence was not shrunk:\n{report}"
+    );
+    divergence
+}
+
+fn rule_tests_109_that_fail<M: ConversationProto109Model>() -> Vec<&'static str> {
+    conversation_rules::all_proto_109::<M>()
+        .into_iter()
+        .filter(|(_, result)| result.is_err())
+        .map(|(name, _)| name)
+        .collect()
+}
+
+// Extension mistake 1: absent 0x14 to 0x17 sections keep their old values instead of resetting.
+copy!(MergesChatExtensions);
+
+impl MergesChatExtensions {
+    fn apply_wrongly(held: &mut Held, frame: &Frame) -> Option<Status> {
+        let old = held.chat_extensions.clone();
+        let status = apply_correctly(held, frame);
+        let Some(chat) = last_chat(frame) else {
+            return status;
+        };
+        if !applied(&status) || !held.conversation.chat.visible {
+            return status;
+        }
+        let carries = |id: u8| chat.sections.iter().any(|section| section.id() == id);
+        if !carries(0x14) {
+            held.chat_extensions.pending_model_change = old.pending_model_change;
+        }
+        if !carries(0x15) {
+            held.chat_extensions.thinking_options = old.thinking_options;
+        }
+        if !carries(0x16) {
+            held.chat_extensions.pane_label = old.pane_label;
+        }
+        if !carries(0x17) {
+            held.chat_extensions.model_pill = old.model_pill;
+        }
+        status
+    }
+}
+
+#[test]
+fn a_copy_that_merges_chat_extensions_is_caught() {
+    harness_catches_109::<MergesChatExtensions>();
+    assert!(
+        rule_tests_109_that_fail::<MergesChatExtensions>()
+            .contains(&"chat_extensions_absent_and_repeated")
+    );
+}
+
+// Extension mistake 2: a keyframe with no gui_agent_chat clears ChatExtensions instead of keeping them.
+copy!(KeyframeDropsChatExtensions);
+
+impl KeyframeDropsChatExtensions {
+    fn apply_wrongly(held: &mut Held, frame: &Frame) -> Option<Status> {
+        let status = apply_correctly(held, frame);
+        if applied(&status) && frame.is_keyframe() && last_chat(frame).is_none() {
+            held.chat_extensions = ChatExtensions::default();
+        }
+        status
+    }
+}
+
+#[test]
+fn a_copy_whose_keyframe_drops_chat_extensions_is_caught() {
+    harness_catches_109::<KeyframeDropsChatExtensions>();
+    assert!(
+        rule_tests_109_that_fail::<KeyframeDropsChatExtensions>()
+            .contains(&"chat_extensions_absent_and_repeated")
+    );
+}
+
+// Extension mistake 3: PaneLabel focused == 0 is conflated with an absent PaneLabel (None).
+copy!(CollapsesUnfocusedPaneLabel);
+
+impl CollapsesUnfocusedPaneLabel {
+    fn apply_wrongly(held: &mut Held, frame: &Frame) -> Option<Status> {
+        let status = apply_correctly(held, frame);
+        if applied(&status) && held.chat_extensions.pane_label == Some(false) {
+            held.chat_extensions.pane_label = None;
+        }
+        status
+    }
+}
+
+#[test]
+fn a_copy_that_collapses_unfocused_pane_label_is_caught() {
+    harness_catches_109::<CollapsesUnfocusedPaneLabel>();
+    assert!(
+        rule_tests_109_that_fail::<CollapsesUnfocusedPaneLabel>()
+            .contains(&"chat_extensions_absent_and_repeated")
+    );
+}
+
+#[test]
+fn the_reference_fails_none_of_the_proto_109_rule_tests() {
+    assert!(rule_tests_109_that_fail::<minga_reference::Reference>().is_empty());
 }

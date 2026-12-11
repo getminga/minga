@@ -6,12 +6,17 @@
 
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
-use minga_wire::generated::messages::GuiAgentChatHeader;
+use minga_wire::generated::messages::{
+    GuiAgentChatHeader, GuiAgentChatModelPill, GuiAgentChatPaneLabel,
+    GuiAgentChatPendingModelChange, GuiAgentChatThinkingOptions, ThinkingOption,
+};
 use minga_wire::hand::agent_conversation::{MessageBody, TranscriptMessage};
-use minga_wire::hand::gui_agent_chat::{AgentChatSection, PromptCompletion};
+use minga_wire::hand::gui_agent_chat::{
+    AgentChatSection, CompletionCandidate, CompletionList, CompletionTrigger, PromptCompletion,
+};
 
 use crate::build::{indent_guides, theme};
-use crate::conversation::chat_of;
+use crate::conversation::{chat_extensions_of, chat_of};
 use crate::frame::{Frame, Status};
 use crate::generate_conversation::{
     APPROVAL_STATUSES, BODY_KINDS, REFUSED_MESSAGES, REFUSED_SECTIONS, TOOL_STATES, append,
@@ -19,8 +24,11 @@ use crate::generate_conversation::{
     peek_transcript_command, refused_message, refused_sections, section, transcript_command, user,
     visible_header,
 };
-use crate::harness::{ConversationModel, conversation_difference, first_difference};
-use crate::state::{Chat, Committed, Conversation, HeldTranscript, Peek};
+use crate::harness::{
+    ConversationModel, ConversationProto109Model, chat_extensions_difference,
+    conversation_difference, first_difference,
+};
+use crate::state::{Chat, ChatExtensions, Committed, Conversation, HeldTranscript, Peek};
 
 /// A model under test, the conversation it must hold, and the frame numbers of a BEAM that never repeats one.
 struct Script<M: ConversationModel> {
@@ -116,6 +124,40 @@ impl<M: ConversationModel> Script<M> {
     ) -> Result<(), String> {
         let expected = Some(Status::rejected(frame, self.committed_seq, reason));
         self.refuses(what, frame, expected)
+    }
+}
+
+impl<M: ConversationProto109Model> Script<M> {
+    fn check_extensions(&self, what: &str, expected: &ChatExtensions) -> Result<(), String> {
+        match chat_extensions_difference(expected, &self.model.chat_extensions()) {
+            None => Ok(()),
+            Some(difference) => Err(format!(
+                "{}: after {what}, the chat extensions are wrong: {difference}",
+                self.name
+            )),
+        }
+    }
+
+    fn applies_with_extensions(
+        &mut self,
+        what: &str,
+        frame: &Frame,
+        expected: Conversation,
+        expected_ext: &ChatExtensions,
+    ) -> Result<(), String> {
+        self.applies(what, frame, expected)?;
+        self.check_extensions(what, expected_ext)
+    }
+
+    fn rejects_keeping_extensions(
+        &mut self,
+        what: &str,
+        frame: &Frame,
+        reason: FrameRejectionReason,
+        expected_ext: &ChatExtensions,
+    ) -> Result<(), String> {
+        self.rejects(what, frame, reason)?;
+        self.check_extensions(what, expected_ext)
     }
 }
 
@@ -812,6 +854,10 @@ pub fn chat_sections_absent_and_repeated<M: ConversationModel>() -> Result<(), S
             }
             AgentChatSection::ConversationTitle(title) => expected.title = title.title.clone(),
             AgentChatSection::ContextUsage(usage) => expected.context_usage = Some(usage.clone()),
+            AgentChatSection::PendingModelChange(_)
+            | AgentChatSection::ThinkingOptions(_)
+            | AgentChatSection::PaneLabel(_)
+            | AgentChatSection::ModelPill(_) => {}
         }
     }
     if expected.completion.is_none() || expected.question.is_none() || expected.model.is_empty() {
@@ -1034,6 +1080,316 @@ pub fn refused_conversation_values_reject_the_frame<M: ConversationModel>() -> R
     )
 }
 
+/// One `gui_agent_chat` replaces sections `0x14` to `0x17` whole. Absent sections take their defaults, repeated sections take their last value, a nonzero `PaneLabel.focused` byte is focused, a hidden chat clears them, a frame with no `gui_agent_chat` keeps them across keyframes, and a rejected frame changes nothing.
+pub fn chat_extensions_absent_and_repeated<M: ConversationProto109Model>() -> Result<(), String> {
+    let mut script = Script::<M>::new("chat_extensions_absent_and_repeated")?;
+    script.check_extensions("a new model", &ChatExtensions::default())?;
+
+    let mut all: Vec<AgentChatSection> = crate::generate_conversation::SECTION_IDS
+        .iter()
+        .map(|id| section(*id, 1))
+        .collect();
+    all.reverse();
+    let expected_chat = chat_of(&minga_wire::hand::gui_agent_chat::GuiAgentChat {
+        sections: all.clone(),
+    });
+    let mut expected_ext = ChatExtensions::default();
+    for part in &all {
+        match part {
+            AgentChatSection::PendingModelChange(change) => {
+                expected_ext.pending_model_change = change.label.clone();
+            }
+            AgentChatSection::ThinkingOptions(options) => {
+                expected_ext.thinking_options = options.options.clone();
+            }
+            AgentChatSection::PaneLabel(label) => {
+                expected_ext.pane_label = Some(label.focused != 0);
+            }
+            AgentChatSection::ModelPill(pill) => {
+                expected_ext.model_pill = pill.label.clone();
+            }
+            _ => {}
+        }
+    }
+    if expected_ext.pending_model_change.is_empty()
+        || expected_ext.thinking_options.is_empty()
+        || expected_ext.pane_label.is_none()
+        || expected_ext.model_pill.is_empty()
+    {
+        return Err("the test's own extension sections are not populated".to_string());
+    }
+    let frame = script.keyframe(vec![chat_command(all.clone())]);
+    script.applies_with_extensions(
+        "a chat with every section 0x01 to 0x17",
+        &frame,
+        Conversation {
+            chat: expected_chat.clone(),
+            ..Conversation::default()
+        },
+        &expected_ext,
+    )?;
+    if chat_extensions_of(&minga_wire::hand::gui_agent_chat::GuiAgentChat { sections: all })
+        != expected_ext
+    {
+        return Err("chat_extensions_of disagrees with the sections read one by one".to_string());
+    }
+
+    // A keyframe with no gui_agent_chat keeps the chat extensions.
+    let frame = script.keyframe(vec![theme(2)]);
+    script.applies_with_extensions(
+        "a keyframe without gui_agent_chat",
+        &frame,
+        Conversation {
+            chat: expected_chat,
+            ..Conversation::default()
+        },
+        &expected_ext,
+    )?;
+
+    // A chat with only a header resets 0x14 to 0x17 to their defaults.
+    let frame = script.delta(vec![chat_command(vec![visible_header(5)])]);
+    script.applies_with_extensions(
+        "a chat with only a header",
+        &frame,
+        Conversation {
+            chat: Chat {
+                visible: true,
+                status: 5,
+                ..Chat::default()
+            },
+            ..Conversation::default()
+        },
+        &ChatExtensions::default(),
+    )?;
+
+    // Repeated 0x14 to 0x17: the last one wins, and PaneLabel focused == 0 becomes Some(false).
+    let options_first = vec![ThinkingOption {
+        level: b"low".to_vec(),
+        label: b"Low".to_vec(),
+    }];
+    let options_last = vec![
+        ThinkingOption {
+            level: b"medium".to_vec(),
+            label: b"Medium".to_vec(),
+        },
+        ThinkingOption {
+            level: b"high".to_vec(),
+            label: b"High".to_vec(),
+        },
+    ];
+    let repeated_sections = vec![
+        visible_header(1),
+        AgentChatSection::PendingModelChange(GuiAgentChatPendingModelChange {
+            label: b"Next: old".to_vec(),
+        }),
+        AgentChatSection::ThinkingOptions(GuiAgentChatThinkingOptions {
+            options: options_first,
+        }),
+        AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 1 }),
+        AgentChatSection::ModelPill(GuiAgentChatModelPill {
+            label: b"Old pill".to_vec(),
+        }),
+        AgentChatSection::PendingModelChange(GuiAgentChatPendingModelChange {
+            label: b"Next: Sonnet".to_vec(),
+        }),
+        AgentChatSection::ThinkingOptions(GuiAgentChatThinkingOptions {
+            options: options_last.clone(),
+        }),
+        AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 0 }),
+        AgentChatSection::ModelPill(GuiAgentChatModelPill {
+            label: "Sonnet 5 · High".as_bytes().to_vec(),
+        }),
+    ];
+    let repeated_ext = ChatExtensions {
+        pending_model_change: b"Next: Sonnet".to_vec(),
+        thinking_options: options_last,
+        pane_label: Some(false),
+        model_pill: "Sonnet 5 · High".as_bytes().to_vec(),
+    };
+    let frame = script.delta(vec![chat_command(repeated_sections)]);
+    script.applies_with_extensions(
+        "a chat with repeated 0x14 to 0x17",
+        &frame,
+        Conversation {
+            chat: Chat {
+                visible: true,
+                status: 1,
+                ..Chat::default()
+            },
+            ..Conversation::default()
+        },
+        &repeated_ext,
+    )?;
+
+    // A rejected frame carrying 0x14 to 0x17 leaves the held extensions untouched.
+    let frame = script.delta(vec![
+        chat_command(vec![
+            visible_header(2),
+            AgentChatSection::ModelPill(GuiAgentChatModelPill {
+                label: b"Should not land".to_vec(),
+            }),
+        ]),
+        transcript_command(append(99, false, 0, 0, Vec::new())),
+    ]);
+    script.rejects_keeping_extensions(
+        "a desynced frame carrying a new model pill",
+        &frame,
+        FrameRejectionReason::TranscriptDesync,
+        &repeated_ext,
+    )?;
+
+    // Any nonzero PaneLabel.focused byte means focused.
+    let frame = script.delta(vec![chat_command(vec![
+        visible_header(1),
+        AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 2 }),
+    ])]);
+    script.applies_with_extensions(
+        "a pane label with focused byte 2",
+        &frame,
+        Conversation {
+            chat: Chat {
+                visible: true,
+                status: 1,
+                ..Chat::default()
+            },
+            ..Conversation::default()
+        },
+        &ChatExtensions {
+            pane_label: Some(true),
+            ..ChatExtensions::default()
+        },
+    )?;
+
+    // A hidden chat clears 0x14 to 0x17 even when those sections are present.
+    let frame = script.delta(vec![chat_command(vec![
+        AgentChatSection::Header(GuiAgentChatHeader {
+            visible: 0,
+            status: 0,
+        }),
+        AgentChatSection::ModelPill(GuiAgentChatModelPill {
+            label: b"Hidden pill".to_vec(),
+        }),
+        AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 1 }),
+    ])]);
+    script.applies_with_extensions(
+        "a hidden chat with 0x16 and 0x17",
+        &frame,
+        Conversation::default(),
+        &ChatExtensions::default(),
+    )
+}
+
+/// Protocol 108 `CompletionCandidate` `group` and `matches` and Protocol 109 `MessageBody::UserSentNow` (`0x10`) are preserved across full replaces, appends, and chat hides.
+pub fn completion_candidate_group_and_matches_and_user_sent_now<M: ConversationProto109Model>()
+-> Result<(), String> {
+    let mut script = Script::<M>::new("completion_candidate_group_and_matches_and_user_sent_now")?;
+
+    let completion = CompletionList {
+        kind: CompletionTrigger::Slash,
+        selected: 0,
+        anchor_line: 1,
+        anchor_col: 2,
+        candidates: vec![
+            CompletionCandidate {
+                name: b"clear".to_vec(),
+                detail: b"Clear conversation".to_vec(),
+                id: b"/clear".to_vec(),
+                tag: b"cmd".to_vec(),
+                group: b"Conversation".to_vec(),
+                matches: vec![0, 2, 4],
+            },
+            CompletionCandidate {
+                name: b"help".to_vec(),
+                detail: b"Show help".to_vec(),
+                id: b"/help".to_vec(),
+                tag: Vec::new(),
+                group: Vec::new(),
+                matches: Vec::new(),
+            },
+        ],
+        note: b"+1 more".to_vec(),
+    };
+    let sent_zero = TranscriptMessage {
+        id: 0,
+        body: MessageBody::UserSentNow {
+            text: b"steer id zero".to_vec(),
+        },
+    };
+    let sent_two = TranscriptMessage {
+        id: 2,
+        body: MessageBody::UserSentNow {
+            text: b"steer two".to_vec(),
+        },
+    };
+    let initial = vec![user(1, "hello"), sent_zero.clone(), sent_two.clone()];
+    let frame = script.keyframe(vec![
+        chat_command(vec![
+            visible_header(1),
+            AgentChatSection::Completion(PromptCompletion::Visible(completion.clone())),
+        ]),
+        transcript_command(full_replace(7, false, initial)),
+    ]);
+    script.applies_with_extensions(
+        "completion with group/matches and transcript with UserSentNow",
+        &frame,
+        Conversation {
+            chat: Chat {
+                visible: true,
+                status: 1,
+                completion: Some(completion.clone()),
+                ..Chat::default()
+            },
+            transcript: seeded(
+                7,
+                false,
+                vec![user(1, "hello"), sent_zero.clone(), sent_two],
+            ),
+            peek: None,
+        },
+        &ChatExtensions::default(),
+    )?;
+
+    // Append patches id 2 and adds id 3, both UserSentNow.
+    let patched_two = TranscriptMessage {
+        id: 2,
+        body: MessageBody::UserSentNow {
+            text: b"steer two edited".to_vec(),
+        },
+    };
+    let added_three = TranscriptMessage {
+        id: 3,
+        body: MessageBody::UserSentNow {
+            text: b"steer three".to_vec(),
+        },
+    };
+    let frame = script.delta(vec![transcript_command(append(
+        7,
+        false,
+        0,
+        2,
+        vec![patched_two.clone(), added_three.clone()],
+    ))]);
+    script.applies_with_extensions(
+        "an append of UserSentNow messages",
+        &frame,
+        Conversation {
+            chat: Chat {
+                visible: true,
+                status: 1,
+                completion: Some(completion),
+                ..Chat::default()
+            },
+            transcript: seeded(
+                7,
+                false,
+                vec![user(1, "hello"), sent_zero, patched_two, added_three],
+            ),
+            peek: None,
+        },
+        &ChatExtensions::default(),
+    )
+}
+
 /// Every rule test with its name, for a caller that wants to know which ones a model fails.
 pub fn all<M: ConversationModel>() -> Vec<(&'static str, Result<(), String>)> {
     vec![
@@ -1074,6 +1430,58 @@ pub fn all<M: ConversationModel>() -> Vec<(&'static str, Result<(), String>)> {
             refused_conversation_values_reject_the_frame::<M>(),
         ),
     ]
+}
+
+/// Every Protocol 107 to 109 rule test with its name.
+pub fn all_proto_109<M: ConversationProto109Model>() -> Vec<(&'static str, Result<(), String>)> {
+    vec![
+        (
+            "chat_extensions_absent_and_repeated",
+            chat_extensions_absent_and_repeated::<M>(),
+        ),
+        (
+            "completion_candidate_group_and_matches_and_user_sent_now",
+            completion_candidate_group_and_matches_and_user_sent_now::<M>(),
+        ),
+    ]
+}
+
+/// Expands to the Protocol 107 to 109 extension tests for a model that implements `ConversationProto109Model`.
+///
+/// Put this beside `conversation_model_tests!` once `minga-model` stores sections `0x14` to `0x17`, `CompletionCandidate.group`/`matches`, and `MessageBody::UserSentNow`.
+///
+/// ```ignore
+/// minga_reference::conversation_109_model_tests!(minga_model::Model);
+/// ```
+#[macro_export]
+macro_rules! conversation_109_model_tests {
+    ($model:ty) => {
+        mod agent_conversation_109 {
+            #[allow(unused_imports)]
+            use super::*;
+
+            fn holds(result: ::std::result::Result<(), ::std::string::String>) {
+                if let Err(problem) = result {
+                    panic!("{problem}");
+                }
+            }
+
+            #[test]
+            fn chat_extensions_absent_and_repeated() {
+                holds($crate::conversation_rules::chat_extensions_absent_and_repeated::<$model>());
+            }
+
+            #[test]
+            fn completion_candidate_group_and_matches_and_user_sent_now() {
+                holds($crate::conversation_rules::completion_candidate_group_and_matches_and_user_sent_now::<$model>());
+            }
+
+            #[test]
+            fn matches_the_reference_on_generated_conversation_109_frames() {
+                $crate::harness::assert_conversation_109_matches_reference::<$model>();
+            }
+        }
+    };
 }
 
 /// Expands to the agent conversation's test suite for one model type: one `#[test]` per rule in this module, the generated comparison with the reference, and the corpus replay with the conversation compared.

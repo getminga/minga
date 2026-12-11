@@ -255,7 +255,7 @@ fn an_unknown_version_mode_or_body_type_is_an_unknown_enum_value() {
     let mut truncated = good.clone();
     truncated[11] = 2;
     assert_eq!(decode_error(&truncated).0, ErrorKind::UnknownEnumValue);
-    let command = transcript_command(&[&[0x10]]);
+    let command = transcript_command(&[&[0x11]]);
     // The type byte is the first byte of the first body: opcode, length, 11 header bytes, id and body length.
     assert_eq!(
         decode_error(&command),
@@ -412,6 +412,111 @@ fn a_chat_after_another_command_in_the_packet_decodes_where_it_starts() {
         panic!("{decoded:?}")
     };
     assert_eq!(chat.sections, vec![AgentChatSection::InputFocused(false)]);
+}
+
+#[test]
+fn proto_107_to_109_sections_completion_matches_and_user_sent_now_decode() {
+    use crate::generated::messages::{
+        GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPendingModelChange,
+        GuiAgentChatThinkingOptions, ThinkingOption,
+    };
+
+    // 0x10 user_sent_now in gui_agent_transcript.
+    let mut sent_now = vec![0x10];
+    write_u32(&mut sent_now, 5);
+    sent_now.extend_from_slice(b"steer");
+    let command = transcript_command(&[&sent_now]);
+    let (decoded, end) = decode_command(&command, 0).unwrap();
+    assert_eq!(end, command.len());
+    let Command::GuiAgentTranscript(transcript) = decoded else {
+        panic!("{decoded:?}")
+    };
+    assert_eq!(
+        transcript.messages[0].body,
+        MessageBody::UserSentNow {
+            text: b"steer".to_vec(),
+        }
+    );
+
+    // 0x14 to 0x17 and 0x07 group + matches in gui_agent_chat.
+    let completion_body = [
+        1, // visible
+        1, // slash
+        0, // selected
+        0, 1, // anchor_line
+        0, 2, // anchor_col
+        1, // candidate count
+        0, 4, b'h', b'e', b'l', b'p', // name
+        0, 2, b'd', b'o', // detail
+        0, 5, b'/', b'h', b'e', b'l', b'p', // id
+        0, 0, // tag
+        0, 3, b'N', b'a', b'v', // group
+        2, 0, 0, 0, 3, // matches: [0, 3]
+        0, 0, // note
+    ];
+    let pending_body = [0, 4, b'n', b'e', b'x', b't'];
+    let thinking_body = [1, 0, 3, b'l', b'o', b'w', 0, 3, b'L', b'o', b'w'];
+    let pane_body = [1];
+    let pill_body = [0, 6, b'S', b'o', b'n', b'n', b'e', b't'];
+    let sections = chat_sections(&chat_command(&[
+        (0x07, &completion_body),
+        (0x14, &pending_body),
+        (0x15, &thinking_body),
+        (0x16, &pane_body),
+        (0x17, &pill_body),
+    ]));
+    assert_eq!(
+        sections,
+        vec![
+            AgentChatSection::Completion(gui_agent_chat::PromptCompletion::Visible(
+                gui_agent_chat::CompletionList {
+                    kind: gui_agent_chat::CompletionTrigger::Slash,
+                    selected: 0,
+                    anchor_line: 1,
+                    anchor_col: 2,
+                    candidates: vec![gui_agent_chat::CompletionCandidate {
+                        name: b"help".to_vec(),
+                        detail: b"do".to_vec(),
+                        id: b"/help".to_vec(),
+                        tag: Vec::new(),
+                        group: b"Nav".to_vec(),
+                        matches: vec![0, 3],
+                    }],
+                    note: Vec::new(),
+                }
+            )),
+            AgentChatSection::PendingModelChange(GuiAgentChatPendingModelChange {
+                label: b"next".to_vec(),
+            }),
+            AgentChatSection::ThinkingOptions(GuiAgentChatThinkingOptions {
+                options: vec![ThinkingOption {
+                    level: b"low".to_vec(),
+                    label: b"Low".to_vec(),
+                }],
+            }),
+            AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 1 }),
+            AgentChatSection::ModelPill(GuiAgentChatModelPill {
+                label: b"Sonnet".to_vec(),
+            }),
+        ]
+    );
+
+    // Match count larger than the remaining bytes is refused before reading matches.
+    let bad_matches = [
+        1, 1, 0, 0, 0, 0, 0, 1, // header, 1 candidate
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // five empty string16 fields
+        10, 0, 0, // claims 10 u16 matches with only 2 bytes left
+    ];
+    assert_eq!(
+        decode_error(&chat_command(&[(0x07, &bad_matches)])).0,
+        ErrorKind::CountExceedsWindow
+    );
+
+    // Trailing byte on 0x16 is refused.
+    assert_eq!(
+        decode_error(&chat_command(&[(0x16, &[1, 0])])).0,
+        ErrorKind::TrailingBytes
+    );
 }
 
 // ── The conformance corpus ──────────────────────────────────────────────────

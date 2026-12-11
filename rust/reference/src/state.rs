@@ -6,7 +6,7 @@ use minga_wire::generated::messages::{
     Annotation, ComposerHint, DiagnosticRange, DocumentHighlight, GuiAgentChatContextUsage,
     GuiAgentChatContinueTarget, GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget,
     GuiWindowContentGeometry, GuiWindowContentScrollPresentation, GuiWindowContentSelection,
-    SearchMatch, Span,
+    SearchMatch, Span, ThinkingOption,
 };
 use minga_wire::hand::agent_conversation::TranscriptMessage;
 use minga_wire::hand::gui_agent_chat::{
@@ -300,4 +300,19 @@ impl Default for Chat {
             context_usage: None,
         }
     }
+}
+
+/// The chat chrome sections added in Protocols 100 to 109 (`0x14` to `0x17`).
+///
+/// Kept separate from `Chat` so models that implement `ConversationModel` alone keep building `Chat` unchanged until they opt in to `ConversationProto109Model`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatExtensions {
+    /// Section 0x14. Absent: empty.
+    pub pending_model_change: Vec<u8>,
+    /// Section 0x15. Absent: none.
+    pub thinking_options: Vec<ThinkingOption>,
+    /// Section 0x16: `None` when absent, `Some(true)` when focused (`focused != 0`), `Some(false)` when unfocused (`focused == 0`).
+    pub pane_label: Option<bool>,
+    /// Section 0x17. Absent: empty.
+    pub model_pill: Vec<u8>,
 }
