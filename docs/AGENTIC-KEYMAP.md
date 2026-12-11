@@ -557,8 +557,8 @@ Click the card, or its Messages button, to open Messages on that error. Click âœ
 | `j` / `k` or the arrows | Move between matching messages |
 | `â†©` | Visit the selected message's source, when it has one |
 | `/` | Search the message text |
-| `l` / `s` | Choose which severity levels or subsystems to show |
-| `r` | Restore this view's default filters |
+| `l` / `s` | Choose which levels or sources to show; each filter says what it shows, such as `Info and up` or `All sources` |
+| `r` | Reset filters to this view's defaults; offered only after you change one |
 | `H` / `G` | Hold your reading position or follow the latest matching message |
 | `q` | Return to the pane or drawer you were using |
 

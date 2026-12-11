@@ -127,6 +127,36 @@ In Agents, keep the selected row readable when the drawer loses focus. The fill 
 
 Agents counts label Waiting and Stopped because those marks are intentionally identical. The selected goal and the full approval request take precedence over secondary activity and age. Fit whole state words and retry numbers with their units before ellipsizing secondary text; wrap the selected goal or use a word-safe ellipsis with the full goal available from the row's actions or accessible name.
 
+## Output row
+
+One row of Messages or Warnings. It reads in this order: a severity icon, the message, then its source and time dimmed at the right, so the eye finds the message first and the metadata only when it looks for it. The macOS numbers are the Chrome_Type proposal's.
+
+| Part | Token | macOS | TUI |
+|---|---|---|---|
+| Header height | none | 42 pt | the top border row and one filter row |
+| Header side inset | `xl` | 16 pt | 1 column |
+| Gap between header items | `md` + `hairline` | 10 pt | 2 columns |
+| Title | `emphasis` semibold | 13 pt | bold |
+| Filter pill | none, `Radius.xl` | 24 pt tall, also when compact; 12 pt corners, so fully round | key and words, no pill |
+| Pill side inset | `lg` − `pixel` | 11 pt | none |
+| Gap between a pill's icon, words and key | `md` | 8 pt | 1 column between key and words |
+| Pill text and icon | `body` | 12 pt; the key is monospaced semibold in the accent colour | the key bold |
+| Row height | none | at least 32 pt; a wrapped message grows it | 1 row |
+| Row side inset | `xl` | 16 pt | 1 column |
+| Gap between a row's parts | `lg` | 12 pt | 1 or 2 columns |
+| Gap between rows | `hairline` | 2 pt of the drawer background | none: the alternating fill separates rows |
+| Row fill | none | a faint fill of the text colour, the full width of the drawer | the drawer surface, alternating with a faint fill of the text colour |
+| Severity icon | `title` | a 14 pt SF Symbol in a 14 pt column, in the level colour: ant, info circle, triangle, octagon | the level word, `DEBUG`, `INFO`, `WARN` or `ERROR`, padded to five columns |
+| Message | `emphasis` | 13 pt, the system proportional font, wrapping in its own column | one line, with later lines joined after a space, word-clipped with an ellipsis |
+| Source chip | `small`, `Radius.sm` | 11 pt text, 2 pt (`hairline`) by 7 pt (`md` − `pixel`) padding, 4 pt corners, secondary colour | the source in the muted colour |
+| Time | `body` | 12 pt with tabular digits, secondary colour | the time in the muted colour, right-aligned with the source |
+| Stack trace | `body` monospaced, `Radius.md` | 12 pt on an 18 pt line, 8 pt (`md`) by 12 pt (`lg`) padding, 6 pt corners; 42 pt from the row's leading edge (the side inset, the icon column and the gap, so it lines up under the message), 16 pt (`xl`) from the trailing edge and 10 pt (`md` + `hairline`) above the row's bottom | not shown; the terminal row keeps one line |
+| Leading edge | `TasksDrawerMetrics.selectionEdgeWidth` | 3 pt in the level colour | `▌` in the level colour, column 0 |
+
+Warning and error rows are tinted with their level colour at about 12% and carry the leading edge in that colour. The tint stays under the selection fill, so a selected warning is still a warning. Debug and info rows take the edge only when selected. Rows are separated by fills and the 2 pt gap, never by rules, and a row's own height does the spacing.
+
+The drawer header holds the title and then the filters, each a pill with an icon, its words and its real key: the levels (`Info and up` `l`), the sources (`All sources` `s`) and the search (`Search` `/`, or the query in quotes once there is one). The BEAM names the filters, so every frontend reads them the same way. `Reset filters` `r` appears only while a filter differs from the preset's defaults. Following (or Latest while held) `G` and Close `q` sit at the trailing end as pills too. When the header is too narrow, each pill drops its words and keeps its icon and key at the same 24 pt height, with the words in its tooltip. The TUI writes the same filters as key and words, `l Info and up  s All sources  / Search`, with `r Reset filters` only after a change. The header has a subtle fill of its own instead of a rule under it.
+
 ## Conversation queue
 
 A bounded list inside the conversation, after the transcript and before the composer. The header title and summary share a line, with the title first. Use the drawer's `md` title-to-summary spacing and `xs` inside each hint. Use list-row treatment for the selected message. The ordinal is muted, the preview is body text, and the removal note uses the secondary text colour. The empty queue uses the [empty state](#empty-state) anatomy.

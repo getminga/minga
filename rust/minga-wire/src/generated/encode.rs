@@ -2756,6 +2756,15 @@ pub fn encode_gui_output_drawer(value: &GuiOutputDrawer, out: &mut Vec<u8>) -> R
     write_u32(out, value.anchor_id);
     write_u32(out, value.resume_generation);
     write_u32(out, value.scroll_sequence);
+    match write_string16(out, &value.level_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.subsystem_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.filters_changed);
     Ok(())
 }
 

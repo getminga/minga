@@ -20,7 +20,7 @@ func decodeOutputDrawer(payload []byte) (generated.GuiOutputDrawerFields, int, e
 	if err != nil {
 		return generated.GuiOutputDrawerFields{}, 0, fmt.Errorf("malformed output drawer: %w", err)
 	}
-	if end != size || drawer.Focused > 1 || drawer.Follow > 1 || drawer.ReplaceRows > 1 ||
+	if end != size || drawer.Focused > 1 || drawer.Follow > 1 || drawer.ReplaceRows > 1 || drawer.FiltersChanged > 1 ||
 		drawer.HeightPercent > 100 || drawer.LevelMask>>OutputLevelCount != 0 ||
 		(drawer.Offer != 0 && drawer.StreamInstance == 0) ||
 		(drawer.AnchorID != 0 && (drawer.Follow != 0 || drawer.AnchorID < drawer.FirstRetainedID)) ||

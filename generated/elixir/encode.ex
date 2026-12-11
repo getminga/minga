@@ -2257,6 +2257,9 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:anchor_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :anchor_id)),
       (fn value -> validate_uint!(command, [:resume_generation | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :resume_generation)),
       (fn value -> validate_uint!(command, [:scroll_sequence | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :scroll_sequence)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:level_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :level_label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:subsystem_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :subsystem_label)),
+      (fn value -> validate_uint!(command, [:filters_changed | path], value, 255); <<value::8>> end).(Map.fetch!(model, :filters_changed)),
     ]
   end
 

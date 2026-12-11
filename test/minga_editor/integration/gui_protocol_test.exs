@@ -1862,6 +1862,9 @@ defmodule Minga.Integration.GUIProtocolTest do
         anchor_id: 30,
         resume_generation: 3,
         scroll_sequence: 4,
+        level_label: "Warnings and errors",
+        subsystem_label: "All sources",
+        filters_changed: 0,
         rows: [
           %{id: 30, level: 2, subsystem: 0, ts_secs: 3660, has_source: 0, text: "Reading"},
           %{id: 42, level: 2, subsystem: 0, ts_secs: 3661, has_source: 1, text: "Save failed"}
@@ -1881,6 +1884,9 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert decoded["anchor_id"] == 30
       assert decoded["resume_generation"] == 3
       assert decoded["scroll_sequence"] == 4
+      assert decoded["level_label"] == "Warnings and errors"
+      assert decoded["subsystem_label"] == "All sources"
+      assert decoded["filters_changed"] == false
 
       assert [
                %{"id" => 30, "text" => "Reading", "has_source" => false},

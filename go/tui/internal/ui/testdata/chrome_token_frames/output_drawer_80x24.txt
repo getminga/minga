@@ -1,7 +1,7 @@
 ╭ Warnings Following                                                    q Close╮
-│ / Search  l Levels  s Subsystems  r Reset  H Hold                            │
-│  WARN lsp Service needs a newer version                                      │
-│▌ ERROR editor Format failed                                            Visit │
+│ l Warnings and errors  s All sources  / Search  H Hold                       │
+│▌ WARN  Service needs a newer version                                     lsp │
+│▌ ERROR Format failed                                           editor  Visit │
 │                                                                              │
 │                                                                              │
 │                                                                              │

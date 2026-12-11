@@ -1233,6 +1233,9 @@ pub fn golden_gui_output_drawer(value: &GuiOutputDrawer) -> GoldenValue {
         ("AnchorID", GoldenValue::Int(u64::from(value.anchor_id))),
         ("ResumeGeneration", GoldenValue::Int(u64::from(value.resume_generation))),
         ("ScrollSequence", GoldenValue::Int(u64::from(value.scroll_sequence))),
+        ("LevelLabel", GoldenValue::Bytes(value.level_label.clone())),
+        ("SubsystemLabel", GoldenValue::Bytes(value.subsystem_label.clone())),
+        ("FiltersChanged", GoldenValue::Int(u64::from(value.filters_changed))),
     ])
 }
 

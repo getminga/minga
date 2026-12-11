@@ -16,7 +16,7 @@ Each board is one self-contained HTML file. Open it in any browser; it needs no 
 | `Fold_Capsule` | A closed fold on macOS and in the terminal: the capsule, the closer, a decoration fold's count, the gutter mark, the open and close motion, and a Tuning table that names the file and symbol owning every value. |
 | `Composer_Image` | Images attached to an agent message: the numbered marker as a macOS capsule and as terminal text, its editing states, refusals, the macOS drag states, and the direction for thumbnails and the preview popover. Planned work, epic #5295. |
 | `MCP_Control` | The modeline while a tool connected over MCP can run commands (`:mcp_commands`), on macOS and in the TUI, at full width and narrow. |
-| `Output_Drawer` | The same output list with recent Messages and an empty Warnings preset, on macOS and in the TUI. |
+| `Output_Drawer` | The same output list with recent Messages, an error with its stack trace, an empty Warnings preset and the filters after one changes, on macOS and in the TUI. |
 | `Chrome_Type` | A proposal, not yet an acceptance target: the modeline and the Messages drawer at today's sizes and at larger ones, one above the other. |
 | `Chrome_Chat` | A proposal, not yet an acceptance target: the agent pane with larger type, icons and room. |
 | `Chrome_Chat_States` | A proposal, not yet an acceptance target: model and thinking level, thinking steps, tool calls, and steering and queued messages. |

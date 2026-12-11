@@ -8,37 +8,63 @@
       /* Catppuccin Frappé illustration, not renderer measurements. */
       --base: #303446; --mantle: #292c3c; --crust: #232634;
       --text: #c6d0f5; --subtext: #a5adce; --surface: #414559;
-      --accent: #8caaee; --warning: #e5c890;
+      --accent: #8caaee; --warning: #e5c890; --error: #e78284;
       font: 13px system-ui, sans-serif; color: var(--text); background: var(--crust);
     }
     body { margin: 24px; }
     h1 { margin: 0 0 6px; font-size: 23px; }
     p { margin: 0 0 18px; color: var(--subtext); }
-    main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+    main { display: grid; grid-template-columns: minmax(0, 1100px); gap: 24px; }
     h2 { margin: 0 0 8px; font-size: 13px; }
     .frame { overflow: hidden; background: var(--base); border: 1px solid var(--surface); border-radius: 6px; }
     .tab, .status { padding: 6px 12px; background: var(--mantle); color: var(--subtext); }
-    pre, kbd, .terminal { font-family: ui-monospace, Menlo, monospace; }
+    pre, kbd, .terminal, .trace { font-family: ui-monospace, Menlo, monospace; }
     pre { margin: 0; padding: 10px 12px; min-height: 74px; line-height: 18px; }
-    .drawer { border-top: 1px solid var(--accent); background: var(--mantle); }
-    .header, .filters, .footer { display: flex; align-items: center; gap: 16px; padding: 0 12px; min-height: 24px; }
-    .filters, .footer, .following, time { color: var(--subtext); }
+    .drawer { border-top: 1px solid var(--accent); background: var(--base); }
+    /* The header is set apart by a subtle fill, not a rule. */
+    /* Measurements from the Chrome_Type proposal: docs/design/anatomy.md, "Output row". */
+    .header { display: flex; align-items: center; gap: 10px; padding: 0 16px; height: 42px; background: rgba(198, 208, 245, .045); }
+    .header strong { font-size: 13px; font-weight: 600; }
+    .pill { display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 11px; border-radius: 12px; background: rgba(198, 208, 245, .08); font-size: 12px; white-space: nowrap; }
+    .pill i { font-style: normal; font-size: 12px; color: var(--subtext); }
+    .pill kbd { font-size: 12px; color: var(--accent); font-weight: 600; }
     .trailing { margin-left: auto; }
-    .body { min-height: 82px; padding: 6px 0; }
-    .row { display: flex; align-items: center; gap: 12px; padding: 0 12px; min-height: 24px; }
-    .selected { background: var(--surface); box-shadow: inset 3px 0 var(--warning); }
-    .warning { color: var(--warning); }
+    .body { min-height: 82px; padding: 4px 0; display: flex; flex-direction: column; gap: 2px; }
+    /* Each row sits on its own subtle fill; rows are separated by fills and a 2 pt gap, never by rules. */
+    .row { position: relative; background: rgba(198, 208, 245, .035); }
+    .row .line { display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 0 16px; }
+    .row .icon { width: 14px; font-size: 14px; text-align: center; color: var(--subtext); }
+    .row .message { flex: 1; font-size: 13px; }
+    .row .chip { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(198, 208, 245, .08); color: var(--subtext); white-space: nowrap; }
+    .row time { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--subtext); }
+    .row.warning { background: rgba(229, 200, 144, .12); box-shadow: inset 3px 0 var(--warning); }
+    .row.warning .icon { color: var(--warning); }
+    .row.error { background: rgba(231, 130, 132, .12); box-shadow: inset 3px 0 var(--error); }
+    .row.error .icon { color: var(--error); }
+    /* The selection fill sits over the row's tint and under its content. */
+    .row.error.selected { background: linear-gradient(rgba(65, 69, 89, .45), rgba(65, 69, 89, .45)), rgba(231, 130, 132, .12); }
+    .trace { margin: 0 16px 10px 42px; padding: 8px 12px; border-radius: 6px; background: rgba(48, 52, 70, .6); font-size: 12px; line-height: 18px; white-space: pre; color: rgba(198, 208, 245, .85); }
     .empty { margin: 0; padding: 0 12px; }
-    .terminal .drawer { min-height: 128px; }
-    .terminal .header, .terminal .filters, .terminal .row, .terminal .footer { min-height: 18px; }
-    .terminal .body { min-height: 60px; }
-    .terminal .selected { box-shadow: inset 1ch 0 var(--warning); }
+    .terminal .drawer { min-height: 128px; background: var(--mantle); }
+    .terminal .header, .terminal .filters, .terminal .footer { display: flex; gap: 16px; padding: 0 12px; min-height: 18px; background: none; }
+    .terminal .filters, .terminal .footer { color: var(--subtext); }
+    .terminal .body { min-height: 60px; gap: 0; padding: 0; }
+    .terminal .trow { display: flex; gap: 8px; padding: 0 12px 0 0; min-height: 18px; }
+    .terminal .trow.alt { background: rgba(198, 208, 245, .05); }
+    .terminal .trow.warning { background: rgba(229, 200, 144, .12); }
+    .terminal .trow.error { background: rgba(231, 130, 132, .12); }
+    .terminal .edge { width: 1ch; }
+    .terminal .warning .edge, .terminal .warning .lvl { color: var(--warning); }
+    .terminal .error .edge, .terminal .error .lvl { color: var(--error); }
+    .terminal .lvl { font-weight: 700; width: 5ch; }
+    .terminal .msg { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .terminal .tmeta { color: var(--subtext); white-space: nowrap; }
     kbd { color: var(--accent); }
   </style>
 </head>
 <body>
   <h1>One output drawer, two views</h1>
-  <p>The file stays above the drawer. Messages selects the newest visible row; Warnings opens the same list with only warnings and errors enabled. <kbd>q</kbd> and Close return focus to the file.</p>
+  <p>The file stays above the drawer. Each row reads severity, message, then its source and time dimmed at the right. Warnings and errors are tinted and marked at their leading edge, and a stack trace sits in its own inset block. The filters say what they show, next to their real keys; <kbd>r</kbd> Reset filters appears only after one changes. <kbd>q</kbd> and Close return focus to the file.</p>
   <main>
     <section>
       <h2>macOS · Messages · <kbd>SPC b m</kbd></h2>
@@ -49,12 +75,21 @@
  3
  4    def greet(name) do</pre>
         <div class="drawer">
-          <div class="header"><strong>Messages</strong><span class="following">Following</span><span class="trailing" title="Close Messages" aria-label="Close Messages">×</span></div>
-          <div class="filters"><span>Severity 3/4</span><span>Subsystem 8/8</span><span>Query…</span><span>Reset</span></div>
+          <div class="header">
+            <strong>Messages</strong>
+            <span class="pill" title="Choose which levels to show (l)"><i>≡</i>Info and up <kbd>l</kbd></span>
+            <span class="pill" title="Choose which sources to show (s)"><i>▤</i>All sources <kbd>s</kbd></span>
+            <span class="pill" title="Search messages (/)"><i>⌕</i>Search <kbd>/</kbd></span>
+            <span class="pill trailing" title="Following the latest output (G)"><i>↧</i>Following <kbd>G</kbd></span>
+            <span class="pill" title="Close Messages (q)"><i>×</i>Close <kbd>q</kbd></span>
+          </div>
           <div class="body">
-            <div class="row"><span>Info</span><span>Editor</span><time>09:41:02</time><span>Workspace index is ready.</span></div>
-            <div class="row"><span>Info</span><span>Editor</span><time>09:41:04</time><span>Snippet definitions reloaded.</span></div>
-            <div class="row selected"><span class="warning">Warning</span><span>Editor</span><time>09:41:09</time><span>Could not refresh Git status. Try opening Git status again.</span></div>
+            <div class="row"><div class="line"><span class="icon">ⓘ</span><span class="message">Workspace index is ready.</span><span class="chip">Editor</span><time>09:41:02</time></div></div>
+            <div class="row"><div class="line"><span class="icon">ⓘ</span><span class="message">Snippet definitions reloaded.</span><span class="chip">Editor</span><time>09:41:04</time></div></div>
+            <div class="row warning"><div class="line"><span class="icon">⚠</span><span class="message">Could not refresh Git status. Try opening Git status again.</span><span class="chip">Editor</span><time>09:41:09</time></div></div>
+            <div class="row error selected"><div class="line"><span class="icon">⊗</span><span class="message">elixir-ls failed to start</span><span class="chip">LSP</span><time>09:41:12</time></div><div class="trace">** (ErlangError) Erlang error: :enoent
+    (elixir 1.20.5) lib/system.ex:1121: System.cmd/3
+    (minga 0.1.0) lib/minga/lsp/client.ex:212: Minga.LSP.Client.start_server/1</div></div>
           </div>
         </div>
         <div class="status">NORMAL · storyboard.ex</div>
@@ -69,12 +104,35 @@
  3
  4    def greet(name) do</pre>
         <div class="drawer">
-          <div class="header"><strong>Warnings</strong><span class="following">Following</span><span class="trailing" title="Close Warnings" aria-label="Close Warnings">×</span></div>
-          <div class="filters"><span>Severity 2/4</span><span>Subsystem 8/8</span><span>Query…</span><span>Reset</span></div>
-          <div class="body"><p class="empty">No matching messages</p></div>
+          <div class="header">
+            <strong>Warnings</strong>
+            <span class="pill"><i>≡</i>Warnings and errors <kbd>l</kbd></span>
+            <span class="pill"><i>▤</i>All sources <kbd>s</kbd></span>
+            <span class="pill"><i>⌕</i>Search <kbd>/</kbd></span>
+            <span class="pill trailing"><i>↧</i>Following <kbd>G</kbd></span>
+            <span class="pill"><i>×</i>Close <kbd>q</kbd></span>
+          </div>
+          <div class="body">
+            <p class="empty">No matching messages</p>
+          </div>
         </div>
         <div class="status">NORMAL · storyboard.ex</div>
       </div>
+      <h2 style="margin-top:18px">macOS · after a filter changes</h2>
+      <div class="frame">
+        <div class="drawer">
+          <div class="header">
+            <strong>Messages</strong>
+            <span class="pill"><i>≡</i>Info and up <kbd>l</kbd></span>
+            <span class="pill"><i>▤</i>LSP only <kbd>s</kbd></span>
+            <span class="pill"><i>⌕</i>Search <kbd>/</kbd></span>
+            <span class="pill" title="Reset filters (r)"><i>↺</i>Reset filters <kbd>r</kbd></span>
+            <span class="pill trailing"><i>↧</i>Following <kbd>G</kbd></span>
+            <span class="pill"><i>×</i>Close <kbd>q</kbd></span>
+          </div>
+        </div>
+      </div>
+      <p style="margin-top:8px">When the header is too narrow, each pill keeps only its icon and key at the same 24 pt height; its tooltip keeps the words.</p>
     </section>
     <section>
       <h2>TUI · Messages · <kbd>SPC b m</kbd></h2>
@@ -85,12 +143,22 @@
  3
  4    def greet(name) do</pre>
         <div class="drawer">
-          <div class="header"><strong>Messages</strong><span class="following">Following</span><span class="trailing"><kbd>q</kbd> Close</span></div>
-          <div class="filters"><span><kbd>/</kbd> Search</span><span><kbd>l</kbd> Levels</span><span><kbd>s</kbd> Subsystems</span><span><kbd>r</kbd> Reset</span><span><kbd>H</kbd> Hold</span></div>
+          <div class="header">
+            <strong>Messages</strong>
+            <span class="tmeta">Following</span>
+            <span class="trailing"><kbd>q</kbd> Close</span>
+          </div>
+          <div class="filters">
+            <span><kbd>l</kbd> Info and up</span>
+            <span><kbd>s</kbd> All sources</span>
+            <span><kbd>/</kbd> Search</span>
+            <span><kbd>H</kbd> Hold</span>
+          </div>
           <div class="body">
-            <div class="row"><time>09:41:02</time><span>INFO</span><span>editor</span><span>Workspace index is ready.</span></div>
-            <div class="row"><time>09:41:04</time><span>INFO</span><span>editor</span><span>Snippet definitions reloaded.</span></div>
-            <div class="row selected"><time>09:41:09</time><span class="warning">WARN</span><span>editor</span><span>Could not refresh Git status…</span></div>
+            <div class="trow"><span class="edge"></span><span class="lvl">INFO</span><span class="msg">Workspace index is ready.</span><span class="tmeta">editor 09:41:02</span></div>
+            <div class="trow alt"><span class="edge"></span><span class="lvl">INFO</span><span class="msg">Snippet definitions reloaded.</span><span class="tmeta">editor 09:41:04</span></div>
+            <div class="trow warning"><span class="edge">▌</span><span class="lvl">WARN</span><span class="msg">Could not refresh Git status. Try opening Git status again.</span><span class="tmeta">editor 09:41:09</span></div>
+            <div class="trow error"><span class="edge">▌</span><span class="lvl">ERROR</span><span class="msg">elixir-ls failed to start ** (ErlangError) Erlang error: :enoent …</span><span class="tmeta">lsp 09:41:12</span></div>
           </div>
           <div class="footer"><span><kbd>j/k</kbd> Move</span></div>
         </div>
@@ -98,20 +166,18 @@
       </div>
     </section>
     <section>
-      <h2>TUI · Warnings · <kbd>SPC b W</kbd> or <kbd>:warnings</kbd></h2>
+      <h2>TUI · after a filter changes</h2>
       <div class="frame terminal">
-        <div class="tab">storyboard.ex</div>
-        <pre> 1  defmodule Storyboard do
- 2    @moduledoc "A small file every storyboard scenario starts in."
- 3
- 4    def greet(name) do</pre>
-        <div class="drawer">
-          <div class="header"><strong>Warnings</strong><span class="following">Following</span><span class="trailing"><kbd>q</kbd> Close</span></div>
-          <div class="filters"><span><kbd>/</kbd> Search</span><span><kbd>l</kbd> Levels</span><span><kbd>s</kbd> Subsystems</span><span><kbd>r</kbd> Reset</span></div>
-          <div class="body"><p class="empty">No matching messages</p></div>
+        <div class="drawer" style="min-height:0">
+          <div class="filters">
+            <span><kbd>l</kbd> Info and up</span>
+            <span><kbd>s</kbd> LSP only</span>
+            <span><kbd>/</kbd> Search</span>
+            <span><kbd>r</kbd> Reset filters</span>
+          </div>
         </div>
-        <div class="status">NORMAL · storyboard.ex</div>
       </div>
+      <p style="margin-top:8px">Rows are separated by an alternating faint fill, not lines. Warnings and errors are tinted and carry <kbd>▌</kbd> at their leading edge. A message keeps one line in the terminal, so a stack trace is clipped after the message.</p>
     </section>
   </main>
 </body>
