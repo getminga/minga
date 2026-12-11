@@ -142,6 +142,26 @@ def missing_assets(release_id, expected, *, draft_tag=None, sha=None):
     return [name for name in expected if name not in seen]
 
 
+def previous_release_tag(version):
+    match = ROLLING_VERSION.fullmatch(version)
+    if not match:
+        return None
+    incoming = tuple(map(int, match.groups()))
+    result = subprocess.run(
+        ["git", "for-each-ref", "--format=%(refname:strip=2)", "refs/tags/v*-dev.*"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        return None
+    earlier = []
+    for raw_tag in result.stdout.splitlines():
+        if m := ROLLING_VERSION.fullmatch(raw_tag[1:]):
+            parsed = tuple(map(int, m.groups()))
+            if parsed < incoming:
+                earlier.append((parsed, raw_tag))
+    return max(earlier)[1] if earlier else None
+
+
 def publish(bundle, version, sha, with_gtk=False):
     tag = f"v{version}"
     expected = local_assets(bundle, version, with_gtk)
@@ -153,9 +173,12 @@ def publish(bundle, version, sha, with_gtk=False):
 
     if release is None:
         check_tag(tag, sha, missing_ok=True)
+        notes_args = ["--generate-notes"]
+        if prev_tag := previous_release_tag(version):
+            notes_args.extend(["--notes-start-tag", prev_tag])
         gh(
             "release", "create", tag, "--repo", f"github.com/{REPO}", "--target", sha,
-            "--title", f"Minga {version}", "--notes", f"Rolling build from `{sha}`.",
+            "--title", f"Minga {version}", *notes_args,
             "--draft", "--prerelease", "--latest=false",
         )
         release = draft_release(tag)
