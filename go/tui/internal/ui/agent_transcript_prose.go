@@ -147,7 +147,7 @@ func agentStyledProseLead(message protocol.AgentChatMessage, width int) int {
 
 func agentPlainProseRows(message protocol.AgentChatMessage, width int) ([]string, int) {
 	preferred := agentProseRailWidth
-	if message.Kind == agentKindUser {
+	if message.Kind == agentKindUser || message.Kind == agentKindSentNow {
 		preferred = agentTranscriptBodyIndent.cols()
 	}
 	required := agentProseRequiredWidth(message.Text, min(width, 4), width)
@@ -182,10 +182,16 @@ func (m Model) renderAgentPlainProseRows(kind byte, rows []string, leadWidth, wi
 	base := lipgloss.NewStyle().Background(p.AgentPanel())
 	out := make([]string, 0, count)
 	if start == 0 {
-		if kind == agentKindUser {
+		switch kind {
+		case agentKindUser:
 			header := base.Bold(true).Foreground(p.Role(generated.ColorRoleYou)).Render(gap(agentTranscriptInset) + "You")
 			out = append(out, base.Width(width).Render(fitStyled(header, width)))
-		} else {
+		case agentKindSentNow:
+			// Inside Minga's reply, the line says it is yours and that it went in while Minga worked.
+			you := base.Bold(true).Foreground(p.Role(generated.ColorRoleYou)).Render(gap(agentTranscriptInset) + "You")
+			note := base.Foreground(p.Muted()).Render(" ↑ sent now")
+			out = append(out, base.Width(width).Render(fitStyled(you+note, width)))
+		default:
 			out = append(out, m.renderAgentAssistantHeader(width))
 		}
 	}

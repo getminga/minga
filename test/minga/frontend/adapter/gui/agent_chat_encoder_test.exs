@@ -153,6 +153,13 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(%AgentChat{visible?: true}), 0x16) == nil
     end
 
+    test "model pill section carries the label as authored, and is omitted when empty" do
+      assert section!(encode(%AgentChat{visible?: true, model_pill: "Sonnet 5 · Low"}), 0x17) ==
+               <<byte_size("Sonnet 5 · Low")::16, "Sonnet 5 · Low">>
+
+      assert section!(encode(%AgentChat{visible?: true}), 0x17) == nil
+    end
+
     test "question card encodes the whole option and removes the offer when resolved" do
       option = %{
         label: "Choose λ",

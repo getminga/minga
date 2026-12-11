@@ -242,6 +242,10 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
   @spec transcript_body(term()) :: {:ok, AgentChat.message_body()} | {:error, term()}
   defp transcript_body({:user, text} = body) when is_binary(text), do: {:ok, body}
   defp transcript_body({:user, text, _attachments} = body) when is_binary(text), do: {:ok, body}
+
+  defp transcript_body({:user, text, _attachments, :sent_now} = body) when is_binary(text),
+    do: {:ok, body}
+
   defp transcript_body({:assistant, text} = body) when is_binary(text), do: {:ok, body}
   defp transcript_body({:styled_assistant, lines} = body), do: styled_transcript_body(body, lines)
 

@@ -14,8 +14,9 @@ import (
 
 const queueReturnToComposer = "queue_return_to_composer"
 
-// The selected message wraps so it can be recognised before it is removed or put back. A longer message ends in an ellipsis.
-const agentQueueSelectedMaxLines = 4
+// The selected message shows its lines as typed, wrapped, so it can be recognised before it is sent, removed or put
+// back. A message that wraps past this ends in an ellipsis; the BEAM already counts the lines it left out.
+const agentQueueSelectedMaxLines = 6
 
 // agentQueueSelectedMarker leads the selected message's first line, so the selection survives without colour.
 const agentQueueSelectedMarker = "›"
@@ -120,11 +121,19 @@ func (m *Model) reconcileAgentQueue(next generated.GuiAgentQueueFields) {
 		old.RecordID != next.RecordID || old.SelectedID != next.SelectedID || old.Title != next.Title ||
 		old.Summary != next.Summary || old.RemovedNote != next.RemovedNote || old.Empty.Title != next.Empty.Title ||
 		old.Empty.Why != next.Empty.Why || old.Empty.Glyph != next.Empty.Glyph || old.Empty.Selected != next.Empty.Selected ||
-		!slices.Equal(old.Pending, next.Pending) || !slices.Equal(old.Removed, next.Removed) ||
+		!slices.EqualFunc(old.Pending, next.Pending, agentQueueRowEqual) ||
+		!slices.EqualFunc(old.Removed, next.Removed, agentQueueRowEqual) ||
 		!slices.Equal(old.Hints, next.Hints) || !slices.Equal(old.Empty.Actions, next.Empty.Actions) {
 		m.queueScroll.dirty = true
 		m.queueScroll.hitRevision++
 	}
+}
+
+// agentQueueRowEqual compares two rows field by field; a row carries its attachment labels, so it is not comparable.
+func agentQueueRowEqual(a, b generated.AgentQueueRow) bool {
+	return a.ID == b.ID && a.Revision == b.Revision && a.Kind == b.Kind && a.Label == b.Label &&
+		a.Preview == b.Preview && a.AttachmentCount == b.AttachmentCount && a.MoreLines == b.MoreLines &&
+		a.SendNow == b.SendNow && slices.Equal(a.Attachments, b.Attachments)
 }
 
 // In a short conversation the editor still gets at least a draft row and its
@@ -320,27 +329,52 @@ func agentQueueRowLead(row generated.AgentQueueRow, width int) (inset, lead int)
 	return inset, inset + lipgloss.Width(sanitizeTerminalText(row.Label)) + agentQueueHintGap.cols()
 }
 
-// agentQueueAttachments names a message's attachments in words, so they read as part of the message.
-func agentQueueAttachments(count uint16) string {
+// agentQueueAttachments lists a message's attachments by name, so they read as part of the message.
+func agentQueueAttachments(row generated.AgentQueueRow) string {
+	if len(row.Attachments) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(row.Attachments))
+	for _, attachment := range row.Attachments {
+		names = append(names, sanitizeTerminalText(attachment.Label))
+	}
+	return "+ " + strings.Join(names, ", ")
+}
+
+// agentQueueMoreLines says how many lines the preview leaves out.
+func agentQueueMoreLines(count uint16) string {
 	switch count {
 	case 0:
 		return ""
 	case 1:
-		return "1 attachment"
+		return "1 more line"
 	default:
-		return strconv.Itoa(int(count)) + " attachments"
+		return strconv.Itoa(int(count)) + " more lines"
 	}
 }
 
-// agentQueueSelectedText wraps the selected message and its attachments under the row's text column.
+// agentQueuePreviewLines splits a preview at its own line breaks, each line cleaned for the terminal.
+func agentQueuePreviewLines(preview string) []string {
+	lines := strings.Split(preview, "\n")
+	for i, line := range lines {
+		lines[i] = sanitizeTerminalText(line)
+	}
+	return lines
+}
+
+// agentQueueSelectedText wraps the selected message's own lines under the row's text column, then says how many lines
+// are left out and names its attachments.
 func agentQueueSelectedText(row generated.AgentQueueRow, width int) []string {
 	inset, lead := agentQueueRowLead(row, width)
 	room := max(width-lead-inset, 1)
-	text := sanitizeTerminalText(row.Preview)
-	if attachments := agentQueueAttachments(row.AttachmentCount); attachments != "" {
-		text += " · " + attachments
+	var lines []string
+	for _, line := range agentQueuePreviewLines(row.Preview) {
+		if strings.TrimSpace(line) == "" {
+			lines = append(lines, "")
+			continue
+		}
+		lines = append(lines, wrapText(line, room)...)
 	}
-	lines := wrapText(text, room)
 	if len(lines) > agentQueueSelectedMaxLines {
 		lines = lines[:agentQueueSelectedMaxLines]
 		last := strings.TrimRight(lines[len(lines)-1], " ")
@@ -350,6 +384,12 @@ func agentQueueSelectedText(row generated.AgentQueueRow, width int) []string {
 			last = ansi.Truncate(last, room, "…")
 		}
 		lines[len(lines)-1] = last
+	}
+	if more := agentQueueMoreLines(row.MoreLines); more != "" {
+		lines = append(lines, more)
+	}
+	if attachments := agentQueueAttachments(row); attachments != "" {
+		lines = append(lines, wrapText(attachments, room)...)
 	}
 	return lines
 }
@@ -385,6 +425,12 @@ func renderAgentQueueRow(row generated.AgentQueueRow, width int, removed bool, p
 	}
 	lead := base.Render(inset) + label.Render(sanitizeTerminalText(row.Label)) + base.Render(gap(agentQueueHintGap))
 	room := max(width-lipgloss.Width(lead)-len(inset), 0)
+	// A row that is not selected shows its first line; the rest of the message is counted after it.
+	lines := agentQueuePreviewLines(row.Preview)
+	first := lines[0]
+	if len(lines) > 1 || row.MoreLines > 0 {
+		first += " …"
+	}
 	attachment := ""
 	if row.AttachmentCount > 0 {
 		count := gap(agentQueueHeaderGap) + "+" + strconv.Itoa(int(row.AttachmentCount))
@@ -393,7 +439,7 @@ func renderAgentQueueRow(row generated.AgentQueueRow, width int, removed bool, p
 			attachment = label.Render(count)
 		}
 	}
-	return base.Render(fitStyled(lead+text.Render(ansi.Truncate(sanitizeTerminalText(row.Preview), room, "…"))+attachment, width))
+	return base.Render(fitStyled(lead+text.Render(ansi.Truncate(first, room, "…"))+attachment, width))
 }
 
 func (m *Model) scrollAgentQueue(mouse tea.Mouse, delta int) bool {
@@ -457,7 +503,8 @@ func (m Model) presentedAgentQueueHandler(layers []*lipgloss.Layer) func(tea.Mou
 				if selected != (protocol.AgentQueueRowRef{}) || len(queue.Pending) == 0 {
 					claim.packet = encode(action, selected, removed)
 				}
-			case generated.AgentQueueActionSelect, generated.AgentQueueActionRemove, generated.AgentQueueActionEdit:
+			case generated.AgentQueueActionSelect, generated.AgentQueueActionRemove, generated.AgentQueueActionEdit,
+				generated.AgentQueueActionSendNow:
 				claim.packet = encode(action, selected, protocol.AgentQueueRowRef{})
 			case generated.AgentQueueActionClose:
 				claim.packet = encode(action, protocol.AgentQueueRowRef{}, protocol.AgentQueueRowRef{})

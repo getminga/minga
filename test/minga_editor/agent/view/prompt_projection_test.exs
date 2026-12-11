@@ -261,10 +261,10 @@ defmodule MingaEditor.Agent.View.PromptProjectionTest do
     assert {next_line.line, next_line.byte} == {1, 0}
   end
 
-  test "height grows from one through eight then honors narrower physical capacity" do
-    for count <- 1..10 do
+  test "height grows from one through ten then honors narrower physical capacity" do
+    for count <- 1..12 do
       panel = panel(Enum.map_join(1..count, "\n", fn _ -> "x" end))
-      assert PromptProjection.build(panel, 40).visible_rows == min(count, 8)
+      assert PromptProjection.build(panel, 40).visible_rows == min(count, 10)
       fitted = Panel.fit_prompt(panel, 2, 3)
       assert PromptProjection.build(fitted, 40).visible_rows == min(count, 3)
     end

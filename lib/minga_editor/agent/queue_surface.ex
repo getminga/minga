@@ -121,6 +121,13 @@ defmodule MingaEditor.Agent.QueueSurface do
 
   def selected(%__MODULE__{}), do: nil
 
+  @doc "The first message that waits for the turn to end, the one a second `↩` on an empty composer sends now."
+  @spec first_waiting(t()) :: QueuedInputSummary.t() | nil
+  def first_waiting(%__MODULE__{contents: %{pending: pending}}),
+    do: Enum.find(pending, &(&1.kind == :follow_up))
+
+  def first_waiting(%__MODULE__{}), do: nil
+
   @doc "Finds the exact displayed pending row without changing the selection."
   @spec pending_row(t(), QueuedInputSummary.identity() | nil) :: QueuedInputSummary.t() | nil
   def pending_row(%__MODULE__{contents: %{pending: pending}}, {_, _} = identity),

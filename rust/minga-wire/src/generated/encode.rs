@@ -538,6 +538,22 @@ fn write_array_u8_act_menu_row(out: &mut Vec<u8>, items: &[ActMenuRow]) -> Resul
     Ok(())
 }
 
+fn write_array_u8_agent_queue_attachment(out: &mut Vec<u8>, items: &[AgentQueueAttachment]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_agent_queue_attachment(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_agent_queue_hint(out: &mut Vec<u8>, items: &[AgentQueueHint]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -1572,6 +1588,15 @@ pub fn encode_agent_queue_hint(value: &AgentQueueHint, out: &mut Vec<u8>) -> Res
     Ok(())
 }
 
+/// Encodes one `AgentQueueAttachment`.
+pub fn encode_agent_queue_attachment(value: &AgentQueueAttachment, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `AgentQueueRow`.
 pub fn encode_agent_queue_row(value: &AgentQueueRow, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u64(out, value.id);
@@ -1586,6 +1611,12 @@ pub fn encode_agent_queue_row(value: &AgentQueueRow, out: &mut Vec<u8>) -> Resul
         Err(e) => return Err(e),
     }
     write_u16(out, value.attachment_count);
+    write_u16(out, value.more_lines);
+    out.push(value.send_now);
+    match write_array_u8_agent_queue_attachment(out, &value.attachments) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -2580,6 +2611,15 @@ pub fn encode_gui_agent_chat_thinking_options(value: &GuiAgentChatThinkingOption
 /// Encodes one `GuiAgentChatPaneLabel`.
 pub fn encode_gui_agent_chat_pane_label(value: &GuiAgentChatPaneLabel, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.focused);
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatModelPill`.
+pub fn encode_gui_agent_chat_model_pill(value: &GuiAgentChatModelPill, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 

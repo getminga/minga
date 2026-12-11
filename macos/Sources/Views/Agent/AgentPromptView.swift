@@ -93,38 +93,20 @@ public struct AgentPromptView: View {
 
     // MARK: - Prompt area
 
+    private var placeholderText: String {
+        if state.composerResumeTarget != nil {
+            return "Continue, or tell Minga what to do instead"
+        }
+        if state.composerTurnActive && state.composerHints.contains(where: { $0.action == "send queued now" }) {
+            return "Press ↩ again to send the first one now"
+        }
+        return "Ask Minga"
+    }
+
     @ViewBuilder
     private var promptArea: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             promptCapsule
-            HStack(spacing: Spacing.md) {
-                AgentPromptActionButtons(state: state, sendAction: sendAction)
-                Spacer(minLength: 0)
-                AgentChatControls(state: state, sendAction: sendAction.map { send in
-                    { (action: AgentChatControls.Action) in
-                        switch action {
-                        case .executeCommand(let name): send(.executeCommand(name))
-                        }
-                    }
-                })
-                Button {
-                    sendAction?(.attachments)
-                } label: {
-                    HStack(spacing: Spacing.xs) {
-                        Image(systemName: "paperclip")
-                        if state.draftAttachmentCount > 0 {
-                            Text(state.draftAttachmentCount, format: .number)
-                                .font(.caption.monospacedDigit())
-                        }
-                    }
-                    .frame(minWidth: 24, minHeight: 24)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.agentInputBorder)
-                .help("Draft attachments")
-                .accessibilityLabel("Draft attachments")
-                .accessibilityValue("\(state.draftAttachmentCount)")
-            }
             if !state.pendingModelChange.isEmpty {
                 AgentPendingModelChangeNote(label: state.pendingModelChange)
             }
@@ -143,6 +125,26 @@ public struct AgentPromptView: View {
         .padding(.vertical, Spacing.md)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Agent prompt")
+    }
+
+    private var attachmentsButton: some View {
+        Button {
+            sendAction?(.attachments)
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "paperclip")
+                if state.draftAttachmentCount > 0 {
+                    Text(state.draftAttachmentCount, format: .number)
+                        .font(.caption.monospacedDigit())
+                }
+            }
+            .frame(minWidth: 24, minHeight: 24)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(theme.agentInputBorder)
+        .help("Draft attachments")
+        .accessibilityLabel("Draft attachments")
+        .accessibilityValue("\(state.draftAttachmentCount)")
     }
 
     @ViewBuilder
@@ -164,7 +166,7 @@ public struct AgentPromptView: View {
                     .frame(height: textHeight)
                     .overlay(alignment: .topLeading) {
                         if state.prompt.isEmpty {
-                            Text(state.composerResumeTarget == nil ? "Ask Minga" : "Continue, or tell Minga what to do instead")
+                            Text(placeholderText)
                                 .font(Typography.font(.body))
                                 .foregroundStyle(theme.agentInputPlaceholder)
                                 .allowsHitTesting(false)
@@ -181,6 +183,23 @@ public struct AgentPromptView: View {
                     .padding(.horizontal, Spacing.lg)
                     .padding(.vertical, Spacing.sm)
             }
+
+            // Controls live inside the composer box per Chrome_Chat / Chrome_Chat_States:
+            // attachments and model pill on the left, send and stop icon buttons on the right.
+            HStack(spacing: Spacing.sm) {
+                attachmentsButton
+                AgentChatControls(state: state, sendAction: sendAction.map { send in
+                    { (action: AgentChatControls.Action) in
+                        switch action {
+                        case .executeCommand(let name): send(.executeCommand(name))
+                        }
+                    }
+                })
+                Spacer(minLength: 0)
+                AgentPromptActionButtons(state: state, sendAction: sendAction)
+            }
+            .padding(.horizontal, Spacing.lg)
+            .padding(.bottom, Spacing.sm)
         }
         .backgroundPreferenceValue(AgentPromptApertureKey.self) { aperture in
             GeometryReader { geometry in
@@ -250,43 +269,49 @@ struct AgentPromptActionButtons: View {
         // is kept and the "Starting Agent" notice explains why.
         let sendable = hasDraft && !active && state.lifecycle == .conversation
         let waitingForQuestion = state.question != nil
-        let submitAction: AgentPromptView.Action? = waitingForQuestion
-            ? queue.map { .queue(followUp: false, target: $0) }
-            : (sendable ? .submit : nil)
+        // While Minga works, Send queues the draft for after the turn, as ↩ does; a clarification
+        // the agent is waiting on reads the draft as soon as it is sent, so there it goes now.
+        let submitAction: AgentPromptView.Action? = if waitingForQuestion {
+            queue.map { .queue(followUp: false, target: $0) }
+        } else if active {
+            queue.map { .queue(followUp: true, target: $0) }
+        } else {
+            sendable ? .submit : nil
+        }
+        let sendHelp = active && !waitingForQuestion
+            ? "Queue for after this turn (↩); send now (⌃↩)"
+            : "Send (↩)"
 
-        HStack(spacing: Spacing.md) {
+        HStack(spacing: Spacing.sm) {
             if let resume {
-                button("Continue", icon: "play.circle.fill", action: .resume(resume))
+                circleButton("Continue", icon: "play.fill", help: "Continue the stopped reply (↩)", fill: theme.agentInputBorder, foreground: theme.editorBg, action: .resume(resume))
             } else {
-                button("Send", icon: "arrow.up.circle.fill", action: submitAction)
+                let fill = submitAction == nil ? theme.agentTextFg.opacity(0.08) : theme.agentInputBorder
+                let fg = submitAction == nil ? theme.agentTextFg.opacity(0.35) : theme.editorBg
+                circleButton("Send", icon: "arrow.up", help: sendHelp, fill: fill, foreground: fg, action: submitAction)
             }
-            if resume == nil && state.status.spineState != .stopped {
-                button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
-                button("Queue Next", icon: "text.badge.plus", action: queue.map { .queue(followUp: true, target: $0) })
-                button("Stop", icon: "stop.circle.fill", action: stop.map(AgentPromptView.Action.abort))
+            if resume == nil && state.status.spineState != .stopped && active {
+                circleButton("Stop", icon: "stop.fill", iconSize: 10, help: "Stop (⌘.)", fill: theme.agentTextFg.opacity(0.1), foreground: theme.roleColor(.failure), action: stop.map(AgentPromptView.Action.abort))
             }
         }
     }
 
-    private func button(_ label: String, icon: String, action: AgentPromptView.Action?) -> some View {
+    // Icon buttons: the tooltip names the action and its key, and VoiceOver reads the action.
+    private func circleButton(_ label: String, icon: String, iconSize: CGFloat = 13, help: String, fill: Color, foreground: Color, action: AgentPromptView.Action?) -> some View {
         Button {
             if let action { sendAction?(action) }
         } label: {
-            // A narrow composer keeps every control in place and drops a title
-            // only when it no longer fits on one line.
-            ViewThatFits(in: .horizontal) {
-                Label(label, systemImage: icon)
-                    .lineLimit(1)
-                Image(systemName: icon)
-            }
-            .font(Typography.font(.small))
-            .foregroundStyle(action == nil ? theme.agentTextFg.opacity(0.4) : theme.agentInputBorder)
-            .frame(minHeight: 24)
+            Image(systemName: icon)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(foreground)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(fill))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(action == nil)
         .accessibilityLabel(label)
-        .help(label)
+        .help(help)
     }
 }
 

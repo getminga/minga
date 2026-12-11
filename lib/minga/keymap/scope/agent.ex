@@ -162,11 +162,12 @@ defmodule Minga.Keymap.Scope.Agent do
   @type composer_focus :: :insert | :normal | :other_mode | :cua
 
   @typedoc """
-  Facts that change the composer's hints: `:native_gui` (the macOS app can send ⌘), `:working` (this conversation has a turn to stop, including a turn waiting for approval), `:stopped` (the composer can continue the exact stopped turn without sending the draft), `:remedy` (a failed start binds ↩ in Normal to its remedy, which the chat shows with its own key, so nothing sends), `:busy` (the turn is thinking or running a tool, so `↩` queues; `MingaAgent.RuntimeState.busy?/1`), `:enter_sends` (the `:chat_enter_sends` setting, on when absent) and `:ctrl_enter` (the frontend can send ⌃↩ apart from ↩: the macOS app always, a terminal only with the Kitty keyboard protocol).
+  Facts that change the composer's hints: `:native_gui` (the macOS app can send ⌘), `:working` (this conversation has a turn to stop, including a turn waiting for approval), `:stopped` (the composer can continue the exact stopped turn without sending the draft), `:remedy` (a failed start binds ↩ in Normal to its remedy, which the chat shows with its own key, so nothing sends), `:busy` (the turn is thinking or running a tool, so `↩` queues; `MingaAgent.RuntimeState.busy?/1`), `:sends_queued` (the draft is empty and a message waits for the turn to end, so `↩` sends that message now), `:enter_sends` (the `:chat_enter_sends` setting, on when absent) and `:ctrl_enter` (the frontend can send ⌃↩ apart from ↩: the macOS app always, a terminal only with the Kitty keyboard protocol).
   """
   @type composer_hint_option ::
           {:native_gui, boolean()}
           | {:busy, boolean()}
+          | {:sends_queued, boolean()}
           | {:enter_sends, boolean()}
           | {:ctrl_enter, boolean()}
           | {:working, boolean()}
@@ -223,7 +224,7 @@ defmodule Minga.Keymap.Scope.Agent do
       :normal -> stop ++ [enter, {"i", "insert"}]
       # Visual and the other Vim modes keep every key for the edit under way: nothing sends or stops there.
       :other_mode -> [{"esc", "normal"}]
-      :cua -> stop ++ [{"↩", send}, {"⌥↩", "new line"}]
+      :cua -> stop ++ [enter | cua_send_now_hint(opts)] ++ [{"⌥↩", "new line"}]
     end
   end
 
@@ -235,22 +236,36 @@ defmodule Minga.Keymap.Scope.Agent do
   defp insert_hints(false, native?, {_keys, send}, _opts),
     do: [insert_send_hint(native?, send), {"⌥↩", "queue"}, {"esc", "normal"}]
 
-  # ↩ queues while the turn is busy when it sends from Insert; otherwise it sends (or continues).
+  # ↩ queues while the turn is busy when it sends from Insert, and on an empty draft it sends the first queued message
+  # now; otherwise it sends (or continues).
   @spec enter_hint(boolean(), String.t(), [composer_hint_option()]) :: {String.t(), String.t()}
-  defp enter_hint(true, send, opts),
-    do: if(Keyword.get(opts, :busy, false), do: {"↩", "queue"}, else: {"↩", send})
+  defp enter_hint(true, send, opts) do
+    cond do
+      not Keyword.get(opts, :busy, false) -> {"↩", send}
+      Keyword.get(opts, :sends_queued, false) -> {"↩", "send queued now"}
+      true -> {"↩", "queue"}
+    end
+  end
 
   defp enter_hint(false, send, _opts), do: {"↩", send}
 
-  # ⌃↩ steers a busy turn. Without the Kitty keyboard protocol a terminal sends ⌃↩ as ↩, which queues, so there
+  # ⌃↩ sends into a busy turn now. Without the Kitty keyboard protocol a terminal sends ⌃↩ as ↩, which queues, so there
   # the hint names ⌃X ⌃S, which every terminal sends.
   @spec steer_hint([composer_hint_option()]) :: [{String.t(), String.t()}]
   defp steer_hint(opts) do
     cond do
       not Keyword.get(opts, :busy, false) -> []
-      Keyword.get(opts, :ctrl_enter, false) -> [{"⌃↩", "steer"}]
-      true -> [{"⌃X ⌃S", "steer"}]
+      Keyword.get(opts, :ctrl_enter, false) -> [{"⌃↩", "send now"}]
+      true -> [{"⌃X ⌃S", "send now"}]
     end
+  end
+
+  # Desktop shortcuts bind ⌃↩ to send now but not ⌃X ⌃S, which cuts there, so a terminal without ⌃↩ hints none.
+  @spec cua_send_now_hint([composer_hint_option()]) :: [{String.t(), String.t()}]
+  defp cua_send_now_hint(opts) do
+    if Keyword.get(opts, :busy, false) and Keyword.get(opts, :ctrl_enter, false),
+      do: [{"⌃↩", "send now"}],
+      else: []
   end
 
   @spec insert_send_hint(boolean(), String.t()) :: {String.t(), String.t()}
@@ -555,8 +570,10 @@ defmodule Minga.Keymap.Scope.Agent do
       then: fn trie ->
         CUADefaults.navigation_trie()
         |> merge_trie(trie)
-        # Enter: focus input if not focused, submit if focused
+        # Enter: focus input if not focused, submit if focused (queueing while Minga works)
         |> Bindings.bind(~k(RET), :agent_focus_or_submit, "Focus input / submit")
+        # Ctrl+Enter sends into a working turn at once, as it does from Vim Insert
+        |> Bindings.bind([{@enter, @ctrl}], :agent_submit_or_newline, "Send now")
         |> Bindings.bind([{@enter, @alt}], :agent_insert_newline, "Insert newline")
         |> Bindings.bind(~k(ESC), :agent_dismiss_or_noop, "Dismiss/cancel")
         |> Bindings.bind(~k(TAB), :agent_switch_focus, "Focus Review")

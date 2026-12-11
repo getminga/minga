@@ -42,6 +42,9 @@ defmodule MingaEditor.Agent.View.PromptProjection do
           pill?: boolean(),
           objects: [inline_object()]
         }
+  # The composer grows with a multi-line draft to about ten lines, then scrolls inside itself.
+  @max_visible_rows 10
+
   @enforce_keys [
     :buffer,
     :version,
@@ -127,7 +130,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
       end)
 
     row_count = length(rows)
-    visible = max(1, min(row_count, min(capacity, 8)))
+    visible = max(1, min(row_count, min(capacity, @max_visible_rows)))
 
     projection = %__MODULE__{
       buffer: panel.prompt_buffer,

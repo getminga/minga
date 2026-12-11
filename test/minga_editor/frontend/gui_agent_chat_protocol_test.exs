@@ -148,6 +148,7 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
           {2, :paste_after, absent_row, removed, nil, {3, 1}},
           {3, :paste_before, absent_row, removed, nil, {3, 1}},
           {4, :edit, row, absent, {0x1_0000_0000, 2}, nil},
+          {7, :send_now, row, absent, {0x1_0000_0000, 2}, nil},
           {5, :close, absent, absent, nil, nil},
           {6, :composer, absent, absent, nil, nil}
         ] do
@@ -164,6 +165,8 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
           <<0, target::binary, absent::binary, absent::binary>>,
           <<1, target::binary, absent::binary, absent::binary>>,
           <<4, target::binary, absent::binary, absent::binary>>,
+          <<7, target::binary, absent::binary, absent::binary>>,
+          <<7, target::binary, row::binary, removed::binary>>,
           <<1, target::binary, absent::binary, removed::binary>>,
           <<4, target::binary, absent::binary, removed::binary>>,
           <<1, target::binary, 23::64, 0::64, absent::binary>>,

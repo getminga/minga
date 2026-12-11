@@ -314,6 +314,8 @@ public enum Wire {
     public struct AgentQueue: Sendable, Equatable {
         public enum Action: UInt8, Sendable {
             case select = 0, remove = 1, pasteAfter = 2, pasteBefore = 3, edit = 4, close = 5, composer = 6
+            /// Sends a waiting message now, so Minga reads it after its current step.
+            case sendNow = 7
         }
 
         public struct Origin: Sendable, Equatable, Hashable {
@@ -358,16 +360,26 @@ public enum Wire {
             public let identity: RowIdentity
             public let kind: Kind
             public let label: String
+            /// The message's first lines as typed, line breaks kept.
             public let preview: String
             public let attachmentCount: UInt16
+            /// How many lines the preview leaves out; the row says "N more lines".
+            public let moreLines: UInt16
+            /// Whether the row offers send now: a message waiting for the turn to end while Minga works.
+            public let sendNow: Bool
+            /// What goes with the message, each by its label.
+            public let attachments: [String]
             public var id: UInt64 { identity.id }
 
-            public init(identity: RowIdentity, kind: Kind, label: String, preview: String, attachmentCount: UInt16) {
+            public init(identity: RowIdentity, kind: Kind, label: String, preview: String, attachmentCount: UInt16, moreLines: UInt16 = 0, sendNow: Bool = false, attachments: [String] = []) {
                 self.identity = identity
                 self.kind = kind
                 self.label = label
                 self.preview = preview
                 self.attachmentCount = attachmentCount
+                self.moreLines = moreLines
+                self.sendNow = sendNow
+                self.attachments = attachments
             }
         }
 
@@ -2440,6 +2452,8 @@ public enum Wire {
     /// The payload of a chat message (type-specific data).
     public enum ChatMessageContent: Sendable {
         case user(text: String)
+        /// A message you sent into a working turn, which Minga read after a step: drawn inside that reply, marked sent now.
+        case sentNow(text: String)
         case assistant(text: String)
         /// Assistant message with pre-styled text runs from tree-sitter.
         case styledAssistant(lines: [[StyledTextRun]])

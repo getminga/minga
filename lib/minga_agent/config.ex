@@ -329,6 +329,34 @@ defmodule MingaAgent.Config do
     end
   end
 
+  @doc """
+  Returns every per-model thinking level in `:agent_thinking_level_model_overrides`, keyed by `"provider/model"`.
+
+  A level you pick for a model is remembered here, so the next switch to that model starts at it.
+  """
+  @spec thinking_level_overrides(Minga.Config.Options.server()) :: %{String.t() => String.t()}
+  def thinking_level_overrides(options_server),
+    do: options_server |> get(:agent_thinking_level_model_overrides, nil) |> level_overrides()
+
+  @doc "The per-model thinking levels and the default level of the running editor's config, for the model list."
+  @spec remembered_thinking_levels() :: {%{String.t() => String.t()}, String.t() | nil}
+  def remembered_thinking_levels do
+    overrides = :agent_thinking_level_model_overrides |> get(nil) |> level_overrides()
+    {overrides, :agent_thinking_level |> get(nil) |> thinking_level_value()}
+  end
+
+  @spec level_overrides(term()) :: %{String.t() => String.t()}
+  defp level_overrides(%{} = overrides) do
+    for {key, level} <- overrides,
+        is_binary(key),
+        value = thinking_level_value(level),
+        value != nil,
+        into: %{},
+        do: {key, value}
+  end
+
+  defp level_overrides(_unset), do: %{}
+
   @spec thinking_level_value(term()) :: String.t() | nil
   defp thinking_level_value(level) when is_binary(level) and level != "", do: level
 

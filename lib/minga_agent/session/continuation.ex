@@ -1010,6 +1010,7 @@ defmodule MingaAgent.Session.Continuation do
       Enum.flat_map(display_messages, fn
         {:user, text} when is_binary(text) -> [Context.user(text)]
         {:user, text, _unrecoverable_attachments} when is_binary(text) -> [Context.user(text)]
+        {:user, text, _attachments, :sent_now} when is_binary(text) -> [Context.user(text)]
         {:assistant, text} when is_binary(text) -> [Context.assistant(text)]
         _other -> []
       end)

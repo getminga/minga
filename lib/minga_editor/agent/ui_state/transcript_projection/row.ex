@@ -88,6 +88,8 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Row do
   @spec role(term()) :: role()
   defp role({:user, text}), do: {:user, text}
   defp role({:user, text, _attachments}), do: {:user, text}
+  # A message sent now joined the running reply, so it is part of that turn.
+  defp role({:user, _text, _attachments, :sent_now}), do: :turn
 
   defp role({:assistant, text}) when text != "" do
     [opening | _] = String.split(text, "\n", parts: 2)

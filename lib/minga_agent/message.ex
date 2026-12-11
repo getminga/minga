@@ -19,6 +19,7 @@ defmodule MingaAgent.Message do
   @type t ::
           {:user, String.t()}
           | {:user, String.t(), [image_attachment()]}
+          | {:user, String.t(), [image_attachment()], :sent_now}
           | {:assistant, String.t()}
           | {:thinking, String.t(), boolean()}
           | {:tool_call, ToolCall.t()}
@@ -47,6 +48,14 @@ defmodule MingaAgent.Message do
   def user(text, attachments) when is_binary(text) and is_list(attachments),
     do: {:user, text, attachments}
 
+  @doc """
+  Marks a user message as sent now: Minga read it after a step of a turn that was already running, so it belongs inside that reply instead of starting a turn of its own.
+  """
+  @spec sent_now(t()) :: t()
+  def sent_now({:user, text}), do: {:user, text, [], :sent_now}
+  def sent_now({:user, text, attachments}), do: {:user, text, attachments, :sent_now}
+  def sent_now(message), do: message
+
   @doc "Creates a new assistant message (initially empty)."
   @spec assistant(String.t()) :: t()
   def assistant(text \\ ""), do: {:assistant, text}
@@ -65,6 +74,7 @@ defmodule MingaAgent.Message do
   @spec text(t()) :: String.t()
   def text({:user, t}), do: t
   def text({:user, t, _attachments}), do: t
+  def text({:user, t, _attachments, :sent_now}), do: t
   def text({:assistant, t}), do: t
   def text({:thinking, t, _collapsed}), do: t
   def text({:tool_call, tc}), do: "#{tc.name}: #{tc.result}"

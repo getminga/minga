@@ -290,7 +290,7 @@ minga .</code></pre>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a q q</kbd></span>
-              <span class="spec-detail"><strong>Focus the conversation queue.</strong> <kbd>dd</kbd> removes the selected message, <kbd>p</kbd> or <kbd>P</kbd> puts it back, and <kbd>↩</kbd> opens it for editing. Removed messages are not sent unless you put them back.</span>
+              <span class="spec-detail"><strong>Focus the conversation queue.</strong> <kbd>s</kbd> sends the selected message now, <kbd>dd</kbd> removes it, <kbd>p</kbd> or <kbd>P</kbd> puts it back, and <kbd>↩</kbd> opens it for editing. Removed messages are not sent unless you put them back.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a l</kbd></span>
@@ -310,11 +310,11 @@ minga .</code></pre>
           <ul class="spec-ledger">
             <li class="spec-row">
               <span class="spec-key"><kbd>↩</kbd> / <kbd>⌥↩</kbd></span>
-              <span class="spec-detail"><strong>Send, or start a new line.</strong> <kbd>↩</kbd> sends from Insert and Normal mode, and while the agent works it queues your message for after the current step, as in Claude Code. <kbd>⌥↩</kbd> adds a line while you type. Prefer <kbd>↩</kbd> for a new line? Add <code>set :chat_enter_sends, false</code> to your config.</span>
+              <span class="spec-detail"><strong>Send, or start a new line.</strong> <kbd>↩</kbd> sends from Insert and Normal mode, and while the agent works it queues your message for after its turn, as in Claude Code; a second <kbd>↩</kbd> on the empty composer sends the first queued message now. <kbd>⌥↩</kbd> adds a line while you type. Prefer <kbd>↩</kbd> for a new line? Add <code>set :chat_enter_sends, false</code> to your config.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>⌃↩</kbd> / <kbd>⌃X ⌃S</kbd></span>
-              <span class="spec-detail"><strong>Send now.</strong> While the agent works, this steers the running turn instead of waiting. A terminal without the Kitty keyboard protocol sends <kbd>⌃↩</kbd> as <kbd>↩</kbd>, which queues; <kbd>⌃X ⌃S</kbd> works in every terminal.</span>
+              <span class="spec-detail"><strong>Send now.</strong> While the agent works, it reads your message after its current step instead of waiting for the turn to end. A terminal without the Kitty keyboard protocol sends <kbd>⌃↩</kbd> as <kbd>↩</kbd>, which queues; <kbd>⌃X ⌃S</kbd> works in every terminal.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>/</kbd> / <kbd>@</kbd></span>

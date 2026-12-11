@@ -96,6 +96,8 @@ const (
 	agentKindStyledTool        byte = 0x08
 	agentKindApprovalTool      byte = 0x09
 	agentKindAssistantMarkdown byte = 0x0A
+	// agentKindSentNow is a message you sent into a working turn: it stays inside Minga's reply, where Minga read it.
+	agentKindSentNow byte = 0x10
 )
 
 const (
@@ -473,6 +475,11 @@ func (m Model) renderAgentHeaderOn(chat protocol.AgentChat, width int, headerBG 
 	base := lipgloss.NewStyle().Foreground(headerFG).Background(headerBG).Width(width)
 	provider, modelName := splitAgentModelName(chat.ModelName)
 	modelName = nonEmpty(modelName, "no model")
+	// The model pill reads the model and its thinking level in one label, "Sonnet 5 · Low"; a terminal has no hover,
+	// so the provider stays beside it where the header is wide enough. Clicking it opens the model list.
+	if chat.ModelPill != "" {
+		modelName = chat.ModelPill + " ▾"
+	}
 
 	icon := lipgloss.NewStyle().Bold(true).Foreground(headerFG).Background(headerBG).Render(agentHeaderIcon())
 	label := lipgloss.NewStyle().Bold(true).Foreground(headerFG).Background(headerBG).Render(" " + nonEmpty(chat.Title, "Agent"))
@@ -493,7 +500,7 @@ func (m Model) renderAgentHeaderOn(chat protocol.AgentChat, width int, headerBG 
 	}
 
 	right := ""
-	if chat.ThinkingLevel != "" && width >= 56 {
+	if chat.ThinkingLevel != "" && chat.ModelPill == "" && width >= 56 {
 		right = muted.Render("◌ " + chat.ThinkingLevel)
 	}
 	helpLabel := "[Help]"
@@ -638,7 +645,7 @@ func (m Model) agentTranscriptAllLines(messages []protocol.AgentChatMessage, wid
 
 func (m Model) renderAgentMessage(msg protocol.AgentChatMessage, width int) []string {
 	switch msg.Kind {
-	case agentKindUser:
+	case agentKindUser, agentKindSentNow:
 		return m.renderAgentUserMessage(msg, width)
 	case agentKindAssistant, agentKindStyled, agentKindAssistantMarkdown:
 		return m.renderAgentAssistantMessage(msg, width)

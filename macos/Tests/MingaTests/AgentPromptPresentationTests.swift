@@ -592,7 +592,7 @@ struct AgentPromptPresentationTests {
             #expect(abs(composer.maxY - pane.maxY) < 1)
             #expect(abs(aperture.minX - left - 2 * Spacing.lg) < 1)
             #expect(abs(aperture.maxX + viewport.minX - (capsule.maxX - Spacing.lg)) < 1)
-            #expect(abs(aperture.maxY + viewport.minY - (capsule.maxY - Spacing.sm)) < 1)
+            #expect(aperture.maxY + viewport.minY < capsule.maxY - Spacing.sm)
             #expect(abs(aperture.height - pitch * 2) < 0.001)
         }
 

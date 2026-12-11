@@ -588,6 +588,40 @@ defmodule MingaAgent.SessionQueueTest do
       assert Enum.map(pending, & &1.identity) == [{1, 1}, {3, 1}]
     end
 
+    test "send now moves a waiting message to after the current step, and only while a turn runs",
+         %{
+           tmp_dir: dir
+         } do
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          persist?: true,
+          session_store_dir: dir
+        )
+
+      Session.subscribe(session)
+      id = Session.session_id(session)
+      assert {:error, :turn_not_active} = Session.send_queued_input_now(session, id, {1, 1})
+
+      assert :ok = Session.send_prompt(session, "First")
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+
+      for text <- ["one", "two"],
+          do: assert({:queued, :follow_up} = Session.queue_follow_up(session, text))
+
+      assert :ok = Session.send_queued_input_now(session, id, {2, 1})
+      assert Session.get_queued_messages(session) == {["two"], ["one"]}
+
+      # The row moved, so its old revision is stale; a row already going after the step stays put.
+      assert {:error, :stale_queue_revision} = Session.send_queued_input_now(session, id, {2, 1})
+      assert :ok = Session.send_queued_input_now(session, id, {2, 2})
+      assert Session.get_queued_messages(session) == {["two"], ["one"]}
+      assert {:error, :stale_target} = Session.send_queued_input_now(session, "wrong", {1, 1})
+
+      Session.clear_queues(session)
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+    end
+
     test "the queue's contents list what waits and what was removed, newest removal first", %{
       tmp_dir: dir
     } do

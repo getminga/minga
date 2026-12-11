@@ -17,6 +17,7 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
     var chatPendingModelChange = ""
     var chatThinkingOptions: [AgentThinkingOption] = []
     var chatPaneLabel: AgentPaneLabel = .none
+    var chatModelPill = ""
     var chatThinkingLevel = ""
     var chatPrompt = ""
     var promptLineCount: UInt8 = 1
@@ -314,13 +315,18 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
             guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
             chatPaneLabel = value.focused != 0 ? .focused : .unfocused
 
+        case 0x17:
+            let (value, end) = try GeneratedProtocol.decodeGuiAgentChatModelPill(data, csStart, csStart + csLen)
+            guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
+            chatModelPill = value.label
+
         default: break
         }
 
         chatPos = csStart + csLen
     }
 
-    return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle, contextUsage: chatContextUsage, pendingModelChange: chatPendingModelChange, thinkingOptions: chatThinkingOptions, paneLabel: chatPaneLabel), chatPos - offset)
+    return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle, contextUsage: chatContextUsage, pendingModelChange: chatPendingModelChange, thinkingOptions: chatThinkingOptions, paneLabel: chatPaneLabel, modelPill: chatModelPill), chatPos - offset)
 }
 
 func decodeGUIAgentHelpCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
@@ -561,8 +567,21 @@ private func decodeAgentQueueRows(_ cursor: inout ByteCursor) throws -> [Wire.Ag
         }
         let label = try cursor.readString(count: Int(try cursor.readUInt8()))
         let preview = try cursor.readString(count: Int(try cursor.readUInt16()))
-        let attachments = try cursor.readUInt16()
-        rows.append(.init(identity: identity, kind: kind, label: label, preview: preview, attachmentCount: attachments))
+        let attachmentCount = try cursor.readUInt16()
+        let moreLines = try cursor.readUInt16()
+        let sendNow = try cursor.readUInt8()
+        guard sendNow <= 1 else { throw ProtocolDecodeError.malformed }
+        let labelCount = Int(try cursor.readUInt8())
+        try FrameDecodeAccounting.reserve(.arrayEntries, labelCount)
+        var attachments: [String] = []
+        attachments.reserveCapacity(labelCount)
+        for _ in 0..<labelCount {
+            attachments.append(try cursor.readString(count: Int(try cursor.readUInt16())))
+        }
+        rows.append(.init(
+            identity: identity, kind: kind, label: label, preview: preview, attachmentCount: attachmentCount,
+            moreLines: moreLines, sendNow: sendNow == 1, attachments: attachments
+        ))
     }
     return rows
 }
@@ -783,6 +802,13 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
         guard end >= pos + 5 + tLen else { throw ProtocolDecodeError.malformed }
         let t = try readRequiredUTF8(data[(pos + 5)..<(pos + 5 + tLen)])
         return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .user(text: t)), nextOffset: pos + 5 + tLen)]
+
+    case 0x10: // a message sent now, drawn inside the reply that read it
+        guard end >= pos + 5 else { throw ProtocolDecodeError.malformed }
+        let tLen = Int(try readU32(data, pos + 1))
+        guard end >= pos + 5 + tLen else { throw ProtocolDecodeError.malformed }
+        let t = try readRequiredUTF8(data[(pos + 5)..<(pos + 5 + tLen)])
+        return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .sentNow(text: t)), nextOffset: pos + 5 + tLen)]
 
     case 0x02: // assistant
         guard end >= pos + 5 else { throw ProtocolDecodeError.malformed }

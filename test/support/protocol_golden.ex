@@ -309,11 +309,34 @@ defmodule Minga.Test.ProtocolGolden do
       revision: 3,
       kind: :follow_up,
       label: "1",
-      preview: "Review café λ",
-      attachment_count: 12
+      preview: "Review café λ\n  then λ",
+      more_lines: 300,
+      attachments: ["lib/retry.ex", "Image"],
+      attachment_count: 2,
+      send_now?: true
     }
 
-    removed = %{row | id: 7, kind: :steering, preview: "Removed message"}
+    removed = %{
+      row
+      | id: 7,
+        kind: :steering,
+        preview: "Removed message",
+        more_lines: 0,
+        attachments: [],
+        attachment_count: 0,
+        send_now?: false
+    }
+
+    wire_row = fn row, kind ->
+      row
+      |> Map.drop([:send_now?])
+      |> Map.merge(%{
+        kind: kind,
+        send_now: if(row.send_now?, do: 1, else: 0),
+        attachments: Enum.map(row.attachments, &%{label: &1})
+      })
+    end
+
     next = %Action{id: "queue_return_to_composer", key: "↩", label: "Back to the composer"}
 
     empty = %EmptyList{
@@ -355,8 +378,8 @@ defmodule Minga.Test.ProtocolGolden do
              | summary: "1 queued",
                removed_note: "Not sent.",
                selected_id: row.id,
-               pending: [%{row | kind: 1}],
-               removed: [%{removed | kind: 0}]
+               pending: [wire_row.(row, 1)],
+               removed: [wire_row.(removed, 0)]
            }}
         ] do
       <<0xAE, length::32, payload::binary-size(length)>> = AgentQueueEncoder.encode_command(queue)

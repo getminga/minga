@@ -15,6 +15,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
   @remove {"dd", "remove", :remove}
   @edit {"↩", "edit", :edit}
   @close {"q", "close", :close}
+  @send_now {"s", "send now", :send_now}
   @put_after {"p", "put back after", :paste_after}
   @put_before {"P", "put back before", :paste_before}
 
@@ -24,9 +25,9 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
     removed_later = row(3, :follow_up)
 
     for {pending, removed, summary, hints} <- [
-          {[later], [], "1 queued", [@remove, @edit, @close]},
+          {[later], [], "1 queued", [@send_now, @remove, @edit, @close]},
           {[later], [removed_later], "1 queued",
-           [@remove, @put_after, @put_before, @edit, @close]},
+           [@send_now, @remove, @put_after, @put_before, @edit, @close]},
           {[steer], [removed_later], "1 queued",
            [@remove, @put_after, @put_before, @edit, @close]},
           {[steer, later], [removed_later], "2 queued", [@remove, @edit, @close]},
@@ -41,6 +42,28 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
                  else: "Removed, not sent. Up to eight, until you close Minga."
                )
     end
+  end
+
+  test "a waiting row keeps its line breaks, counts the rest, lists its attachments and offers send now" do
+    waiting = %{
+      row(1, :follow_up)
+      | preview: "first\n\tindented\u0007 \nthird   ",
+        more_lines: 12,
+        attachments: ["lib/retry.ex", "Image"],
+        attachment_count: 2
+    }
+
+    model = build([waiting, row(2, :steering)], [row(3, :follow_up)])
+
+    assert [first, steering] = model.pending
+    assert first.preview == "first\n    indented\nthird"
+    assert first.more_lines == 12
+    assert first.attachments == ["lib/retry.ex", "Image"]
+    assert first.send_now?
+
+    # A steering message already goes after the current step, and a removed one is not waiting.
+    refute steering.send_now?
+    assert [%{send_now?: false}] = model.removed
   end
 
   test "an unfocused queue teaches no keys" do

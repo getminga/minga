@@ -690,6 +690,35 @@ defmodule MingaAgent.Session.TurnExecution do
   end
 
   @doc """
+  Sends one pending input now, at the displayed revision: it moves to the end of the steering queue, which Minga reads after its current step, with a new revision.
+
+  A steering input is already sent now, so it stays where it is. Nothing changes on a refusal.
+  """
+  @spec send_queued_now(t(), {pos_integer(), pos_integer()}) ::
+          {:ok, t()}
+          | {:error, :already_consumed | :queued_input_not_found | :stale_queue_revision}
+  def send_queued_now(%__MODULE__{} = execution, {id, revision}) do
+    case find_pending_entry(execution, id) do
+      {:ok, :steering_queue, _queue, {^id, ^revision, _, _, _}} ->
+        {:ok, execution}
+
+      {:ok, :follow_up_queue, queue, {^id, ^revision, _, _, _} = entry} ->
+        {:ok,
+         %{
+           execution
+           | follow_up_queue: List.keydelete(queue, id, 0),
+             steering_queue: execution.steering_queue ++ [put_elem(entry, 1, revision + 1)]
+         }}
+
+      {:ok, _field, _queue, _changed} ->
+        {:error, :stale_queue_revision}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @doc """
   Moves one pending input out of its queue and into the composer draft, at the displayed revision.
 
   It is `recall_draft/2` for a single input: its text goes before the draft's text and its attachments join the draft's. The input leaves the queue for good; it is not kept as a removed input.

@@ -128,6 +128,10 @@ func decodeAgentChat(payload []byte) (AgentChat, string, int) {
 					chat.PaneLabel = PaneLabelFocused
 				}
 			}
+		case 0x17:
+			if value, end, err := generated.DecodeGuiAgentChatModelPill(section, 0, len(section)); err == nil && end == len(section) {
+				chat.ModelPill = value.Label
+			}
 		case 0x0F:
 			if lifecycle, ok := decodeAgentChatLifecycle(section); ok {
 				chat.Lifecycle = lifecycle.kind
@@ -299,7 +303,8 @@ func decodeAgentMessageBody(id uint32, body []byte) (AgentChatMessage, bool) {
 	msg := AgentChatMessage{ID: id, Kind: body[0]}
 	offset := 1
 	switch msg.Kind {
-	case 0x01, 0x02:
+	// 0x10 is a message sent now: your text, drawn inside the reply that read it.
+	case 0x01, 0x02, 0x10:
 		text, ok := decodeAgentTextBody(body, offset)
 		msg.Text = text
 		return msg, ok

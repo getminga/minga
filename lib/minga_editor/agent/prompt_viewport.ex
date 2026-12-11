@@ -27,7 +27,7 @@ defmodule MingaEditor.Agent.PromptViewport do
     do: %{viewport | reading: nil, sequence: viewport.sequence + 1}
 
   @spec capacity(t(), pos_integer()) :: {pos_integer(), pos_integer()}
-  def capacity(%__MODULE__{fit: nil}, columns), do: {columns, 8}
+  def capacity(%__MODULE__{fit: nil}, columns), do: {columns, 10}
   def capacity(%__MODULE__{fit: fit}, _columns), do: fit
 
   @spec reading_anchor(t(), marker()) :: anchor() | nil

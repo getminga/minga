@@ -15,7 +15,9 @@ func TestAgentQueueWireDecodeIsBounded(t *testing.T) {
 		0x80, 0, 0, 0, 0, 0, 0, 1,
 		1, 2, 1, 'p', 0, 1, 'P',
 		1, 0x80, 0, 0, 0, 0, 0, 0, 1, 0x40, 0, 0, 0, 0, 0, 0, 2, 1, 1, '1', 0, 1, 'A', 1, 2,
+		0, 3, 1, 1, 0, 2, 'a', 'x',
 		1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 4, 0, 1, '1', 0, 1, 'B', 0, 0,
+		0, 0, 0, 0,
 		0, 0, 0, 0, 0, 0, 0,
 	}
 	packet := func(body []byte) []byte {
@@ -29,9 +31,10 @@ func TestAgentQueueWireDecodeIsBounded(t *testing.T) {
 	}
 	want := generated.GuiAgentQueueFields{
 		Visible: 1, Focused: 1, WorkspaceID: 0x11223344, RecordID: "r", Title: "Q", Summary: "S", RemovedNote: "N", SelectedID: 0x8000000000000001,
-		Hints:   []generated.AgentQueueHint{{Action: generated.AgentQueueActionPasteAfter, Key: "p", Label: "P"}},
-		Pending: []generated.AgentQueueRow{{ID: 0x8000000000000001, Revision: 0x4000000000000002, Kind: 1, Label: "1", Preview: "A", AttachmentCount: 0x102}},
-		Removed: []generated.AgentQueueRow{{ID: 3, Revision: 4, Label: "1", Preview: "B"}},
+		Hints: []generated.AgentQueueHint{{Action: generated.AgentQueueActionPasteAfter, Key: "p", Label: "P"}},
+		Pending: []generated.AgentQueueRow{{ID: 0x8000000000000001, Revision: 0x4000000000000002, Kind: 1, Label: "1", Preview: "A", AttachmentCount: 0x102,
+			MoreLines: 3, SendNow: 1, Attachments: []generated.AgentQueueAttachment{{Label: "ax"}}}},
+		Removed: []generated.AgentQueueRow{{ID: 3, Revision: 4, Label: "1", Preview: "B", Attachments: []generated.AgentQueueAttachment{}}},
 		Empty:   generated.EmptyList{Actions: []generated.EmptyListAction{}},
 	}
 	if !reflect.DeepEqual(cmd.Chrome.AgentQueue, want) {

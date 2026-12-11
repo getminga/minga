@@ -43,6 +43,10 @@ func queueTestCommand(t *testing.T, q generated.GuiAgentQueueFields) protocol.Co
 				body = queueTestString8(append(body, row.Kind), row.Label)
 				body = queueTestString16(body, row.Preview)
 				body = binary.BigEndian.AppendUint16(body, row.AttachmentCount)
+				body = append(binary.BigEndian.AppendUint16(body, row.MoreLines), row.SendNow, byte(len(row.Attachments)))
+				for _, attachment := range row.Attachments {
+					body = queueTestString16(body, attachment.Label)
+				}
 			}
 		}
 		body = queueTestString8(body, q.Empty.Glyph)
@@ -337,6 +341,7 @@ func TestAgentQueueSelectedRowWrapsItsPreviewBehindAMarker(t *testing.T) {
 	queue := queueTestFixture()
 	long := "Then run the session tests, fix what fails, and explain each retry in the changelog entry."
 	queue.Pending[0].Preview = long
+	queue.Pending[0].Attachments = []generated.AgentQueueAttachment{{Label: "lib/retry.ex"}, {Label: "Image"}}
 	queue.Focused, queue.SelectedID = 1, queue.Pending[0].ID
 	queue.Hints = []generated.AgentQueueHint{{Action: 1, Key: "dd", Label: "remove"}, {Action: 5, Key: "q", Label: "close"}}
 	model = commitQueueTestModel(t, model, queue, focusOwnerCommand(0, 15))
@@ -344,7 +349,7 @@ func TestAgentQueueSelectedRowWrapsItsPreviewBehindAMarker(t *testing.T) {
 	if v.selected != 0 || len(v.selectedText) < 2 {
 		t.Fatalf("the selected message did not wrap: %+v", v)
 	}
-	if got := strings.Join(strings.Fields(strings.Join(v.selectedText, " ")), " "); got != long+" · 2 attachments" {
+	if got := strings.Join(strings.Fields(strings.Join(v.selectedText, " ")), " "); got != long+" + lib/retry.ex, Image" {
 		t.Fatalf("selected text %q is not the selected preview and its attachments", got)
 	}
 	lines := strings.Split(renderedBody(model), "\n")
@@ -372,6 +377,19 @@ func TestAgentQueueSelectedRowWrapsItsPreviewBehindAMarker(t *testing.T) {
 	}
 }
 
+func TestAgentQueueSelectedMessageKeepsItsLinesAndCountsTheRest(t *testing.T) {
+	row := generated.AgentQueueRow{Label: "1", Preview: "def retry do\n  :ok\nend", MoreLines: 9}
+	lines := agentQueueSelectedText(row, 40)
+	want := []string{"def retry do", "  :ok", "end", "9 more lines"}
+	if strings.Join(lines, "|") != strings.Join(want, "|") {
+		t.Fatalf("selected text %q, want %q", lines, want)
+	}
+	// A row that is not selected shows its first line and marks that more follows.
+	if got := ansi.Strip(renderAgentQueueRow(row, 40, false, residentModel(t, 12).palette())); !strings.Contains(got, "def retry do …") {
+		t.Fatalf("an unselected multi-line row reads %q", got)
+	}
+}
+
 func TestAgentQueueSelectedMessageStaysWithinItsLineBudget(t *testing.T) {
 	row := generated.AgentQueueRow{Label: "1", Preview: strings.Repeat("word ", 60)}
 	lines := agentQueueSelectedText(row, 24)
@@ -382,5 +400,27 @@ func TestAgentQueueSelectedMessageStaysWithinItsLineBudget(t *testing.T) {
 		if width := ansi.StringWidth(line); width > 24-4 {
 			t.Fatalf("wrapped line %q is %d cells wide", line, width)
 		}
+	}
+}
+
+func TestSentNowMessageReadsAsYoursInsideMingasReply(t *testing.T) {
+	model := residentModel(t, 12)
+	message := protocol.AgentChatMessage{ID: 3, Kind: agentKindSentNow, Text: "use :rand"}
+	rows := model.renderAgentMessage(message, 40)
+	if len(rows) < 2 || !strings.Contains(ansi.Strip(rows[0]), "You ↑ sent now") || !strings.Contains(ansi.Strip(rows[1]), "use :rand") {
+		t.Fatalf("sent-now message rendered as %q", rows)
+	}
+	// It stays in Minga's turn box, where Minga read it, so it is not a new turn of yours.
+	if role, ok := agentTurnSpeaker(message); !ok || role != generated.ColorRoleMinga {
+		t.Fatalf("sent-now message speaks as %v, %v", role, ok)
+	}
+}
+
+func TestAgentHeaderShowsTheModelPillInPlaceOfModelAndLevel(t *testing.T) {
+	model := residentModel(t, 12)
+	chat := protocol.AgentChat{ModelName: "Anthropic:Claude Sonnet 5", ThinkingLevel: "low", ModelPill: "Sonnet 5 · Low"}
+	header := ansi.Strip(model.renderAgentHeader(chat, 80))
+	if !strings.Contains(header, "Sonnet 5 · Low") || strings.Contains(header, "◌ low") {
+		t.Fatalf("header reads %q", header)
 	}
 }

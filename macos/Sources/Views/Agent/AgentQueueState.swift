@@ -42,7 +42,7 @@ extension Wire.AgentQueue {
         switch action {
         case .close, .composer:
             return AgentQueueRequest(action: action, origin: origin)
-        case .select, .remove, .edit:
+        case .select, .remove, .edit, .sendNow:
             guard let selectedRow else { return nil }
             return AgentQueueRequest(action: action, origin: origin, row: selectedRow.identity)
         case .pasteAfter, .pasteBefore:
@@ -54,6 +54,18 @@ extension Wire.AgentQueue {
 
     func select(_ row: Row) -> AgentQueueRequest {
         AgentQueueRequest(action: .select, origin: origin, row: row.identity)
+    }
+
+    /// A row's own icon button names the row it was drawn for, so it acts on that row whatever is selected.
+    func request(for action: Action, row: Row) -> AgentQueueRequest? {
+        switch action {
+        case .sendNow:
+            return row.sendNow ? AgentQueueRequest(action: action, origin: origin, row: row.identity) : nil
+        case .edit, .remove:
+            return AgentQueueRequest(action: action, origin: origin, row: row.identity)
+        case .select, .pasteAfter, .pasteBefore, .close, .composer:
+            return nil
+        }
     }
 
     func request(forEmptyAction action: Wire.EmptyListAction) -> AgentQueueRequest? {

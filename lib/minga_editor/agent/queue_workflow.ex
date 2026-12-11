@@ -30,6 +30,7 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   @typep origin :: PromptInput.submission_owner()
   @typep mutation ::
            {:withdraw_queued_input, QueuedInputSummary.identity()}
+           | {:send_queued_input_now, QueuedInputSummary.identity()}
            | {:place_queued_input, QueuedInputSummary.identity(), TurnExecution.queue_placement()}
   @typep operation :: :read_queue_contents | mutation()
   @typep authority :: :local | SessionClient.Attachment.t()
@@ -40,6 +41,7 @@ defmodule MingaEditor.Agent.QueueWorkflow do
           | :queue_paste_after
           | :queue_paste_before
           | :queue_edit
+          | :queue_send_now
           | :queue_close
 
   @type t :: %__MODULE__{origin: origin(), authority: authority(), operation: operation()}
@@ -138,6 +140,22 @@ defmodule MingaEditor.Agent.QueueWorkflow do
     row_action(state, surface, action, QueueSurface.selected(surface))
   end
 
+  @doc """
+  Sends the first message that waits for the turn to end now, so Minga reads it after its current step: what a second `↩` on an empty composer does while Minga works.
+
+  Returns `:none` when nothing waits for the turn to end.
+  """
+  @spec send_first_now(State.t()) :: {:ok, State.t()} | :none
+  def send_first_now(state) do
+    with {_, _, _} = origin <- current_origin(state),
+         %QueueSurface{origin: ^origin} = queue <- state.workspace.agent_ui.queue,
+         %QueuedInputSummary{} = row <- QueueSurface.first_waiting(queue) do
+      {:ok, row_action(state, queue, :queue_send_now, row)}
+    else
+      _nothing_waits -> :none
+    end
+  end
+
   @doc "Removes only the row whose revision was selected at the start of the key sequence."
   @spec remove_displayed(State.t(), QueuedInputSummary.identity() | nil) :: State.t()
   def remove_displayed(state, nil), do: state
@@ -186,6 +204,15 @@ defmodule MingaEditor.Agent.QueueWorkflow do
       focused |> install(selected) |> focus_queue(origin)
     else
       _stale -> state
+    end
+  end
+
+  # A row's own icon buttons act on the row they were drawn on, whether or not the queue has focus.
+  defp apply_click(state, queue, action, {_, _} = identity, nil)
+       when action in [:send_now, :remove, :edit] do
+    case QueueSurface.pending_row(queue, identity) do
+      %QueuedInputSummary{} = row -> click_row(state, queue, action, row, nil)
+      nil -> state
     end
   end
 
@@ -238,6 +265,9 @@ defmodule MingaEditor.Agent.QueueWorkflow do
 
   defp click_row(state, queue, :edit, row, nil), do: row_action(state, queue, :queue_edit, row)
 
+  defp click_row(state, queue, :send_now, row, nil),
+    do: row_action(state, queue, :queue_send_now, row)
+
   defp click_row(state, queue, action, row, source)
        when action in [:paste_after, :paste_before] do
     case Enum.find(queue.contents.removed, &(&1.identity == source)) do
@@ -272,6 +302,14 @@ defmodule MingaEditor.Agent.QueueWorkflow do
           State.t()
   defp row_action(state, %{origin: origin}, :queue_remove, %QueuedInputSummary{identity: identity}),
        do: change(state, origin, {:withdraw_queued_input, identity})
+
+  defp row_action(
+         state,
+         %{origin: origin},
+         :queue_send_now,
+         %QueuedInputSummary{identity: identity, kind: :follow_up}
+       ),
+       do: change(state, origin, {:send_queued_input_now, identity})
 
   defp row_action(state, surface, :queue_paste_after, row), do: paste(state, surface, :after, row)
 
@@ -455,6 +493,9 @@ defmodule MingaEditor.Agent.QueueWorkflow do
     end
   end
 
+  defp apply_result(state, %{operation: {:send_queued_input_now, _}}, :completed, :placed),
+    do: NoticeWorkflow.publish(state, "Sent now. Minga reads it after its current step.")
+
   defp apply_result(state, %{operation: {:place_queued_input, _, _}}, :completed, :placed),
     do: NoticeWorkflow.publish(state, "Put the message back in the queue.")
 
@@ -511,6 +552,9 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   defp call(session, record, :local, {:withdraw_queued_input, identity}),
     do: Session.change_queued_input(session, record, identity, :remove)
 
+  defp call(session, record, :local, {:send_queued_input_now, identity}),
+    do: Session.send_queued_input_now(session, record, identity)
+
   defp call(session, record, :local, {:place_queued_input, identity, placement}),
     do: Session.place_queued_input(session, record, identity, placement)
 
@@ -524,6 +568,7 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   defp refusal(:stale_target), do: "The conversation changed. No queue action was taken."
   defp refusal(:already_consumed), do: "That message already left the queue."
   defp refusal(:not_removed), do: "That message is already back in the queue."
+  defp refusal(:turn_not_active), do: "Minga is not working, so the message stays queued."
   defp refusal(:queued_input_not_found), do: "That queued message no longer exists."
 
   defp refusal(:stale_queue_revision),

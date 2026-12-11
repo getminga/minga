@@ -13,6 +13,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.PendingQuestion
+  alias MingaEditor.Agent.ModelChoices
+  alias MingaEditor.Agent.QueueSurface
   alias MingaEditor.Agent.RetainedOutputTarget
   alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
   alias MingaEditor.Agent.StartFailure
@@ -134,6 +136,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       draft_note: draft_note(lifecycle, visible_rows, ctx.intent.frame.editing_model),
       status: status,
       model_name: model_name(agent_ui, status),
+      model_pill: model_pill(model_name(agent_ui, status), agent_ui, panel),
       thinking_level: panel.thinking_level,
       thinking_options:
         Enum.map(panel.thinking_options, &{&1, ThinkingLevelSource.display_name(&1)}),
@@ -484,6 +487,21 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp model_name(ui, _status), do: UIState.model_label(ui)
 
+  # The pill reads the model in use and the level it runs at; a model with no thinking levels shows its name alone.
+  # Without a resolved model it shows the label the chat has ("Starting…", an extension's model).
+  @spec model_pill(String.t(), UIState.t(), Panel.t()) :: String.t()
+  defp model_pill(label, ui, panel) do
+    level = if panel.thinking_options == [], do: nil, else: panel.thinking_level
+
+    name =
+      case UIState.model_selection(ui) do
+        %MingaAgent.ModelSelection{route: route} -> route.display_name
+        nil -> label |> String.split(":", parts: 2) |> List.last()
+      end
+
+    ModelChoices.pill_label(name, level)
+  end
+
   # A model or thinking change made during a turn waits for the next model request, so the header
   # keeps showing what is in use and says what comes next.
   @spec pending_model_change(UIState.t()) :: String.t() | nil
@@ -558,6 +576,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
         ctx.intent.frame.backend != :gtk and
           MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
       busy: busy?(ctx.intent.frame.shell_state),
+      sends_queued: sends_queued?(ctx),
       enter_sends: ctx.intent.frame.chat_enter_sends,
       ctrl_enter: ctx.intent.frame.ctrl_enter,
       working: stoppable?,
@@ -570,6 +589,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec busy?(term()) :: boolean()
   defp busy?(shell_state),
     do: MingaAgent.RuntimeState.busy?(TraditionalState.agent(shell_state).runtime)
+
+  # A second ↩ on an empty draft sends the first queued message now (QueueWorkflow.send_first_now/1).
+  @spec sends_queued?(Context.t()) :: boolean()
+  defp sends_queued?(ctx) do
+    ctx.prompt.projection.lines |> Enum.join() |> String.trim() == "" and
+      QueueSurface.first_waiting(ctx.workspace.agent_ui.queue) != nil
+  end
 
   @spec composer_focus(atom(), atom()) :: AgentScope.composer_focus()
   defp composer_focus(:cua, _mode), do: :cua

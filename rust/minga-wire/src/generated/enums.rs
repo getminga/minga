@@ -951,6 +951,7 @@ pub enum AgentQueueAction {
     Edit,
     Close,
     Composer,
+    SendNow,
     #[default]
     Unknown,
 }
@@ -966,6 +967,7 @@ impl AgentQueueAction {
             4 => Some(AgentQueueAction::Edit),
             5 => Some(AgentQueueAction::Close),
             6 => Some(AgentQueueAction::Composer),
+            7 => Some(AgentQueueAction::SendNow),
             255 => Some(AgentQueueAction::Unknown),
             _ => None,
         }
@@ -981,6 +983,7 @@ impl AgentQueueAction {
             AgentQueueAction::Edit => 4,
             AgentQueueAction::Close => 5,
             AgentQueueAction::Composer => 6,
+            AgentQueueAction::SendNow => 7,
             AgentQueueAction::Unknown => 255,
         }
     }

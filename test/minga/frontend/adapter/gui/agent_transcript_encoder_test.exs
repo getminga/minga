@@ -232,6 +232,10 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
       assert <<0x01, 2::32, "hi">> =
                Codec.encode_message_body({:user, "hi", [%{name: "ignored"}]})
 
+      # A message sent now has its own kind, so it is drawn inside the reply that read it.
+      assert <<0x10, 3::32, "now">> =
+               Codec.encode_message_body({:user, "now", [%{name: "ignored"}], :sent_now})
+
       assert <<0x02, 5::32, "hello">> = Codec.encode_message_body({:assistant, "hello"})
 
       assert <<0x03, 1, 8::32, "thinking">> =

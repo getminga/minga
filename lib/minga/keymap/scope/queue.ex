@@ -19,6 +19,7 @@ defmodule Minga.Keymap.Scope.Queue do
     |> Bindings.bind(~k(k), :queue_previous, "Previous message")
     |> bind_arrows(@arrows_down, :queue_next, "Next message")
     |> bind_arrows(@arrows_up, :queue_previous, "Previous message")
+    |> Bindings.bind(~k(s), :queue_send_now, "Send message now")
     |> Bindings.bind(~k(d d), :queue_remove, "Remove message")
     |> Bindings.bind(~k(p), :queue_paste_after, "Put back after")
     |> Bindings.bind(~k(P), :queue_paste_before, "Put back before")
@@ -45,6 +46,7 @@ defmodule Minga.Keymap.Scope.Queue do
       {"Queue",
        [
          {"j / k", "Move"},
+         {"s", "Send message now"},
          {"dd", "Remove message"},
          {"p / P", "Put back after / before"},
          {"↩", "Edit message"},

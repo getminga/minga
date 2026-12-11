@@ -9,6 +9,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
 
   @close_hint {"q", "close", :close}
+  @send_now_hint {"s", "send now", :send_now}
 
   @spec build(Context.t(), boolean()) :: Queue.t()
   def build(%Context{workspace: %{agent_ui: %{queue: queue}}} = ctx, true) do
@@ -58,9 +59,9 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
       | summary: summary(length(contents.pending), stopped),
         removed_note: removed_note(contents.removed),
         selected_id: selected,
-        hints: row_hints(model.focused?, queue),
-        pending: Enum.with_index(contents.pending, &row(&1, &2 + 1)),
-        removed: Enum.with_index(contents.removed, &row(&1, &2 + 1))
+        hints: row_hints(model.focused?, queue, stopped),
+        pending: Enum.with_index(contents.pending, &row(&1, &2 + 1, send_now?(&1, stopped))),
+        removed: Enum.with_index(contents.removed, &row(&1, &2 + 1, false))
     }
   end
 
@@ -80,11 +81,14 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
   defp removed_note(_removed), do: "Removed, not sent. Up to eight, until you close Minga."
 
   # Put back is offered only when the newest removal can go beside the selection.
-  @spec row_hints(boolean(), QueueSurface.t()) :: [Queue.hint()]
-  defp row_hints(false, _queue), do: []
+  @spec row_hints(boolean(), QueueSurface.t(), boolean()) :: [Queue.hint()]
+  defp row_hints(false, _queue, _stopped), do: []
 
-  defp row_hints(true, queue) do
-    case {QueueSurface.selected(queue), QueueSurface.restorable(queue)} do
+  defp row_hints(true, queue, stopped) do
+    selected = QueueSurface.selected(queue)
+    send_now = if send_now?(selected, stopped), do: [@send_now_hint], else: []
+
+    case {selected, QueueSurface.restorable(queue)} do
       {nil, nil} ->
         [@close_hint]
 
@@ -92,30 +96,54 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
         [{"p", "put back", :paste_after}, @close_hint]
 
       {%QueuedInputSummary{}, nil} ->
-        [{"dd", "remove", :remove}, {"↩", "edit", :edit}, @close_hint]
+        send_now ++ [{"dd", "remove", :remove}, {"↩", "edit", :edit}, @close_hint]
 
       {%QueuedInputSummary{}, %QueuedInputSummary{}} ->
-        [
-          {"dd", "remove", :remove},
-          {"p", "put back after", :paste_after},
-          {"P", "put back before", :paste_before},
-          {"↩", "edit", :edit},
-          @close_hint
-        ]
+        send_now ++
+          [
+            {"dd", "remove", :remove},
+            {"p", "put back after", :paste_after},
+            {"P", "put back before", :paste_before},
+            {"↩", "edit", :edit},
+            @close_hint
+          ]
     end
   end
 
-  @spec row(QueuedInputSummary.t(), pos_integer()) :: Queue.row()
-  defp row(%QueuedInputSummary{identity: {id, revision}} = entry, index) do
-    preview = entry.preview |> String.replace(~r/[\x00-\x1f\x7f-\x9f]/u, " ") |> String.trim()
+  # Send now is offered while Minga works on a message that waits for the turn to end; a steering message is already
+  # sent now, and with the turn stopped nothing would read it.
+  @spec send_now?(QueuedInputSummary.t() | nil, boolean()) :: boolean()
+  defp send_now?(%QueuedInputSummary{kind: :follow_up}, false), do: true
+  defp send_now?(_row, _stopped), do: false
 
+  @spec row(QueuedInputSummary.t(), pos_integer(), boolean()) :: Queue.row()
+  defp row(%QueuedInputSummary{identity: {id, revision}} = entry, index, send_now?) do
     %{
       id: id,
       revision: revision,
       kind: entry.kind,
       label: Integer.to_string(index),
-      preview: if(preview == "", do: "Attachment-only input", else: preview),
-      attachment_count: entry.attachment_count
+      preview: preview(entry.preview),
+      more_lines: entry.more_lines,
+      attachments: Enum.take(entry.attachments, 32),
+      attachment_count: entry.attachment_count,
+      send_now?: send_now?
     }
+  end
+
+  # Line breaks and indentation stay, so code reads as it was typed; a tab is four spaces, other control
+  # characters are spaces, and each line loses the trailing spaces that draw nothing.
+  @spec preview(String.t()) :: String.t()
+  defp preview(text) do
+    preview =
+      text
+      |> String.replace("\t", "    ")
+      |> String.replace(~r/[\x00-\x09\x0b-\x1f\x7f-\x9f]/u, " ")
+      |> String.split("\n")
+      |> Enum.map_join("\n", &String.trim_trailing/1)
+      |> String.trim_trailing()
+      |> String.trim_leading("\n")
+
+    if String.trim(preview) == "", do: "Attachment-only input", else: preview
   end
 end

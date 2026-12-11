@@ -602,7 +602,7 @@ defmodule MingaEditor.Commands.Agent do
   defp composer_send_outcome(_send, :ok), do: {{:sent, nil}, nil}
 
   defp composer_send_outcome(_send, {:queued, :steering}),
-    do: {{:sent, "⏳ Queued (steer). Ctrl-C to cancel."}, nil}
+    do: {{:sent, "⏳ Sent now: Minga reads it after this step. Ctrl-C to cancel."}, nil}
 
   defp composer_send_outcome(_send, {:queued, :follow_up}),
     do: {{:sent, "⏳ Queued (follow-up). Ctrl-C to cancel."}, nil}
@@ -1405,13 +1405,24 @@ defmodule MingaEditor.Commands.Agent do
     do: restore.(state, steering ++ follow_up)
 
   @doc """
-  The composer's Enter, as in Claude Code: while Minga works the draft queues for after the current turn; otherwise it is sent the way `submit_prompt/1` sends it, which also continues a stopped turn and runs a failed start's remedy.
+  The composer's Enter, as in Claude Code: while Minga works the draft queues for after the current turn, and on an empty composer Enter sends the first queued message now; otherwise it is sent the way `submit_prompt/1` sends it, which also continues a stopped turn and runs a failed start's remedy.
   """
   @spec scope_send_or_queue(state()) :: state()
   def scope_send_or_queue(state) do
     if working?(state),
-      do: scope_queue_follow_up(state),
+      do: queue_or_send_queued(state),
       else: submit_prompt(state)
+  end
+
+  # While Minga works, ↩ queues the draft; a second ↩, on the emptied composer, sends the first queued message now.
+  @spec queue_or_send_queued(state()) :: state()
+  defp queue_or_send_queued(state) do
+    with "" <- String.trim(pressed_text(state)),
+         {:ok, state} <- MingaEditor.Agent.QueueWorkflow.send_first_now(state) do
+      state
+    else
+      _draft_or_nothing_waiting -> scope_queue_follow_up(state)
+    end
   end
 
   @doc "Queues the current input as a follow-up; submits normally when agent is idle."
@@ -2135,14 +2146,15 @@ defmodule MingaEditor.Commands.Agent do
 
   CUA mode has a single trie for all agent states (no normal/insert
   distinction). This command provides the natural Enter behavior:
-  first Enter focuses the input field, subsequent Enter submits.
+  first Enter focuses the input field, subsequent Enter sends, or queues
+  while Minga works, as `scope_send_or_queue/1` does.
   """
   @spec scope_focus_or_submit(state()) :: state()
   def scope_focus_or_submit(state) do
     panel = state.workspace.agent_ui.panel
 
     if panel.input_focused do
-      submit_prompt(state)
+      scope_send_or_queue(state)
     else
       scope_focus_input(state)
     end

@@ -5,7 +5,7 @@ import Testing
 import ViewInspector
 
 extension AgentPromptPresentationTests {
-    @Test("The four composer controls keep their identities and enablement across prompt modes",
+    @Test("Send and Stop are icon buttons whose actions and enablement hold across prompt modes",
           arguments: [EditorMode.insert, .normal, .visual, .operatorPending, .replace])
     func completeControls(mode: EditorMode) throws {
         let target = AgentStopTarget(sessionID: "displayed-session", requestID: "displayed-request")
@@ -17,20 +17,23 @@ extension AgentPromptPresentationTests {
         let queue = AgentQueueTarget(turn: target, sequence: 43)
         state.update(visible: true, status: .idle, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: state.promptLineCount, promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol, promptMode: mode, promptVisibleRows: 2, promptCompletion: nil, promptPresentation: 42)
         let idle = try control.inspect().findAll(ViewType.Button.self)
-        #expect(try idle.map { try $0.accessibilityLabel().string() } == ["Send", "Steer", "Queue Next", "Stop"])
-        #expect(try idle.map { try $0.isDisabled() } == [false, true, true, true])
+        #expect(try idle.map { try $0.accessibilityLabel().string() } == ["Send"])
+        #expect(try idle[0].help().string() == "Send (↩)")
+        #expect(try !idle[0].isDisabled())
         try idle[0].tap()
         #expect(actions == [.submit])
         state.update(visible: true, status: .thinking, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: state.promptLineCount, promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol, promptMode: mode, promptVisibleRows: 2, promptCompletion: nil, stopTarget: target, promptPresentation: 42, queueTarget: queue)
+        // While Minga works, Send queues the draft for after the turn and Stop stops it.
         let active = try control.inspect().findAll(ViewType.Button.self)
-        #expect(try active.map { try $0.isDisabled() } == [true, false, false, false])
+        #expect(try active.map { try $0.accessibilityLabel().string() } == ["Send", "Stop"])
+        #expect(try active.map { try $0.help().string() } == ["Queue for after this turn (↩); send now (⌃↩)", "Stop (⌘.)"])
+        #expect(try active.map { try $0.isDisabled() } == [false, false])
+        try active[0].tap()
         try active[1].tap()
-        try active[2].tap()
-        try active[3].tap()
-        #expect(actions == [.submit, .queue(followUp: false, target: queue), .queue(followUp: true, target: queue), .abort(target)])
+        #expect(actions == [.submit, .queue(followUp: true, target: queue), .abort(target)])
         state.prompt = ""
         let empty = try control.inspect().findAll(ViewType.Button.self)
-        #expect(try empty.map { try $0.isDisabled() } == [true, true, true, false])
+        #expect(try empty.map { try $0.isDisabled() } == [true, false])
         publishStopTarget(nil, to: state, status: .idle)
         #expect(try control.inspect().findAll(ViewType.Button.self).allSatisfy { try $0.isDisabled() })
     }
@@ -85,7 +88,7 @@ extension AgentPromptPresentationTests {
         var actions: [AgentPromptView.Action] = []
         let control = AgentPromptActionButtons(state: state, sendAction: { actions.append($0) })
             .environment(\.themeColors, ThemeColors())
-        let button = try control.inspect().findAll(ViewType.Button.self)[3]
+        let button = try control.inspect().findAll(ViewType.Button.self)[1]
         #expect(!button.isDisabled())
         #expect(try button.accessibilityLabel().string() == "Stop")
         try button.tap()
@@ -95,8 +98,8 @@ extension AgentPromptPresentationTests {
         #expect(state.promptCursorLine == 1 && state.promptCursorCol == 4)
         #expect(state.hasActiveTurn)
         state.prompt = ""
-        #expect(try !control.inspect().findAll(ViewType.Button.self)[3].isDisabled())
-        try control.inspect().findAll(ViewType.Button.self)[3].tap()
+        #expect(try !control.inspect().findAll(ViewType.Button.self)[1].isDisabled())
+        try control.inspect().findAll(ViewType.Button.self)[1].tap()
         #expect(actions == [.abort(target), .abort(target)])
     }
 

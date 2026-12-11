@@ -209,8 +209,8 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       {[newline], []}
     else
       submit =
-        {"Draft", "↩", "Submit draft", "↩", "Sends now or steers an active turn", false,
-         {:composer, :submit}}
+        {"Draft", "↩", "Submit draft", "↩",
+         "Sends now; while Minga works, it reads it after this step", false, {:composer, :submit}}
 
       {[submit], [newline]}
     end

@@ -4,7 +4,7 @@
 
 // Protocol version.
 
-pub const PROTOCOL_VERSION: u16 = 108;
+pub const PROTOCOL_VERSION: u16 = 109;
 
 // Input
 
