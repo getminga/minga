@@ -405,11 +405,6 @@ defmodule Minga.Config.LoaderTest do
     extension #{inspect(after_module)}
     """)
 
-    on_exit(fn ->
-      :code.delete(Minga.Extension.Plugin.ProjectConfigExt)
-      :code.purge(Minga.Extension.Plugin.ProjectConfigExt)
-    end)
-
     name = :"loader_project_after_ext_#{System.unique_integer([:positive])}"
 
     {:ok, pid} =
