@@ -341,6 +341,8 @@ fn chat_section_values(section: &AgentChatSection) -> (u8, ChatSectionPayload) {
         ),
         AgentChatSection::ConversationTitle(_) => (0x12, ChatSectionPayload::Other),
         AgentChatSection::ContextUsage(_) => (0x13, ChatSectionPayload::Other),
+        #[allow(unreachable_patterns)]
+        _ => (section.id(), ChatSectionPayload::Other),
     }
 }
 
@@ -432,6 +434,8 @@ fn transcript_entry(message: &TranscriptMessage) -> TranscriptEntry {
             label_empty: source.label.is_empty(),
             retained_output_offer: source.retained_output_offer,
         },
+        #[allow(unreachable_patterns)]
+        _ => TranscriptPayload::Other,
     };
     TranscriptEntry {
         id: message.id,

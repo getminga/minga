@@ -135,6 +135,8 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
                 detail: utf8_or_empty(&usage.detail),
             });
         }
+        #[allow(unreachable_patterns)]
+        _ => {}
     }
 }
 
@@ -158,6 +160,8 @@ fn completion_of(list: &CompletionList) -> CompletionList {
     }
 }
 
+// Preserve any fields added to `CompletionCandidate` in `minga-wire` before this crate handles them explicitly.
+#[allow(clippy::needless_update)]
 fn candidates_of(candidates: &[CompletionCandidate]) -> Vec<CompletionCandidate> {
     let mut checked = Vec::with_capacity(candidates.len());
     let mut index = 0;
@@ -168,6 +172,7 @@ fn candidates_of(candidates: &[CompletionCandidate]) -> Vec<CompletionCandidate>
             detail: utf8_or_empty(&candidate.detail),
             id: utf8_or_empty(&candidate.id),
             tag: utf8_or_empty(&candidate.tag),
+            ..candidate.clone()
         });
         index += 1;
     }
