@@ -3,13 +3,12 @@
 use std::sync::Arc;
 
 use minga_reference::generate_conversation::{
-    append, chat_command, full_replace, question, transcript_command, user, visible_header,
+    append, chat_command, full_replace, question, section, transcript_command, user, visible_header,
 };
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::hand::agent_conversation::{MessageBody, StyledLine, StyledRun, TranscriptMessage};
 use minga_wire::hand::gui_agent_chat::{
-    AgentChatSection, ChatPrompt, CompletionCandidate, CompletionList, CompletionTrigger,
-    PromptCompletion,
+    AgentChatSection, ChatPrompt, CompletionTrigger, PromptCompletion,
 };
 
 use super::{applied, apply, delta, keyframe, rejected};
@@ -239,19 +238,19 @@ fn a_required_chat_string_that_is_not_utf8_refuses_the_frame() {
 #[test]
 fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
     let mut model = model_with_transcript();
-    let completion = CompletionList {
-        kind: CompletionTrigger::Slash,
-        selected: 0,
-        anchor_line: 0,
-        anchor_col: 0,
-        candidates: vec![CompletionCandidate {
-            name: b"/hel\xFFp".to_vec(),
-            detail: b"show help".to_vec(),
-            id: b"help".to_vec(),
-            tag: Vec::new(),
-        }],
-        note: b"\xFE".to_vec(),
+    let AgentChatSection::Completion(PromptCompletion::Visible(mut completion)) = section(0x07, 1)
+    else {
+        panic!("section(0x07, 1) is not a visible completion");
     };
+    completion.kind = CompletionTrigger::Slash;
+    completion.selected = 0;
+    completion.anchor_line = 0;
+    completion.anchor_col = 0;
+    completion.candidates[0].name = b"/hel\xFFp".to_vec();
+    completion.candidates[0].detail = b"show help".to_vec();
+    completion.candidates[0].id = b"help".to_vec();
+    completion.candidates[0].tag = Vec::new();
+    completion.note = b"\xFE".to_vec();
     applied(apply(
         &mut model,
         &delta(

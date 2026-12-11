@@ -66,6 +66,8 @@ pub fn message_text_is_utf8(message: &TranscriptMessage) -> bool {
         MessageBody::StyledToolCallWithSource { source, call } => {
             source_is_utf8(source) && styled_tool_call_is_utf8(call)
         }
+        #[allow(unreachable_patterns)]
+        _ => true,
     }
 }
 
