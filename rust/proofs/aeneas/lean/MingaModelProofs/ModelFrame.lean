@@ -105,6 +105,32 @@ theorem model.Committed.last_applied_frame_seq.spec (c : model.Committed) :
   unfold model.Committed.last_applied_frame_seq
   cases c.identity <;> simp
 
+/-- The model `apply` leaves for a decision: the published one, or the one it was given. -/
+def model.Model.after (m : model.Model) : frame.Decision → model.Model
+  | .Publish next => { committed := next }
+  | _ => m
+
+/-- **`apply` without its extra check.** `Model::apply` is `apply_checked` with a check that accepts every frame. So once `validate` has returned a decision, `apply` returns the status of that decision and publishes exactly when the decision is to publish. -/
+theorem model.Model.apply.of_validate (m : model.Model) (f : frame.Frame) (n : U32) (d : frame.Decision)
+    (s : Option frame.Status) (hn : model.Committed.last_applied_frame_seq m.committed = ok n)
+    (hv : frame.validate m.committed f = ok d) (hs : frame.status f n d = ok s) :
+    model.Model.apply m f = ok (s, m.after d) := by
+  unfold model.Model.apply model.Model.apply_checked
+  rw [hn, bind_ok, hv, bind_ok]
+  cases d <;>
+    simp [hs, model.Model.publish, model.Model.after,
+      model.Model.apply.closure.Insts.CoreOpsFunctionFnOncePairShared3CommittedShared4FrameResultTupleFrameRejectionReason.call_once]
+
+/-- When `apply` returns, `validate` returned a decision. -/
+theorem model.Model.apply.validated (m : model.Model) (f : frame.Frame) (r : Option frame.Status × model.Model)
+    (h : model.Model.apply m f = ok r) : ∃ d, frame.validate m.committed f = ok d := by
+  obtain ⟨n, hn⟩ := model.Committed.last_applied_frame_seq.spec m.committed
+  unfold model.Model.apply model.Model.apply_checked at h
+  obtain ⟨x, hx, -⟩ := bind_eq_ok h
+  rw [hn, bind_ok] at hx
+  obtain ⟨d, hv, -⟩ := bind_eq_ok hx
+  exact ⟨d, hv⟩
+
 /-- **`apply` in terms of `validate`.** Whenever `apply` returns, `validate` returned a decision; the status is `frame_applied` exactly when that decision was to publish; and the model `apply` leaves is the published one in that case and the one it was given in every other. -/
 theorem model.Model.apply.spec (m m' : model.Model) (f : frame.Frame) (s : Option frame.Status)
     (h : model.Model.apply m f = ok (s, m')) :
@@ -112,14 +138,13 @@ theorem model.Model.apply.spec (m m' : model.Model) (f : frame.Frame) (s : Optio
       ((∃ applied, s = some (.Applied applied)) ↔ ∃ next, d = .Publish next) ∧
       (∀ next, d = .Publish next → m' = { committed := next }) ∧
       ((∀ next, d ≠ .Publish next) → m' = m) := by
-  unfold model.Model.apply at h
   obtain ⟨n, hn⟩ := model.Committed.last_applied_frame_seq.spec m.committed
-  rw [hn, bind_ok] at h
-  obtain ⟨d, hv, h⟩ := bind_eq_ok h
+  obtain ⟨d, hv⟩ := model.Model.apply.validated m f _ h
   obtain ⟨s0, hs0, happlied, -, -⟩ := frame.status.spec f n d
-  rw [hs0, bind_ok] at h
-  refine ⟨d, hv, ?_⟩
-  cases d <;> simp_all [model.Model.publish]
+  rw [model.Model.apply.of_validate m f n d s0 hn hv hs0, Result.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl⟩ := h
+  refine ⟨d, hv, happlied, ?_⟩
+  cases d <;> simp [model.Model.after]
 
 /-- **A frame that is not applied changes nothing.** Whenever `apply` returns a status other than `frame_applied` (no status, a rejection or a reference miss), the model it returns is equal to the one it was given. This covers a frame that fails any check of `validate`, in `admit`, in staging or in `finish`. -/
 theorem model.Model.apply.unchanged_unless_applied (m m' : model.Model) (f : frame.Frame)
@@ -144,11 +169,10 @@ theorem model.Model.apply.applied_only_when_published (m m' : model.Model) (f : 
   have hadm : f.Admissible m.committed.identity := by
     by_contra hn
     rcases frame.validate.refused m.committed f _ hn hv with hd' | ⟨_, hd'⟩ <;> cases hd'
-  unfold model.Model.apply at h
   obtain ⟨n, hn⟩ := model.Committed.last_applied_frame_seq.spec m.committed
   obtain ⟨s0, hs0, -, -, hnames⟩ := frame.status.spec f n (.Publish next)
-  rw [hn, bind_ok, hv, bind_ok, hs0, bind_ok] at h
-  have hs : s0 = some (.Applied applied) := by simp_all [model.Model.publish]
+  rw [model.Model.apply.of_validate m f n _ s0 hn hv hs0, Result.ok.injEq, Prod.mk.injEq] at h
+  have hs : s0 = some (.Applied applied) := h.1
   exact ⟨(hnames applied hs).1, (hnames applied hs).2, hadm⟩
 
 /-- **A frame the admission rule refuses is never applied.** Whenever `apply` returns for a frame that is not admissible, the model it returns is the one it was given and the status is not `frame_applied`. -/
@@ -171,8 +195,8 @@ theorem model.Model.apply.older_generation (m : model.Model) (f : frame.Frame)
   have hv := frame.validate.older_generation m.committed f identity hid h
   obtain ⟨n, hn⟩ := model.Committed.last_applied_frame_seq.spec m.committed
   obtain ⟨s, hs, -, hnone, -⟩ := frame.status.spec f n .Drop
-  unfold model.Model.apply
-  rw [hn, bind_ok, hv, bind_ok, hs, bind_ok, hnone rfl]
+  rw [model.Model.apply.of_validate m f n _ s hn hv hs, hnone rfl]
+  rfl
 
 /-- **A repeated `frame_seq` is never applied.** Whenever `apply` returns for a frame whose `frame_seq` is not above the committed one, it returns the model it was given and a status other than `frame_applied`. -/
 theorem model.Model.apply.repeated_frame_seq (m m' : model.Model) (f : frame.Frame) (s : Option frame.Status)
@@ -291,23 +315,22 @@ theorem model.Model.apply.keyframe_ignores_windows (m1 m2 m1' m2' : model.Model)
   have hd := frame.validate.keyframe_ignores_windows m1.committed m2.committed f d1 d2 hkey hid hth hf hc hv1 hv2
   subst hd
   constructor
-  · unfold model.Model.apply at h1 h2
-    obtain ⟨n, hn⟩ := model.Committed.last_applied_frame_seq.spec m2.committed
+  · obtain ⟨n, hn⟩ := model.Committed.last_applied_frame_seq.spec m2.committed
     have hn1 : model.Committed.last_applied_frame_seq m1.committed = ok n := by
       unfold model.Committed.last_applied_frame_seq at hn ⊢
       rw [hid]
       exact hn
     obtain ⟨s0, hs0, -⟩ := frame.status.spec f n d1
-    rw [hn1, bind_ok, hv1, bind_ok, hs0, bind_ok] at h1
-    rw [hn, bind_ok, hv2, bind_ok, hs0, bind_ok] at h2
-    cases d1 <;> simp_all [model.Model.publish]
+    rw [model.Model.apply.of_validate m1 f n d1 s0 hn1 hv1 hs0, Result.ok.injEq, Prod.mk.injEq] at h1
+    rw [model.Model.apply.of_validate m2 f n d1 s0 hn hv2 hs0, Result.ok.injEq, Prod.mk.injEq] at h2
+    rw [← h1.1, ← h2.1]
   · intro happlied
     obtain ⟨next, rfl⟩ := ha1.mp happlied
     rw [hp1 next rfl, hp2 next rfl]
 
 /-! ## The functions here that return a value on every input
 
-`FrameEnd::ending`, `missing_reference`, `Model::publish` and the two `to_wire` functions `status` calls return a value on every input; `frame.status.spec` and `model.Committed.last_applied_frame_seq.spec` above say the same of those two. `Candidate::new`, `Candidate::starting`, `Candidate::build`, `Candidate::stage_all`, `validate` and `Model::apply` have no such theorem: each calls a function that has no model. -/
+`FrameEnd::ending`, `missing_reference`, `Model::publish` and the two `to_wire` functions `status` calls return a value on every input; `frame.status.spec` and `model.Committed.last_applied_frame_seq.spec` above say the same of those two. `Candidate::new`, `Candidate::starting`, `Candidate::build`, `Candidate::stage_all`, `validate`, `Model::apply_checked` and `Model::apply` have no such theorem: each calls a function that has no model. -/
 
 open MingaProofs in
 prove_total minga_model.minga_wire
@@ -317,5 +340,8 @@ open MingaProofs in
 prove_total minga_model.frame "missing_reference"
 open MingaProofs in
 prove_total minga_model.model "publish"
+-- The check `apply` hands to `apply_checked`, which accepts every frame.
+open MingaProofs in
+prove_total minga_model.model "call_once"
 
 end minga_model
