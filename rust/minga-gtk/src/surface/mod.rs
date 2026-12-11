@@ -262,8 +262,8 @@ impl SurfaceKind {
             | K::QuickfixDrawer
             | K::OutputDrawer
             | K::TasksDrawer
-            | K::WhichKey
             | K::Minibuffer => over(A::Fill, A::End),
+            K::WhichKey => over(A::Fill, A::Fill),
             K::Notifications => over(A::End, A::Start),
             K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion | K::ActMenu => {
                 over(A::Center, A::Start)
