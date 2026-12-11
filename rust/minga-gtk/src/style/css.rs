@@ -47,6 +47,8 @@ pub fn rules() -> String {
     css.push_str(&popovers());
     css.push_str(&window_frame());
     css.push_str(&shell());
+    css.push_str(&which_key());
+    css.push_str(&minibuffer());
     css
 }
 
@@ -302,6 +304,128 @@ minga-editor:focus:focus-visible {{ outline: none; }}
   border: 1px solid alpha(@minga_border, 0.5);
   color: @minga_text;
 }}
+"
+    )
+}
+
+fn which_key() -> String {
+    let pitch = metrics::ROW_PITCH;
+    let (xs, md, lg) = (spacing::XS, spacing::MD, spacing::LG);
+    let (radius_sm, radius_lg) = (radius::SM, radius::LG);
+    format!(
+        "
+.minga-which-key {{
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  border: 1px solid @minga_border;
+  border-radius: {radius_lg}px;
+  padding: {md}px {lg}px;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}}
+.minga-which-key.minga-wk-open {{ opacity: 1; }}
+.minga-which-key.minga-wk-instant {{ transition: none; }}
+.minga-which-key:backdrop {{
+  background-color: @minga_surface;
+  border-color: alpha(@minga_border, 0.5);
+}}
+.minga-wk-header {{ min-height: {pitch}px; margin-bottom: {xs}px; padding: 0 {xs}px; }}
+.minga-wk-crumb {{
+  padding: 0 {xs}px;
+  min-height: {pitch}px;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+}}
+.minga-wk-crumb:hover {{ background-color: alpha(@minga_text, 0.08); }}
+.minga-wk-crumb-key {{ color: @minga_focus; }}
+.minga-wk-crumb-key:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-crumb-label {{ font-weight: 600; color: @minga_text; }}
+.minga-wk-crumb-label:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-hint-key {{ color: @minga_focus; }}
+.minga-wk-hint-key:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-group-name {{ font-weight: 600; color: @minga_text_muted; margin: 0 {xs}px {xs}px {xs}px; }}
+.minga-wk-list {{ background-color: transparent; }}
+.minga-wk-list row {{
+  min-height: {pitch}px;
+  padding: 0 {xs}px;
+  border-radius: {radius_sm}px;
+}}
+.minga-wk-list row:hover {{ background-color: alpha(@minga_focus, 0.20); }}
+.minga-wk-list row:hover:backdrop {{ background-color: alpha(@minga_text, 0.08); }}
+.minga-wk-key {{ color: @minga_focus; }}
+.minga-wk-key:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-label {{ color: @minga_text; }}
+.minga-wk-label:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-label-group {{ color: @minga_group; }}
+.minga-wk-label-group:backdrop {{ color: alpha(@minga_group, 0.78); }}
+.minga-wk-platform-key {{ color: @minga_text; font-weight: 700; }}
+.minga-wk-platform-key:backdrop {{ color: @minga_text_muted; }}
+.minga-tone-needs-you {{ color: @minga_needs_you; }}
+.minga-tone-failure {{ color: @minga_failure; }}
+"
+    )
+}
+
+fn minibuffer() -> String {
+    let pitch = metrics::ROW_PITCH;
+    let bar_h = spacing::SECTION;
+    let row_h = spacing::PANEL + spacing::HAIRLINE;
+    let (pixel, hairline, xs, sm, md, lg) = (
+        spacing::PIXEL,
+        spacing::HAIRLINE,
+        spacing::XS,
+        spacing::SM,
+        spacing::MD,
+        spacing::LG,
+    );
+    let radius_sm = radius::SM;
+    format!(
+        "
+.minga-minibuffer {{
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  border-top: 1px solid alpha(@minga_border, 0.45);
+}}
+.minga-minibuffer:backdrop {{
+  background-color: @minga_surface;
+  border-top-color: alpha(@minga_border, 0.25);
+}}
+.minga-mb-bar {{ min-height: {bar_h}px; padding: 0 {lg}px; border-top: 1px solid alpha(@minga_border, 0.35); }}
+.minga-mb-prompt {{ font-weight: 600; color: @minga_focus; }}
+.minga-mb-prompt-text {{ font-weight: 600; color: @minga_text; }}
+.minga-mb-prompt:backdrop, .minga-mb-prompt-text:backdrop {{ color: @minga_text_muted; }}
+minga-minibuffer-input {{ color: @minga_text; min-height: {bar_h}px; }}
+minga-minibuffer-input:backdrop {{ color: @minga_text_muted; }}
+.minga-mb-context {{ color: @minga_text_muted; }}
+.minga-mb-error {{ color: @minga_failure; }}
+.minga-mb-badge {{
+  padding: {hairline}px {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: alpha(@minga_text, 0.10);
+  color: alpha(@minga_text, 0.80);
+}}
+.minga-mb-badge:backdrop {{ color: @minga_text_muted; }}
+.minga-mb-count {{ color: @minga_text_muted; padding: {hairline}px {lg}px; }}
+.minga-mb-candidates {{ background-color: transparent; }}
+.minga-mb-candidates row {{
+  min-height: {row_h}px;
+  margin: 0 {xs}px;
+  padding: 0 {md}px;
+  border-radius: {radius_sm}px;
+}}
+.minga-mb-candidates row:hover {{ background-color: alpha(@minga_text, 0.06); }}
+.minga-mb-candidates row:selected {{ background-color: alpha(@minga_focus, 0.28); color: @minga_text; }}
+.minga-mb-candidates row:selected:backdrop {{ background-color: alpha(@minga_text, 0.12); color: @minga_text_muted; }}
+.minga-mb-desc {{ color: @minga_text_muted; }}
+.minga-mb-annotation {{
+  padding: {pixel}px {xs}px;
+  border-radius: {radius_sm}px;
+  background-color: alpha(@minga_text, 0.06);
+  color: @minga_text_muted;
+}}
+.minga-mb-review {{ padding: {sm}px {lg}px; border-top: 1px solid alpha(@minga_border, 0.35); }}
+.minga-mb-new-task-controls {{ min-height: {row_h}px; padding: 0 {lg}px; }}
+.minga-mb-action {{ min-height: {pitch}px; padding: {hairline}px {md}px; border-radius: {radius_sm}px; }}
 "
     )
 }
