@@ -14,7 +14,6 @@ use gtk::subclass::prelude::*;
 use gtk::{glib, graphene};
 use gtk4 as gtk;
 use minga_model::conversation::{Chat, HeldTranscript};
-use minga_model::design_tokens::SpineState;
 use minga_wire::generated::messages::Rect;
 use minga_wire::outbound::GuiAction;
 
@@ -268,6 +267,11 @@ impl AgentChatFrame {
     }
 }
 
+/// Whether the current turn is active (`AgentStatus.hasActiveTurn`: thinking `1`, tool_executing `2`, approval_waiting `5`).
+pub fn has_active_turn(status: u8) -> bool {
+    matches!(status, 1 | 2 | 5)
+}
+
 /// Native GTK4 Agent Conversation surface (`SurfaceKind::AgentChat`).
 pub struct AgentChatSurface {
     frame: AgentChatFrame,
@@ -435,10 +439,7 @@ impl AgentChatSurface {
             .update(chat.status, title.as_ref(), chat.pane_label);
         self.lifecycle.update(chat.lifecycle.as_ref());
 
-        let turn_active = matches!(
-            SpineState::from_agent_status(chat.status),
-            Some(SpineState::Working)
-        );
+        let turn_active = has_active_turn(chat.status);
         let actions_enabled = chat.lifecycle.is_none();
         self.transcript
             .update(transcript, turn_active, actions_enabled);
@@ -566,5 +567,17 @@ mod tests {
         assert!(!layout.is_split);
         assert_eq!(layout.label, None);
         assert_eq!(layout.body, (0, 0, 980, 600));
+    }
+
+    #[test]
+    fn has_active_turn_includes_thinking_tool_and_approval_waiting() {
+        assert!(!has_active_turn(0)); // idle
+        assert!(has_active_turn(1)); // thinking
+        assert!(has_active_turn(2)); // tool_executing
+        assert!(!has_active_turn(3)); // error
+        assert!(!has_active_turn(4)); // planning
+        assert!(has_active_turn(5)); // approval_waiting
+        assert!(!has_active_turn(6)); // needs_you
+        assert!(!has_active_turn(99)); // unknown
     }
 }

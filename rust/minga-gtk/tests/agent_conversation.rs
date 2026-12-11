@@ -267,7 +267,7 @@ fn conversation_exchange_messages() -> Vec<TranscriptMessage> {
                                     "retry.ex",
                                     0x8CAAEE,
                                     0x04 | 0x08,
-                                    Some("file:///tmp/retry.ex"),
+                                    Some("file:///home/user/retry.ex"),
                                 ),
                                 run(" and link the ", 0, 0, None),
                                 run(
@@ -595,7 +595,7 @@ fn child() {
     assert!(chat_impl.is_open());
     assert!(chat_impl.pane_label().is_shown());
 
-    // Local markdown URL (`file:///tmp/retry.ex`) must NOT generate an anchor, while https does.
+    // Local markdown URL (`file:///home/user/retry.ex`) must NOT generate an anchor, while https does.
     let mut labels = Vec::new();
     collect_descendants::<gtk::Label>(&widget, &mut labels);
     assert!(
