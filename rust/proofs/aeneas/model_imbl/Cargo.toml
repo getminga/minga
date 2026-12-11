@@ -1,0 +1,18 @@
+# Checks that `minga_model::pure::seq::splice` returns the same items on an `imbl::Vector` as on a
+# `Vec`, which is the form the Lean proof is about. See rust/proofs/README.md.
+[package]
+name = "minga_model_imbl"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+minga-model = { path = "../../../minga-model" }
+# The same pin as minga-model, so this is the `imbl` the model runs on.
+imbl = { version = "=7.0.2", default-features = false }
+
+# Not part of any parent workspace.
+[workspace]

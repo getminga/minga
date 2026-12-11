@@ -1,0 +1,41 @@
+# What `rust/proofs/check aeneas` translates from rust/minga-model to Lean, one Charon flag and its pattern per line.
+# `--start-from` names what is translated, with everything it calls. `--opaque` keeps an item's signature and drops its
+# body, so the item becomes an axiom in lean/MingaModelProofs/Model/FunsExternal.lean. `--include` translates the body of
+# an item of another crate, which would otherwise be an axiom. `--exclude` drops an item. rust/proofs/README.md lists
+# what each line leaves out of the proofs.
+
+# The pure rules that are proved, one module each, and the three functions that apply a frame: `Model::apply` calls
+# `frame::validate`, which calls `pure::admission::admit`, `Candidate::new` and `Candidate::build`. The other modules
+# of `pure` (`chat`, `conversation_text`, `refusal`, `transcript`) hold the agent conversation rules, which have no
+# proofs yet, so they are not named here. aeneas/model_modules.py lists them with the reasons, and fails the run for a
+# module of `pure` that is neither named here nor listed there.
+--start-from minga_model::pure::admission
+--start-from minga_model::pure::anchor
+--start-from minga_model::pure::rows
+--start-from minga_model::pure::semantics
+--start-from minga_model::pure::seq
+--start-from minga_model::pure::text
+--start-from minga_model::pure::theme
+--start-from minga_model::model::Model::apply
+--start-from minga_model::model::Model::publish
+--start-from minga_model::frame::status
+
+# Staging one command and checking the finished model work on the `imbl` stores, with closures, iterator adapters and
+# loops that break outwards, none of which Aeneas translates. The agent conversation a frame builds
+# (`conversation::Staged`) is the same. `any_refused` is the one conversation rule `validate` calls directly. The
+# proofs hold whatever these do.
+--opaque minga_model::frame::_::stage
+--opaque minga_model::frame::_::finish
+--opaque minga_model::conversation
+--opaque minga_model::pure::refusal::any_refused
+
+# The three items of minga-wire the translated code calls. Translating their bodies leaves no axiom for them.
+--include minga_wire::generated::enums::_::to_wire
+--include minga_wire::hand::gui_resident_semantics::CURSOR_ELIGIBLE
+--include {impl core::cmp::PartialEq<_> for minga_wire::generated::enums::FrameRejectionReason}
+
+# Formatting impls of the two crates. Nothing translated calls them, and their Lean would be functions with no theorem.
+# The pattern must not reach other crates: archery's `SharedPointerKind` has `Debug` as a supertrait, and Aeneas fails
+# without that impl.
+--exclude {impl core::fmt::Debug for minga_model::_}
+--exclude {impl core::fmt::Debug for minga_wire::_}
