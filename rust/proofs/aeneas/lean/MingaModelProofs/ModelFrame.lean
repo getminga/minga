@@ -1,5 +1,5 @@
 module
-public import MingaModelProofs.ModelLemmas
+public import MingaModelProofs.ModelRefusal
 @[expose] public section
 open Aeneas Aeneas.Std Result
 
@@ -7,7 +7,7 @@ namespace minga_model
 
 /-! # The frame rules of `minga-model`
 
-These theorems are about `Model::apply` (`model.rs`), `frame::validate` and `frame::status` (`frame.rs`) and `pure::admission::admit`. `Candidate::stage` and `Candidate::finish`, the agent conversation's `Staged::new`, `Staged::finish` and `any_refused`, and the `imbl` and `Arc` functions the committed model is cloned with, are axioms with no stated property (`Model/FunsExternal.lean`), so every theorem here holds whatever they return. Where a theorem is about a run that reaches one of them, it is about the runs that return: it starts from `Model.apply m f = ok (status, m')`. A frame from an older generation reaches none of them, and for it the theorem says outright what `apply` returns. -/
+These theorems are about `Model::apply` (`model.rs`), `frame::validate` and `frame::status` (`frame.rs`) and `pure::admission::admit`. `Candidate::stage` and `Candidate::finish`, the agent conversation's `Staged::new`, `Staged::finish` and `refusal_commands`, and the `imbl` and `Arc` functions the committed model is cloned with, are axioms with no stated property (`Model/FunsExternal.lean`), so every theorem here holds whatever they return. Where a theorem is about a run that reaches one of them, it is about the runs that return: it starts from `Model.apply m f = ok (status, m')`. A frame from an older generation reaches none of them, and for it the theorem says outright what `apply` returns; and a frame whose conversation carries a refused value returns without reaching `Candidate`, `stage`, `finish` or `imbl`. -/
 
 /-- What the admission rule asks of a frame against the committed frame's identity (`None` before the first frame): its transaction ended in a `commit_frame` for its own `frame_seq`; it is not from an older generation; its `frame_seq` is above the committed one; and it is a keyframe (`base_frame_seq` 0) or a delta on the committed frame. -/
 def frame.Frame.Admissible (f : frame.Frame) (committed : Option pure.admission.Identity) : Prop :=
@@ -220,6 +220,92 @@ theorem model.Model.apply.wrong_base (m m' : model.Model) (f : frame.Frame) (s :
   | some identity =>
     have := hbase identity hid
     simp [hdelta, this]
+
+/-- **A frame whose conversation carries a value `any_refused` refuses is rejected.** Whenever `any_refused` returns `true` for a frame not from an older generation, `validate` rejects it with `decode_failure` without reaching `Candidate`, `stage` or `finish`. -/
+theorem frame.validate.refused_conversation (committed : model.Committed) (f : frame.Frame)
+    (hnotold : ∀ identity, committed.identity = some identity → identity.generation.val ≤ f.begin.generation.val)
+    (href : pure.refusal.any_refused f.commands = ok true) :
+    frame.validate committed f = ok (.Reject .DecodeFailure) := by
+  obtain ⟨e, a, he, ha, -, -, hold⟩ := pure.admission.admit.decides f committed.identity
+  have hne_drop : a ≠ .Drop := by
+    rintro rfl
+    unfold pure.admission.admit pure.admission.is_older at ha
+    cases hid : committed.identity with
+    | none =>
+      simp only [hid, bind_ok] at ha
+      obtain ⟨r, -, ha⟩ := bind_eq_ok ha
+      cases r <;> simp at ha
+      split_ifs at ha <;> simp at ha
+    | some identity =>
+      have hge := hnotold identity hid
+      have hnotlt : ¬ f.begin.generation < identity.generation := by scalar_tac
+      simp only [hid, hnotlt, decide_false, bind_ok, Bool.false_eq_true, ↓reduceIte] at ha
+      obtain ⟨r, -, ha⟩ := bind_eq_ok ha
+      cases r <;> simp at ha
+      split_ifs at ha <;> simp at ha
+  have hnot : a.isDrop = false := by
+    cases a with
+    | Drop => exact absurd rfl hne_drop
+    | _ => rfl
+  unfold frame.validate
+  rw [he, bind_ok, ha, bind_ok, pure.admission.Admission.ne_drop, bind_ok, hnot]
+  simp only [Bool.not_false, ↓reduceIte, href, bind_ok]
+
+/-- **A frame whose conversation carries a value `any_refused` refuses is never applied.** For every model and every such frame, `apply` returns a status other than `frame_applied` (no status for an older generation, `decode_failure` otherwise) and returns a model equal to the one passed in, with no condition on `apply` returning. -/
+theorem model.Model.apply.refused_conversation (m : model.Model) (f : frame.Frame)
+    (href : pure.refusal.any_refused f.commands = ok true) :
+    ∃ s, model.Model.apply m f = ok (s, m) ∧ frame.NotApplied s ∧
+      ((∀ identity, m.committed.identity = some identity → identity.generation.val ≤ f.begin.generation.val) →
+        ∃ n, model.Committed.last_applied_frame_seq m.committed = ok n ∧
+          frame.status f n (.Reject .DecodeFailure) = ok s) := by
+  by_cases hold : ∃ identity, m.committed.identity = some identity ∧ f.begin.generation.val < identity.generation.val
+  · obtain ⟨identity, hid, hlt⟩ := hold
+    refine ⟨none, model.Model.apply.older_generation m f identity hid hlt, (fun _ h => nomatch h), ?_⟩
+    intro hnotold
+    exact absurd hlt (Nat.not_lt.mpr (hnotold identity hid))
+  · have hnotold : ∀ identity, m.committed.identity = some identity →
+        identity.generation.val ≤ f.begin.generation.val := by
+      intro identity hid
+      by_contra hlt
+      exact hold ⟨identity, hid, Nat.lt_of_not_le hlt⟩
+    have hv := frame.validate.refused_conversation m.committed f hnotold href
+    obtain ⟨n, hn⟩ := model.Committed.last_applied_frame_seq.spec m.committed
+    obtain ⟨s, hs, happlied, -, -⟩ := frame.status.spec f n (.Reject .DecodeFailure)
+    refine ⟨s, ?_, (fun applied ha => ?_), (fun _ => ⟨n, hn, hs⟩)⟩
+    · rw [model.Model.apply.of_validate m f n _ s hn hv hs]
+      rfl
+    · obtain ⟨next, hnext⟩ := happlied.mp ⟨applied, ha⟩
+      cases hnext
+
+/-- **A frame whose extracted conversation commands carry a value `is_refused` refuses is rejected and returns a model equal to the one passed in.** -/
+theorem model.Model.apply.refused_conversation_command (m : model.Model) (f : frame.Frame)
+    (cmds : alloc.vec.Vec pure.refusal.ConversationCommand)
+    (hc : conversation.refusal_commands f.commands = ok cmds)
+    (c : pure.refusal.ConversationCommand) (hmem : c ∈ cmds.val)
+    (href : pure.refusal.is_refused c = ok true) :
+    ∃ s, model.Model.apply m f = ok (s, m) ∧ frame.NotApplied s := by
+  have hany := pure.refusal.any_refused.of_refused_command f.commands cmds hc c hmem href
+  obtain ⟨s, ha, hna, -⟩ := model.Model.apply.refused_conversation m f hany
+  exact ⟨s, ha, hna⟩
+
+/-- **A frame whose conversation carries an approval action with an empty key or unknown decision is rejected and returns a model equal to the one passed in.** -/
+theorem model.Model.apply.refused_approval_action (m : model.Model) (f : frame.Frame)
+    (cmds : alloc.vec.Vec pure.refusal.ConversationCommand)
+    (hc : conversation.refusal_commands f.commands = ok cmds)
+    (entries : alloc.vec.Vec pure.refusal.TranscriptEntry)
+    (hcmd : pure.refusal.ConversationCommand.Transcript entries ∈ cmds.val)
+    (entry : pure.refusal.TranscriptEntry) (hentry : entry ∈ entries.val)
+    (t s r : Bool) (actions : alloc.vec.Vec pure.refusal.ApprovalActionValues)
+    (hpay : entry.payload = .Approval t s r actions)
+    (act : pure.refusal.ApprovalActionValues) (hact : act ∈ actions.val)
+    (hbad : act.key_empty = true ∨ act.decision_is_unknown = true) :
+    ∃ st, model.Model.apply m f = ok (st, m) ∧ frame.NotApplied st := by
+  have hmsg := pure.refusal.message_is_refused.of_approval entry t s r actions hpay act hact hbad
+  have htr : pure.refusal.is_refused (.Transcript entries) = ok true := by
+    unfold pure.refusal.is_refused
+    exact (pure.refusal.transcript_is_refused.iff_exists (alloc.vec.Vec.deref entries)).mpr
+      ⟨entry, by simpa [alloc.vec.Vec.deref] using hentry, hmsg⟩
+  exact model.Model.apply.refused_conversation_command m f cmds hc (.Transcript entries) hcmd htr
 
 /-! ## A keyframe starts from no windows -/
 

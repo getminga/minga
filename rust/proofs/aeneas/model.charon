@@ -5,12 +5,13 @@
 # what each line leaves out of the proofs.
 
 # The pure rules that are proved, one module each, and the three functions that apply a frame: `Model::apply` calls
-# `frame::validate`, which calls `pure::admission::admit`, `Candidate::new` and `Candidate::build`. The other modules
-# of `pure` (`chat`, `conversation_text`, `refusal`, `transcript`) hold the agent conversation rules, which have no
-# proofs yet, so they are not named here. aeneas/model_modules.py lists them with the reasons, and fails the run for a
-# module of `pure` that is neither named here nor listed there.
+# `frame::validate`, which calls `pure::admission::admit`, `pure::refusal::any_refused`, `Candidate::new` and
+# `Candidate::build`. The other modules of `pure` (`chat`, `conversation_text`, `transcript`) hold the agent
+# conversation rules that have no proofs yet, so they are not named here. aeneas/model_modules.py lists them with the
+# reasons, and fails the run for a module of `pure` that is neither named here nor listed there.
 --start-from minga_model::pure::admission
 --start-from minga_model::pure::anchor
+--start-from minga_model::pure::refusal
 --start-from minga_model::pure::rows
 --start-from minga_model::pure::semantics
 --start-from minga_model::pure::seq
@@ -22,12 +23,11 @@
 
 # Staging one command and checking the finished model work on the `imbl` stores, with closures, iterator adapters and
 # loops that break outwards, none of which Aeneas translates. The agent conversation a frame builds
-# (`conversation::Staged`) is the same. `any_refused` is the one conversation rule `validate` calls directly. The
-# proofs hold whatever these do.
+# (`conversation::Staged`) and the extraction of conversation commands for refusal checking
+# (`conversation::refusal_commands`) are the same. The proofs hold whatever these do.
 --opaque minga_model::frame::_::stage
 --opaque minga_model::frame::_::finish
 --opaque minga_model::conversation
---opaque minga_model::pure::refusal::any_refused
 
 # The three items of minga-wire the translated code calls. Translating their bodies leaves no axiom for them.
 --include minga_wire::generated::enums::_::to_wire

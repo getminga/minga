@@ -17,7 +17,6 @@ from pathlib import Path
 EXCLUDED = {
     "chat": "the agent chat chrome: its Lean needs models of `Arc::make_mut`, `Arc::deref` and the derived `Clone` and `==` of the wire crate's chat messages, and Aeneas writes the impls of the recursive chat types as definitions Lean cannot show to terminate",
     "conversation_text": "the UTF-8 checks of conversation text: it walks the wire crate's chat and transcript messages, which need the same external models as `chat`",
-    "refusal": "the conversation values the macOS decoder refuses: the same message types again, and `Chars::count`, which Aeneas has no model of; `frame::validate` calls its `any_refused`, which model.charon leaves opaque until #5519 makes it translatable",
     "transcript": "the transcript rules: they work on `imbl::Vector` through `Arc`, which Aeneas cannot see inside",
 }
 
@@ -51,11 +50,18 @@ def translated_modules(charon_flags):
 
 
 def audited_modules(audit_file):
-    """The modules of `pure` that ModelAudit.lean runs `audit_total` over."""
+    """The modules of `pure` that ModelAudit.lean runs `audit_total` or `audit_total_except` over."""
     names = set()
     for line in Path(audit_file).read_text().splitlines():
         parts = line.split()
         if len(parts) == 2 and parts[0] == "audit_total" and parts[1].startswith("minga_model.pure."):
+            names.add(parts[1][len("minga_model.pure.") :])
+        elif (
+            len(parts) >= 4
+            and parts[0] == "audit_total_except"
+            and parts[1].startswith("minga_model.pure.")
+            and parts[2] == "except"
+        ):
             names.add(parts[1][len("minga_model.pure.") :])
     return names
 
@@ -95,6 +101,10 @@ def self_test():
         audit.write_text("-- a comment\naudit_total minga_model.pure.rows\naudit_total minga_model.alloc\n")
         excluded = {"chat": "left out"}
         assert problems(pure, flags, audit, excluded) == [], "a translated and an excluded module pass"
+
+        audit.write_text("-- a comment\naudit_total_except minga_model.pure.rows except helper\naudit_total minga_model.alloc\n")
+        assert problems(pure, flags, audit, excluded) == [], "audit_total_except counts as audited"
+        audit.write_text("-- a comment\naudit_total minga_model.pure.rows\naudit_total minga_model.alloc\n")
 
         (pure / "fake_module.rs").write_text("")
         unlisted = problems(pure, flags, audit, excluded)
