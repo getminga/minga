@@ -1,3 +1,4 @@
+import AppKit
 import MingaProtocol
 import SwiftUI
 
@@ -30,18 +31,19 @@ public struct DiagnosticsDrawerView: View {
             header(drawer)
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: Spacing.hairline) {
                         if let empty = drawer.empty {
                             emptyBody(empty, offer: drawer.offer)
+                                .padding(.horizontal, Spacing.lg)
                         } else {
+                            let locWidth = locationColumnWidth(for: drawer.rows)
                             ForEach(drawer.rows) { row in
-                                diagnosticRow(row, offer: drawer.offer, selected: row.id == drawer.selectedID)
+                                diagnosticRow(row, offer: drawer.offer, selected: row.id == drawer.selectedID, locationWidth: locWidth)
                                     .id(row.id)
                             }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Spacing.lg)
                     .padding(.vertical, Spacing.sm)
                 }
                 .modifier(RetainListDrawerViewport(
@@ -63,63 +65,94 @@ public struct DiagnosticsDrawerView: View {
     }
 
     private func header(_ drawer: Wire.DiagnosticsDrawer) -> some View {
-        HStack(spacing: Spacing.md) {
+        HStack(spacing: OutputDrawerMetrics.headerGap) {
             Text(drawer.title)
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.editorFg)
                 .anatomyPart("drawer.title", text: drawer.title, font: .emphasis)
+                .fixedSize()
             Spacer(minLength: Spacing.md)
             ForEach(drawer.hints, id: \.key) { hint in
                 if hint.key == "q" {
-                    Button { sendAction?(.close(offer: drawer.offer)) } label: { hintLabel(hint) }
+                    Button { sendAction?(.close(offer: drawer.offer)) } label: { hintPill(hint) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Close Diagnostics")
+                        .help("Close Diagnostics (q)")
                 } else if drawer.focused {
-                    hintLabel(hint)
+                    hintPill(hint)
                 }
             }
         }
-        .padding(.horizontal, Spacing.lg)
-        .frame(height: TasksDrawerMetrics.headerHeight)
+        .padding(.horizontal, Spacing.xl)
+        .frame(height: OutputDrawerMetrics.headerHeight)
+        .background(theme.editorFg.opacity(OutputDrawerFill.header))
         .anatomyPart("drawer.header")
     }
 
-    private func hintLabel(_ hint: Wire.TasksDrawer.Hint) -> some View {
-        HStack(spacing: Spacing.xs) {
-            Text(hint.key).fontWeight(.semibold).foregroundStyle(theme.editorFg)
-            Text(hint.label).foregroundStyle(theme.editorFg)
+    private func hintPill(_ hint: Wire.TasksDrawer.Hint) -> some View {
+        HStack(spacing: Spacing.sm) {
+            Text(hint.key)
+                .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                .foregroundStyle(theme.accent)
+            Text(hint.label)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.editorFg)
         }
-        .font(Typography.font(.small))
+        .padding(.horizontal, OutputDrawerMetrics.pillSide)
+        .frame(height: OutputDrawerMetrics.pillHeight)
+        .background(theme.editorFg.opacity(OutputDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.xl))
+        .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
     }
 
-    private func diagnosticRow(_ row: Wire.DiagnosticDrawerRow, offer: UInt64, selected: Bool) -> some View {
-        let (glyph, color) = severity(row.severity)
+    private func diagnosticRow(_ row: Wire.DiagnosticDrawerRow, offer: UInt64, selected: Bool, locationWidth: CGFloat) -> some View {
+        let (symbol, color) = severity(row.severity)
+        let marksEdge = row.severity == 1 || row.severity == 2 || selected
         return Button { sendAction?(.visit(offer: offer, row: row.id)) } label: {
-            HStack(spacing: Spacing.sm) {
-                Text(glyph)
-                    .font(Typography.font(.small, weight: .semibold))
-                    .foregroundStyle(theme.editorFg)
-                    .frame(width: TasksDrawerMetrics.markSize)
+            HStack(alignment: .center, spacing: Spacing.lg) {
+                Image(systemName: symbol)
+                    .font(Typography.font(.title, weight: .semibold))
+                    .foregroundStyle(color)
+                    .frame(width: OutputDrawerMetrics.iconWidth)
+                    .accessibilityHidden(true)
                 Text(row.message)
-                    .font(Typography.font(.body))
+                    .font(Typography.font(.emphasis))
                     .foregroundStyle(theme.editorFg)
                     .lineLimit(1)
-                    .anatomyPart("listRow.title", text: row.message, font: .body)
+                    .truncationMode(.tail)
+                    .anatomyPart("listRow.title", text: row.message, font: .emphasis)
                 Spacer(minLength: Spacing.xl)
-                Text(row.producer.isEmpty ? row.location : "\(row.location)  \(row.producer)")
-                    .font(Typography.font(.small))
-                    .foregroundStyle(theme.editorFg)
-                    .lineLimit(1)
-                    .layoutPriority(1)
+                HStack(alignment: .center, spacing: Spacing.lg) {
+                    if !row.producer.isEmpty {
+                        Text(row.producer)
+                            .font(Typography.font(.small))
+                            .padding(.horizontal, OutputDrawerMetrics.chipSide)
+                            .padding(.vertical, Spacing.hairline)
+                            .background(theme.editorFg.opacity(OutputDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.sm))
+                    }
+                    Text(row.location)
+                        .font(Typography.font(.body))
+                        .monospacedDigit()
+                        .frame(width: locationWidth, alignment: .trailing)
+                }
+                .foregroundStyle(theme.chromeSecondaryFg)
+                .lineLimit(1)
+                .layoutPriority(1)
             }
-            .padding(.horizontal, Spacing.lg)
-            .frame(height: TasksDrawerMetrics.rowPitch)
-            .background(selected ? theme.treeSelectionBg.opacity(0.4) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.sm))
+            .padding(.horizontal, Spacing.xl)
+            .padding(.vertical, Spacing.sm)
+            .frame(minHeight: OutputDrawerMetrics.rowHeight)
+            .background {
+                ZStack {
+                    Rectangle().fill(rowFill(row.severity, color: color))
+                    if selected {
+                        Rectangle().fill(theme.treeSelectionBg.opacity(OutputDrawerFill.selected))
+                    }
+                }
+            }
             .overlay(alignment: .leading) {
-                if selected {
+                if marksEdge {
                     Rectangle().fill(color).frame(width: TasksDrawerMetrics.selectionEdgeWidth)
-                        .padding(.leading, Spacing.xs)
-                        .anatomyPart("listRow.selection", text: row.message)
+                        .modifier(OptionalAnatomyPart(active: selected, name: "listRow.selection", text: row.message))
                         .allowsHitTesting(false)
                 }
             }
@@ -146,12 +179,40 @@ public struct DiagnosticsDrawerView: View {
         }
     }
 
+    private func locationColumnWidth(for rows: [Wire.DiagnosticDrawerRow]) -> CGFloat {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+        return rows.reduce(0) { widest, row in
+            max(widest, ceil((row.location as NSString).size(withAttributes: [.font: font]).width))
+        }
+    }
+
+    private func rowFill(_ severity: UInt8, color: Color) -> Color {
+        switch severity {
+        case 1, 2: color.opacity(OutputDrawerFill.tint)
+        default: theme.editorFg.opacity(OutputDrawerFill.row)
+        }
+    }
+
     private func severity(_ severity: UInt8) -> (String, Color) {
         switch severity {
-        case 1: ("E", theme.gutterErrorFg)
-        case 2: ("W", theme.gutterWarningFg)
-        case 3: ("I", theme.chromeSecondaryFg)
-        default: ("H", theme.chromeSecondaryFg)
+        case 1: ("xmark.octagon.fill", theme.gutterErrorFg)
+        case 2: ("exclamationmark.triangle.fill", theme.gutterWarningFg)
+        case 3: ("info.circle", theme.chromeSecondaryFg)
+        default: ("circle", theme.chromeSecondaryFg)
+        }
+    }
+}
+
+private struct OptionalAnatomyPart: ViewModifier {
+    let active: Bool
+    let name: String
+    let text: String
+
+    func body(content: Content) -> some View {
+        if active {
+            content.anatomyPart(name, text: text)
+        } else {
+            content
         }
     }
 }
