@@ -138,8 +138,8 @@ impl Model {
     }
 
     /// Applies one frame whole or not at all and returns the status to send for it, or `None` for a frame from an older generation. The committed model changes only in `publish`, and `frame_applied` comes only from a published frame.
-    pub fn apply(&mut self, frame: &Frame<'_>) -> Option<Status> {
-        self.apply_checked(frame, |_, _| Ok(())).0
+    pub fn apply(&mut self, incoming: &Frame<'_>) -> Option<Status> {
+        self.apply_checked(incoming, |_, _| Ok(())).0
     }
 
     /// Applies one frame as `apply` does, with one more check that runs only when every check of `validate` has passed: `check` sees the model the frame would leave and the frame itself, and returns what the caller keeps beside the model, or the reason the frame is rejected.
@@ -147,15 +147,15 @@ impl Model {
     /// It is for state a frontend holds beside the model and must accept or refuse with the same frame, such as a gutter's retained authorship (`docs/GUI_PROTOCOL.md`, 0x7B: "Invalid references reject the frame without replacing its text, signs, or authorship"). A refusal rejects the frame with `check`'s reason and publishes nothing; the second value is `Some` exactly when the frame was published.
     pub fn apply_checked<T>(
         &mut self,
-        frame: &Frame<'_>,
+        incoming: &Frame<'_>,
         check: impl FnOnce(&Committed, &Frame<'_>) -> Result<T, FrameRejectionReason>,
     ) -> (Option<Status>, Option<T>) {
         let last_applied = self.committed.last_applied_frame_seq();
-        let decision = match validate(&self.committed, frame) {
-            Decision::Publish(next) => match check(&next, frame) {
+        let decision = match validate(&self.committed, incoming) {
+            Decision::Publish(next) => match check(&next, incoming) {
                 Ok(kept) => {
                     let published = Decision::Publish(next);
-                    let answer = status(frame, last_applied, &published);
+                    let answer = status(incoming, last_applied, &published);
                     if let Decision::Publish(next) = published {
                         self.publish(next);
                     }
@@ -165,7 +165,7 @@ impl Model {
             },
             other => other,
         };
-        (status(frame, last_applied, &decision), None)
+        (status(incoming, last_applied, &decision), None)
     }
 
     /// Installs a validated model in one assignment. The previous one is dropped here, or lives on in any clone a reader still holds.

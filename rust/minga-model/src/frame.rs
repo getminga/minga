@@ -4,9 +4,17 @@
 
 use imbl::OrdMap;
 use minga_wire::Command;
-use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
+use minga_wire::generated::enums::{
+    AgentApprovalDecision, FrameRejectionDisposition, FrameRejectionReason,
+};
+use minga_wire::hand::agent_conversation::{
+    ApprovalCard, MessageBody, Transcript, TranscriptMessage,
+};
 use minga_wire::hand::begin_frame::BeginFrame;
 use minga_wire::hand::commit_frame::CommitFrame;
+use minga_wire::hand::gui_agent_chat::{
+    AgentChatSection, GuiAgentChat, LifecycleRemedy, QuestionCard,
+};
 use minga_wire::hand::gui_resident_semantics::{GuiResidentSemantics, ResidentMode};
 use minga_wire::hand::gui_theme::GuiTheme;
 use minga_wire::outbound::{FrameApplied, FrameRejected, Outbound, WindowRefMiss};
@@ -14,7 +22,11 @@ use minga_wire::outbound::{FrameApplied, FrameRejected, Outbound, WindowRefMiss}
 use crate::conversation::Staged;
 use crate::model::{Committed, Font, Identity, Theme, ThemeColor};
 use crate::pure::admission::{Admission, Ending, admit};
-use crate::pure::refusal::any_refused;
+use crate::pure::conversation_text::{message_text_is_utf8, section_text_is_utf8};
+use crate::pure::refusal::{
+    ApprovalActionValues, ChatSection, ChatSectionPayload, ConversationCommand,
+    QuestionOptionValues, QuestionValues, TranscriptEntry, TranscriptPayload, any_refused,
+};
 use crate::pure::rows::StoreMode;
 use crate::pure::text::checked_text;
 use crate::pure::theme::has_required_slots;
@@ -109,18 +121,21 @@ pub enum Decision {
 /// 7. **A hidden chat drops the main transcript** the frame publishes (`crate::conversation::Staged::finish`).
 ///
 /// A missing reference is `window_ref_miss` in a delta and `missing_window_reference` in a keyframe, which refers to nothing retained.
-pub fn validate(committed: &Committed, frame: &Frame<'_>) -> Decision {
-    let begin = frame.begin;
+pub fn validate(committed: &Committed, incoming: &Frame<'_>) -> Decision {
+    let begin = incoming.begin;
     let admission = admit(
         committed.identity,
         begin.generation,
         begin.frame_seq,
         begin.base_frame_seq,
-        frame.end.ending(),
+        incoming.end.ending(),
     );
     // A refused conversation value is a frame that did not decode, and only the generation check comes before it, so it outranks every rejection `admit` gives (`rust/reference/src/reference.rs`, `decide_with`, check 2).
-    if admission != Admission::Drop && any_refused(frame.commands) {
-        return Decision::Reject(FrameRejectionReason::DecodeFailure);
+    if admission != Admission::Drop {
+        let refusal_cmds = conversation_commands(incoming.commands);
+        if any_refused(&refusal_cmds) {
+            return Decision::Reject(FrameRejectionReason::DecodeFailure);
+        }
     }
     let keyframe = match admission {
         Admission::Drop => return Decision::Drop,
@@ -129,7 +144,7 @@ pub fn validate(committed: &Committed, frame: &Frame<'_>) -> Decision {
         Admission::Delta => false,
     };
     let mut candidate = Candidate::new(committed, keyframe);
-    match candidate.build(frame.commands, keyframe) {
+    match candidate.build(incoming.commands, keyframe) {
         Ok(()) => {
             let conversation = candidate.conversation.finish();
             let mut state = candidate.state;
@@ -156,12 +171,12 @@ fn missing_reference(keyframe: bool, window_id: u16) -> Decision {
 
 /// The status for a frame `validate` decided, from a model whose last applied `frame_seq` was `last_applied_frame_seq` before the frame. `None` for a dropped frame. `frame_applied` comes only from `Decision::Publish`.
 pub fn status(
-    frame: &Frame<'_>,
+    incoming: &Frame<'_>,
     last_applied_frame_seq: u32,
     decision: &Decision,
 ) -> Option<Status> {
-    let generation = frame.begin.generation;
-    let frame_seq = frame.begin.frame_seq;
+    let generation = incoming.begin.generation;
+    let frame_seq = incoming.begin.frame_seq;
     match decision {
         Decision::Drop => None,
         Decision::Reject(reason) => Some(Status::Rejected(FrameRejected {
@@ -583,4 +598,245 @@ fn theme_of(theme: &GuiTheme) -> Theme {
 /// A registered font's family name: the checked text, or empty when the bytes are not UTF-8, which a surface reads as "use the primary font". macOS falls back to its default family name in the same case (`ProtocolDecoder.swift` line 542).
 fn font_family(name: &[u8]) -> &str {
     checked_text(name).unwrap_or("")
+}
+
+/// Whether `commands` carries any agent conversation command the refusal rule inspects.
+fn has_conversation_command(commands: &[Command]) -> bool {
+    let mut index = 0;
+    while index < commands.len() {
+        match &commands[index] {
+            Command::GuiAgentChat(_)
+            | Command::GuiAgentTranscript(_)
+            | Command::GuiSubagentPeekTranscript(_) => return true,
+            _ => {}
+        }
+        index += 1;
+    }
+    false
+}
+
+/// Extracts the agent conversation commands as plain values for `crate::pure::refusal::any_refused`.
+fn conversation_commands(commands: &[Command]) -> Vec<ConversationCommand> {
+    if !has_conversation_command(commands) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < commands.len() {
+        match &commands[index] {
+            Command::GuiAgentChat(chat) => out.push(ConversationCommand::Chat(chat_sections(chat))),
+            Command::GuiAgentTranscript(update) | Command::GuiSubagentPeekTranscript(update) => {
+                out.push(ConversationCommand::Transcript(transcript_entries(update)));
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    out
+}
+
+fn chat_sections(chat: &GuiAgentChat) -> Vec<ChatSection> {
+    let mut out = Vec::with_capacity(chat.sections.len());
+    let mut index = 0;
+    while index < chat.sections.len() {
+        let section = &chat.sections[index];
+        let text_is_utf8 = section_text_is_utf8(section);
+        let (id, payload) = chat_section_values(section);
+        out.push(ChatSection {
+            id,
+            text_is_utf8,
+            payload,
+        });
+        index += 1;
+    }
+    out
+}
+
+fn chat_section_values(section: &AgentChatSection) -> (u8, ChatSectionPayload) {
+    match section {
+        AgentChatSection::Header(_) => (0x01, ChatSectionPayload::Other),
+        AgentChatSection::Model { .. } => (0x02, ChatSectionPayload::Other),
+        AgentChatSection::Prompt(_) => (0x03, ChatSectionPayload::Other),
+        AgentChatSection::Pending(_) => (0x04, ChatSectionPayload::Other),
+        AgentChatSection::Completion(_) => (0x07, ChatSectionPayload::Other),
+        AgentChatSection::Thinking { .. } => (0x08, ChatSectionPayload::Other),
+        AgentChatSection::InputFocused(_) => (0x09, ChatSectionPayload::Other),
+        AgentChatSection::DraftAttachments(_) => (0x0A, ChatSectionPayload::Other),
+        AgentChatSection::PendingQuestion(question) => (
+            0x0B,
+            ChatSectionPayload::PendingQuestion(question_values(question)),
+        ),
+        AgentChatSection::StopTarget(target) => (
+            0x0C,
+            ChatSectionPayload::Target {
+                session_id_empty: target.session_id.is_empty(),
+                request_id_empty: target.request_id.is_empty(),
+                sequence: None,
+            },
+        ),
+        AgentChatSection::PromptPresentation(_) => (0x0D, ChatSectionPayload::Other),
+        AgentChatSection::QueueTarget(target) => (
+            0x0E,
+            ChatSectionPayload::Target {
+                session_id_empty: target.session_id.is_empty(),
+                request_id_empty: target.request_id.is_empty(),
+                sequence: Some(target.sequence),
+            },
+        ),
+        AgentChatSection::Lifecycle(lifecycle) => (
+            0x0F,
+            ChatSectionPayload::Lifecycle {
+                has_remedy: !matches!(lifecycle.remedy, LifecycleRemedy::None),
+                action_label_empty: lifecycle.action_label.is_empty(),
+            },
+        ),
+        AgentChatSection::ComposerHints(_) => (0x10, ChatSectionPayload::Other),
+        AgentChatSection::ContinueTarget(target) => (
+            0x11,
+            ChatSectionPayload::Target {
+                session_id_empty: target.session_id.is_empty(),
+                request_id_empty: target.request_id.is_empty(),
+                sequence: None,
+            },
+        ),
+        AgentChatSection::ConversationTitle(_) => (0x12, ChatSectionPayload::Other),
+        AgentChatSection::ContextUsage(_) => (0x13, ChatSectionPayload::Other),
+    }
+}
+
+fn question_values(question: &QuestionCard) -> QuestionValues {
+    let mut step_header_lens = Vec::with_capacity(question.steps.len());
+    let mut step_index = 0;
+    while step_index < question.steps.len() {
+        step_header_lens.push(question.steps[step_index].header.len());
+        step_index += 1;
+    }
+    let mut options = Vec::with_capacity(question.options.len());
+    let mut option_index = 0;
+    while option_index < question.options.len() {
+        let option = &question.options[option_index];
+        options.push(QuestionOptionValues {
+            label_empty: option.label.is_empty(),
+            label_len: option.label.len(),
+            description_len: option.description.len(),
+        });
+        option_index += 1;
+    }
+    QuestionValues {
+        offer: question.offer,
+        focused: question.focused,
+        step: question.step,
+        step_header_lens,
+        prompt_len: question.prompt.len(),
+        options,
+        highlight: question.highlight,
+        typed_len: question.typed.len(),
+        typed_scalar_count: utf8_scalar_count(&question.typed),
+        editing: question.editing,
+        cursor: question.cursor,
+        submit_label_len: question.submit_label.len(),
+        queue_note_len: question.queue_note.len(),
+    }
+}
+
+/// Counts Unicode scalar values when `bytes` are valid UTF-8, or returns `None`.
+fn utf8_scalar_count(bytes: &[u8]) -> Option<usize> {
+    match core::str::from_utf8(bytes) {
+        Ok(_) => {}
+        Err(_) => return None,
+    }
+    let mut count = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] & 0xC0 != 0x80 {
+            count += 1;
+        }
+        index += 1;
+    }
+    Some(count)
+}
+
+fn transcript_entries(update: &Transcript) -> Vec<TranscriptEntry> {
+    let mut out = Vec::with_capacity(update.messages.len());
+    let mut index = 0;
+    while index < update.messages.len() {
+        out.push(transcript_entry(&update.messages[index]));
+        index += 1;
+    }
+    out
+}
+
+fn transcript_entry(message: &TranscriptMessage) -> TranscriptEntry {
+    let payload = match &message.body {
+        MessageBody::User { .. }
+        | MessageBody::Assistant { .. }
+        | MessageBody::Thinking { .. }
+        | MessageBody::ToolCall(_)
+        | MessageBody::System { .. }
+        | MessageBody::Usage(_)
+        | MessageBody::StyledAssistant { .. }
+        | MessageBody::StyledToolCall(_)
+        | MessageBody::AssistantMarkdown { .. } => TranscriptPayload::Other,
+        MessageBody::ApprovalToolCall(card) => approval_payload(card),
+        MessageBody::ToolCallWithRetainedOutput { .. }
+        | MessageBody::StyledToolCallWithRetainedOutput { .. } => TranscriptPayload::NeedsNonZeroId,
+        MessageBody::ToolCallWithFolderRecovery {
+            folder_recovery_offer,
+            ..
+        } => TranscriptPayload::FolderRecovery {
+            offer: *folder_recovery_offer,
+        },
+        MessageBody::ToolCallWithSource { source, .. }
+        | MessageBody::StyledToolCallWithSource { source, .. } => TranscriptPayload::Source {
+            offer: source.offer,
+            label_empty: source.label.is_empty(),
+            retained_output_offer: source.retained_output_offer,
+        },
+    };
+    TranscriptEntry {
+        id: message.id,
+        text_is_utf8: message_text_is_utf8(message),
+        payload,
+    }
+}
+
+fn approval_payload(card: &ApprovalCard) -> TranscriptPayload {
+    let mut actions = Vec::with_capacity(card.actions.len());
+    let mut index = 0;
+    while index < card.actions.len() {
+        let action = &card.actions[index];
+        actions.push(ApprovalActionValues {
+            key_empty: action.key.is_empty(),
+            decision_is_unknown: matches!(action.decision, AgentApprovalDecision::Unknown),
+        });
+        index += 1;
+    }
+    TranscriptPayload::Approval {
+        tool_call_id_empty: card.tool_call_id.is_empty(),
+        session_id_empty: card.session_id.is_empty(),
+        request_id_empty: card.request_id.is_empty(),
+        actions,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf8_scalar_count;
+
+    #[test]
+    fn utf8_scalar_count_matches_chars_count() {
+        let cases: &[&[u8]] = &[
+            b"",
+            b"hello",
+            b"\xEF\xBB\xBFhello",
+            "café 🎉 日本語".as_bytes(),
+            b"\xFF",
+            b"abc\xC3",
+            b"\xF0\x9F\x98\x80",
+        ];
+        for bytes in cases {
+            let expected = core::str::from_utf8(bytes).ok().map(|s| s.chars().count());
+            assert_eq!(utf8_scalar_count(bytes), expected);
+        }
+    }
 }

@@ -26,19 +26,28 @@ pub enum StoreMode {
     ResidentWrapped,
 }
 
-/// Whether a row of `row_type` that stands for `source_lines` lines may be in a store of `mode`: a normal row stands for 1 line, a fold header for 1 to `MAX_FOLD_SOURCE_LINES`, and the other types for none; an unwrapped resident store has no wrap continuation and no fold header of more than one line.
-pub fn row_fits(row_type: u8, source_lines: u32, mode: StoreMode) -> bool {
-    let lines_fit = match row_type {
+/// Whether `source_lines` is valid for `row_type`: 1 for normal rows, 1 to `MAX_FOLD_SOURCE_LINES` for fold headers, and 0 for the rest.
+fn row_lines_fit(row_type: u8, source_lines: u32) -> bool {
+    match row_type {
         ROW_NORMAL => source_lines == 1,
         ROW_FOLD_START => source_lines >= 1 && source_lines <= MAX_FOLD_SOURCE_LINES,
         ROW_VIRTUAL_LINE | ROW_BLOCK_DECORATION | ROW_WRAP_CONTINUATION => source_lines == 0,
         _ => false,
-    };
+    }
+}
+
+/// Whether a row of `row_type` that stands for `source_lines` lines may be in a store of `mode`: a normal row stands for 1 line, a fold header for 1 to `MAX_FOLD_SOURCE_LINES`, and the other types for none; an unwrapped resident store has no wrap continuation and no fold header of more than one line.
+pub fn row_fits(row_type: u8, source_lines: u32, mode: StoreMode) -> bool {
+    let lines_fit = row_lines_fit(row_type, source_lines);
     match mode {
         StoreMode::Resident => {
-            lines_fit
-                && row_type != ROW_WRAP_CONTINUATION
-                && (row_type != ROW_FOLD_START || source_lines == 1)
+            if !lines_fit || row_type == ROW_WRAP_CONTINUATION {
+                return false;
+            }
+            if row_type == ROW_FOLD_START {
+                return row_lines_fit(ROW_NORMAL, source_lines);
+            }
+            true
         }
         _ => lines_fit,
     }
