@@ -1,0 +1,1811 @@
+//! The agent composer capsule, model pill, and action controls (`gui_agent_chat`; `docs/design/surfaces.md`, "Conversation and composer"; `docs/design/linux.md`; `AgentPromptView.swift`; `AgentChatHeaderView.swift`).
+//!
+//! Renders the real prompt buffer (`window_id = 65_534`, `PromptRenderWindow`, or `ChatPrompt` fallback when no window is attached) inside [`EditorView`] so text, spans, image capsules, and Normal/Insert/Visual cursors draw crisply, growing up to 10 lines before scrolling internally. Inside the capsule sit the mode badge (`INSERT`/`NORMAL`/`VISUAL`), attachments paperclip + count, `ModelPill` (with rich tooltip and click -> `agent_pick_model`), thinking/overflow menu (`MenuButton` + `Popover`), and circular Send/Queue, Continue, and Stop buttons. Below the capsule sit `pending_model_change`, `question.queue_note`, and focused `composer_hints`.
+
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{cairo, gdk, pango};
+use gtk4 as gtk;
+use minga_model::design_tokens::{ColorRole, SpineState};
+use minga_model::pure::chat::Chat;
+use minga_wire::generated::messages::{ComposerHint, GuiAgentChatContinueTarget, ThinkingOption};
+use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
+use minga_wire::hand::set_cursor_shape::CursorShape;
+use minga_wire::outbound::{GuiAction, QueueKind};
+
+use super::{IntentSink, Presented};
+use crate::editor::columns::checked_text;
+use crate::editor::source::{Caret, EditorSource, Row};
+use crate::editor::{CellMetrics, EditorTheme, EditorView, FontSpec, PointerEvent};
+use crate::shell::pointer::{PaneOrigin, PointerIntent, ScrollRemainder, translate};
+use crate::shell::source::ModelSource;
+use crate::style::{Rgb, RoleColors, bundled_themes, metrics};
+
+/// Reserved window id for the agent prompt `RenderWindow` (`PromptRenderWindow.prompt_window_id/0`).
+pub const PROMPT_WINDOW_ID: u16 = 65_534;
+/// Maximum visible text lines before internal scrolling (`PromptProjection.@max_visible_rows`).
+pub const MAX_VISIBLE_ROWS: u8 = 10;
+
+const ICON_SIZE_ATTACH: i32 = 16;
+const ICON_SIZE_PILL_CPU: i32 = 14;
+const ICON_SIZE_CHEVRON: i32 = 10;
+const ICON_SIZE_OVERFLOW: i32 = 16;
+const ICON_SIZE_ACTION: i32 = 14;
+const ICON_SIZE_NOTE: i32 = 12;
+const ICON_SIZE_CHECK: i32 = 12;
+
+/// Vertical scroll step for discrete mouse wheels (3 lines, matching `shell::pointer::WHEEL_STEP`).
+const WHEEL_STEP: f64 = 3.0;
+
+/// Display name of a prompt `vim_mode` byte (`EditorSemanticTypes.swift:66-77`).
+pub fn mode_display_name(vim_mode: u8) -> &'static str {
+    match vim_mode {
+        1 => "INSERT",
+        2 => "VISUAL",
+        3 => "COMMAND",
+        4 => "O-PENDING",
+        5 => "SEARCH",
+        6 => "REPLACE",
+        _ => "NORMAL",
+    }
+}
+
+/// Whether `vim_mode` is insert mode (`vim_mode == 1`).
+pub fn is_insert_mode(vim_mode: u8) -> bool {
+    vim_mode == 1
+}
+
+/// Whether Minga's turn is running as the composer decides it (`AgentPromptView.swift:320-322`).
+pub fn is_turn_active(chat: &Chat) -> bool {
+    let spine = SpineState::from_agent_status(chat.status);
+    let has_active_status = matches!(chat.status, 1 | 2 | 5);
+    spine != Some(SpineState::Stopped) && (has_active_status || chat.stop_target.is_some())
+}
+
+/// The stopped request Continue resumes (`AgentPromptView.swift:325-327`).
+pub fn resume_target(chat: &Chat) -> Option<&GuiAgentChatContinueTarget> {
+    if !is_turn_active(chat) && chat.lifecycle.is_none() {
+        chat.continue_target.as_ref()
+    } else {
+        None
+    }
+}
+
+/// Placeholder shown while the prompt draft is empty (`AgentPromptView.swift:96-104`).
+pub fn placeholder_text(chat: &Chat) -> &'static str {
+    if resume_target(chat).is_some() {
+        return "Continue, or tell Minga what to do instead";
+    }
+    if is_turn_active(chat)
+        && chat
+            .composer_hints
+            .iter()
+            .any(|hint| hint.action.as_slice() == b"send queued now")
+    {
+        return "Press \u{21a9} again to send the first one now";
+    }
+    "Ask Minga"
+}
+
+/// Splits `provider:model` from `chat.model` into `(display_provider, display_model)` (`AgentChatState.swift:917-928`).
+pub fn split_model_name(model: &str) -> (&str, &str) {
+    match model.split_once(':') {
+        Some((provider, name)) => (provider, name),
+        None => ("", model),
+    }
+}
+
+/// Human-readable thinking label from `thinking_options` or fallback capitalization (`AgentChatState.swift:930-941`).
+pub fn thinking_display_label(chat: &Chat) -> String {
+    let current = checked_text(&chat.thinking_level);
+    for option in &chat.thinking_options {
+        if checked_text(&option.level) == current {
+            let label = checked_text(&option.label);
+            if !label.is_empty() {
+                return label.into_owned();
+            }
+        }
+    }
+    match current.as_ref() {
+        "off" | "" => "Off".to_string(),
+        "low" => "Low".to_string(),
+        "medium" => "Medium".to_string(),
+        "high" => "High".to_string(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Off".to_string(),
+            }
+        }
+    }
+}
+
+/// Text shown inside `ModelPill` (`AgentChatHeaderView.swift:180-183`).
+pub fn model_pill_label(chat: &Chat) -> String {
+    let pill = checked_text(&chat.model_pill);
+    if !pill.is_empty() {
+        return pill.into_owned();
+    }
+    let model = checked_text(&chat.model);
+    let (_, display_model) = split_model_name(model.as_ref());
+    if display_model.is_empty() {
+        "Agent".to_string()
+    } else {
+        display_model.to_string()
+    }
+}
+
+/// Rich tooltip for `ModelPill` naming provider, full model, thinking level, context usage, and key (`AgentChatHeaderView.swift:228-236`).
+pub fn model_tooltip(chat: &Chat) -> String {
+    let model = checked_text(&chat.model);
+    let (provider, display_model) = split_model_name(model.as_ref());
+    let mut lines = Vec::new();
+    if !provider.is_empty() {
+        lines.push(format!("Provider: {provider}"));
+    }
+    let model_name = if display_model.is_empty() {
+        "Agent"
+    } else {
+        display_model
+    };
+    lines.push(format!("Model: {model_name}"));
+    if !chat.thinking_options.is_empty() {
+        lines.push(format!("Thinking: {}", thinking_display_label(chat)));
+    }
+    if let Some(usage) = &chat.context_usage {
+        let detail = checked_text(&usage.detail);
+        let label = checked_text(&usage.label);
+        let text = if detail.is_empty() { label } else { detail };
+        if !text.is_empty() {
+            lines.push(format!("Context: {text}"));
+        }
+    }
+    lines.push("Pick model and thinking (SPC a S m)".to_string());
+    lines.join("\n")
+}
+
+/// Outbound action triggered by the primary button (`Send`, `Queue`, or `Continue`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrimaryAction {
+    Submit {
+        prompt_generation: u64,
+        attachment_offer: u64,
+    },
+    Queue {
+        prompt_generation: u64,
+        attachment_offer: u64,
+        kind: QueueKind,
+        session_id: Vec<u8>,
+        request_id: Vec<u8>,
+        sequence: u64,
+    },
+    Continue {
+        session_id: Vec<u8>,
+        request_id: Vec<u8>,
+    },
+}
+
+impl PrimaryAction {
+    pub fn into_gui_action(self) -> GuiAction {
+        match self {
+            PrimaryAction::Submit {
+                prompt_generation,
+                attachment_offer,
+            } => GuiAction::AgentComposerSubmit {
+                prompt_generation,
+                attachment_offer,
+            },
+            PrimaryAction::Queue {
+                prompt_generation,
+                attachment_offer,
+                kind,
+                session_id,
+                request_id,
+                sequence,
+            } => GuiAction::AgentComposerQueue {
+                prompt_generation,
+                attachment_offer,
+                kind,
+                session_id,
+                request_id,
+                sequence,
+            },
+            PrimaryAction::Continue {
+                session_id,
+                request_id,
+            } => GuiAction::AgentContinueTurn {
+                session_id,
+                request_id,
+            },
+        }
+    }
+}
+
+/// Visual state and action of the primary composer button (`AgentPromptActionButtons`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrimaryButtonState {
+    pub is_continue: bool,
+    pub label: &'static str,
+    pub tooltip: &'static str,
+    pub action: Option<PrimaryAction>,
+}
+
+/// Computes the primary button state from `chat` (`AgentPromptView.swift:262-296`).
+pub fn primary_button_state(chat: &Chat) -> PrimaryButtonState {
+    if let Some(resume) = resume_target(chat) {
+        return PrimaryButtonState {
+            is_continue: true,
+            label: "Continue",
+            tooltip: "Continue the stopped reply (\u{21a9})",
+            action: Some(PrimaryAction::Continue {
+                session_id: resume.session_id.clone(),
+                request_id: resume.request_id.clone(),
+            }),
+        };
+    }
+
+    let active = is_turn_active(chat);
+    let has_draft = chat.prompt_presentation != 0 && !chat.prompt.prompt.is_empty();
+    let queue = if active && has_draft {
+        chat.queue_target.as_ref()
+    } else {
+        None
+    };
+    let sendable = has_draft && !active && chat.lifecycle.is_none();
+    let waiting_for_question = chat.question.is_some();
+
+    let action = if waiting_for_question {
+        queue.map(|target| PrimaryAction::Queue {
+            prompt_generation: chat.prompt_presentation,
+            attachment_offer: chat.draft_attachments.offer,
+            kind: QueueKind::Steering,
+            session_id: target.session_id.clone(),
+            request_id: target.request_id.clone(),
+            sequence: target.sequence,
+        })
+    } else if active {
+        queue.map(|target| PrimaryAction::Queue {
+            prompt_generation: chat.prompt_presentation,
+            attachment_offer: chat.draft_attachments.offer,
+            kind: QueueKind::FollowUp,
+            session_id: target.session_id.clone(),
+            request_id: target.request_id.clone(),
+            sequence: target.sequence,
+        })
+    } else if sendable {
+        Some(PrimaryAction::Submit {
+            prompt_generation: chat.prompt_presentation,
+            attachment_offer: chat.draft_attachments.offer,
+        })
+    } else {
+        None
+    };
+
+    let tooltip = if active && !waiting_for_question {
+        "Queue for after this turn (\u{21a9}); send now (\u{2303}\u{21a9})"
+    } else {
+        "Send (\u{21a9})"
+    };
+
+    PrimaryButtonState {
+        is_continue: false,
+        label: "Send",
+        tooltip,
+        action,
+    }
+}
+
+/// Whether the Stop square button should be shown (`AgentPromptView.swift:293`).
+pub fn stop_button_visible(chat: &Chat) -> bool {
+    resume_target(chat).is_none()
+        && SpineState::from_agent_status(chat.status) != Some(SpineState::Stopped)
+        && is_turn_active(chat)
+}
+
+/// Fixed overflow commands matching `AgentChatHeaderView.HeaderCommand` (`AgentChatHeaderView.swift:120-174`).
+pub const OVERFLOW_COMMANDS: [(&str, &str, &str, &str); 5] = [
+    (
+        "agent_checklist",
+        "Tasks",
+        "Inspect Agent checklist (SPC a S k)",
+        "Agent checklist",
+    ),
+    (
+        "agent_queued_inputs",
+        "Queued Inputs",
+        "Inspect queued Agent inputs (SPC a q q)",
+        "Queued Agent inputs",
+    ),
+    (
+        "agent_retained_history",
+        "Retained History",
+        "Read retained messages (SPC a S H)",
+        "Retained Agent history",
+    ),
+    (
+        "agent_toggle_help",
+        "Keyboard Shortcuts",
+        "Keyboard shortcuts (?)",
+        "Agent help",
+    ),
+    (
+        "agent_close",
+        "Close",
+        "Close conversation (q)",
+        "Close conversation",
+    ),
+];
+
+/// Fallback [`EditorSource`] built directly from `Chat::prompt` when `window(65_534)` is not in `Committed`.
+struct ChatPromptSource {
+    lines: Vec<String>,
+    hashes: Vec<u32>,
+    top_row: usize,
+    caret: Option<Caret>,
+    epoch: u32,
+}
+
+impl ChatPromptSource {
+    fn from_chat(chat: &Chat, visible_rows: u8) -> ChatPromptSource {
+        let text = checked_text(&chat.prompt.prompt);
+        let lines: Vec<String> = if text.is_empty() {
+            vec![String::new()]
+        } else {
+            text.split('\n').map(str::to_string).collect()
+        };
+        let hashes: Vec<u32> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let mut h = DefaultHasher::new();
+                i.hash(&mut h);
+                line.hash(&mut h);
+                h.finish() as u32
+            })
+            .collect();
+
+        let cursor_row = usize::from(chat.prompt.cursor_line).min(lines.len().saturating_sub(1));
+        let vis = usize::from(visible_rows.max(1));
+        let max_top = lines.len().saturating_sub(vis);
+        let top_row = cursor_row.saturating_sub(vis - 1).min(max_top);
+
+        let shape = match chat.prompt.vim_mode {
+            1 => CursorShape::Beam,
+            4 => CursorShape::Underline,
+            _ => CursorShape::Block,
+        };
+        let caret = chat.input_focused.then_some(Caret {
+            row: cursor_row,
+            col: chat.prompt.cursor_col,
+            shape,
+        });
+
+        let mut eh = DefaultHasher::new();
+        text.as_ref().hash(&mut eh);
+        chat.prompt.vim_mode.hash(&mut eh);
+        chat.input_focused.hash(&mut eh);
+        let epoch = (eh.finish() as u32).max(1);
+
+        ChatPromptSource {
+            lines,
+            hashes,
+            top_row,
+            caret,
+            epoch,
+        }
+    }
+}
+
+impl EditorSource for ChatPromptSource {
+    fn row_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn row(&self, index: usize) -> Option<Row<'_>> {
+        let line = self.lines.get(index)?;
+        Some(Row {
+            row_id: (index as u64) + 1,
+            content_hash: self.hashes[index],
+            row_type: 0,
+            text: Cow::Borrowed(line),
+            spans: Vec::new(),
+            inline_objects: Vec::new(),
+        })
+    }
+
+    fn row_identity(&self, index: usize) -> Option<(u64, u32)> {
+        self.hashes
+            .get(index)
+            .map(|&hash| ((index as u64) + 1, hash))
+    }
+
+    fn top_row(&self) -> usize {
+        self.top_row
+    }
+
+    fn caret(&self) -> Option<Caret> {
+        self.caret
+    }
+
+    fn content_epoch(&self) -> u32 {
+        self.epoch
+    }
+}
+
+fn default_roles() -> RoleColors {
+    bundled_themes()
+        .ok()
+        .and_then(|t| t.into_iter().find(|t| t.id == "catppuccin_frappe"))
+        .map(|t| t.roles)
+        .unwrap_or_else(|| RoleColors::from_fn(|_| Rgb(0x80, 0x80, 0x80)))
+}
+
+fn theme_from_model(model: Presented<'_>, fallback: &RoleColors) -> (RoleColors, EditorTheme) {
+    let theme = model.committed.theme();
+    if theme.colors().is_empty() {
+        return (fallback.clone(), EditorTheme::from_roles(fallback));
+    }
+    let roles = RoleColors::from_fn(|role| {
+        theme
+            .color(role.slot())
+            .map(crate::editor::theme::rgb24)
+            .unwrap_or_else(|| fallback.get(role))
+    });
+    let slots = GuiTheme {
+        slots: theme
+            .colors()
+            .iter()
+            .map(|c| ThemeSlot {
+                slot_id: c.slot,
+                r: (c.rgb >> 16) as u8,
+                g: (c.rgb >> 8) as u8,
+                b: c.rgb as u8,
+            })
+            .collect(),
+    };
+    let editor_theme = EditorTheme::from_gui_theme(&roles, &slots);
+    (roles, editor_theme)
+}
+
+#[derive(Clone, Copy)]
+enum ComposerIcon {
+    Paperclip,
+    Cpu,
+    ChevronDown,
+    EllipsisCircle,
+    ArrowUp,
+    StopSquare,
+    PlayTriangle,
+    ReturnArrow,
+    Checkmark,
+}
+
+fn build_icon(icon: ComposerIcon, box_px: i32, classes: &[&str]) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(box_px)
+        .content_height(box_px)
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    for class in classes {
+        area.add_css_class(class);
+    }
+    area.set_draw_func(move |widget, cr, width, height| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
+        draw_icon(cr, icon);
+        let _ = cr.restore();
+    });
+    area
+}
+
+fn draw_icon(cr: &cairo::Context, icon: ComposerIcon) {
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    match icon {
+        ComposerIcon::Paperclip => {
+            cr.set_line_width(1.5);
+            cr.move_to(11.0, 5.0);
+            cr.line_to(5.8, 10.2);
+            cr.arc_negative(
+                6.8,
+                11.2,
+                1.4,
+                std::f64::consts::FRAC_PI_4 * 5.0,
+                std::f64::consts::FRAC_PI_4,
+            );
+            cr.line_to(13.0, 6.0);
+            cr.arc_negative(
+                11.0,
+                4.0,
+                2.8,
+                std::f64::consts::FRAC_PI_4,
+                std::f64::consts::FRAC_PI_4 * 5.0,
+            );
+            cr.line_to(3.8, 9.2);
+            cr.arc_negative(
+                6.8,
+                12.2,
+                4.2,
+                std::f64::consts::FRAC_PI_4 * 5.0,
+                std::f64::consts::FRAC_PI_4,
+            );
+            cr.line_to(11.8, 9.2);
+            let _ = cr.stroke();
+        }
+        ComposerIcon::Cpu => {
+            cr.set_line_width(1.4);
+            rounded_rect_path(cr, 3.5, 3.5, 9.0, 9.0, 2.0);
+            let _ = cr.stroke();
+            for pos in [6.0, 10.0] {
+                cr.move_to(pos, 1.0);
+                cr.line_to(pos, 3.5);
+                let _ = cr.stroke();
+                cr.move_to(pos, 12.5);
+                cr.line_to(pos, 15.0);
+                let _ = cr.stroke();
+                cr.move_to(1.0, pos);
+                cr.line_to(3.5, pos);
+                let _ = cr.stroke();
+                cr.move_to(12.5, pos);
+                cr.line_to(15.0, pos);
+                let _ = cr.stroke();
+            }
+        }
+        ComposerIcon::ChevronDown => {
+            cr.set_line_width(1.8);
+            cr.move_to(4.0, 6.0);
+            cr.line_to(8.0, 10.0);
+            cr.line_to(12.0, 6.0);
+            let _ = cr.stroke();
+        }
+        ComposerIcon::EllipsisCircle => {
+            cr.set_line_width(1.4);
+            cr.arc(8.0, 8.0, 6.4, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+            for x in [5.0, 8.0, 11.0] {
+                cr.arc(x, 8.0, 0.9, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            }
+        }
+        ComposerIcon::ArrowUp => {
+            cr.set_line_width(1.7);
+            cr.move_to(8.0, 13.5);
+            cr.line_to(8.0, 2.5);
+            let _ = cr.stroke();
+            cr.move_to(3.5, 7.0);
+            cr.line_to(8.0, 2.5);
+            cr.line_to(12.5, 7.0);
+            let _ = cr.stroke();
+        }
+        ComposerIcon::StopSquare => {
+            rounded_rect_path(cr, 4.2, 4.2, 7.6, 7.6, 1.5);
+            let _ = cr.fill();
+        }
+        ComposerIcon::PlayTriangle => {
+            cr.move_to(5.2, 3.6);
+            cr.line_to(12.6, 8.0);
+            cr.line_to(5.2, 12.4);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        ComposerIcon::ReturnArrow => {
+            cr.set_line_width(1.5);
+            cr.move_to(3.5, 3.5);
+            cr.line_to(3.5, 9.5);
+            cr.line_to(12.5, 9.5);
+            let _ = cr.stroke();
+            cr.move_to(9.5, 6.5);
+            cr.line_to(12.5, 9.5);
+            cr.line_to(9.5, 12.5);
+            let _ = cr.stroke();
+        }
+        ComposerIcon::Checkmark => {
+            cr.set_line_width(1.7);
+            cr.move_to(3.0, 8.5);
+            cr.line_to(6.2, 11.7);
+            cr.line_to(13.0, 4.8);
+            let _ = cr.stroke();
+        }
+    }
+}
+
+fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
+    cr.arc(
+        x + r,
+        y + h - r,
+        r,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+    );
+    cr.arc(
+        x + r,
+        y + r,
+        r,
+        std::f64::consts::PI,
+        3.0 * std::f64::consts::FRAC_PI_2,
+    );
+    cr.close_path();
+}
+
+struct SharedState {
+    prompt_source: Option<Rc<ModelSource>>,
+    pointer_remainder: ScrollRemainder,
+    scroll_remainder_y: f64,
+    prompt_presentation: u64,
+    last_fit: Option<(u64, u16, u16)>,
+    primary_action: Option<PrimaryAction>,
+    stop_target: Option<(Vec<u8>, Vec<u8>)>,
+    font: FontSpec,
+    roles: RoleColors,
+    pill_text: String,
+    menu_signature: (Vec<ThinkingOption>, Vec<u8>),
+    hints_signature: (bool, Vec<ComposerHint>),
+}
+
+/// The native GTK4 agent composer capsule, model pill, thinking/overflow menu, and action controls.
+pub struct AgentComposer {
+    root: gtk::Box,
+    capsule: gtk::Box,
+    mode_label: gtk::Label,
+    editor_view: EditorView,
+    placeholder_label: gtk::Label,
+    attach_count_label: gtk::Label,
+    attach_btn: gtk::Button,
+    model_pill_btn: gtk::Button,
+    model_pill_label: gtk::Label,
+    overflow_btn: gtk::MenuButton,
+    overflow_popover_box: gtk::Box,
+    overflow_popover: gtk::Popover,
+    primary_btn: gtk::Button,
+    primary_icon_box: gtk::Box,
+    stop_btn: gtk::Button,
+    pending_model_box: gtk::Box,
+    pending_model_label: gtk::Label,
+    question_note_label: gtk::Label,
+    hints_box: gtk::Box,
+    sink: IntentSink,
+    state: Rc<RefCell<SharedState>>,
+    showing_continue: Cell<Option<bool>>,
+}
+
+impl AgentComposer {
+    pub fn new(sink: IntentSink) -> AgentComposer {
+        let default_role_colors = default_roles();
+
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .visible(false)
+            .css_classes(["minga-composer"])
+            .build();
+        root.update_property(&[gtk::accessible::Property::Label("Agent prompt")]);
+
+        let capsule = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .css_classes(["minga-composer-capsule"])
+            .build();
+
+        let mode_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .css_classes(["minga-composer-mode-row"])
+            .build();
+        let mode_label = gtk::Label::builder()
+            .label("NORMAL")
+            .xalign(0.0)
+            .single_line_mode(true)
+            .css_classes([
+                "minga-composer-mode",
+                "monospace",
+                "minga-text-micro",
+                "minga-bold",
+            ])
+            .build();
+        mode_row.append(&mode_label);
+
+        let editor_view = EditorView::new();
+        editor_view.set_vexpand(false);
+        editor_view.set_hexpand(true);
+        editor_view.set_theme(EditorTheme::from_roles(&default_role_colors));
+
+        let placeholder_label = gtk::Label::builder()
+            .label("Ask Minga")
+            .xalign(0.0)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .margin_start(3)
+            .can_target(false)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-composer-placeholder", "minga-text-body"])
+            .build();
+
+        let prompt_overlay = gtk::Overlay::builder()
+            .hexpand(true)
+            .css_classes(["minga-composer-editor-wrap"])
+            .build();
+        prompt_overlay.set_child(Some(&editor_view));
+        prompt_overlay.add_overlay(&placeholder_label);
+
+        let controls_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .css_classes(["minga-composer-controls"])
+            .build();
+
+        // Attachments button
+        let attach_content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        attach_content.append(&build_icon(ComposerIcon::Paperclip, ICON_SIZE_ATTACH, &[]));
+        let attach_count_label = gtk::Label::builder()
+            .visible(false)
+            .single_line_mode(true)
+            .css_classes(["minga-text-caption", "monospace"])
+            .build();
+        attach_content.append(&attach_count_label);
+
+        let attach_btn = gtk::Button::builder()
+            .child(&attach_content)
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Draft attachments")
+            .css_classes(["flat", "minga-composer-attach"])
+            .build();
+        attach_btn.set_cursor_from_name(Some("pointer"));
+        attach_btn.update_property(&[gtk::accessible::Property::Label("Draft attachments")]);
+
+        // Model pill button
+        let pill_content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        pill_content.append(&build_icon(
+            ComposerIcon::Cpu,
+            ICON_SIZE_PILL_CPU,
+            &["minga-model-pill-icon"],
+        ));
+        let model_pill_label = gtk::Label::builder()
+            .label("Agent")
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-text-small"])
+            .build();
+        pill_content.append(&model_pill_label);
+        pill_content.append(&build_icon(
+            ComposerIcon::ChevronDown,
+            ICON_SIZE_CHEVRON,
+            &["minga-model-pill-chevron"],
+        ));
+
+        let model_pill_btn = gtk::Button::builder()
+            .child(&pill_content)
+            .can_focus(false)
+            .focus_on_click(false)
+            .hexpand(false)
+            .css_classes(["minga-model-pill"])
+            .build();
+        model_pill_btn.set_cursor_from_name(Some("pointer"));
+        model_pill_btn.update_property(&[gtk::accessible::Property::Label("Agent model")]);
+
+        // Thinking / overflow menu button
+        let overflow_popover_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::HAIRLINE as i32)
+            .css_classes(["minga-composer-menu"])
+            .build();
+        let overflow_popover = gtk::Popover::builder()
+            .child(&overflow_popover_box)
+            .has_arrow(false)
+            .autohide(true)
+            .build();
+        let overflow_btn = gtk::MenuButton::builder()
+            .child(&build_icon(
+                ComposerIcon::EllipsisCircle,
+                ICON_SIZE_OVERFLOW,
+                &[],
+            ))
+            .popover(&overflow_popover)
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("More Agent actions: tasks, queue, history, keys, close")
+            .css_classes(["flat", "minga-composer-overflow"])
+            .build();
+        overflow_btn.set_cursor_from_name(Some("pointer"));
+        overflow_btn.update_property(&[gtk::accessible::Property::Label("More Agent actions")]);
+
+        let controls_spacer = gtk::Box::builder().hexpand(true).build();
+
+        // Primary Send / Queue / Continue button
+        let primary_icon_box = gtk::Box::builder()
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
+        primary_icon_box.append(&build_icon(ComposerIcon::ArrowUp, ICON_SIZE_ACTION, &[]));
+        let primary_btn = gtk::Button::builder()
+            .child(&primary_icon_box)
+            .can_focus(false)
+            .focus_on_click(false)
+            .sensitive(false)
+            .tooltip_text("Send (\u{21a9})")
+            .css_classes(["minga-composer-action", "minga-composer-primary"])
+            .build();
+        primary_btn.set_cursor_from_name(Some("pointer"));
+        primary_btn.update_property(&[gtk::accessible::Property::Label("Send")]);
+
+        // Stop button
+        let stop_btn = gtk::Button::builder()
+            .child(&build_icon(ComposerIcon::StopSquare, ICON_SIZE_ACTION, &[]))
+            .can_focus(false)
+            .focus_on_click(false)
+            .visible(false)
+            .tooltip_text("Stop (SPC a s)")
+            .css_classes(["minga-composer-action", "minga-composer-stop"])
+            .build();
+        stop_btn.set_cursor_from_name(Some("pointer"));
+        stop_btn.update_property(&[gtk::accessible::Property::Label("Stop")]);
+
+        controls_row.append(&attach_btn);
+        controls_row.append(&model_pill_btn);
+        controls_row.append(&overflow_btn);
+        controls_row.append(&controls_spacer);
+        controls_row.append(&primary_btn);
+        controls_row.append(&stop_btn);
+
+        capsule.append(&mode_row);
+        capsule.append(&prompt_overlay);
+        capsule.append(&controls_row);
+
+        // Below capsule: pending model change, question queue note, focused composer hints
+        let pending_model_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .visible(false)
+            .css_classes(["minga-composer-note"])
+            .build();
+        pending_model_box.append(&build_icon(ComposerIcon::ReturnArrow, ICON_SIZE_NOTE, &[]));
+        let pending_model_label = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-text-small"])
+            .build();
+        pending_model_box.append(&pending_model_label);
+
+        let question_note_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .visible(false)
+            .css_classes(["minga-composer-note", "minga-text-small"])
+            .build();
+
+        let hints_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .visible(false)
+            .css_classes(["minga-composer-hints"])
+            .build();
+        hints_box.update_property(&[gtk::accessible::Property::Label("Composer keys")]);
+
+        root.append(&capsule);
+        root.append(&pending_model_box);
+        root.append(&question_note_label);
+        root.append(&hints_box);
+
+        let state = Rc::new(RefCell::new(SharedState {
+            prompt_source: None,
+            pointer_remainder: ScrollRemainder::default(),
+            scroll_remainder_y: 0.0,
+            prompt_presentation: 0,
+            last_fit: None,
+            primary_action: None,
+            stop_target: None,
+            font: FontSpec::default(),
+            roles: default_role_colors,
+            pill_text: "Agent".to_string(),
+            menu_signature: (Vec::new(), Vec::new()),
+            hints_signature: (false, Vec::new()),
+        }));
+
+        // Wire button signals
+        {
+            let sink = sink.clone();
+            attach_btn.connect_clicked(move |_| {
+                sink.action(GuiAction::ExecuteCommand {
+                    name: b"agent_draft_attachments".to_vec(),
+                });
+            });
+        }
+        {
+            let sink = sink.clone();
+            model_pill_btn.connect_clicked(move |_| {
+                sink.action(GuiAction::ExecuteCommand {
+                    name: b"agent_pick_model".to_vec(),
+                });
+            });
+        }
+        {
+            let sink = sink.clone();
+            let shared = Rc::clone(&state);
+            primary_btn.connect_clicked(move |_| {
+                let action = shared.borrow().primary_action.clone();
+                if let Some(action) = action {
+                    sink.action(action.into_gui_action());
+                }
+            });
+        }
+        {
+            let sink = sink.clone();
+            let shared = Rc::clone(&state);
+            stop_btn.connect_clicked(move |_| {
+                let target = shared.borrow().stop_target.clone();
+                if let Some((session_id, request_id)) = target {
+                    sink.action(GuiAction::AgentStopTurn {
+                        session_id,
+                        request_id,
+                    });
+                }
+            });
+        }
+
+        // Wire EditorView grid fit -> AgentPromptFit
+        {
+            let sink = sink.clone();
+            let shared = Rc::clone(&state);
+            editor_view.connect_grid_size(move |grid| {
+                let mut s = shared.borrow_mut();
+                let generation = s.prompt_presentation;
+                if generation == 0 || grid.cols == 0 {
+                    return;
+                }
+                let next_fit = (generation, grid.cols, u16::from(MAX_VISIBLE_ROWS));
+                if s.last_fit == Some(next_fit) {
+                    return;
+                }
+                s.last_fit = Some(next_fit);
+                sink.action(GuiAction::AgentPromptFit {
+                    window_id: PROMPT_WINDOW_ID,
+                    generation,
+                    columns: grid.cols,
+                    max_rows: u16::from(MAX_VISIBLE_ROWS),
+                });
+            });
+        }
+
+        // Wire EditorView pointer -> editor_text_event / AgentPromptScroll / FocusWindow
+        {
+            let sink = sink.clone();
+            let shared = Rc::clone(&state);
+            let root_ref = root.clone();
+            editor_view.connect_pointer(move |event| {
+                if let PointerEvent::Scroll {
+                    dy, unit, pitch, ..
+                } = event
+                {
+                    let mut s = shared.borrow_mut();
+                    let generation = s.prompt_presentation;
+                    if generation == 0 {
+                        return;
+                    }
+                    let rows = match unit {
+                        gdk::ScrollUnit::Surface => dy / pitch.max(1.0),
+                        _ => dy * WHEEL_STEP,
+                    };
+                    s.scroll_remainder_y += rows;
+                    let whole = s.scroll_remainder_y.trunc();
+                    s.scroll_remainder_y -= whole;
+                    if whole != 0.0 {
+                        let delta = whole.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+                        sink.action(GuiAction::AgentPromptScroll {
+                            window_id: PROMPT_WINDOW_ID,
+                            generation,
+                            delta_rows: delta,
+                        });
+                    }
+                    return;
+                }
+
+                let (intents, generation) = {
+                    let mut s = shared.borrow_mut();
+                    let generation = s.prompt_presentation;
+                    let Some(source) = s.prompt_source.clone() else {
+                        return;
+                    };
+                    (
+                        translate(
+                            event,
+                            &source,
+                            PaneOrigin::default(),
+                            &mut s.pointer_remainder,
+                        ),
+                        generation,
+                    )
+                };
+
+                for intent in intents {
+                    match intent {
+                        PointerIntent::Text(ev) => {
+                            sink.editor_text(ev);
+                        }
+                        PointerIntent::Mouse(ev) => {
+                            if let PointerEvent::Press { button, .. } = event
+                                && *button == gdk::BUTTON_PRIMARY
+                                && generation != 0
+                            {
+                                sink.action(GuiAction::FocusWindow {
+                                    window_id: PROMPT_WINDOW_ID,
+                                    generation,
+                                });
+                            } else {
+                                sink.mouse(ev);
+                            }
+                        }
+                        PointerIntent::Command(name) => {
+                            sink.action(GuiAction::ExecuteCommand {
+                                name: name.into_bytes(),
+                            });
+                        }
+                        PointerIntent::PastePrimary => {
+                            let sink = sink.clone();
+                            let clipboard = root_ref.display().primary_clipboard();
+                            clipboard.read_text_async(
+                                None::<&gtk::gio::Cancellable>,
+                                move |text| {
+                                    if let Ok(Some(text)) = text
+                                        && !text.is_empty()
+                                    {
+                                        sink.paste(&text);
+                                    }
+                                },
+                            );
+                        }
+                        PointerIntent::Scroll { .. } | PointerIntent::Pan { .. } => {}
+                    }
+                }
+            });
+        }
+
+        // Update pill Pango attributes on backdrop changes
+        {
+            let pill_label = model_pill_label.clone();
+            let shared = Rc::clone(&state);
+            model_pill_btn.connect_state_flags_changed(move |btn, previous| {
+                let was = previous.contains(gtk::StateFlags::BACKDROP);
+                let now = btn.state_flags().contains(gtk::StateFlags::BACKDROP);
+                if was != now {
+                    let s = shared.borrow();
+                    apply_pill_attrs(&pill_label, &s.pill_text, &s.roles, now);
+                }
+            });
+        }
+
+        let composer = AgentComposer {
+            root,
+            capsule,
+            mode_label,
+            editor_view,
+            placeholder_label,
+            attach_count_label,
+            attach_btn,
+            model_pill_btn,
+            model_pill_label,
+            overflow_btn,
+            overflow_popover_box,
+            overflow_popover,
+            primary_btn,
+            primary_icon_box,
+            stop_btn,
+            pending_model_box,
+            pending_model_label,
+            question_note_label,
+            hints_box,
+            sink,
+            state,
+            showing_continue: Cell::new(None),
+        };
+        composer.rebuild_overflow_menu(&[], b"");
+        composer
+    }
+
+    pub fn widget(&self) -> gtk::Widget {
+        self.root.clone().upcast()
+    }
+
+    pub fn editor_view(&self) -> &EditorView {
+        &self.editor_view
+    }
+
+    pub fn overflow_menu_button(&self) -> &gtk::MenuButton {
+        &self.overflow_btn
+    }
+
+    /// Sets the monospace font used inside the composer buffer.
+    pub fn set_font(&self, font: FontSpec) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.font == font {
+                return;
+            }
+            state.font = font.clone();
+        }
+        self.editor_view.set_font(font);
+    }
+
+    /// Presents the composer from the published model.
+    pub fn present(&self, model: Presented<'_>) {
+        let chat = model.committed.conversation().chat();
+        let prompt_source = model.committed.window(PROMPT_WINDOW_ID).map(|window| {
+            Rc::new(ModelSource::new(
+                window,
+                model.chrome.window(PROMPT_WINDOW_ID),
+            ))
+        });
+        let (roles, editor_theme) = theme_from_model(model, &self.state.borrow().roles);
+        let cursor_animation = model.chrome.cursor_animation().unwrap_or(true);
+        self.present_with_theme(
+            chat,
+            prompt_source,
+            Some(roles),
+            Some(editor_theme),
+            cursor_animation,
+        );
+    }
+
+    /// Presents one decoded [`Chat`] directly (useful in unit/integration tests and standalone previews).
+    pub fn present_chat(
+        &self,
+        chat: &Chat,
+        prompt_source: Option<Rc<ModelSource>>,
+        roles: Option<RoleColors>,
+        cursor_animation: bool,
+    ) {
+        let editor_theme = roles.as_ref().map(EditorTheme::from_roles);
+        self.present_with_theme(chat, prompt_source, roles, editor_theme, cursor_animation);
+    }
+
+    fn present_with_theme(
+        &self,
+        chat: &Chat,
+        prompt_source: Option<Rc<ModelSource>>,
+        roles: Option<RoleColors>,
+        editor_theme: Option<EditorTheme>,
+        cursor_animation: bool,
+    ) {
+        let visible = chat.visible && (chat.lifecycle.is_none() || chat.prompt.visible_rows > 0);
+        self.root.set_visible(visible);
+        if !visible {
+            self.overflow_popover.popdown();
+            return;
+        }
+
+        if let Some(roles) = roles {
+            self.state.borrow_mut().roles = roles;
+        }
+        if let Some(theme) = editor_theme {
+            self.editor_view.set_theme(theme);
+        }
+        self.editor_view.set_caret_blink(cursor_animation);
+
+        // Mode label & border accent
+        self.mode_label
+            .set_label(mode_display_name(chat.prompt.vim_mode));
+        if is_insert_mode(chat.prompt.vim_mode) {
+            self.capsule.add_css_class("minga-composer-insert");
+        } else {
+            self.capsule.remove_css_class("minga-composer-insert");
+        }
+
+        // Prompt height & source
+        let visible_rows = resolve_visible_rows(chat, prompt_source.as_deref());
+        let font = self.state.borrow().font.clone();
+        let cell_metrics = CellMetrics::measure(&self.editor_view.pango_context(), &font);
+        let height_px = (f64::from(visible_rows) * cell_metrics.pitch)
+            .ceil()
+            .max(1.0) as i32;
+        self.editor_view.set_height_request(height_px);
+
+        {
+            let mut state = self.state.borrow_mut();
+            if state.prompt_presentation != chat.prompt_presentation {
+                state.last_fit = None;
+            }
+            state.prompt_presentation = chat.prompt_presentation;
+            state.prompt_source = prompt_source.clone();
+        }
+        if let Some(source) = prompt_source {
+            self.editor_view.set_source(source);
+        } else {
+            self.editor_view
+                .set_source(Rc::new(ChatPromptSource::from_chat(chat, visible_rows)));
+        }
+
+        // Placeholder
+        if chat.prompt.prompt.is_empty() {
+            self.placeholder_label.set_label(placeholder_text(chat));
+            self.placeholder_label.set_visible(true);
+        } else {
+            self.placeholder_label.set_visible(false);
+        }
+
+        // Attachments button
+        let attach_count = chat.draft_attachments.count;
+        if attach_count > 0 {
+            self.attach_count_label.set_label(&attach_count.to_string());
+            self.attach_count_label.set_visible(true);
+        } else {
+            self.attach_count_label.set_label("");
+            self.attach_count_label.set_visible(false);
+        }
+        self.attach_btn
+            .update_property(&[gtk::accessible::Property::Description(&format!(
+                "{attach_count} attached"
+            ))]);
+
+        // Model pill
+        let pill_text = model_pill_label(chat);
+        self.model_pill_label.set_label(&pill_text);
+        {
+            let mut state = self.state.borrow_mut();
+            state.pill_text = pill_text.clone();
+            let is_backdrop = self
+                .model_pill_btn
+                .state_flags()
+                .contains(gtk::StateFlags::BACKDROP);
+            apply_pill_attrs(
+                &self.model_pill_label,
+                &pill_text,
+                &state.roles,
+                is_backdrop,
+            );
+        }
+        let tooltip = model_tooltip(chat);
+        self.model_pill_btn.set_tooltip_text(Some(&tooltip));
+        let full_model = checked_text(&chat.model);
+        let (provider, _) = split_model_name(full_model.as_ref());
+        let a11y_value = if provider.is_empty() {
+            pill_text
+        } else {
+            format!("{pill_text}, {provider}")
+        };
+        self.model_pill_btn
+            .update_property(&[gtk::accessible::Property::Description(&a11y_value)]);
+
+        // Thinking / overflow menu
+        let menu_sig = (chat.thinking_options.clone(), chat.thinking_level.clone());
+        let menu_changed = self.state.borrow().menu_signature != menu_sig;
+        if menu_changed {
+            self.rebuild_overflow_menu(&chat.thinking_options, &chat.thinking_level);
+            self.state.borrow_mut().menu_signature = menu_sig;
+        }
+
+        // Primary & Stop action buttons
+        let primary = primary_button_state(chat);
+        self.primary_btn.set_sensitive(primary.action.is_some());
+        self.primary_btn.set_tooltip_text(Some(primary.tooltip));
+        self.primary_btn
+            .update_property(&[gtk::accessible::Property::Label(primary.label)]);
+        if self.showing_continue.get() != Some(primary.is_continue) {
+            self.showing_continue.set(Some(primary.is_continue));
+            clear_box(&self.primary_icon_box);
+            let icon = if primary.is_continue {
+                ComposerIcon::PlayTriangle
+            } else {
+                ComposerIcon::ArrowUp
+            };
+            self.primary_icon_box
+                .append(&build_icon(icon, ICON_SIZE_ACTION, &[]));
+        }
+        self.state.borrow_mut().primary_action = primary.action;
+
+        let show_stop = stop_button_visible(chat);
+        self.stop_btn.set_visible(show_stop);
+        let stop_target = if show_stop {
+            chat.stop_target
+                .as_ref()
+                .map(|t| (t.session_id.clone(), t.request_id.clone()))
+        } else {
+            None
+        };
+        self.stop_btn.set_sensitive(stop_target.is_some());
+        self.state.borrow_mut().stop_target = stop_target;
+
+        // Pending model change note
+        let pending_change = checked_text(&chat.pending_model_change);
+        if pending_change.is_empty() {
+            self.pending_model_label.set_label("");
+            self.pending_model_box.set_visible(false);
+        } else {
+            self.pending_model_label.set_label(pending_change.as_ref());
+            self.pending_model_box
+                .set_tooltip_text(Some(pending_change.as_ref()));
+            self.pending_model_box
+                .update_property(&[gtk::accessible::Property::Label(pending_change.as_ref())]);
+            self.pending_model_box.set_visible(true);
+        }
+
+        // Question queue note
+        let queue_note = chat
+            .question
+            .as_ref()
+            .map(|q| checked_text(&q.queue_note))
+            .unwrap_or(Cow::Borrowed(""));
+        if queue_note.is_empty() {
+            self.question_note_label.set_label("");
+            self.question_note_label.set_visible(false);
+        } else {
+            self.question_note_label.set_label(queue_note.as_ref());
+            self.question_note_label
+                .update_property(&[gtk::accessible::Property::Label(queue_note.as_ref())]);
+            self.question_note_label.set_visible(true);
+        }
+
+        // Composer hints (shown ONLY while chat.input_focused)
+        let hints_sig = (chat.input_focused, chat.composer_hints.clone());
+        let hints_changed = self.state.borrow().hints_signature != hints_sig;
+        if hints_changed {
+            self.rebuild_hints(chat.input_focused, &chat.composer_hints);
+            self.state.borrow_mut().hints_signature = hints_sig;
+        }
+    }
+
+    fn rebuild_overflow_menu(&self, options: &[ThinkingOption], current_level: &[u8]) {
+        clear_box(&self.overflow_popover_box);
+        let current = checked_text(current_level);
+
+        if !options.is_empty() {
+            let heading = gtk::Label::builder()
+                .label("Thinking")
+                .xalign(0.0)
+                .accessible_role(gtk::AccessibleRole::Heading)
+                .css_classes([
+                    "minga-composer-menu-heading",
+                    "minga-text-caption",
+                    "minga-bold",
+                ])
+                .build();
+            self.overflow_popover_box.append(&heading);
+
+            for option in options {
+                let level = checked_text(&option.level).into_owned();
+                let label_text = checked_text(&option.label);
+                let display = if label_text.is_empty() {
+                    level.clone()
+                } else {
+                    label_text.into_owned()
+                };
+                let is_current = level == current.as_ref();
+
+                let row = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(metrics::spacing::XS as i32)
+                    .build();
+                if is_current {
+                    row.append(&build_icon(
+                        ComposerIcon::Checkmark,
+                        ICON_SIZE_CHECK,
+                        &["minga-composer-menu-check"],
+                    ));
+                } else {
+                    let blank = gtk::Box::builder()
+                        .width_request(ICON_SIZE_CHECK)
+                        .height_request(ICON_SIZE_CHECK)
+                        .build();
+                    row.append(&blank);
+                }
+                let lbl = gtk::Label::builder()
+                    .label(&display)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .css_classes(["minga-text-body"])
+                    .build();
+                row.append(&lbl);
+
+                let btn = gtk::Button::builder()
+                    .child(&row)
+                    .can_focus(false)
+                    .focus_on_click(false)
+                    .css_classes(["flat", "minga-composer-menu-item"])
+                    .build();
+                btn.set_cursor_from_name(Some("pointer"));
+                btn.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Thinking: {display}"
+                ))]);
+
+                let sink = self.sink.clone();
+                let popover = self.overflow_popover.clone();
+                let command = format!("agent_thinking_{level}");
+                btn.connect_clicked(move |_| {
+                    popover.popdown();
+                    sink.action(GuiAction::ExecuteCommand {
+                        name: command.as_bytes().to_vec(),
+                    });
+                });
+                self.overflow_popover_box.append(&btn);
+            }
+
+            let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+            self.overflow_popover_box.append(&sep);
+        }
+
+        for (command, title, help, a11y) in OVERFLOW_COMMANDS {
+            let lbl = gtk::Label::builder()
+                .label(title)
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["minga-text-body"])
+                .build();
+            let btn = gtk::Button::builder()
+                .child(&lbl)
+                .can_focus(false)
+                .focus_on_click(false)
+                .tooltip_text(help)
+                .css_classes(["flat", "minga-composer-menu-item"])
+                .build();
+            btn.set_cursor_from_name(Some("pointer"));
+            btn.update_property(&[gtk::accessible::Property::Label(a11y)]);
+
+            let sink = self.sink.clone();
+            let popover = self.overflow_popover.clone();
+            btn.connect_clicked(move |_| {
+                popover.popdown();
+                sink.action(GuiAction::ExecuteCommand {
+                    name: command.as_bytes().to_vec(),
+                });
+            });
+            self.overflow_popover_box.append(&btn);
+        }
+    }
+
+    fn rebuild_hints(&self, input_focused: bool, hints: &[ComposerHint]) {
+        clear_box(&self.hints_box);
+        if !input_focused || hints.is_empty() {
+            self.hints_box.set_visible(false);
+            return;
+        }
+        for hint in hints {
+            let keys = checked_text(&hint.keys);
+            let action = checked_text(&hint.action);
+            if keys.is_empty() && action.is_empty() {
+                continue;
+            }
+            let item = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::XS as i32)
+                .build();
+            if !keys.is_empty() {
+                let key_lbl = gtk::Label::builder()
+                    .label(keys.as_ref())
+                    .single_line_mode(true)
+                    .css_classes([
+                        "minga-composer-hint-key",
+                        "minga-text-caption",
+                        "minga-medium",
+                    ])
+                    .build();
+                item.append(&key_lbl);
+            }
+            if !action.is_empty() {
+                let action_lbl = gtk::Label::builder()
+                    .label(action.as_ref())
+                    .single_line_mode(true)
+                    .css_classes(["minga-composer-hint-action", "minga-text-caption"])
+                    .build();
+                item.append(&action_lbl);
+            }
+            self.hints_box.append(&item);
+        }
+        self.hints_box
+            .set_visible(self.hints_box.first_child().is_some());
+    }
+}
+
+fn resolve_visible_rows(chat: &Chat, prompt_source: Option<&ModelSource>) -> u8 {
+    if prompt_source.is_some() {
+        return chat.prompt.visible_rows.clamp(1, MAX_VISIBLE_ROWS);
+    }
+    let text = checked_text(&chat.prompt.prompt);
+    let text_lines = if text.is_empty() {
+        1
+    } else {
+        text.split('\n').count().min(usize::from(MAX_VISIBLE_ROWS)) as u8
+    };
+    chat.prompt
+        .visible_rows
+        .max(chat.prompt.line_count)
+        .max(text_lines)
+        .clamp(1, MAX_VISIBLE_ROWS)
+}
+
+fn apply_pill_attrs(label: &gtk::Label, text: &str, roles: &RoleColors, is_backdrop: bool) {
+    let attrs = pango::AttrList::new();
+    let separator = " \u{b7} ";
+    if let Some(idx) = text.find(separator) {
+        let mut weight = pango::AttrInt::new_weight(pango::Weight::Medium);
+        weight.set_start_index(0);
+        weight.set_end_index(idx as u32);
+        attrs.insert(weight);
+
+        let muted = roles.get(ColorRole::TextMuted);
+        let mut fg = pango::AttrColor::new_foreground(
+            u16::from(muted.0) * 257,
+            u16::from(muted.1) * 257,
+            u16::from(muted.2) * 257,
+        );
+        fg.set_start_index(idx as u32);
+        fg.set_end_index(text.len() as u32);
+        attrs.insert(fg);
+    } else if !is_backdrop {
+        let mut weight = pango::AttrInt::new_weight(pango::Weight::Medium);
+        weight.set_start_index(0);
+        weight.set_end_index(text.len() as u32);
+        attrs.insert(weight);
+    }
+    label.set_attributes(Some(&attrs));
+}
+
+fn clear_box(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use minga_wire::generated::messages::{GuiAgentChatContextUsage, GuiAgentChatQueueTarget};
+    use minga_wire::hand::gui_agent_chat::{
+        ChatLifecycle, LifecycleKind, LifecycleRemedy, StopTarget,
+    };
+
+    fn live_chat() -> Chat {
+        Chat {
+            visible: true,
+            prompt_presentation: 42,
+            ..Chat::default()
+        }
+    }
+
+    fn hint(keys: &str, action: &str) -> ComposerHint {
+        ComposerHint {
+            keys: keys.as_bytes().to_vec(),
+            action: action.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn placeholder_follows_resume_queued_and_default_precedence() {
+        let mut chat = live_chat();
+        assert_eq!(placeholder_text(&chat), "Ask Minga");
+
+        // Active turn with "send queued now" hint
+        chat.status = 1; // thinking
+        chat.composer_hints = vec![hint("↩", "send queued now")];
+        assert_eq!(
+            placeholder_text(&chat),
+            "Press \u{21a9} again to send the first one now"
+        );
+
+        // Resume target takes precedence when no turn is active
+        chat.status = 7; // stopped
+        chat.continue_target = Some(GuiAgentChatContinueTarget {
+            session_id: b"s1".to_vec(),
+            request_id: b"r1".to_vec(),
+        });
+        assert_eq!(
+            placeholder_text(&chat),
+            "Continue, or tell Minga what to do instead"
+        );
+
+        // Stopped status disables active turn even if stop_target is stale
+        chat.stop_target = Some(StopTarget {
+            session_id: b"s1".to_vec(),
+            request_id: b"r1".to_vec(),
+        });
+        assert!(!is_turn_active(&chat));
+        assert_eq!(
+            placeholder_text(&chat),
+            "Continue, or tell Minga what to do instead"
+        );
+    }
+
+    #[test]
+    fn primary_and_stop_buttons_track_idle_active_question_and_resume_states() {
+        let mut chat = live_chat();
+        // Empty draft: Send disabled, Stop hidden
+        let p = primary_button_state(&chat);
+        assert!(!p.is_continue);
+        assert_eq!(p.action, None);
+        assert_eq!(p.tooltip, "Send (\u{21a9})");
+        assert!(!stop_button_visible(&chat));
+
+        // Draft ready while idle -> Submit
+        chat.prompt.prompt = b"refactor retry".to_vec();
+        let p = primary_button_state(&chat);
+        assert_eq!(
+            p.action,
+            Some(PrimaryAction::Submit {
+                prompt_generation: 42,
+                attachment_offer: 0,
+            })
+        );
+        assert!(!stop_button_visible(&chat));
+
+        // Active turn with queue target -> FollowUp queue + Stop visible
+        chat.status = 1;
+        chat.stop_target = Some(StopTarget {
+            session_id: b"sess".to_vec(),
+            request_id: b"req".to_vec(),
+        });
+        chat.queue_target = Some(GuiAgentChatQueueTarget {
+            session_id: b"sess".to_vec(),
+            request_id: b"req".to_vec(),
+            sequence: 9,
+        });
+        let p = primary_button_state(&chat);
+        assert_eq!(
+            p.action,
+            Some(PrimaryAction::Queue {
+                prompt_generation: 42,
+                attachment_offer: 0,
+                kind: QueueKind::FollowUp,
+                session_id: b"sess".to_vec(),
+                request_id: b"req".to_vec(),
+                sequence: 9,
+            })
+        );
+        assert_eq!(
+            p.tooltip,
+            "Queue for after this turn (\u{21a9}); send now (\u{2303}\u{21a9})"
+        );
+        assert!(stop_button_visible(&chat));
+
+        // Pending question -> Steering queue
+        chat.question = Some(minga_wire::hand::gui_agent_chat::QuestionCard {
+            offer: 1,
+            focused: false,
+            step: 0,
+            steps: Vec::new(),
+            prompt: b"Continue?".to_vec(),
+            multi_select: false,
+            options: Vec::new(),
+            highlight: 0,
+            typed: Vec::new(),
+            editing: false,
+            cursor: 0,
+            submit_label: Vec::new(),
+            queue_note: b"Queued until you answer".to_vec(),
+        });
+        let p = primary_button_state(&chat);
+        assert_eq!(
+            p.action,
+            Some(PrimaryAction::Queue {
+                prompt_generation: 42,
+                attachment_offer: 0,
+                kind: QueueKind::Steering,
+                session_id: b"sess".to_vec(),
+                request_id: b"req".to_vec(),
+                sequence: 9,
+            })
+        );
+        assert_eq!(p.tooltip, "Send (\u{21a9})");
+
+        // Resume target when stopped -> Continue, Stop hidden
+        chat.question = None;
+        chat.status = 7;
+        chat.continue_target = Some(GuiAgentChatContinueTarget {
+            session_id: b"sess".to_vec(),
+            request_id: b"req2".to_vec(),
+        });
+        let p = primary_button_state(&chat);
+        assert!(p.is_continue);
+        assert_eq!(p.label, "Continue");
+        assert_eq!(
+            p.action,
+            Some(PrimaryAction::Continue {
+                session_id: b"sess".to_vec(),
+                request_id: b"req2".to_vec(),
+            })
+        );
+        assert!(!stop_button_visible(&chat));
+
+        // Non-conversation lifecycle hides Continue and prevents Submit
+        chat.lifecycle = Some(ChatLifecycle {
+            kind: LifecycleKind::Starting,
+            reason: Vec::new(),
+            remedy: LifecycleRemedy::None,
+            action_label: Vec::new(),
+            key_hint: Vec::new(),
+            headline: Vec::new(),
+            note: Vec::new(),
+        });
+        assert_eq!(resume_target(&chat), None);
+        assert_eq!(primary_button_state(&chat).action, None);
+    }
+
+    #[test]
+    fn model_tooltip_formats_provider_model_thinking_and_context() {
+        let mut chat = live_chat();
+        chat.model = b"Anthropic:Claude Sonnet 5".to_vec();
+        chat.model_pill = "Sonnet 5 \u{b7} Low".as_bytes().to_vec();
+        chat.thinking_level = b"low".to_vec();
+        chat.thinking_options = vec![
+            ThinkingOption {
+                level: b"off".to_vec(),
+                label: b"Off".to_vec(),
+            },
+            ThinkingOption {
+                level: b"low".to_vec(),
+                label: b"Low".to_vec(),
+            },
+        ];
+        chat.context_usage = Some(GuiAgentChatContextUsage {
+            label: b"38k / 200k context".to_vec(),
+            detail: b"38,000 reported by the provider of a 200,000-token window".to_vec(),
+        });
+
+        assert_eq!(model_pill_label(&chat), "Sonnet 5 \u{b7} Low");
+        assert_eq!(
+            model_tooltip(&chat),
+            "Provider: Anthropic\n\
+             Model: Claude Sonnet 5\n\
+             Thinking: Low\n\
+             Context: 38,000 reported by the provider of a 200,000-token window\n\
+             Pick model and thinking (SPC a S m)"
+        );
+
+        // Falls back to label when detail is empty, and omits thinking when no options
+        chat.thinking_options.clear();
+        chat.context_usage = Some(GuiAgentChatContextUsage {
+            label: "~900 context \u{b7} limit unknown".as_bytes().to_vec(),
+            detail: Vec::new(),
+        });
+        assert_eq!(
+            model_tooltip(&chat),
+            "Provider: Anthropic\n\
+             Model: Claude Sonnet 5\n\
+             Context: ~900 context \u{b7} limit unknown\n\
+             Pick model and thinking (SPC a S m)"
+        );
+    }
+
+    #[test]
+    fn mode_display_names_match_protocol() {
+        assert_eq!(mode_display_name(0), "NORMAL");
+        assert_eq!(mode_display_name(1), "INSERT");
+        assert_eq!(mode_display_name(2), "VISUAL");
+        assert_eq!(mode_display_name(3), "COMMAND");
+        assert_eq!(mode_display_name(4), "O-PENDING");
+        assert_eq!(mode_display_name(5), "SEARCH");
+        assert_eq!(mode_display_name(6), "REPLACE");
+        assert_eq!(mode_display_name(99), "NORMAL");
+        assert!(is_insert_mode(1));
+        assert!(!is_insert_mode(0));
+    }
+}
