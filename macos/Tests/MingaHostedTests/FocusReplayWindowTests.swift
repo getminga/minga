@@ -303,6 +303,9 @@ struct FocusReplayWindowTests {
             try #require(isVisible(), "\(rowTitle) did not appear inside the drawer")
         }
 
+        let scrolledRow = covered == .diagnostics ? 30 : 40
+        let selectedAfterWheelRow = covered == .diagnostics ? 31 : 42
+
         try commit(2, [drawerCommand(selected: 25), .guiFocusOwner(editorOwner)])
         _ = try await settlePart("drawer.title", text: title)
         let originalDrawer = try await settlePart("drawer")
@@ -315,7 +318,7 @@ struct FocusReplayWindowTests {
         try await wheelTo(readingOffset, from: originalScroll)
         #expect(selectedID() == 25)
         // Let the scrolled row layout and geometry observation complete before the cover commit.
-        try await waitForVisibleRow(40, in: originalDrawer)
+        try await waitForVisibleRow(scrolledRow, in: originalDrawer)
 
         let items: [Wire.PickerItem] = [
             .init(iconColor: 0, flags: 0, label: "settings.txt", description: "apps/api/config", annotation: "unsaved",
@@ -368,18 +371,18 @@ struct FocusReplayWindowTests {
         let restoredDrawer = try await settlePart("drawer")
         #expect(abs(restoredDrawer.frame.height - originalDrawer.frame.height) <= 2)
         #expect(selectedID() == 25)
-        try await waitForVisibleRow(40, in: restoredDrawer)
+        try await waitForVisibleRow(scrolledRow, in: restoredDrawer)
         #expect(nativeFields(in: host).allSatisfy { $0.accessibilityIdentifier() != "minga.picker.query" })
 
         // Reproduce the actual wheel-then-selection path. The BEAM changes its
         // selection to a fully visible row, so the native geometry need not change.
         let selectionReadingOffset: CGFloat = 941
         try await wheelTo(selectionReadingOffset, from: restoredScroll)
-        try await waitForVisibleRow(42, in: restoredDrawer)
-        try commit(6, [drawerCommand(selected: 42), .guiFocusOwner(editorOwner)])
-        _ = try await settlePart("listRow.selection", text: rowTitle(42))
+        try await waitForVisibleRow(selectedAfterWheelRow, in: restoredDrawer)
+        try commit(6, [drawerCommand(selected: selectedAfterWheelRow), .guiFocusOwner(editorOwner)])
+        _ = try await settlePart("listRow.selection", text: rowTitle(selectedAfterWheelRow))
         _ = try await settleScroll { abs(distance($0) - selectionReadingOffset) <= 0.5 }
-        #expect(selectedID() == 42)
+        #expect(selectedID() == selectedAfterWheelRow)
         try commit(7, [hidden, switcher(query: "", selected: 1), .guiFocusOwner(pickerOwner)])
         _ = try await settle(kind: "picker_query", editor: editor, host: host, window: window,
                              application: application, observation: "switcher covers visible selection")
@@ -387,14 +390,14 @@ struct FocusReplayWindowTests {
             .guiPicker(visible: false, selectedIndex: 0, filteredCount: 0, totalCount: 0, title: "", query: "",
                        hasPreview: false, items: [], modePrefix: "", loadStatus: .ready,
                        queryGeneration: 0, acknowledgedQueryEditSeq: 0, activationGeneration: 0),
-            drawerCommand(selected: 42),
+            drawerCommand(selected: selectedAfterWheelRow),
             .guiFocusOwner(editorOwner)
         ])
         _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
                              application: application, observation: "switcher restores visible selection")
-        _ = try await settlePart("listRow.selection", text: rowTitle(42))
+        _ = try await settlePart("listRow.selection", text: rowTitle(selectedAfterWheelRow))
         _ = try await settleScroll { abs(distance($0) - selectionReadingOffset) <= 0.5 }
-        #expect(selectedID() == 42)
+        #expect(selectedID() == selectedAfterWheelRow)
 
         // A subsequent committed selection still takes precedence over the local reading position.
         try commit(9, [drawerCommand(selected: 80), .guiFocusOwner(editorOwner)])
