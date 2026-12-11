@@ -36,8 +36,7 @@ elab "audit_over_externals " thms:ident+ : command => do
       #[`MingaModelProofs.Model.FunsExternal, `MingaModelProofs.Model.TypesExternal])
   logInfo m!"{thms.size} theorems, on the standard axioms and these declarations with no model: {used.toList}"
 
-/-- `audit_total_over_types ns except f₁ … fₙ` is `audit_total ns` for a namespace whose functions take values of the types of `Model/TypesExternal.lean`. Every translated function under `ns` has an `f.total` or `f.spec` theorem that rests only on the three standard axioms and those types, apart from the functions `ns.f₁ … ns.fₙ`, which are named because they call a function with no model and cannot have one. A new function under `ns` with no theorem fails the build. So does a name in the list that is no longer a translated function, and one whose definition does not rest on any axiom of `Model/FunsExternal.lean`: a function that calls nothing without a model can be proved, so it may not be excepted. -/
-elab "audit_total_over_types " ns:ident " except " subs:ident+ : command => do
+meta def auditTotalWithExcept (ns : Ident) (subs : Array Ident) (allowedTypes : Array Name) : CommandElabM Unit := do
   let excepted := subs.map (ns.getId ++ ·.getId)
   let fns ← liftTermElabM (translatedFunctions ns.getId)
   let env ← getEnv
@@ -60,9 +59,20 @@ elab "audit_total_over_types " ns:ident " except " subs:ident+ : command => do
     if !env.contains thm then
       logError m!"{fn} has no theorem: prove one, or name it after `except` with the reason in rust/proofs/README.md"
       continue
-    used := used.union (← externalsOf ns thm #[`MingaModelProofs.Model.TypesExternal])
+    used := used.union (← externalsOf ns thm allowedTypes)
     proved := proved + 1
   if fns.isEmpty then logError m!"no translated function under {ns.getId}"
-  logInfo m!"{ns.getId}: {proved} functions, each with a theorem on the standard axioms and these types with no model: {used.toList}. No theorem that it returns, because it calls a function with no model: {excepted}"
+  if allowedTypes.isEmpty then
+    logInfo m!"{ns.getId}: {proved} functions, each with a theorem on the standard axioms only. No theorem on the standard axioms alone, because it calls a function with no model: {excepted}"
+  else
+    logInfo m!"{ns.getId}: {proved} functions, each with a theorem on the standard axioms and these types with no model: {used.toList}. No theorem that it returns, because it calls a function with no model: {excepted}"
+
+/-- `audit_total_over_types ns except f₁ … fₙ` is `audit_total ns` for a namespace whose functions take values of the types of `Model/TypesExternal.lean`. Every translated function under `ns` has an `f.total` or `f.spec` theorem that rests only on the three standard axioms and those types, apart from the functions `ns.f₁ … ns.fₙ`, which are named because they call a function with no model and cannot have one. A new function under `ns` with no theorem fails the build. So does a name in the list that is no longer a translated function, and one whose definition does not rest on any axiom of `Model/FunsExternal.lean`: a function that calls nothing without a model can be proved, so it may not be excepted. -/
+elab "audit_total_over_types " ns:ident " except " subs:ident+ : command => do
+  auditTotalWithExcept ns subs #[`MingaModelProofs.Model.TypesExternal]
+
+/-- `audit_total_except ns except f₁ … fₙ` is `audit_total ns` for every function under `ns` except `ns.f₁ … ns.fₙ`, which must each call a function declared in `Model/FunsExternal.lean`. Every other translated function under `ns` must have an `f.total` or `f.spec` theorem resting on Lean's three standard axioms only. -/
+elab "audit_total_except " ns:ident " except " subs:ident+ : command => do
+  auditTotalWithExcept ns subs #[]
 
 end MingaProofs
