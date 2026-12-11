@@ -151,7 +151,8 @@ version = "2.0.0"
 # protocol_version 107 (#5432) adds gui_agent_chat section 0x16 (pane_label): sent while the conversation's pane carries the one-row window label because another window is beside it, with whether the conversation is the focused window. Omitted when the conversation fills the window, which then has no header.
 # protocol_version 108 (#5434) appends a group heading (string16) and the matched grapheme indices of the name (match_count u8, then u16 each) to each gui_agent_chat prompt completion candidate.
 # protocol_version 109 (#5433) adds gui_agent_chat section 0x17 (model_pill: the prompt box's "Sonnet 5 · Low" label), appends more_lines(u16), send_now(u8) and attachments (u8 count of string16 labels) to each gui_agent_queue row, adds agent_queue_action 7 (send now), and adds gui_agent_transcript message kind 0x10 (a message sent now, drawn inside the reply that read it; same layout as 0x01).
-protocol_version = 109
+# protocol_version 110 (#5558) appends icon(string8) to each which_key_entry so native GUI frontends draw BEAM-authored semantic icons without guessing from labels.
+protocol_version = 110
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -2548,6 +2549,7 @@ fields = [
   { name = "count", type = "string16" },
   { name = "count_tone", type = "u8" },
   { name = "platform_key", type = "string8" },
+  { name = "icon", type = "string8" },
 ]
 
 

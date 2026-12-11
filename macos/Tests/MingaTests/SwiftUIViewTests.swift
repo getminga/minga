@@ -453,16 +453,16 @@ struct WhichKeyOverlayViewTests {
         #expect(body.findAll(ViewInspectorQuery.text).isEmpty)
     }
 
-    @Test("Visible which-key shows the breadcrumb, section names, keys, labels, counts, ⌘ keys and hints")
+    @Test("Visible which-key shows the breadcrumb, section names, keys, labels, counts, ⌘ keys, icons and hints")
     @MainActor func visibleWhichKey() throws {
         let model = Wire.WhichKey(
             visible: true, path: "SPC a",
             breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
-            count: "· 1 needs you",
+            count: "· 1 needs you", countTone: .needsYou,
             hints: [.init(key: "⌫", label: "back")],
             entries: [
-                .init(kind: 0, key: "f", label: "Find file", section: "Files", count: "· 2"),
-                .init(kind: 1, key: "b", label: "Buffers ›", section: "Files", platformKey: "⌘S"),
+                .init(kind: 0, key: "f", label: "Find file", section: "Files", count: "· 2", icon: "file"),
+                .init(kind: 1, key: "b", label: "Buffers ›", section: "Files", platformKey: "⌘S", icon: "buffers"),
             ])
         let sut = WhichKeyOverlay(state: WhichKeyState(model: model))
         let column = try #require(WhichKeyLayout.columns(sut.state.sections, maxRows: 12, displayScale: 2).first)
@@ -472,9 +472,13 @@ struct WhichKeyOverlayViewTests {
                 .findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         }
 
-        for text in ["SPC", "a", "Agent", "· 1 needs you", "back", "Files", "f", "Find file", "· 2", "b", "Buffers ›", "⌘S"] {
+        for text in ["SPC", "a", "Agent", "1 needs you", "back", "Files", "f", "Find file", "· 2", "b", "Buffers", "⌘S"] {
             #expect(strings.contains(text), "missing \(text)")
         }
+        #expect(!strings.contains("· 1 needs you"))
+        #expect(!strings.contains("Buffers ›"))
+        #expect(WhichKeyIcon.symbol(for: "file") == "doc")
+        #expect(WhichKeyIcon.symbol(for: "buffers") == "square.stack")
     }
 
     @Test("A row presses its key on the panel's path; a crumb above the open group goes back up")
@@ -584,8 +588,8 @@ struct WhichKeyOverlayViewTests {
             let panel = try part("whichKey.panel", in: opened)
             let modeline = try part("modeline", in: opened)
             #expect(abs(host.bounds.width - width) < 0.5)
-            #expect(panel.minX >= Spacing.md - 0.5 && panel.maxX <= width - Spacing.md + 0.5)
-            #expect(abs(panel.maxY - modeline.minY + Spacing.md) < 0.5)
+            #expect(abs(panel.minX) < 0.5 && abs(panel.maxX - width) < 0.5)
+            #expect(abs(panel.maxY - modeline.minY) < 0.5)
             for name in shellNames {
                 let before = try part(name, in: resting)
                 let after = try part(name, in: opened)
@@ -595,7 +599,8 @@ struct WhichKeyOverlayViewTests {
                 }
             }
             let rows = opened.filter { $0.name == "whichKey.entry" }
-            #expect(rows.map(\.text) == entries.map { "\($0.key) \($0.label)" })
+            #expect(rows.count == entries.count)
+            #expect(Set(rows.compactMap(\.text)) == Set(entries.map { "\($0.key) \($0.label)" }))
             for part in opened where part.name.hasPrefix("whichKey.") {
                 #expect(panel.insetBy(dx: -0.5, dy: -0.5).contains(part.frame), "\(part.name) escapes panel at \(width)pt: \(part.frame)")
             }
@@ -607,6 +612,7 @@ struct WhichKeyOverlayViewTests {
             #expect(hint.text == "esc close")
             #expect(breadcrumb.text == "Picker Commands")
             if width == 900 {
+                #expect(Set(opened.filter { $0.name == "whichKey.column" }.map(\.frame.minX)).count > 1)
                 wideKeys = Dictionary(uniqueKeysWithValues: keyParts.compactMap { part in
                     part.text.map { ($0, part.frame.width) }
                 })
@@ -614,9 +620,12 @@ struct WhichKeyOverlayViewTests {
             } else {
                 for key in keyParts {
                     let full = try #require(wideKeys[key.text ?? ""])
-                    #expect(abs(key.frame.width - full) < 0.5)
+                    #expect(key.frame.width >= full - 0.5)
+                    #expect(key.frame.maxX <= panel.maxX - WhichKeyMetrics.sideInset + 0.5)
                 }
-                #expect(longest.frame.width < wideLabelWidth)
+                if width <= 200 {
+                    #expect(longest.frame.width < wideLabelWidth)
+                }
                 #expect(labelParts.allSatisfy { $0.frame.width >= 24 })
             }
             gui.whichKeyState.hide()

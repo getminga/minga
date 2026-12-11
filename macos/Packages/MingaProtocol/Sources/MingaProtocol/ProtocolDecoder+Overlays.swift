@@ -104,7 +104,8 @@ func decodeGUIWhichKeyCommand(data: Data, offset: Int, rest: Int) throws -> (Ren
             let (e, next) = try GeneratedProtocol.decodeWhichKeyEntry(data, pos, end)
             entries.append(Wire.WhichKeyEntry(kind: e.kind, key: e.key, codepoint: e.codepoint, modifiers: e.modifiers,
                                               label: e.label, section: e.section, count: e.count,
-                                              countTone: Wire.WhichKeyCountTone(byte: e.countTone), platformKey: e.platformKey))
+                                              countTone: Wire.WhichKeyCountTone(byte: e.countTone), platformKey: e.platformKey,
+                                              icon: e.icon))
             pos = next
         }
         let model = Wire.WhichKey(visible: true, path: path, breadcrumb: breadcrumb, count: count, countTone: countTone,

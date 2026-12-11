@@ -586,6 +586,7 @@ type WhichKeyEntry struct {
 	Count       string
 	CountTone   uint8
 	PlatformKey string
+	Icon        string
 }
 
 type TasksDrawerCount struct {

@@ -1569,7 +1569,8 @@ defmodule Minga.Integration.GUIProtocolTest do
             kind: :command,
             section: "Tasks",
             count: %{text: "", tone: :muted},
-            platform_key: "⌘."
+            platform_key: "⌘.",
+            icon: "stop"
           },
           %{
             key: "q",
@@ -1579,7 +1580,8 @@ defmodule Minga.Integration.GUIProtocolTest do
             kind: :group,
             section: "Conversation",
             count: %{text: "· 2 errors", tone: :error},
-            platform_key: ""
+            platform_key: "",
+            icon: "queue"
           }
         ]
       }
@@ -1613,7 +1615,8 @@ defmodule Minga.Integration.GUIProtocolTest do
                  "section" => "Tasks",
                  "count" => "",
                  "count_tone" => 0,
-                 "platform_key" => "⌘."
+                 "platform_key" => "⌘.",
+                 "icon" => "stop"
                },
                %{
                  "kind" => 1,
@@ -1624,7 +1627,8 @@ defmodule Minga.Integration.GUIProtocolTest do
                  "section" => "Conversation",
                  "count" => "· 2 errors",
                  "count_tone" => 2,
-                 "platform_key" => ""
+                 "platform_key" => "",
+                 "icon" => "queue"
                }
              ]
     end

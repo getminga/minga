@@ -265,6 +265,7 @@ struct GUIWhichKeyDecoderTests {
         appendString16(&data, "")
         data.append(0) // count tone: muted
         appendString8(&data, "⌘.")
+        appendString8(&data, "stop")
 
         // Entry 2: group
         data.append(1)
@@ -275,6 +276,7 @@ struct GUIWhichKeyDecoderTests {
         appendString16(&data, "· 2 errors")
         data.append(2) // count tone: error
         appendString8(&data, "")
+        appendString8(&data, "queue")
 
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
@@ -290,9 +292,9 @@ struct GUIWhichKeyDecoderTests {
         #expect(model.countTone == .needsYou)
         #expect(model.hints == [.init(key: "⌫", label: "back")])
         #expect(model.entries == [
-            .init(kind: 0, key: "s", codepoint: 0x73, label: "Stop", section: "Tasks", platformKey: "⌘."),
+            .init(kind: 0, key: "s", codepoint: 0x73, label: "Stop", section: "Tasks", platformKey: "⌘.", icon: "stop"),
             .init(kind: 1, key: "q", codepoint: 0x71, label: "Queue ›", section: "Conversation", count: "· 2 errors",
-                  countTone: .error),
+                  countTone: .error, icon: "queue"),
         ])
     }
 

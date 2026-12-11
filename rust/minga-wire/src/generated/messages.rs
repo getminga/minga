@@ -357,6 +357,7 @@ pub struct WhichKeyEntry {
     pub count: Vec<u8>,
     pub count_tone: u8,
     pub platform_key: Vec<u8>,
+    pub icon: Vec<u8>,
 }
 
 /// The `tasks_drawer_count` structure.

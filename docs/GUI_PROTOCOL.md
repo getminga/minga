@@ -242,6 +242,7 @@ Per entry:
   + label_len(2) + label(label_len) + section_len(2) + section(section_len)
   + count_len(2) + count(count_len) + count_tone(1)
   + platform_key_len(1) + platform_key(platform_key_len)
+  + icon_len(1) + icon(icon_len)
 
 Kind: 0 = command, 1 = group (prefix for more keys)
 Count tone: 0 = muted, 1 = needs you, 2 = error
@@ -257,6 +258,7 @@ When hidden:
 - `kind` alone says whether a row is a group; frontends never infer it from the text. A group's `label` is final display text: a Title Case label with a trailing chevron, such as `Session ›`, never a `+label`. Frontends render labels verbatim and draw group rows in the `group` colour role (`docs/design/keys.md`, "Groups read like leaves").
 - `codepoint` and `modifiers` are the raw key the row stands for, in the `key_press` encoding.
 - `platform_key` is the macOS ⌘ equivalent (`⌘S`), sent only to native GUI frontends; empty when there is none.
+- `icon` is the BEAM-authored semantic icon name (such as `agent`, `search`, `file`), or empty when there is none; native GUI frontends map it to a platform symbol and never guess icons from labels.
 
 ### 0x73 — gui_completion
 

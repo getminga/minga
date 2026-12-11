@@ -370,6 +370,7 @@ pub fn golden_which_key_entry(value: &WhichKeyEntry) -> GoldenValue {
         ("Count", GoldenValue::Bytes(value.count.clone())),
         ("CountTone", GoldenValue::Int(u64::from(value.count_tone))),
         ("PlatformKey", GoldenValue::Bytes(value.platform_key.clone())),
+        ("Icon", GoldenValue::Bytes(value.icon.clone())),
     ])
 }
 

@@ -114,9 +114,17 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilder do
       kind: binding.kind,
       section: section,
       count: Counts.get(counts, count_target(binding, group_prefix)),
-      platform_key: platform_key(binding, platform_keys?)
+      platform_key: platform_key(binding, platform_keys?),
+      icon: entry_icon(binding, group_prefix)
     }
   end
+
+  @spec entry_icon(Binding.t(), String.t()) :: String.t()
+  defp entry_icon(%Binding{kind: :group, key: key}, group_prefix),
+    do: Defaults.group_icon(child_prefix(group_prefix, key))
+
+  defp entry_icon(%Binding{command: command}, _group_prefix),
+    do: Defaults.command_icon(command)
 
   @spec count_target(Binding.t(), String.t()) :: Counts.target()
   defp count_target(%Binding{kind: :group, key: key}, group_prefix),

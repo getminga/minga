@@ -58,7 +58,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Popups do
         kind: kind,
         section: section,
         count: count,
-        platform_key: ""
+        platform_key: "",
+        icon: ""
       }
     end
 
@@ -72,11 +73,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.Popups do
       count: %{text: "· 1 needs you", tone: :needs_you},
       hints: [%{key: "⌫", label: "back"}, %{key: "esc", label: "close"}],
       entries: [
-        entry.(:group, "s", "Session ›", "Agents", %{text: "· 3", tone: :muted}),
+        %{entry.(:group, "s", "Session ›", "Agents", %{text: "· 3", tone: :muted}) | icon: "agent"},
         %{
           entry.(:command, "n", "New agent", "Agents", %{text: "", tone: :muted})
           | modifiers: 0x02,
-            platform_key: "⌘N"
+            platform_key: "⌘N",
+            icon: "spark"
         },
         entry.(:command, "f", "Failed runs", "", %{text: "· 2 failed", tone: :error})
       ]
@@ -160,7 +162,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Popups do
               section: str16(e.section),
               count: str16(e.count.text),
               count_tone: u8(Map.fetch!(@tones, e.count.tone)),
-              platform_key: str8(e.platform_key)
+              platform_key: str8(e.platform_key),
+              icon: str8(e.icon)
             )
           end
         )

@@ -2283,6 +2283,10 @@ pub fn decode_which_key_entry(cursor: &mut Cursor<'_>) -> Result<WhichKeyEntry, 
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_icon = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(WhichKeyEntry {
         kind: f_kind,
         key: f_key,
@@ -2293,6 +2297,7 @@ pub fn decode_which_key_entry(cursor: &mut Cursor<'_>) -> Result<WhichKeyEntry, 
         count: f_count,
         count_tone: f_count_tone,
         platform_key: f_platform_key,
+        icon: f_icon,
     })
 }
 

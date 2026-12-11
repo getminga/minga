@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>V4.1: SPC a, which-key</title>
+<title>V4.1: SPC a, which-key docked tray</title>
 </head>
 <body>
 <x-dc>
@@ -17,13 +17,24 @@ a{color:#ecebe8;text-decoration:none}a:hover{color:#ffffff}
 .sign{width:8px;flex:none;display:flex;align-items:center}
 .bar{width:10px;height:18px;flex:none;margin:0 4px 0 2px;position:relative}
 .code{padding-left:10px;white-space:pre}
-.wk{display:flex;align-items:baseline;gap:10px;height:25px;font-size:13px}
-.wk .k{font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:13px;width:22px;text-align:right;flex:none}
-.wk .l{color:#dcdce2}
-.wk .g{color:#b98cf0}
-.wk .n{color:#8f8d88;font-size:12px}
-.act{display:inline-flex;align-items:baseline;gap:6px;margin-right:22px}
-.act .k{font-family:ui-monospace,'SF Mono',Menlo,monospace;font-weight:700}
+.wk-col-title{color:#8f8d88;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.6px;margin:0 0 6px 0}
+.wk{display:flex;align-items:center;gap:8px;height:26px;padding:0 10px;margin-bottom:6px;font-size:13px;border-radius:8px;background:rgba(255,255,255,0.055);border:1px solid rgba(255,255,255,0.10)}
+.wk:last-child{margin-bottom:0}
+.wk .kc{font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:11px;font-weight:600;color:#6cb8f5;flex:none}
+.wk .ic{width:18px;height:14px;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:12px}
+.wk .l{color:#dcdce2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wk .g{color:#b98cf0;font-size:10px;font-weight:600;margin-left:-4px}
+.wk .dot{width:6px;height:6px;border-radius:3px;background:#f2b544;box-shadow:0 0 0 2px rgba(242,181,68,0.25);display:inline-block;margin-right:4px;vertical-align:1px}
+.wk .sp{flex:1;min-width:0}
+.wk .n{font-size:12px;white-space:nowrap}
+.wk .cmd{font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:11px;font-weight:500;color:#8f8d88}
+.pill{height:24px;padding:0 11px;border-radius:999px;background:rgba(255,255,255,0.09);border:1px solid rgba(255,255,255,0.16);display:inline-flex;align-items:center;gap:4px;font-size:12px}
+.pill .pk{font-family:ui-monospace,'SF Mono',Menlo,monospace;font-weight:600;color:#6cb8f5}
+.pill .pl{color:#8f8d88}
+.crumb{height:24px;padding:0 8px;border-radius:999px;background:rgba(255,255,255,0.09);border:1px solid rgba(255,255,255,0.16);display:inline-flex;align-items:center;gap:4px;font-size:12px}
+.crumb.active{background:rgba(108,184,245,0.12);border-color:rgba(108,184,245,0.28)}
+.crumb .ck{font-family:ui-monospace,'SF Mono',Menlo,monospace;font-weight:600;color:#6cb8f5}
+.crumb .cl{font-size:13px;font-weight:600;color:#ecebe8}
 </style>
 </helmet>
 <div style="width:1440px;height:900px;box-sizing:border-box;background:#1e1f24;color:#ecebe8;font-family:-apple-system,'SF Pro Text',system-ui,sans-serif;display:flex;flex-direction:column;font-size:13px;border-radius:12px;overflow:hidden;position:relative">
@@ -51,36 +62,108 @@ a{color:#ecebe8;text-decoration:none}a:hover{color:#ffffff}
 <div class="ln" style=""><span class="num" style="color:#7a7c85">244</span><span class="sign"></span><span class="bar"></span><span class="code"><span style="color:#ff7ab2">def</span> agent_label(%{state: :needs_you}), <span style="color:#ff7ab2">do</span>: <span style="color:#a6d189">"Needs you"</span></span></div>
 <div class="ln" style=""><span class="num" style="color:#7a7c85">245</span><span class="sign"></span><span class="bar"></span><span class="code"><span style="color:#ff7ab2">def</span> agent_label(%{state: :done}), <span style="color:#ff7ab2">do</span>: <span style="color:#a6d189">"Done"</span></span></div>
 <div class="ln" style=""><span class="num" style="color:#7a7c85">246</span><span class="sign"></span><span class="bar"></span><span class="code"><span style="color:#ff7ab2">def</span> agent_label(_), <span style="color:#ff7ab2">do</span>: <span style="color:#a6d189">""</span></span></div>
-<div class="ln" style=""><span class="num" style="color:#7a7c85">247</span><span class="sign"></span><span class="bar"></span><span class="code"></span></div>
 <div class="ln" style=""><span class="num" style="color:#7a7c85">248</span><span class="sign"></span><span class="bar"></span><span class="code"><span style="color:#ff7ab2">defp</span> payload(%<span style="color:#dabaff">Workspace</span>{payload: p}), <span style="color:#ff7ab2">do</span>: p</span></div>
 </div>
 
-<div style="position:absolute;left:0;right:0;bottom:28px;background:rgba(37,38,44,0.98);border-top:1px solid rgba(255,255,255,0.10);box-shadow:0 -18px 40px rgba(0,0,0,0.35);padding:14px 28px 16px">
-  <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;font-size:12.5px">
-    <span style="font-family:ui-monospace,'SF Mono',Menlo,monospace;color:#8f8d88">SPC</span><span style="color:#55575f">›</span>
-    <span style="font-family:ui-monospace,'SF Mono',Menlo,monospace;color:#b98cf0">a</span><span style="font-weight:700;font-size:13px">Agent</span>
-    <span style="color:#55575f">·</span><span style="display:inline-flex;align-items:center;gap:5px;color:#f2b544"><svg width="12" height="12" viewBox="0 0 16 16" aria-label="Needs you" style="flex:none"><circle cx="8" cy="8" r="6" fill="#f2b544" fill-opacity="0.25"/><circle cx="8" cy="8" r="3.4" fill="#f2b544"/></svg>1 needs you</span>
-    <span style="flex:1"></span><span style="color:#8f8d88;font-size:11.5px"><span style="font-family:ui-monospace,'SF Mono',Menlo,monospace">⌫</span> back   <span style="font-family:ui-monospace,'SF Mono',Menlo,monospace">esc</span> close</span>
+<!-- Full-width edge-to-edge docked Which-Key tray (flush above 32 pt modeline, 16 pt internal inset) -->
+<div style="position:absolute;left:0;right:0;bottom:32px;background:rgba(37,38,44,0.98);border-top:1px solid rgba(255,255,255,0.18);border-radius:8px 8px 0 0;overflow:hidden;box-shadow:0 -4px 14px rgba(0,0,0,0.22)">
+  <!-- 40 pt tonal header band -->
+  <div style="height:40px;padding:0 16px;background:#25262c;border-bottom:1px solid rgba(255,255,255,0.12);display:flex;align-items:center;gap:6px">
+    <span class="crumb"><span class="ck">SPC</span></span>
+    <span style="color:#8f8d88;font-size:12px">›</span>
+    <span class="crumb active"><span class="ck">a</span><span class="cl">Agent</span></span>
+    <span style="color:#f2b544;font-size:12px;font-weight:500;margin-left:4px"><span class="dot"></span>1 needs you</span>
+    <span style="flex:1"></span>
+    <div style="display:flex;gap:8px">
+      <span class="pill"><span class="pk">⌫</span><span class="pl">back</span></span>
+      <span class="pill"><span class="pk">esc</span><span class="pl">close</span></span>
+    </div>
   </div>
-  <div style="display:flex;gap:40px">
-    <div style="min-width:230px"><div style="color:#8f8d88;font-size:11px;font-weight:600;margin:0 0 6px 32px">Agents</div><div class="wk"><span class="k" style="color:#ecebe8">l</span><span class="l">Agents</span><span class="n"><span style="color:#f2b544">· 1 needs you</span></span></div><div class="wk"><span class="k" style="color:#ecebe8">t</span><span class="l">New background agent</span></div><div class="wk"><span class="k" style="color:#ecebe8">i</span><span class="l">Inspect subagent</span></div><div class="wk"><span class="k" style="color:#ecebe8">s</span><span class="l">Stop</span><span class="n"><span style="color:#6f7078;font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:11.5px">⌘.</span></span></div></div>
-    <div style="min-width:230px"><div style="color:#8f8d88;font-size:11px;font-weight:600;margin:0 0 6px 32px">Agent</div><div class="wk"><span class="k" style="color:#ecebe8">n</span><span class="l">New agent</span></div><div class="wk"><span class="k" style="color:#ecebe8">]</span><span class="l">Next</span></div><div class="wk"><span class="k" style="color:#ecebe8">[</span><span class="l">Previous</span></div><div class="wk"><span class="k" style="color:#ecebe8">v</span><span class="l">Agent split</span></div><div class="wk"><span class="k" style="color:#ecebe8">?</span><span class="l">Ask about this</span></div><div class="wk"><span class="k" style="color:#ecebe8">e</span><span class="l">Rewrite selection</span></div><div class="wk"><span class="k" style="color:#a9b1f0">q</span><span class="l" style="color:#a9b1f0">Queue ›</span></div></div>
-    <div style="min-width:230px"><div style="color:#8f8d88;font-size:11px;font-weight:600;margin:0 0 6px 32px">Changes</div><div class="wk"><span class="k" style="color:#ecebe8">r</span><span class="l">Review agent changes</span><span class="n"><span style="color:#6f7078;font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:11.5px">· 2</span></span></div><div class="wk"><span class="k" style="color:#ecebe8">y</span><span class="l">Keep Minga change</span></div><div class="wk"><span class="k" style="color:#ecebe8">d</span><span class="l">Reject Minga change</span></div><div class="wk"><span class="k" style="color:#ecebe8">u</span><span class="l">Reject all…</span></div></div>
-    <div style="min-width:230px"><div style="color:#8f8d88;font-size:11px;font-weight:600;margin:0 0 6px 32px">More</div><div class="wk"><span class="k" style="color:#a9b1f0">x</span><span class="l" style="color:#a9b1f0">Context ›</span></div><div class="wk"><span class="k" style="color:#a9b1f0">S</span><span class="l" style="color:#a9b1f0">Agent ›</span></div><div class="wk"><span class="k" style="color:#ecebe8">W</span><span class="l">Why this line</span></div><div class="wk"><span class="k" style="color:#ecebe8">A</span><span class="l">Code autobiography</span></div></div>
-  </div>
-</div>
-
-<div style="position:absolute;right:28px;top:48px;width:580px">
-  <div style="color:#8f8d88;font-size:11.5px;font-style:italic;margin:0 0 6px 2px">Board note: the step before, after SPC alone. Git › (SPC g) appears only with GitExtended; Watch Minga is planned, not an active key.</div>
-  <div style="border:1px dashed rgba(255,255,255,0.22);border-radius:10px;background:rgba(20,21,26,0.92);padding:12px 18px 14px">
-    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:12px"><span style="font-family:ui-monospace,'SF Mono',Menlo,monospace;color:#8f8d88">SPC</span><span style="font-weight:700">Leader</span></div>
-    <div style="display:flex;gap:26px">
-      <div style="min-width:230px"><div style="color:#8f8d88;font-size:11px;font-weight:600;margin:0 0 6px 32px">Groups</div><div class="wk"><span class="k" style="color:#a9b1f0">a</span><span class="l" style="color:#a9b1f0">Agent ›</span><span class="n"><span style="color:#f2b544">· 1 needs you</span></span></div><div class="wk"><span class="k" style="color:#a9b1f0">s</span><span class="l" style="color:#a9b1f0">Search ›</span></div><div class="wk"><span class="k" style="color:#a9b1f0">c</span><span class="l" style="color:#a9b1f0">Code ›</span><span class="n"><span style="color:#e5707a">· 1 error</span></span></div><div class="wk"><span class="k" style="color:#a9b1f0">f</span><span class="l" style="color:#a9b1f0">Files ›</span></div><div class="wk"><span class="k" style="color:#a9b1f0">b</span><span class="l" style="color:#a9b1f0">Buffers ›</span></div><div class="wk"><span class="k" style="color:#a9b1f0">w</span><span class="l" style="color:#a9b1f0">Windows ›</span></div><div class="wk"><span class="k" style="color:#a9b1f0">o</span><span class="l" style="color:#a9b1f0">Open ›</span></div><div class="wk"><span class="k" style="color:#a9b1f0">h</span><span class="l" style="color:#a9b1f0">Help ›</span></div><div class="wk"><span class="k" style="color:#a9b1f0">t</span><span class="l" style="color:#a9b1f0">Toggles ›</span></div><div class="wk"><span class="k" style="color:#a9b1f0">q</span><span class="l" style="color:#a9b1f0">Quit ›</span></div></div>
-      <div><div style="min-width:230px"><div style="color:#8f8d88;font-size:11px;font-weight:600;margin:0 0 6px 32px">Often</div><div class="wk"><span class="k" style="color:#ecebe8">SPC</span><span class="l">Find file in project</span></div><div class="wk"><span class="k" style="color:#ecebe8">,</span><span class="l">Switch file</span></div><div class="wk"><span class="k" style="color:#ecebe8">/</span><span class="l">Search project</span></div><div class="wk"><span class="k" style="color:#ecebe8">:</span><span class="l">Execute command</span></div></div><div style="min-width:230px"><div style="color:#8f8d88;font-size:11px;font-weight:600;margin:0 0 6px 32px">More</div><div class="wk"><span class="k" style="color:#a9b1f0">m</span><span class="l" style="color:#a9b1f0">Filetype ›</span></div><div class="wk"><span class="k" style="color:#a9b1f0">p</span><span class="l" style="color:#a9b1f0">Project ›</span></div><div class="wk"><span class="k" style="color:#ecebe8">1</span><span class="l">Pinned 1</span></div><div class="wk"><span class="k" style="color:#ecebe8">2</span><span class="l">Pinned 2</span></div><div class="wk"><span class="k" style="color:#ecebe8">3</span><span class="l">Pinned 3</span></div><div class="wk"><span class="k" style="color:#ecebe8">4</span><span class="l">Pinned 4</span></div><div class="wk"><span class="k" style="color:#ecebe8">;</span><span class="l">Eval expression</span></div></div></div>
+  <!-- 4-column balanced grid with subtle vertical column dividers -->
+  <div style="padding:12px 16px 16px;display:grid;grid-template-columns:repeat(4,1fr);gap:24px">
+    <div style="border-right:1px solid rgba(255,255,255,0.06);padding-right:12px">
+      <div class="wk-col-title">Agents</div>
+      <div class="wk"><span class="ic" style="color:#f2b544">☰</span><span class="l">Agents</span><span class="sp"></span><span class="n" style="color:#f2b544"><span class="dot"></span>1 needs you</span><span class="kc">l</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">✦</span><span class="l">New background agent</span><span class="sp"></span><span class="kc">t</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">⌕</span><span class="l">Inspect subagent</span><span class="sp"></span><span class="kc">i</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">⏹</span><span class="l">Stop</span><span class="sp"></span><span class="cmd">⌘.</span><span class="kc">s</span></div>
+    </div>
+    <div style="border-right:1px solid rgba(255,255,255,0.06);padding-right:12px">
+      <div class="wk-col-title">Agent</div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">✦</span><span class="l">New agent</span><span class="sp"></span><span class="kc">n</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">◫</span><span class="l">Agent split</span><span class="sp"></span><span class="kc">v</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">?</span><span class="l">Ask about this</span><span class="sp"></span><span class="kc">?</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">✎</span><span class="l">Rewrite selection</span><span class="sp"></span><span class="kc">e</span></div>
+      <div class="wk"><span class="ic" style="color:#b98cf0">▤</span><span class="l">Queue</span><span class="g">›</span><span class="sp"></span><span class="kc">q</span></div>
+    </div>
+    <div style="border-right:1px solid rgba(255,255,255,0.06);padding-right:12px">
+      <div class="wk-col-title">Changes</div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">✓</span><span class="l">Review agent changes</span><span class="sp"></span><span class="n" style="color:#8f8d88">· 2</span><span class="kc">r</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">✓</span><span class="l">Keep Minga change</span><span class="sp"></span><span class="kc">y</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">⌫</span><span class="l">Reject Minga change</span><span class="sp"></span><span class="kc">d</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">⌫</span><span class="l">Reject all…</span><span class="sp"></span><span class="kc">u</span></div>
+    </div>
+    <div>
+      <div class="wk-col-title">More</div>
+      <div class="wk"><span class="ic" style="color:#b98cf0">⧉</span><span class="l">Context</span><span class="g">›</span><span class="sp"></span><span class="kc">x</span></div>
+      <div class="wk"><span class="ic" style="color:#b98cf0">✦</span><span class="l">Agent</span><span class="g">›</span><span class="sp"></span><span class="kc">S</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">?</span><span class="l">Why this line</span><span class="sp"></span><span class="kc">W</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">&lt;/&gt;</span><span class="l">Code autobiography</span><span class="sp"></span><span class="kc">A</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">←</span><span class="l">Previous</span><span class="sp"></span><span class="kc">[</span></div>
+      <div class="wk"><span class="ic" style="color:#8f8d88">→</span><span class="l">Next</span><span class="sp"></span><span class="kc">]</span></div>
     </div>
   </div>
 </div>
-<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e"><span style="margin-left:8px;display:flex;align-items:center;padding:1px 9px;border-radius:9px;background:rgba(26,149,242,0.22);color:#6cb8f5;font-weight:700;font-size:10.5px;letter-spacing:0.04em">NORMAL</span><span style="display:flex;align-items:center;gap:6px;padding:0 10px;height:100%;"><span style="font-family:ui-monospace,'SF Mono',Menlo,monospace;color:#ecebe8">SPC a</span><span style="color:#8f8d88">waiting for a key</span></span><span style="flex:1"></span><span style="display:flex;align-items:center;gap:6px;padding:0 10px;height:100%;"><span>Elixir</span></span><span style="width:1px;height:14px;background:rgba(255,255,255,0.09)"></span><span style="display:flex;align-items:center;gap:6px;padding:0 10px;height:100%;padding-right:14px"><span style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:11.5px">235:3</span></span></div>
+
+<!-- Board note: top-level SPC with balanced 4-column docked tray (5-6 rows per column) -->
+<div style="position:absolute;left:0;right:0;top:48px">
+  <div style="color:#8f8d88;font-size:11.5px;font-style:italic;margin:0 0 6px 16px">Board note: top-level SPC docked edge-to-edge (4 balanced columns, 5-6 rows each). Git (SPC g) appears only with GitExtended.</div>
+  <div style="border-top:1px dashed rgba(255,255,255,0.22);border-radius:8px 8px 0 0;background:rgba(20,21,26,0.94);overflow:hidden">
+    <div style="height:40px;padding:0 16px;background:#25262c;border-bottom:1px solid rgba(255,255,255,0.12);display:flex;align-items:center;gap:6px">
+      <span class="crumb active"><span class="ck">SPC</span><span class="cl">Leader</span></span>
+      <span style="flex:1"></span>
+      <div style="display:flex;gap:8px">
+        <span class="pill"><span class="pk">⌫</span><span class="pl">back</span></span>
+        <span class="pill"><span class="pk">esc</span><span class="pl">close</span></span>
+      </div>
+    </div>
+    <div style="padding:12px 16px 16px;display:grid;grid-template-columns:repeat(4,1fr);gap:24px">
+      <div style="border-right:1px solid rgba(255,255,255,0.06);padding-right:12px">
+        <div class="wk-col-title">Core</div>
+        <div class="wk"><span class="ic" style="color:#f2b544">✦</span><span class="l">Agent</span><span class="g">›</span><span class="sp"></span><span class="n" style="color:#f2b544"><span class="dot"></span>1 needs you</span><span class="kc">a</span></div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">⌕</span><span class="l">Search</span><span class="g">›</span><span class="sp"></span><span class="kc">s</span></div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">&lt;/&gt;</span><span class="l">Code</span><span class="g">›</span><span class="sp"></span><span class="n" style="color:#e5707a">· 1 error</span><span class="kc">c</span></div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">📄</span><span class="l">Files</span><span class="g">›</span><span class="sp"></span><span class="kc">f</span></div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">📄</span><span class="l">Project</span><span class="g">›</span><span class="sp"></span><span class="kc">p</span></div>
+      </div>
+      <div style="border-right:1px solid rgba(255,255,255,0.06);padding-right:12px">
+        <div class="wk-col-title">Workspace</div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">❐</span><span class="l">Buffers</span><span class="g">›</span><span class="sp"></span><span class="kc">b</span></div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">◫</span><span class="l">Windows</span><span class="g">›</span><span class="sp"></span><span class="kc">w</span></div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">◧</span><span class="l">Open</span><span class="g">›</span><span class="sp"></span><span class="kc">o</span></div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">⇄</span><span class="l">Toggles</span><span class="g">›</span><span class="sp"></span><span class="kc">t</span></div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">&lt;/&gt;</span><span class="l">Filetype</span><span class="g">›</span><span class="sp"></span><span class="kc">m</span></div>
+      </div>
+      <div style="border-right:1px solid rgba(255,255,255,0.06);padding-right:12px">
+        <div class="wk-col-title">Often</div>
+        <div class="wk"><span class="ic" style="color:#8f8d88">📄</span><span class="l">Find file in project</span><span class="sp"></span><span class="kc">SPC</span></div>
+        <div class="wk"><span class="ic" style="color:#8f8d88">❐</span><span class="l">Switch file</span><span class="sp"></span><span class="kc">,</span></div>
+        <div class="wk"><span class="ic" style="color:#8f8d88">⌕</span><span class="l">Search project</span><span class="sp"></span><span class="kc">/</span></div>
+        <div class="wk"><span class="ic" style="color:#8f8d88">›_</span><span class="l">Execute command</span><span class="sp"></span><span class="kc">:</span></div>
+        <div class="wk"><span class="ic" style="color:#8f8d88">✦</span><span class="l">Eval expression</span><span class="sp"></span><span class="kc">;</span></div>
+      </div>
+      <div>
+        <div class="wk-col-title">Pinned &amp; App</div>
+        <div class="wk"><span class="ic" style="color:#8f8d88">📌</span><span class="l">Pinned 1..4</span><span class="sp"></span><span class="kc">1..4</span></div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">?</span><span class="l">Help</span><span class="g">›</span><span class="sp"></span><span class="kc">h</span></div>
+        <div class="wk"><span class="ic" style="color:#b98cf0">⏻</span><span class="l">Quit</span><span class="g">›</span><span class="sp"></span><span class="kc">q</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 32 pt modeline with 16 pt side inset -->
+<div style="height:32px;flex:none;display:flex;align-items:center;padding:0 16px;background:#25262c;font-size:12px;color:#a5a39e"><span style="display:flex;align-items:center;padding:2px 6px;border-radius:4px;background:rgba(26,149,242,0.22);color:#6cb8f5;font-weight:600;font-size:12px">NORMAL</span><span style="display:flex;align-items:center;gap:6px;margin-left:8px;height:100%"><span style="font-family:ui-monospace,'SF Mono',Menlo,monospace;color:#ecebe8">SPC a</span><span style="color:#8f8d88">waiting for a key</span></span><span style="flex:1"></span><span style="display:flex;align-items:center;gap:6px;height:100%"><span>Elixir</span></span><span style="margin-left:8px;display:flex;align-items:center;height:100%"><span style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:12px">Ln 235, Col 3</span></span></div>
 </div>
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>

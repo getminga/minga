@@ -48,15 +48,15 @@ The resting modeline shows no key hints. Clicking any segment does what its key 
 
 ## Which-key
 
-Pause after `SPC`, or any prefix, and which-key opens as one panel anchored above the modeline.
+Pause after `SPC`, or any prefix, and which-key opens as one full-width docked tray anchored above the modeline.
 
-- A breadcrumb in the panel's border: `SPC › a  Minga`.
-- Groups in columns, each column as wide as its longest entry, names dim above each column, rows single-spaced, no rules. The panel is only as tall as its longest group.
-- Each entry is `key  Label`, with live counts where they matter ("Agents · 1 needs you", "Review · 3", "Attach diagnostics · 1 error"). Counts update while the panel is open.
+- On macOS, the tray docks edge-to-edge flush above the modeline (`0 pt` outer horizontal and bottom gaps, crisp `1 pt` top border, upward soft shadow) with a `16 pt` internal horizontal content inset matching the modeline, so its left and right edges stay anchored across every prefix. A 40 pt tinted header band (`1 pt` bottom divider) carries clickable breadcrumb chips (`SPC › a Agent`) and live counts on the left, and 24 pt rounded key pills (`⌫ back`, `esc close`) on the right. In the TUI, the panel spans the full terminal width with the breadcrumb in the top border and the panel's keys in the bottom border.
+- Groups and actions sit in balanced columns across the tray separated by subtle vertical column dividers, with tracked uppercase section names above each column. Top-level `SPC` splits groups across four balanced sections (`Core`, `Workspace`, `Often`, `Pinned & App`) so every column holds 5 to 6 rows cleanly, and smaller submenus (`SPC f`, `SPC a q`, `SPC q`) distribute evenly across columns inside the same full-width tray.
+- On macOS, each entry row is a single 26 pt rounded soft pill (`8 pt` corners, `6 pt` vertical gap, `10 pt` inner horizontal padding) showing a leading BEAM-authored semantic icon, its label, optional live count or plain `⌘` equivalent, and a trailing bold monospaced accent key (with no nested keycap box). In the TUI, each entry is `key  Label` with counts after the label. Counts update while the panel is open.
 - The ⌘ equivalent appears beside an entry when one exists, so the menu bar and the leader teach each other.
 - `⌫` goes back up one group and keeps the panel open (`SPC a` to `SPC`); at `SPC` it closes the panel, like `esc`.
 - Timing: appears after the pause (`timeoutlen`), fades in within 120 ms, no fade with Reduce Motion, and never paints a frame if you type through the sequence.
-- **Groups read like leaves.** A group is written in Title Case like an action ("Agent", "Queue"), drawn in the group colour role with a trailing `›`, and may show a dim count of what is inside ("Agent › 7"). Leaves are plain text. Colour plus the chevron, never colour alone, so groups still read in 16 colours. Group labels never start with `+`; the which-key builder adds the chevron. The macOS menu bar's submenus use the same `›`.
+- **Groups read like leaves.** A group is written in Title Case like an action ("Agent", "Queue") in primary text, with a chevron in the group colour role (an SF Symbol chevron on macOS, trailing `›` in the TUI), and may show a dim count of what is inside ("Agent › 7"). Leaves are plain text. Colour plus the chevron, never colour alone, so groups still read in 16 colours. Group labels never start with `+`; the which-key builder adds the chevron. The macOS menu bar's submenus use the same `›`.
 
 ## Closing things
 

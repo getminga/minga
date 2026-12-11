@@ -1291,6 +1291,10 @@ func DecodeWhichKeyEntry(data []byte, offset int, windowEnd int) (WhichKeyEntry,
 	if err != nil {
 		return WhichKeyEntry{}, offset, err
 	}
+	icon, pos, err := decodeString8Window(data, pos, windowEnd)
+	if err != nil {
+		return WhichKeyEntry{}, offset, err
+	}
 	return WhichKeyEntry{
 		Kind:        kind,
 		Key:         key,
@@ -1301,6 +1305,7 @@ func DecodeWhichKeyEntry(data []byte, offset int, windowEnd int) (WhichKeyEntry,
 		Count:       countVal,
 		CountTone:   countTone,
 		PlatformKey: platformKey,
+		Icon:        icon,
 	}, pos, nil
 }
 

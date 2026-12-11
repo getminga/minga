@@ -1422,6 +1422,10 @@ pub fn encode_which_key_entry(value: &WhichKeyEntry, out: &mut Vec<u8>) -> Resul
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    match write_string8(out, &value.icon) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
