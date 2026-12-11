@@ -109,17 +109,17 @@ pub enum Decision {
 /// 7. **A hidden chat drops the main transcript** the frame publishes (`crate::conversation::Staged::finish`).
 ///
 /// A missing reference is `window_ref_miss` in a delta and `missing_window_reference` in a keyframe, which refers to nothing retained.
-pub fn validate(committed: &Committed, frame: &Frame<'_>) -> Decision {
-    let begin = frame.begin;
+pub fn validate(committed: &Committed, incoming: &Frame<'_>) -> Decision {
+    let begin = incoming.begin;
     let admission = admit(
         committed.identity,
         begin.generation,
         begin.frame_seq,
         begin.base_frame_seq,
-        frame.end.ending(),
+        incoming.end.ending(),
     );
     // A refused conversation value is a frame that did not decode, and only the generation check comes before it, so it outranks every rejection `admit` gives (`rust/reference/src/reference.rs`, `decide_with`, check 2).
-    if admission != Admission::Drop && any_refused(frame.commands) {
+    if admission != Admission::Drop && any_refused(incoming.commands) {
         return Decision::Reject(FrameRejectionReason::DecodeFailure);
     }
     let keyframe = match admission {
@@ -129,7 +129,7 @@ pub fn validate(committed: &Committed, frame: &Frame<'_>) -> Decision {
         Admission::Delta => false,
     };
     let mut candidate = Candidate::new(committed, keyframe);
-    match candidate.build(frame.commands, keyframe) {
+    match candidate.build(incoming.commands, keyframe) {
         Ok(()) => {
             let conversation = candidate.conversation.finish();
             let mut state = candidate.state;
@@ -156,12 +156,12 @@ fn missing_reference(keyframe: bool, window_id: u16) -> Decision {
 
 /// The status for a frame `validate` decided, from a model whose last applied `frame_seq` was `last_applied_frame_seq` before the frame. `None` for a dropped frame. `frame_applied` comes only from `Decision::Publish`.
 pub fn status(
-    frame: &Frame<'_>,
+    incoming: &Frame<'_>,
     last_applied_frame_seq: u32,
     decision: &Decision,
 ) -> Option<Status> {
-    let generation = frame.begin.generation;
-    let frame_seq = frame.begin.frame_seq;
+    let generation = incoming.begin.generation;
+    let frame_seq = incoming.begin.frame_seq;
     match decision {
         Decision::Drop => None,
         Decision::Reject(reason) => Some(Status::Rejected(FrameRejected {
