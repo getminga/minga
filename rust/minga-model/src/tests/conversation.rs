@@ -6,6 +6,10 @@ use minga_reference::generate_conversation::{
     append, chat_command, full_replace, question, section, transcript_command, user, visible_header,
 };
 use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::generated::messages::{
+    GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPendingModelChange,
+    GuiAgentChatThinkingOptions, ThinkingOption,
+};
 use minga_wire::hand::agent_conversation::{MessageBody, StyledLine, StyledRun, TranscriptMessage};
 use minga_wire::hand::gui_agent_chat::{
     AgentChatSection, ChatPrompt, CompletionTrigger, PromptCompletion,
@@ -139,7 +143,17 @@ fn a_transcript_string_that_is_not_utf8_refuses_the_frame() {
             text: b"caf\xE9".to_vec(),
         },
     };
-    for (what, message) in [("user text", bad_text), ("a link url", bad_url)] {
+    let bad_sent_now = TranscriptMessage {
+        id: 4,
+        body: MessageBody::UserSentNow {
+            text: b"steer \xFF".to_vec(),
+        },
+    };
+    for (what, message) in [
+        ("user text", bad_text),
+        ("user sent now text", bad_sent_now),
+        ("a link url", bad_url),
+    ] {
         let mut model = model_with_transcript();
         let before = model.committed().clone();
         let reason = rejected(apply(
@@ -172,6 +186,12 @@ fn a_transcript_string_that_is_not_utf8_refuses_the_frame() {
             text: b"\xEF\xBB\xBFhello".to_vec(),
         },
     };
+    let sent_now = TranscriptMessage {
+        id: 0,
+        body: MessageBody::UserSentNow {
+            text: b"\xEF\xBB\xBFsteer now".to_vec(),
+        },
+    };
     applied(apply(
         &mut model,
         &delta(
@@ -181,13 +201,17 @@ fn a_transcript_string_that_is_not_utf8_refuses_the_frame() {
                 false,
                 0,
                 2,
-                vec![marked.clone()],
+                vec![marked.clone(), sent_now.clone()],
             ))],
         ),
     ));
     assert_eq!(
         *model.committed().conversation().transcript().messages()[2],
         marked
+    );
+    assert_eq!(
+        *model.committed().conversation().transcript().messages()[3],
+        sent_now
     );
 }
 
@@ -250,6 +274,8 @@ fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
     completion.candidates[0].detail = b"show help".to_vec();
     completion.candidates[0].id = b"help".to_vec();
     completion.candidates[0].tag = Vec::new();
+    completion.candidates[0].group = b"Commands \xFF".to_vec();
+    completion.candidates[0].matches = vec![0, 2, 3];
     completion.note = b"\xFE".to_vec();
     applied(apply(
         &mut model,
@@ -296,6 +322,8 @@ fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
     let completion = chat.completion.as_ref().expect("a visible completion");
     assert_eq!(completion.candidates[0].name, Vec::<u8>::new());
     assert_eq!(completion.candidates[0].detail, b"show help".to_vec());
+    assert_eq!(completion.candidates[0].group, Vec::<u8>::new());
+    assert_eq!(completion.candidates[0].matches, vec![0, 2, 3]);
     assert_eq!(completion.note, Vec::<u8>::new());
     // The transcript is untouched: a visible chat keeps it.
     assert_eq!(
@@ -307,4 +335,111 @@ fn a_lenient_chat_string_that_is_not_utf8_becomes_empty() {
             .len(),
         2
     );
+}
+
+/// Protocol 107 to 109 chat sections (`0x14` to `0x17`) validate UTF-8 leniently, distinguish absent/unfocused/focused pane labels, and reset on hidden or omitted chat commands.
+#[test]
+fn proto_107_to_109_chat_sections_handle_lenient_utf8_and_pane_label() {
+    let mut model = model_with_transcript();
+    assert_eq!(model.committed().conversation().chat().pane_label, None);
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .pending_model_change
+            .is_empty()
+    );
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .thinking_options
+            .is_empty()
+    );
+    assert!(
+        model
+            .committed()
+            .conversation()
+            .chat()
+            .model_pill
+            .is_empty()
+    );
+
+    applied(apply(
+        &mut model,
+        &delta(
+            2,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::PendingModelChange(GuiAgentChatPendingModelChange {
+                    label: b"Next: \xFFSonnet".to_vec(),
+                }),
+                AgentChatSection::ThinkingOptions(GuiAgentChatThinkingOptions {
+                    options: vec![
+                        ThinkingOption {
+                            level: b"low\xFF".to_vec(),
+                            label: b"Low".to_vec(),
+                        },
+                        ThinkingOption {
+                            level: b"\xEF\xBB\xBFhigh".to_vec(),
+                            label: b"High \xC3".to_vec(),
+                        },
+                    ],
+                }),
+                AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 0 }),
+                AgentChatSection::ModelPill(GuiAgentChatModelPill {
+                    label: b"\xEF\xBB\xBFSonnet 5".to_vec(),
+                }),
+            ])],
+        ),
+    ));
+
+    let chat = model.committed().conversation().chat();
+    assert_eq!(chat.pending_model_change, Vec::<u8>::new());
+    assert_eq!(
+        chat.thinking_options,
+        vec![
+            ThinkingOption {
+                level: Vec::new(),
+                label: b"Low".to_vec(),
+            },
+            ThinkingOption {
+                level: b"\xEF\xBB\xBFhigh".to_vec(),
+                label: Vec::new(),
+            },
+        ]
+    );
+    assert_eq!(chat.pane_label, Some(false));
+    assert_eq!(chat.model_pill, b"\xEF\xBB\xBFSonnet 5".to_vec());
+
+    // A keyframe without gui_agent_chat preserves them.
+    applied(apply(&mut model, &keyframe(3, Vec::new())));
+    let chat = model.committed().conversation().chat();
+    assert_eq!(chat.pane_label, Some(false));
+    assert_eq!(chat.model_pill, b"\xEF\xBB\xBFSonnet 5".to_vec());
+
+    // Valid pending_model_change and invalid model_pill become valid/empty respectively, and nonzero focused is Some(true).
+    applied(apply(
+        &mut model,
+        &delta(
+            4,
+            vec![chat_command(vec![
+                visible_header(1),
+                AgentChatSection::PendingModelChange(GuiAgentChatPendingModelChange {
+                    label: b"Next: Opus".to_vec(),
+                }),
+                AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 2 }),
+                AgentChatSection::ModelPill(GuiAgentChatModelPill {
+                    label: b"bad \xFE".to_vec(),
+                }),
+            ])],
+        ),
+    ));
+    let chat = model.committed().conversation().chat();
+    assert_eq!(chat.pending_model_change, b"Next: Opus".to_vec());
+    assert!(chat.thinking_options.is_empty());
+    assert_eq!(chat.pane_label, Some(true));
+    assert_eq!(chat.model_pill, Vec::<u8>::new());
 }
