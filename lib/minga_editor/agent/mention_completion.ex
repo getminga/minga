@@ -85,7 +85,15 @@ defmodule MingaEditor.Agent.MentionCompletion do
   """
   @spec key_hints(t()) :: [{String.t(), String.t()}]
   def key_hints(%{candidates: []}), do: [@close_hint]
-  def key_hints(%{model_session: _}), do: choice_hints({"↩", "switch"})
+
+  def key_hints(%{model_level_choice: _}),
+    do: [{"↑↓", "move"}, {"←", "back"}, {"↩", "switch"}, @close_hint]
+
+  def key_hints(%{model_session: _} = comp) do
+    if selected_model_has_levels?(comp),
+      do: [{"↑↓", "move"}, {"→", "thinking"}, {"↩", "switch"}, @close_hint],
+      else: choice_hints({"↩", "switch"})
+  end
 
   def key_hints(%{slash_candidates: _, prefix: prefix}) do
     if MingaEditor.Agent.SlashCommand.thinking_argument_input?(prefix),
@@ -94,6 +102,20 @@ defmodule MingaEditor.Agent.MentionCompletion do
   end
 
   def key_hints(_mention), do: choice_hints({"↩", "attach"})
+
+  @spec selected_model_has_levels?(t()) :: boolean()
+  defp selected_model_has_levels?(%{model_choices: choices, selected: sel})
+       when is_list(choices) do
+    case Enum.at(choices, sel) do
+      %MingaEditor.Agent.ModelChoices{} = choice ->
+        MingaEditor.Agent.ModelChoices.choose_level?(choice)
+
+      _other ->
+        false
+    end
+  end
+
+  defp selected_model_has_levels?(_comp), do: false
 
   @spec choice_hints({String.t(), String.t()} | nil) :: [{String.t(), String.t()}]
   defp choice_hints(nil), do: [{"↑↓", "move"}, {"⇥", "select"}, @close_hint]

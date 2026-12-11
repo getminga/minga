@@ -287,11 +287,16 @@ defmodule MingaEditor.Commands.Agent do
   @doc "Executes explicitly selected slash input without dispatching the composer's Continue action."
   @spec submit_slash_command(state(), String.t()) :: state()
   def submit_slash_command(state, text) do
-    if SlashCommand.known_command?(text) do
-      state = clear_submitted_slash_input(state, text)
-      execute_slash_command(state, text)
-    else
-      report_unknown_slash_command(state, text)
+    cond do
+      SlashCommand.bare_model_command?(text) ->
+        AgentSubStates.open_model_completion(state)
+
+      SlashCommand.known_command?(text) ->
+        state = clear_submitted_slash_input(state, text)
+        execute_slash_command(state, text)
+
+      true ->
+        report_unknown_slash_command(state, text)
     end
   end
 
