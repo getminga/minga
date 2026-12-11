@@ -10,11 +10,14 @@ use std::rc::Rc;
 use minga_model::{Committed, Frame};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
-use minga_wire::generated::messages::{GuiFocusOwner, GuiGutter, GuiGutterWindow, GutterEntry};
+use minga_wire::generated::messages::{
+    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GutterEntry,
+};
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
+use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::set_font::SetFont;
 
@@ -59,6 +62,8 @@ pub struct Chrome {
     cursor_animation: Option<bool>,
     /// Line spacing times 100.
     line_spacing: Option<u16>,
+    status_bar: Option<Rc<GuiStatusBar>>,
+    search_state: Option<Rc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
     which_key: Option<Rc<WhichKeyPanel>>,
@@ -105,6 +110,14 @@ impl Chrome {
     pub fn line_spacing(&self) -> f64 {
         self.line_spacing
             .map_or(1.0, |x100| (f64::from(x100) / 100.0).max(1.0))
+    }
+
+    pub fn status_bar(&self) -> Option<&GuiStatusBar> {
+        self.status_bar.as_deref()
+    }
+
+    pub fn search_state(&self) -> Option<&GuiSearchState> {
+        self.search_state.as_deref()
     }
 
     /// Whether the BEAM last said `kind` is open.
@@ -180,6 +193,12 @@ impl Chrome {
                 }
                 Command::GuiLineSpacing(spacing) => {
                     chrome.line_spacing = Some(spacing.spacing_x100)
+                }
+                Command::GuiStatusBar(bar) => {
+                    chrome.status_bar = Some(Rc::new(bar.clone()));
+                }
+                Command::GuiSearchState(search) => {
+                    chrome.search_state = Some(Rc::new(search.clone()));
                 }
                 Command::GuiWhichKey(which_key) => match which_key {
                     GuiWhichKey::Hidden => {

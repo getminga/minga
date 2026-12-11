@@ -46,6 +46,7 @@ pub fn rules() -> String {
     css.push_str(&scrollbars());
     css.push_str(&popovers());
     css.push_str(&window_frame());
+    css.push_str(&modeline());
     css.push_str(&shell());
     css.push_str(&which_key());
     css.push_str(&minibuffer());
@@ -198,9 +199,7 @@ fn window_frame() -> String {
     let tight = spacing::XS + spacing::HAIRLINE + spacing::PIXEL;
     let close = spacing::PANEL;
     let bar = spacing::SECTION + spacing::SM;
-    let modeline = spacing::PANEL + spacing::HAIRLINE;
     let mark = TypeStep::Toolbar.px();
-    let pill = TypeStep::Caption.px();
     let line = spacing::XL + spacing::HAIRLINE;
     format!(
         "
@@ -250,26 +249,115 @@ window.csd.maximized, window.csd.fullscreen, window.csd.tiled, window.csd.tiled-
 .minga-gutter {{ color: @minga_text_muted; }}
 .minga-cursor {{ min-width: {cursor_w}px; min-height: {cursor_h}px; border: 1px solid @minga_you; background-color: @minga_you; }}
 .minga-cursor:backdrop {{ background-color: transparent; }}
-
-.minga-modeline {{ min-height: {modeline}px; background-color: @minga_surface_bar; color: @minga_text_muted; }}
-.minga-mode-pill {{
-  font-size: {pill}px;
-  font-weight: 700;
-  padding: 0 {md}px;
-  min-height: {pill_height}px;
-  border-radius: {pill_radius}px;
-  background-color: alpha(@minga_you, 0.22);
-  color: @minga_you;
-}}
 ",
         control_margin = (spacing::SECTION + spacing::SM - spacing::PANEL) / 2,
         md_gap = spacing::SM,
         pixel = spacing::PIXEL,
         cursor_w = spacing::MD - 2 * spacing::PIXEL,
         cursor_h = spacing::XL - 2 * spacing::PIXEL,
-        pill_height = spacing::XL + spacing::HAIRLINE,
-        pill_radius = (spacing::XL + spacing::HAIRLINE) / 2,
     )
+}
+
+fn modeline() -> String {
+    let height = spacing::SECTION;
+    let side = spacing::XL;
+    let hairline = spacing::HAIRLINE;
+    let xs = spacing::XS;
+    let sm = spacing::SM;
+    let radius_sm = radius::SM;
+    let pitch = metrics::ROW_PITCH;
+    let body = TypeStep::Body.px();
+    let emphasis = TypeStep::Emphasis.px();
+    let mut css = format!(
+        "
+.minga-semibold {{ font-weight: 600; }}
+.minga-medium {{ font-weight: 500; }}
+.minga-underline {{ text-decoration: underline; }}
+.minga-italic {{ font-style: italic; }}
+
+.minga-modeline {{
+  min-height: {height}px;
+  padding: 0 {side}px;
+  background-color: @minga_surface_bar;
+  color: @minga_text_muted;
+}}
+.minga-modeline:backdrop {{
+  background-color: @minga_surface_bar;
+  color: @minga_text_muted;
+}}
+
+.minga-modeline button.minga-modeline-btn {{
+  min-height: {height}px;
+  padding: 0;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+  color: inherit;
+}}
+.minga-modeline button.minga-modeline-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
+.minga-modeline button.minga-modeline-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
+.minga-modeline button.minga-modeline-btn:disabled {{ background-color: transparent; color: alpha(@minga_text, 0.42); }}
+
+.minga-modeline button.minga-mode-pill-btn:hover,
+.minga-modeline button.minga-mode-pill-btn:active {{
+  background-color: transparent;
+}}
+.minga-modeline button.minga-mode-pill-btn:hover .minga-mode-pill {{ opacity: 0.9; }}
+.minga-modeline button.minga-mode-pill-btn:active .minga-mode-pill {{ opacity: 0.8; }}
+
+.minga-mode-pill {{
+  font-size: {body}px;
+  font-weight: 600;
+  padding: {hairline}px {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: @minga_focus;
+  color: @minga_surface_bar;
+}}
+.minga-mode-pill.minga-mode-normal {{ background-color: @minga_focus; color: @minga_surface_bar; }}
+.minga-mode-pill.minga-mode-insert {{ background-color: @minga_done; color: @minga_surface_bar; }}
+.minga-mode-pill.minga-mode-visual {{ background-color: @minga_minga; color: @minga_surface_bar; }}
+.minga-mode-pill.minga-mode-command {{ background-color: @minga_warning; color: @minga_surface_bar; }}
+.minga-mode-pill.minga-mode-search {{ background-color: @minga_info; color: @minga_surface_bar; }}
+.minga-mode-pill.minga-mode-replace {{ background-color: @minga_failure; color: @minga_surface_bar; }}
+.minga-mode-pill:backdrop {{ opacity: 0.78; }}
+
+.minga-modeline-primary {{ font-size: {emphasis}px; font-weight: 600; }}
+.minga-modeline-body {{ font-size: {body}px; }}
+.minga-modeline-fg {{ color: @minga_text; }}
+.minga-modeline:backdrop .minga-modeline-fg {{ color: @minga_text_muted; }}
+.minga-modeline-echo {{ color: alpha(@minga_text, 0.9); }}
+.minga-modeline:backdrop .minga-modeline-echo {{ color: @minga_text_muted; }}
+.minga-modeline-action-key {{ font-size: {body}px; font-weight: 500; font-family: monospace; color: @minga_focus; }}
+.minga-modeline-pending {{ font-size: {body}px; font-family: monospace; color: @minga_text_muted; }}
+.minga-recording-dot {{
+  min-width: {sm}px;
+  min-height: {sm}px;
+  border-radius: {dot_radius}px;
+  background-color: @minga_you;
+}}
+
+.minga-modeline button.minga-review-btn {{
+  min-height: {pitch}px;
+  min-width: {pitch}px;
+  padding: 0 {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+  color: @minga_text;
+  font-size: {body}px;
+}}
+.minga-modeline button.minga-review-btn.minga-review-compact {{ padding: 0 {xs}px; }}
+.minga-modeline button.minga-review-btn.minga-review-icon {{ padding: 0; }}
+.minga-modeline button.minga-review-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
+.minga-modeline button.minga-review-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
+.minga-modeline button.minga-review-btn:disabled {{ background-color: transparent; color: alpha(@minga_text, 0.42); opacity: 0.4; }}
+.minga-modeline:backdrop button.minga-review-btn {{ color: @minga_text_muted; }}
+",
+        dot_radius = sm / 2,
+    );
+    for role in ColorRole::ALL {
+        let id = role.id();
+        css.push_str(&format!(".minga-role-{id} {{ color: @minga_{id}; }}\n"));
+    }
+    css
 }
 
 /// The shell's own chrome: a surface's fallback card (the empty-state anatomy of `docs/design/anatomy.md`), the protocol error, and the notice. The editor draws its caret as its focus, so it has no focus ring.
