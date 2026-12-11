@@ -10,6 +10,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -18,8 +19,10 @@ use minga_gtk::shell::chrome::{Chrome, Effect, effect_of};
 use minga_gtk::shell::composition::Ime;
 use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::shell::keys::{self, Commit, CommitOwner, KeyRoute};
+use minga_gtk::shell::notifications::DesktopNotifications;
 use minga_gtk::shell::quit::{QuitHandshake, QuitOutcome};
 use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
+use minga_gtk::surface::agent_question_card::SingleKeyGuard;
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, agent, drawers, file_tree, minibuffer, modeline, panels, picker,
@@ -129,6 +132,8 @@ struct Shell {
     theme: RefCell<Option<Theme>>,
     font: RefCell<FontState>,
     quit: RefCell<QuitHandshake>,
+    notifications: RefCell<DesktopNotifications>,
+    question_guard: RefCell<SingleKeyGuard>,
     error: ErrorOverlay,
     notice: Notice,
     im: gtk::IMMulticontext,
@@ -206,6 +211,8 @@ impl Shell {
             theme: RefCell::new(None),
             font: RefCell::new(FontState::default()),
             quit: RefCell::new(QuitHandshake::default()),
+            notifications: RefCell::new(DesktopNotifications::new()),
+            question_guard: RefCell::new(SingleKeyGuard::new()),
             error,
             notice,
             im: gtk::IMMulticontext::new(),
@@ -216,6 +223,18 @@ impl Shell {
             wake_pending: Arc::new(AtomicBool::new(false)),
         });
         PUMP.with(|pump| *pump.borrow_mut() = Some(Rc::downgrade(&shell)));
+        let open_shell = Rc::downgrade(&shell);
+        DesktopNotifications::install_action(app, move |identity| {
+            let Some(shell) = open_shell.upgrade() else {
+                return;
+            };
+            shell.window.present();
+            if let Some(identity) = identity {
+                shell
+                    .sink
+                    .action(GuiAction::AgentNotificationOpen { identity });
+            }
+        });
         shell.install_keys();
         shell.install_window_signals();
         let weak = Rc::downgrade(&shell);
@@ -384,6 +403,15 @@ impl Shell {
                         self.notice.show(&text);
                     }
                 }
+                Effect::AgentDesktopNotification(notification) => {
+                    self.notifications
+                        .borrow_mut()
+                        .receive(&notification, Some(&self.app));
+                }
+                Effect::NeedsYouCount(count) => {
+                    self.notifications.borrow_mut().set_needs_you_count(count);
+                    self.window.set_needs_you_count(count);
+                }
                 Effect::Shutdown => self.exit_requested.set(true),
             }
         }
@@ -428,6 +456,16 @@ impl Shell {
                 committed: model.committed(),
                 chrome: &chrome,
             };
+            let offer = model
+                .committed()
+                .conversation()
+                .chat()
+                .question
+                .as_ref()
+                .map(|q| q.offer);
+            self.question_guard
+                .borrow_mut()
+                .record_card(offer, Instant::now());
             for surface in &self.surfaces {
                 surface.present(presented);
             }
@@ -485,6 +523,10 @@ impl Shell {
 
     /// The connection ended, or the BEAM asked the app to stop: exit, as the macOS app does.
     fn end(&self, end: Option<TransportEnd>) {
+        self.notifications
+            .borrow_mut()
+            .retire_connection(Some(&self.app));
+        self.window.set_needs_you_count(0);
         let connection = self.connection.borrow_mut().take();
         if let Some(connection) = connection {
             match end {
@@ -529,6 +571,7 @@ impl Shell {
             .connect_is_active_notify(move |window| {
                 let Some(shell) = weak.upgrade() else { return };
                 let active = window.is_active();
+                shell.window.set_active(active);
                 if active {
                     shell.ime().focus_in();
                 } else {
@@ -620,7 +663,28 @@ impl Shell {
                     codepoint,
                     modifiers,
                 } => {
-                    shell.sink.key(codepoint, modifiers);
+                    let guarded = {
+                        let model = shell.model.borrow();
+                        model
+                            .committed()
+                            .conversation()
+                            .chat()
+                            .question
+                            .as_ref()
+                            .is_some_and(|q| {
+                                q.focused
+                                    && shell.question_guard.borrow().is_guarded(
+                                        codepoint,
+                                        modifiers,
+                                        q.editing,
+                                        q.multi_select,
+                                        Instant::now(),
+                                    )
+                            })
+                    };
+                    if !guarded {
+                        shell.sink.key(codepoint, modifiers);
+                    }
                 }
                 KeyRoute::Copy => {
                     shell.sink.action(GuiAction::CmdCopy);

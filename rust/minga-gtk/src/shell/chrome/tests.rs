@@ -11,13 +11,17 @@ use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
     GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow, GutterEntry,
 };
+use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
+use minga_wire::hand::gui_status_bar::{
+    GuiStatusBar, MODELINE_FORMAT_4, Modeline, ModelineSegment, NeedsYou,
+};
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::set_title::SetTitle;
 
-use super::{Chrome, Effect, Staged};
+use super::{Chrome, Effect, Staged, effect_of};
 use crate::surface::SurfaceKind;
 
 /// Applies `frame` to `model` with `chrome` staged beside it, as the shell does, and returns the staged chrome or the reason the frame was refused. A refused frame must leave the model where it was.
@@ -472,4 +476,87 @@ fn which_key_and_minibuffer_payloads_retain_across_deltas_and_clear_on_hidden_or
     )
     .unwrap();
     assert_eq!(chrome.minibuffer(), None);
+}
+
+#[test]
+fn desktop_notification_stages_effect_both_in_frame_and_out_of_band() {
+    let notif = AgentDesktopNotification {
+        kind: NotificationKind::NeedsYou,
+        identity: [7u8; 16],
+    };
+    let cmd = Command::AgentDesktopNotification(notif.clone());
+    assert_eq!(
+        effect_of(&cmd),
+        Some(Effect::AgentDesktopNotification(notif.clone()))
+    );
+
+    let mut model = Model::new();
+    let staged = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), cmd]),
+    )
+    .unwrap();
+    assert_eq!(
+        staged.effects,
+        vec![Effect::AgentDesktopNotification(notif)]
+    );
+}
+
+#[test]
+fn needs_you_count_tracks_status_bar_section_and_segment_fallback() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+
+    let bar_with_section = GuiStatusBar {
+        needs_you: Some(NeedsYou { needs_you_count: 3 }),
+        ..GuiStatusBar::default()
+    };
+    let staged1 = stage(
+        &mut model,
+        &chrome,
+        &keyframe(
+            1,
+            vec![resident_window(1), Command::GuiStatusBar(bar_with_section)],
+        ),
+    )
+    .unwrap();
+    assert_eq!(staged1.chrome.needs_you_count(), 3);
+    assert_eq!(staged1.effects, vec![Effect::NeedsYouCount(3)]);
+    chrome = staged1.chrome;
+
+    // A delta without GuiStatusBar keeps 3 and emits no duplicate effect.
+    let staged2 = stage(&mut model, &chrome, &delta(2, vec![])).unwrap();
+    assert_eq!(staged2.chrome.needs_you_count(), 3);
+    assert!(staged2.effects.is_empty());
+    chrome = staged2.chrome;
+
+    // A GuiStatusBar with no 0x14 section but a needs_you modeline segment falls back to the segment count.
+    let bar_with_segment = GuiStatusBar {
+        modeline: Some(Modeline {
+            format: MODELINE_FORMAT_4,
+            left_segments: vec![ModelineSegment {
+                name: b"needs_you".to_vec(),
+                text: b"2 agents need you".to_vec(),
+                compact: b"2".to_vec(),
+                ..ModelineSegment::default()
+            }],
+            right_segments: Vec::new(),
+        }),
+        ..GuiStatusBar::default()
+    };
+    let staged3 = stage(
+        &mut model,
+        &chrome,
+        &delta(3, vec![Command::GuiStatusBar(bar_with_segment)]),
+    )
+    .unwrap();
+    assert_eq!(staged3.chrome.needs_you_count(), 2);
+    assert_eq!(staged3.effects, vec![Effect::NeedsYouCount(2)]);
+    chrome = staged3.chrome;
+
+    // A keyframe without GuiStatusBar resets needs_you_count back to 0.
+    let staged4 = stage(&mut model, &chrome, &keyframe(4, vec![resident_window(1)])).unwrap();
+    assert_eq!(staged4.chrome.needs_you_count(), 0);
+    assert_eq!(staged4.effects, vec![Effect::NeedsYouCount(0)]);
 }

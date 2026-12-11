@@ -12,6 +12,7 @@ pub mod chrome;
 pub mod composition;
 pub mod intents;
 pub mod keys;
+pub mod notifications;
 pub mod pointer;
 pub mod quit;
 pub mod source;

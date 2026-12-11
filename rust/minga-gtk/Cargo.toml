@@ -29,5 +29,9 @@ harness = false
 name = "which_key_minibuffer"
 harness = false
 
+[[test]]
+name = "agent_approvals_questions"
+harness = false
+
 [lints]
 workspace = true
