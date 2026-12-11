@@ -15,6 +15,8 @@ mod spec;
 /// Fixtures whose decoder is not written yet, or does not yet read the whole command, by fixture name, from `manifest.json` and `beam_to_frontend.json`. They must fail; the test fails when one starts passing, so the ticket that lands a decoder adds its arm to `hand_golden` and removes its fixtures from this list.
 pub(crate) const NOT_DECODED_YET: &[&str] = &[
     // BEGIN NOT_DECODED_YET
+    // Protocol 108 (#5434) adds a group and match positions to each prompt completion candidate.
+    "gui_agent_chat.every_section",
     // END NOT_DECODED_YET
 ];
 

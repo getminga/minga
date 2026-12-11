@@ -58,10 +58,33 @@ defmodule Minga.Storyboard.MingaStateTest do
 
     # Escape closes only the popup: the draft, mode and every other conversation fact stay.
     # The prompt presentation is a fresh identity for the next frame, not layout.
+    # The composer's border goes back from the popup's keys to its own.
     unchanged =
-      &Map.drop(Map.from_struct(&1.ui.agent_chat), [:prompt_completion, :prompt_presentation])
+      &Map.drop(Map.from_struct(&1.ui.agent_chat), [
+        :prompt_completion,
+        :prompt_presentation,
+        :composer_hints
+      ])
 
     assert unchanged.(closed) == unchanged.(model)
+    assert {"⇥", "select"} in model.ui.agent_chat.composer_hints
+    refute {"⇥", "select"} in closed.ui.agent_chat.composer_hints
+
+    Session.stop(session)
+  end
+
+  test "/ in the composer lists the commands and the conversation keeps its layout" do
+    entry = Registry.fetch!("minga.conversation.slash")
+    session = Registry.drive(entry)
+    model = Session.model(session)
+    assert Registry.classify(model) == entry.id
+
+    for check <- entry.checks do
+      assert Check.run(check, model) == :ok, check.name
+    end
+
+    closed = session |> Session.press("esc") |> Session.model()
+    assert closed.ui.agent_chat.prompt_completion == nil
 
     Session.stop(session)
   end

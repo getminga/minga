@@ -370,7 +370,8 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   # ── Prompt completion ──
 
   # Wire format: visible(u8) [type(u8) selected(u8) anchor_line(u16) anchor_col(u16)
-  #   candidate_count(u8) [name(string16) detail(string16) id(string16) tag(string16)]* note(string16)]
+  #   candidate_count(u8) [name(string16) detail(string16) id(string16) tag(string16) group(string16)
+  #   match_count(u8) match(u16)*]* note(string16)]
   # type: 0=mention, 1=slash. At most PromptCompletion.max_rows/0 candidates; a
   # visible completion may have none when its note says why.
   @spec encode_prompt_completion(PromptCompletion.t() | nil) :: binary()
@@ -401,6 +402,11 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
     |> Writer.string16(:completion_candidate_description, candidate.detail)
     |> Writer.string16(:completion_candidate_id, candidate.id)
     |> Writer.string16(:completion_candidate_tag, candidate.tag)
+    |> Writer.string16(:completion_candidate_group, candidate.group)
+    |> Writer.uint8(:completion_candidate_match_count, Enum.count(candidate.matches))
+    |> then(fn writer ->
+      Enum.reduce(candidate.matches, writer, &Writer.uint16(&2, :completion_candidate_match, &1))
+    end)
     |> Writer.finish()
   end
 

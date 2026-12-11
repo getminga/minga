@@ -291,6 +291,18 @@ The menu opens as you type in Insert mode.
 | `Tab` or `↩` | Accept the suggestion |
 | `esc` | Close the menu |
 
+### While a list is open in the agent composer
+
+Typing `/` at the start of the draft lists commands, `/thinking` and a space lists thinking levels, `/model` and a space lists models, and `@` lists files. The composer's border names these keys while the list is open.
+
+| Keys | Action |
+|------|--------|
+| Down / Up | Move the highlight |
+| `Tab` | Select: put the highlighted row in the draft without running it; a folder keeps completing inside it |
+| `Shift-Tab` | Move the highlight up |
+| `↩` | Attach a file, set a thinking level or switch model; on a command, fill it in like `Tab` |
+| `esc` | Close the list and keep the draft |
+
 ### With desktop shortcuts
 
 With `set :editing_model, :cua`, letters type text in a file at all times, as in a desktop text field. The leader is still there. Hold Space and press the next key, for example hold Space and press `f`, then press `f` again for Find file.

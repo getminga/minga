@@ -93,13 +93,16 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
           id: "/clear",
           name: "clear",
           detail: "Clear the conversation",
-          tag: ""
+          tag: "",
+          group: "Conversation",
+          matches: [0, 1]
         },
         %PromptCompletion.Candidate{
           id: "lib/café.ex",
           name: "café.ex",
           detail: "lib",
-          tag: "open"
+          tag: "open",
+          matches: [2, 3, 4]
         }
       ]
     }
@@ -294,7 +297,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
               name: str16(cand.name),
               detail: str16(cand.detail),
               id: str16(cand.id),
-              tag: str16(cand.tag)
+              tag: str16(cand.tag),
+              group: str16(cand.group),
+              matches: list(8, Enum.map(cand.matches, &u16/1))
             )
           end
         ),

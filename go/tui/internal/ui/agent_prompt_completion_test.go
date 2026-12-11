@@ -29,6 +29,8 @@ func decodedPromptCompletion(t *testing.T, kind, selected byte, candidatePrefix 
 		section = appendString(section, description)
 		section = appendString(section, fmt.Sprintf("id-%02d", i))
 		section = appendString(section, "")
+		section = appendString(section, "") // group
+		section = append(section, 0)        // no matches
 	}
 	section = appendString(section, "")
 	packet := binary.BigEndian.AppendUint16([]byte{generated.OPGuiAgentChat, 1, 0x07}, uint16(len(section)))
@@ -208,5 +210,68 @@ func TestAgentPromptCompletionFloatsOverTheTranscriptAndAcceptsClicks(t *testing
 	}
 	if !found {
 		t.Fatalf("click did not accept the row: %x", packets)
+	}
+}
+
+func groupedCommandFixture(selected byte) protocol.AgentPromptCompletion {
+	return protocol.AgentPromptCompletion{
+		Visible: true, Type: 1, Selected: selected,
+		Candidates: []protocol.AgentPromptCandidate{
+			{Name: "clear", Description: "Start a fresh session", ID: "clear", Group: "Conversation", Matches: []uint16{0}},
+			{Name: "compact", Description: "Summarise older history", ID: "compact", Group: "Conversation", Matches: []uint16{0}},
+			{Name: "model", Description: "Change model and provider", ID: "model", Group: "Agent"},
+			{Name: "skills", Description: "List available skills", ID: "skills", Group: "Project"},
+		},
+	}
+}
+
+func TestAgentPromptCompletionDrawsAHeadingAboveEachGroup(t *testing.T) {
+	model := New(60, 24, make(chan []byte, 8))
+	lines := model.renderAgentPromptCompletion(groupedCommandFixture(0), 60, 20)
+	var text []string
+	for _, line := range lines {
+		text = append(text, strings.TrimSpace(ansi.Strip(line)))
+	}
+	if len(lines) != 7 || agentPromptCompletionRows(groupedCommandFixture(0), 20) != 7 {
+		t.Fatalf("want 3 headings and 4 rows, got %q", text)
+	}
+	if !strings.HasPrefix(text[0], "Conversation") || !strings.HasPrefix(text[3], "Agent") || !strings.HasPrefix(text[5], "Project") {
+		t.Fatalf("headings are not above their groups: %q", text)
+	}
+	// A heading is not a row, so it carries no click zone.
+	if strings.Contains(lines[0], zonePrefixAgentPromptCompletion) {
+		t.Fatalf("heading is clickable: %q", lines[0])
+	}
+}
+
+func TestAgentPromptCompletionKeepsTheSelectionAndItsHeadingInATightSpace(t *testing.T) {
+	model := New(60, 24, make(chan []byte, 8))
+	completion := groupedCommandFixture(3)
+	lines := model.renderAgentPromptCompletion(completion, 60, 3)
+	var text []string
+	for _, line := range lines {
+		text = append(text, strings.TrimSpace(ansi.Strip(line)))
+	}
+	// "Agent", model, "Project", skills needs four rows, so the window gives up the row above.
+	if len(lines) != 2 || agentPromptCompletionRows(completion, 3) != 2 {
+		t.Fatalf("popup overflowed three rows: %q", text)
+	}
+	if !strings.HasPrefix(text[len(text)-2], "Project") || !strings.Contains(text[len(text)-1], "skills") {
+		t.Fatalf("selected row or its heading is not in view: %q", text)
+	}
+}
+
+func TestAgentPromptCandidateStylesTheMatchedLetters(t *testing.T) {
+	model := New(48, 12, make(chan []byte, 8))
+	plain := protocol.AgentPromptCandidate{Name: "retry.ex", Description: "lib", ID: "lib/retry.ex"}
+	matched := plain
+	matched.Matches = []uint16{0, 1, 2}
+	without := model.renderAgentPromptCandidate(plain, true, false, 48)
+	with := model.renderAgentPromptCandidate(matched, true, false, 48)
+	if ansi.Strip(with) != ansi.Strip(without) {
+		t.Fatalf("highlighting changed the text: %q", ansi.Strip(with))
+	}
+	if with == without {
+		t.Fatal("matched letters are drawn like the rest of the name")
 	}
 }

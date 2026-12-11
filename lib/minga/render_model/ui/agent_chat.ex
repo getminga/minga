@@ -280,19 +280,23 @@ defmodule Minga.RenderModel.UI.AgentChat do
 
     defmodule Candidate do
       @moduledoc """
-      One completion row: `id` is what accepting the row inserts and what a click sends back, `name` leads the row, and `detail` follows it in the secondary colour. `tag` is a quiet word on the right that says why the row ranked (`open`, `edited` or `M`), empty for none.
+      One completion row: `id` is what accepting the row inserts and what a click sends back, `name` leads the row, and `detail` follows it in the secondary colour. `tag` is a quiet word on the right: why a file ranked (`open`, `edited` or `M`), or `current` on the thinking level in use; empty for none.
 
-      A file mention's `name` is the file name and its `detail` the project-relative directory (empty at the project root); a folder's `name` ends in `/`. A slash command's `detail` is its description.
+      A file mention's `name` is the file name and its `detail` the project-relative directory (empty at the project root); a folder's `name` ends in `/`. A slash command's `name` has no slash and its `detail` is its one-line description.
+
+      `group` is the heading the row sits under, such as "Conversation" for a command or "Thinking · Claude Sonnet 5" for a thinking level, empty for none. Rows of one group are sent next to each other. `matches` are the grapheme indices of `name` that the typed letters matched, ascending, for highlighting.
       """
 
       @enforce_keys [:id, :name]
-      defstruct id: "", name: "", detail: "", tag: ""
+      defstruct id: "", name: "", detail: "", tag: "", group: "", matches: []
 
       @type t :: %__MODULE__{
               id: String.t(),
               name: String.t(),
               detail: String.t(),
-              tag: String.t()
+              tag: String.t(),
+              group: String.t(),
+              matches: [non_neg_integer()]
             }
     end
 

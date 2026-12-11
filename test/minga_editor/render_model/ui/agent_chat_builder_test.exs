@@ -541,6 +541,77 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       selected = Enum.at(model.candidates, model.selected)
       assert {selected.id, selected.name, selected.detail} == {"cmd11", "/cmd11", "Run cmd11"}
     end
+
+    test "a slash row carries its tag, group and matched letters" do
+      comp =
+        ["thinking off", "thinking low"]
+        |> mention(0)
+        |> Map.merge(%{
+          prefix: "thinking ",
+          slash_candidates: [{"off", "No additional reasoning effort"}, {"low", "Low"}],
+          slash_presentation: [
+            %{tag: "", group: "Thinking · Sonnet", matches: []},
+            %{tag: "current", group: "Thinking · Sonnet", matches: [0]}
+          ]
+        })
+
+      assert [
+               %{name: "off", tag: "", group: "Thinking · Sonnet", matches: []},
+               %{name: "low", tag: "current", group: "Thinking · Sonnet", matches: [0]}
+             ] = completion(comp).candidates
+    end
+
+    test "a file row highlights the typed letters in its name, using the last segment of a folder query" do
+      alias MingaEditor.Agent.MentionCompletion
+      alias MingaEditor.Agent.MentionRanking.Signals
+
+      files = ["lib/minga_agent/retry.ex", "lib/minga_agent/credentials/secret_store.ex"]
+      opened = MentionCompletion.new(files, %Signals{}, 0, 0)
+
+      rows =
+        opened
+        |> MentionCompletion.update_prefix("ret")
+        |> completion()
+        |> Map.fetch!(:candidates)
+
+      assert %{matches: [0, 1, 2]} = Enum.find(rows, &(&1.name == "retry.ex"))
+      assert %{matches: [3, 4, 5]} = Enum.find(rows, &(&1.name == "secret_store.ex"))
+
+      rows =
+        opened
+        |> MentionCompletion.update_prefix("lib/minga_agent/re")
+        |> completion()
+        |> Map.fetch!(:candidates)
+
+      assert %{matches: [0, 1]} = Enum.find(rows, &(&1.name == "retry.ex"))
+    end
+
+    test "while the popup is open the composer's border names the popup's keys, not send" do
+      session = fake_session_pid()
+      comp = mention(["lib/a.ex", "lib/b.ex"], 0)
+
+      panel = %{
+        synced_panel([{:assistant, "hi"}])
+        | input_focused: true,
+          mention_completion: comp
+      }
+
+      model = context(session, panel) |> AgentChatBuilder.build()
+
+      assert model.composer_hints == [
+               {"↑↓", "move"},
+               {"⇥", "select"},
+               {"↩", "attach"},
+               {"esc", "close"}
+             ]
+
+      commands = Map.put(comp, :slash_candidates, [{"clear", "Start"}, {"compact", "Summarise"}])
+
+      model =
+        context(session, %{panel | mention_completion: commands}) |> AgentChatBuilder.build()
+
+      assert model.composer_hints == [{"↑↓", "move"}, {"⇥", "select"}, {"esc", "close"}]
+    end
   end
 
   describe "context usage" do

@@ -529,14 +529,18 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   # The focused composer's key hints come from the Agent scope, which binds the
-  # keys they name; a composer without the keys shows none.
+  # keys they name; a composer without the keys shows none. While the completion
+  # popup is open they are the popup's keys, from `MentionCompletion.key_hints/1`.
   @spec composer_hints(Context.t(), Panel.t(), boolean(), boolean()) :: [
           AgentChat.composer_hint()
         ]
   defp composer_hints(ctx, panel, stoppable?, continuable?) do
-    if composer_focused?(ctx, panel),
-      do: focused_composer_hints(ctx, stoppable?, continuable?),
-      else: []
+    cond do
+      not composer_focused?(ctx, panel) -> []
+      # An open completion popup takes ↑↓, Tab, ↩ and esc, so the border names its keys instead.
+      panel.mention_completion != nil -> MentionCompletion.key_hints(panel.mention_completion)
+      true -> focused_composer_hints(ctx, stoppable?, continuable?)
+    end
   end
 
   # Stop is hinted exactly when this conversation has a turn to stop: the stop
@@ -689,24 +693,36 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp more_note(more) when more > 0, do: "+#{more} more"
   defp more_note(_none), do: ""
 
-  # Slash rows insert `candidates` and show `slash_candidates`, index for index.
+  # Slash rows insert `candidates` and show `slash_candidates` and `slash_presentation`, index for index.
   # A file row leads with the file name and follows with its directory.
   @spec completion_rows(map()) :: {:mention | :slash, [PromptCompletion.Candidate.t()]}
-  defp completion_rows(%{slash_candidates: [_ | _] = labels, candidates: inserts}) do
+  defp completion_rows(%{slash_candidates: [_ | _] = labels, candidates: inserts} = comp) do
+    shown = Map.get(comp, :slash_presentation, [])
+    blank = %{tag: "", group: "", matches: []}
+
     rows =
-      Enum.zip_with(inserts, labels, fn insert, {label, description} ->
-        %PromptCompletion.Candidate{id: insert, name: label, detail: description}
+      [inserts, labels, shown ++ List.duplicate(blank, length(inserts) - length(shown))]
+      |> Enum.zip_with(fn [insert, {label, description}, extra] ->
+        %PromptCompletion.Candidate{
+          id: insert,
+          name: label,
+          detail: description,
+          tag: extra.tag,
+          group: extra.group,
+          matches: shown_matches(extra.matches)
+        }
       end)
 
     {:slash, rows}
   end
 
   defp completion_rows(%{candidates: paths} = comp),
-    do: {:mention, Enum.map(paths, &mention_row(&1, MentionCompletion.tag(comp, &1)))}
+    do:
+      {:mention, Enum.map(paths, &mention_row(&1, MentionCompletion.tag(comp, &1), comp.prefix))}
 
-  @spec mention_row(String.t(), MingaEditor.Agent.MentionRanking.tag()) ::
+  @spec mention_row(String.t(), MingaEditor.Agent.MentionRanking.tag(), String.t()) ::
           PromptCompletion.Candidate.t()
-  defp mention_row(id, tag) do
+  defp mention_row(id, tag, query) do
     path = String.trim_trailing(id, "/")
     name = if path == id, do: Path.basename(path), else: Path.basename(path) <> "/"
     directory = Path.dirname(path)
@@ -715,9 +731,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       id: id,
       name: name,
       detail: if(directory == ".", do: "", else: directory),
-      tag: tag_word(tag)
+      tag: tag_word(tag),
+      matches: name |> MingaEditor.Agent.MentionRanking.name_matches(query) |> shown_matches()
     }
   end
+
+  # The wire counts a row's matches in one byte; a query that long highlights only its start.
+  @spec shown_matches([non_neg_integer()]) :: [non_neg_integer()]
+  defp shown_matches(matches), do: Enum.take(matches, 255)
 
   @spec tag_word(MingaEditor.Agent.MentionRanking.tag()) :: String.t()
   defp tag_word(:open), do: "open"

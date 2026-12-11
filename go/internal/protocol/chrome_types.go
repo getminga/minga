@@ -536,14 +536,16 @@ type AgentPromptCompletion struct {
 	Note       string
 }
 
-// AgentPromptCandidate is one completion row. Name leads, Description follows
-// in the secondary colour (a file's directory or a command's description), Tag
-// sits on the right ("open", "edited" or "M"), and ID is what a click sends back.
+// AgentPromptCandidate is one completion row. Name leads, Description follows in the secondary colour (a file's directory or a command's description), Tag sits on the right ("open", "edited" or "M" on a file, "current" on the thinking level in use), and ID is what a click sends back.
+//
+// Group is the heading the row sits under, empty for none; rows of one group arrive together. Matches are the grapheme indices of Name that the typed letters matched, ascending.
 type AgentPromptCandidate struct {
 	Name        string
 	Description string
 	ID          string
 	Tag         string
+	Group       string
+	Matches     []uint16
 }
 
 type AgentChat struct {

@@ -2211,18 +2211,24 @@ public enum Wire {
     /// Inline completion popup for the agent prompt (mention or slash command).
     /// The BEAM sends at most 8 rows around the selection, then an optional quiet note ("+N more" or "Type to search files").
     public struct PromptCompletion: Sendable {
-        /// One row: `name` leads, `detail` follows in the secondary colour (a file's directory or a command's description), `tag` sits on the right ("open", "edited" or "M"), and `id` is what a click sends back.
+        /// One row: `name` leads, `detail` follows in the secondary colour (a file's directory or a command's description), `tag` sits on the right ("open", "edited" or "M" on a file, "current" on the thinking level in use), and `id` is what a click sends back.
         public struct Candidate: Sendable, Equatable {
             public let name: String
             public let detail: String
             public let id: String
             public let tag: String
+            /// The heading this row sits under, such as "Conversation"; empty for none. Rows of one group arrive together.
+            public let group: String
+            /// Grapheme indices of `name` the typed letters matched, ascending, for highlighting.
+            public let matches: [UInt16]
 
-            public init(name: String, detail: String = "", id: String, tag: String = "") {
+            public init(name: String, detail: String = "", id: String, tag: String = "", group: String = "", matches: [UInt16] = []) {
                 self.name = name
                 self.detail = detail
                 self.id = id
                 self.tag = tag
+                self.group = group
+                self.matches = matches
             }
         }
 
