@@ -18,16 +18,13 @@ struct AgentPromptCompletionPopup: View {
     /// Row pitch for clickable rows (docs/design/anatomy.md, "Row pitch").
     private static let rowPitch: CGFloat = 24
 
-    /// Height of a group heading, as in the picker's section headers.
-    private static let headingHeight: CGFloat = 22
-
     private var isSlash: Bool { completion.type == 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(completion.candidates.enumerated()), id: \.offset) { index, candidate in
                 if let heading = Self.heading(completion.candidates, at: index) {
-                    groupHeading(heading)
+                    groupHeading(heading, isFirst: index == 0)
                 }
                 row(candidate, selected: index == Int(completion.selected))
             }
@@ -52,7 +49,7 @@ struct AgentPromptCompletionPopup: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: Radius.lg)
-                .strokeBorder(theme.popupBorder.opacity(0.5), lineWidth: Spacing.pixel)
+                .strokeBorder(theme.popupBorder, lineWidth: Spacing.pixel)
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(isSlash ? "Slash command completion" : "File mention completion")
@@ -70,7 +67,7 @@ struct AgentPromptCompletionPopup: View {
                 if !candidate.detail.isEmpty {
                     Text(candidate.detail)
                         .font(Typography.font(.small))
-                        .foregroundStyle(theme.popupSecondaryFg)
+                        .foregroundStyle(selected ? theme.popupSelFg.opacity(0.75) : theme.popupMutedFg)
                         .lineLimit(1)
                         .truncationMode(isSlash ? .tail : .middle)
                 }
@@ -80,7 +77,7 @@ struct AgentPromptCompletionPopup: View {
                 if !candidate.tag.isEmpty {
                     Text(candidate.tag)
                         .font(Typography.font(.small))
-                        .foregroundStyle(theme.popupMutedFg)
+                        .foregroundStyle(selected ? theme.popupSelFg.opacity(0.75) : theme.popupMutedFg)
                         .lineLimit(1)
                         .fixedSize()
                         .layoutPriority(1)
@@ -90,7 +87,7 @@ struct AgentPromptCompletionPopup: View {
             .frame(height: Self.rowPitch)
             .background(
                 RoundedRectangle(cornerRadius: Radius.sm)
-                    .fill(selected ? theme.popupSelBg.opacity(0.7) : Color.clear)
+                    .fill(selected ? theme.popupSelBg : Color.clear)
                     .padding(.horizontal, Spacing.xs)
             )
             .contentShape(Rectangle())
@@ -109,15 +106,16 @@ struct AgentPromptCompletionPopup: View {
         return group
     }
 
-    private func groupHeading(_ title: String) -> some View {
+    private func groupHeading(_ title: String, isFirst: Bool) -> some View {
         Text(title)
-            .font(Typography.font(.small, weight: .semibold))
-            .foregroundStyle(theme.popupMutedFg)
+            .font(Typography.font(.small, weight: .bold))
+            .foregroundStyle(theme.popupGroupFg)
             .lineLimit(1)
             .truncationMode(.tail)
             .padding(.horizontal, Spacing.md)
-            .padding(.top, Spacing.xs)
-            .frame(maxWidth: .infinity, minHeight: Self.headingHeight, alignment: .bottomLeading)
+            .padding(.top, isFirst ? Spacing.xs : Spacing.lg)
+            .padding(.bottom, Spacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }
 
