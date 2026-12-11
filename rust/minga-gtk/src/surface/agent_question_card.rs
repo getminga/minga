@@ -774,25 +774,33 @@ impl AgentQuestionCard {
         let scroll_tick_active: Rc<Cell<bool>> = Rc::new(Cell::new(false));
 
         let vadj = body_scroll.vadjustment();
-        let top_ref = fade_top.clone();
-        let bottom_ref = fade_bottom.clone();
+        let top_weak = fade_top.downgrade();
+        let bottom_weak = fade_bottom.downgrade();
         let update_fades = move |adj: &gtk::Adjustment| {
+            let Some(top) = top_weak.upgrade() else {
+                return;
+            };
+            let Some(bottom) = bottom_weak.upgrade() else {
+                return;
+            };
             let val = adj.value();
             let page = adj.page_size();
             let upper = adj.upper();
-            top_ref.set_visible(val > 1.0);
-            bottom_ref.set_visible(upper > page + 1.0 && val + page < upper - 1.0);
+            top.set_visible(val > 1.0);
+            bottom.set_visible(upper > page + 1.0 && val + page < upper - 1.0);
         };
         let f1 = update_fades.clone();
         vadj.connect_value_changed(move |adj| f1(adj));
         let f2 = update_fades;
-        let scroll_ref = body_scroll.clone();
-        let box_ref = body_box.clone();
+        let scroll_weak = body_scroll.downgrade();
+        let box_weak = body_box.downgrade();
         let rows_ref = Rc::clone(&row_widgets);
         let pending_ref = Rc::clone(&pending_highlight_scroll);
         vadj.connect_changed(move |adj| {
             f2(adj);
-            flush_highlight_scroll(&scroll_ref, &box_ref, &rows_ref, &pending_ref);
+            if let (Some(scroll), Some(body_box)) = (scroll_weak.upgrade(), box_weak.upgrade()) {
+                flush_highlight_scroll(&scroll, &body_box, &rows_ref, &pending_ref);
+            }
         });
 
         let footer_box = gtk::Box::builder()
@@ -1361,12 +1369,16 @@ impl AgentQuestionCard {
         if self.scroll_tick_active.replace(true) {
             return;
         }
-        let scroll = self.body_scroll.clone();
-        let body_box = self.body_box.clone();
+        let scroll_weak = self.body_scroll.downgrade();
+        let box_weak = self.body_box.downgrade();
         let rows = Rc::clone(&self.row_widgets);
         let pending = Rc::clone(&self.pending_highlight_scroll);
         let tick_active = Rc::clone(&self.scroll_tick_active);
         self.body_box.add_tick_callback(move |_, _| {
+            let (Some(scroll), Some(body_box)) = (scroll_weak.upgrade(), box_weak.upgrade()) else {
+                tick_active.set(false);
+                return glib::ControlFlow::Break;
+            };
             if flush_highlight_scroll(&scroll, &body_box, &rows, &pending) {
                 tick_active.set(false);
                 glib::ControlFlow::Break
