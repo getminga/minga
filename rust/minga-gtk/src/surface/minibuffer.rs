@@ -4,16 +4,16 @@
 //!
 //! Motion matches `macos/Sources/ContentView.swift:869-875` (150 ms slide-up + fade, or immediate under Reduce Motion per `docs/design/runs.md:222` via `style::motion::reduce_motion()`) and `macos/Sources/Views/Editor/BlinkingCursor.swift` (530 ms blink fallback, solid under Reduce Motion). Clicking a candidate or prompt choice sends `SemanticItemActivate` (`CommandCompletionAccept`), matching `macos/Sources/Views/Overlays/MinibufferView.swift:440-447`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gtk::gdk;
 use gtk::glib;
 use gtk::graphene;
 use gtk::pango;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, gsk};
 use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
 use minga_wire::hand::gui_minibuffer::{Candidate, MinibufferMode, MinibufferPanel};
@@ -35,6 +35,8 @@ const MAX_VISIBLE_CANDIDATES: usize = 15;
 const CARET_WIDTH_PX: f64 = 2.0;
 const CARET_HEIGHT_PX: f64 = 16.0;
 const NO_CURSOR: u16 = 0xFFFF;
+/// Pango foreground alpha for unmatched characters on a selected candidate row (`0.82` in `MinibufferView.swift:466`).
+const SELECTED_UNMATCHED_ALPHA: u16 = 53739;
 
 /// Whether `mode` accepts text input (`EditorSemanticTypes.swift:147-152`).
 pub fn accepts_text_input(mode: MinibufferMode) -> bool {
@@ -506,22 +508,23 @@ impl MinibufferInput {
             if backdrop || blink_visible {
                 let caret_x = (cursor_x - scroll_x).max(0.0);
                 let caret_y = ((height - CARET_HEIGHT_PX) / 2.0).max(0.0);
-                let caret_rect = graphene::Rect::new(
-                    caret_x as f32,
-                    caret_y as f32,
-                    CARET_WIDTH_PX as f32,
-                    CARET_HEIGHT_PX as f32,
-                );
                 if backdrop {
-                    let outline = gsk::RoundedRect::from_rect(caret_rect, 0.0);
-                    let muted = gdk::RGBA::new(
-                        focus_color.red(),
-                        focus_color.green(),
-                        focus_color.blue(),
-                        focus_color.alpha() * 0.45,
+                    let fg = self.color();
+                    let muted = gdk::RGBA::new(fg.red(), fg.green(), fg.blue(), fg.alpha() * 0.5);
+                    let caret_rect = graphene::Rect::new(
+                        caret_x as f32,
+                        caret_y as f32,
+                        1.0,
+                        CARET_HEIGHT_PX as f32,
                     );
-                    snapshot.append_border(&outline, &[1.0; 4], &[muted; 4]);
+                    snapshot.append_color(&muted, &caret_rect);
                 } else {
+                    let caret_rect = graphene::Rect::new(
+                        caret_x as f32,
+                        caret_y as f32,
+                        CARET_WIDTH_PX as f32,
+                        CARET_HEIGHT_PX as f32,
+                    );
                     snapshot.append_color(&focus_color, &caret_rect);
                 }
             }
@@ -534,6 +537,12 @@ impl Default for MinibufferInput {
     fn default() -> MinibufferInput {
         MinibufferInput::new()
     }
+}
+
+struct CandidateLabelMeta {
+    label: gtk::Label,
+    len: u32,
+    ranges: Vec<(u32, u32)>,
 }
 
 /// The GTK4 minibuffer surface (`SurfaceKind::Minibuffer`).
@@ -555,9 +564,11 @@ pub struct Minibuffer {
     new_task_actions: gtk::Box,
     sink: IntentSink,
     current_panel: RefCell<Option<MinibufferPanel>>,
-    current_colors: RefCell<(Rgb, Rgb)>,
+    current_colors: Rc<RefCell<(Rgb, Rgb, Rgb)>>,
     active_generation: Rc<RefCell<u32>>,
     candidate_ids: Rc<RefCell<Vec<Vec<u8>>>>,
+    candidate_labels: Rc<RefCell<Vec<CandidateLabelMeta>>>,
+    selected_index: Rc<Cell<Option<usize>>>,
 }
 
 impl Minibuffer {
@@ -702,6 +713,32 @@ impl Minibuffer {
             .and_then(|t| t.into_iter().find(|t| t.id == "catppuccin_frappe"))
             .map(|t| t.roles)
             .unwrap_or_else(|| RoleColors::from_fn(|_| Rgb(0x80, 0x80, 0x80)));
+        let current_colors = Rc::new(RefCell::new((
+            fallback_roles.get(ColorRole::Focus),
+            fallback_roles.get(ColorRole::Text),
+            fallback_roles.get(ColorRole::TextMuted),
+        )));
+        let candidate_labels: Rc<RefCell<Vec<CandidateLabelMeta>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let selected_index = Rc::new(Cell::new(None));
+
+        {
+            let labels = Rc::clone(&candidate_labels);
+            let selected = Rc::clone(&selected_index);
+            let colors = Rc::clone(&current_colors);
+            candidate_list.connect_state_flags_changed(move |list, previous| {
+                let was = previous.contains(gtk::StateFlags::BACKDROP);
+                let now = list.state_flags().contains(gtk::StateFlags::BACKDROP);
+                if was != now {
+                    sync_candidate_label_attrs(
+                        &labels.borrow(),
+                        selected.get(),
+                        now,
+                        *colors.borrow(),
+                    );
+                }
+            });
+        }
 
         Minibuffer {
             revealer,
@@ -721,12 +758,11 @@ impl Minibuffer {
             new_task_actions,
             sink,
             current_panel: RefCell::new(None),
-            current_colors: RefCell::new((
-                fallback_roles.get(ColorRole::Focus),
-                fallback_roles.get(ColorRole::Text),
-            )),
+            current_colors,
             active_generation,
             candidate_ids,
+            candidate_labels,
+            selected_index,
         }
     }
 
@@ -738,8 +774,8 @@ impl Minibuffer {
         &self.input
     }
 
-    /// Presents one `MinibufferPanel` directly with explicit theme colours (`(focus, text)`).
-    pub fn set_panel(&self, panel: Option<&MinibufferPanel>, colors: Option<(Rgb, Rgb)>) {
+    /// Presents one `MinibufferPanel` directly with explicit theme colours (`(focus, text, text_muted)`).
+    pub fn set_panel(&self, panel: Option<&MinibufferPanel>, colors: Option<(Rgb, Rgb, Rgb)>) {
         if let Some(colors) = colors {
             *self.current_colors.borrow_mut() = colors;
         }
@@ -756,6 +792,9 @@ impl Minibuffer {
         let Some(panel) = panel else {
             *self.active_generation.borrow_mut() = 0;
             self.candidate_ids.borrow_mut().clear();
+            self.candidate_labels.borrow_mut().clear();
+            self.selected_index.set(None);
+            self.bar.remove_css_class("minga-mb-divided");
             self.input.set_state(
                 "",
                 "",
@@ -770,7 +809,7 @@ impl Minibuffer {
         };
 
         *self.active_generation.borrow_mut() = panel.generation;
-        let (focus_rgb, text_rgb) = *self.current_colors.borrow();
+        let (focus_rgb, text_rgb, muted_rgb) = *self.current_colors.borrow();
         let focus_rgba = role_rgba(focus_rgb);
 
         let new_task = is_new_task(panel);
@@ -786,15 +825,19 @@ impl Minibuffer {
                     || prev.generation != panel.generation
             }) || colors.is_some();
             if candidates_changed {
-                self.rebuild_candidates(panel, focus_rgb, text_rgb);
+                self.rebuild_candidates(panel, focus_rgb, text_rgb, muted_rgb);
             } else if previous.as_ref().map(|p| p.selected_index) != Some(panel.selected_index) {
                 self.select_candidate(panel);
             }
             self.candidate_scroll.set_visible(true);
+            self.bar.add_css_class("minga-mb-divided");
         } else {
             clear_list_box(&self.candidate_list);
             self.candidate_ids.borrow_mut().clear();
+            self.candidate_labels.borrow_mut().clear();
+            self.selected_index.set(None);
             self.candidate_scroll.set_visible(false);
+            self.bar.remove_css_class("minga-mb-divided");
         }
 
         if show_candidates && usize::from(panel.total_candidates) > panel.candidates.len() {
@@ -906,9 +949,20 @@ impl Minibuffer {
         }
     }
 
-    fn rebuild_candidates(&self, panel: &MinibufferPanel, focus_rgb: Rgb, text_rgb: Rgb) {
+    fn rebuild_candidates(
+        &self,
+        panel: &MinibufferPanel,
+        focus_rgb: Rgb,
+        text_rgb: Rgb,
+        muted_rgb: Rgb,
+    ) {
         clear_list_box(&self.candidate_list);
+        self.candidate_labels.borrow_mut().clear();
         let is_prompt_action = panel.mode == MinibufferMode::TextPrompt;
+        let is_backdrop = self
+            .candidate_list
+            .state_flags()
+            .contains(gtk::StateFlags::BACKDROP);
         self.candidate_list.set_selection_mode(if is_prompt_action {
             gtk::SelectionMode::None
         } else {
@@ -916,24 +970,43 @@ impl Minibuffer {
         });
         *self.candidate_ids.borrow_mut() = panel.candidate_ids.clone();
 
+        let selected = (!is_prompt_action).then_some(usize::from(panel.selected_index));
+        self.selected_index.set(selected);
+
+        let mut metas = Vec::with_capacity(panel.candidates.len());
         for (index, candidate) in panel.candidates.iter().enumerate() {
-            let is_selected = !is_prompt_action && index == usize::from(panel.selected_index);
-            let row = build_candidate_row(
+            let is_selected = selected == Some(index);
+            let (row, meta) = build_candidate_row(
                 candidate,
                 is_prompt_action,
                 is_selected,
-                focus_rgb,
-                text_rgb,
+                is_backdrop,
+                (focus_rgb, text_rgb, muted_rgb),
             );
+            metas.push(meta);
             self.candidate_list.append(&row);
         }
+        *self.candidate_labels.borrow_mut() = metas;
         self.select_candidate(panel);
     }
 
     fn select_candidate(&self, panel: &MinibufferPanel) {
         if panel.mode == MinibufferMode::TextPrompt {
+            self.selected_index.set(None);
             return;
         }
+        let selected_idx = usize::from(panel.selected_index);
+        self.selected_index.set(Some(selected_idx));
+        let is_backdrop = self
+            .candidate_list
+            .state_flags()
+            .contains(gtk::StateFlags::BACKDROP);
+        sync_candidate_label_attrs(
+            &self.candidate_labels.borrow(),
+            Some(selected_idx),
+            is_backdrop,
+            *self.current_colors.borrow(),
+        );
         let selected = i32::from(panel.selected_index);
         if let Some(row) = self.candidate_list.row_at_index(selected) {
             self.candidate_list.select_row(Some(&row));
@@ -1048,11 +1121,12 @@ impl Surface for Minibuffer {
     }
 
     fn present(&self, model: Presented<'_>) {
-        let (prev_focus, prev_text) = *self.current_colors.borrow();
+        let (prev_focus, prev_text, prev_muted) = *self.current_colors.borrow();
         let focus_rgb = theme_rgb(model, ColorRole::Focus, prev_focus);
         let text_rgb = theme_rgb(model, ColorRole::Text, prev_text);
-        let colors =
-            ((focus_rgb, text_rgb) != (prev_focus, prev_text)).then_some((focus_rgb, text_rgb));
+        let muted_rgb = theme_rgb(model, ColorRole::TextMuted, prev_muted);
+        let colors = ((focus_rgb, text_rgb, muted_rgb) != (prev_focus, prev_text, prev_muted))
+            .then_some((focus_rgb, text_rgb, muted_rgb));
 
         self.input
             .set_cursor_blink(model.chrome.cursor_animation().unwrap_or(true));
@@ -1060,13 +1134,82 @@ impl Surface for Minibuffer {
     }
 }
 
+fn candidate_label_attrs(
+    label_len: u32,
+    ranges: &[(u32, u32)],
+    is_selected: bool,
+    is_backdrop: bool,
+    (focus_rgb, text_rgb, muted_rgb): (Rgb, Rgb, Rgb),
+) -> Option<pango::AttrList> {
+    if ranges.is_empty() {
+        return None;
+    }
+    let attrs = pango::AttrList::new();
+    if is_selected {
+        let mut cursor = 0u32;
+        for &(start, end) in ranges {
+            if cursor < start {
+                let mut alpha = pango::AttrInt::new_foreground_alpha(SELECTED_UNMATCHED_ALPHA);
+                alpha.set_start_index(cursor);
+                alpha.set_end_index(start);
+                attrs.insert(alpha);
+            }
+            cursor = end;
+        }
+        if cursor < label_len {
+            let mut alpha = pango::AttrInt::new_foreground_alpha(SELECTED_UNMATCHED_ALPHA);
+            alpha.set_start_index(cursor);
+            alpha.set_end_index(label_len);
+            attrs.insert(alpha);
+        }
+    }
+
+    let match_rgb = if is_backdrop {
+        muted_rgb
+    } else if is_selected {
+        text_rgb
+    } else {
+        focus_rgb
+    };
+    let (r, g, b) = (
+        u16::from(match_rgb.0) * 257,
+        u16::from(match_rgb.1) * 257,
+        u16::from(match_rgb.2) * 257,
+    );
+    for &(start, end) in ranges {
+        let mut weight = pango::AttrInt::new_weight(pango::Weight::Semibold);
+        weight.set_start_index(start);
+        weight.set_end_index(end);
+        attrs.insert(weight);
+
+        let mut fg = pango::AttrColor::new_foreground(r, g, b);
+        fg.set_start_index(start);
+        fg.set_end_index(end);
+        attrs.insert(fg);
+    }
+    Some(attrs)
+}
+
+fn sync_candidate_label_attrs(
+    labels: &[CandidateLabelMeta],
+    selected: Option<usize>,
+    is_backdrop: bool,
+    colors: (Rgb, Rgb, Rgb),
+) {
+    for (idx, meta) in labels.iter().enumerate() {
+        let is_selected = selected == Some(idx);
+        let attrs = candidate_label_attrs(meta.len, &meta.ranges, is_selected, is_backdrop, colors);
+        meta.label.set_attributes(attrs.as_ref());
+    }
+}
+
 fn build_candidate_row(
     candidate: &Candidate,
     is_prompt_action: bool,
     is_selected: bool,
-    focus_rgb: Rgb,
-    text_rgb: Rgb,
-) -> gtk::ListBoxRow {
+    is_backdrop: bool,
+    colors: (Rgb, Rgb, Rgb),
+) -> (gtk::ListBoxRow, CandidateLabelMeta) {
     let label_str = checked_text(&candidate.label);
     let desc_str = checked_text(&candidate.description);
     let ann_str = checked_text(&candidate.annotation);
@@ -1084,29 +1227,16 @@ fn build_candidate_row(
         .css_classes(["monospace", "minga-text-emphasis"])
         .build();
 
+    let label_len = label_str.len() as u32;
     let ranges = match_byte_ranges(label_str.as_ref(), &candidate.match_positions);
-    if !ranges.is_empty() {
-        let attrs = pango::AttrList::new();
-        let match_rgb = if is_selected { text_rgb } else { focus_rgb };
-        let (r, g, b) = (
-            u16::from(match_rgb.0) * 257,
-            u16::from(match_rgb.1) * 257,
-            u16::from(match_rgb.2) * 257,
-        );
-        for (start, end) in ranges {
-            let mut weight = pango::AttrInt::new_weight(pango::Weight::Semibold);
-            weight.set_start_index(start);
-            weight.set_end_index(end);
-            attrs.insert(weight);
-
-            let mut fg = pango::AttrColor::new_foreground(r, g, b);
-            fg.set_start_index(start);
-            fg.set_end_index(end);
-            attrs.insert(fg);
-        }
-        label_widget.set_attributes(Some(&attrs));
-    }
+    let attrs = candidate_label_attrs(label_len, &ranges, is_selected, is_backdrop, colors);
+    label_widget.set_attributes(attrs.as_ref());
     row_box.append(&label_widget);
+    let meta = CandidateLabelMeta {
+        label: label_widget,
+        len: label_len,
+        ranges,
+    };
 
     if is_prompt_action && !ann_str.is_empty() {
         let ann_widget = gtk::Label::builder()
@@ -1162,7 +1292,7 @@ fn build_candidate_row(
         gtk::accessible::Property::Label(label_str.as_ref()),
         gtk::accessible::Property::Description(&accessible_value),
     ]);
-    row
+    (row, meta)
 }
 
 fn scroll_row_into_view(scroll: &gtk::ScrolledWindow, list: &gtk::ListBox, row: &gtk::ListBoxRow) {
@@ -1248,5 +1378,100 @@ mod tests {
         ));
         assert!(!is_error_context(MinibufferMode::SearchForward, "1 of 4"));
         assert!(!is_error_context(MinibufferMode::Command, "no matches"));
+    }
+
+    #[test]
+    fn candidate_label_attrs_respect_selection_and_backdrop() {
+        let focus = Rgb(0x8C, 0xAA, 0xEE);
+        let text = Rgb(0xC6, 0xD0, 0xF5);
+        let muted = Rgb(0x73, 0x79, 0x94);
+        let label = "write-quit";
+        let ranges = match_byte_ranges(label, &[0, 5]);
+        assert_eq!(ranges, vec![(0, 1), (5, 6)]);
+
+        let attr_colors = |attrs: &pango::AttrList| -> Vec<(u32, u32, pango::Color)> {
+            let mut out = Vec::new();
+            for slice in attrs.iterator() {
+                for attr in slice {
+                    if let Some(color) = attr.downcast_ref::<pango::AttrColor>() {
+                        out.push((attr.start_index(), attr.end_index(), color.color()));
+                    }
+                }
+            }
+            out
+        };
+        let attr_alphas = |attrs: &pango::AttrList| -> Vec<(u32, u32, u16)> {
+            let mut out = Vec::new();
+            for slice in attrs.iterator() {
+                for attr in slice {
+                    if attr.type_() == pango::AttrType::ForegroundAlpha
+                        && let Some(alpha) = attr.downcast_ref::<pango::AttrInt>()
+                    {
+                        out.push((attr.start_index(), attr.end_index(), alpha.value() as u16));
+                    }
+                }
+            }
+            out
+        };
+
+        // Focused, unselected: matches get focus colour, no unmatched alpha dim.
+        let unfocused_attrs = candidate_label_attrs(
+            label.len() as u32,
+            &ranges,
+            false,
+            false,
+            (focus, text, muted),
+        )
+        .expect("attrs");
+        assert!(attr_alphas(&unfocused_attrs).is_empty());
+        let colors = attr_colors(&unfocused_attrs);
+        assert_eq!(colors.len(), 2);
+        assert_eq!(colors[0].2.red(), u16::from(focus.0) * 257);
+
+        // Focused, selected: unmatched slices dimmed (~82%), matches get text colour.
+        let selected_attrs = candidate_label_attrs(
+            label.len() as u32,
+            &ranges,
+            true,
+            false,
+            (focus, text, muted),
+        )
+        .expect("attrs");
+        let alphas = attr_alphas(&selected_attrs);
+        assert_eq!(
+            alphas,
+            vec![
+                (1, 5, SELECTED_UNMATCHED_ALPHA),
+                (6, 10, SELECTED_UNMATCHED_ALPHA)
+            ]
+        );
+        let sel_colors = attr_colors(&selected_attrs);
+        assert_eq!(sel_colors[0].2.red(), u16::from(text.0) * 257);
+
+        // Backdrop (both selected and unselected): match highlights use muted colour.
+        let backdrop_unselected = candidate_label_attrs(
+            label.len() as u32,
+            &ranges,
+            false,
+            true,
+            (focus, text, muted),
+        )
+        .expect("attrs");
+        assert_eq!(
+            attr_colors(&backdrop_unselected)[0].2.red(),
+            u16::from(muted.0) * 257
+        );
+        let backdrop_selected = candidate_label_attrs(
+            label.len() as u32,
+            &ranges,
+            true,
+            true,
+            (focus, text, muted),
+        )
+        .expect("attrs");
+        assert_eq!(
+            attr_colors(&backdrop_selected)[0].2.red(),
+            u16::from(muted.0) * 257
+        );
     }
 }

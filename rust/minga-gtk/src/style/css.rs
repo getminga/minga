@@ -420,7 +420,7 @@ fn which_key() -> String {
 }}
 .minga-wk-header {{ min-height: {pitch}px; margin-bottom: {xs}px; padding: 0 {xs}px; }}
 .minga-wk-crumb {{
-  padding: 0 {xs}px;
+  padding: 0;
   min-height: {pitch}px;
   border-radius: {radius_sm}px;
   background-color: transparent;
@@ -479,7 +479,9 @@ fn minibuffer() -> String {
   background-color: @minga_surface;
   border-top-color: alpha(@minga_border, 0.25);
 }}
-.minga-mb-bar {{ min-height: {bar_h}px; padding: 0 {lg}px; border-top: 1px solid alpha(@minga_border, 0.35); }}
+.minga-mb-bar {{ min-height: {bar_h}px; padding: 0 {lg}px; }}
+.minga-mb-bar.minga-mb-divided {{ border-top: 1px solid alpha(@minga_border, 0.35); }}
+.minga-minibuffer:backdrop .minga-mb-bar.minga-mb-divided {{ border-top-color: alpha(@minga_border, 0.25); }}
 .minga-mb-prompt {{ font-weight: 600; color: @minga_focus; }}
 .minga-mb-prompt-text {{ font-weight: 600; color: @minga_text; }}
 .minga-mb-prompt:backdrop, .minga-mb-prompt-text:backdrop {{ color: @minga_text_muted; }}
@@ -504,15 +506,27 @@ minga-minibuffer-input:backdrop {{ color: @minga_text_muted; }}
 }}
 .minga-mb-candidates row:hover {{ background-color: alpha(@minga_text, 0.06); }}
 .minga-mb-candidates row:selected {{ background-color: alpha(@minga_focus, 0.28); color: @minga_text; }}
-.minga-mb-candidates row:selected:backdrop {{ background-color: alpha(@minga_text, 0.12); color: @minga_text_muted; }}
+.minga-minibuffer:backdrop .minga-mb-candidates row {{ color: @minga_text_muted; }}
+.minga-minibuffer:backdrop .minga-mb-candidates row:hover {{ background-color: alpha(@minga_text, 0.04); }}
+.minga-minibuffer:backdrop .minga-mb-candidates row:selected {{ background-color: alpha(@minga_text, 0.12); color: @minga_text_muted; }}
 .minga-mb-desc {{ color: @minga_text_muted; }}
+.minga-mb-candidates row:selected .minga-mb-desc {{ color: alpha(@minga_text, 0.75); }}
+.minga-minibuffer:backdrop .minga-mb-candidates row:selected .minga-mb-desc {{ color: alpha(@minga_text_muted, 0.75); }}
 .minga-mb-annotation {{
   padding: {pixel}px {xs}px;
   border-radius: {radius_sm}px;
   background-color: alpha(@minga_text, 0.06);
   color: @minga_text_muted;
 }}
-.minga-mb-review {{ padding: {sm}px {lg}px; border-top: 1px solid alpha(@minga_border, 0.35); }}
+.minga-mb-candidates row:selected .minga-mb-annotation {{
+  color: alpha(@minga_text, 0.65);
+  background-color: alpha(@minga_text, 0.08);
+}}
+.minga-minibuffer:backdrop .minga-mb-candidates row:selected .minga-mb-annotation {{
+  color: alpha(@minga_text_muted, 0.65);
+  background-color: alpha(@minga_text, 0.06);
+}}
+.minga-mb-review {{ padding: {sm}px {lg}px; }}
 .minga-mb-new-task-controls {{ min-height: {row_h}px; padding: 0 {lg}px; }}
 .minga-mb-action {{ min-height: {pitch}px; padding: {hairline}px {md}px; border-radius: {radius_sm}px; }}
 "
@@ -610,5 +624,41 @@ mod tests {
             ),
             "child labels inside disabled review buttons must inherit colour instead of applying label:disabled alpha"
         );
+    }
+
+    #[test]
+    fn which_key_crumb_does_not_stack_horizontal_padding() {
+        let rules = rules();
+        let (_, after) = rules
+            .split_once(".minga-wk-crumb {")
+            .expect("crumb rule exists");
+        let body = after
+            .split_once('}')
+            .map(|(body, _)| body)
+            .expect("crumb rule closes");
+        assert!(
+            body.contains("padding: 0;"),
+            "crumb must have zero horizontal padding so SPC shares the panel leading edge: {body}"
+        );
+    }
+
+    #[test]
+    fn minibuffer_bar_divides_only_when_candidates_are_shown_and_dims_in_backdrop() {
+        let rules = rules();
+        let (_, bar_after) = rules
+            .split_once(".minga-mb-bar {")
+            .expect("mb bar rule exists");
+        let bar_body = bar_after
+            .split_once('}')
+            .map(|(body, _)| body)
+            .expect("mb bar rule closes");
+        assert!(
+            !bar_body.contains("border-top"),
+            "single-row bar must not stack a second border-top onto .minga-minibuffer: {bar_body}"
+        );
+        assert!(rules.contains(".minga-mb-bar.minga-mb-divided {"));
+        assert!(rules.contains(".minga-mb-candidates row:selected .minga-mb-desc {"));
+        assert!(rules.contains(".minga-mb-candidates row:selected .minga-mb-annotation {"));
+        assert!(rules.contains(".minga-minibuffer:backdrop .minga-mb-candidates row {"));
     }
 }
