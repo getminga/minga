@@ -103,8 +103,13 @@ pub struct ApprovalActionValues {
     pub decision_is_unknown: bool,
 }
 
-/// Whether any of a frame's conversation commands is one `is_refused` refuses.
-pub fn any_refused(commands: &[ConversationCommand]) -> bool {
+/// Whether any of a frame's commands is one `any_refused_values` refuses.
+pub fn any_refused(commands: &[minga_wire::Command]) -> bool {
+    any_refused_values(&crate::conversation::refusal_commands(commands))
+}
+
+/// Whether any of a frame's extracted conversation commands is one `is_refused` refuses.
+pub fn any_refused_values(commands: &[ConversationCommand]) -> bool {
     let mut index = 0;
     while index < commands.len() {
         if is_refused(&commands[index]) {
@@ -349,10 +354,10 @@ mod tests {
                 sequence: None,
             },
         };
-        assert!(!any_refused(&[ConversationCommand::Chat(vec![
+        assert!(!any_refused_values(&[ConversationCommand::Chat(vec![
             target.clone()
         ])]));
-        assert!(any_refused(&[ConversationCommand::Chat(vec![
+        assert!(any_refused_values(&[ConversationCommand::Chat(vec![
             target.clone(),
             target
         ])]));
@@ -366,7 +371,9 @@ mod tests {
                 sequence: Some(0),
             },
         };
-        assert!(any_refused(&[ConversationCommand::Chat(vec![zero_queue])]));
+        assert!(any_refused_values(&[ConversationCommand::Chat(vec![
+            zero_queue
+        ])]));
     }
 
     #[test]
@@ -389,8 +396,8 @@ mod tests {
                 }],
             },
         };
-        assert!(any_refused(&[ConversationCommand::Transcript(vec![
-            unknown_action
-        ])]));
+        assert!(any_refused_values(&[ConversationCommand::Transcript(
+            vec![unknown_action]
+        )]));
     }
 }
