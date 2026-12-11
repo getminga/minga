@@ -5,9 +5,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
+use gtk::{cairo, glib};
 use gtk4 as gtk;
 use minga_wire::hand::gui_which_key::{Entry, WhichKeyPanel};
 use minga_wire::outbound::GuiAction;
@@ -467,7 +467,7 @@ impl WhichKey {
         let header_crumbs = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::XS as i32)
-            .valign(gtk::Align::Center)
+            .valign(gtk::Align::Baseline)
             .build();
 
         let spacer = gtk::Box::builder().hexpand(true).build();
@@ -475,7 +475,7 @@ impl WhichKey {
         let header_hints = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::XL as i32)
-            .valign(gtk::Align::Center)
+            .valign(gtk::Align::Baseline)
             .build();
 
         header.append(&header_crumbs);
@@ -593,6 +593,7 @@ impl WhichKey {
             if index > 0 {
                 let sep = gtk::Label::builder()
                     .label("›")
+                    .valign(gtk::Align::Baseline)
                     .css_classes(["minga-text-small", "minga-muted"])
                     .build();
                 self.header_crumbs.append(&sep);
@@ -603,15 +604,18 @@ impl WhichKey {
             let content = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::XS as i32)
+                .valign(gtk::Align::Baseline)
                 .build();
             let key_label = gtk::Label::builder()
                 .label(key_text.as_ref())
+                .valign(gtk::Align::Baseline)
                 .css_classes(["minga-wk-crumb-key", "monospace", "minga-text-small"])
                 .build();
             content.append(&key_label);
             if !label_text.is_empty() {
                 let name_label = gtk::Label::builder()
                     .label(label_text.as_ref())
+                    .valign(gtk::Align::Baseline)
                     .single_line_mode(true)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .css_classes(["minga-wk-crumb-label", "minga-text-small"])
@@ -631,6 +635,7 @@ impl WhichKey {
             } else {
                 let button = gtk::Button::builder()
                     .child(&content)
+                    .valign(gtk::Align::Baseline)
                     .css_classes(["flat", "minga-wk-crumb"])
                     .focus_on_click(false)
                     .can_focus(false)
@@ -661,6 +666,7 @@ impl WhichKey {
             let count_text = checked_text(&panel.count);
             let count_label = gtk::Label::builder()
                 .label(count_text.as_ref())
+                .valign(gtk::Align::Baseline)
                 .single_line_mode(true)
                 .css_classes(["minga-text-caption", tone_class(panel.count_tone)])
                 .build();
@@ -671,18 +677,25 @@ impl WhichKey {
             let hint_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::XS as i32)
+                .valign(gtk::Align::Baseline)
                 .build();
             let key = checked_text(&hint.key);
             let label = checked_text(&hint.label);
-            let key_widget = gtk::Label::builder()
-                .label(key.as_ref())
-                .css_classes(["minga-wk-hint-key", "monospace", "minga-text-small"])
-                .build();
+            if key.as_ref() == "⌫" {
+                hint_box.append(&build_backspace_icon());
+            } else {
+                let key_widget = gtk::Label::builder()
+                    .label(key.as_ref())
+                    .valign(gtk::Align::Baseline)
+                    .css_classes(["minga-wk-hint-key", "monospace", "minga-text-small"])
+                    .build();
+                hint_box.append(&key_widget);
+            }
             let label_widget = gtk::Label::builder()
                 .label(label.as_ref())
+                .valign(gtk::Align::Baseline)
                 .css_classes(["minga-text-caption", "minga-muted"])
                 .build();
-            hint_box.append(&key_widget);
             hint_box.append(&label_widget);
             self.header_hints.append(&hint_box);
         }
@@ -740,6 +753,7 @@ impl WhichKey {
                 let key_label = gtk::Label::builder()
                     .label(key_str.as_ref())
                     .xalign(0.0)
+                    .valign(gtk::Align::Baseline)
                     .margin_end(metrics::spacing::MD as i32)
                     .css_classes(["minga-wk-key", "monospace", "minga-text-small"])
                     .build();
@@ -749,18 +763,19 @@ impl WhichKey {
                 let detail_box = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
                     .spacing(metrics::spacing::MD as i32)
+                    .valign(gtk::Align::Baseline)
                     .build();
 
                 let label_widget = gtk::Label::builder()
                     .label(label_str.as_ref())
                     .xalign(0.0)
+                    .valign(gtk::Align::Baseline)
                     .single_line_mode(true)
                     .ellipsize(if is_group {
                         gtk::pango::EllipsizeMode::Middle
                     } else {
                         gtk::pango::EllipsizeMode::End
                     })
-                    .hexpand(true)
                     .css_classes([
                         "minga-text-body",
                         if is_group {
@@ -775,6 +790,7 @@ impl WhichKey {
                 if !count_str.is_empty() {
                     let count_widget = gtk::Label::builder()
                         .label(count_str.as_ref())
+                        .valign(gtk::Align::Baseline)
                         .single_line_mode(true)
                         .css_classes(["minga-text-caption", tone_class(entry.count_tone)])
                         .build();
@@ -784,6 +800,7 @@ impl WhichKey {
                 if !platform_str.is_empty() {
                     let plat_widget = gtk::Label::builder()
                         .label(platform_str.as_ref())
+                        .valign(gtk::Align::Baseline)
                         .single_line_mode(true)
                         .css_classes(["minga-wk-platform-key", "monospace", "minga-text-body"])
                         .build();
@@ -857,6 +874,49 @@ fn clear_box(container: &gtk::Box) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
+}
+
+/// Crisp vector backspace glyph (`WhichKeyOverlay.swift:124-128`), coloured from `.minga-wk-hint-key`.
+fn build_backspace_icon() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(14)
+        .content_height(11)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-wk-hint-key"])
+        .accessible_role(gtk::AccessibleRole::Img)
+        .build();
+    area.update_property(&[gtk::accessible::Property::Label("Backspace")]);
+    area.set_draw_func(|widget, cr, width, height| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(width) / 14.0, f64::from(height) / 11.0);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        cr.set_line_width(1.25);
+
+        cr.move_to(1.2, 5.5);
+        cr.line_to(4.8, 1.5);
+        cr.line_to(12.6, 1.5);
+        cr.line_to(12.6, 9.5);
+        cr.line_to(4.8, 9.5);
+        cr.close_path();
+        let _ = cr.stroke();
+
+        cr.move_to(6.8, 3.8);
+        cr.line_to(10.2, 7.2);
+        cr.move_to(10.2, 3.8);
+        cr.line_to(6.8, 7.2);
+        let _ = cr.stroke();
+
+        let _ = cr.restore();
+    });
+    area
 }
 
 #[cfg(test)]

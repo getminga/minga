@@ -278,8 +278,12 @@ fn collect_descendants<T: IsA<gtk::Widget>>(root: &gtk::Widget, out: &mut Vec<T>
     }
 }
 
-fn theme_colors_of(roles: &RoleColors) -> (style::Rgb, style::Rgb) {
-    (roles.get(ColorRole::Focus), roles.get(ColorRole::Text))
+fn theme_colors_of(roles: &RoleColors) -> (style::Rgb, style::Rgb, style::Rgb) {
+    (
+        roles.get(ColorRole::Focus),
+        roles.get(ColorRole::Text),
+        roles.get(ColorRole::TextMuted),
+    )
 }
 
 fn child() {
@@ -373,6 +377,96 @@ fn child() {
     let v41_png = render_png(&window, container.upcast_ref(), 1100, 420);
     assert!(v41_png.starts_with(b"\x89PNG"));
     maybe_save(capture_dir.as_deref(), "which-key-v41.png", &v41_png);
+
+    // Verify backspace hint renders as a crisp DrawingArea rather than raw `⌫` label text.
+    let backspace_icon: gtk::DrawingArea = find_descendant(&wk_widget, |d: &gtk::DrawingArea| {
+        d.css_classes().iter().any(|c| c == "minga-wk-hint-key")
+    })
+    .expect("backspace icon DrawingArea exists");
+    assert_eq!(backspace_icon.accessible_role(), gtk::AccessibleRole::Img);
+    assert!(
+        find_descendant(&wk_widget, |l: &gtk::Label| l.text() == "⌫").is_none(),
+        "raw U+232B glyph must not be rendered as a text label"
+    );
+
+    // Verify breadcrumb SPC leading edge aligns with column heading and entry keys (anatomy.md Rule 1).
+    let wk_panel: gtk::Box = find_descendant(&wk_widget, |b: &gtk::Box| {
+        b.css_classes().iter().any(|c| c == "minga-which-key")
+    })
+    .expect("which-key panel exists");
+    let spc_label: gtk::Label =
+        find_descendant(&wk_widget, |l: &gtk::Label| l.text() == "SPC").expect("SPC label");
+    let heading_label: gtk::Label = find_descendant(&wk_widget, |l: &gtk::Label| {
+        l.css_classes().iter().any(|c| c == "minga-wk-group-name")
+    })
+    .expect("group heading label");
+    let first_key_label: gtk::Label = find_descendant(&wk_widget, |l: &gtk::Label| {
+        l.css_classes().iter().any(|c| c == "minga-wk-key")
+    })
+    .expect("entry key label");
+    let spc_x = spc_label.compute_bounds(&wk_panel).expect("spc bounds").x();
+    let heading_x = heading_label
+        .compute_bounds(&wk_panel)
+        .expect("heading bounds")
+        .x();
+    let key_x = first_key_label
+        .compute_bounds(&wk_panel)
+        .expect("key bounds")
+        .x();
+    assert!(
+        (spc_x - heading_x).abs() <= 0.5 && (spc_x - key_x).abs() <= 0.5,
+        "leading edges must align: spc={spc_x}, heading={heading_x}, key={key_x}"
+    );
+
+    // Verify label-to-count and label-to-platform-key gap is spacing::MD (8px) without hexpand.
+    let agents_label: gtk::Label = find_descendant(&wk_widget, |l: &gtk::Label| {
+        l.text() == "Agents" && l.css_classes().iter().any(|c| c == "minga-wk-label")
+    })
+    .expect("Agents entry label");
+    assert!(!agents_label.hexpands());
+    assert!(matches!(
+        agents_label.valign(),
+        gtk::Align::Baseline | gtk::Align::BaselineFill
+    ));
+    let agents_count: gtk::Label = find_descendant(first_row.upcast_ref(), |l: &gtk::Label| {
+        l.text() == "· 1 needs you"
+    })
+    .expect("row count label");
+    assert!(matches!(
+        agents_count.valign(),
+        gtk::Align::Baseline | gtk::Align::BaselineFill
+    ));
+    let agents_bounds = agents_label
+        .compute_bounds(&first_row)
+        .expect("agents bounds");
+    let count_bounds = agents_count
+        .compute_bounds(&first_row)
+        .expect("count bounds");
+    let count_gap = count_bounds.x() - (agents_bounds.x() + agents_bounds.width());
+    assert!(
+        (count_gap - 8.0).abs() <= 0.5,
+        "count must sit 8px after label, got {count_gap}"
+    );
+
+    let stop_row = list_boxes[0].row_at_index(3).expect("Stop row exists");
+    let stop_label: gtk::Label =
+        find_descendant(stop_row.upcast_ref(), |l: &gtk::Label| l.text() == "Stop")
+            .expect("Stop label");
+    let plat_label: gtk::Label = find_descendant(stop_row.upcast_ref(), |l: &gtk::Label| {
+        l.css_classes().iter().any(|c| c == "minga-wk-platform-key")
+    })
+    .expect("platform key label");
+    assert!(matches!(
+        plat_label.valign(),
+        gtk::Align::Baseline | gtk::Align::BaselineFill
+    ));
+    let stop_bounds = stop_label.compute_bounds(&stop_row).expect("stop bounds");
+    let plat_bounds = plat_label.compute_bounds(&stop_row).expect("plat bounds");
+    let plat_gap = plat_bounds.x() - (stop_bounds.x() + stop_bounds.width());
+    assert!(
+        (plat_gap - 8.0).abs() <= 0.5,
+        "platform shortcut must sit 8px after label, got {plat_gap}"
+    );
 
     // Narrow window forces `ColumnFlow` to wrap into a second band, growing its height.
     let flow: ColumnFlow = find_descendant(&wk_widget, |_: &ColumnFlow| true).expect("flow");
@@ -487,6 +581,15 @@ fn child() {
         &mb_cmd_png,
     );
 
+    let mb_bar: gtk::Box = find_descendant(&mb_widget, |b: &gtk::Box| {
+        b.css_classes().iter().any(|c| c == "minga-mb-bar")
+    })
+    .expect("minibuffer bar exists");
+    assert!(
+        mb_bar.css_classes().iter().any(|c| c == "minga-mb-divided"),
+        "bar must carry .minga-mb-divided when candidates are shown"
+    );
+
     // Search error state.
     let err_panel = MinibufferPanel {
         mode: MinibufferMode::SearchForward,
@@ -501,6 +604,10 @@ fn child() {
         candidate_ids: Vec::new(),
     };
     minibuffer.set_panel(Some(&err_panel), None);
+    assert!(
+        !mb_bar.css_classes().iter().any(|c| c == "minga-mb-divided"),
+        "single-row bar must not carry .minga-mb-divided when candidates are hidden"
+    );
     let mb_err_png = render_png(&window, container.upcast_ref(), 900, 100);
     maybe_save(
         capture_dir.as_deref(),
@@ -522,6 +629,10 @@ fn child() {
         candidate_ids: Vec::new(),
     };
     minibuffer.set_panel(Some(&msg_panel), None);
+    assert!(
+        !mb_bar.css_classes().iter().any(|c| c == "minga-mb-divided"),
+        "confirm bar must not carry .minga-mb-divided"
+    );
     let mb_msg_png = render_png(&window, container.upcast_ref(), 900, 100);
     maybe_save(
         capture_dir.as_deref(),
@@ -529,10 +640,34 @@ fn child() {
         &mb_msg_png,
     );
 
-    // Backdrop on minibuffer changes pixels.
+    // Backdrop on minibuffer changes pixels and swaps Pango candidate match colours to muted.
+    let first_match_red = |row: &gtk::ListBoxRow| -> u16 {
+        let lbl: gtk::Label =
+            find_descendant(row.upcast_ref(), |_: &gtk::Label| true).expect("row label");
+        let attrs = lbl.attributes().expect("match attributes");
+        for slice in attrs.iterator() {
+            for attr in slice {
+                if let Some(c) = attr.downcast_ref::<gtk::pango::AttrColor>() {
+                    return c.color().red();
+                }
+            }
+        }
+        panic!("expected AttrColor in candidate label");
+    };
+
     minibuffer.set_panel(Some(&cmd_panel), None);
+    let row0 = mb_list.row_at_index(0).expect("row 0");
+    let row1 = mb_list.row_at_index(1).expect("row 1");
+    let focus_red = u16::from(frappe.roles.get(ColorRole::Focus).0) * 257;
+    let text_red = u16::from(frappe.roles.get(ColorRole::Text).0) * 257;
+    let muted_red = u16::from(frappe.roles.get(ColorRole::TextMuted).0) * 257;
+    assert_eq!(first_match_red(&row0), focus_red);
+    assert_eq!(first_match_red(&row1), text_red);
+
     let mb_focus_png = render_png(&window, container.upcast_ref(), 900, 220);
     container.set_state_flags(gtk::StateFlags::BACKDROP, false);
+    assert_eq!(first_match_red(&row0), muted_red);
+    assert_eq!(first_match_red(&row1), muted_red);
     let mb_backdrop_png = render_png(&window, container.upcast_ref(), 900, 220);
     assert_ne!(
         mb_focus_png, mb_backdrop_png,
@@ -544,6 +679,15 @@ fn child() {
         &mb_backdrop_png,
     );
     container.unset_state_flags(gtk::StateFlags::BACKDROP);
+    assert_eq!(first_match_red(&row0), focus_red);
+    assert_eq!(first_match_red(&row1), text_red);
+
+    // Moving selection index without changing candidates updates label attributes.
+    let mut moved_panel = cmd_panel.clone();
+    moved_panel.selected_index = 0;
+    minibuffer.set_panel(Some(&moved_panel), None);
+    assert_eq!(first_match_red(&row0), text_red);
+    assert_eq!(first_match_red(&row1), focus_red);
 
     // ReviewConfirm and NewTask modes: clickable action buttons send SemanticItemActivate.
     let review_panel = MinibufferPanel {
