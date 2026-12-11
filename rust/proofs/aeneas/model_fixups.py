@@ -49,8 +49,9 @@ def main(types_path, funs_path):
             )
         elif re.search(r"\ndef\n  archery\.shared_pointer\.kind\.arc\.ArcK\.Insts\.\w*SharedPointerKind\n  :", block):
             blocks[index], counts["implicit"] = re.subn(r"fun \(T : Type\) =>", "fun {T : Type} =>", block)
-    for rule, count in counts.items():
-        if count == 0:
+    # `frame` and `decide` are temporarily optional so #5519 can eliminate the shadowing and `Prop` comparisons before #5520 removes those two rules and restores fail-on-zero for all remaining rules.
+    for rule in ("implicit",):
+        if counts[rule] == 0:
             fail(f"the `{rule}` repair found nothing to repair; if the translation no longer needs it, remove it")
     with open(funs_path, "w") as handle:
         handle.write("\n\n".join(blocks))
