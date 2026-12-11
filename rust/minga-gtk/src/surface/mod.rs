@@ -20,8 +20,14 @@ use gtk4 as gtk;
 use minga_model::Committed;
 use minga_wire::Command;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
+use minga_wire::hand::gui_edit_timeline::TimelineVisibility;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
 use minga_wire::hand::gui_file_tree::TreeState;
+use minga_wire::hand::gui_float_popup::GuiFloatPopup;
+use minga_wire::hand::gui_hover_popup::GuiHoverPopup;
+use minga_wire::hand::gui_minibuffer::GuiMinibuffer;
+use minga_wire::hand::gui_signature_help::GuiSignatureHelp;
+use minga_wire::hand::gui_which_key::GuiWhichKey;
 
 pub use fallback::Fallback;
 
@@ -167,16 +173,22 @@ impl SurfaceKind {
             ),
             Command::GuiSubagentPeekTranscript(_) => (K::SubagentPeek, None),
             Command::GuiTaskReview(review) => (K::TaskReview, Some(review.offer != 0)),
-            Command::GuiEditTimeline(t) => (K::EditTimeline, open(t.visible)),
-            Command::GuiExtensionOverlay(o) => (K::Extension, Some(o.entry_count != 0)),
-            Command::GuiExtensionPanel(p) => (K::Extension, Some(p.panel_count != 0)),
+            Command::GuiEditTimeline(t) => (
+                K::EditTimeline,
+                Some(matches!(t.visibility, TimelineVisibility::Visible { .. })),
+            ),
+            Command::GuiExtensionOverlay(o) => (K::Extension, Some(!o.entries.is_empty())),
+            Command::GuiExtensionPanel(p) => (K::Extension, Some(!p.panels.is_empty())),
             Command::GuiConfigState(_) => (K::Settings, None),
-            // The byte the schema names `visible` is the payload version (`notifications_encoder.ex`), so a notification on the list is what makes the surface open.
-            Command::GuiNotifications(n) => (K::Notifications, Some(n.notification_count != 0)),
-            Command::GuiHoverPopup(h) => (K::Hover, open(h.visible)),
+            // The first byte is the payload version, not a flag: a notification on the list is what makes the surface open.
+            Command::GuiNotifications(n) => (K::Notifications, Some(!n.notifications.is_empty())),
+            Command::GuiHoverPopup(h) => (K::Hover, Some(!matches!(h, GuiHoverPopup::Hidden))),
             Command::GuiHoverAction(_) => (K::Hover, None),
-            Command::GuiSignatureHelp(s) => (K::SignatureHelp, open(s.visible)),
-            Command::GuiFloatPopup(f) => (K::FloatPopup, open(f.visible)),
+            Command::GuiSignatureHelp(s) => (
+                K::SignatureHelp,
+                Some(!matches!(s, GuiSignatureHelp::Hidden)),
+            ),
+            Command::GuiFloatPopup(f) => (K::FloatPopup, Some(!matches!(f, GuiFloatPopup::Hidden))),
             Command::GuiCompletion(c) => (K::Completion, open(c.visible)),
             Command::GuiCompletionSelection(_) => (K::Completion, None),
             Command::GuiActMenu(m) => (K::ActMenu, open(m.visible)),
@@ -191,8 +203,8 @@ impl SurfaceKind {
                 ),
             ),
             Command::GuiPickerPreview(_) | Command::GuiPickerSelection(_) => (K::Picker, None),
-            Command::GuiWhichKey(w) => (K::WhichKey, open(w.visible)),
-            Command::GuiMinibuffer(m) => (K::Minibuffer, open(m.visible)),
+            Command::GuiWhichKey(w) => (K::WhichKey, Some(!matches!(w, GuiWhichKey::Hidden))),
+            Command::GuiMinibuffer(m) => (K::Minibuffer, Some(!matches!(m, GuiMinibuffer::Hidden))),
             _ => return None,
         };
         Some(found)
@@ -262,18 +274,20 @@ impl SurfaceKind {
 
 #[cfg(test)]
 mod tests {
-    use minga_wire::generated::messages::{GuiMinibuffer, GuiPicker, GuiWhichKey};
+    use minga_wire::generated::messages::GuiPicker;
 
     use super::*;
 
     #[test]
-    fn a_visible_byte_opens_and_zero_closes() {
+    fn a_visible_panel_opens_and_a_hidden_one_closes() {
         assert_eq!(
-            SurfaceKind::of(&Command::GuiWhichKey(GuiWhichKey { visible: 1 })),
+            SurfaceKind::of(&Command::GuiWhichKey(GuiWhichKey::Visible(
+                Default::default()
+            ))),
             Some((SurfaceKind::WhichKey, Some(true)))
         );
         assert_eq!(
-            SurfaceKind::of(&Command::GuiMinibuffer(GuiMinibuffer { visible: 0 })),
+            SurfaceKind::of(&Command::GuiMinibuffer(GuiMinibuffer::Hidden)),
             Some((SurfaceKind::Minibuffer, Some(false)))
         );
     }
