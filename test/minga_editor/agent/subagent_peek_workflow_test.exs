@@ -395,8 +395,10 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     assert model.pane.result == "the original report"
     refute model.pane.brief_open?
 
+    # Beside the file, the conversation sits under its one-row label; the peek has its own header and no label.
     {row, parent_col, parent_width, _} = model.parent_rect
-    {^row, child_col, _, _} = model.peek_rect
+    {peek_row, child_col, _, _} = model.peek_rect
+    assert peek_row == row - 1
     assert child_col >= parent_col + parent_width
     assert AgentChatBuilder.build(ctx).visible?
     refute AgentChatBuilder.build(ctx).input_focused

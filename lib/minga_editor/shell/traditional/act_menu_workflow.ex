@@ -1315,7 +1315,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     do: NoticeWorkflow.publish(state, "The target changed. Open the act menu again.")
 
   @doc """
-  The act menu rows for an approval card, from the decisions its offer shows: approve once and deny lead, and the trust choices follow, each with the key the card shows and what it allows. `tag` wraps each decision for the menu that runs it.
+  The act menu rows for an approval card, from the decisions its offer shows: allow once and deny lead, and the trust choices follow, each with the key the card shows and what it allows. `tag` wraps each decision for the menu that runs it.
   """
   @spec approval_choices(MingaAgent.ToolApproval.Offer.t(), atom()) :: {[tuple()], [tuple()]}
   def approval_choices(%MingaAgent.ToolApproval.Offer{actions: actions}, tag) do

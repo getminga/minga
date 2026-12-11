@@ -14,6 +14,7 @@ defmodule Minga.Protocol.GoldenFields do
     "GuiAgentChatDraftAttachments" => [{"count", "Count", :scalar}, {"offer", "Offer", :scalar}],
     "GuiAgentChatHeader" => [{"visible", "Visible", :scalar}, {"status", "Status", :scalar}],
     "GuiAgentChatLifecycle" => [{"kind", "Kind", :scalar}, {"reason", "Reason", :string}, {"remedy", "Remedy", :scalar}, {"action_label", "ActionLabel", :string}, {"key_hint", "KeyHint", :string}, {"headline", "Headline", :string}, {"note", "Note", :string}],
+    "GuiAgentChatPaneLabel" => [{"focused", "Focused", :scalar}],
     "GuiAgentChatPendingModelChange" => [{"label", "Label", :string}],
     "GuiAgentChatPromptPresentation" => [{"generation", "Generation", :scalar}],
     "GuiAgentChatQueueTarget" => [{"session_id", "SessionID", :string}, {"request_id", "RequestID", :string}, {"sequence", "Sequence", :scalar}],

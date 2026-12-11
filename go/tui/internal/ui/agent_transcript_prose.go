@@ -30,6 +30,8 @@ type agentProseLayout struct {
 	plain  []string
 	styled map[int][]agentProseRow
 	lead   int
+	// live marks a thought measured as live, so its rows render the same newest lines its height counted.
+	live bool
 }
 
 type agentProsePosition struct{ run, offset int }

@@ -86,7 +86,7 @@ extension PreviewRegistry {
                     accessLines: ["Network access", "Why: read the pull request's description"],
                     ruleText: "`gh pr view` with network",
                     actions: [
-                        Wire.ApprovalAction(key: "y", decision: .approve, label: "Approve once"),
+                        Wire.ApprovalAction(key: "y", decision: .approve, label: "Allow once"),
                         Wire.ApprovalAction(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session"),
                         Wire.ApprovalAction(key: "a", decision: .approveRuleProject, label: "Always for this project"),
                         Wire.ApprovalAction(key: "n", decision: .reject, label: "Deny"),

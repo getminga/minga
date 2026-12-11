@@ -148,7 +148,8 @@ version = "2.0.0"
 # protocol_version 104 (#5430) moves the gui_status_bar modeline section to format 4, which appends each modeline_segment's icon name (string8, empty for none) and detail text (string16, drawn dimmer after the text, such as the file's folder).
 # protocol_version 105 (#5436) appends text_inset(u8) to ready and resize: the columns at the end of every editor pane's text area that the frontend's gutter margins cover. The BEAM wraps and scrolls each pane's text that many columns short of its edge; a frontend that draws no such margin omits it (Go TUI).
 # protocol_version 106 (#5431) appends level_label(string16), subsystem_label(string16) and filters_changed(u8) to gui_output_drawer: the BEAM's words for the level and source filters, such as "Info and up" and "All sources", and whether any filter differs from the preset's defaults, which is when Reset filters is offered.
-protocol_version = 106
+# protocol_version 107 (#5432) adds gui_agent_chat section 0x16 (pane_label): sent while the conversation's pane carries the one-row window label because another window is beside it, with whether the conversation is the focused window. Omitted when the conversation fills the window, which then has no header.
+protocol_version = 107
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -3588,6 +3589,18 @@ id = 0x15
 name = "thinking_options"
 fields = [
   { name = "options", type = "counted_array", count_type = "u8", element = "thinking_option" },
+]
+
+# The conversation's pane carries the one-row window label, as a file pane beside it does (ADR-0009):
+# the BEAM reserves that row above the conversation rect and sends this section while it does.
+# `focused` is 1 when the conversation is the focused window, which tints its label.
+# Omitted when the conversation fills the window, which then has no header.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x16
+name = "pane_label"
+fields = [
+  { name = "focused", type = "u8" },
 ]
 
 # ── Command field layouts for custom-framed commands ───────────────────────

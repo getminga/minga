@@ -105,6 +105,15 @@ public struct AgentThinkingOption: Sendable, Equatable, Hashable {
     }
 }
 
+/// The conversation pane's one-row window label (gui_agent_chat section 0x16, ADR-0009): beside another window the
+/// BEAM reserves a label row above the conversation rect, and the conversation is either the focused window or not.
+/// `none` while the conversation fills the window, which then has no header.
+public enum AgentPaneLabel: String, Sendable, Equatable {
+    case none
+    case unfocused
+    case focused
+}
+
 /// How full the conversation's context is, as the BEAM authors it (gui_agent_chat section 0x13):
 /// the short label the header shows and the detail that separates reported tokens from estimated ones.
 public struct AgentContextUsage: Sendable, Equatable {

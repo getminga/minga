@@ -2203,6 +2203,18 @@ func DecodeGuiAgentChatThinkingOptions(data []byte, offset int, windowEnd int) (
 	}, pos, nil
 }
 
+func DecodeGuiAgentChatPaneLabel(data []byte, offset int, windowEnd int) (GuiAgentChatPaneLabel, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+1, "focused"); err != nil {
+		return GuiAgentChatPaneLabel{}, offset, err
+	}
+	focused := data[pos]
+	pos++
+	return GuiAgentChatPaneLabel{
+		Focused: focused,
+	}, pos, nil
+}
+
 // Section decoders for gui_gutter
 
 func DecodeGuiGutterWindow(data []byte, offset int, windowEnd int) (GuiGutterWindow, int, error) {

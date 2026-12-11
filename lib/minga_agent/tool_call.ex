@@ -236,7 +236,7 @@ defmodule MingaAgent.ToolCall do
         recovery_text: if(reason == :no_working_folder, do: authored_text || recovery_text(tc)),
         result: result,
         output: output,
-        collapsed: terminal_collapsed(tc),
+        collapsed: terminal_collapsed(tc, outcome, reason),
         is_error: outcome != :complete,
         duration_ms: terminal_duration(tc, outcome, reason)
     }
@@ -302,9 +302,15 @@ defmodule MingaAgent.ToolCall do
        when status in [:complete, :denied, :cancelled, :error],
        do: tc
 
-  defp terminal_collapsed(%__MODULE__{status: :running}), do: true
+  # A call that failed while running opens its output by itself, so the reader sees why without a click.
+  # An expired approval never ran, so it has no output to open. Every other finish folds to its one row.
+  defp terminal_collapsed(%__MODULE__{status: :running}, :error, reason)
+       when reason != :approval_timeout,
+       do: false
 
-  defp terminal_collapsed(%__MODULE__{status: status, collapsed: collapsed})
+  defp terminal_collapsed(%__MODULE__{status: :running}, _outcome, _reason), do: true
+
+  defp terminal_collapsed(%__MODULE__{status: status, collapsed: collapsed}, _outcome, _reason)
        when status in [:complete, :denied, :cancelled, :error], do: collapsed
 
   defp terminal_duration(_tc, :denied, _reason), do: nil

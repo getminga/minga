@@ -4,7 +4,7 @@ defmodule MingaAgent.ToolApproval.Offer do
 
   The Session builds the offer when it asks, and the card shows it as sent, so no frontend derives an action, a key, the access or the rule text. The offer is also the binding for a grant: `:approve_rule_session` and `:approve_rule_project` grant exactly the `rules` stored here, and a decision the card did not offer is refused.
 
-  Most cards offer the standard four: approve once (`y`), always for this session (`a`), this turn (`t`), and deny (`n`); for a shell command the session and turn trust cover that exact command. A shell command that needs more than the sandbox's defaults and that the parser understands gets `shell/1`'s rule card, following Claude Code's and Codex's escalation prompts: approve once (`y`), trust that kind of command for the session (**Trust like this**, `l`, whose label shows the exact rule), always for this project (`a`, only when the project's rules can be saved), or deny (`n`). `a` keeps meaning "always": on a rule card the rule is always trusted in this project.
+  Most cards offer the standard four: allow once (`y`), always for this session (`a`), this turn (`t`), and deny (`n`); for a shell command the session and turn trust cover that exact command. A shell command that needs more than the sandbox's defaults and that the parser understands gets `shell/1`'s rule card, following Claude Code's and Codex's escalation prompts: allow once (`y`), trust that kind of command for the session (**Trust like this**, `l`, whose label shows the exact rule), always for this project (`a`, only when the project's rules can be saved), or deny (`n`). `a` keeps meaning "always": on a rule card the rule is always trusted in this project.
   """
 
   alias MingaAgent.ShellRules
@@ -37,7 +37,7 @@ defmodule MingaAgent.ToolApproval.Offer do
         }
 
   @standard_actions [
-    %{key: "y", decision: :approve, label: "Approve once"},
+    %{key: "y", decision: :approve, label: "Allow once"},
     %{key: "a", decision: :approve_session, label: "Always for this session"},
     %{key: "t", decision: :approve_turn, label: "This turn"},
     %{key: "n", decision: :reject, label: "Deny"}
@@ -64,7 +64,7 @@ defmodule MingaAgent.ToolApproval.Offer do
   @spec decisions() :: [decision(), ...]
   def decisions, do: @decisions
 
-  @doc "The standard card: approve once, trust the tool for the session or the turn, or deny."
+  @doc "The standard card: allow once, trust the tool for the session or the turn, or deny."
   @spec standard([String.t()]) :: t()
   def standard(access_lines \\ []) when is_list(access_lines) do
     %__MODULE__{actions: @standard_actions, access_lines: access_lines}
@@ -128,7 +128,7 @@ defmodule MingaAgent.ToolApproval.Offer do
 
     %__MODULE__{
       actions: [
-        action("y", :approve, "Approve once"),
+        action("y", :approve, "Allow once"),
         action("l", :approve_rule_session, "Trust #{text} for this session") | closing
       ],
       access_lines: lines,

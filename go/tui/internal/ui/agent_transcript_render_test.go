@@ -239,9 +239,10 @@ func TestAgentTranscriptWrapsStyledTextAfterATabAtTheRightEdge(t *testing.T) {
 			{Text: "\tZ", Flags: 1},
 		}},
 	}))
-	rows := model.transcriptRenderer.render(model, model.transcript, 8, 34)
+	// 35 columns: the turn edge, then the 34 the message wraps in.
+	rows := model.transcriptRenderer.render(model, model.transcript, 8, 35)
 	if len(rows) != 3 || !strings.Contains(ansi.Strip(rows[1]), strings.Repeat("x", 29)) ||
-		!strings.HasPrefix(ansi.Strip(rows[2]), "        Z") {
+		!strings.HasPrefix(ansi.Strip(rows[2]), "         Z") {
 		t.Fatalf("tab expansion must move the styled suffix to a continuation row: %q", rows)
 	}
 }

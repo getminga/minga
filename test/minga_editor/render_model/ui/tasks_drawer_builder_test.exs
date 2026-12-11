@@ -218,7 +218,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
              drawer.rows
 
     assert [
-             {"y", "Approve once"},
+             {"y", "Allow once"},
              {"l", "Trust `gh pr` with network for this session"},
              {"a", "Always for this project"},
              {"n", "Deny"} | _request_actions

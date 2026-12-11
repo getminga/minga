@@ -590,6 +590,39 @@ defmodule MingaEditor.MouseTest do
       assert state.workspace.editing.mode == :normal
     end
 
+    test "clicking the conversation's label row focuses the conversation, and the file's label focuses the file" do
+      # The router is the real entry point: it hit-tests the focus tree before the window's handler runs.
+      {state, _buffer} = start_mouse_state("hello world", width: 80)
+      state = Movement.execute(state, :split_vertical)
+      source = state.workspace.windows.active
+      [chat_id] = Map.keys(state.workspace.windows.map) -- [source]
+      chat = Window.new_agent_chat(chat_id, "conversation", Viewport.new(10, 40), source)
+
+      windows = %{
+        state.workspace.windows
+        | map: Map.put(state.workspace.windows.map, chat_id, chat)
+      }
+
+      state = %{state | workspace: SessionState.set_windows(state.workspace, windows)}
+      assert state.workspace.windows.active == source
+
+      layouts = Layout.get(state).window_layouts
+      {chat_row, chat_col, chat_width, 1} = layouts[chat_id].file_label
+      {file_row, file_col, _width, 1} = layouts[source].file_label
+
+      click = fn state, row, col ->
+        state
+        |> MingaEditor.Input.Router.dispatch_mouse(row, col, :left, 0, :press, 1)
+        |> MingaEditor.Input.Router.dispatch_mouse(row, col, :left, 0, :release, 1)
+      end
+
+      state = click.(state, chat_row, chat_col + div(chat_width, 2))
+      assert state.workspace.windows.active == chat_id
+
+      state = click.(state, file_row, file_col + 2)
+      assert state.workspace.windows.active == source
+    end
+
     test "the divider drags and resets while the focused pane is an agent chat" do
       {state, _buffer} = start_mouse_state("hello world", width: 80)
       state = Movement.execute(state, :split_vertical)

@@ -318,8 +318,8 @@ struct AgentTranscriptRowsTests {
         }
     }
 
-    @Test("dividers start each new user turn but never separate consecutive user messages")
-    @MainActor func dividerRule() {
+    @Test("each message is its own box, a reply is one box, and exchanges are set further apart than a reply from its message")
+    @MainActor func turnBoxes() {
         let state = AgentChatState()
         state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
             user(1, "a"), user(2, "b"), assistant(3, "c"),
@@ -327,7 +327,12 @@ struct AgentTranscriptRowsTests {
             user(5, "d"), assistant(6, "e"), user(7, "f"),
         ])
         let rows = AgentTranscriptRows(state.messages)
-        #expect(rows.map { rows.showsDivider(before: $0) } == [false, false, false, false, true, false, true])
+        let placements = rows.map { rows.turnPlacement(of: $0) }
+        #expect(placements.map(\.speaker) == [.you, .you, .minga, .minga, .you, .minga, .you])
+        #expect(placements.map(\.opens) == [true, true, true, false, true, true, true])
+        #expect(placements.map(\.closes) == [true, true, false, true, true, true, true])
+        #expect(placements.map(\.gap) == [.none, .withinExchange, .withinExchange, .none, .betweenExchanges, .withinExchange, .betweenExchanges])
+        #expect(AgentTurnPlacement.Gap.betweenExchanges.height > AgentTurnPlacement.Gap.withinExchange.height)
     }
 
     @Test("rows captured from an older snapshot keep their entries and dividers after newer frames")
@@ -339,8 +344,8 @@ struct AgentTranscriptRowsTests {
         let captured = AgentTranscriptRows(state.messages)
         let capturedRows = Array(captured)
         let expectedText = capturedRows.map { text(captured.message(at: $0)) }
-        let expectedDividers = capturedRows.map { captured.showsDivider(before: $0) }
-        #expect(expectedDividers == [false, true, false, true])
+        let expectedPlacements = capturedRows.map { captured.turnPlacement(of: $0) }
+        #expect(expectedPlacements.map(\.gap) == [.none, .betweenExchanges, .withinExchange, .betweenExchanges])
 
         // Streaming tail replacement, front trim, a session replacement, and an empty history.
         state.applyTranscript(mode: 1, epoch: 1, baseCount: 2, messages: [assistant(3, "streaming done"), user(4, "second")])
@@ -348,8 +353,8 @@ struct AgentTranscriptRowsTests {
         state.applyTranscript(mode: 1, epoch: 1, trimFront: 2, baseCount: 2, messages: [])
         let trimmedRows = AgentTranscriptRows(state.messages)
         #expect(Array(trimmedRows).map(\.id) == [3, 4])
-        #expect(trimmedRows.showsDivider(before: trimmedRows[1]))
-        #expect(!trimmedRows.showsDivider(before: trimmedRows[0]), "the first row after a trim has no predecessor")
+        #expect(trimmedRows.turnPlacement(of: trimmedRows[1]).gap == .betweenExchanges)
+        #expect(trimmedRows.turnPlacement(of: trimmedRows[0]).gap == .none, "the first row after a trim has no predecessor")
         state.applyTranscript(mode: 0, epoch: 2, baseCount: 0, messages: [user(9, "fresh")])
         #expect(Array(AgentTranscriptRows(state.messages)).map(\.id) == [9])
         state.hide()
@@ -357,6 +362,6 @@ struct AgentTranscriptRowsTests {
 
         #expect(Array(captured) == capturedRows)
         #expect(capturedRows.map { text(captured.message(at: $0)) } == expectedText)
-        #expect(capturedRows.map { captured.showsDivider(before: $0) } == expectedDividers)
+        #expect(capturedRows.map { captured.turnPlacement(of: $0) } == expectedPlacements)
     }
 }

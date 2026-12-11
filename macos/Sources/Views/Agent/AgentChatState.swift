@@ -805,6 +805,13 @@ public final class AgentChatState {
     public func setThinkingOptions(_ options: [AgentThinkingOption]) {
         if thinkingOptions != options { thinkingOptions = options }
     }
+    /// Whether the conversation's pane carries the one-row window label above its rect, and whether it is the focused
+    /// window, as the BEAM decides it (ADR-0009). `none` while the conversation fills the window, which has no header.
+    public private(set) var paneLabel: AgentPaneLabel = .none
+
+    public func setPaneLabel(_ label: AgentPaneLabel) {
+        if paneLabel != label { paneLabel = label }
+    }
     public private(set) var conversationRect: GUICellRect?
 
     public func placeConversation(_ rect: GUICellRect?) {
@@ -1124,6 +1131,7 @@ public final class AgentChatState {
         setContextUsage(nil)
         setPendingModelChange("")
         setThinkingOptions([])
+        setPaneLabel(.none)
         placeConversation(nil)
         promptFocused = false
         lifecycle = .conversation

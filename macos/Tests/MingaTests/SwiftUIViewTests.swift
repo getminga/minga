@@ -1078,7 +1078,7 @@ struct AgentChatViewTests {
 
     /// The standard card's actions as the BEAM sends them.
     private static let standardApprovalOffer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: [
-        .init(key: "y", decision: .approve, label: "Approve once"),
+        .init(key: "y", decision: .approve, label: "Allow once"),
         .init(key: "a", decision: .approveSession, label: "Always for this session"),
         .init(key: "t", decision: .approveTurn, label: "This turn"),
         .init(key: "n", decision: .reject, label: "Deny")
@@ -1166,7 +1166,7 @@ struct AgentChatViewTests {
         #expect(try link.accessibilityLabel().string() == "Open café.ex in editor")
         try link.tap()
         #expect(spy.actions == [.agentOpenTranscriptSource(messageID: id, offer: offer)])
-        let reader = try #require(buttons.first { (try? $0.labelView().text().string()) == "Read retained output" })
+        let reader = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Read retained output" })
         try reader.tap()
         let disclosure = try #require(buttons.first {
             (try? $0.accessibilityLabel().string()) == (collapsed ? "Expand result" : "Collapse result")
@@ -1253,7 +1253,7 @@ struct AgentChatViewTests {
     }
 
     /// #3782: the BEAM sends a contributed route's display name as the provider half of `model`.
-    @Test("Header names the provider the session uses, including an extension route",
+    @Test("The model control names the provider the session uses, including an extension route",
           arguments: [
             ("Claude (subscription):haiku", "Claude (subscription)", "haiku"),
             ("Anthropic:claude-sonnet-4", "Anthropic", "claude-sonnet-4"),
@@ -1266,23 +1266,24 @@ struct AgentChatViewTests {
         #expect(state.displayProvider == provider)
         #expect(state.displayModel == name)
 
-        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        // The model control sits at the composer's foot (#5432).
+        let body = try AgentChatControls(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(strings.contains(provider))
         #expect(strings.contains(name))
         #expect(!strings.contains(model))
 
-        // Every header row width uses this one model button, so its label carries the provider.
+        // Every controls row width uses this one model button. Its label is the short model name; the provider is in
+        // its tooltip and its accessibility value (the Chrome_Chat_States board's pill: hover adds the provider).
         let modelButtons = body.findAll(ViewType.Button.self).filter {
             (try? $0.accessibilityLabel().string()) == "Agent model"
         }
         #expect(!modelButtons.isEmpty)
         for modelButton in modelButtons {
             let label = try modelButton.labelView().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-            #expect(label.contains(provider))
             #expect(label.contains(name))
+            #expect(try modelButton.help().string().contains(provider))
             #expect(try modelButton.accessibilityValue().string() == "\(name), \(provider)")
         }
     }
@@ -1385,7 +1386,7 @@ struct AgentChatViewTests {
             try button.tap()
         }
 
-        try tap("[y] Approve once")
+        try tap("[y] Allow once")
         try tap("[a] Always for this session")
         try tap("[t] This turn")
         try tap("[n] Deny")
@@ -1408,7 +1409,7 @@ struct AgentChatViewTests {
             accessLines: ["Network access", "Why: read the pull request"],
             ruleText: "`gh pr view` with network",
             actions: [
-                .init(key: "y", decision: .approve, label: "Approve once"),
+                .init(key: "y", decision: .approve, label: "Allow once"),
                 .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session"),
                 .init(key: "a", decision: .approveRuleProject, label: "Always for this project"),
                 .init(key: "n", decision: .reject, label: "Deny")
@@ -1431,7 +1432,7 @@ struct AgentChatViewTests {
         let titles = buttons.compactMap { try? $0.labelView().text().string() }
         // The labels are drawn verbatim, backticks included, in the BEAM's order. The card offers them as a row and as a
         // column (`ViewThatFits`), and the inspector sees both, so each layout must carry the same four, in that order.
-        let expected = ["[y] Approve once", "[l] Trust `gh pr view` with network for this session", "[a] Always for this project", "[n] Deny"]
+        let expected = ["[y] Allow once", "[l] Trust `gh pr view` with network for this session", "[a] Always for this project", "[n] Deny"]
         #expect(titles == expected + expected)
         for button in buttons.prefix(expected.count) { try button.tap() }
 
@@ -1483,17 +1484,58 @@ struct AgentChatViewTests {
         }
 
         let ready = try strings(Self.standardApprovalOffer)
-        #expect(ready.contains("[y] Approve once"))
+        #expect(ready.contains("[y] Allow once"))
         #expect(ready.contains("[n] Deny"))
         #expect(!ready.contains("esc esc"))
 
         let composer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: Self.standardApprovalOffer.actions, keyHint: AgentComposerHint(keys: "esc esc", action: "answer with keys"))
         let focused = try strings(composer)
-        #expect(focused.contains("Approve once"))
+        #expect(focused.contains("Allow once"))
         #expect(focused.contains("Deny"))
         #expect(!focused.contains { $0.hasPrefix("[") })
         #expect(focused.contains("esc esc"))
         #expect(focused.contains("answer with keys"))
+    }
+
+    @Test("An approval card leads with Allow once and sets Deny apart after the ways to allow")
+    @MainActor func approvalCardSetsDenyApart() throws {
+        let card = AgentApprovalCard(name: "write_file", summary: "Write notes.txt?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 1, previewLines: ["+hello", "-bye", " same"], offer: Self.standardApprovalOffer, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let titles = try card.inspect().findAll(ViewType.Button.self).compactMap { try? $0.labelView().text().string() }
+        // The wide layout and the narrow fallback each draw the controls once; in both, Deny comes last.
+        #expect(titles.first == "[y] Allow once")
+        let half = Array(titles.prefix(titles.count / 2))
+        #expect(half.last == "[n] Deny")
+        #expect(AgentApprovalCard.diffRole("+hello") == .done)
+        #expect(AgentApprovalCard.diffRole("-bye") == .failure)
+        #expect(AgentApprovalCard.diffRole(" same") == nil)
+        #expect(AgentApprovalCard.diffRole("+++ b/notes.txt") == nil)
+    }
+
+    @Test("A finished tool call shows how long it took on its own row")
+    func toolCallDurationLabel() {
+        #expect(AgentToolCallCard.durationLabel(0) == nil)
+        #expect(AgentToolCallCard.durationLabel(40) == "0.1 s")
+        #expect(AgentToolCallCard.durationLabel(3_400) == "3.4 s")
+        #expect(AgentToolCallCard.durationLabel(12_300) == "12 s")
+        #expect(AgentToolCallCard.durationLabel(125_000) == "2 min 5 s")
+        #expect(AgentToolCallCard.durationLabel(120_000) == "2 min")
+    }
+
+    @Test("Live thinking shows its newest lines and folds to one Thought row")
+    @MainActor func thinkingLiveAndFolded() throws {
+        #expect(AgentConversationList.lastLines(of: "one\ntwo\n\nthree\nfour", count: 3) == "two\nthree\nfour")
+        let live = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "a\nb\nc\nd", collapsed: false)])
+        live.status = .thinking
+        let liveStrings = try AgentChatView(state: live, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(liveStrings.contains("Thinking…"))
+        #expect(liveStrings.contains("b\nc\nd"))
+        let folded = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "a\nb", collapsed: true), .assistant(id: 3, text: "Because.")])
+        let foldedStrings = try AgentChatView(state: folded, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(foldedStrings.contains("Thought"))
+        #expect(!foldedStrings.contains("a\nb"))
     }
 
     @Test("An approval card draws every line of a command: a long or many-line command makes the card taller, and is never cut")
@@ -1594,7 +1636,8 @@ struct AgentChatViewTests {
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         let roles = body.findAll(ViewType.VStack.self).compactMap { try? $0.accessibilityLabel().string() }
 
-        #expect(strings.filter { $0 == "Minga" }.count == 3)
+        // The three replies are one turn box, named once; each reply still tells assistive technology who wrote it.
+        #expect(strings.filter { $0 == "Minga" }.count == 1)
         #expect(roles.filter { $0 == "Minga" }.count == 3)
         #expect(strings.contains("You"))
         for reply in ["Plain reply", "Styled reply", "Markdown reply"] {
@@ -2061,16 +2104,30 @@ struct AgentToolOutcomeViewTests {
         #expect(size.height <= 24, "the step is \(size.height) pt tall")
     }
 
-    @Test("A conversation keeps the model selector and leaves the state mark to the modeline",
+    @Test("The composer's controls keep the model selector and leave the state mark to the modeline",
           arguments: [AgentStatus.approvalWaiting, .thinking])
-    func headerLeavesStatusToModeline(status: AgentStatus) throws {
+    func controlsLeaveStatusToModeline(status: AgentStatus) throws {
         let state = AgentChatState(status: status, model: "test")
-        let header = AgentChatHeaderView(state: state, sendAction: nil)
+        let controls = AgentChatControls(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
-        let body = try header.inspect()
+        let body = try controls.inspect()
         #expect(body.findAll(ViewType.Text.self).contains { (try? $0.string()) == "test" })
         #expect(body.findAll(StateMark.self).isEmpty)
         #expect(body.findAll(ViewType.ProgressView.self).isEmpty)
+    }
+
+    @Test("The conversation's label names Minga and its goal, with the state mark, and only beside another window")
+    func paneLabelNamesTheConversation() throws {
+        let state = AgentChatState(status: .thinking, model: "test")
+        state.setTitle("Make the retry delay back off")
+        state.setPaneLabel(.focused)
+        let label = try AgentPaneLabelView(state: state).environment(\.themeColors, ThemeColors()).inspect()
+        let strings = label.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(strings.contains("Minga"))
+        #expect(strings.contains("Make the retry delay back off"))
+        #expect(strings.firstIndex(of: "Minga")! < strings.firstIndex(of: "Make the retry delay back off")!)
+        #expect(label.findAll(StateMark.self).count == 1)
+        #expect(label.findAll(ViewType.Button.self).isEmpty, "a label is a name, not a row of controls")
     }
 
     @Test("Motion is paused only where a capture host asks for it: a normal launch animates")

@@ -2012,6 +2012,31 @@ func TestDecodeAgentChatPendingModelChangeSection(t *testing.T) {
 	}
 }
 
+func TestDecodeAgentChatPaneLabelSection(t *testing.T) {
+	for _, tc := range []struct {
+		body []byte
+		want AgentPaneLabel
+	}{{[]byte{1}, PaneLabelFocused}, {[]byte{0}, PaneLabelUnfocused}} {
+		payload := []byte{generated.OPGuiAgentChat, 2}
+		payload = append(payload, section(0x01, []byte{1, 0})...)
+		payload = append(payload, section(0x16, tc.body)...)
+		command, err := DecodeCommand(payload)
+		if err != nil {
+			t.Fatalf("DecodeCommand returned error: %v", err)
+		}
+		if got := command.Chrome.AgentChat.PaneLabel; got != tc.want {
+			t.Fatalf("pane label = %v; want %v", got, tc.want)
+		}
+	}
+	absent, err := DecodeCommand(append([]byte{generated.OPGuiAgentChat, 1}, section(0x01, []byte{1, 0})...))
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	if absent.Chrome.AgentChat.PaneLabel != PaneLabelNone {
+		t.Fatalf("absent section left pane label %v", absent.Chrome.AgentChat.PaneLabel)
+	}
+}
+
 func TestDecodeAgentChatThinkingOptionsSection(t *testing.T) {
 	body := []byte{2}
 	for _, value := range []string{"high", "High", "xhigh", "XHigh"} {

@@ -1,7 +1,9 @@
 import SwiftUI
 import MingaProtocol
 
-/// One tool call in the conversation: the BEAM's state mark and sentence. Clicking the step toggles its output, and an offered recovery or retained-output reader stays below the step.
+/// One tool call in the conversation, on one row: the BEAM's state mark and sentence, then how long a finished call took
+/// and, when the BEAM kept its full output, an icon that reads it. A running call's mark turns. Clicking the step toggles
+/// its output; a call that failed arrives with its output open. An offered folder recovery stays below the step.
 public struct AgentToolCallCard: View {
     public enum Action: Equatable, Sendable {
         case toggle(messageID: UInt32)
@@ -10,7 +12,8 @@ public struct AgentToolCallCard: View {
         case folderRecovery(messageID: UInt32, offer: Wire.FolderRecoveryOffer)
     }
 
-    public init(messageID: Int, name: String, summary: String, step: Wire.ToolStep, collapsed: Bool, autoApprovedScope: UInt8, result: String? = nil, resultLines: [[Wire.StyledTextRun]]? = nil, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, sendAction: ViewActionHandler<Action>?) {
+    public init(messageID: Int, name: String, summary: String, step: Wire.ToolStep, collapsed: Bool, autoApprovedScope: UInt8, result: String? = nil, resultLines: [[Wire.StyledTextRun]]? = nil, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, durationMs: UInt32 = 0, sendAction: ViewActionHandler<Action>?) {
+        self.durationMs = durationMs
         self.messageID = messageID
         self.name = name
         self.summary = summary
@@ -35,6 +38,8 @@ public struct AgentToolCallCard: View {
     public let previewLines: [String]
     public let retainedOutputOffer: Wire.RetainedOutputOffer?
     public let sourceOffer: Wire.TranscriptSourceOffer?
+    /// How long the call ran, as the BEAM measured it; 0 when it has not finished or was never run.
+    public let durationMs: UInt32
     @Environment(\.themeColors) private var theme
     public let sendAction: ViewActionHandler<Action>?
 
@@ -58,23 +63,20 @@ public struct AgentToolCallCard: View {
                 sourceStepRow(sourceOffer)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                    stepMark
-                    stepText
-                    if hasResult && sendAction != nil {
-                        resultChevron
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                        stepMark
+                        stepText
+                        if hasResult && sendAction != nil {
+                            resultChevron
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(state.word): \(sentence)")
+                    .onTapGesture { toggleResult() }
+                    rowTrailing
                 }
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(state.word): \(sentence)")
-                .onTapGesture { toggleResult() }
-            }
-
-            if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
-                Button("Read retained output") { sendAction(.readRetainedOutput(messageID: id, offer: offer)) }
-                    .buttonStyle(.borderless)
-                    .font(Typography.font(.small, weight: .medium))
             }
 
             if let offer = step.folderRecovery, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
@@ -166,7 +168,40 @@ public struct AgentToolCallCard: View {
                     .accessibilityLabel(collapsed ? "Expand result" : "Collapse result")
             }
             Spacer(minLength: 0)
+            rowTrailing
         }
+    }
+
+    /// The end of the row: the retained-output reader as an icon with a tooltip, then the finished call's duration.
+    @ViewBuilder
+    private var rowTrailing: some View {
+        if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
+            Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.agentMutedFg)
+            }
+            .buttonStyle(.plain)
+            .help("Read retained output")
+            .accessibilityLabel("Read retained output")
+        }
+        if state != .working, let duration = Self.durationLabel(durationMs) {
+            Text(duration)
+                .font(Typography.font(.caption).monospacedDigit())
+                .foregroundStyle(theme.agentMutedFg)
+                .fixedSize()
+                .accessibilityLabel("took \(duration)")
+        }
+    }
+
+    /// "0.1 s", "3.4 s", "12 s" or "2 min 5 s"; nil for no measured time.
+    static func durationLabel(_ milliseconds: UInt32) -> String? {
+        guard milliseconds > 0 else { return nil }
+        let seconds = Double(milliseconds) / 1000
+        if seconds < 10 { return String(format: "%.1f s", max(seconds, 0.1)) }
+        let whole = Int(seconds.rounded())
+        if whole < 60 { return "\(whole) s" }
+        return whole % 60 == 0 ? "\(whole / 60) min" : "\(whole / 60) min \(whole % 60) s"
     }
 
     private func toggleResult() {

@@ -9,6 +9,7 @@
 3. **A window is labelled only when there is more than one.** While two or more buffer windows are visible, each one shows a one-row label at its top edge with its buffer's name: the file name followed by its project-relative directory in the secondary colour, and the unsaved dot when it applies. With a single buffer window there is no label, so the resting screen is unchanged.
 4. **The label is a name, not a second modeline.** It carries no mode, no position, no diagnostics and no key hints. The focused window's label uses the primary text role and the others use the secondary role. Clicking a label focuses its window.
 5. **A drawer that shows a buffer is a window, but a drawer with its own header is not labelled** and does not count toward "two or more buffer windows". (Amended 2026-11-28. The earlier text labelled a buffer drawer like any other window. The run drawer opens by itself on a failure, so that rule moved the file's text down a row with no key pressed, against the consequence below.) A drawer that shows a list keeps its header and has no label.
+6. **A conversation beside a file is a window too.** (Amended 2026-12-10, #5432.) When the agent conversation shares the window with another pane, both panes carry a label of the same height, and the conversation's label names Minga and the conversation's goal. A conversation that fills the window has no label, as a lone file has none.
 
 ## Context
 

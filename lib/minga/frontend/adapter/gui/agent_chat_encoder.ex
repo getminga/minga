@@ -55,6 +55,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_context_usage 0x13
   @section_chat_pending_model_change 0x14
   @section_chat_thinking_options 0x15
+  @section_chat_pane_label 0x16
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -138,6 +139,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_context_usage_section(model.context_usage)
       |> add_pending_model_change_section(model.pending_model_change)
       |> add_thinking_options_section(model.thinking_options)
+      |> add_pane_label_section(model.pane_label)
 
     sections =
       case model.prompt_presentation do
@@ -206,6 +208,18 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> :erlang.iolist_to_binary()
 
     [encode_section(@section_chat_thinking_options, payload) | sections]
+  end
+
+  @spec add_pane_label_section([binary()], AgentChat.pane_label()) :: [binary()]
+  defp add_pane_label_section(sections, nil), do: sections
+
+  defp add_pane_label_section(sections, label) when label in [:focused, :unfocused] do
+    payload =
+      %{focused: bool_byte(label == :focused)}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_pane_label()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_pane_label, payload) | sections]
   end
 
   @spec add_composer_hints_section([binary()], [AgentChat.composer_hint()]) :: [binary()]

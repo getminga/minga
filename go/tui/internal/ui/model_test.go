@@ -1660,26 +1660,51 @@ func TestAgentChatAssistantMixedProseAndInlineCodeOmitsCodeIndicator(t *testing.
 	}
 }
 
-func TestAgentChatThinkingRendersMultipleLinesWhenExpanded(t *testing.T) {
-	model := New(80, 24, nil)
-	msg := protocol.AgentChatMessage{
-		Kind:      agentKindThinking,
-		Text:      "first line\nsecond line\nthird line\nfourth line\nfifth line\nsixth line",
-		Collapsed: false,
+func TestAgentChatLiveThoughtShowsItsNewestLinesAndAnOpenedThoughtShowsAll(t *testing.T) {
+	model := residentModel(t, 0)
+	chat := visibleAgentChat()
+	chat.Status = 1
+	model.chrome[generated.OPGuiAgentChat] = protocol.ChromePayload{AgentChat: chat}
+	text := "first line\nsecond line\nthird line\nfourth line\nfifth line\nsixth line"
+	opened := protocol.AgentChatMessage{ID: 1, Kind: agentKindThinking, Text: text}
+	live := protocol.AgentChatMessage{ID: 2, Kind: agentKindThinking, Text: text}
+	model.transcript.apply(replaceFrame(1, opened, live))
+	model.transcript.pinned = false
+	model.transcript.anchor = transcriptAnchor{slot: model.transcript.entry(0).slot}
+
+	rendered := func() string {
+		t.Helper()
+		got := model.transcriptRenderer.render(model, model.transcript, 30, 80)
+		want := windowTopAnchored(model.agentTranscriptAllLines(testTranscriptMessages(model.transcript), 80), 30, 0)
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("bounded output differs from the full layout:\ngot  %q\nwant %q", ansi.Strip(strings.Join(got, "\n")), ansi.Strip(strings.Join(want, "\n")))
+		}
+		return ansi.Strip(strings.Join(got, "\n"))
 	}
 
-	view := ansi.Strip(strings.Join(model.renderAgentThinkingMessage(msg, 80), "\n"))
-	for _, want := range []string{"Thinking expanded", "first line", "second line", "third line", "fourth line", "fifth line"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("expanded thinking missing %q in %q", want, view)
-		}
+	// The older thought was opened by the user: its whole text under "Thought". The newest one is still being written.
+	view := rendered()
+	openedView, liveView, found := strings.Cut(view, "Thinking…")
+	if !found || strings.Count(view, "Thinking…") != 1 {
+		t.Fatalf("only the newest open thought of a running turn is live: %q", view)
 	}
-	if strings.Contains(view, "sixth line") {
-		t.Fatalf("expanded thinking should cap body at five lines: %q", view)
+	if !strings.Contains(openedView, "▾ Thought") || strings.Count(openedView, "line") != 6 {
+		t.Fatalf("an opened thought that is not live shows its whole text under Thought: %q", openedView)
+	}
+	if strings.Count(liveView, "line") != 3 || strings.Contains(liveView, "third line") || !strings.Contains(liveView, "sixth line") {
+		t.Fatalf("a live thought shows its newest three lines: %q", liveView)
+	}
+
+	// When the turn ends neither thought is live, so both show their whole text, with no "Thinking…".
+	chat.Status = 0
+	model.chrome[generated.OPGuiAgentChat] = protocol.ChromePayload{AgentChat: chat}
+	view = rendered()
+	if strings.Contains(view, "Thinking…") || strings.Count(view, "▾ Thought") != 2 || strings.Count(view, "line") != 12 {
+		t.Fatalf("after the turn both opened thoughts show their whole text: %q", view)
 	}
 }
 
-func TestAgentChatThinkingCollapsedRemainsSingleLine(t *testing.T) {
+func TestAgentChatThinkingFoldsToOneThoughtRow(t *testing.T) {
 	model := New(80, 24, nil)
 	msg := protocol.AgentChatMessage{
 		Kind:      agentKindThinking,
@@ -1687,12 +1712,36 @@ func TestAgentChatThinkingCollapsedRemainsSingleLine(t *testing.T) {
 		Collapsed: true,
 	}
 
-	view := ansi.Strip(strings.Join(model.renderAgentThinkingMessage(msg, 80), "\n"))
-	if !strings.Contains(view, "Thinking collapsed") || !strings.Contains(view, "first line") {
-		t.Fatalf("collapsed thinking should show header and first body line: %q", view)
+	rows := model.renderAgentThinkingMessage(msg, 80, false)
+	view := ansi.Strip(strings.Join(rows, "\n"))
+	if len(rows) != 1 || !strings.Contains(view, "▸ Thought") || strings.Contains(view, "first line") {
+		t.Fatalf("folded thinking should be one Thought row: %q", view)
 	}
-	if strings.Contains(view, "second line") {
-		t.Fatalf("collapsed thinking should only show one body line: %q", view)
+	if got, _ := measureAgentMessage(msg, 80); got != 1 {
+		t.Fatalf("folded thinking measures %d rows, want 1", got)
+	}
+}
+
+func TestAgentTranscriptSetsExchangesFurtherApartThanTurnsWithinOne(t *testing.T) {
+	user := protocol.AgentChatMessage{Kind: agentKindUser}
+	reply := protocol.AgentChatMessage{Kind: agentKindAssistant}
+	tool := protocol.AgentChatMessage{Kind: agentKindTool}
+	if within, between := agentTranscriptGapRows(user, reply), agentTranscriptGapRows(reply, user); between <= within {
+		t.Fatalf("a new exchange is %d rows from the last reply, a reply %d rows from its message", between, within)
+	}
+	if got := agentTranscriptGapRows(reply, tool); got != 0 {
+		t.Fatalf("a tool step sits under the reply that ran it, got %d blank rows", got)
+	}
+	if got := agentTranscriptGapRows(tool, user); got != 2 {
+		t.Fatalf("a new exchange after a tool step is %d rows away, want 2", got)
+	}
+}
+
+func TestAgentToolDurationLabelMatchesMacOS(t *testing.T) {
+	for ms, want := range map[uint32]string{0: "", 40: "0.1 s", 3400: "3.4 s", 12300: "12 s", 125000: "2 min 5 s", 120000: "2 min"} {
+		if got := agentToolDurationLabel(ms); got != want {
+			t.Fatalf("agentToolDurationLabel(%d) = %q, want %q", ms, got, want)
+		}
 	}
 }
 
@@ -4327,4 +4376,18 @@ func richLines(lines []protocol.RichLine) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+func TestApprovalCardShadesTheDiffAndSetsDenyApart(t *testing.T) {
+	for row, want := range map[string]bool{"+ added": true, "- removed": true, " context": false, "+++ b/x": false, "--- a/x": false} {
+		if _, shaded := approvalDiffSlot(approvalPreviewKindDiff, row); shaded != want {
+			t.Fatalf("diff row %q shaded = %v, want %v", row, shaded, want)
+		}
+	}
+	if _, shaded := approvalDiffSlot(approvalPreviewKindCommand, "- flag"); shaded {
+		t.Fatal("a command's lines are not a diff")
+	}
+	if approvalActionGap(generated.AgentApprovalDecisionReject).cols() <= approvalActionGap(generated.AgentApprovalDecisionApprove).cols() {
+		t.Fatal("Deny should sit further from its neighbour than the ways to allow sit from each other")
+	}
 }

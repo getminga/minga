@@ -1036,6 +1036,12 @@ pub fn golden_gui_agent_chat_thinking_options(value: &GuiAgentChatThinkingOption
     ])
 }
 
+pub fn golden_gui_agent_chat_pane_label(value: &GuiAgentChatPaneLabel) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Focused", GoldenValue::Int(u64::from(value.focused))),
+    ])
+}
+
 pub fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ColorCount", GoldenValue::Int(u64::from(value.color_count))),
@@ -1422,6 +1428,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatDraftAttachments" => decode_gui_agent_chat_draft_attachments(&mut cursor).map(|v| golden_gui_agent_chat_draft_attachments(&v)),
         "GuiAgentChatHeader" => decode_gui_agent_chat_header(&mut cursor).map(|v| golden_gui_agent_chat_header(&v)),
         "GuiAgentChatLifecycle" => decode_gui_agent_chat_lifecycle(&mut cursor).map(|v| golden_gui_agent_chat_lifecycle(&v)),
+        "GuiAgentChatPaneLabel" => decode_gui_agent_chat_pane_label(&mut cursor).map(|v| golden_gui_agent_chat_pane_label(&v)),
         "GuiAgentChatPendingModelChange" => decode_gui_agent_chat_pending_model_change(&mut cursor).map(|v| golden_gui_agent_chat_pending_model_change(&v)),
         "GuiAgentChatPromptPresentation" => decode_gui_agent_chat_prompt_presentation(&mut cursor).map(|v| golden_gui_agent_chat_prompt_presentation(&v)),
         "GuiAgentChatQueueTarget" => decode_gui_agent_chat_queue_target(&mut cursor).map(|v| golden_gui_agent_chat_queue_target(&v)),
@@ -1625,6 +1632,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_lifecycle(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatPaneLabel" => Some(match decode_gui_agent_chat_pane_label(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_pane_label(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_pane_label(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

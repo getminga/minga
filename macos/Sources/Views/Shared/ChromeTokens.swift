@@ -84,6 +84,13 @@ public enum Radius {
 }
 
 /// Empty state: every empty list and every notice with actions (docs/design/anatomy.md, "Empty state").
+/// Pane labels (ADR-0009): one row on a soft fill with no rule under it. The focused pane's fill is the surface tinted
+/// with the focus role at this opacity; the others use the bar surface. The Metal file labels and the conversation's
+/// SwiftUI label share it, so both labels beside each other read as one kind of thing.
+public enum PaneLabelMetrics {
+    public static let focusTint = 0.13
+}
+
 public enum EmptyStateMetrics {
     /// Inset from the panel edge, and the leading edge the title, why line and action keys share.
     public static let inset = Spacing.panel

@@ -112,6 +112,7 @@ struct RenderPassEncodingContext {
     let candidateInstanceBuffer: MTLBuffer?
     let candidateQuadBuffer: MTLBuffer?
     let gutterChromeQuads: [QuadGPU]
+    let paneLabelFillQuads: [QuadGPU]
     let preparedSurfaces: [PreparedPresentedSurface]
     let surfaces: [PresentedWindowSurface]
     let frameState: FrameState
@@ -1079,11 +1080,17 @@ extension CoreTextMetalRenderer {
         if metadata.splitBorderColor != 0 {
             let sepColor = colorFromU24(metadata.splitBorderColor, default: SIMD3<Float>(0.3, 0.3, 0.3))
 
-            // Vertical separators: 1px-wide lines spanning startRow..endRow
+            // Vertical separators: 1px-wide lines spanning startRow..endRow. A separator starts below the pane labels
+            // beside it, so the labels' fills meet without a line crossing them.
+            let labelCells = surfaces.compactMap { $0.fileLabel?.cells }
             for vert in metadata.verticalSeparators {
+                let besideLabel = labelCells.contains { label in
+                    label.row == vert.startRow && (label.col &+ label.width == vert.col || label.col == vert.col &+ 1)
+                }
+                let startRow = besideLabel && vert.endRow > vert.startRow ? vert.startRow &+ 1 : vert.startRow
                 let sepX = Float(vert.col) * cellW * scale
-                let sepY = Float(vert.startRow) * displayCellH * scale
-                let sepH = Float(vert.endRow &- vert.startRow &+ 1) * displayCellH * scale
+                let sepY = Float(startRow) * displayCellH * scale
+                let sepH = Float(vert.endRow &- startRow &+ 1) * displayCellH * scale
 
                 var vertQuad = QuadGPU()
                 vertQuad.position = SIMD2<Float>(sepX, sepY)
@@ -1117,7 +1124,12 @@ extension CoreTextMetalRenderer {
             }
         }
 
-        // The label belongs to the pane, not the divider or the scrolled document.
+        // The label belongs to the pane, not the divider or the scrolled document. Its whole row carries a soft fill
+        // with no rule under it: the bar surface, or a tint of the focus role on the focused pane.
+        if !ctx.paneLabelFillQuads.isEmpty {
+            encoder.setRenderPipelineState(bgPipeline)
+            drawQuadBatches(ctx.paneLabelFillQuads, buffer: candidateQuadBuffer, writeOffset: &quadWriteOffset, encoder: encoder, uniforms: &uniforms)
+        }
         do {
             let primary = themeColors?.roleColorRGB(.text) ?? candidateWindowRenderer.defaultFgRGB
             let secondary = themeColors?.roleColorRGB(.textMuted) ?? primary

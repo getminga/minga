@@ -53,7 +53,7 @@ defmodule Minga.Keymap.Scope.Tasks do
        [
          {"j / k", "Move"},
          {"/", "Filter agents"},
-         {"y", "Approve once"},
+         {"y", "Allow once"},
          {"a", "Always: for this session, or for this project on a command rule"},
          {"l", "Trust commands like this for the session"},
          {"t", "This turn"},
@@ -88,7 +88,7 @@ defmodule Minga.Keymap.Scope.Tasks do
     |> Bindings.bind([{@arrow_up, 0}], :tasks_prev, "Previous agent")
     |> Bindings.bind([{@arrow_up_mac, 0}], :tasks_prev, "Previous agent")
     |> Bindings.bind(~k(/), :tasks_filter, "Filter agents")
-    |> Bindings.bind(~k(y), :tasks_approve, "Approve once")
+    |> Bindings.bind(~k(y), :tasks_approve, "Allow once")
     |> Bindings.bind(~k(a), :tasks_approve_session, "Always (this session, or this project)")
     |> Bindings.bind(~k(t), :tasks_approve_turn, "This turn")
     |> Bindings.bind(~k(l), :tasks_approve_rule, "Trust commands like this")

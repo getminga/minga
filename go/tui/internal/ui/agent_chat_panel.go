@@ -99,9 +99,9 @@ const (
 )
 
 const (
-	agentThinkingCollapsedLines = 1
-	agentThinkingExpandedLines  = 5
-	agentToolExpandedLines      = 10
+	// agentThinkingLiveLines is how many of its newest lines a live thought shows.
+	agentThinkingLiveLines = 3
+	agentToolExpandedLines = 10
 )
 
 func (m Model) renderAgentChatPanel(chat protocol.AgentChat) []string {
@@ -137,7 +137,9 @@ func (m Model) insetAgentLine(line string, width int) string {
 func (m Model) renderAgentChatPanelWithLimit(chat protocol.AgentChat, width int, limit int) []string {
 	limit = max(limit, 1)
 	empty := chat.Question == nil && chat.Pending == "" && strings.TrimSpace(chat.Prompt) == "" && m.transcript.len() == 0
-	if limit <= 2 {
+	// Beside another window the header is the pane's label row, which the BEAM
+	// reserved above this rect, so the conversation keeps every row it was given.
+	if limit <= 2 || chat.PaneLabel != protocol.PaneLabelNone {
 		return m.renderAgentMainColumn(chat, width, limit, empty)
 	}
 	lines := []string{m.renderAgentHeader(chat, width)}
@@ -317,6 +319,49 @@ func (m Model) renderAgentBlankLine(width int) string {
 	return lipgloss.NewStyle().Background(p.AgentPanel()).Width(width).Render(strings.Repeat(" ", max(width, 1)))
 }
 
+// The leading edge of a turn is one column down every row of it, filled with its speaker's colour, so each message
+// and each reply reads as its own box. It is a coloured cell rather than a glyph, so copied text carries no edge.
+
+// agentTurnBodyWidth is the width a message draws in once its turn edge takes the first column.
+func agentTurnBodyWidth(width int) int {
+	return max(width-1, 1)
+}
+
+// agentTurnSpeaker is the colour role of the speaker a message belongs to: yours for what you sent, Minga's for its
+// reply (prose, thinking, tool steps and approval cards), and none for system notes and usage.
+func agentTurnSpeaker(message protocol.AgentChatMessage) (generated.ColorRole, bool) {
+	switch message.Kind {
+	case agentKindUser:
+		return generated.ColorRoleYou, true
+	case agentKindSystem, agentKindUsage:
+		return 0, false
+	default:
+		return generated.ColorRoleMinga, true
+	}
+}
+
+// withAgentTurnEdge prefixes each of a message's rows with its turn edge, in a pane width columns wide. A row that
+// already fills the pane (a grapheme wider than the text column) keeps every column, so the edge yields to text.
+func (m Model) withAgentTurnEdge(message protocol.AgentChatMessage, rows []string, width int) []string {
+	if len(rows) == 0 {
+		return rows
+	}
+	p := m.palette()
+	edge := lipgloss.NewStyle().Background(p.AgentPanel()).Render(" ")
+	if role, ok := agentTurnSpeaker(message); ok {
+		edge = lipgloss.NewStyle().Background(p.Role(role)).Render(" ")
+	}
+	out := make([]string, len(rows))
+	for index, row := range rows {
+		if displayWidth(row) >= width {
+			out[index] = row
+			continue
+		}
+		out[index] = edge + row
+	}
+	return out
+}
+
 // renderAgentTranscriptSeparator is the blank row between conversation blocks:
 // the calm transcript has no rules between messages.
 func (m Model) renderAgentTranscriptSeparator(width int) string {
@@ -407,9 +452,23 @@ func (m Model) renderAgentSuggestionAction(command string, label string, width i
 	return lipgloss.NewStyle().Background(p.AgentPanel()).Width(width).Render(fitStyled(cmd+text, width))
 }
 
+// renderAgentPaneLabel draws the conversation's header in the label row the BEAM
+// reserved above its pane, on the same fill as a file pane's label.
+func (m Model) renderAgentPaneLabel(chat protocol.AgentChat, width int) string {
+	fill := lipgloss.NewStyle().Background(m.windowLabelSurface(chat.PaneLabel == protocol.PaneLabelFocused))
+	if width <= 2 {
+		return fill.Width(max(width, 0)).Render("")
+	}
+	inset := fill.Render(" ")
+	return fill.Width(width).Render(fitStyled(inset+m.renderAgentHeaderOn(chat, width-2, fill.GetBackground())+inset, width))
+}
+
 func (m Model) renderAgentHeader(chat protocol.AgentChat, width int) string {
+	return m.renderAgentHeaderOn(chat, width, m.palette().AgentHeader())
+}
+
+func (m Model) renderAgentHeaderOn(chat protocol.AgentChat, width int, headerBG color.Color) string {
 	p := m.palette()
-	headerBG := p.AgentHeader()
 	headerFG := p.AgentHeaderText()
 	base := lipgloss.NewStyle().Foreground(headerFG).Background(headerBG).Width(width)
 	provider, modelName := splitAgentModelName(chat.ModelName)
@@ -549,17 +608,30 @@ func (m Model) renderAgentResidentTranscript(budget int, width int) []string {
 // slices; the pinned path uses the cheaper bottom-bounded agentTranscriptTail.
 func (m Model) agentTranscriptAllLines(messages []protocol.AgentChatMessage, width int) []string {
 	lines := make([]string, 0, len(messages)*2)
-	first := true
-	for _, msg := range messages {
-		block := m.renderAgentMessage(msg, width)
+	var previous *protocol.AgentChatMessage
+	for index := range messages {
+		msg := messages[index]
+		body := width
+		if width >= agentTurnEdgeMinWidth {
+			body = agentTurnBodyWidth(width)
+		}
+		block := m.renderAgentMessage(msg, body)
+		if live := agentThinkingLive(msg, index == len(messages)-1, m.agentTurnActive()); live {
+			block = m.renderAgentThinkingMessage(msg, body, live)
+		}
 		if len(block) == 0 {
 			continue
 		}
-		if !first && agentTranscriptGapBefore(msg) {
-			lines = append(lines, m.renderAgentTranscriptSeparator(width))
+		if previous != nil {
+			for range agentTranscriptGapRows(*previous, msg) {
+				lines = append(lines, m.renderAgentTranscriptSeparator(width))
+			}
+		}
+		if body != width {
+			block = m.withAgentTurnEdge(msg, block, width)
 		}
 		lines = append(lines, block...)
-		first = false
+		previous = &messages[index]
 	}
 	return lines
 }
@@ -571,7 +643,7 @@ func (m Model) renderAgentMessage(msg protocol.AgentChatMessage, width int) []st
 	case agentKindAssistant, agentKindStyled, agentKindAssistantMarkdown:
 		return m.renderAgentAssistantMessage(msg, width)
 	case agentKindThinking:
-		return m.renderAgentThinkingMessage(msg, width)
+		return m.renderAgentThinkingMessage(msg, width, false)
 	case agentKindTool, agentKindStyledTool:
 		return m.renderAgentToolMessage(msg, width)
 	case agentKindApprovalTool:
@@ -747,45 +819,65 @@ func agentStyledLineIsAllCode(line protocol.AgentStyledLine) bool {
 	return hasCodeRun
 }
 
-func (m Model) renderAgentThinkingMessage(msg protocol.AgentChatMessage, width int) []string {
+// agentThinkingLive reports whether a thought is still being written: it is open, it is the newest message, and a turn is running. The macOS conversation uses the same rule (AgentChatView's thinking row).
+func agentThinkingLive(msg protocol.AgentChatMessage, newest bool, turnActive bool) bool {
+	return msg.Kind == agentKindThinking && !msg.Collapsed && newest && turnActive
+}
+
+// agentTurnActive reports whether the visible conversation is running a turn.
+func (m Model) agentTurnActive() bool {
+	chat, _ := m.agentChat()
+	return agentHasActiveTurn(chat.Status)
+}
+
+// renderAgentThinkingMessage draws a live thought as "Thinking…" over its newest lines. When the answer starts the BEAM folds it to one "▸ Thought" row, and a thought the user opens again shows its whole text under "▾ Thought".
+func (m Model) renderAgentThinkingMessage(msg protocol.AgentChatMessage, width int, live bool) []string {
 	p := m.palette()
-	state := "expanded"
-	if msg.Collapsed {
-		state = "collapsed"
+	marker, label := "▾", " Thought"
+	switch {
+	case msg.Collapsed:
+		marker = "▸"
+	case live:
+		marker, label = m.agentSpinner(), " Thinking…"
 	}
-	text := msg.Text
-	if text == "" {
-		text = "working through the request"
-	}
-	marker := "⋯"
-	if !msg.Collapsed {
-		marker = m.agentSpinner()
-	}
-	// Pulse the rail between two dim shades when actively thinking;
-	// use the dimmer shade when collapsed.
+	// Pulse the rail between two dim shades while thinking is live.
 	railColor := p.PopupBorder()
-	if !msg.Collapsed && m.agent.animationFrame/3%2 == 0 {
+	if live && m.agent.animationFrame/3%2 == 0 {
 		railColor = p.Muted()
 	}
 	rail := lipgloss.NewStyle().Foreground(railColor).Background(p.AgentPanel()).Render(agentProseRail)
 	markerStyle := lipgloss.NewStyle().Foreground(p.Muted()).Background(p.AgentPanel()).Bold(true)
 	labelStyle := lipgloss.NewStyle().Foreground(p.Muted()).Background(p.AgentPanel()).Italic(true)
 	bodyStyle := lipgloss.NewStyle().Foreground(p.Muted()).Background(p.AgentPanel())
-	header := rail + markerStyle.Render(marker) + labelStyle.Render(" Thinking "+state)
+	header := rail + markerStyle.Render(marker) + labelStyle.Render(label)
 	lines := []string{lipgloss.NewStyle().Background(p.AgentPanel()).Width(width).Render(fitStyled(header, width))}
-	bodyLines := agentThinkingBodyLines(msg.Collapsed)
-	for _, bodyLine := range compactTextLines(text, max(width-8, 8), bodyLines) {
-		line := rail + bodyStyle.Render(firstCompactLine(bodyLine, agentTranscriptTextWidth(width, rail)))
+	for _, bodyLine := range agentThinkingBodyRows(msg, width, live) {
+		line := rail + bodyStyle.Render(bodyLine)
 		lines = append(lines, lipgloss.NewStyle().Background(p.AgentPanel()).Width(width).Render(fitStyled(line, width)))
 	}
 	return lines
 }
 
-func agentThinkingBodyLines(collapsed bool) int {
-	if collapsed {
-		return agentThinkingCollapsedLines
+// agentThinkingBodyRows are the text rows under a thought's header: none when folded, the newest lines while live, and the whole text, wrapped, when the user opens a finished thought.
+func agentThinkingBodyRows(msg protocol.AgentChatMessage, width int, live bool) []string {
+	if msg.Collapsed {
+		return nil
 	}
-	return agentThinkingExpandedLines
+	text := msg.Text
+	if text == "" {
+		text = "working through the request"
+	}
+	textWidth := agentTranscriptTextWidth(width, agentProseRail)
+	if live {
+		return lastCompactTextLines(text, textWidth, agentThinkingLiveLines)
+	}
+	var rows []string
+	for _, raw := range strings.Split(strings.TrimSpace(text), "\n") {
+		if raw = strings.Join(strings.Fields(raw), " "); raw != "" {
+			rows = append(rows, agentWrappedText(raw, textWidth)...)
+		}
+	}
+	return rows
 }
 
 // renderAgentToolMessage draws a tool call as one calm line: the state's glyph in
@@ -805,12 +897,24 @@ func (m Model) renderAgentToolMessage(msg protocol.AgentChatMessage, width int) 
 	} else {
 		base := lipgloss.NewStyle().Background(surface)
 		body := base.Foreground(p.AgentText())
+		duration := ""
+		if msg.Status != 0 {
+			duration = agentToolDurationLabel(msg.DurationMS)
+		}
 		for index, text := range agentToolStepRows(msg, width) {
 			head := lead
 			if index != 0 {
 				head = strings.Repeat(" ", displayWidth(lead))
 			}
-			lines = append(lines, fitAgentTranscriptRow(head+body.Render(text), width, base))
+			row := head + body.Render(text)
+			// A finished call says how long it took at the end of its row, when the row has room.
+			if index == 0 && duration != "" {
+				room := width - agentTranscriptInset.cols() - displayWidth(head) - displayWidth(text) - displayWidth(duration)
+				if room >= 2 {
+					row += base.Render(strings.Repeat(" ", room)) + base.Foreground(p.Muted()).Render(duration)
+				}
+			}
+			lines = append(lines, fitAgentTranscriptRow(row, width, base))
 		}
 	}
 
@@ -968,6 +1072,30 @@ func agentToolStepText(msg protocol.AgentChatMessage) string {
 
 // A step is one sentence, not necessarily one screen row. Preserve the
 // interrupted operation's full name when the conversation split is narrow.
+// agentToolDurationLabel is how long a finished call took: "0.1 s", "3.4 s", "12 s" or "2 min 5 s"; empty for no
+// measured time. It matches the macOS row.
+func agentToolDurationLabel(milliseconds uint32) string {
+	if milliseconds == 0 {
+		return ""
+	}
+	seconds := float64(milliseconds) / 1000
+	if seconds < 10 {
+		if seconds < 0.1 {
+			seconds = 0.1
+		}
+		return fmt.Sprintf("%.1f s", seconds)
+	}
+	whole := int(seconds + 0.5)
+	switch {
+	case whole < 60:
+		return fmt.Sprintf("%d s", whole)
+	case whole%60 == 0:
+		return fmt.Sprintf("%d min", whole/60)
+	default:
+		return fmt.Sprintf("%d min %d s", whole/60, whole%60)
+	}
+}
+
 func agentToolStepRows(msg protocol.AgentChatMessage, width int) []string {
 	label := strings.Join(strings.Fields(agentToolStepText(msg)), " ")
 	room := max(width-agentProseRailWidth-agentTranscriptInset.cols(), 1)
@@ -1161,8 +1289,14 @@ func (m Model) renderAgentApprovalMessage(msg protocol.AgentChatMessage, width i
 	}
 
 	// Preview rows
+	// A diff's added and removed lines are shaded across the card, the way the review shades them, so the change reads
+	// at a glance.
 	for _, row := range approvalPreviewRows(msg, approvalPreviewWidth(width)) {
-		preview := lipgloss.NewStyle().Foreground(p.Muted()).Background(innerBG).Render(gap(spaceXL) + row)
+		rowBG, ink := innerBG, p.Muted()
+		if slot, ok := approvalDiffSlot(msg.PreviewKind, row); ok {
+			rowBG, ink = p.blendSlots(themeEditorBG, slot, .15), p.AgentText()
+		}
+		preview := lipgloss.NewStyle().Foreground(ink).Background(rowBG).Width(max(innerWidth-2*approvalCardLead.cols(), 1)).Render(gap(spaceXL) + row)
 		lines = append(lines, m.renderApprovalCardLine(preview, innerWidth, border, innerBG))
 	}
 
@@ -1183,6 +1317,24 @@ func (m Model) renderAgentApprovalMessage(msg protocol.AgentChatMessage, width i
 	lines = append(lines, outerStyle.Render(fitStyled(bottom, width)))
 
 	return lines
+}
+
+// approvalPreviewKindDiff is the preview kind of a file change.
+const approvalPreviewKindDiff byte = 1
+
+// approvalDiffSlot is the theme slot that shades a diff preview row: added lines, removed lines, or neither (context and
+// file headers, and every row of a preview that is not a diff).
+func approvalDiffSlot(kind byte, row string) (byte, bool) {
+	switch {
+	case kind != approvalPreviewKindDiff || strings.HasPrefix(row, "+++") || strings.HasPrefix(row, "---"):
+		return 0, false
+	case strings.HasPrefix(row, "+"):
+		return themeGitAddedFG, true
+	case strings.HasPrefix(row, "-"):
+		return themeGitDeletedFG, true
+	default:
+		return 0, false
+	}
 }
 
 // approvalCardLead is the inset inside an approval card's border, before its content and kept clear after it.
@@ -1344,6 +1496,12 @@ func compactTextLines(text string, width int, limit int) []string {
 		}
 	}
 	return lines
+}
+
+// lastCompactTextLines is compactTextLines from the end: the newest limit non-empty lines, oldest first.
+func lastCompactTextLines(text string, width int, limit int) []string {
+	all := compactTextLines(text, width, strings.Count(text, "\n")+1)
+	return all[max(len(all)-limit, 0):]
 }
 
 func firstCompactLine(text string, width int) string {

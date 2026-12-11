@@ -67,6 +67,9 @@ func (m Model) composedSemanticLines(gutterHits *[]gutterActHit) ([]string, bool
 		if parent := m.parentAgentBody(); parent.Width > 0 && parent.Height > 0 {
 			hasGeometry = true
 			add(parent, m.renderAgentChatInRect(chat, parent.Width, parent.Height))
+			if chat.PaneLabel != protocol.PaneLabelNone && parent.Y > 0 {
+				add(uiRect{X: parent.X, Y: parent.Y - 1}, []string{m.renderAgentPaneLabel(chat, parent.Width)})
+			}
 		}
 		if panes := m.subagentPeek().Panes; len(panes) != 0 {
 			child := m.peekBodyRect(panes[0].PeekRect)
@@ -95,16 +98,11 @@ func (m Model) composedSemanticLines(gutterHits *[]gutterActHit) ([]string, bool
 		if frame, ok := m.reviewFrameRect(window); ok {
 			m.addReviewFrame(window, frame, add)
 		} else if label := m.windowLabelRect(window); label.Width > 0 {
-			// Align the ink to the committed text column. The whole reserved row
-			// (including this gutter-width inset) remains a focus target.
-			col := max(label.X, m.layout.grid.X+int(window.Geometry.TextRect.Col))
-			width := label.Width - (col - label.X)
-			if width > 0 {
-				row := label.Y - m.layout.body.Y
-				line := m.paneLabel(window, width)
-				segmentsByRow[row] = append(segmentsByRow[row], semanticLineSegment{col: col - m.layout.body.X, text: line})
-				maxRow = max(maxRow, row+1)
-			}
+			// The whole reserved row carries the label's fill, and the ink aligns
+			// to the committed text column. The whole row remains a focus target.
+			row := label.Y - m.layout.body.Y
+			segmentsByRow[row] = append(segmentsByRow[row], semanticLineSegment{col: label.X - m.layout.body.X, text: m.paneLabelRow(window, label)})
+			maxRow = max(maxRow, row+1)
 		}
 		rendered := m.renderWindowRowsWithHits(window, m.layout.body.X+placement.col, m.layout.body.Y+placement.row, gutterHits)
 		add(uiRect{X: placement.col, Y: placement.row}, rendered)

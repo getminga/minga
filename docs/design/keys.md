@@ -208,7 +208,7 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | `/` | Filter by goal, file or state (Enter applies; esc clears the applied filter) | list |
 | `↩` | Open: the agent, or the review for done rows | all |
 | `c` | New background agent (create, as in magit) | all |
-| `y` `a` `t` `n` | Approve once, always for this session, this turn, deny | needs-you |
+| `y` `a` `t` `n` | Allow once, always for this session, this turn, deny | needs-you |
 | `l` | Trust the shell command's rule for this session, when the card offers one (`a` then saves the rule for the project) | needs-you |
 | `=` | Show the diff of the request | needs-you |
 | `r` | Retry | waiting, failed |
@@ -217,7 +217,7 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | `x` | Stop the agent, after confirming | working |
 | `q` | Close | all |
 
-`n` means deny on a needs-you row, so a new background agent is `c`. The approval keys are the same in the agent view (`MingaEditor.Input.ToolApproval`): `y` or Enter approve once, `a` session, `t` turn, `n` deny. A shell rule card offers `y`, `l` Trust like this (the rule for the session), `a` Always for this project and `n`; the card's own action list decides what each key does, so a key the card does not show does nothing. `esc` at any approval defers: the request stays pending and answerable from the agent view and the drawer.
+`n` means deny on a needs-you row, so a new background agent is `c`. The approval keys are the same in the agent view (`MingaEditor.Input.ToolApproval`): `y` or Enter allow once, `a` session, `t` turn, `n` deny. A shell rule card offers `y`, `l` Trust like this (the rule for the session), `a` Always for this project and `n`; the card's own action list decides what each key does, so a key the card does not show does nothing. `esc` at any approval defers: the request stays pending and answerable from the agent view and the drawer.
 
 ## Agent output (`o` on a row)
 

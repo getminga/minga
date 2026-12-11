@@ -207,7 +207,7 @@ func (m Model) renderAgentApprovalActions(message protocol.AgentChatMessage, wid
 	for rowIndex, row := range rows {
 		for index, placed := range row {
 			if index != 0 {
-				lines[rowIndex] += muted.Render(gap(decisionBarHalfGap))
+				lines[rowIndex] += muted.Render(gap(approvalActionGap(placed.decision)))
 			}
 			// The label is cut to the row before it is drawn, so the whole control is visible and clickable.
 			rendered := m.zones.markCachedTranscriptControl(zoneIDAgentApproval(message.ApprovalTarget, placed.decision), muted.Render(placed.label))
@@ -237,6 +237,15 @@ type placedApprovalAction struct {
 // approvalActionRows lays the card's BEAM-authored actions out in their order, filling each row before
 // starting the next. Each is drawn as "[key] label" while its key answers the card (keyed), and as its label
 // alone while the composer holds the keys. A label wider than the card is cut to fit a row of its own.
+// approvalActionGap is the space before a control on a card's action row. Deny is set apart from the ways to allow by a
+// wider gap, so the primary Allow once and the refusal are never read as neighbours.
+func approvalActionGap(decision generated.AgentApprovalDecision) space {
+	if decision == generated.AgentApprovalDecisionReject {
+		return spacePanel
+	}
+	return decisionBarHalfGap
+}
+
 func approvalActionRows(actions []protocol.AgentApprovalAction, width int, keyed bool) [][]placedApprovalAction {
 	width = max(width, 3)
 	var rows [][]placedApprovalAction
@@ -250,9 +259,10 @@ func approvalActionRows(actions []protocol.AgentApprovalAction, width int, keyed
 			label = ansi.Truncate(label, width, "…")
 		}
 		needed := lipgloss.Width(label)
-		if len(rows) > 0 && used+decisionBarHalfGap.cols()+needed <= width {
+		separation := approvalActionGap(action.Decision).cols()
+		if len(rows) > 0 && used+separation+needed <= width {
 			rows[len(rows)-1] = append(rows[len(rows)-1], placedApprovalAction{action.Decision, label})
-			used += decisionBarHalfGap.cols() + needed
+			used += separation + needed
 			continue
 		}
 		rows = append(rows, []placedApprovalAction{{action.Decision, label}})

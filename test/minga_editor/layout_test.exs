@@ -507,6 +507,18 @@ defmodule MingaEditor.LayoutTest do
       assert chat_col + chat_width == 120
     end
 
+    test "a conversation beside a file gives both panes the same one-row label" do
+      state = new_state(40, 120) |> with_window() |> with_conversation_split()
+
+      %{1 => source, 2 => chat} = Layout.compute(state).window_layouts
+
+      for pane <- [source, chat] do
+        {row, col, width, height} = pane.total
+        assert pane.file_label == {row, col, width, 1}
+        assert pane.content == {row + 1, col, width, height - 1}
+      end
+    end
+
     test "single-window mode has no per-window modeline (status bar handles it)" do
       state = new_state(40, 120) |> with_window()
       layout = Layout.compute(state)

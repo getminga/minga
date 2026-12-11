@@ -43,6 +43,15 @@ defmodule MingaAgent.ToolCallTest do
     end
   end
 
+  test "a call that fails opens its output by itself, and a finished one folds to its row" do
+    running = ToolCall.new("id", "shell")
+
+    refute ToolCall.error(running, "boom").collapsed
+    assert ToolCall.complete(running, "ok").collapsed
+    assert ToolCall.cancel(running, "stopped").collapsed
+    assert ToolCall.expire_approval(running, "too late").collapsed
+  end
+
   test "approval resets only a running call's pre-approval elapsed clock" do
     before = System.monotonic_time(:millisecond)
     call = ToolCall.restore(id: "id", name: "shell", started_at: before - 300_000)
@@ -222,7 +231,7 @@ defmodule MingaAgent.ToolCallTest do
       assert errored.status == :error
       assert errored.result == "command not found"
       assert errored.is_error == true
-      assert errored.collapsed == true
+      refute errored.collapsed, "a failed call opens its output"
       assert is_integer(errored.duration_ms)
     end
 

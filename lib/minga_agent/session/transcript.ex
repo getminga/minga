@@ -338,7 +338,8 @@ defmodule MingaAgent.Session.Transcript do
   @spec append_many(t(), [Message.t()]) :: t()
   def append_many(%__MODULE__{} = transcript, []), do: transcript
 
-  def append_many(%__MODULE__{} = transcript, messages) when is_list(messages) do
+  def append_many(%__MODULE__{} = transcript, [first | _] = messages) do
+    transcript = fold_live_thinking(transcript, first)
     revision = transcript.revision + 1
 
     {active, next_id, pin_changes, pin_revisions} =
@@ -365,6 +366,17 @@ defmodule MingaAgent.Session.Transcript do
         pin_changes: pin_changes,
         pin_revisions: pin_revisions
     }
+  end
+
+  # Live thinking folds to its one row as soon as Minga moves on to anything else (its answer, a tool call), so what
+  # follows reads from its first word. More thinking keeps it open.
+  defp fold_live_thinking(transcript, {:thinking, _text, _collapsed}), do: transcript
+
+  defp fold_live_thinking(transcript, _next) do
+    case last_message(transcript) do
+      {:thinking, text, false} -> update_at(transcript, -1, fn _ -> {:thinking, text, true} end)
+      _tail -> transcript
+    end
   end
 
   @doc "Replaces or appends the indexed streaming tail from a whole batch of chunks."

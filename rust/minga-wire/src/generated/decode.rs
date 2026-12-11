@@ -4210,6 +4210,17 @@ pub fn decode_gui_agent_chat_thinking_options(cursor: &mut Cursor<'_>) -> Result
     })
 }
 
+/// Decodes one `GuiAgentChatPaneLabel`.
+pub fn decode_gui_agent_chat_pane_label(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatPaneLabel, ErrorKind> {
+    let f_focused = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatPaneLabel {
+        focused: f_focused,
+    })
+}
+
 /// Decodes one `GuiThemePrefix`.
 pub fn decode_gui_theme_prefix(cursor: &mut Cursor<'_>) -> Result<GuiThemePrefix, ErrorKind> {
     let f_color_count = match cursor.read_u8() {

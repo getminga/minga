@@ -1978,6 +1978,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_gui_agent_chat_pane_label(map()) :: iodata()
+  def encode_gui_agent_chat_pane_label(model), do: encode_gui_agent_chat_pane_label(model, :gui_agent_chat, [:pane_label])
+
+  @spec encode_gui_agent_chat_pane_label(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_pane_label(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:focused | path], value, 255); <<value::8>> end).(Map.fetch!(model, :focused)),
+    ]
+  end
+
   @spec encode_gui_theme(map()) :: iodata()
   def encode_gui_theme(model), do: encode_gui_theme(model, :gui_theme, [])
 

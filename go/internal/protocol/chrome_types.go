@@ -591,7 +591,23 @@ type AgentChat struct {
 	// first, with the names the BEAM gives them (0x78 section 0x15). Empty when
 	// the model offers none.
 	ThinkingOptions []ThinkingOption
+	// PaneLabel says whether the conversation's pane carries the one-row window
+	// label the BEAM reserved above it, and whether it is the focused window
+	// (0x78 section 0x16). PaneLabelNone while the conversation fills the window.
+	PaneLabel AgentPaneLabel
 }
+
+// AgentPaneLabel is the conversation pane's window label state (ADR-0009).
+type AgentPaneLabel uint8
+
+const (
+	// PaneLabelNone means the conversation fills the window and has no label row.
+	PaneLabelNone AgentPaneLabel = iota
+	// PaneLabelUnfocused is a label row on a conversation that is not the focused window.
+	PaneLabelUnfocused
+	// PaneLabelFocused is a label row on the focused conversation.
+	PaneLabelFocused
+)
 
 // ThinkingOption is one thinking level a model offers and the name it is shown by.
 type ThinkingOption struct {

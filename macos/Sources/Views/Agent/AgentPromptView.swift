@@ -37,6 +37,8 @@ public struct AgentPromptView: View {
         case abort(AgentStopTarget)
         case resume(AgentStopTarget)
         case attachments
+        /// Runs a conversation command from the composer's controls (model, thinking, and the overflow menu).
+        case executeCommand(String)
         /// Accepts the completion row whose BEAM-authored id this is, as Enter does.
         case acceptCompletion(String)
     }
@@ -98,6 +100,13 @@ public struct AgentPromptView: View {
             HStack(spacing: Spacing.md) {
                 AgentPromptActionButtons(state: state, sendAction: sendAction)
                 Spacer(minLength: 0)
+                AgentChatControls(state: state, sendAction: sendAction.map { send in
+                    { (action: AgentChatControls.Action) in
+                        switch action {
+                        case .executeCommand(let name): send(.executeCommand(name))
+                        }
+                    }
+                })
                 Button {
                     sendAction?(.attachments)
                 } label: {
@@ -115,6 +124,9 @@ public struct AgentPromptView: View {
                 .help("Draft attachments")
                 .accessibilityLabel("Draft attachments")
                 .accessibilityValue("\(state.draftAttachmentCount)")
+            }
+            if !state.pendingModelChange.isEmpty {
+                AgentPendingModelChangeNote(label: state.pendingModelChange)
             }
             if let note = state.question?.queueNote, !note.isEmpty {
                 Text(note)

@@ -9,7 +9,7 @@ import ViewInspector
 @MainActor
 struct TasksDrawerPresentationTests {
     private let approvalActions: [Wire.TasksDrawer.Hint] = [
-        .init(key: "y", label: "Approve once"),
+        .init(key: "y", label: "Allow once"),
         .init(key: "a", label: "Always for this session"),
         .init(key: "t", label: "This turn"),
         .init(key: "n", label: "Deny"),
