@@ -38,7 +38,10 @@ if ! timeout 120 xvfb-run -a dbus-run-session -- bash -euo pipefail -c '
     exit 1
   fi
   xdotool windowfocus --sync "$window"
+  # Let FrontendForeground and the initial gui_focus_owner frame settle before starting IME composition, because a commit_owner transition resets the IMContext mid-composition.
+  sleep 0.5
   xdotool key --clearmodifiers i
+  sleep 0.1
   # An input method composition: U+732B arrives as one text_commit, not as keys.
   xdotool key --clearmodifiers ctrl+shift+u
   xdotool type 732b
