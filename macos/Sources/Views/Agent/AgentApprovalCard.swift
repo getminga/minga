@@ -207,6 +207,9 @@ public struct AgentApprovalCard: View {
                 }
                 Text(action.label)
                     .font(Typography.font(.body, weight: prominent ? .medium : .regular))
+                    .lineLimit(1)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(0.92)
                 if offer.keyHint == nil {
                     Text(action.key)
                         .font(Typography.font(.body, weight: .semibold, design: .monospaced))

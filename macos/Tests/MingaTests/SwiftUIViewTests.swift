@@ -2151,26 +2151,49 @@ struct AgentToolOutcomeViewTests {
         #expect(strings.contains("SPC a S t"))
     }
 
-    @Test("Approval pill buttons fit inside a 220 point narrow workspace without clipping or overlapping")
-    @MainActor func approvalPillButtonsFitNarrowWidth() throws {
-        let offer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: [
+    @Test("Approval pill buttons stay single-line at 220, 320, and 760 point workspace widths",
+          arguments: [CGFloat(220), CGFloat(320), CGFloat(760)])
+    @MainActor func approvalPillButtonsFitNarrowWidth(width: CGFloat) throws {
+        func measuredHeight(actions: [Wire.ApprovalAction]) -> CGFloat {
+            let offer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: actions)
+            let card = AgentApprovalCard(
+                name: "shell", summary: "git diff --cached",
+                toolCallId: "tool-a", sessionId: "session-a", requestId: "request-a",
+                previewKind: 2, previewLines: ["git diff --cached"],
+                offer: offer, sendAction: nil
+            )
+            .padding(.horizontal, Spacing.xl)
+            .frame(width: width, alignment: .topLeading)
+            .environment(\.themeColors, ThemeColors())
+            return NSHostingController(rootView: card).sizeThatFits(in: CGSize(width: width, height: 1000)).height
+        }
+
+        let standardHeight = measuredHeight(actions: [
             Wire.ApprovalAction(key: "y", decision: .approve, label: "Allow once"),
             Wire.ApprovalAction(key: "a", decision: .approveSession, label: "Always for this session"),
             Wire.ApprovalAction(key: "t", decision: .approveTurn, label: "This turn"),
             Wire.ApprovalAction(key: "n", decision: .reject, label: "Deny"),
         ])
-        let card = AgentApprovalCard(
-            name: "shell", summary: "git diff --cached",
-            toolCallId: "tool-a", sessionId: "session-a", requestId: "request-a",
-            previewKind: 2, previewLines: ["git diff --cached"],
-            offer: offer, sendAction: nil
-        )
-        .padding(.horizontal, Spacing.xl)
-        .frame(width: 220, alignment: .topLeading)
-        .environment(\.themeColors, ThemeColors())
-        let size = NSHostingController(rootView: card).sizeThatFits(in: CGSize(width: 220, height: 1000))
-        #expect(size.width <= 220)
-        #expect(size.height > 0)
+        let shortHeight = measuredHeight(actions: [
+            Wire.ApprovalAction(key: "y", decision: .approve, label: "Yes"),
+            Wire.ApprovalAction(key: "a", decision: .approveSession, label: "All"),
+            Wire.ApprovalAction(key: "t", decision: .approveTurn, label: "Turn"),
+            Wire.ApprovalAction(key: "n", decision: .reject, label: "No"),
+        ])
+        #expect(standardHeight > 0)
+        // At 220pt both stack vertically; at 320pt+ standard wraps into VStack while short may sit in HStack.
+        // In every width, no standard label may wrap to a second line inside its pill (which adds ~15pt per wrapped button above stacked 28pt rows).
+        if width <= 220 {
+            #expect(abs(standardHeight - shortHeight) < 1, "Approval button labels wrapped onto multiple lines at width \(width): standard=\(standardHeight) short=\(shortHeight)")
+        } else {
+            let singleLineVStackEstimate = measuredHeight(actions: [
+                Wire.ApprovalAction(key: "y", decision: .approve, label: "Allow once"),
+                Wire.ApprovalAction(key: "a", decision: .approveSession, label: "Always for session"),
+                Wire.ApprovalAction(key: "t", decision: .approveTurn, label: "This turn"),
+                Wire.ApprovalAction(key: "n", decision: .reject, label: "Deny"),
+            ])
+            #expect(abs(standardHeight - singleLineVStackEstimate) < 1, "Approval button labels wrapped at width \(width): standard=\(standardHeight) baseline=\(singleLineVStackEstimate)")
+        }
     }
 
     @Test("The composer's controls keep the model selector and leave the state mark to the modeline",
