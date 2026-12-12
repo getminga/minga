@@ -99,6 +99,7 @@ type ChromePayload struct {
 	Mini                Minibuffer
 	Complete            Completion
 	Which               WhichKey
+	WhichPanel          generated.GuiWhichKeyPanelFields
 	Picker              Picker
 	ActMenu             generated.GuiActMenuFields
 	Preview             PickerPreview

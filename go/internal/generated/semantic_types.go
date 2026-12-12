@@ -588,6 +588,19 @@ type WhichKeyEntry struct {
 	PlatformKey string
 }
 
+type WhichKeyPanelEntry struct {
+	Kind        uint8
+	Key         string
+	Codepoint   uint32
+	Modifiers   uint8
+	Label       string
+	Section     string
+	Count       string
+	CountTone   uint8
+	PlatformKey string
+	Icon        string
+}
+
 type TasksDrawerCount struct {
 	State uint8
 	Count uint16
@@ -1187,6 +1200,16 @@ type GuiCompletionFields struct {
 
 type GuiWhichKeyFields struct {
 	Visible uint8
+}
+
+type GuiWhichKeyPanelFields struct {
+	Visible   uint8
+	Path      string
+	Crumbs    []WhichKeyCrumb
+	Count     string
+	CountTone uint8
+	Hints     []WhichKeyHint
+	Entries   []WhichKeyPanelEntry
 }
 
 type GuiFocusOwnerFields struct {

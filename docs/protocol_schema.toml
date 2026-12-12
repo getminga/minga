@@ -151,7 +151,8 @@ version = "2.0.0"
 # protocol_version 107 (#5432) adds gui_agent_chat section 0x16 (pane_label): sent while the conversation's pane carries the one-row window label because another window is beside it, with whether the conversation is the focused window. Omitted when the conversation fills the window, which then has no header.
 # protocol_version 108 (#5434) appends a group heading (string16) and the matched grapheme indices of the name (match_count u8, then u16 each) to each gui_agent_chat prompt completion candidate.
 # protocol_version 109 (#5433) adds gui_agent_chat section 0x17 (model_pill: the prompt box's "Sonnet 5 · Low" label), appends more_lines(u16), send_now(u8) and attachments (u8 count of string16 labels) to each gui_agent_queue row, adds agent_queue_action 7 (send now), and adds gui_agent_transcript message kind 0x10 (a message sent now, drawn inside the reply that read it; same layout as 0x01).
-protocol_version = 109
+# protocol_version 110 (#5558) adds the len32 gui_which_key_panel opcode (0xB8) with BEAM-authored semantic icon names on each entry, alongside legacy gui_which_key (0x72) while Rust GTK migrates.
+protocol_version = 110
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1311,6 +1312,16 @@ value = 0xB7
 direction = "beam_to_frontend"
 consumers = ["swift", "rust"]
 skip = { go = "A terminal receives dropped files as a paste and never sends drop_files" }
+framing = "len32"
+
+# Schema-described which-key panel (len32), carrying BEAM-authored semantic icon names per entry
+# alongside legacy custom-framed gui_which_key (0x72) while Rust GTK migrates.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_which_key_panel"
+value = 0xB8
+direction = "beam_to_frontend"
+consumers = ["swift", "go", "rust"]
 framing = "len32"
 
 # Sub-opcodes inside gui_action (0x07).
@@ -2550,6 +2561,21 @@ fields = [
   { name = "platform_key", type = "string8" },
 ]
 
+[[structures]]
+name = "which_key_panel_entry"
+fields = [
+  { name = "kind", type = "u8" },
+  { name = "key", type = "string8" },
+  { name = "codepoint", type = "u32" },
+  { name = "modifiers", type = "u8" },
+  { name = "label", type = "string16" },
+  { name = "section", type = "string16" },
+  { name = "count", type = "string16" },
+  { name = "count_tone", type = "u8" },
+  { name = "platform_key", type = "string8" },
+  { name = "icon", type = "string8" },
+]
+
 
 [[structures]]
 name = "tasks_drawer_count"
@@ -3733,6 +3759,18 @@ opcode = "gui_which_key"
 prefix = true
 # gui_which_key is not sectioned: `visible` is the whole hidden command, and `visible` is a tag, so the Rust decoder reads a visible panel by hand (docs/GUI_PROTOCOL.md, 0x72).
 fields = [{ name = "visible", type = "u8" }]
+
+[[command_fields]]
+opcode = "gui_which_key_panel"
+fields = [{ name = "visible", type = "u8" }]
+conditional_tail = { guard = "visible == 1", fields = [
+  { name = "path", type = "string16" },
+  { name = "crumbs", type = "counted_array", count_type = "u8", element = "which_key_crumb" },
+  { name = "count", type = "string16" },
+  { name = "count_tone", type = "u8" },
+  { name = "hints", type = "counted_array", count_type = "u8", element = "which_key_hint" },
+  { name = "entries", type = "counted_array", count_type = "u16", element = "which_key_panel_entry" },
+] }
 
 [[command_fields]]
 opcode = "gui_focus_owner"

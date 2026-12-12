@@ -197,7 +197,7 @@ struct WhichKeyStateLifecycleTests {
         #expect(state.entries.isEmpty)
     }
 
-    @Test("A long section splits into columns filled top to bottom, each with its own key slot")
+    @Test("A long section splits into columns filled top to bottom")
     @MainActor func longSectionSplits() {
         let entries = (0..<5).map { Wire.WhichKeyEntry(kind: 0, key: $0 == 4 ? "SPC" : "\($0)", label: "Row \($0)", section: "Often") }
         let state = WhichKeyState(model: Wire.WhichKey(visible: true, path: "SPC", entries: entries))
@@ -205,19 +205,21 @@ struct WhichKeyStateLifecycleTests {
 
         #expect(columns.map { $0.entries.map(\.key) } == [["0", "1", "2"], ["3", "SPC"]])
         #expect(columns.map(\.title) == ["Often", ""])
-        #expect(columns[1].keyWidth > columns[0].keyWidth)
     }
 
-    @Test("The key slot fits the widest key at the display's pixel precision before adding the gap")
-    @MainActor func keySlotsFollowDisplayScale() {
-        let entries = ["a", "ab", "SPC"].map { Wire.WhichKeyEntry(kind: 0, key: $0, label: "Command") }
-        let state = WhichKeyState(model: Wire.WhichKey(visible: true, path: "SPC", entries: entries))
+    @Test("Small unnamed submenus distribute evenly across columns inside the full-width tray")
+    @MainActor func smallSubmenusDistributeEvenly() {
+        let five = (1...5).map { Wire.WhichKeyEntry(kind: 0, key: "\($0)", label: "Action \($0)") }
+        let fiveCols = WhichKeyLayout.columns([WhichKeySection(id: 0, title: "", entries: five)], maxRows: 12, columnCount: 4, displayScale: 2)
+        #expect(fiveCols.map(\.entries.count) == [2, 1, 1, 1])
 
-        let standard = WhichKeyLayout.columns(state.sections, maxRows: 1, displayScale: 1)
-        let retina = WhichKeyLayout.columns(state.sections, maxRows: 1, displayScale: 2)
+        let three = (1...3).map { Wire.WhichKeyEntry(kind: 0, key: "\($0)", label: "Quit \($0)") }
+        let threeCols = WhichKeyLayout.columns([WhichKeySection(id: 0, title: "", entries: three)], maxRows: 12, columnCount: 4, displayScale: 2)
+        #expect(threeCols.map(\.entries.count) == [1, 1, 1])
 
-        #expect(standard.map(\.keyWidth) == [15, 22, 29])
-        #expect(retina.map(\.keyWidth) == [15, 22, 28.5])
+        let two = (1...2).map { Wire.WhichKeyEntry(kind: 0, key: "\($0)", label: "Queue \($0)") }
+        let twoCols = WhichKeyLayout.columns([WhichKeySection(id: 0, title: "", entries: two)], maxRows: 12, columnCount: 4, displayScale: 2)
+        #expect(twoCols.map(\.entries.count) == [1, 1])
     }
 }
 

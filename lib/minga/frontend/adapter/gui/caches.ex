@@ -11,6 +11,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
   @type t :: %__MODULE__{
           last_theme_fp: integer() | nil,
           last_which_key_fp: integer() | nil,
+          last_which_key_panel_fp: integer() | nil,
           last_focus_owner_fp: integer() | nil,
           last_act_menu: Minga.RenderModel.UI.ActMenu.t() | nil,
           last_notifications_fp: integer() | nil,
@@ -70,6 +71,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
 
   defstruct last_theme_fp: nil,
             last_which_key_fp: nil,
+            last_which_key_panel_fp: nil,
             last_focus_owner_fp: nil,
             last_act_menu: nil,
             last_notifications_fp: nil,

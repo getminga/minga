@@ -755,6 +755,25 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_which_key_panel_entry(map()) :: iodata()
+  def encode_which_key_panel_entry(model), do: encode_which_key_panel_entry(model, :which_key_panel_entry, [])
+
+  @spec encode_which_key_panel_entry(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_which_key_panel_entry(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:kind | path], value, 255); <<value::8>> end).(Map.fetch!(model, :kind)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :key)),
+      (fn value -> validate_uint!(command, [:codepoint | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :codepoint)),
+      (fn value -> validate_uint!(command, [:modifiers | path], value, 255); <<value::8>> end).(Map.fetch!(model, :modifiers)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:section | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :section)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:count | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :count)),
+      (fn value -> validate_uint!(command, [:count_tone | path], value, 255); <<value::8>> end).(Map.fetch!(model, :count_tone)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:platform_key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :platform_key)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:icon | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :icon)),
+    ]
+  end
+
   @spec encode_tasks_drawer_count(map()) :: iodata()
   def encode_tasks_drawer_count(model), do: encode_tasks_drawer_count(model, :tasks_drawer_count, [])
 
@@ -2129,6 +2148,28 @@ defmodule Minga.Protocol.Encode do
   defp encode_gui_which_key(model, command, path) do
     [
       (fn value -> validate_uint!(command, [:visible | path], value, 255); <<value::8>> end).(Map.fetch!(model, :visible)),
+    ]
+  end
+
+  @spec encode_gui_which_key_panel(map()) :: iodata()
+  def encode_gui_which_key_panel(model), do: encode_gui_which_key_panel(model, :gui_which_key_panel, [])
+
+  @spec encode_gui_which_key_panel(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_which_key_panel(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:visible | path], value, 255); <<value::8>> end).(Map.fetch!(model, :visible)),
+      if Map.fetch!(model, :visible) == 1 do
+        [
+          (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:path | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :path)),
+          (fn items -> count = Enum.count(items); validate_uint!(command, [:crumbs | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_which_key_crumb(value, command, [index | [:crumbs | path]]) end)] end).(Map.fetch!(model, :crumbs)),
+          (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:count | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :count)),
+          (fn value -> validate_uint!(command, [:count_tone | path], value, 255); <<value::8>> end).(Map.fetch!(model, :count_tone)),
+          (fn items -> count = Enum.count(items); validate_uint!(command, [:hints | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_which_key_hint(value, command, [index | [:hints | path]]) end)] end).(Map.fetch!(model, :hints)),
+          (fn items -> count = Enum.count(items); validate_uint!(command, [:entries | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_which_key_panel_entry(value, command, [index | [:entries | path]]) end)] end).(Map.fetch!(model, :entries)),
+        ]
+      else
+        []
+      end
     ]
   end
 

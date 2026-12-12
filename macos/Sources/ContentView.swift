@@ -1277,12 +1277,11 @@ public struct ContentView<EditorSurface: View>: View {
             )
         }
 
-        // Which-key sits above the modeline, md from the window edges (anatomy.md), never over it. It paints above
-        // the picker: the mode pill opens a picker's own keys over it.
+        // Which-key docks edge-to-edge flush above the modeline with a 16 pt internal content inset matching StatusBarView.sideInset,
+        // never over the modeline. It paints above the picker: the mode pill opens a picker's own keys over it.
         WhichKeyOverlay(state: input.whichKeyState, sendAction: translatedAction(FrontendActionComposition.outbound))
-            .padding(.horizontal, Spacing.md)
             .padding(.top, Spacing.md)
-            .padding(.bottom, StatusBarView.height + Spacing.md)
+            .padding(.bottom, StatusBarView.height)
 
         if input.floatPopupState.content != nil {
             let geo = editorGeometry()

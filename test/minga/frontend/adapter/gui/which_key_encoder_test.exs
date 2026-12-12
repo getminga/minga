@@ -26,7 +26,8 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyEncoderTest do
           kind: :command,
           section: "Tasks",
           count: %{text: "", tone: :muted},
-          platform_key: "⌘."
+          platform_key: "⌘.",
+          icon: "stop"
         },
         %{
           key: "q",
@@ -36,7 +37,8 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyEncoderTest do
           kind: :group,
           section: "",
           count: %{text: "· 2 errors", tone: :error},
-          platform_key: ""
+          platform_key: "",
+          icon: "queue"
         }
       ]
     }

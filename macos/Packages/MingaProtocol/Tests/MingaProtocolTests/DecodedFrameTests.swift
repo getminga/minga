@@ -32,7 +32,7 @@ struct DecodedFrameTests {
 
     @Test("unknown size-framed commands fail closed")
     func unknownSizedCommand() {
-        let packet = Data([0xB8, 0, 2, 0xAA, 0xBB])
+        let packet = Data([0xFE, 0, 2, 0xAA, 0xBB])
         #expect(throws: ProtocolDecodeError.self) {
             _ = try decodeFrame(from: packet)
         }

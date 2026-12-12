@@ -552,6 +552,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiCompletion: return try decodeGUICompletionCommand(data: data, offset: offset, rest: rest)
     case .guiCompletionSelection: return try decodeGUICompletionSelectionCommand(data: data, rest: rest)
     case .guiWhichKey: return try decodeGUIWhichKeyCommand(data: data, offset: offset, rest: rest)
+    case .guiWhichKeyPanel: return try decodeGUIWhichKeyPanelCommand(data: data, rest: rest)
     case .guiStatusBar: return try decodeGUIStatusBarCommand(data: data, offset: offset, rest: rest)
     case .guiPicker: return try decodeGUIPickerCommand(data: data, offset: offset, rest: rest)
     case .guiPickerSelection: return try decodeGUIPickerSelectionCommand(data: data, rest: rest)

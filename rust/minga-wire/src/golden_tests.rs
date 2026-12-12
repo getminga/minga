@@ -55,6 +55,7 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiMenuBar(m) => Some(m.golden()),
         Command::GuiFileLocationAction(m) => Some(m.golden()),
         Command::GuiDropResult(m) => Some(m.golden()),
+        Command::GuiWhichKeyPanel(m) => Some(golden::golden_gui_which_key_panel(m)),
         Command::GuiWindowContent(message) => Some(message.golden_value()),
         Command::GuiWindowViewportDelta(message) => Some(message.golden_value()),
         Command::GuiWindowRowsDelta(message) => Some(message.golden_value()),

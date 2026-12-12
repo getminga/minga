@@ -42,17 +42,25 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
              WhichKeyBuilder.build(%WhichKeyState{show: true, node: nil})
   end
 
-  test "SPC lists Groups and Often in the declared order, the rest under More" do
+  test "SPC lists balanced 5-6 row group sections and Often in the declared order with no overflow More section" do
     model = WhichKeyBuilder.build(shown([]))
 
-    assert [{"Groups", groups}, {"Often", often}, {"More", more} | []] = sections(model)
+    assert [
+             {"Core", core},
+             {"Workspace", workspace},
+             {"Often", often},
+             {"Pinned & App", pinned_app}
+           ] = sections(model)
+
     bound = model.entries |> MapSet.new(& &1.key)
 
     # The git extension owns SPC g, so the default trie may not bind it; declared keys that are unbound are skipped.
-    assert groups == Enum.filter(~w(a s c g f b w o h t q), &MapSet.member?(bound, &1))
-    assert often == ["SPC", ",", "/", ":"]
+    assert core == Enum.filter(~w(a s c g f p), &MapSet.member?(bound, &1))
+    assert workspace == Enum.filter(~w(b w o t m), &MapSet.member?(bound, &1))
+    assert often == ["SPC", ",", "/", ":", ";"]
+    assert pinned_app == Enum.filter(~w(1 2 3 4 h q), &MapSet.member?(bound, &1))
     # Every bound root key is listed exactly once.
-    assert Enum.sort(groups ++ often ++ more) ==
+    assert Enum.sort(core ++ workspace ++ often ++ pinned_app) ==
              Defaults.leader_trie()
              |> Bindings.children()
              |> Enum.map(&Bindings.format_key(elem(&1, 0)))
@@ -61,6 +69,13 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
     assert model.path == "SPC"
     assert model.breadcrumb == [%{key: "SPC", label: "Leader", path: "SPC"}]
     assert model.hints == [%{key: "⌫", label: "back"}, %{key: "esc", label: "close"}]
+
+    # Groups and primary actions carry BEAM-authored semantic icon names.
+    assert %{icon: "agent"} = Enum.find(model.entries, &(&1.key == "a"))
+    assert %{icon: "search"} = Enum.find(model.entries, &(&1.key == "s"))
+    assert %{icon: "code"} = Enum.find(model.entries, &(&1.key == "c"))
+    assert %{icon: "file"} = Enum.find(model.entries, &(&1.key == "SPC"))
+    assert %{icon: "terminal"} = Enum.find(model.entries, &(&1.key == ":"))
   end
 
   test "SPC a reads Agents, Agent, Changes, More, with a breadcrumb back to SPC" do
@@ -76,9 +91,10 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
              %{key: "a", label: "Agent", path: "SPC a"}
            ]
 
-    assert %{label: "Queue ›", kind: :group} = Enum.find(model.entries, &(&1.key == "q"))
+    assert %{label: "Queue ›", kind: :group, icon: "queue"} =
+             Enum.find(model.entries, &(&1.key == "q"))
 
-    assert %{label: "Stop", kind: :command, codepoint: ?s, modifiers: 0} =
+    assert %{label: "Stop", kind: :command, codepoint: ?s, modifiers: 0, icon: "stop"} =
              Enum.find(model.entries, &(&1.key == "s"))
   end
 

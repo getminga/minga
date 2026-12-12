@@ -236,21 +236,22 @@ Labels use `body`; menu keys and direct keys use semibold, small monospaced text
 
 ## Which-key panel
 
-One panel anchored above the modeline.
+One full-width edge-to-edge docked tray anchored flush above the modeline.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Corner | `Radius.lg` | 8 pt | rounded border |
-| Margin from the window edges | `md` | 8 pt | 0 columns, full width |
-| Inset | `lg` horizontal, `md` vertical | 12 pt, 8 pt | 1 column, 0 rows |
-| Breadcrumb | row pitch | 24 pt header row | in the top border |
-| Column gap | `panel` | 24 pt | 3 columns |
-| Group name to first entry | `xs` | 4 pt | 0 rows |
-| Entry pitch | row pitch | 24 pt | 1 row |
-| Key to label | `md` | 8 pt, in a fixed key column | 1 column, in a fixed key column |
-| Label to ⌘ equivalent or count | `md` | 8 pt | 1 column |
+| Corner | `Radius.lg` top, square bottom | 8 pt top corners, 0 pt bottom corners | rounded border |
+| Margin from the window edges | `0` horizontal and above modeline | 0 pt sides, 0 pt above modeline (flush) | 0 columns, full width |
+| Inset | `xl` horizontal, `lg` top, `xl` bottom | 16 pt internal horizontal (matching `StatusBarView.sideInset`), 12 pt top, 16 pt bottom | `lg` (1 column), 0 rows |
+| Header band | frame metric | 40 pt tinted header band (surface bar on dark, translucent editor background on light, 1 pt bottom divider) with 24 pt capsule breadcrumb and action pills | in the top border (`⌫ back`, `esc close` in the bottom border) |
+| Column gap | `panel` | 24 pt with centered 1 pt vertical column divider | 3 columns |
+| Group name to first entry | `sm` | 6 pt | 0 rows |
+| Entry pitch | frame metric | 26 pt minimum full-row soft pill height (`Radius.lg` 8 pt corners, 10 pt horizontal padding) with 6 pt (`sm`) spacing between row pills (32 pt pitch) | 1 row |
+| Entry key | `small` monospaced | Trailing bold monospaced key in `focus` on the right edge of the row pill (no nested keycap box) | plain key in `focus` |
+| Icon to label | `md` | 12 pt (`body` regular centered in 18 pt box) icon to label, 8 pt gap (omit icon slot when a panel has no icons) | 1 column, in a fixed key column |
+| Label to ⌘ equivalent, count, or key | `md` minimum | 8 pt minimum, right-aligned inside the row pill | 1 column |
 
-Keys use `Typography.monospacedSmall` in the accent colour. Leaves use `body`; groups use `body` in the group role with a trailing `›`. Group names and counts use `caption` in the secondary colour. On macOS, ⌘ equivalents use bold monospaced `body` in the panel foreground so the symbols stay legible on 1× displays. Each column is as wide as its longest entry, and the panel is as tall as its longest group plus the breadcrumb. The panel's own keys (`⌫ back`, `esc close`) sit at the trailing end of the breadcrumb row on macOS and in the bottom border in the TUI. A group taller than the window allows continues in a further column, filled top to bottom; in the TUI, columns that do not fit side by side wrap onto a second band under their own group names, and labels truncate with `…` only when even that does not fit.
+On macOS, every entry row is a single full-row soft pill button (`26 pt` tall, `Radius.lg` 8 pt corners, `10 pt` inner horizontal padding, subtle resting fill and 1 pt hairline border, `focus`-tinted hover fill). Semantic icons on macOS are 12 pt SF Symbols (`body` regular centered in an 18 pt wide slot) authored by the BEAM, tinted in the `needs_you`, `group`, or `text_muted` role. Leaves use `emphasis` (13 pt) on macOS (`body` in the TUI); groups keep their name in primary foreground with a `9 pt` semibold `chevron.right` SF Symbol tinted in the `group` role on macOS (`group` colour role and `›` on the TUI). Group names use `small` (11 pt) semibold uppercase tracked (`0.6`) in the secondary colour; live counts use `body` (12 pt) on macOS (`caption` in the TUI) with a 6 pt haloed `needs_you` status dot beside needs-you counts (without a duplicate `·`); `⌘` shortcut badges use `small` (11 pt) plain muted monospaced text inside the row pill; and entry keys use `small` (11 pt) semibold monospaced in `focus` right-aligned at the trailing edge of the row pill (`small` leading key in the TUI). On macOS, columns divide the full-width tray into a balanced 3-to-4-column grid with subtle 1 pt vertical dividers centered in the 24 pt column gaps, distributing smaller submenus evenly across columns. The panel's own keys (`⌫ back`, `esc close`) and breadcrumb chips sit as 24 pt capsule pills in the 40 pt header band on macOS and in the borders in the TUI. In the TUI, each column is as wide as its longest entry, and columns that do not fit side by side wrap onto a second band under their own group names, truncating labels with `…` only when even that does not fit.
 
 ## Modeline segments
 

@@ -15,10 +15,11 @@ defmodule MingaEditor.RenderModel.UI.LeaderMenuBuilderTest do
     assert Enum.find_index(paths, &(&1 == "a")) < Enum.find_index(paths, &(&1 == "a a"))
     assert Enum.find_index(paths, &(&1 == "a q")) < Enum.find_index(paths, &(&1 == "a q q"))
 
-    # The top level follows the which-key sections: Groups first, then Often.
+    # The top level follows the which-key sections: Core, Workspace, Often, then Pinned & App.
     top = for %{path: path} <- items, not String.contains?(path, " "), do: path
     assert hd(top) == "a"
-    assert Enum.find_index(top, &(&1 == "SPC")) > Enum.find_index(top, &(&1 == "q"))
+    assert Enum.find_index(top, &(&1 == "SPC")) > Enum.find_index(top, &(&1 == "t"))
+    assert Enum.find_index(top, &(&1 == "q")) > Enum.find_index(top, &(&1 == "SPC"))
     assert Enum.find_index(top, &(&1 == ":")) > Enum.find_index(top, &(&1 == "SPC"))
   end
 

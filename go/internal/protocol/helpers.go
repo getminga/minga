@@ -111,6 +111,8 @@ func opcodeName(opcode byte) string {
 		return "status"
 	case generated.OPGuiWhichKey:
 		return "which-key"
+	case generated.OPGuiWhichKeyPanel:
+		return "which-key panel"
 	case generated.OPGuiExtensionPanel:
 		return "extension"
 	case generated.OPGuiNotifications:

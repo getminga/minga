@@ -18,6 +18,7 @@ defmodule Minga.Integration.GUIProtocolTest do
   alias Minga.Frontend.Adapter.GUI.PickerEncoder
   alias Minga.Frontend.Adapter.GUI.ThemeEncoder
   alias Minga.Frontend.Adapter.GUI.WhichKeyEncoder
+  alias Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias Minga.Protocol.Opcodes
@@ -1235,10 +1236,14 @@ defmodule Minga.Integration.GUIProtocolTest do
       {which_key_cmd, _caches} =
         WhichKeyEncoder.encode(%Minga.RenderModel.UI.WhichKey{visible: false}, Caches.new())
 
+      {which_key_panel_cmd, _caches} =
+        WhichKeyPanelEncoder.encode(%Minga.RenderModel.UI.WhichKey{visible: false}, Caches.new())
+
       cases = [
         {"gui_agent_chat", encode_gui_agent_chat(%{visible: false})},
         {"gui_completion", CompletionEncoder.encode_command(%Completion{})},
         {"gui_which_key", which_key_cmd},
+        {"gui_which_key", which_key_panel_cmd},
         {"gui_picker", <<Opcodes.gui_picker(), 0::8>>},
         {"gui_output_drawer", output_cmd}
       ]
@@ -1548,7 +1553,7 @@ defmodule Minga.Integration.GUIProtocolTest do
   end
 
   describe "gui_which_key visible" do
-    test "round-trips the panel: path, breadcrumb, count and tone, hints and entries", %{
+    test "round-trips legacy 0x72 and icon-bearing gui_which_key_panel 0xB8", %{
       harness: harness
     } do
       model = %Minga.RenderModel.UI.WhichKey{
@@ -1569,7 +1574,8 @@ defmodule Minga.Integration.GUIProtocolTest do
             kind: :command,
             section: "Tasks",
             count: %{text: "", tone: :muted},
-            platform_key: "⌘."
+            platform_key: "⌘.",
+            icon: "stop"
           },
           %{
             key: "q",
@@ -1579,12 +1585,47 @@ defmodule Minga.Integration.GUIProtocolTest do
             kind: :group,
             section: "Conversation",
             count: %{text: "· 2 errors", tone: :error},
-            platform_key: ""
+            platform_key: "",
+            icon: "queue"
           }
         ]
       }
 
-      {cmd, _caches} = WhichKeyEncoder.encode(model, Caches.new())
+      {legacy_cmd, _caches} = WhichKeyEncoder.encode(model, Caches.new())
+      legacy_decoded = round_trip(harness, legacy_cmd, "gui_which_key")
+
+      assert legacy_decoded["type"] == "gui_which_key"
+      assert legacy_decoded["visible"] == true
+      assert legacy_decoded["path"] == "SPC a"
+
+      assert legacy_decoded["entries"] == [
+               %{
+                 "kind" => 0,
+                 "key" => "s",
+                 "codepoint" => ?s,
+                 "modifiers" => 0,
+                 "label" => "Stop",
+                 "section" => "Tasks",
+                 "count" => "",
+                 "count_tone" => 0,
+                 "platform_key" => "⌘.",
+                 "icon" => ""
+               },
+               %{
+                 "kind" => 1,
+                 "key" => "q",
+                 "codepoint" => ?q,
+                 "modifiers" => 0,
+                 "label" => "Queue ›",
+                 "section" => "Conversation",
+                 "count" => "· 2 errors",
+                 "count_tone" => 2,
+                 "platform_key" => "",
+                 "icon" => ""
+               }
+             ]
+
+      {cmd, _caches} = WhichKeyPanelEncoder.encode(model, Caches.new())
       decoded = round_trip(harness, cmd, "gui_which_key")
 
       assert decoded["type"] == "gui_which_key"
@@ -1613,7 +1654,8 @@ defmodule Minga.Integration.GUIProtocolTest do
                  "section" => "Tasks",
                  "count" => "",
                  "count_tone" => 0,
-                 "platform_key" => "⌘."
+                 "platform_key" => "⌘.",
+                 "icon" => "stop"
                },
                %{
                  "kind" => 1,
@@ -1624,7 +1666,8 @@ defmodule Minga.Integration.GUIProtocolTest do
                  "section" => "Conversation",
                  "count" => "· 2 errors",
                  "count_tone" => 2,
-                 "platform_key" => ""
+                 "platform_key" => "",
+                 "icon" => "queue"
                }
              ]
     end

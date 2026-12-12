@@ -14,6 +14,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Popups do
   alias Minga.Frontend.Adapter.GUI.MinibufferEncoder
   alias Minga.Frontend.Adapter.GUI.SignatureHelpEncoder
   alias Minga.Frontend.Adapter.GUI.WhichKeyEncoder
+  alias Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder
   alias Minga.RenderModel.UI.FloatPopup
   alias Minga.RenderModel.UI.HoverPopup
   alias Minga.RenderModel.UI.HoverPopup.Line
@@ -31,6 +32,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Popups do
   @spec fixtures() :: [Messages.fixture()]
   def fixtures do
     which_key_fixtures() ++
+      which_key_panel_fixtures() ++
       minibuffer_fixtures() ++
       hover_popup_fixtures() ++
       signature_help_fixtures() ++
@@ -58,7 +60,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Popups do
         kind: kind,
         section: section,
         count: count,
-        platform_key: ""
+        platform_key: "",
+        icon: ""
       }
     end
 
@@ -165,6 +168,102 @@ defmodule Minga.Test.ProtocolGolden.Messages.Popups do
           end
         )
     )
+  end
+
+  # ── gui_which_key_panel ───────────────────────────────────────────────────
+
+  defp which_key_panel_fixtures do
+    alias Minga.Test.ProtocolGolden.Schema
+
+    typical = %WhichKey{
+      visible: true,
+      path: "SPC a",
+      breadcrumb: [
+        %{key: "SPC", label: "", path: "SPC"},
+        %{key: "a", label: "Minga", path: "SPC a"}
+      ],
+      count: %{text: "· 1 needs you", tone: :needs_you},
+      hints: [%{key: "⌫", label: "back"}, %{key: "esc", label: "close"}],
+      entries: [
+        %{
+          key: "s",
+          codepoint: ?s,
+          modifiers: 0,
+          label: "Session ›",
+          kind: :group,
+          section: "Agents",
+          count: %{text: "· 3", tone: :muted},
+          platform_key: "",
+          icon: "agent"
+        },
+        %{
+          key: "n",
+          codepoint: ?n,
+          modifiers: 0x02,
+          label: "New agent",
+          kind: :command,
+          section: "Agents",
+          count: %{text: "", tone: :muted},
+          platform_key: "⌘N",
+          icon: "spark"
+        },
+        %{
+          key: "f",
+          codepoint: ?f,
+          modifiers: 0,
+          label: "Failed runs",
+          kind: :command,
+          section: "",
+          count: %{text: "· 2 failed", tone: :error},
+          platform_key: "",
+          icon: ""
+        }
+      ]
+    }
+
+    {hidden, _caches} = WhichKeyPanelEncoder.encode(%WhichKey{visible: false}, Caches.new())
+    {shown, _caches} = WhichKeyPanelEncoder.encode(typical, Caches.new())
+
+    [
+      Messages.inbound(
+        "gui_which_key_panel",
+        "hidden",
+        hidden,
+        Schema.command_fields("gui_which_key_panel", %{visible: 0})
+      ),
+      Messages.inbound(
+        "gui_which_key_panel",
+        "typical",
+        shown,
+        Schema.command_fields("gui_which_key_panel", %{
+          visible: 1,
+          path: typical.path,
+          crumbs:
+            for(
+              c <- typical.breadcrumb,
+              do: %{key: c.key, label: c.label, path: c.path}
+            ),
+          count: typical.count.text,
+          count_tone: Map.fetch!(@tones, typical.count.tone),
+          hints: for(h <- typical.hints, do: %{key: h.key, label: h.label}),
+          entries:
+            for e <- typical.entries do
+              %{
+                kind: if(e.kind == :group, do: 1, else: 0),
+                key: e.key,
+                codepoint: e.codepoint,
+                modifiers: e.modifiers,
+                label: e.label,
+                section: e.section,
+                count: e.count.text,
+                count_tone: Map.fetch!(@tones, e.count.tone),
+                platform_key: e.platform_key,
+                icon: e.icon
+              }
+            end
+        })
+      )
+    ]
   end
 
   # ── gui_minibuffer ────────────────────────────────────────────────────────
