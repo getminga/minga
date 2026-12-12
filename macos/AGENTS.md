@@ -185,6 +185,8 @@ The [local Storyboard check](../docs/design/storyboard.md#run-storyboard-on-a-ma
 
 Tag each part a surface's anatomy names, with the anatomy's words (`whichKey.entryKey`, `modeline.segment`), on the view whose frame is the part. In the app the modifier changes nothing; it records only while `AnatomyPartRecorder.shared` is set. A new chrome surface is not done until its parts are tagged.
 
+When designing or polishing a surface, follow [docs/design/style_guide.md](../docs/design/style_guide.md) alongside `docs/design/anatomy.md`. Never branch visual contrast on `@Environment(\.colorScheme)` because Storyboard renders light themes such as Catppuccin Latte while the host Mac may be in Dark Mode; compute luminance from the active `ThemeColors` surface slot instead. Before opening any UI PR, render the target board to a gitignored PNG with `python3 design/tools/storyboard/review.py board <board>` and inspect the rendered AstroDark, Catppuccin Frappé, and Catppuccin Latte Storyboard PNGs yourself (`audit.py` proves layout bounds, not visual proportion or craft).
+
 ## Adding New Features
 
 ### New GUI chrome element (e.g., a new panel or overlay)

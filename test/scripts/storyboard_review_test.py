@@ -117,5 +117,55 @@ class ReviewRecordTest(unittest.TestCase):
             review.validate(too_many)
 
 
+class BoardRenderTest(unittest.TestCase):
+    def test_resolves_board_by_stem_filename_or_relative_path_and_rejects_outside(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boards = Path(tmp) / "design" / "boards"
+            boards.mkdir(parents=True)
+            target = boards / "Chrome_Chat.dc.html"
+            target.write_text("<html></html>")
+            outside = Path(tmp) / "other.dc.html"
+            outside.write_text("<html></html>")
+            with patch.object(review.renders, "BOARDS", boards), patch.object(review, "ROOT", Path(tmp)):
+                self.assertEqual(target.resolve(), review.resolve_board("Chrome_Chat"))
+                self.assertEqual(target.resolve(), review.resolve_board("Chrome_Chat.dc.html"))
+                self.assertEqual(target.resolve(), review.resolve_board("design/boards/Chrome_Chat.dc.html"))
+                with self.assertRaisesRegex(review.Failure, "outside design/boards"):
+                    review.resolve_board(str(outside))
+                with self.assertRaisesRegex(review.Failure, "not found"):
+                    review.resolve_board("Missing_Board")
+
+    def test_infers_board_dimensions_and_renders_png_to_out_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boards = Path(tmp) / "design" / "boards"
+            boards.mkdir(parents=True)
+            v4 = boards / "V41WhichKey.dc.html"
+            v4.write_text(
+                "<script type='text/x-dc' data-props='{\"$preview\":{\"width\":1440,\"height\":900}}'></script>"
+            )
+            states = boards / "Chrome_Chat_States.dc.html"
+            states.write_text(
+                '<body style="margin:0;padding:24px;width:1518px"><div style="height:200px"></div></body>'
+            )
+            self.assertEqual((1460, 920), review.board_dimensions(v4))
+            self.assertEqual((1566, 1600), review.board_dimensions(states))
+            out = Path(tmp) / "_build" / "boards"
+            calls = []
+
+            def fake_screenshot(src, dst, w, h):
+                calls.append((src.name, dst.name, w, h))
+                dst.write_bytes(b"png")
+
+            with patch.object(review.renders, "BOARDS", boards), patch.object(review, "ROOT", Path(tmp)), patch.object(
+                review, "screenshot", side_effect=fake_screenshot
+            ):
+                self.assertEqual(0, review.main(["board", "V41WhichKey", "Chrome_Chat_States.dc.html", "--out", str(out)]))
+                self.assertEqual(0, review.main(["board", "V41WhichKey", "--width", "1200", "--height", "800", "--out", str(out)]))
+            self.assertTrue((out / "V41WhichKey.png").is_file())
+            self.assertTrue((out / "Chrome_Chat_States.png").is_file())
+            self.assertIn(("Chrome_Chat_States.dc.html", "Chrome_Chat_States.png", 1566, 1600), calls)
+            self.assertIn(("V41WhichKey.dc.html", "V41WhichKey.png", 1200, 800), calls)
+
+
 if __name__ == "__main__":
     unittest.main()

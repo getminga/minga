@@ -1,0 +1,51 @@
+# Design style guide
+
+How Minga sizes text, spaces elements, groups containers, and scales interactive controls across every new feature or branded surface. Where [`anatomy.md`](anatomy.md) locks down exact measurements of shipped surfaces and [`principles.md`](principles.md) states product rules, this guide defines the visual grammar you apply when designing or polishing something new so every screen feels like one cohesive application.
+
+## 1. Typography and reading hierarchy
+
+Chrome typography draws from `Typography.Step` in `ChromeTokens.swift` on macOS and collapses to bold, normal, and faint weight roles in the TUI. Hierarchy comes from clear step separation, weight, and colour role contrast rather than arbitrary intermediate sizes or oversized widgets.
+
+- **Reserve `title` (`14 pt`) for primary reading prose.** Use `title` with generous `21 pt` line height for multi-sentence agent messages, explanations, and reading-first cards so long responses scan comfortably.
+- **Use `emphasis` (`13 pt`, ~19 pt leading) for primary interactive copy.** Menu rows, file names, queue items, dialog summaries, and active headers live at `emphasis` so scannable items stay distinct from prose below them.
+- **Use `body` (`12 pt`) for secondary controls and chrome.** Pill labels, counters, attachment names, model pickers, key badges, and modeline items belong at `body` so interactive chrome stays lighter than the content it serves.
+- **Keep readable chrome labels at `small` (`11 pt`) or larger.** Section headings (tracked uppercase at `11 pt` semibold), composer key hints, timestamps, and quiet inline hints sit at `small`. Avoid shrinking legible chrome text down to `10 pt`; reserve `caption` (`10 pt`) strictly for micro-badges and compact geometric indicators where a `1` or glyph needs tight framing.
+- **Pair monospace cleanly.** Put key bindings, ordinals, coordinates, and code snippets in monospaced type one step tighter (`Typography.monospacedSmall` at `11 pt` or `body` `12 pt`) inside or beside `13 pt` proportional labels so aligned key columns never bloat a row.
+
+## 2. Spacing rhythm and alignment
+
+Every point gap expresses a relationship between elements (`Spacing` in `ChromeTokens.swift`, mapped to terminal cells by `floor(points / 8)` horizontally and `floor(points / 18)` vertically). Related things sit closer together than separate groups.
+
+- **Couple tightly at `xs` (`4 pt`) and `sm` (`6 pt`).** Pair a key with its hint word at `xs` (`4 pt`), an icon with its label at `sm` (`6 pt`), and stacked sibling cards within one group at `sm` (`6 pt`). Never stretch `8 pt` or `12 pt` between a glyph and the label it names.
+- **Cushion cards and writing areas generously (`12` to `14 pt`).** Card interiors use `lg` (`12 pt`) vertical or horizontal breathing room, and multi-line input capsules (such as the composer writing area) use `14 pt` vertical padding above their control bar so typed text never brushes against action buttons.
+- **Lock onto the `xl` (`16 pt`) horizontal pane rail.** Align the left and right edges of pane chrome (modeline edge inset, docked tray internal padding, transcript turns, queue cards, outbox strips, and composers) onto one shared `16 pt` vertical rail inside a pane. When every stacked element shares that leading and trailing edge, splitting a workspace never looks fragmented.
+- **Separate independent groups at `xl` (`16 pt`) to `section` (`28–32 pt`).** Use `xl` (`16 pt`) between inline hint groups, `panel` (`24 pt`) between multi-column grid sections (reinforced by a quiet hairline vertical divider), and `28 pt` between distinct conversation exchanges while keeping turns within one exchange tighter (`8–12 pt`).
+
+## 3. Surface hierarchy and container grammar
+
+Visual weight tells the user whether something is workspace framing, committed history, an unsent draft, or a temporary overlay before they read a single word.
+
+- **Committed history stays open and led by a stripe.** Past turns and completed blocks use a subtle surface fill paired with a `3 pt` coloured leading edge (in `you` or `minga`), never heavy full-perimeter borders around every bubble.
+- **Unsent drafts use dashed borders so they never read as sent history.** Pending queue drafts, queued strips, and unsubmitted containers sit on `surface` (`editorBg`) inside a `1 pt` dashed border (`dash: [4, 3]`, `border` at ~55% opacity) with `clock` semantics. When a pending collection is unfocused and nothing requires immediate triage, collapse it into one dashed capsule strip with a `5 pt` bottom-rounded stepped peek edge underneath (`OutboxPeekBorder`) whenever multiple drafts wait, and expand on click. Only the actively focused or selected item in an expanded list promotes to a `1 pt` solid `accent` border on a soft ~10% `accent` tint.
+- **Bottom overlays dock flush edge-to-edge above the modeline.** Transient bottom trays such as Which-Key span the full available width (`0 pt` outer margin) cleanly above the modeline with rounded top corners (`Radius.lg` `8 pt`), a `40 pt` tonal header band closed by a `1 pt` hairline rule, and `16 pt` (`Spacing.xl`) internal horizontal insets. Never float a bottom tray with partial side margins over scrolling code where cut-off gutter line numbers can peek around the outer gaps.
+- **Separate writing zones from control toolbars inside input capsules.** Inside an input capsule (`Radius.xl` `12 pt`), separate the editable text aperture from the control strip below it with a full-width `1 pt` hairline rule and a light bottom wash (~3% foreground over surface, applied only below the Metal aperture so text rendering stays transparent). Do not put action buttons floating inside raw padding with no boundary against wrapped text.
+- **Adjacent split panes share one calm header rail.** When two panes sit side by side, place them under one continuous `32 pt` recessed rail where only the active pane lifts into the `surface` (`editorBg`) colour with rounded `8 pt` top corners and an open bottom seam (ADR-0009), keeping the single-pane resting screen completely headerless.
+
+## 4. Controls, shapes, and optical alignment
+
+Buttons and badges must feel proportional to the text around them and speak one geometric language across the whole window.
+
+- **Proportion controls to neighbouring chrome, never in isolation.** Compare every button height against nearby text, hints, and the modeline. Compact toolbar and card actions fit cleanly at `24 pt` (`24x24 pt` circles or `24 pt` tall capsules), primary send/stop actions at `26 pt` circles, and breadcrumb or action pills inside a `40 pt` tray header at `24 pt`. Avoid `28–30 pt` heavily bordered boxes hovering right next to `11 pt` hint rows or a `32 pt` modeline.
+- **Keep one shape language per surface.** Do not mix uneven variable-width rounded rectangles (where `SPC` stretches wide while `a` stays square) with circular pills or oval bubbles in the same view. Prefer clean full-row soft pills (`8 pt` corner radius at `26 pt` height for uniform row grids like Which-Key) paired with `Capsule()` header chips, or uniform circular icon controls paired with `Capsule()` primary pills (such as `↑ Send` in `*minga-queue*` alongside `24x24 pt` circular edit/remove buttons).
+- **Make resting interactivity honest.** Actions the user is meant to notice at rest (`↑ Send`, `Send now`, primary confirmations, header pills) carry a visible resting fill (`~16%` accent wash or soft pill fill) rather than bare floating glyphs. Quiet secondary controls inside a bounded toolbar or card (`paperclip`, `...` overflow, `edit`, `remove`) keep full `24x24 pt` circular hit targets, stay borderless at rest, and reveal a `~8%` circular hover wash with a pointing-hand cursor.
+- **Use fixed-width centred icon slots before text labels.** Icon glyphs across SF Symbols and Nerd Fonts differ substantially in width (`terminal`, `code`, and `switch` glyphs are much wider than `info` or `clock`). Always place row icons inside a centred fixed-width box (for example `18 x 14 pt` at `12 pt` symbol size) so every icon centre lines up vertically and every text label starts on one crisp vertical axis.
+- **Clamp multi-word pills to one line in narrow splits.** Pill badges (`+2 queued`, attachment counts, `[a] Always for this session`) must set `.lineLimit(1)` cleanly (with `.fixedSize()` for short counters or controlled tightening where space is bounded) so adjacent preview text truncates with `…` rather than wrapping a pill onto two lines inside a cramped split pane.
+
+## 5. Theme parity and visual verification
+
+A layout fix is not verified until an engineer or agent looks at rendered images of both frontends and the real themes Minga ships.
+
+- **Verify every bundled theme.** Inspect visual changes across all three shipping themes: **Catppuccin Latte** (light), **Catppuccin Frappé** (mid-tone dark), and **AstroDark** (high-contrast dark). Borders, `3%` washes, dashed strokes, and badge fills behave differently on Latte than on AstroDark.
+- **Compute light vs dark from active theme RGB luminance.** Never read `@Environment(\.colorScheme)` inside Minga views. Headless Storyboard and preview captures render light themes like Catppuccin Latte while the host macOS session may be in Dark Mode; deriving contrast directly from the active `ThemeColors` surface slot guarantees identical behaviour in previews, Storyboard, and live windows.
+- **Keep `design/boards/` in HTML as the spec, and render board PNGs on demand.** Committed `.dc.html` files keep exact tokens, widths, SVG geometry, and reviewable text diffs as the single source of truth without raster churn in git. Before opening a PR or running visual review, render the target board to a gitignored PNG with `python3 design/tools/storyboard/review.py board <board>` and place it side by side with Storyboard PNGs from `scripts/check_storyboard`.
+- **Judge proportions with your own eyes, not just `audit.py`.** `audit.py` proves bounds, baselines, and zero clipping; it cannot tell whether buttons dwarf nearby text, whether icons drift horizontally, or whether a queued draft looks too much like a sent message. Look at the rendered AstroDark, Frappé, and Latte PNGs yourself before declaring work ready for review.

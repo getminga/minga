@@ -19,7 +19,7 @@ Minga's `AGENTS.md` holds the project rules. Read it, plus the guide for any fro
 
 ## Build the normal path first
 
-Make the outcome work end to end on the path a user actually takes. Error handling, recovery, and unusual inputs come after that, and only as far as the outcome or the acceptance criteria need them. If the ticket touches a visible surface, read its board in `design/boards/` and the rules in `docs/design/` before building, and compare your render with the board before you open the PR; that is a check you do while building, not an extra review round. When you hit a design choice the ticket does not settle, make it, explain it in the PR, and keep going. Ask only if the choice changes what the user gets.
+Make the outcome work end to end on the path a user actually takes. Error handling, recovery, and unusual inputs come after that, and only as far as the outcome or the acceptance criteria need them. If the ticket touches a visible surface, read its board in `design/boards/`, `docs/design/anatomy.md`, and `docs/design/style_guide.md` before building, render the board with `python3 design/tools/storyboard/review.py board <board>` on demand, and compare your rendered AstroDark, Catppuccin Frappé, and Catppuccin Latte frames with the board PNG before you open the PR; that is a check you do while building, not an extra review round. When you hit a design choice the ticket does not settle, make it, explain it in the PR, and keep going. Ask only if the choice changes what the user gets.
 
 Run focused local checks for the change and its direct callers, as described in `docs/agents/validation.md`. Leave the required hosted checks to CI.
 
