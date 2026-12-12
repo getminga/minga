@@ -59,7 +59,7 @@ Each reviewer returns one line per changed scenario:
 `verdict` is `pass` or `concern`. `notes` names the frontend, theme, size and part, and the rubric question it fails ("Structure 3, words"). The critic returns a list:
 
 ```json
-{"scenario": "edit.whichkey.leader", "part": "whichKey.entry", "issue": "...", "suggested": "row pitch 24 pt (anatomy: which-key entry pitch)"}
+{"scenario": "edit.whichkey.leader", "part": "whichKey.entry", "issue": "...", "suggested": "26 pt row pill on 32 pt pitch (anatomy: which-key panel)"}
 ```
 
 The critic runs once. Items where the build is wrong against the board get fixed; the rest are dropped.

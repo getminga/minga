@@ -92,14 +92,14 @@ SPC a  Agent
 | `SPC a l` | Agents drawer | shipped; was `SPC a a` (Tasks) |
 | `SPC a a` | (retired; the agents drawer is `SPC a l`) | shipped, retired; was Tasks drawer |
 | `SPC a n` | New agent: start a new, empty agent with the composer focused | shipped (#5293); was "New conversation" |
-| `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened | new (#5335) |
+| `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened | shipped (#5335) |
 | `SPC a t` | New background agent (the minibuffer prompt, also from a Visual selection) | shipped (#5293); was `SPC a n` ("New task") |
 | `SPC a s` | Stop; ⌘. on macOS | kept (141) |
 | `SPC a u` | Reject all of an agent's changes, after "y/n" | kept key (166), now confirms |
 | `SPC a v` | Agent split; from a window with no file (the project home), the agent fills the window | kept (140); was "Conversation split" |
-| `SPC a i` | Inspect an agent or subagent in a split | new |
-| `SPC a y` | Keep Minga's change at the cursor or in the selection | new; replaces the proposed `SPC g k` |
-| `SPC a d` | Reject Minga's change at the cursor or in the selection | new; replaces the proposed `SPC g r`; mirrors `y` / `n` in review |
+| `SPC a i` | Inspect an agent or subagent in a split | shipped |
+| `SPC a y` | Keep Minga's change at the cursor or in the selection | shipped; replaces the proposed `SPC g k` |
+| `SPC a d` | Reject Minga's change at the cursor or in the selection | shipped; replaces the proposed `SPC g r`; mirrors `y` / `n` in review |
 | `SPC a ?` | Ask about the line or selection | kept (145) |
 | `SPC a r` | Review Minga's live changes in the agent review buffer | shipped |
 | `SPC a w` | Watch Minga: a split that follows Minga's edits and shows Minga's commands in `*run*` | new |
@@ -340,7 +340,7 @@ The composer is a buffer with Vim editing that opens in Insert when `SPC a v` op
 | Keys | Action | Status |
 |---|---|---|
 | `↩` in Insert or Normal, ⌘↩ | Send; queues the next message while Minga works (`SPC a q f` from Normal too) | shipped (#5242); `↩` in Insert was newline and Normal `↩` steered (#4055) |
-| `↩` on an empty composer while a message waits | Send the first queued message now: Minga reads it after its current step. The hint reads "↩ send queued now" | new (#5433) |
+| `↩` on an empty composer while a message waits | Send the first queued message now: Minga reads it after its current step. The hint reads "↩ send queued now" | shipped (#5433) |
 | `⌃↩` in Insert, and with desktop shortcuts | Send now: Minga reads the draft after its current step. Hinted only where the frontend can send it | shipped (#5242); hinted "steer" until #5433; desktop shortcuts new (#5433) |
 | `⌃X ⌃S` in Insert | Send now from any terminal, as in Claude Code; the hint names it where `⌃↩` arrives as `↩` | shipped (#5242) |
 | `⌥↩` in Insert | Newline (`⇧↩` and `⌃J` too) | shipped (#5242); was queue (#4055) |
