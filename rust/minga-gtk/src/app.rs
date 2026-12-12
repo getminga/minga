@@ -183,6 +183,10 @@ impl Shell {
         for kind in agent::KINDS {
             let surface = agent::AgentSurface::new(kind, sink.clone());
             if kind == minga_gtk::surface::SurfaceKind::AgentChat {
+                surface.set_theme(
+                    default_roles.clone(),
+                    EditorTheme::from_roles(&default_roles),
+                );
                 agent_chat = Some(surface.clone());
             }
             surfaces.push(Box::new(surface));
@@ -419,13 +423,15 @@ impl Shell {
             .map(|f| (f.id, f.family.to_string()))
             .collect();
         let line_spacing = self.chrome.borrow().line_spacing();
-        self.editor.set_font(FontSpec {
+        let font_spec = FontSpec {
             family,
             size_px: state.size,
             line_spacing,
             registered,
-        });
+        };
+        self.editor.set_font(font_spec.clone());
         if let Some(chat) = &self.agent_chat {
+            chat.set_font(font_spec);
             chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         }
     }
@@ -451,6 +457,7 @@ impl Shell {
         self.update_primary();
         // A composition whose target the frame moved away from is cancelled, as macOS's `cancelIMECompositionIfTargetChanged` does after each applied frame, and the preedit follows the active pane.
         self.ime().check_target();
+        self.sync_im_cursor();
     }
 
     /// Recolours the whole window from a new committed theme: the stylesheet's roles and the editor's slots.
@@ -481,8 +488,11 @@ impl Shell {
                 })
                 .collect(),
         };
-        self.editor
-            .set_theme(EditorTheme::from_gui_theme(&roles, &slots));
+        let editor_theme = EditorTheme::from_gui_theme(&roles, &slots);
+        self.editor.set_theme(editor_theme.clone());
+        if let Some(chat) = &self.agent_chat {
+            chat.set_theme(roles, editor_theme);
+        }
         *self.theme.borrow_mut() = Some(theme.clone());
     }
 
@@ -574,7 +584,17 @@ impl Shell {
             },
             move |text| {
                 if let Some(shell) = preedit.upgrade() {
-                    shell.editor.set_preedit(text);
+                    if shell.composer_focused() {
+                        shell.editor.set_preedit(None);
+                        if let Some(chat) = &shell.agent_chat {
+                            chat.set_preedit(text);
+                        }
+                    } else {
+                        if let Some(chat) = &shell.agent_chat {
+                            chat.set_preedit(None);
+                        }
+                        shell.editor.set_preedit(text);
+                    }
                 }
             },
             move |routed| {
@@ -591,21 +611,25 @@ impl Shell {
             },
         );
         let _ = self.ime.set(ime);
-        // The editor draws the preedit at the caret, and the input method's candidate window follows the caret.
+        // The active editor or composer draws the preedit at its caret, and the input method's candidate window follows that caret.
         let weak = Rc::downgrade(self);
         self.editor.connect_caret(move |view, rect| {
             let Some(shell) = weak.upgrade() else { return };
-            let Some(rect) = rect else { return };
-            let corner = gtk::graphene::Point::new(rect.x() as f32, rect.y() as f32);
-            if let Some(at) = view.compute_point(shell.window.widget(), &corner) {
-                shell.im.set_cursor_location(&gdk::Rectangle::new(
-                    at.x().round() as i32,
-                    at.y().round() as i32,
-                    rect.width(),
-                    rect.height(),
-                ));
+            if shell.composer_focused() {
+                return;
             }
+            shell.update_im_cursor_for(view, rect);
         });
+        if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+            let weak = Rc::downgrade(self);
+            chat.composer().connect_caret(move |view, rect| {
+                let Some(shell) = weak.upgrade() else { return };
+                if !shell.composer_focused() {
+                    return;
+                }
+                shell.update_im_cursor_for(view, rect);
+            });
+        }
 
         let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |controller, keyval, keycode, state| {
@@ -667,6 +691,42 @@ impl Shell {
             }
         });
         self.window.widget().add_controller(keys);
+    }
+
+    fn composer_focused(&self) -> bool {
+        let chrome = self.chrome.borrow();
+        let focus_is_agent = chrome.focus().is_some_and(|f| f.surface == 2);
+        let model = self.model.borrow();
+        let chat = model.committed().conversation().chat();
+        focus_is_agent && chat.visible && chat.input_focused
+    }
+
+    fn update_im_cursor_for(
+        &self,
+        view: &minga_gtk::editor::EditorView,
+        rect: Option<gdk::Rectangle>,
+    ) {
+        let Some(rect) = rect else { return };
+        let corner = gtk::graphene::Point::new(rect.x() as f32, rect.y() as f32);
+        if let Some(at) = view.compute_point(self.window.widget(), &corner) {
+            self.im.set_cursor_location(&gdk::Rectangle::new(
+                at.x().round() as i32,
+                at.y().round() as i32,
+                rect.width(),
+                rect.height(),
+            ));
+        }
+    }
+
+    fn sync_im_cursor(&self) {
+        if self.composer_focused() {
+            if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+                let view = chat.composer().editor_view();
+                self.update_im_cursor_for(view, view.caret_rect());
+            }
+        } else if let Some(view) = self.editor.active_view() {
+            self.update_im_cursor_for(&view, view.caret_rect());
+        }
     }
 
     fn ime(&self) -> &Ime {

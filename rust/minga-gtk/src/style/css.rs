@@ -51,6 +51,7 @@ pub fn rules() -> String {
     css.push_str(&which_key());
     css.push_str(&minibuffer());
     css.push_str(&agent_conversation());
+    css.push_str(&agent_composer());
     css
 }
 
@@ -530,6 +531,147 @@ minga-minibuffer-input:backdrop {{ color: @minga_text_muted; }}
 .minga-mb-review {{ padding: {sm}px {lg}px; }}
 .minga-mb-new-task-controls {{ min-height: {row_h}px; padding: 0 {lg}px; }}
 .minga-mb-action {{ min-height: {pitch}px; padding: {hairline}px {md}px; border-radius: {radius_sm}px; }}
+"
+    )
+}
+
+/// The agent composer capsule, model controls, and completion popup (`docs/design/surfaces.md`, "Conversation and composer"; `AgentPromptView.swift`; `AgentPromptCompletionPopup.swift`).
+pub fn agent_composer() -> String {
+    let pitch = metrics::ROW_PITCH;
+    let (hairline, xs, sm, md, lg) = (
+        spacing::HAIRLINE,
+        spacing::XS,
+        spacing::SM,
+        spacing::MD,
+        spacing::LG,
+    );
+    let (radius_sm, radius_md, radius_lg, radius_xl) =
+        (radius::SM, radius::MD, radius::LG, radius::XL);
+    let pill_h = spacing::XL + spacing::LG;
+    let pill_r = pill_h / 2;
+    format!(
+        "
+.minga-composer {{ padding: {md}px {lg}px; }}
+.minga-composer-capsule {{
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_border, 0.35);
+  border-radius: {radius_xl}px;
+}}
+.minga-composer-capsule.minga-composer-insert {{ border-color: alpha(@minga_focus, 0.55); }}
+.minga-composer-capsule:backdrop,
+.minga-composer-capsule.minga-composer-insert:backdrop {{ border-color: alpha(@minga_border, 0.25); }}
+.minga-composer-mode-row {{ padding: {xs}px {lg}px {hairline}px {lg}px; }}
+.minga-composer-mode {{ color: @minga_focus; }}
+.minga-composer-mode:backdrop {{ color: @minga_text_muted; }}
+.minga-composer-editor-wrap {{ margin: {sm}px {lg}px; }}
+.minga-composer-placeholder {{ color: alpha(@minga_text_muted, 0.78); margin-left: {xs}px; }}
+.minga-composer-controls {{ padding: 0 {lg}px {sm}px {lg}px; }}
+
+button.minga-composer-attach {{
+  min-width: {pitch}px;
+  min-height: {pitch}px;
+  padding: 0 {xs}px;
+  border-radius: {radius_md}px;
+  background-color: transparent;
+  color: @minga_focus;
+}}
+button.minga-composer-attach:hover {{ background-color: alpha(@minga_text, 0.08); }}
+button.minga-composer-attach:active {{ background-color: alpha(@minga_text, 0.14); }}
+button.minga-composer-attach:backdrop {{ color: @minga_text_muted; }}
+
+button.minga-model-pill {{
+  min-height: {pill_h}px;
+  padding: 0 {md}px;
+  border-radius: {pill_r}px;
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+button.minga-model-pill:hover {{ background-color: alpha(@minga_text, 0.14); }}
+button.minga-model-pill:active {{ background-color: alpha(@minga_text, 0.20); }}
+button.minga-model-pill:backdrop {{ color: @minga_text_muted; }}
+.minga-model-pill-icon {{ color: @minga_text_muted; }}
+.minga-model-pill-chevron {{ color: alpha(@minga_text_muted, 0.80); }}
+
+menubutton.minga-composer-overflow > button {{
+  min-width: {pitch}px;
+  min-height: {pitch}px;
+  padding: 0;
+  border-radius: {radius_md}px;
+  background-color: transparent;
+  color: @minga_text_muted;
+}}
+menubutton.minga-composer-overflow > button:hover {{ background-color: alpha(@minga_text, 0.08); color: @minga_text; }}
+menubutton.minga-composer-overflow > button:active {{ background-color: alpha(@minga_text, 0.14); }}
+
+.minga-composer-menu {{ min-width: 180px; }}
+.minga-composer-menu-heading {{ color: @minga_text_muted; padding: {xs}px {md}px {hairline}px {md}px; }}
+.minga-composer-menu separator {{ margin: {xs}px 0; }}
+button.minga-composer-menu-item {{
+  min-height: {pitch}px;
+  padding: 0 {md}px;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+  color: @minga_text;
+}}
+button.minga-composer-menu-item:hover {{ background-color: alpha(@minga_focus, 0.16); }}
+button.minga-composer-menu-item:active {{ background-color: alpha(@minga_focus, 0.24); }}
+.minga-composer-menu-check {{ color: @minga_focus; }}
+
+button.minga-composer-action {{
+  min-width: {pill_h}px;
+  min-height: {pill_h}px;
+  padding: 0;
+  border-radius: {pill_r}px;
+}}
+button.minga-composer-primary {{ background-color: @minga_focus; color: @minga_surface; }}
+button.minga-composer-primary:hover {{ opacity: 0.90; }}
+button.minga-composer-primary:active {{ opacity: 0.80; }}
+button.minga-composer-primary:disabled {{ background-color: alpha(@minga_text, 0.08); color: alpha(@minga_text, 0.35); }}
+button.minga-composer-primary:backdrop {{ background-color: alpha(@minga_text_muted, 0.45); color: @minga_surface; }}
+
+button.minga-composer-stop {{ background-color: alpha(@minga_text, 0.10); color: @minga_failure; }}
+button.minga-composer-stop:hover {{ background-color: alpha(@minga_failure, 0.18); }}
+button.minga-composer-stop:active {{ background-color: alpha(@minga_failure, 0.26); }}
+button.minga-composer-stop:disabled {{ background-color: alpha(@minga_text, 0.05); color: alpha(@minga_text, 0.35); }}
+button.minga-composer-stop:backdrop {{ color: alpha(@minga_failure, 0.78); }}
+
+.minga-composer-note {{ color: alpha(@minga_text, 0.78); }}
+.minga-composer-note:backdrop {{ color: @minga_text_muted; }}
+.minga-composer-hint-key {{ color: @minga_text; }}
+.minga-composer-hint-action {{ color: @minga_text_muted; }}
+.minga-composer-hints:backdrop .minga-composer-hint-key {{ color: @minga_text_muted; }}
+
+.minga-completion-popup {{
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  border: 1px solid @minga_border;
+  border-radius: {radius_lg}px;
+  padding-bottom: {xs}px;
+  box-shadow: 0 {xs}px {lg}px alpha(shade(@minga_surface_bar, 0.2), 0.35);
+}}
+.minga-completion-popup:backdrop {{
+  background-color: @minga_surface;
+  border-color: alpha(@minga_border, 0.5);
+}}
+.minga-completion-group {{ color: @minga_text_muted; padding: {lg}px {lg}px {xs}px {lg}px; }}
+.minga-completion-group.minga-completion-group-first {{ padding-top: {md}px; }}
+button.minga-completion-row {{
+  min-height: {pitch}px;
+  padding: 0 {lg}px;
+  border-radius: 0;
+  background-color: transparent;
+  color: @minga_text;
+}}
+button.minga-completion-row:hover {{ background-color: alpha(@minga_text, 0.06); }}
+button.minga-completion-row.minga-completion-selected {{ background-color: alpha(@minga_focus, 0.16); }}
+button.minga-completion-row.minga-completion-selected:hover {{ background-color: alpha(@minga_focus, 0.22); }}
+.minga-completion-popup:backdrop button.minga-completion-row {{ color: @minga_text_muted; }}
+.minga-completion-popup:backdrop button.minga-completion-row.minga-completion-selected {{ background-color: alpha(@minga_text, 0.10); }}
+.minga-completion-detail {{ color: @minga_text_muted; }}
+button.minga-completion-row.minga-completion-selected .minga-completion-detail {{ color: alpha(@minga_text, 0.85); }}
+.minga-completion-popup:backdrop button.minga-completion-row.minga-completion-selected .minga-completion-detail {{ color: @minga_text_muted; }}
+.minga-completion-tag {{ color: @minga_text_muted; }}
+.minga-completion-note {{ min-height: {pitch}px; padding: 0 {lg}px; color: @minga_text_muted; }}
 "
     )
 }
