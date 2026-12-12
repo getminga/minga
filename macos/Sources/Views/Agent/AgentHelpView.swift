@@ -52,9 +52,9 @@ public struct AgentHelpView: View {
         }
         .foregroundStyle(theme.agentTextFg)
         .background(theme.agentPanelBg.opacity(0.98))
-        .clipShape(RoundedRectangle(cornerRadius: Radius.lg))
+        .clipShape(RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius))
         .overlay {
-            RoundedRectangle(cornerRadius: Radius.lg)
+            RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
                 .strokeBorder(theme.agentCodeBorder.opacity(0.3), lineWidth: 1)
         }
         .padding(Spacing.xs)
@@ -66,23 +66,23 @@ public struct AgentHelpView: View {
     private func helpGroup(_ group: Wire.HelpGroup) -> some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             Text(group.title)
-                .font(Typography.font(.body, weight: .semibold))
+                .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.agentHeaderFg)
             ForEach(group.bindings.indices, id: \.self) { index in
                 let binding = group.bindings[index]
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: Spacing.md) {
                         Text(binding.key)
-                            .font(Typography.font(.body, weight: .medium, design: .monospaced))
+                            .font(Typography.font(.body, weight: .semibold, design: .monospaced))
                             .fixedSize(horizontal: true, vertical: false)
                         Text(binding.description)
-                            .font(Typography.font(.body))
+                            .font(Typography.font(.emphasis))
                     }
                     VStack(alignment: .leading, spacing: Spacing.xs) {
                         Text(binding.key)
-                            .font(Typography.font(.body, weight: .medium, design: .monospaced))
+                            .font(Typography.font(.body, weight: .semibold, design: .monospaced))
                         Text(binding.description)
-                            .font(Typography.font(.body))
+                            .font(Typography.font(.emphasis))
                     }
                 }
             }

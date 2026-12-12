@@ -569,7 +569,7 @@ struct AgentPromptPresentationTests {
                    abs(pane.minY - viewport.minY - top) < 1,
                    abs(pane.maxY - viewport.minY - bottom) < 1,
                    abs(aperture.height - pitch * 2) < 0.001,
-                   abs(aperture.minX - left - 2 * Spacing.lg) < 1 {
+                   abs(aperture.minX - left - ConversationMetrics.outerInset - ConversationMetrics.composerTextPaddingH) < 1 {
                     break
                 }
                 try await Task.sleep(for: .milliseconds(10))
@@ -590,8 +590,8 @@ struct AgentPromptPresentationTests {
             #expect(abs(pane.maxY - viewport.minY - bottom) < 1)
             #expect(abs(pane.maxX - viewport.maxX) < 1)
             #expect(abs(composer.maxY - pane.maxY) < 1)
-            #expect(abs(aperture.minX - left - 2 * Spacing.lg) < 1)
-            #expect(abs(aperture.maxX + viewport.minX - (capsule.maxX - Spacing.lg)) < 1)
+            #expect(abs(aperture.minX - left - ConversationMetrics.outerInset - ConversationMetrics.composerTextPaddingH) < 1)
+            #expect(abs(aperture.maxX + viewport.minX - (capsule.maxX - ConversationMetrics.composerTextPaddingH)) < 1)
             #expect(aperture.maxY + viewport.minY < capsule.maxY - Spacing.sm)
             #expect(abs(aperture.height - pitch * 2) < 0.001)
         }
@@ -758,7 +758,7 @@ struct AgentPromptPresentationTests {
         dispatcher.dispatch(.guiConversationRect(.init(row: 0, col: 25, width: resizedGrid.cols - 25, height: resizedGrid.rows)))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         hostingView.layoutSubtreeIfNeeded()
-        let expectedWidth = editor.bounds.width - 25 * editor.cellWidth - 4 * Spacing.lg
+        let expectedWidth = editor.bounds.width - 25 * editor.cellWidth - 2 * (ConversationMetrics.outerInset + ConversationMetrics.composerTextPaddingH)
         var resizedPreference: CGRect?
         while let value = await preferences.next() {
             if !value.isEmpty, abs(value.width - expectedWidth) < 1 {
@@ -928,6 +928,7 @@ struct AgentPromptPresentationTests {
             .frame(width: 400)
             .background(theme.agentPanelBg)
             .environment(\.themeColors, theme)
+            .environment(\.agentPromptSurface, AgentPromptSurface { _ in AnyView(Color.clear) })
         let renderer = ImageRenderer(content: view)
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
@@ -943,9 +944,9 @@ struct AgentPromptPresentationTests {
             return true
         }
         try #require(drawn)
-        // The capsule starts Spacing.md from the top; the padding just under its border is clear of the mode label at mid-width.
+        // The capsule starts Spacing.md from the top; mid-way through its top writing-zone padding is clear of both border and text aperture.
         let x = width / 2
-        let y = Int(Spacing.md) + 3
+        let y = Int(Spacing.md) + Int(ConversationMetrics.composerTextPaddingV) / 2
         let offset = (y * width + x) * 4
         let sample = (r: Double(pixels[offset]) / 255, g: Double(pixels[offset + 1]) / 255, b: Double(pixels[offset + 2]) / 255)
         #expect(abs(sample.r - editorBg.r) < 0.02 && abs(sample.g - editorBg.g) < 0.02 && abs(sample.b - editorBg.b) < 0.02,

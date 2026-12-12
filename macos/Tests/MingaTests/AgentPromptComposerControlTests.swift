@@ -33,9 +33,12 @@ extension AgentPromptPresentationTests {
         #expect(actions == [.submit, .queue(followUp: true, target: queue), .abort(target)])
         state.prompt = ""
         let empty = try control.inspect().findAll(ViewType.Button.self)
-        #expect(try empty.map { try $0.isDisabled() } == [true, false])
+        #expect(try empty.map { try $0.accessibilityLabel().string() } == ["Stop"])
+        #expect(try empty.map { try $0.isDisabled() } == [false])
         publishStopTarget(nil, to: state, status: .idle)
-        #expect(try control.inspect().findAll(ViewType.Button.self).allSatisfy { try $0.isDisabled() })
+        let idleEmpty = try control.inspect().findAll(ViewType.Button.self)
+        #expect(try idleEmpty.map { try $0.accessibilityLabel().string() } == ["Send"])
+        #expect(try idleEmpty.allSatisfy { try $0.isDisabled() })
     }
 
     @Test("A starting session keeps the draft and disables Send until the conversation is live")
@@ -88,7 +91,9 @@ extension AgentPromptPresentationTests {
         var actions: [AgentPromptView.Action] = []
         let control = AgentPromptActionButtons(state: state, sendAction: { actions.append($0) })
             .environment(\.themeColors, ThemeColors())
-        let button = try control.inspect().findAll(ViewType.Button.self)[1]
+        let button = try #require(control.inspect().findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityLabel().string()) == "Stop"
+        })
         #expect(!button.isDisabled())
         #expect(try button.accessibilityLabel().string() == "Stop")
         try button.tap()
@@ -98,8 +103,10 @@ extension AgentPromptPresentationTests {
         #expect(state.promptCursorLine == 1 && state.promptCursorCol == 4)
         #expect(state.hasActiveTurn)
         state.prompt = ""
-        #expect(try !control.inspect().findAll(ViewType.Button.self)[1].isDisabled())
-        try control.inspect().findAll(ViewType.Button.self)[1].tap()
+        let stopOnly = try control.inspect().findAll(ViewType.Button.self)
+        #expect(try stopOnly.map { try $0.accessibilityLabel().string() } == ["Stop"])
+        #expect(try !stopOnly[0].isDisabled())
+        try stopOnly[0].tap()
         #expect(actions == [.abort(target), .abort(target)])
     }
 

@@ -57,9 +57,11 @@ public struct AgentPromptView: View {
     public let maximumHeight: CGFloat
     @Environment(\.agentPromptSurface) private var surface
     @State private var measuredHeight: CGFloat = 0
+    @State private var isAttachmentsHovered: Bool = false
 
     private var textHeight: CGFloat {
-        CGFloat(max(1, Int(state.promptVisibleRows))) * state.promptRowPitch
+        guard state.promptRowPitch > 0 else { return ConversationMetrics.composerFallbackRowHeight }
+        return CGFloat(max(1, Int(state.promptVisibleRows))) * state.promptRowPitch
     }
 
     /// Capsule border color: accent when in insert mode, subtle border otherwise.
@@ -67,9 +69,6 @@ public struct AgentPromptView: View {
         if isInsertMode { return theme.agentInputBorder.opacity(0.5) }
         return theme.agentCodeBorder.opacity(0.3)
     }
-
-    /// Vim mode label shown in the prompt border.
-    private var modeLabel: String { state.promptMode.displayName }
 
     public var body: some View {
         promptArea
@@ -82,11 +81,11 @@ public struct AgentPromptView: View {
                     AgentPromptCompletionPopup(completion: completion) { id in
                         sendAction?(.acceptCompletion(id))
                     }
-                    .padding(.horizontal, Spacing.lg)
+                    .padding(.horizontal, ConversationMetrics.outerInset)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // A zero-height frame pinned to the composer's top edge; the popup hangs upward from it.
                     .frame(height: 0, alignment: .bottom)
-                    .offset(y: -Spacing.xs)
+                    .offset(y: -Spacing.sm)
                 }
             }
     }
@@ -121,8 +120,9 @@ public struct AgentPromptView: View {
                 AgentComposerHints(hints: state.composerHints)
             }
         }
-        .padding(.horizontal, Spacing.lg)
-        .padding(.vertical, Spacing.md)
+        .padding(.horizontal, ConversationMetrics.outerInset)
+        .padding(.top, Spacing.md)
+        .padding(.bottom, Spacing.lg)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Agent prompt")
     }
@@ -133,15 +133,27 @@ public struct AgentPromptView: View {
         } label: {
             HStack(spacing: Spacing.xs) {
                 Image(systemName: "paperclip")
+                    .font(Typography.font(.emphasis))
                 if state.draftAttachmentCount > 0 {
                     Text(state.draftAttachmentCount, format: .number)
-                        .font(.caption.monospacedDigit())
+                        .font(Typography.font(.body).monospacedDigit())
                 }
             }
-            .frame(minWidth: 24, minHeight: 24)
+            .padding(.horizontal, state.draftAttachmentCount > 0 ? Spacing.sm : 0)
+            .frame(minWidth: ConversationMetrics.composerControlHeight, minHeight: ConversationMetrics.composerControlHeight, maxHeight: ConversationMetrics.composerControlHeight)
+            .background {
+                if state.draftAttachmentCount > 0 {
+                    Capsule().fill(theme.agentTextFg.opacity(isAttachmentsHovered ? 0.14 : 0.08))
+                } else {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .fill(theme.agentTextFg.opacity(isAttachmentsHovered ? 0.08 : 0))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(theme.agentInputBorder)
+        .foregroundStyle(state.draftAttachmentCount > 0 ? theme.agentInputBorder : theme.agentMutedFg)
+        .onHover { isAttachmentsHovered = $0 }
         .help("Draft attachments")
         .accessibilityLabel("Draft attachments")
         .accessibilityValue("\(state.draftAttachmentCount)")
@@ -150,24 +162,13 @@ public struct AgentPromptView: View {
     @ViewBuilder
     private var promptCapsule: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Mode changes must not move text between clicks in one selection gesture.
-            HStack(spacing: Spacing.xs) {
-                Text(modeLabel)
-                    .font(Typography.font(.micro, weight: .bold, design: .monospaced))
-                    .foregroundStyle(theme.agentInputBorder)
-                Spacer()
-            }
-            .padding(.horizontal, Spacing.lg)
-            .padding(.top, Spacing.xs)
-            .padding(.bottom, Spacing.hairline)
-
             if let surface {
                 surface.makeAperture(max(0, maximumHeight - measuredHeight + textHeight))
                     .frame(height: textHeight)
                     .overlay(alignment: .topLeading) {
                         if state.prompt.isEmpty {
                             Text(placeholderText)
-                                .font(Typography.font(.body))
+                                .font(Typography.font(.title))
                                 .foregroundStyle(theme.agentInputPlaceholder)
                                 .allowsHitTesting(false)
                         }
@@ -180,12 +181,16 @@ public struct AgentPromptView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, Spacing.lg)
-                    .padding(.vertical, Spacing.sm)
+                    .padding(.horizontal, ConversationMetrics.composerTextPaddingH)
+                    .padding(.vertical, ConversationMetrics.composerTextPaddingV)
             }
 
-            // Controls live inside the composer box per Chrome_Chat / Chrome_Chat_States:
-            // attachments and model pill on the left, send and stop icon buttons on the right.
+            Rectangle()
+                .fill(theme.agentCodeBorder.opacity(0.22))
+                .frame(height: Spacing.pixel)
+
+            // Controls live inside the composer footer bar per Chrome_Chat / Chrome_Chat_States:
+            // attachments, model pill, and overflow on the left, send and stop icon buttons on the right.
             HStack(spacing: Spacing.sm) {
                 attachmentsButton
                 AgentChatControls(state: state, sendAction: sendAction.map { send in
@@ -199,7 +204,16 @@ public struct AgentPromptView: View {
                 AgentPromptActionButtons(state: state, sendAction: sendAction)
             }
             .padding(.horizontal, Spacing.lg)
-            .padding(.bottom, Spacing.sm)
+            .padding(.vertical, Spacing.md)
+            .background(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: ConversationMetrics.composerRadius,
+                    bottomTrailingRadius: ConversationMetrics.composerRadius,
+                    topTrailingRadius: 0
+                )
+                .fill(theme.agentTextFg.opacity(0.03))
+            )
         }
         .backgroundPreferenceValue(AgentPromptApertureKey.self) { aperture in
             GeometryReader { geometry in
@@ -207,7 +221,7 @@ public struct AgentPromptView: View {
                 Path { path in
                     path.addRoundedRect(
                         in: CGRect(origin: .zero, size: geometry.size),
-                        cornerSize: CGSize(width: Radius.xl, height: Radius.xl)
+                        cornerSize: CGSize(width: ConversationMetrics.composerRadius, height: ConversationMetrics.composerRadius)
                     )
                     if !aperture.isEmpty {
                         path.addRect(aperture.offsetBy(dx: -origin.x, dy: -origin.y))
@@ -220,7 +234,7 @@ public struct AgentPromptView: View {
             .allowsHitTesting(false)
         }
         .overlay(
-            RoundedRectangle(cornerRadius: Radius.xl)
+            RoundedRectangle(cornerRadius: ConversationMetrics.composerRadius)
                 .strokeBorder(capsuleBorderColor, lineWidth: 1)
         )
         .background { Color.clear.anatomyPart("conversation.capsule").accessibilityHidden(true).allowsHitTesting(false) }
@@ -237,10 +251,10 @@ struct AgentComposerHints: View {
             ForEach(Array(hints.enumerated()), id: \.offset) { _, hint in
                 HStack(spacing: Spacing.xs) {
                     Text(hint.keys)
-                        .font(Typography.font(.caption, weight: .medium))
+                        .font(Typography.font(.small, weight: .medium))
                         .foregroundStyle(theme.agentTextFg)
                     Text(hint.action)
-                        .font(Typography.font(.caption))
+                        .font(Typography.font(.small))
                         .foregroundStyle(theme.agentMutedFg)
                 }
                 .accessibilityElement(children: .combine)
@@ -284,28 +298,30 @@ struct AgentPromptActionButtons: View {
 
         HStack(spacing: Spacing.sm) {
             if let resume {
-                circleButton("Continue", icon: "play.fill", help: "Continue the stopped reply (↩)", fill: theme.agentInputBorder, foreground: theme.editorBg, action: .resume(resume))
-            } else {
+                circleButton("Continue", icon: "play.fill", help: "Continue the stopped reply (↩)", fill: theme.agentInputBorder, foreground: theme.editorBg, border: .clear, action: .resume(resume))
+            } else if !active || hasDraft {
                 let fill = submitAction == nil ? theme.agentTextFg.opacity(0.08) : theme.agentInputBorder
                 let fg = submitAction == nil ? theme.agentTextFg.opacity(0.35) : theme.editorBg
-                circleButton("Send", icon: "arrow.up", help: sendHelp, fill: fill, foreground: fg, action: submitAction)
+                let border = submitAction == nil ? theme.agentTextFg.opacity(0.14) : Color.clear
+                circleButton("Send", icon: "arrow.up", help: sendHelp, fill: fill, foreground: fg, border: border, action: submitAction)
             }
             if resume == nil && state.status.spineState != .stopped && active {
-                circleButton("Stop", icon: "stop.fill", iconSize: 10, help: "Stop (⌘.)", fill: theme.agentTextFg.opacity(0.1), foreground: theme.roleColor(.failure), action: stop.map(AgentPromptView.Action.abort))
+                circleButton("Stop", icon: "stop.fill", iconSize: Typography.Step.caption.rawValue, help: "Stop (⌘.)", fill: theme.agentTextFg.opacity(0.10), foreground: theme.roleColor(.failure), border: .clear, action: stop.map(AgentPromptView.Action.abort))
             }
         }
     }
 
     // Icon buttons: the tooltip names the action and its key, and VoiceOver reads the action.
-    private func circleButton(_ label: String, icon: String, iconSize: CGFloat = 13, help: String, fill: Color, foreground: Color, action: AgentPromptView.Action?) -> some View {
+    private func circleButton(_ label: String, icon: String, iconSize: CGFloat = Typography.Step.body.rawValue, help: String, fill: Color, foreground: Color, border: Color, action: AgentPromptView.Action?) -> some View {
         Button {
             if let action { sendAction?(action) }
         } label: {
             Image(systemName: icon)
-                .font(.system(size: iconSize, weight: .semibold))
+                .font(Typography.relative(to: iconSize, weight: .semibold))
                 .foregroundStyle(foreground)
-                .frame(width: 28, height: 28)
+                .frame(width: ConversationMetrics.sendButtonSize, height: ConversationMetrics.sendButtonSize)
                 .background(Circle().fill(fill))
+                .overlay(Circle().strokeBorder(border, lineWidth: Spacing.pixel))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
