@@ -4,7 +4,7 @@
 
 use minga_wire::generated::messages::{
     ComposerHint, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
-    GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget,
+    GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget, ThinkingOption,
 };
 use minga_wire::hand::gui_agent_chat::{
     AgentChatSection, ChatLifecycle, ChatPrompt, CompletionCandidate, CompletionList, GuiAgentChat,
@@ -15,7 +15,7 @@ use super::conversation_text::utf8_or_empty;
 
 /// The agent chat chrome: what the last applied `gui_agent_chat` said, one field per section, with the value an absent section takes.
 ///
-/// `Chat::default()` is a hidden chat, and every hidden chat is exactly that value: macOS keeps some fields of a chat it hides, but nothing reads them while it is hidden and the next visible chat sets them all (`macos/Sources/Renderer/CommandDispatcher.swift` lines 1356 to 1358, `macos/Sources/Views/Agent/AgentChatState.swift` lines 1121 to 1137). **Every string here is valid UTF-8**, held as the bytes sent (a leading byte order mark included), so `std::str::from_utf8` on any of them cannot fail. Strings macOS requires to be UTF-8 refuse their frame when they are not (`crate::pure::refusal`); the model, prompt, thinking level, completion fields, title and context usage become empty instead (`crate::pure::conversation_text`). The status, mode and lifecycle bytes are held as sent, and a value the vocabulary lacks is not a fault.
+/// `Chat::default()` is a hidden chat, and every hidden chat is exactly that value: macOS keeps some fields of a chat it hides, but nothing reads them while it is hidden and the next visible chat sets them all (`macos/Sources/Renderer/CommandDispatcher.swift` lines 1356 to 1358, `macos/Sources/Views/Agent/AgentChatState.swift` lines 1121 to 1137). **Every string here is valid UTF-8**, held as the bytes sent (a leading byte order mark included), so `std::str::from_utf8` on any of them cannot fail. Strings macOS requires to be UTF-8 refuse their frame when they are not (`crate::pure::refusal`); the model, prompt, thinking level, completion fields, title, context usage, pending model change, thinking options and model pill become empty instead (`crate::pure::conversation_text`). The status, mode and lifecycle bytes are held as sent, and a value the vocabulary lacks is not a fault.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chat {
     /// Section 0x01, `visible` not 0. Absent: hidden.
@@ -52,6 +52,14 @@ pub struct Chat {
     pub title: Vec<u8>,
     /// Section 0x13. Absent: `None`.
     pub context_usage: Option<GuiAgentChatContextUsage>,
+    /// Section 0x14. Absent: empty.
+    pub pending_model_change: Vec<u8>,
+    /// Section 0x15. Absent: none.
+    pub thinking_options: Vec<ThinkingOption>,
+    /// Section 0x16: `None` when absent, `Some(true)` when focused (`focused != 0`), `Some(false)` when unfocused (`focused == 0`).
+    pub pane_label: Option<bool>,
+    /// Section 0x17. Absent: empty.
+    pub model_pill: Vec<u8>,
 }
 
 impl Default for Chat {
@@ -81,6 +89,10 @@ impl Default for Chat {
             continue_target: None,
             title: Vec::new(),
             context_usage: None,
+            pending_model_change: Vec::new(),
+            thinking_options: Vec::new(),
+            pane_label: None,
+            model_pill: Vec::new(),
         }
     }
 }
@@ -135,6 +147,18 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
                 detail: utf8_or_empty(&usage.detail),
             });
         }
+        AgentChatSection::PendingModelChange(change) => {
+            chat.pending_model_change = utf8_or_empty(&change.label);
+        }
+        AgentChatSection::ThinkingOptions(options) => {
+            chat.thinking_options = thinking_options_of(&options.options);
+        }
+        AgentChatSection::PaneLabel(label) => {
+            chat.pane_label = Some(label.focused != 0);
+        }
+        AgentChatSection::ModelPill(pill) => {
+            chat.model_pill = utf8_or_empty(&pill.label);
+        }
     }
 }
 
@@ -146,7 +170,22 @@ fn prompt_of(prompt: &ChatPrompt) -> ChatPrompt {
     }
 }
 
-/// The completion list, with each candidate field and the note empty when it is not UTF-8 (`ProtocolDecoder+Agent.swift` lines 93 and 101).
+/// The thinking options, with each level and label empty when it is not UTF-8 (`ProtocolDecoder+Agent.swift` line 311, `decodeString16Window`).
+fn thinking_options_of(options: &[ThinkingOption]) -> Vec<ThinkingOption> {
+    let mut checked = Vec::with_capacity(options.len());
+    let mut index = 0;
+    while index < options.len() {
+        let option = &options[index];
+        checked.push(ThinkingOption {
+            level: utf8_or_empty(&option.level),
+            label: utf8_or_empty(&option.label),
+        });
+        index += 1;
+    }
+    checked
+}
+
+/// The completion list, with each candidate field and the note empty when it is not UTF-8 (`ProtocolDecoder+Agent.swift` lines 93, 95 and 118).
 fn completion_of(list: &CompletionList) -> CompletionList {
     CompletionList {
         kind: list.kind,
@@ -168,6 +207,8 @@ fn candidates_of(candidates: &[CompletionCandidate]) -> Vec<CompletionCandidate>
             detail: utf8_or_empty(&candidate.detail),
             id: utf8_or_empty(&candidate.id),
             tag: utf8_or_empty(&candidate.tag),
+            group: utf8_or_empty(&candidate.group),
+            matches: candidate.matches.clone(),
         });
         index += 1;
     }

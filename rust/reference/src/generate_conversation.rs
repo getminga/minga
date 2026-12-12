@@ -11,8 +11,9 @@ use minga_wire::generated::enums::AgentApprovalDecision;
 use minga_wire::generated::messages::{
     ComposerHint, GuiAgentChatComposerHints, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
     GuiAgentChatConversationTitle, GuiAgentChatDraftAttachments, GuiAgentChatHeader,
-    GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget, GuiSubagentPeek, SubagentPeekPane,
-    SubagentPeekSibling,
+    GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPendingModelChange,
+    GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget, GuiAgentChatThinkingOptions,
+    GuiSubagentPeek, SubagentPeekPane, SubagentPeekSibling, ThinkingOption,
 };
 use minga_wire::hand::agent_conversation::{
     ApprovalAction, ApprovalCard, AutoApproval, MarkdownBlock, MarkdownContent, MessageBody, Offer,
@@ -31,20 +32,20 @@ use crate::frame::Frame;
 use crate::generate::{Generator, Rng};
 use crate::state::{Committed, Conversation, HeldTranscript};
 
-/// The body type bytes, 0x01 to 0x0F.
-pub const BODY_KINDS: [u8; 15] = [
-    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
+/// The body type bytes, 0x01 to 0x10.
+pub const BODY_KINDS: [u8; 16] = [
+    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
 ];
 
 /// The section ids a `gui_agent_chat` may carry that the wire crate decodes.
-pub const SECTION_IDS: [u8; 17] = [
+pub const SECTION_IDS: [u8; 21] = [
     0x01, 0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12,
-    0x13,
+    0x13, 0x14, 0x15, 0x16, 0x17,
 ];
 
 /// The sections that may repeat in one command, where the last one counts (0x07 is the exception `crate::conversation::chat_of` describes).
-pub const REPEATABLE_SECTIONS: [u8; 12] = [
-    0x01, 0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0A, 0x0F, 0x10, 0x12, 0x13,
+pub const REPEATABLE_SECTIONS: [u8; 16] = [
+    0x01, 0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0A, 0x0F, 0x10, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
 ];
 
 /// The sections that may appear once in a command.
@@ -279,7 +280,7 @@ fn markdown_blocks(variant: u64) -> Vec<MarkdownBlock> {
     blocks
 }
 
-/// A body of type `kind` (0x01 to 0x0F) that macOS accepts under a message id that is not 0. `variant` picks its contents, so the same kind and variant give the same body and another variant usually gives another.
+/// A body of type `kind` (0x01 to 0x10) that macOS accepts under a message id that is not 0. `variant` picks its contents, so the same kind and variant give the same body and another variant usually gives another.
 ///
 /// Panics on a kind the protocol does not have, which is a mistake in the caller.
 pub fn body(kind: u8, variant: u64) -> MessageBody {
@@ -339,6 +340,9 @@ pub fn body(kind: u8, variant: u64) -> MessageBody {
         0x0F => MessageBody::StyledToolCallWithSource {
             source: source_link(variant),
             call: styled_tool_call(variant),
+        },
+        0x10 => MessageBody::UserSentNow {
+            text: text(variant),
         },
         other => panic!("no transcript body has type {other:#04x}"),
     }
@@ -651,6 +655,16 @@ pub fn section(id: u8, variant: u64) -> AgentChatSection {
                         } else {
                             Vec::new()
                         },
+                        group: if index < 2 {
+                            b"Files".to_vec()
+                        } else {
+                            Vec::new()
+                        },
+                        matches: if index == 0 {
+                            vec![0, 2, 4]
+                        } else {
+                            Vec::new()
+                        },
                     })
                     .collect(),
                 note: text(variant),
@@ -699,6 +713,27 @@ pub fn section(id: u8, variant: u64) -> AgentChatSection {
         0x13 => AgentChatSection::ContextUsage(GuiAgentChatContextUsage {
             label: b"62k / 200k context".to_vec(),
             detail: text(variant),
+        }),
+        0x14 => AgentChatSection::PendingModelChange(GuiAgentChatPendingModelChange {
+            label: text(variant),
+        }),
+        0x15 => AgentChatSection::ThinkingOptions(GuiAgentChatThinkingOptions {
+            options: (0..(variant % 4))
+                .map(|index| ThinkingOption {
+                    level: ["off", "low", "medium", "high"][(index % 4) as usize]
+                        .as_bytes()
+                        .to_vec(),
+                    label: ["Off", "Low", "Medium", "High"][(index % 4) as usize]
+                        .as_bytes()
+                        .to_vec(),
+                })
+                .collect(),
+        }),
+        0x16 => AgentChatSection::PaneLabel(GuiAgentChatPaneLabel {
+            focused: [0, 1, 2][(variant % 3) as usize],
+        }),
+        0x17 => AgentChatSection::ModelPill(GuiAgentChatModelPill {
+            label: text(variant),
         }),
         other => panic!("no gui_agent_chat section has id {other:#04x}"),
     }

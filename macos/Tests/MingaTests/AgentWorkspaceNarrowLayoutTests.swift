@@ -155,8 +155,8 @@ struct AgentWorkspaceNarrowLayoutTests {
             #expect(queue.height > 0)
             #expect(abs(transcript.maxY - queue.minY) < 1)
             #expect(abs(queue.maxY - composer.minY) < 1)
-            #expect(abs(queue.minX - capsule.minX) < 1)
-            #expect(abs(queue.maxX - capsule.maxX) < 1)
+            #expect(abs(queue.minX - pane.minX - Spacing.xl) < 1)
+            #expect(abs(pane.maxX - queue.maxX - Spacing.xl) < 1)
         } else {
             #expect(abs(transcript.maxY - composer.minY) < 1)
         }

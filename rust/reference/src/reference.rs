@@ -8,13 +8,14 @@ use minga_wire::hand::gui_resident_semantics::{GuiResidentSemantics, ResidentMod
 use minga_wire::hand::gui_theme::GuiTheme;
 
 use crate::conversation::{
-    apply_peek, apply_peek_transcript, apply_transcript, chat_of, is_refused,
+    apply_peek, apply_peek_transcript, apply_transcript, chat_extensions_of, chat_of, is_refused,
 };
 use crate::frame::{Frame, FrameEnd, Status};
 use crate::rows::resident_geometry_is_valid;
 use crate::semantics::{apply_semantics, semantics_fit};
 use crate::state::{
-    Committed, Conversation, Font, HeldTranscript, Identity, StoreMode, ThemeColor, Window,
+    ChatExtensions, Committed, Conversation, Font, HeldTranscript, Identity, StoreMode, ThemeColor,
+    Window,
 };
 use crate::window::{
     Fault, stage_overlay_delta, stage_rows_delta, stage_viewport_delta, stage_window_content,
@@ -482,6 +483,7 @@ fn finish(candidate: &Candidate, is_keyframe: bool) -> Result<(), Fault> {
 pub struct Reference {
     committed: Committed,
     conversation: Conversation,
+    chat_extensions: ChatExtensions,
 }
 
 impl Reference {
@@ -500,6 +502,11 @@ impl Reference {
         &self.conversation
     }
 
+    /// The Protocol 107 to 109 chat sections the committed frame left.
+    pub fn chat_extensions(&self) -> &ChatExtensions {
+        &self.chat_extensions
+    }
+
     /// Applies one frame whole or not at all, and returns the status the frontend must send for it, or `None` when it must send nothing.
     ///
     /// The committed state changes in exactly one place, the `Publish` arm, and `frame_applied` is built in that arm only, after the state is installed.
@@ -514,6 +521,18 @@ impl Reference {
             Decision::Publish(state, conversation) => {
                 self.committed = state;
                 self.conversation = *conversation;
+                if let Some(chat) =
+                    frame
+                        .commands()
+                        .iter()
+                        .rev()
+                        .find_map(|command| match command {
+                            Command::GuiAgentChat(chat) => Some(chat),
+                            _ => None,
+                        })
+                {
+                    self.chat_extensions = chat_extensions_of(chat);
+                }
                 Some(Status::applied(frame))
             }
         }

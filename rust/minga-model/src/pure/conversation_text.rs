@@ -2,9 +2,9 @@
 //!
 //! The split is the macOS decoder's (`macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder+Agent.swift`), which reads most conversation strings with `readRequiredUTF8`, `readString16` or `readRequiredString16`, all of which throw `.malformed` on bytes that are not UTF-8 (`ProtocolDecoder+BinaryHelpers.swift` lines 34 to 38 and 61 to 68). A command that throws is a frame that did not decode, so `crate::pure::refusal` refuses it and the frame is answered with `decode_failure`.
 //!
-//! - **Required, in a transcript update (0x86 and 0xB0):** every string of every message body (lines 572, 598, 607, 675 to 677, 716 to 717, 729, 763 to 799, 828 to 934 and 986 to 1040).
+//! - **Required, in a transcript update (0x86 and 0xB0):** every string of every message body (lines 572, 598, 607, 675 to 677, 716 to 717, 729, 763 to 799, 806 to 934 and 986 to 1040).
 //! - **Required, in a chat (0x78):** the question card's strings (lines 144 to 182), the stop, queue and continue targets' ids (lines 196 and 197, 210 and 211, 239 and 240), the composer hints (lines 229 and 230) and the lifecycle's strings (lines 250 to 258). They are checked whether the chat is visible or not, because macOS checks them while it decodes.
-//! - **Empty when not UTF-8, in a chat:** the model (line 56), the prompt (line 61), the thinking level (line 74) and every completion field (lines 93 and 101), which macOS reads with `decodeUTF8(..) ?? ""`; and the conversation title (0x12) and the context usage label and detail (0x13), which macOS reads with the generated `decodeString16Window`, which also falls back to `""` (`ProtocolSemanticDecode.generated.swift` line 70, reached from `ProtocolDecoder+Agent.swift` lines 277 and 282). `crate::pure::chat::chat_of` applies these. The pending approval banner (0x04) is read leniently too (lines 112 and 116), and the model drops it.
+//! - **Empty when not UTF-8, in a chat:** the model (line 56), the prompt (line 61), the thinking level (line 74) and every completion field including `group` (lines 95 and 118), which macOS reads with `decodeUTF8(..) ?? ""`; and the conversation title (0x12), the context usage label and detail (0x13), the pending model change (0x14), the thinking options' levels and labels (0x15) and the model pill (0x17), which macOS reads with the generated `decodeString16Window`, which also falls back to `""` (`ProtocolSemanticDecode.generated.swift` line 70, reached from `ProtocolDecoder+Agent.swift` lines 294 to 322). `crate::pure::chat::chat_of` applies these. The pending approval banner (0x04) is read leniently too (lines 129 and 133), and the model drops it.
 //!
 //! Checked text is kept exactly as sent, a leading byte order mark included, so held conversation text is always valid UTF-8 and is still the bytes the BEAM wrote.
 
@@ -43,7 +43,8 @@ pub fn message_text_is_utf8(message: &TranscriptMessage) -> bool {
         MessageBody::User { text }
         | MessageBody::Assistant { text }
         | MessageBody::Thinking { text, .. }
-        | MessageBody::System { text, .. } => is_utf8(text),
+        | MessageBody::System { text, .. }
+        | MessageBody::UserSentNow { text } => is_utf8(text),
         MessageBody::ToolCall(call) => tool_call_is_utf8(call),
         MessageBody::Usage(_) => true,
         MessageBody::StyledAssistant { lines } => styled_lines_are_utf8(lines),
@@ -190,7 +191,7 @@ fn actions_are_utf8(actions: &[ApprovalAction]) -> bool {
     true
 }
 
-/// Whether every string of a chat section that macOS requires to be UTF-8 is. The lenient sections (the model, the prompt, the pending banner, the completion, the thinking level, the title and the context usage) always pass here.
+/// Whether every string of a chat section that macOS requires to be UTF-8 is. The lenient sections (the model, the prompt, the pending banner, the completion, the thinking level, the title, the context usage, the pending model change, the thinking options and the model pill) and the stringless sections always pass here.
 pub fn section_text_is_utf8(section: &AgentChatSection) -> bool {
     match section {
         AgentChatSection::PendingQuestion(question) => question_is_utf8(question),

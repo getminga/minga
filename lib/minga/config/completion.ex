@@ -9,7 +9,7 @@ defmodule Minga.Config.Completion do
   Three categories of completions:
 
   1. **Option names** (`set :tab_width, ...`) with type and default as detail
-  2. **Option values** (`set :theme, :doom_one`) for enum, boolean, and theme types
+  2. **Option values** (`set :theme, :catppuccin_frappe`) for enum, boolean, and theme types
   3. **Filetype atoms** (`for_filetype :elixir, ...`) from `Minga.Language.Filetype`
   """
 

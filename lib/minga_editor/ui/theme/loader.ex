@@ -14,7 +14,7 @@ defmodule MingaEditor.UI.Theme.Loader do
       # ~/.config/minga/themes/my_dark.exs
       %{
         name: :my_dark,
-        inherits: :doom_one,
+        inherits: :catppuccin_frappe,
         faces: %{
           "keyword" => [fg: 0xFF79C6, bold: true],
           "comment" => [fg: 0x6272A4, italic: true],

@@ -22,6 +22,6 @@ pub mod state;
 pub mod window;
 
 pub use frame::{Frame, FrameEnd, Item, Status, split_transactions};
-pub use harness::{ConversationModel, FrameModel};
+pub use harness::{ConversationModel, ConversationProto109Model, FrameModel};
 pub use reference::Reference;
-pub use state::{Committed, Conversation};
+pub use state::{ChatExtensions, Committed, Conversation};

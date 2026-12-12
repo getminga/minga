@@ -780,7 +780,7 @@ defmodule Minga.Integration.GUIProtocolTest do
 
     test "gui_theme encodes and decodes correctly", %{harness: harness} do
       model =
-        :doom_one
+        :catppuccin_frappe
         |> MingaEditor.UI.Theme.get!()
         |> ThemeBuilder.build()
 

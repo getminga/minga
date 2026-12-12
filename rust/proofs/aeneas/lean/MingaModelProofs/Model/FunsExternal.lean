@@ -13,7 +13,7 @@ set_option linter.unusedVariables false
 There are two kinds of entry.
 
 * **Models.** Six standard-library functions Aeneas has no model of are *defined* here. The assumption is that each definition says what the Rust function does. Every theorem about `minga_model::pure` rests on these and on nothing else.
-* **Axioms with no stated property.** `Candidate::stage`, `Candidate::finish`, `Staged::new`, `Staged::finish` and `any_refused`, which `aeneas/model.charon` leaves opaque, and the functions of `imbl`, `archery` and `Arc` the translated code calls. Nothing is assumed about what they return, or about whether they return at all. Only the theorems in `ModelFrame.lean` mention them, and `ModelAudit.lean` fails the build if a theorem about `minga_model::pure` does. -/
+* **Axioms with no stated property.** `Candidate::stage`, `Candidate::finish`, `Staged::new`, `Staged::finish` and `conversation::refusal_commands`, which `aeneas/model.charon` leaves opaque, and the functions of `imbl`, `archery` and `Arc` the translated code calls. Nothing is assumed about what they return, or about whether they return at all. Only the theorems in `ModelFrame.lean` and the wrapper theorems for `any_refused` mention them, and `ModelAudit.lean` fails the build if a theorem about a pure rule under `minga_model::pure` does. -/
 
 noncomputable section
 
@@ -95,8 +95,9 @@ axiom conversation.Staged.new :
 axiom conversation.Staged.finish :
   conversation.Staged → Result (alloc.rcs.arc.Arc conversation.Conversation)
 
-/-- Whether a frame carries an agent conversation value the macOS decoder refuses (`pure/refusal.rs`). Opaque in `aeneas/model.charon`: the agent conversation rules have no proofs yet. -/
-axiom pure.refusal.any_refused : Slice minga_wire.generated.command.Command → Result Bool
+/-- Extracts the agent conversation commands as plain values for `pure::refusal::any_refused_values` (`conversation.rs`). Opaque in `aeneas/model.charon`. -/
+axiom conversation.refusal_commands :
+  Slice minga_wire.generated.command.Command → Result (alloc.vec.Vec pure.refusal.ConversationCommand)
 
 /-- `Arc::clone`. -/
 @[rust_fun "alloc::rcs::arc::{core::clone::Clone<alloc::rcs::arc::Arc<@T>>}::clone"]

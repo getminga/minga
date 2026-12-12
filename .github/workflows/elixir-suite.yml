@@ -7,6 +7,11 @@ on:
         description: 'Mix partition (1 or 2), isolated, or highlight'
         required: true
         type: string
+      changed_tests:
+        description: 'Space-separated changed *_test.exs files to stress-test'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -69,6 +74,12 @@ jobs:
             tail -40 "$RUNNER_TEMP/elixir-test-stderr.log" >&2
           fi
           exit "$status"
+      - name: Stress-test changed Elixir test files
+        if: inputs.lane == '1' && inputs.changed_tests != ''
+        run: |
+          mix test --no-compile --repeat-until-failure 5 --warnings-as-errors --timeout 120000 \
+            --exclude system_clipboard --exclude conformance --exclude extension_compile_cache --exclude storyboard \
+            ${{ inputs.changed_tests }}
       - name: Retain Elixir test stderr
         if: ${{ !cancelled() && inputs.lane != 'isolated' && inputs.lane != 'highlight' }}
         uses: actions/upload-artifact@v4
@@ -126,7 +137,7 @@ jobs:
             --prefix "$GITHUB_WORKSPACE/_build/highlight_bench/ReleaseSafe" --summary all
 
       - name: Save ReleaseSafe parser and highlight benchmark
-        if: inputs.lane == 'highlight' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.highlight-binaries.outputs.cache-hit != 'true'
+        if: inputs.lane == 'highlight' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.highlight-binaries.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *highlight-binary-cache
 

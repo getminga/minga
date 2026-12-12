@@ -12,7 +12,7 @@ use minga_wire::hand::gui_agent_chat::{
     AgentChatSection, ChatLifecycle, GuiAgentChat, LifecycleRemedy, PromptCompletion, QuestionCard,
 };
 
-use crate::state::{Chat, HeldTranscript, Peek};
+use crate::state::{Chat, ChatExtensions, HeldTranscript, Peek};
 
 /// What one transcript update leaves of `held`, or `None` when the update does not fit it. `None` rejects the whole frame with `transcript_desync` (reason 11).
 ///
@@ -97,7 +97,7 @@ pub fn apply_peek_transcript(held: &Option<Peek>, update: &Transcript) -> Option
 /// The sections are read in wire order onto `Chat::default()` (`ProtocolDecoder+Agent.swift:12-38` for the values an absent section takes, and `:40-300` for the loop):
 ///
 /// - **An absent section** leaves its default. A command with no header is therefore hidden.
-/// - **A repeated section** takes its last value, for sections 0x01, 0x02, 0x03, 0x08, 0x09, 0x0A, 0x0F, 0x10, 0x12 and 0x13. Sections 0x0B, 0x0C, 0x0D, 0x0E and 0x11 may not repeat (`chat_is_refused`), so here they are read once.
+/// - **A repeated section** takes its last value, for sections 0x01, 0x02, 0x03, 0x08, 0x09, 0x0A, 0x0F, 0x10, 0x12, 0x13, 0x14, 0x15, 0x16 and 0x17. Sections 0x0B, 0x0C, 0x0D, 0x0E and 0x11 may not repeat (`chat_is_refused`), so here they are read once.
 /// - **The completion (0x07)** takes the last visible one. A hidden completion sets nothing, so it does not take back a visible one earlier in the same command (`ProtocolDecoder+Agent.swift:78-103`).
 /// - **The pending approval banner (0x04)** is read and dropped (`CommandDispatcher.swift:1348`, where both of its values are bound to `_`).
 /// - **The header's `visible`** is any byte that is not 0 (`ProtocolDecoder+Agent.swift:50`).
@@ -132,9 +132,44 @@ pub fn chat_of(command: &GuiAgentChat) -> Chat {
             AgentChatSection::ContinueTarget(target) => chat.continue_target = Some(target.clone()),
             AgentChatSection::ConversationTitle(title) => chat.title = title.title.clone(),
             AgentChatSection::ContextUsage(usage) => chat.context_usage = Some(usage.clone()),
+            AgentChatSection::PendingModelChange(_)
+            | AgentChatSection::ThinkingOptions(_)
+            | AgentChatSection::PaneLabel(_)
+            | AgentChatSection::ModelPill(_) => {}
         }
     }
     if chat.visible { chat } else { Chat::default() }
+}
+
+/// The Protocol 100 to 109 chat sections (`0x14` to `0x17`) one `gui_agent_chat` (0x78) describes.
+///
+/// Follows the same rules as `chat_of`: an absent section takes its default, a repeated section takes its last value, and a hidden chat returns `ChatExtensions::default()`.
+pub fn chat_extensions_of(command: &GuiAgentChat) -> ChatExtensions {
+    let mut visible = false;
+    let mut ext = ChatExtensions::default();
+    for section in &command.sections {
+        match section {
+            AgentChatSection::Header(header) => visible = header.visible != 0,
+            AgentChatSection::PendingModelChange(change) => {
+                ext.pending_model_change = change.label.clone();
+            }
+            AgentChatSection::ThinkingOptions(options) => {
+                ext.thinking_options = options.options.clone();
+            }
+            AgentChatSection::PaneLabel(label) => {
+                ext.pane_label = Some(label.focused != 0);
+            }
+            AgentChatSection::ModelPill(pill) => {
+                ext.model_pill = pill.label.clone();
+            }
+            _ => {}
+        }
+    }
+    if visible {
+        ext
+    } else {
+        ChatExtensions::default()
+    }
 }
 
 /// Whether a command is an agent conversation command the macOS decoder refuses although the wire crate decodes it. A frame that carries one is treated as a frame that did not decode: it is rejected with `decode_failure` (`CommandDispatcher.swift:984` and `:996`), whatever else it holds.
@@ -250,7 +285,8 @@ pub fn message_is_refused(message: &TranscriptMessage) -> bool {
         | MessageBody::Usage(_)
         | MessageBody::StyledAssistant { .. }
         | MessageBody::StyledToolCall(_)
-        | MessageBody::AssistantMarkdown { .. } => false,
+        | MessageBody::AssistantMarkdown { .. }
+        | MessageBody::UserSentNow { .. } => false,
         MessageBody::ApprovalToolCall(card) => approval_is_refused(card),
         MessageBody::ToolCallWithRetainedOutput { .. }
         | MessageBody::StyledToolCallWithRetainedOutput { .. } => message.id == 0,

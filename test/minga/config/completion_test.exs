@@ -121,7 +121,7 @@ defmodule Minga.Config.CompletionTest do
       items = ConfigCompletion.option_value_items(:theme)
 
       labels = Enum.map(items, & &1.label)
-      assert ":doom_one" in labels
+      assert ":catppuccin_frappe" in labels
       assert items != []
     end
 

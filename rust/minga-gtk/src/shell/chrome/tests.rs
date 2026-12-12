@@ -12,8 +12,9 @@ use minga_wire::generated::messages::{
     GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow, GutterEntry,
 };
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
+use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
-use minga_wire::hand::gui_which_key::GuiWhichKey;
+use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::set_title::SetTitle;
 
 use super::{Chrome, Effect, Staged};
@@ -396,4 +397,79 @@ fn an_authorship_retain_that_does_not_match_refuses_the_frame_and_changes_nothin
     .unwrap();
     assert_eq!(model.committed().last_applied_frame_seq(), 2);
     assert_eq!(authorship_revision(&chrome), Some(1));
+}
+
+#[test]
+fn which_key_and_minibuffer_payloads_retain_across_deltas_and_clear_on_hidden_or_keyframe() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let wk = WhichKeyPanel {
+        path: b"SPC".to_vec(),
+        ..WhichKeyPanel::default()
+    };
+    let mb = MinibufferPanel {
+        mode: MinibufferMode::Command,
+        cursor_pos: 1,
+        prompt: b":".to_vec(),
+        input: b"w".to_vec(),
+        ..MinibufferPanel::default()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiWhichKey(GuiWhichKey::Visible(wk.clone())),
+                Command::GuiMinibuffer(GuiMinibuffer::Visible(mb.clone())),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.which_key(), Some(&wk));
+    assert_eq!(chrome.minibuffer(), Some(&mb));
+
+    // A delta frame with no which-key or minibuffer commands retains both.
+    publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
+    assert_eq!(chrome.which_key(), Some(&wk));
+    assert_eq!(chrome.minibuffer(), Some(&mb));
+
+    // Hidden clears them.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            3,
+            vec![
+                Command::GuiWhichKey(GuiWhichKey::Hidden),
+                Command::GuiMinibuffer(GuiMinibuffer::Hidden),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.which_key(), None);
+    assert_eq!(chrome.minibuffer(), None);
+
+    // A keyframe starts from empty chrome.
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            4,
+            vec![
+                resident_window(1),
+                Command::GuiMinibuffer(GuiMinibuffer::Visible(mb.clone())),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.minibuffer(), Some(&mb));
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(5, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert_eq!(chrome.minibuffer(), None);
 }

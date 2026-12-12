@@ -8,6 +8,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
 
+  @visual_title "Queued"
   @close_hint {"q", "close", :close}
   @send_now_hint {"s", "send now", :send_now}
 
@@ -27,7 +28,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
       focused?: QueueSurface.focused?(queue),
       workspace_id: workspace,
       record_id: record,
-      title: QueueSurface.buffer_name()
+      title: @visual_title
     }
 
     present_contents(model, queue, stopped?(ctx))
@@ -50,7 +51,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
         ]
       )
 
-    %{model | summary: "Queue", hints: [@close_hint], empty: empty}
+    %{model | summary: "0 queued", hints: [@close_hint], empty: empty}
   end
 
   defp present_contents(model, %{contents: contents, selected_id: selected} = queue, stopped) do

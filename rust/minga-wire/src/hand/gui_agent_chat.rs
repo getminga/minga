@@ -10,13 +10,16 @@ use crate::generated::decode::{
     decode_gui_agent_chat_composer_hints, decode_gui_agent_chat_context_usage,
     decode_gui_agent_chat_continue_target, decode_gui_agent_chat_conversation_title,
     decode_gui_agent_chat_draft_attachments, decode_gui_agent_chat_header,
-    decode_gui_agent_chat_lifecycle, decode_gui_agent_chat_prompt_presentation,
-    decode_gui_agent_chat_queue_target,
+    decode_gui_agent_chat_lifecycle, decode_gui_agent_chat_model_pill,
+    decode_gui_agent_chat_pane_label, decode_gui_agent_chat_pending_model_change,
+    decode_gui_agent_chat_prompt_presentation, decode_gui_agent_chat_queue_target,
+    decode_gui_agent_chat_thinking_options,
 };
 use crate::generated::messages::{
     GuiAgentChatComposerHints, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
     GuiAgentChatConversationTitle, GuiAgentChatDraftAttachments, GuiAgentChatHeader,
-    GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
+    GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPendingModelChange,
+    GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget, GuiAgentChatThinkingOptions,
 };
 
 /// One decoded `gui_agent_chat` command: its sections in wire order. A hidden chat has none.
@@ -62,6 +65,14 @@ pub enum AgentChatSection {
     ConversationTitle(GuiAgentChatConversationTitle),
     /// 0x13.
     ContextUsage(GuiAgentChatContextUsage),
+    /// 0x14.
+    PendingModelChange(GuiAgentChatPendingModelChange),
+    /// 0x15.
+    ThinkingOptions(GuiAgentChatThinkingOptions),
+    /// 0x16.
+    PaneLabel(GuiAgentChatPaneLabel),
+    /// 0x17.
+    ModelPill(GuiAgentChatModelPill),
 }
 
 /// Section 0x03: the retained composer prompt.
@@ -139,6 +150,8 @@ pub struct CompletionCandidate {
     pub detail: Vec<u8>,
     pub id: Vec<u8>,
     pub tag: Vec<u8>,
+    pub group: Vec<u8>,
+    pub matches: Vec<u16>,
 }
 
 /// Section 0x0B: the inline question card.
@@ -279,6 +292,10 @@ impl AgentChatSection {
             AgentChatSection::ContinueTarget(_) => 0x11,
             AgentChatSection::ConversationTitle(_) => 0x12,
             AgentChatSection::ContextUsage(_) => 0x13,
+            AgentChatSection::PendingModelChange(_) => 0x14,
+            AgentChatSection::ThinkingOptions(_) => 0x15,
+            AgentChatSection::PaneLabel(_) => 0x16,
+            AgentChatSection::ModelPill(_) => 0x17,
         }
     }
 }
@@ -406,6 +423,22 @@ fn read_section_body(
         },
         0x13 => match decode_gui_agent_chat_context_usage(cursor) {
             Ok(v) => AgentChatSection::ContextUsage(v),
+            Err(e) => return Err(e),
+        },
+        0x14 => match decode_gui_agent_chat_pending_model_change(cursor) {
+            Ok(v) => AgentChatSection::PendingModelChange(v),
+            Err(e) => return Err(e),
+        },
+        0x15 => match decode_gui_agent_chat_thinking_options(cursor) {
+            Ok(v) => AgentChatSection::ThinkingOptions(v),
+            Err(e) => return Err(e),
+        },
+        0x16 => match decode_gui_agent_chat_pane_label(cursor) {
+            Ok(v) => AgentChatSection::PaneLabel(v),
+            Err(e) => return Err(e),
+        },
+        0x17 => match decode_gui_agent_chat_model_pill(cursor) {
+            Ok(v) => AgentChatSection::ModelPill(v),
             Err(e) => return Err(e),
         },
         _ => {
@@ -558,8 +591,8 @@ fn read_candidates(cursor: &mut Cursor<'_>) -> Result<Vec<CompletionCandidate>, 
         Ok(v) => v as usize,
         Err(e) => return Err(e),
     };
-    // A candidate is four string16 lengths at least.
-    if count > cursor.remaining() / 8 {
+    // A candidate is five string16 lengths and a match count at least.
+    if count > cursor.remaining() / 11 {
         return Err(ErrorKind::CountExceedsWindow);
     }
     let mut candidates = Vec::new();
@@ -591,12 +624,42 @@ fn read_candidate(cursor: &mut Cursor<'_>) -> Result<CompletionCandidate, ErrorK
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let group = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let matches = match read_candidate_matches(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(CompletionCandidate {
         name,
         detail,
         id,
         tag,
+        group,
+        matches,
     })
+}
+
+fn read_candidate_matches(cursor: &mut Cursor<'_>) -> Result<Vec<u16>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 2 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut matches = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match cursor.read_u16() {
+            Ok(v) => matches.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(matches)
 }
 
 fn read_question(cursor: &mut Cursor<'_>) -> Result<QuestionCard, ErrorKind> {
@@ -821,6 +884,11 @@ pub(crate) fn golden(chat: &GuiAgentChat) -> crate::generated::golden::GoldenVal
                                         ("Detail", bytes(&k.detail)),
                                         ("ID", bytes(&k.id)),
                                         ("Tag", bytes(&k.tag)),
+                                        ("Group", bytes(&k.group)),
+                                        (
+                                            "Matches",
+                                            list(k.matches.iter().copied().map(int).collect()),
+                                        ),
                                     ])
                                 })
                                 .collect(),
@@ -946,6 +1014,22 @@ pub(crate) fn golden(chat: &GuiAgentChat) -> crate::generated::golden::GoldenVal
                     ("Label", bytes(&u.label)),
                     ("Detail", bytes(&u.detail)),
                 ]),
+            ),
+            AgentChatSection::PendingModelChange(p) => (
+                "PendingModelChange",
+                crate::generated::golden::golden_gui_agent_chat_pending_model_change(p),
+            ),
+            AgentChatSection::ThinkingOptions(o) => (
+                "ThinkingOptions",
+                crate::generated::golden::golden_gui_agent_chat_thinking_options(o),
+            ),
+            AgentChatSection::PaneLabel(p) => (
+                "PaneLabel",
+                crate::generated::golden::golden_gui_agent_chat_pane_label(p),
+            ),
+            AgentChatSection::ModelPill(p) => (
+                "ModelPill",
+                crate::generated::golden::golden_gui_agent_chat_model_pill(p),
             ),
         };
         fields.push(entry);

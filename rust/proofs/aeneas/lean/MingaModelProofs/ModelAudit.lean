@@ -1,6 +1,7 @@
 module
 import MingaModelProofs.ModelFrame
 import MingaModelProofs.ModelAnchor
+import MingaModelProofs.ModelRefusal
 import MingaModelProofs.ModelSemantics
 import MingaModelProofs.ModelAuditTools
 open MingaProofs
@@ -15,6 +16,7 @@ A proof that used `sorry` would rest on `sorryAx`, and one that used `bv_decide`
 
 audit_total minga_model.pure.admission
 audit_total minga_model.pure.anchor
+audit_total_except minga_model.pure.refusal except any_refused
 audit_total minga_model.pure.rows
 audit_total minga_model.pure.semantics
 audit_total minga_model.pure.seq
@@ -24,9 +26,15 @@ audit_total minga_model.pure.theme
 audit_total minga_model.alloc
 -- The two `to_wire` functions `status` calls.
 audit_total minga_model.minga_wire
--- What a splice returns, and the `Vec<u32>` row store.
+-- What a splice returns, the `Vec<u32>` row store, and the pure refusal specs.
 audit_theorems minga_model.pure.seq.splice.spec minga_model.pure.anchor.resolve_anchor.vec_total
   minga_model.alloc.vec.VecU32.Insts.Minga_modelPureAnchorLineCounts.returns
+  minga_model.pure.refusal.any_action_refused.iff_exists
+  minga_model.pure.refusal.approval_is_refused.of_action
+  minga_model.pure.refusal.message_is_refused.of_approval
+  minga_model.pure.refusal.transcript_is_refused.iff_exists
+  minga_model.pure.refusal.chat_is_refused.of_section
+  minga_model.pure.refusal.any_refused_values.iff_exists
 
 /-! ## The functions of `frame.rs` and `model.rs` that return on every input
 
@@ -45,8 +53,14 @@ audit_total_over_types minga_model.model except Model.apply_checked Model.apply
 The theorems about `validate` and `Model::apply` are about functions that call `Candidate::stage`, `Candidate::finish`, the agent conversation and `imbl`, which are declared in `Model/FunsExternal.lean` and `Model/TypesExternal.lean` with no stated property. A statement that mentions such a function rests on its declaration, so these theorems are allowed those declarations, and nothing else beyond the three standard axioms. `audit_over_externals` prints the ones they rest on. -/
 
 audit_over_externals minga_model.frame.validate.older_generation minga_model.frame.validate.refused
+  minga_model.frame.validate.refused_conversation
+  minga_model.pure.refusal.any_refused.of_commands
+  minga_model.pure.refusal.any_refused.of_refused_command
   minga_model.model.Model.apply.spec minga_model.model.Model.apply.unchanged_unless_applied
   minga_model.model.Model.apply.applied_only_when_published minga_model.model.Model.apply.refused
+  minga_model.model.Model.apply.refused_conversation
+  minga_model.model.Model.apply.refused_conversation_command
+  minga_model.model.Model.apply.refused_approval_action
   minga_model.model.Model.apply.older_generation minga_model.model.Model.apply.repeated_frame_seq
   minga_model.model.Model.apply.wrong_base minga_model.frame.Candidate.new.keyframe_ignores_windows
   minga_model.frame.validate.keyframe_ignores_windows minga_model.model.Model.apply.keyframe_ignores_windows

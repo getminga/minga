@@ -958,6 +958,11 @@ fn queue_action(v: &Json) -> AgentQueueAction {
             workspace_id,
             record_id,
         },
+        (7, Some(row), None) => AgentQueueAction::SendNow {
+            workspace_id,
+            record_id,
+            row,
+        },
         other => panic!("queue action does not fit a variant: {other:?}"),
     }
 }

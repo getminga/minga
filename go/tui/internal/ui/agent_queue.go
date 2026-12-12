@@ -221,8 +221,8 @@ func (m Model) layoutAgentQueue(queue generated.GuiAgentQueueFields, width, avai
 	if v.items == 0 && strings.TrimSpace(queue.Empty.Title) != "" {
 		p := m.palette()
 		colors := emptyListColors{
-			surface: p.SurfaceAlt(), text: p.Text(), muted: p.Text(), accent: p.Text(),
-			selection: p.Text(), selectionText: p.SurfaceAlt(),
+			surface: p.SurfaceAlt(), text: p.Text(), muted: p.Muted(), accent: p.Accent(),
+			selection: p.AccentWash(), selectionText: p.Text(),
 		}
 		header := emptyListHeader(queue.Empty, width, colors, p)
 		if len(header)+len(queue.Empty.Actions) >= available {
@@ -233,11 +233,14 @@ func (m Model) layoutAgentQueue(queue generated.GuiAgentQueueFields, width, avai
 		v.items = len(v.empty)
 	}
 
-	maxHeader := available
-	if v.items > 0 {
-		maxHeader = max(available-1, 1)
+	showsHeader := queue.Focused != 0 || len(queue.Removed) > 0 || v.empty != nil || len(queue.Pending) == 0
+	if showsHeader {
+		maxHeader := available
+		if v.items > 0 {
+			maxHeader = max(available-1, 1)
+		}
+		v.header = m.agentQueueHeader(queue, width, maxHeader)
 	}
-	v.header = m.agentQueueHeader(queue, width, maxHeader)
 	v.box.Height = min(len(v.header)+v.items, available)
 	return v
 }
@@ -249,16 +252,17 @@ func agentQueueHintZone(index int) string {
 func (m Model) agentQueueHeader(queue generated.GuiAgentQueueFields, width, maxRows int) []string {
 	p := m.palette()
 	base := lipgloss.NewStyle().Background(p.SurfaceAlt()).ColorWhitespace(true)
-	title := textTitle.style(p).Inherit(base)
-	label := textBody.style(p).Inherit(base).Foreground(p.Text())
-	key := label.Bold(true)
+	title := textEmphasis.style(p).Inherit(base).Foreground(p.Text())
+	summary := textBody.style(p).Inherit(base).Foreground(p.Muted())
+	label := textSmall.style(p).Inherit(base).Foreground(p.Text())
+	key := label.Bold(true).Foreground(p.Accent())
 	inset := gap(agentQueueInset)
 	if width <= lipgloss.Width(inset) {
 		inset = ""
 	}
 	text := title.Render(sanitizeTerminalText(queue.Title))
 	if queue.Summary != "" {
-		text += base.Render(gap(agentQueueHeaderGap)) + label.Render(sanitizeTerminalText(queue.Summary))
+		text += base.Render(gap(agentQueueTitleToSummary)) + summary.Render(sanitizeTerminalText(queue.Summary))
 	}
 	rows := make([]string, 0, min(maxRows, 1+len(queue.Hints)))
 	line := base.Render(inset) + text
@@ -295,7 +299,7 @@ func (m Model) appendAgentQueue(lines []string) []string {
 	queue := m.agentQueue()
 	p := m.palette()
 	base := lipgloss.NewStyle().Background(p.SurfaceAlt()).ColorWhitespace(true)
-	note := textBody.style(p).Inherit(base).Foreground(p.Text())
+	note := textBody.style(p).Inherit(base).Foreground(p.Muted())
 	component, _ := m.focusedComponent()
 	for index := m.queueScroll.first; index < m.queueScroll.first+v.bodyRows(); index++ {
 		line := v.line(index)
@@ -394,36 +398,45 @@ func agentQueueSelectedText(row generated.AgentQueueRow, width int) []string {
 	return lines
 }
 
-// renderAgentQueueSelectedLine draws one line of the selected message across the whole row, with the marker on its first line.
+// renderAgentQueueSelectedLine draws one line of the selected message across the whole row, with the accent marker on its first line.
 func renderAgentQueueSelectedLine(row generated.AgentQueueRow, text string, part, width int, highlighted bool, p palette) string {
 	base := lipgloss.NewStyle().Background(p.SurfaceAlt()).ColorWhitespace(true)
-	ink := p.Text()
 	if highlighted {
-		base = base.Background(ink)
-		ink = p.SurfaceAlt()
+		base = base.Background(p.AccentWash())
 	}
-	label := textBody.style(p).Inherit(base).Foreground(ink)
+	body := textBody.style(p).Inherit(base).Foreground(p.Text())
+	ordinal := textBody.style(p).Inherit(base).Foreground(p.Muted())
 	inset, lead := agentQueueRowLead(row, width)
-	prefix := strings.Repeat(" ", lead)
+	var prefix string
 	if part == 0 {
 		marker := ""
 		if markerWidth := lipgloss.Width(agentQueueSelectedMarker); inset >= markerWidth {
-			marker = agentQueueSelectedMarker + strings.Repeat(" ", inset-markerWidth)
+			markerStyle := textBody.style(p).Inherit(base).Foreground(p.Muted())
+			if highlighted {
+				markerStyle = markerStyle.Foreground(p.Accent()).Bold(true)
+			}
+			marker = markerStyle.Render(agentQueueSelectedMarker) + base.Render(strings.Repeat(" ", inset-markerWidth))
 		}
-		prefix = marker + sanitizeTerminalText(row.Label) + gap(agentQueueHintGap)
+		prefix = marker + ordinal.Render(sanitizeTerminalText(row.Label)) + base.Render(gap(agentQueueHintGap))
+	} else {
+		prefix = base.Render(strings.Repeat(" ", lead))
 	}
-	return base.Render(fitStyled(label.Render(prefix+text), width))
+	return base.Render(fitStyled(prefix+body.Render(text), width))
 }
 
 func renderAgentQueueRow(row generated.AgentQueueRow, width int, removed bool, p palette) string {
 	base := lipgloss.NewStyle().Background(p.SurfaceAlt()).ColorWhitespace(true)
-	label := textBody.style(p).Inherit(base).Foreground(p.Text())
-	text := label.Strikethrough(removed)
+	ordinal := textBody.style(p).Inherit(base).Foreground(p.Muted())
+	ink := p.Text()
+	if removed {
+		ink = p.Muted()
+	}
+	text := textBody.style(p).Inherit(base).Foreground(ink).Strikethrough(removed)
 	inset := gap(agentQueueInset)
 	if width <= lipgloss.Width(inset) {
 		inset = ""
 	}
-	lead := base.Render(inset) + label.Render(sanitizeTerminalText(row.Label)) + base.Render(gap(agentQueueHintGap))
+	lead := base.Render(inset) + ordinal.Render(sanitizeTerminalText(row.Label)) + base.Render(gap(agentQueueHintGap))
 	room := max(width-lipgloss.Width(lead)-len(inset), 0)
 	// A row that is not selected shows its first line; the rest of the message is counted after it.
 	lines := agentQueuePreviewLines(row.Preview)
@@ -436,7 +449,7 @@ func renderAgentQueueRow(row generated.AgentQueueRow, width int, removed bool, p
 		count := gap(agentQueueHeaderGap) + "+" + strconv.Itoa(int(row.AttachmentCount))
 		if lipgloss.Width(count) < room {
 			room -= lipgloss.Width(count)
-			attachment = label.Render(count)
+			attachment = ordinal.Render(count)
 		}
 	}
 	return base.Render(fitStyled(lead+text.Render(ansi.Truncate(first, room, "…"))+attachment, width))

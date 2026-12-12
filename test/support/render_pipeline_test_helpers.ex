@@ -106,7 +106,7 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
       },
       interaction: Interaction.new(),
       shell_runtime: Runtime.new(shell_entry, %ShellState{}),
-      appearance: Appearance.select_theme(%Appearance{}, Theme.get!(:doom_one))
+      appearance: Appearance.select_theme(%Appearance{}, Theme.get!(:catppuccin_frappe))
     }
   end
 

@@ -38,18 +38,73 @@ if ! timeout 120 xvfb-run -a dbus-run-session -- bash -euo pipefail -c '
     exit 1
   fi
   xdotool windowfocus --sync "$window"
+  # Let FrontendForeground and the initial gui_focus_owner frame settle before starting IME composition, because a commit_owner transition resets the IMContext mid-composition.
+  sleep 0.5
   xdotool key --clearmodifiers i
+  sleep 0.1
   # An input method composition: U+732B arrives as one text_commit, not as keys.
   xdotool key --clearmodifiers ctrl+shift+u
   xdotool type 732b
   xdotool key Return
   xdotool type " GTK smoke "
-  xdotool key Escape colon w q Return
+  xdotool key Escape
+  # Open which-key after the BEAM leader timeout (300 ms), then complete `SPC f s` to save.
+  xdotool key --clearmodifiers space
+  sleep 0.5
+  xdotool key --clearmodifiers f
+  sleep 0.3
+  xdotool key --clearmodifiers s
+  saved=0
+  for _ in $(seq 1 100); do
+    if printf "猫 GTK smoke original\n" | cmp -s - "review draft.txt"; then
+      saved=1
+      break
+    fi
+    sleep 0.05
+  done
+  if [ "$saved" -ne 1 ]; then
+    echo "smoke-rust-gtk: leader sequence SPC f s did not save file on disk" >&2
+    exit 1
+  fi
+  # Append text and save through the `:` command line (`:w`), then quit.
+  xdotool key --clearmodifiers A
+  xdotool type " :w"
+  xdotool key Escape
+  xdotool key --clearmodifiers colon
+  sleep 0.25
+  xdotool type "w"
+  sleep 0.15
+  xdotool key Return
+  written=0
+  for _ in $(seq 1 100); do
+    if printf "猫 GTK smoke original :w\n" | cmp -s - "review draft.txt"; then
+      written=1
+      break
+    fi
+    sleep 0.05
+  done
+  if [ "$written" -ne 1 ]; then
+    echo "smoke-rust-gtk: :w in the command line did not update file on disk" >&2
+    exit 1
+  fi
+  xdotool key Escape colon q Return
   wait "$editor"
 ' bash "$profile_launcher" "$renderer"; then
   if [[ -f editor.log ]]; then cat editor.log >&2; fi
   od -An -c 'review draft.txt' >&2 || true
   exit 1
 fi
-printf '猫 GTK smoke original\n' | cmp - 'review draft.txt'
-echo 'The Rust GTK app opened a file, took typed and composed text, saved it, and quit.'
+if grep -qiE 'rejected frame|could not decode' editor.log; then
+  echo 'smoke-rust-gtk: editor.log reported a rejected or undecodable frame' >&2
+  cat editor.log >&2
+  exit 1
+fi
+while IFS= read -r -d '' log; do
+  if grep -qiE 'rejected frame|could not decode' "$log"; then
+    echo "smoke-rust-gtk: $log reported a rejected or undecodable frame" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+done < <(find "$profile" -name 'minga.log' -print0)
+printf '猫 GTK smoke original :w\n' | cmp - 'review draft.txt'
+echo 'The Rust GTK app opened a file, took typed and composed text, completed a which-key leader sequence, saved via :w, rejected zero frames, and quit.'

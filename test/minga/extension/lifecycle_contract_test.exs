@@ -1086,10 +1086,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert :ok = Instance.declare(authority, replacement, ctx.registry, ctx.opts)
     assert {:error, :stale_deferred_declaration} = Instance.start_deferred(authority, original)
 
-    receive do
-    after
-      150 -> :ok
-    end
+    _ = :sys.get_state(authority)
 
     assert :stopped = Instance.phase(authority)
     assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty

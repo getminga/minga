@@ -8,12 +8,22 @@ use std::sync::Arc;
 
 use imbl::Vector;
 use minga_wire::Command;
-use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::generated::enums::{AgentApprovalDecision, FrameRejectionReason};
 use minga_wire::generated::messages::GuiSubagentPeek;
-use minga_wire::hand::agent_conversation::{Transcript, TranscriptMessage, TranscriptUpdate};
+use minga_wire::hand::agent_conversation::{
+    ApprovalCard, MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
+};
+use minga_wire::hand::gui_agent_chat::{
+    AgentChatSection, GuiAgentChat, LifecycleRemedy, QuestionCard,
+};
 
 pub use crate::pure::chat::Chat;
 use crate::pure::chat::chat_of;
+use crate::pure::conversation_text::{message_text_is_utf8, section_text_is_utf8};
+use crate::pure::refusal::{
+    ApprovalActionValues, ChatSection, ChatSectionPayload, ConversationCommand,
+    QuestionOptionValues, QuestionValues, TranscriptEntry, TranscriptPayload,
+};
 use crate::pure::transcript::{Messages, append, append_fits};
 use crate::window::Fault;
 
@@ -227,5 +237,251 @@ impl Staged {
             Arc::make_mut(&mut conversation).transcript = HeldTranscript::default();
         }
         conversation
+    }
+}
+
+/// Whether `commands` carries any agent conversation command the refusal rule inspects.
+fn has_conversation_command(commands: &[Command]) -> bool {
+    let mut index = 0;
+    while index < commands.len() {
+        match &commands[index] {
+            Command::GuiAgentChat(_)
+            | Command::GuiAgentTranscript(_)
+            | Command::GuiSubagentPeekTranscript(_) => return true,
+            _ => {}
+        }
+        index += 1;
+    }
+    false
+}
+
+/// Extracts the agent conversation commands as plain values for `crate::pure::refusal::any_refused_values`.
+pub(crate) fn refusal_commands(commands: &[Command]) -> Vec<ConversationCommand> {
+    if !has_conversation_command(commands) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < commands.len() {
+        match &commands[index] {
+            Command::GuiAgentChat(chat) => out.push(ConversationCommand::Chat(chat_sections(chat))),
+            Command::GuiAgentTranscript(update) | Command::GuiSubagentPeekTranscript(update) => {
+                out.push(ConversationCommand::Transcript(transcript_entries(update)));
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    out
+}
+
+fn chat_sections(chat: &GuiAgentChat) -> Vec<ChatSection> {
+    let mut out = Vec::with_capacity(chat.sections.len());
+    let mut index = 0;
+    while index < chat.sections.len() {
+        let section = &chat.sections[index];
+        let text_is_utf8 = section_text_is_utf8(section);
+        let (id, payload) = chat_section_values(section);
+        out.push(ChatSection {
+            id,
+            text_is_utf8,
+            payload,
+        });
+        index += 1;
+    }
+    out
+}
+
+fn chat_section_values(section: &AgentChatSection) -> (u8, ChatSectionPayload) {
+    match section {
+        AgentChatSection::Header(_) => (0x01, ChatSectionPayload::Other),
+        AgentChatSection::Model { .. } => (0x02, ChatSectionPayload::Other),
+        AgentChatSection::Prompt(_) => (0x03, ChatSectionPayload::Other),
+        AgentChatSection::Pending(_) => (0x04, ChatSectionPayload::Other),
+        AgentChatSection::Completion(_) => (0x07, ChatSectionPayload::Other),
+        AgentChatSection::Thinking { .. } => (0x08, ChatSectionPayload::Other),
+        AgentChatSection::InputFocused(_) => (0x09, ChatSectionPayload::Other),
+        AgentChatSection::DraftAttachments(_) => (0x0A, ChatSectionPayload::Other),
+        AgentChatSection::PendingQuestion(question) => (
+            0x0B,
+            ChatSectionPayload::PendingQuestion(question_values(question)),
+        ),
+        AgentChatSection::StopTarget(target) => (
+            0x0C,
+            ChatSectionPayload::Target {
+                session_id_empty: target.session_id.is_empty(),
+                request_id_empty: target.request_id.is_empty(),
+                sequence: None,
+            },
+        ),
+        AgentChatSection::PromptPresentation(_) => (0x0D, ChatSectionPayload::Other),
+        AgentChatSection::QueueTarget(target) => (
+            0x0E,
+            ChatSectionPayload::Target {
+                session_id_empty: target.session_id.is_empty(),
+                request_id_empty: target.request_id.is_empty(),
+                sequence: Some(target.sequence),
+            },
+        ),
+        AgentChatSection::Lifecycle(lifecycle) => (
+            0x0F,
+            ChatSectionPayload::Lifecycle {
+                has_remedy: !matches!(lifecycle.remedy, LifecycleRemedy::None),
+                action_label_empty: lifecycle.action_label.is_empty(),
+            },
+        ),
+        AgentChatSection::ComposerHints(_) => (0x10, ChatSectionPayload::Other),
+        AgentChatSection::ContinueTarget(target) => (
+            0x11,
+            ChatSectionPayload::Target {
+                session_id_empty: target.session_id.is_empty(),
+                request_id_empty: target.request_id.is_empty(),
+                sequence: None,
+            },
+        ),
+        AgentChatSection::ConversationTitle(_) => (0x12, ChatSectionPayload::Other),
+        AgentChatSection::ContextUsage(_) => (0x13, ChatSectionPayload::Other),
+        AgentChatSection::PendingModelChange(_) => (0x14, ChatSectionPayload::Other),
+        AgentChatSection::ThinkingOptions(_) => (0x15, ChatSectionPayload::Other),
+        AgentChatSection::PaneLabel(_) => (0x16, ChatSectionPayload::Other),
+        AgentChatSection::ModelPill(_) => (0x17, ChatSectionPayload::Other),
+    }
+}
+
+fn question_values(question: &QuestionCard) -> QuestionValues {
+    let mut step_header_lens = Vec::with_capacity(question.steps.len());
+    let mut step_index = 0;
+    while step_index < question.steps.len() {
+        step_header_lens.push(question.steps[step_index].header.len());
+        step_index += 1;
+    }
+    let mut options = Vec::with_capacity(question.options.len());
+    let mut option_index = 0;
+    while option_index < question.options.len() {
+        let option = &question.options[option_index];
+        options.push(QuestionOptionValues {
+            label_empty: option.label.is_empty(),
+            label_len: option.label.len(),
+            description_len: option.description.len(),
+        });
+        option_index += 1;
+    }
+    QuestionValues {
+        offer: question.offer,
+        focused: question.focused,
+        step: question.step,
+        step_header_lens,
+        prompt_len: question.prompt.len(),
+        options,
+        highlight: question.highlight,
+        typed_len: question.typed.len(),
+        typed_scalar_count: utf8_scalar_count(&question.typed),
+        editing: question.editing,
+        cursor: question.cursor,
+        submit_label_len: question.submit_label.len(),
+        queue_note_len: question.queue_note.len(),
+    }
+}
+
+/// Counts Unicode scalar values when `bytes` are valid UTF-8, or returns `None`.
+fn utf8_scalar_count(bytes: &[u8]) -> Option<usize> {
+    match core::str::from_utf8(bytes) {
+        Ok(_) => {}
+        Err(_) => return None,
+    }
+    let mut count = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] & 0xC0 != 0x80 {
+            count += 1;
+        }
+        index += 1;
+    }
+    Some(count)
+}
+
+fn transcript_entries(update: &Transcript) -> Vec<TranscriptEntry> {
+    let mut out = Vec::with_capacity(update.messages.len());
+    let mut index = 0;
+    while index < update.messages.len() {
+        out.push(transcript_entry(&update.messages[index]));
+        index += 1;
+    }
+    out
+}
+
+fn transcript_entry(message: &TranscriptMessage) -> TranscriptEntry {
+    let payload = match &message.body {
+        MessageBody::User { .. }
+        | MessageBody::Assistant { .. }
+        | MessageBody::Thinking { .. }
+        | MessageBody::ToolCall(_)
+        | MessageBody::System { .. }
+        | MessageBody::Usage(_)
+        | MessageBody::StyledAssistant { .. }
+        | MessageBody::StyledToolCall(_)
+        | MessageBody::AssistantMarkdown { .. }
+        | MessageBody::UserSentNow { .. } => TranscriptPayload::Other,
+        MessageBody::ApprovalToolCall(card) => approval_payload(card),
+        MessageBody::ToolCallWithRetainedOutput { .. }
+        | MessageBody::StyledToolCallWithRetainedOutput { .. } => TranscriptPayload::NeedsNonZeroId,
+        MessageBody::ToolCallWithFolderRecovery {
+            folder_recovery_offer,
+            ..
+        } => TranscriptPayload::FolderRecovery {
+            offer: *folder_recovery_offer,
+        },
+        MessageBody::ToolCallWithSource { source, .. }
+        | MessageBody::StyledToolCallWithSource { source, .. } => TranscriptPayload::Source {
+            offer: source.offer,
+            label_empty: source.label.is_empty(),
+            retained_output_offer: source.retained_output_offer,
+        },
+    };
+    TranscriptEntry {
+        id: message.id,
+        text_is_utf8: message_text_is_utf8(message),
+        payload,
+    }
+}
+
+fn approval_payload(card: &ApprovalCard) -> TranscriptPayload {
+    let mut actions = Vec::with_capacity(card.actions.len());
+    let mut index = 0;
+    while index < card.actions.len() {
+        let action = &card.actions[index];
+        actions.push(ApprovalActionValues {
+            key_empty: action.key.is_empty(),
+            decision_is_unknown: matches!(action.decision, AgentApprovalDecision::Unknown),
+        });
+        index += 1;
+    }
+    TranscriptPayload::Approval {
+        tool_call_id_empty: card.tool_call_id.is_empty(),
+        session_id_empty: card.session_id.is_empty(),
+        request_id_empty: card.request_id.is_empty(),
+        actions,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf8_scalar_count;
+
+    #[test]
+    fn utf8_scalar_count_matches_chars_count() {
+        let cases: &[&[u8]] = &[
+            b"",
+            b"hello",
+            b"\xEF\xBB\xBFhello",
+            "café 🎉 日本語".as_bytes(),
+            b"\xFF",
+            b"abc\xC3",
+            b"\xF0\x9F\x98\x80",
+        ];
+        for bytes in cases {
+            let expected = core::str::from_utf8(bytes).ok().map(|s| s.chars().count());
+            assert_eq!(utf8_scalar_count(bytes), expected);
+        }
     }
 }

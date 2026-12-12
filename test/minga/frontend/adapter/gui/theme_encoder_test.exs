@@ -89,14 +89,14 @@ defmodule Minga.Frontend.Adapter.GUI.ThemeEncoderTest do
       end
     end
 
-    test "encodes every doom_one agent field in its canonical slot" do
-      theme = MingaEditor.UI.Theme.get!(:doom_one)
+    test "encodes every catppuccin_frappe agent field in its canonical slot" do
+      theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       model = ThemeBuilder.build(theme)
       {binary, _caches} = ThemeEncoder.encode(model, Caches.new())
       slots = encoded_slot_map(binary)
 
       assert Map.take(slots, Enum.to_list(0xA0..0xAE)) == expected_agent_slots(theme)
-      assert Map.fetch!(slots, 0xA7) == {0x51, 0xAF, 0xEF}
+      assert Map.fetch!(slots, 0xA7) == {0x8C, 0xAA, 0xEE}
     end
   end
 

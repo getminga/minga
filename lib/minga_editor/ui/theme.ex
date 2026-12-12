@@ -10,7 +10,7 @@ defmodule MingaEditor.UI.Theme do
   ## Usage in config
 
       use Minga.Config
-      set :theme, :catppuccin_mocha
+      set :theme, :catppuccin_frappe
   """
 
   alias Minga.Core.Face
@@ -786,12 +786,12 @@ defmodule MingaEditor.UI.Theme do
 
   ## Examples
 
-      iex> theme = MingaEditor.UI.Theme.get!(:doom_one)
+      iex> theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       iex> style = MingaEditor.UI.Theme.style_for_capture(theme, "keyword")
       iex> Keyword.get(style, :bold)
       true
 
-      iex> theme = MingaEditor.UI.Theme.get!(:doom_one)
+      iex> theme = MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       iex> MingaEditor.UI.Theme.style_for_capture(theme, "nonexistent")
       []
   """

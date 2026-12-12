@@ -90,7 +90,7 @@ func commitQueueTestModel(t *testing.T, model Model, queue generated.GuiAgentQue
 
 func queueTestFixture() generated.GuiAgentQueueFields {
 	return generated.GuiAgentQueueFields{
-		Visible: 1, WorkspaceID: 0x11223344, RecordID: "rec-é", Title: "*minga-queue*", Summary: "2 queued",
+		Visible: 1, WorkspaceID: 0x11223344, RecordID: "rec-é", Title: "Queued", Summary: "2 queued",
 		Pending: []generated.AgentQueueRow{
 			{ID: 0x100000001, Revision: 0x200000002, Label: "1", Preview: "First to send", AttachmentCount: 2},
 			{ID: 0x100000003, Revision: 0x200000004, Label: "2", Preview: "Second to send", Kind: 1},
@@ -422,5 +422,42 @@ func TestAgentHeaderShowsTheModelPillInPlaceOfModelAndLevel(t *testing.T) {
 	header := ansi.Strip(model.renderAgentHeader(chat, 80))
 	if !strings.Contains(header, "Sonnet 5 · Low") || strings.Contains(header, "◌ low") {
 		t.Fatalf("header reads %q", header)
+	}
+}
+
+func TestAgentQueueUnfocusedHeaderVisibilityAndSoftSelection(t *testing.T) {
+	model := residentModel(t, 14)
+	queue := queueTestFixture()
+	queue.Focused = 0
+	queue.Removed = nil
+	queue.RemovedNote = ""
+	model = commitQueueTestModel(t, model, queue)
+	if len(model.queueViewport.header) != 0 {
+		t.Fatalf("unfocused queue without removals should hide header, got %q", model.queueViewport.header)
+	}
+	if strings.Contains(renderedBody(model), "Queued") {
+		t.Fatalf("unfocused queue header text leaked into body: %q", renderedBody(model))
+	}
+
+	// Focusing shows the human title, summary, and soft accent wash on the selected row.
+	queue.Focused = 1
+	queue.SelectedID = queue.Pending[0].ID
+	queue.Hints = []generated.AgentQueueHint{{Action: 5, Key: "q", Label: "close"}}
+	model = commitQueueTestModel(t, model, queue, focusOwnerCommand(0, 15))
+	if len(model.queueViewport.header) == 0 || !strings.Contains(renderedBody(model), "Queued") {
+		t.Fatalf("focused queue did not render its header: %q", renderedBody(model))
+	}
+
+	p := model.palette()
+	rendered := renderAgentQueueSelectedLine(queue.Pending[0], "First to send", 0, 40, true, p)
+	// Must not invert to solid text-colored background with SurfaceAlt text.
+	buffer := uv.NewScreenBuffer(40, 1)
+	buffer.Method = ansi.GraphemeWidth
+	uv.NewStyledString(rendered).Draw(buffer, buffer.Bounds())
+	if cell := buffer.CellAt(0, 0); cell == nil || cell.Style.Bg != p.AccentWash() || cell.Style.Fg != p.Accent() {
+		t.Fatalf("selected marker cell = %+v, want Bg=%v Fg=%v", cell, p.AccentWash(), p.Accent())
+	}
+	if cell := buffer.CellAt(3, 0); cell == nil || cell.Style.Bg != p.AccentWash() || cell.Style.Fg != p.Text() {
+		t.Fatalf("selected text cell = %+v, want Bg=%v Fg=%v", cell, p.AccentWash(), p.Text())
 	}
 }

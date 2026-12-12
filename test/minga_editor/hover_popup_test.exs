@@ -8,7 +8,7 @@ defmodule MingaEditor.HoverPopupTest do
   alias MingaEditor.HoverPopup.Presenter
   alias MingaEditor.UI.Theme
 
-  @theme Theme.get!(:doom_one)
+  @theme Theme.get!(:catppuccin_frappe)
   @viewport {24, 80}
 
   describe "new/4" do

@@ -1,18 +1,18 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
   schedule:
-    - cron: '41 7 * * *'
+    - cron: '17 * * * *'
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   MIX_ENV: test
@@ -24,7 +24,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     outputs:
+      should_run: ${{ steps.skip_check.outputs.should_run }}
+      draft_pr: ${{ steps.skip_check.outputs.draft_pr }}
+      changed_tests: ${{ steps.classify.outputs.changed_tests }}
       native_detection: ${{ steps.classify.outcome }}
       full_suite: ${{ steps.classify.outputs.full_suite }}
       swift: ${{ steps.classify.outputs.swift }}
@@ -39,13 +43,60 @@ jobs:
       rust: ${{ steps.classify.outputs.rust }}
       rust_only: ${{ steps.classify.outputs.rust_only }}
     steps:
+      - name: Skip no-op scheduled runs when main HEAD already passed CI
+        id: skip_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          draft_pr = "true" if (os.environ["EVENT_NAME"] == "pull_request" and os.environ.get("IS_DRAFT") == "true") else "false"
+          if os.environ["EVENT_NAME"] != "schedule":
+              print(f"Not a scheduled run; running CI (draft_pr={draft_pr}).")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write(f"should_run=true\ndraft_pr={draft_pr}\n")
+              raise SystemExit(0)
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["TARGET_SHA"]
+          runs = json.loads(subprocess.check_output([
+              "gh", "api",
+              f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&head_sha={sha}&status=completed&per_page=20",
+          ], text=True)).get("workflow_runs", [])
+
+          covered = False
+          for run in runs:
+              if run.get("conclusion") != "success":
+                  continue
+              jobs = json.loads(subprocess.check_output([
+                  "gh", "api",
+                  f"repos/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100",
+              ], text=True)).get("jobs", [])
+              if any(job.get("name") == "Release coverage" and job.get("conclusion") == "success" for job in jobs):
+                  covered = True
+                  break
+
+          should_run = "false" if covered else "true"
+          print(f"Scheduled CI for main {sha}: should_run={should_run}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"should_run={should_run}\ndraft_pr=false\n")
+          PY
+
       - uses: actions/checkout@v7
+        if: steps.skip_check.outputs.should_run == 'true'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Classify changed paths
+        if: steps.skip_check.outputs.should_run == 'true'
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -287,7 +338,7 @@ jobs:
                   raise SystemExit("Expected the tested PR merge commit to have two parents")
               # Chrome builds this same first parent as its baseline.
               changed = changed_paths(parents[0])
-          elif event in ("push", "schedule"):
+          elif event in ("push", "schedule", "workflow_dispatch"):
               changed = None
           else:
               raise SystemExit(f"Unsupported CI event: {event}")
@@ -330,6 +381,13 @@ jobs:
               tla = " ".join(name for name, patterns in models.items() if affected(changed, patterns))
           decisions["tla_models"] = tla
           decisions["rust_proofs_aeneas_part"] = aeneas_part(changed)
+          changed_tests = []
+          if changed is not None:
+              changed_tests = [
+                  path for path in changed
+                  if path.startswith("test/") and path.endswith("_test.exs") and os.path.isfile(path)
+              ]
+          decisions["changed_tests"] = " ".join(changed_tests)
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as github_output:
               for name, required in decisions.items():
@@ -342,7 +400,7 @@ jobs:
     name: Lint & Format
     needs: changes
     # A Rust-only pull request cannot affect this job. If path detection fails, the job runs.
-    if: &not-rust-only ${{ !cancelled() && needs.changes.outputs.rust_only != 'true' }}
+    if: &not-rust-only ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       # Lint does not exercise the Go renderer; skip its build so this job
@@ -402,7 +460,7 @@ jobs:
   elixir-conformance:
     name: Elixir conformance and render gates
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       # The Elixir suite does not exercise the Go renderer binary; the
@@ -429,7 +487,7 @@ jobs:
 
       # Only the main-branch test job writes this cache, before any Minga code is compiled.
       - name: Save compiled Linux test dependencies
-        if: github.event_name == 'push' && steps.linux-test-deps.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.linux-test-deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *linux-test-deps-cache
 
@@ -470,7 +528,7 @@ jobs:
   elixir-native-support:
     name: Build Linux Elixir test artifacts
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       MINGA_SKIP_GO_TUI_BUILD: "1"
@@ -518,11 +576,12 @@ jobs:
   # report success for the matrix even when another lane is still failed.
   elixir-partition-1:
     name: Elixir partition 1
-    needs: elixir-native-support
+    needs: [changes, elixir-native-support]
     if: ${{ !cancelled() && needs.elixir-native-support.result == 'success' }}
     uses: ./.github/workflows/elixir-suite.yml
     with:
       lane: '1'
+      changed_tests: ${{ needs.changes.outputs.changed_tests }}
 
   elixir-partition-2:
     name: Elixir partition 2
@@ -560,7 +619,7 @@ jobs:
       - elixir-isolated
       - elixir-highlight
     # Branch protection accepts skipped checks. Report a failure for unfinished lanes, even on cancellation, unless the pull request is Rust-only.
-    if: ${{ always() && needs.changes.outputs.rust_only != 'true' }}
+    if: ${{ always() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
@@ -590,7 +649,7 @@ jobs:
   test-extensions:
     name: Test (Extension SDK and GitExtended)
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       # Keep the workspace root free of mix.exs while setup-beam installs Hex.
@@ -646,7 +705,7 @@ jobs:
   keystroke-latency-baseline:
     name: Keystroke Latency Baseline
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     # Symmetric same-runner A/B latency gate. The reusable runner alternates
     # base→HEAD and HEAD→base rounds, warms both revisions through the same
@@ -701,7 +760,7 @@ jobs:
   conformance:
     name: Neovim Conformance
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -734,7 +793,7 @@ jobs:
   test-zig:
     name: Test (Zig)
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -757,7 +816,7 @@ jobs:
   test-go-tui:
     name: Test (Go TUI)
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -803,7 +862,7 @@ jobs:
   test-gtk4:
     name: GTK4 editor smoke
     needs: changes
-    if: needs.changes.outputs.gtk == 'true'
+    if: needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.gtk == 'true'
     runs-on: ubuntu-24.04
     # GTK, X11 and AT-SPI packages come preinstalled; the image is built by ci-image.yml.
     container:
@@ -849,7 +908,7 @@ jobs:
         run: mix deps.loadpaths
       # Save before compiling Minga, just as for the Linux test dependency cache.
       - name: Save compiled Linux dev dependencies
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.linux-dev-deps.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.linux-dev-deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *linux-dev-deps-cache
       - run: mix native.build.support
@@ -932,7 +991,7 @@ jobs:
           mix deps.loadpaths
       # Save before compiling Minga, so only dependencies enter the shared cache.
       - name: Save compiled macOS test dependencies
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.macos-test-deps.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.macos-test-deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *macos-test-deps-cache
       - name: Require Linux corpus verification for this checkout
@@ -978,7 +1037,7 @@ jobs:
   dialyzer:
     name: Dialyzer
     needs: changes
-    if: *not-rust-only
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
     # A warm run takes about 5 to 8 minutes; a cold PLT build adds the OTP, Elixir, and dependency PLTs. The bound turns a hang into an explicit timeout.
     timeout-minutes: 40
@@ -1044,7 +1103,7 @@ jobs:
   release-prerequisites-linux-x64:
     name: Native release prerequisites (ubuntu-24.04)
     needs: changes
-    if: &release-prerequisites-linux-required ${{ !cancelled() && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' }}
+    if: &release-prerequisites-linux-required ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     # The Linux x86_64 runner also builds package repositories and installs from them in four containers.
     timeout-minutes: 30
@@ -1105,7 +1164,7 @@ jobs:
   tla-models:
     name: TLA+ models
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.tla_models != '' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.tla_models != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1196,7 +1255,7 @@ jobs:
 
       # A record only counts once this job has succeeded, so a failed or cancelled run saves nothing.
       - name: Save recorded model results
-        if: ${{ steps.check.outcome == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        if: ${{ steps.check.outcome == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/minga/tla-results
@@ -1205,6 +1264,8 @@ jobs:
   # A spec, proof or reference model lands before the code checked against it, from a different author (rust/AGENTS.md). CI cannot see authorship, so this fails a pull request that changes both a spec path and the code it checks. Main and the nightly run have no pull request to compare, so they pass.
   spec-code-separation:
     name: Spec and code stay apart
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1230,7 +1291,7 @@ jobs:
   test-rust:
     name: Test (Rust)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1294,14 +1355,14 @@ jobs:
 
       # Only main writes these caches, so a pull request cannot change what another run restores.
       - name: Save downloaded Rust crates
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-crates.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-crates.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: *rust-crates-paths
           key: *rust-crates-key
 
       - name: Save compiled Rust dependencies
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-target.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-target.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: rust/target
@@ -1311,7 +1372,7 @@ jobs:
   rust-proofs-aeneas:
     name: Rust proofs (Aeneas)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust_proofs == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1345,14 +1406,14 @@ jobs:
         run: rust/proofs/check aeneas "${AENEAS_PART:-all}"
 
       - name: Save the built Aeneas Lean library
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *aeneas-lean-cache
 
   rust-proofs-anneal:
     name: Rust proofs (Anneal)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust_proofs == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1378,7 +1439,7 @@ jobs:
   rust-wire-fuzz:
     name: Rust wire fuzz
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust_fuzz == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_fuzz == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1412,14 +1473,14 @@ jobs:
 
       # Only main writes this cache, so a pull request cannot change what another run restores.
       - name: Save cargo-fuzz
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-fuzz.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.cargo-fuzz.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *cargo-fuzz-cache
 
   ci-gate:
     name: CI gate
     # Superseded pull request runs should stop without queuing another runner.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' }}
     runs-on: ubuntu-latest
     permissions: {}
     outputs:
@@ -1512,7 +1573,7 @@ jobs:
   # A selective rerun can inherit successful dependencies and their outputs from an earlier attempt.
   release-coverage:
     name: Release coverage
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && github.ref_protected }}
     needs: [changes, ci-gate]
     runs-on: ubuntu-latest
     permissions: {}
@@ -1535,8 +1596,9 @@ jobs:
   # that uploaded the artifact fails intermittently: the artifact lookup can miss an upload made a second earlier.
   docs:
     name: Build Docs
+    needs: changes
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: needs.changes.outputs.should_run == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     permissions:
       contents: read
     steps:
