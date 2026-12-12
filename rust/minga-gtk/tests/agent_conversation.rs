@@ -797,7 +797,7 @@ fn child() {
         "expanding group must show individual call rows"
     );
 
-    // Test folder recovery & fallback approval buttons.
+    // Test folder recovery & inline approval card buttons.
     let rec_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
         b.css_classes()
             .iter()
@@ -809,9 +809,9 @@ fn child() {
     let approve_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
         b.css_classes()
             .iter()
-            .any(|c| c == "minga-agent-approval-primary")
+            .any(|c| c == "minga-approval-btn-primary")
     })
-    .expect("fallback approval button exists");
+    .expect("approval primary button exists");
     approve_btn.emit_clicked();
 
     assert_eq!(

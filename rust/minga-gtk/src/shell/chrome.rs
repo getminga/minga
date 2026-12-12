@@ -13,6 +13,7 @@ use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
     GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSurfaceLayout, GutterEntry, Rect,
 };
+use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
@@ -84,6 +85,8 @@ pub enum Effect {
     FontFallback(Vec<String>),
     ProtocolError(String),
     QuitResponse(ApplicationQuitResponse),
+    AgentDesktopNotification(AgentDesktopNotification),
+    NeedsYouCount(u16),
     Shutdown,
 }
 
@@ -115,6 +118,13 @@ impl Chrome {
 
     pub fn status_bar(&self) -> Option<&GuiStatusBar> {
         self.status_bar.as_deref()
+    }
+
+    /// How many tasks need attention, from `gui_status_bar` `0x14` or a `needs_you` modeline segment.
+    pub fn needs_you_count(&self) -> u16 {
+        self.status_bar
+            .as_deref()
+            .map_or(0, status_bar_needs_you_count)
     }
 
     pub fn search_state(&self) -> Option<&GuiSearchState> {
@@ -164,6 +174,7 @@ impl Chrome {
         frame: &Frame<'_>,
     ) -> Result<Staged, FrameRejectionReason> {
         let keyframe = frame.is_keyframe();
+        let previous_needs_you = self.needs_you_count();
         let mut chrome = if keyframe {
             Chrome {
                 cursor_animation: self.cursor_animation,
@@ -255,6 +266,10 @@ impl Chrome {
         chrome
             .windows
             .retain(|window_id, _| next.window(*window_id).is_some());
+        let next_needs_you = chrome.needs_you_count();
+        if next_needs_you != previous_needs_you {
+            effects.push(Effect::NeedsYouCount(next_needs_you));
+        }
         Ok(Staged { chrome, effects })
     }
 }
@@ -283,10 +298,43 @@ pub fn effect_of(command: &Command) -> Option<Effect> {
             Effect::ProtocolError(checked_text(&error.message).into_owned())
         }
         Command::ApplicationQuitResponse(response) => Effect::QuitResponse(response.clone()),
+        Command::AgentDesktopNotification(notification) => {
+            Effect::AgentDesktopNotification(notification.clone())
+        }
         Command::RendererShutdown(_) => Effect::Shutdown,
         _ => return None,
     };
     Some(effect)
+}
+
+/// Extracts the needs-you count from `gui_status_bar`: prefers section `0x14`, falling back to a `needs_you` modeline segment.
+pub fn status_bar_needs_you_count(bar: &GuiStatusBar) -> u16 {
+    if let Some(ny) = bar.needs_you {
+        return ny.needs_you_count;
+    }
+    let Some(modeline) = &bar.modeline else {
+        return 0;
+    };
+    let segment = modeline
+        .left_segments
+        .iter()
+        .chain(modeline.right_segments.iter())
+        .find(|seg| seg.name == b"needs_you");
+    let Some(seg) = segment else {
+        return 0;
+    };
+    parse_segment_count(&seg.compact)
+        .or_else(|| parse_segment_count(&seg.text))
+        .unwrap_or(1)
+}
+
+fn parse_segment_count(bytes: &[u8]) -> Option<u16> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let digits: String = text
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|part| !part.is_empty())?
+        .to_string();
+    digits.parse::<u16>().ok()
 }
 
 /// The gutter one `gui_gutter` leaves, checked against `previous`, the window's published gutter (`None` on a keyframe), and `next`, the model the frame leaves.

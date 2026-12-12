@@ -21,8 +21,10 @@ use minga_wire::outbound::GuiAction;
 use crate::editor::columns::checked_text;
 use crate::editor::{CellMetrics, EditorTheme, EditorView, FontSpec, GridSize, Preedit};
 use crate::style::{RoleColors, metrics};
+use crate::surface::agent_approval_card::AgentApprovalCard;
 use crate::surface::agent_completion::CompletionPopup;
 use crate::surface::agent_composer::{AgentComposer, is_composer_visible};
+use crate::surface::agent_question_card::AgentQuestionCard;
 use crate::surface::editor::fit as fit_editor_grid;
 use crate::surface::fallback::Placeholder;
 use crate::surface::{IntentSink, Presented, Surface, SurfaceKind};
@@ -284,6 +286,7 @@ pub struct AgentChatSurface {
     transcript: Rc<TranscriptView>,
     queue_slot: gtk::Box,
     question_slot: gtk::Box,
+    question: AgentQuestionCard,
     composer_slot: gtk::Box,
     composer: AgentComposer,
     completion: CompletionPopup,
@@ -305,6 +308,11 @@ impl AgentChatSurface {
 
         let lifecycle = LifecycleBanner::new(sink.clone());
         let transcript = TranscriptView::new(sink.clone());
+        transcript.set_approval_hook(Rc::new(|_msg_id, card, actions_enabled, sink| {
+            let view = AgentApprovalCard::new(sink.clone());
+            view.set_card_with_actions(card, actions_enabled);
+            view.widget()
+        }));
 
         // Named mount slots for Wave 4C (`queue_slot`), Wave 4A-3 (`question_slot`),
         // and Wave 4A-2 (`composer_slot`). Hidden until populated.
@@ -314,8 +322,14 @@ impl AgentChatSurface {
             .build();
         let question_slot = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
+            .vexpand(false)
+            .margin_start(metrics::spacing::LG as i32)
+            .margin_end(metrics::spacing::LG as i32)
+            .margin_bottom(metrics::spacing::XS as i32)
             .visible(false)
             .build();
+        let question = AgentQuestionCard::new(sink.clone());
+        question_slot.append(&question.widget());
         let composer_slot = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .visible(false)
@@ -365,6 +379,7 @@ impl AgentChatSurface {
             transcript,
             queue_slot,
             question_slot,
+            question,
             composer_slot,
             composer,
             completion,
@@ -387,6 +402,10 @@ impl AgentChatSurface {
 
     pub fn question_slot(&self) -> &gtk::Box {
         &self.question_slot
+    }
+
+    pub fn question_card(&self) -> &AgentQuestionCard {
+        &self.question
     }
 
     pub fn composer_slot(&self) -> &gtk::Box {
@@ -430,6 +449,7 @@ impl AgentChatSurface {
     }
 
     pub fn set_theme(&self, roles: RoleColors, editor_theme: EditorTheme) {
+        self.question.set_theme(&roles);
         self.completion
             .set_colors((roles.get(ColorRole::Focus), roles.get(ColorRole::TextMuted)));
         self.composer.set_theme(roles, editor_theme);
@@ -486,14 +506,18 @@ impl AgentChatSurface {
             self.completion.present_completion(None, None);
         }
 
+        let question_focused = conv.chat().question.as_ref().is_some_and(|q| q.focused);
         if conv.chat().visible
             && conv.chat().input_focused
             && composer_visible
+            && !question_focused
             && model.chrome.focus().is_some_and(|f| f.surface == 2)
         {
             let view = self.composer.editor_view();
             if let Some(root) = view.root()
-                && root.focus().is_none_or(|f| f.is::<EditorView>())
+                && root
+                    .focus()
+                    .is_none_or(|f| f.is::<EditorView>() && !f.is_ancestor(&self.question_slot))
                 && !view.has_focus()
             {
                 view.grab_focus();
@@ -517,6 +541,8 @@ impl AgentChatSurface {
                 self.lifecycle.update(None);
                 self.transcript.clear();
             }
+            self.question.set_question(None, None);
+            self.question_slot.set_visible(false);
             return;
         }
 
@@ -529,6 +555,10 @@ impl AgentChatSurface {
         let actions_enabled = chat.lifecycle.is_none();
         self.transcript
             .update(transcript, turn_active, actions_enabled);
+
+        self.question.set_question(chat.question.as_ref(), None);
+        self.question_slot.set_sensitive(actions_enabled);
+        self.question_slot.set_visible(chat.question.is_some());
 
         self.frame
             .set_placement(placement, chat.pane_label.is_some());
