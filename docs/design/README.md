@@ -12,6 +12,7 @@ Start with [principles](principles.md). They are short, and every other file fol
 | [keys.md](keys.md) | Every key by context, and how it compares with today's keymap |
 | [surfaces.md](surfaces.md) | Modeline, which-key, drawers, tasks, review, composer, switcher, diagnostics, subagent peek, background alerts |
 | [anatomy.md](anatomy.md) | The measurements of every surface part in tokens, for macOS and the TUI: insets, gaps, row pitch, text steps. Boards fix structure; this file fixes polish |
+| [style_guide.md](https://github.com/getminga/minga/blob/main/docs/design/style_guide.md) | Generic typography, spacing, surface hierarchy, control proportion, and theme-contrast rules for building or polishing any surface |
 | [terminal.md](terminal.md) | The built-in terminal |
 | [runs.md](runs.md) | Commands you start and do not type into: `:!`, tests, builds. The run buffer, its drawer, errors and `]q` |
 | [linux.md](linux.md) | Where the GTK4 frontend on Linux differs from macOS: keys, the window frame, no menu bar, focus and background notices |
@@ -25,7 +26,7 @@ Start with [principles](principles.md). They are short, and every other file fol
 
 The rules here describe the target. Today's UI does not match them yet; the migration happens surface by surface, and each change lands with its scenarios in the storyboard. When code and these files disagree after a surface has migrated, the files are wrong or the code is wrong, and the fix is to make them agree in the same change.
 
-The accepted design boards live in [`design/boards/`](https://github.com/getminga/minga/blob/main/design/boards/README.md): one standalone HTML file per screen, the acceptance target for each migration change. The scripts in [`design/tools/`](https://github.com/getminga/minga/blob/main/design/tools/README.md) generate them. Neither is part of the build.
+The accepted design boards live in [`design/boards/`](https://github.com/getminga/minga/blob/main/design/boards/README.md): one standalone HTML file per screen, the acceptance target for each migration change. The scripts in [`design/tools/`](https://github.com/getminga/minga/blob/main/design/tools/README.md) generate them. Neither is part of the build. Render any board to a gitignored PNG on demand with `python3 design/tools/storyboard/review.py board <board>` when reviewing proportions visually or attaching screenshots to pull requests.
 
 ## Changing the design
 

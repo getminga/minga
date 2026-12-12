@@ -13,7 +13,7 @@ Each scenario's board in `design/boards/` fixes **structure**: which parts a sur
 - the scenario IDs selected from the local Storyboard run;
 - for each selected scenario, the available frames in every theme and size: TUI frames as PNGs drawn cell by cell from the Go renderer's text grid and colours (the grid itself is there too, for exact cells), macOS frames as captured;
 - the scenario's board, rendered to a PNG with headless Chrome;
-- this rubric and [anatomy.md](anatomy.md).
+- this rubric, [anatomy.md](anatomy.md), and [style_guide.md](https://github.com/getminga/minga/blob/main/docs/design/style_guide.md).
 
 Reviewers never see each other's verdicts, and the critic never sees the reviewers'.
 
@@ -28,15 +28,15 @@ Answer each question for both frontends. A difference the board explains as plat
 5. **Glyphs and marks.** States use the shapes in [marks.md](marks.md); a glyph means the same thing everywhere it appears.
 6. **One story on both frontends.** Someone who sees only the macOS frame and someone who sees only the TUI frame would describe the same surface, in the same state, with the same next action.
 
-## Polish, against anatomy
+## Polish, against anatomy and style_guide.md
 
 1. **Hierarchy.** The eye lands first on what the surface is for: the title or the selected row, then the content, then hints. Weight and colour role carry hierarchy, never size alone in the TUI.
 2. **Colour roles.** Every colour is the role [themes.md](themes.md) assigns to that meaning: text, text_muted, group, minga, needs_you and so on. A role is never reused for a different meaning on the same screen. Syntax colours in code read at a glance in every theme.
-3. **Spacing rhythm.** Gaps follow the order in anatomy: a key sits closer to its label than one hint sits to the next, and blocks are separated more than rows. Nothing looks cramped or floats loose.
-4. **Line metrics.** macOS chrome sets 13 px text on 18 px lines and 24 pt rows; the TUI gives each single-line row one terminal row, about 1.25 times the text height. Text is vertically centred in its row.
-5. **Alignment.** One leading edge per panel; labels in a key column start at one edge; right-hand meta is right-aligned.
-6. **Truncation and clipping.** Text either fits or ends in `…` at a word boundary where the part allows it. A clipped glyph, half a key or a label cut without `…` is a concern.
-7. **Light and dark.** The light theme (Latte) reads as well as the dark ones: nothing washed out, no border that disappears.
+3. **Spacing rhythm.** Gaps follow the order in anatomy and [style_guide.md](https://github.com/getminga/minga/blob/main/docs/design/style_guide.md): a key sits closer to its label than one hint sits to the next, internal padding keeps text off dividers and controls, and blocks are separated more than rows. Nothing looks cramped or floats loose.
+4. **Line metrics and alignment.** Check [anatomy.md](anatomy.md) and [style_guide.md](https://github.com/getminga/minga/blob/main/docs/design/style_guide.md) for the surface's typography step (`title` 14 pt reading prose, `emphasis` 13 pt interactive rows, `body` 12 pt controls, `small` 11 pt section headers and hints) and `xl` (16 pt) pane rail; in the TUI each single-line row takes one terminal row. Put row icons inside fixed-width centred slots so text labels start on one vertical axis, right-align trailing meta, and keep at least `xl` before labels truncate with `…`.
+5. **Control proportion and surface grammar.** Controls scale to neighbouring text and the modeline (`24 pt` standard icons/capsules, `26 pt` primary send/stop actions), keep one shape language per surface rather than mixing stretched boxes with round pills, distinguish unsent drafts (dashed borders or collapsed outbox strips) from sent history (open tinted turn cards with a leading stripe), and dock bottom trays edge-to-edge above the modeline with no clipped gutter behind outer gaps.
+6. **Truncation and clipping.** Text either fits or ends in `…` at a word boundary where the part allows it, and multi-word pills stay on one line in narrow splits. A clipped glyph, half a key or a label cut without `…` is a concern.
+7. **Light and dark.** Catppuccin Latte reads as clearly as Catppuccin Frappé and AstroDark: nothing washed out, no border that disappears, and contrast comes from theme RGB luminance rather than system dark mode.
 
 ## The quality bar
 
@@ -59,7 +59,7 @@ Each reviewer returns one line per changed scenario:
 `verdict` is `pass` or `concern`. `notes` names the frontend, theme, size and part, and the rubric question it fails ("Structure 3, words"). The critic returns a list:
 
 ```json
-{"scenario": "edit.whichkey.leader", "part": "whichKey.entry", "issue": "...", "suggested": "row pitch 24 pt (anatomy: which-key entry pitch)"}
+{"scenario": "edit.whichkey.leader", "part": "whichKey.entry", "issue": "...", "suggested": "26 pt row pill on 32 pt pitch (anatomy: which-key panel)"}
 ```
 
 The critic runs once. Items where the build is wrong against the board get fixed; the rest are dropped.

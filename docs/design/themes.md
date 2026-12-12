@@ -2,7 +2,7 @@
 
 Minga is themeable. Users pick a theme (`set :theme, :catppuccin_frappe`), and every colour on screen comes from it. So the design never says "purple" or `#a463e6`; it says **minga**, and each theme decides what minga looks like.
 
-**The default theme is Catppuccin Frappé** (`:catppuccin_frappe`), the theme closest to the design. Astrodark stays as a built-in. Every hex value quoted in these docs is a Frappé example, nothing more. (The code change that makes Frappé the default lands in its own PR.)
+**The default theme is Catppuccin Frappé** (`:catppuccin_frappe`), the theme closest to the design. Catppuccin Latte (`:catppuccin_latte`, light) and AstroDark (`:astrodark`, dark) are the other two built-in themes. Every hex value quoted in these docs is a Frappé example unless noted otherwise.
 
 This page lists the roles the design uses, where each one lives in `MingaEditor.UI.Theme`, and how the reference themes fill them. The roles themselves are defined once, in [`docs/design_tokens.toml`](https://github.com/getminga/minga/blob/main/docs/design_tokens.toml), together with the six state words and shapes, the twist variants and the voice lines. `mix codegen` turns that file into `Minga.Design.Tokens` (Elixir), `DesignTokens.generated.swift` (macOS), `design_tokens.go` (TUI) and `design_tokens.rs` (`minga-model`, for the Rust frontends), so every frontend draws the same word, shape and role for every state.
 
@@ -83,12 +83,14 @@ Values are read from the built structs (`MingaEditor.UI.Theme.CatppuccinFrappe.t
 | you_shade | `#454F6D` | `#263C51` | `#BFD1F5` |
 | minga_kept | `#A484BE` | `#AC79BE` | `#A267F1` |
 | needs_you | `#EF9F76` (peach) | `#F5983A` | `#D35400` (darkened peach) |
-| failure | `#E78284` | `#F8747E` | `#D20F39` |
+| failure | `#F8ADB0` | `#F8747E` | `#A80F2F` |
 | done | `#A6D189` | `#75AD47` | `#388E25` (darkened green) |
-| warning | `#E5C890` | `#D09214` | `#A86D10` (darkened yellow) |
+| warning | `#E5C890` | `#D09214` | `#694104` (darkened yellow) |
+| info | `#81C8BE` (teal) | `#50A4E9` | `#179299` (teal) |
 | waiting | `#838BA7` | `#696C76` | `#7C7F93` (overlay2) |
 | group | `#BABBF1` (lavender) | `#50A4E9` | `#1650C0` (darkened blue) |
 | border | `#838BA7` | `#696C76` | `#7C7F93` (overlay2) |
+| focus | `#8CAAEE` (blue) | `#50A4E9` | `#1E66F5` (blue) |
 
 File-tab labels use full tab ink; the active marker and background still show which file has focus. In the terminal an icon without its own colour inherits the label ink. The terminal draws end-of-buffer tildes in the line-number ink instead of borrowing muted chrome text.
 

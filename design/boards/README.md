@@ -2,7 +2,7 @@
 
 These are the accepted design boards for the Spine ([ADR-0006](../../docs/adr/0006-the-spine.md)): the target picture of every designed screen on macOS and in the terminal UI, plus the few screens that differ on Linux. They are the acceptance target for a migration change, for people and for agents. When a pull request changes a surface, the reviewer compares the rendered frame with the board that [`scenarios.toml`](../../docs/design/scenarios.toml) names for that scenario.
 
-Each board is one self-contained HTML file. Open it in any browser; it needs no server, no script and no network except Google Fonts for one display face. Boards are drawn at real editor metrics (13 px text on 18 px lines on macOS, the cell grid in the TUI), so a screenshot of a board is a fair comparison with a screenshot of the app.
+Each board is one self-contained HTML file. Open it in any browser; it needs no server, no script and no network except Google Fonts for one display face. Boards are drawn at real editor metrics (13 px text on 18 px lines on macOS, the cell grid in the TUI), so a screenshot of a board is a fair comparison with a screenshot of the app. Render any board to a gitignored PNG on demand under `_build/boards/` with `python3 design/tools/storyboard/review.py board <board>`.
 
 ## Which board is which
 
@@ -10,17 +10,17 @@ Each board is one self-contained HTML file. Open it in any browser; it needs no 
 |---|---|
 | `V41*` | The core of the design: editing, which-key, the tasks drawer, review, talk and find file, the terminal, the subagent peek, and the TUI version of each. `V41Keys` is the key map at a glance. |
 | `V3Diagnostics`, `V3NeedsYou` | Diagnostics in the code and the native notification. They come from an earlier round and still match the rules in [`marks.md`](../../docs/design/marks.md). |
-| `Batch1_*` to `Batch9_*` | The storyboard batches: every screen the inventory found missing, named after its scenario id (`Batch4_git_blame` is `git.blame`). `Batch7_*` holds the act menu and hover. `Batch8_*` completes the two scenarios whose boards covered one frontend only. `Batch9_*` is the question card Minga shows when it asks you something (`minga.question`), on macOS and in the TUI. |
+| `Batch1_*` to `Batch11_*` | The storyboard batches: every screen the inventory found missing, named after its scenario id (`Batch4_git_blame` is `git.blame`). `Batch7_*` holds the act menu and hover. `Batch8_*` completes the two scenarios whose boards covered one frontend only. `Batch9_*` is the question card Minga shows when it asks you something (`minga.question`), on macOS and in the TUI. `Batch10_*` covers remote hosts and task attribution, and `Batch11_*` covers the code diagnostics list. |
 | `Mouse_*` | The seven mouse patterns as stills. `Mouse_Video_*` are CSS animations of the same patterns playing. |
 | `ActMenu_DirectionA`, `ActMenu_Compare` | The chosen act menu design and the comparison that chose it. |
 | `Fold_Capsule` | A closed fold on macOS and in the terminal: the capsule, the closer, a decoration fold's count, the gutter mark, the open and close motion, and a Tuning table that names the file and symbol owning every value. |
 | `Composer_Image` | Images attached to an agent message: the numbered marker as a macOS capsule and as terminal text, its editing states, refusals, the macOS drag states, and the direction for thumbnails and the preview popover. Planned work, epic #5295. |
 | `MCP_Control` | The modeline while a tool connected over MCP can run commands (`:mcp_commands`), on macOS and in the TUI, at full width and narrow. |
 | `Output_Drawer` | The same output list with recent Messages, an error with its stack trace, an empty Warnings preset and the filters after one changes, on macOS and in the TUI. |
-| `Chrome_Type` | A proposal, not yet an acceptance target: the modeline and the Messages drawer at today's sizes and at larger ones, one above the other. |
-| `Chrome_Chat` | A proposal, not yet an acceptance target: the agent pane with larger type, icons and room. |
-| `Chrome_Chat_States` | A proposal, not yet an acceptance target: model and thinking level, thinking steps, tool calls, and steering and queued messages. |
-| `Chrome_Chat_Complete` | A proposal, not yet an acceptance target: slash command, model, thinking level and file mention completion above the composer. |
+| `Chrome_Type` | Acceptance board for the 32 pt modeline (`#5430`) and Messages / Diagnostics drawer chrome (`#5529`, `#5538`). |
+| `Chrome_Chat` | Acceptance board for the agent pane (`#5432`, `#5547`) with comfortable type, icons, turn cards, and composer proportions. |
+| `Chrome_Chat_States` | Acceptance board for the model pill (`#5433`), thinking steps, tool calls, and `*minga-queue*` outbox strips (`#5570`). |
+| `Chrome_Chat_Complete` | Acceptance board for slash command, model, thinking level, and file mention completion above the composer (`#5434`). |
 | `Chrome_Skills` | A proposal, not yet an acceptance target: the skills page and `/skill:` completion. |
 | `Linux_*` | The four places Linux differs from macOS: the window frame on GNOME, KDE and a tiling window manager, focus lost, the background needs-you notice, and where each ⌘ key goes. Every other surface on Linux follows its macOS board; see [`linux.md`](../../docs/design/linux.md). |
 | `Theme_frappe_*`, `Theme_latte_*` | Four core boards in Catppuccin Frappé (the default) and Latte, to show every colour is a theme role. |
