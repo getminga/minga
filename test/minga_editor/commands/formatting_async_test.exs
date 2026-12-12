@@ -654,7 +654,14 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
 
   @spec base_state(String.t(), keyword()) :: EditorState.t()
   defp base_state(content, opts \\ []) do
-    buffer_opts = Keyword.merge([content: content], opts)
+    events_registry =
+      Keyword.get_lazy(opts, :events_registry, fn ->
+        name = :"formatting_async_events_#{System.unique_integer([:positive])}"
+        start_supervised!({Minga.Events, name: name})
+        name
+      end)
+
+    buffer_opts = Keyword.merge([content: content, events_registry: events_registry], opts)
     buffer = start_supervised!({BufferProcess, buffer_opts}, id: {:buffer, make_ref()})
 
     workspace = %MingaEditor.Session.State{
