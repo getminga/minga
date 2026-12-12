@@ -12,7 +12,7 @@ Start with [principles](principles.md). They are short, and every other file fol
 | [keys.md](keys.md) | Every key by context, and how it compares with today's keymap |
 | [surfaces.md](surfaces.md) | Modeline, which-key, drawers, tasks, review, composer, switcher, diagnostics, subagent peek, background alerts |
 | [anatomy.md](anatomy.md) | The measurements of every surface part in tokens, for macOS and the TUI: insets, gaps, row pitch, text steps. Boards fix structure; this file fixes polish |
-| [style_guide.md](style_guide.md) | Generic typography, spacing, surface hierarchy, control proportion, and theme-contrast rules for building or polishing any surface |
+| [style_guide.md](https://github.com/getminga/minga/blob/main/docs/design/style_guide.md) | Generic typography, spacing, surface hierarchy, control proportion, and theme-contrast rules for building or polishing any surface |
 | [terminal.md](terminal.md) | The built-in terminal |
 | [runs.md](runs.md) | Commands you start and do not type into: `:!`, tests, builds. The run buffer, its drawer, errors and `]q` |
 | [linux.md](linux.md) | Where the GTK4 frontend on Linux differs from macOS: keys, the window frame, no menu bar, focus and background notices |
