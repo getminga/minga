@@ -65,6 +65,7 @@ How Minga looks and behaves on every frontend. [ADR-0006](adr/0006-the-spine.md)
 - [Keys](design/keys.md): Every key the v0.1.0 design adds, changes or retires, compared with today's keymap.
 - [Surfaces](design/surfaces.md): The resting screen and the buffers that appear when you ask for them.
 - [Surface anatomy](design/anatomy.md): Spacing, alignment and polish for each surface.
+- [Design style guide](design/style_guide.md): Reusable typography, spacing, surface, control, and theme-contrast guidance for building or polishing any surface.
 - [The built-in terminal](design/terminal.md): The interaction contract for terminal buffers.
 - [The terminal UI](design/tui.md): How the Go TUI draws the same screens as macOS.
 - [Storyboard](design/storyboard.md): The executable scenarios that keep both frontends on one design.
