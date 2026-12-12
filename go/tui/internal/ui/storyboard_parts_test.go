@@ -375,12 +375,14 @@ func storyboardAgentQueueParts(model Model, grid cellGrid) []storyboardPart {
 		return x + width
 	}
 	right := v.box.X + v.box.Width
-	end := add("queue.title", queue.Title, v.box.Y, v.box.X, right, true)
-	add("queue.summary", queue.Summary, v.box.Y, end, right, true)
-	for i, hint := range queue.Hints {
-		if zone := model.zones.Get(agentQueueHintZone(i)); zone != nil {
-			end := add("queue.hintKey", hint.Key, zone.StartY, zone.StartX, zone.EndX+1, true)
-			add("queue.hintLabel", hint.Label, zone.StartY, end, zone.EndX+1, true)
+	if len(v.header) > 0 {
+		end := add("queue.title", queue.Title, v.box.Y, v.box.X, right, true)
+		add("queue.summary", queue.Summary, v.box.Y, end, right, true)
+		for i, hint := range queue.Hints {
+			if zone := model.zones.Get(agentQueueHintZone(i)); zone != nil {
+				end := add("queue.hintKey", hint.Key, zone.StartY, zone.StartX, zone.EndX+1, true)
+				add("queue.hintLabel", hint.Label, zone.StartY, end, zone.EndX+1, true)
+			}
 		}
 	}
 	for offset := range v.bodyRows() {

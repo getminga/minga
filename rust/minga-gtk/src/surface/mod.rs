@@ -257,9 +257,8 @@ impl SurfaceKind {
                 over(A::Center, A::Center)
             }
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
-            K::AgentChat | K::AgentQueue | K::AgentHelp | K::SubagentPeek | K::Extension => {
-                over(A::End, A::Fill)
-            }
+            K::AgentChat => over(A::Fill, A::Fill),
+            K::AgentQueue | K::AgentHelp | K::SubagentPeek | K::Extension => over(A::End, A::Fill),
             K::DiagnosticsDrawer
             | K::QuickfixDrawer
             | K::OutputDrawer

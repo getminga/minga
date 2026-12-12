@@ -184,6 +184,18 @@ impl CompletionPopup {
         self.root.is_visible()
     }
 
+    /// Updates `(focus, text_muted)` match accent colors for the current theme.
+    pub fn set_colors(&self, colors: (Rgb, Rgb)) {
+        if self.current_colors.get() == colors {
+            return;
+        }
+        self.current_colors.set(colors);
+        if self.is_open() {
+            let is_backdrop = self.root.state_flags().contains(gtk::StateFlags::BACKDROP);
+            sync_match_attrs(&self.row_metas.borrow(), is_backdrop, colors);
+        }
+    }
+
     /// Presents the completion state from the published model.
     pub fn present(&self, model: Presented<'_>) {
         let completion = model.committed.conversation().chat().completion.as_ref();

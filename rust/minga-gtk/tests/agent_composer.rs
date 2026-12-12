@@ -9,28 +9,47 @@ mod xserver;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Command as ProcessCommand;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene, pango};
 use gtk4 as gtk;
+use minga_gtk::shell::chrome::Chrome;
 use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::style::{self, RoleColors, Stylesheet, bundled_themes};
+use minga_gtk::surface::agent::AgentSurface;
 use minga_gtk::surface::agent_completion::CompletionPopup;
-use minga_gtk::surface::agent_composer::{AgentComposer, MAX_VISIBLE_ROWS};
+use minga_gtk::surface::agent_composer::{AgentComposer, MAX_VISIBLE_ROWS, PROMPT_WINDOW_ID};
+use minga_gtk::surface::editor::{EditorSurface, active_window};
+use minga_gtk::surface::{Presented, Surface, SurfaceKind};
 use minga_model::design_tokens::ColorRole;
 use minga_model::pure::chat::Chat;
+use minga_model::{Frame, FrameEnd, Model};
+use minga_reference::bugs::text_window;
+use minga_reference::build::theme_slots;
+use minga_reference::frame::Frame as ReferenceFrame;
+use minga_reference::generate::full_window;
+use minga_reference::state::StoreMode;
+use minga_wire::Command;
 use minga_wire::generated::messages::{
     ComposerHint, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
-    GuiAgentChatDraftAttachments, GuiAgentChatQueueTarget, ThinkingOption,
+    GuiAgentChatDraftAttachments, GuiAgentChatHeader, GuiAgentChatModelPill,
+    GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget, GuiFocusOwner, ThinkingOption,
+};
+use minga_wire::hand::agent_conversation::{
+    MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
 };
 use minga_wire::hand::gui_agent_chat::{
-    ChatPrompt, CompletionCandidate, CompletionList, CompletionTrigger, QuestionCard,
-    QuestionOption, StopTarget,
+    AgentChatSection, ChatPrompt, CompletionCandidate, CompletionList, CompletionTrigger,
+    GuiAgentChat, PromptCompletion, QuestionCard, QuestionOption, StopTarget,
 };
-use minga_wire::outbound::{GuiAction, Outbound, QueueKind, SemanticActivation};
+use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
+use minga_wire::hand::gui_theme::GuiTheme;
+use minga_wire::outbound::{
+    GuiAction, Outbound, PresentationLifetime, QueueKind, SemanticActivation, TextPresentationState,
+};
 
 const CHILD: &str = "MINGA_AGENT_COMPOSER_CHILD";
 const CAPTURE_ENV: &str = "MINGA_CAPTURE_DIR";
@@ -41,7 +60,7 @@ fn main() {
         return;
     }
     let server = xserver::XServer::start();
-    let mut cmd = Command::new(std::env::current_exe().expect("the test binary"));
+    let mut cmd = ProcessCommand::new(std::env::current_exe().expect("the test binary"));
     cmd.env(CHILD, "1")
         .env("DISPLAY", &server.display)
         .env("GDK_BACKEND", "x11")
@@ -384,10 +403,7 @@ fn child() {
                 columns,
                 max_rows,
             }) => {
-                assert_eq!(
-                    *window_id,
-                    minga_gtk::surface::agent_composer::PROMPT_WINDOW_ID
-                );
+                assert_eq!(*window_id, PROMPT_WINDOW_ID);
                 assert_eq!(*generation, 42);
                 assert!(*columns > 0);
                 assert_eq!(*max_rows, u16::from(MAX_VISIBLE_ROWS));
@@ -412,10 +428,7 @@ fn child() {
                 columns,
                 max_rows,
             }) => {
-                assert_eq!(
-                    *window_id,
-                    minga_gtk::surface::agent_composer::PROMPT_WINDOW_ID
-                );
+                assert_eq!(*window_id, PROMPT_WINDOW_ID);
                 assert_eq!(*generation, 43);
                 assert_eq!(*columns, fit_cols_42);
                 assert_eq!(*max_rows, u16::from(MAX_VISIBLE_ROWS));
@@ -900,4 +913,272 @@ fn child() {
     }
 
     window.destroy();
+
+    // 8. Mounted AgentSurface + EditorSurface integration: single owner for PROMPT_WINDOW_ID (65_534).
+    sheet.set_roles(&frappe.roles);
+    let integ_sent = Rc::new(RefCell::new(Vec::<Outbound>::new()));
+    let integ_log = Rc::clone(&integ_sent);
+    let integ_sink = IntentSink::new(move |m| {
+        integ_log.borrow_mut().push(m.clone());
+        true
+    });
+
+    let editor_surface = EditorSurface::new(integ_sink.clone());
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, integ_sink);
+    agent_surface.set_theme(
+        frappe.roles.clone(),
+        minga_gtk::editor::EditorTheme::from_roles(&frappe.roles),
+    );
+    let chat_impl = agent_surface
+        .as_chat()
+        .expect("AgentChat exposes AgentChatSurface");
+    assert!(!chat_impl.composer_slot().is_visible());
+
+    let host_overlay = gtk::Overlay::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["minga-surface"])
+        .build();
+    host_overlay.set_child(Some(&editor_surface.widget()));
+    host_overlay.add_overlay(&agent_surface.widget());
+
+    let integ_win = gtk::Window::builder()
+        .default_width(520)
+        .default_height(560)
+        .decorated(false)
+        .child(&host_overlay)
+        .build();
+    integ_win.present();
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let frappe_theme_cmd = {
+        let mut by_slot: std::collections::HashMap<u8, (u8, u8, u8)> = ColorRole::ALL
+            .iter()
+            .map(|r| {
+                let c = frappe.roles.get(*r);
+                (r.slot(), (c.0, c.1, c.2))
+            })
+            .collect();
+        let bg = frappe.roles.get(ColorRole::Surface);
+        let fg = frappe.roles.get(ColorRole::Text);
+        by_slot.insert(0x01, (bg.0, bg.1, bg.2));
+        by_slot.insert(0x02, (fg.0, fg.1, fg.2));
+        let slots = theme_slots(1)
+            .into_iter()
+            .map(|mut s| {
+                if let Some(&(r, g, b)) = by_slot.get(&s.slot_id) {
+                    s.r = r;
+                    s.g = g;
+                    s.b = b;
+                }
+                s
+            })
+            .collect();
+        Command::GuiTheme(GuiTheme { slots })
+    };
+    let publish = |model: &mut Model, chrome: &mut Chrome, seq: u32, cmds: Vec<Command>| {
+        let mut all = vec![frappe_theme_cmd.clone()];
+        all.extend(cmds);
+        let rf = ReferenceFrame::committed(1, seq, 0, all);
+        let minga_reference::FrameEnd::Commit(commit) = rf.end() else {
+            unreachable!()
+        };
+        let frame = Frame {
+            begin: rf.begin(),
+            commands: rf.commands(),
+            end: FrameEnd::Commit(commit),
+        };
+        let (status, staged) = model.apply_checked(&frame, |next, f| chrome.stage(next, f));
+        assert!(matches!(status, Some(minga_model::Status::Applied(_))));
+        *chrome = staged.expect("frame staged").chrome;
+    };
+
+    publish(
+        &mut model,
+        &mut chrome,
+        1,
+        vec![
+            full_window(&text_window(
+                1,
+                4,
+                StoreMode::Resident,
+                &["defmodule Demo do", "  def hi, do: :ok", "end"],
+            )),
+            full_window(&text_window(
+                PROMPT_WINDOW_ID,
+                2,
+                StoreMode::Resident,
+                &["/com"],
+            )),
+            Command::GuiTextPresentation(GuiTextPresentation {
+                window_id: 1,
+                presentation_id: 101,
+            }),
+            Command::GuiTextPresentation(GuiTextPresentation {
+                window_id: PROMPT_WINDOW_ID,
+                presentation_id: 777,
+            }),
+            Command::GuiFocusOwner(GuiFocusOwner {
+                responder: 0,
+                surface: 2,
+                window_id: u32::from(PROMPT_WINDOW_ID),
+                generation: 88,
+            }),
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 0,
+                    }),
+                    AgentChatSection::Model {
+                        model: b"anthropic:claude-sonnet-4".to_vec(),
+                    },
+                    AgentChatSection::ModelPill(GuiAgentChatModelPill {
+                        label: "claude-sonnet-4 \u{00b7} medium".as_bytes().to_vec(),
+                    }),
+                    AgentChatSection::InputFocused(true),
+                    AgentChatSection::Prompt(ChatPrompt {
+                        prompt: b"/com".to_vec(),
+                        line_count: 1,
+                        cursor_line: 0,
+                        cursor_col: 4,
+                        vim_mode: 1,
+                        visible_rows: 1,
+                    }),
+                    AgentChatSection::PromptPresentation(GuiAgentChatPromptPresentation {
+                        generation: 88,
+                    }),
+                    AgentChatSection::Completion(PromptCompletion::Visible(slash_completion())),
+                ],
+            }),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 1,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![
+                    TranscriptMessage {
+                        id: 1,
+                        body: MessageBody::User {
+                            text: b"Explain how window 65534 is owned in GTK.".to_vec(),
+                        },
+                    },
+                    TranscriptMessage {
+                        id: 2,
+                        body: MessageBody::User {
+                            text: b"Check the slash completion popup placement too.".to_vec(),
+                        },
+                    },
+                ],
+            }),
+        ],
+    );
+
+    let presented = Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    };
+    assert_eq!(active_window(presented), Some(1));
+
+    integ_sent.borrow_mut().clear();
+    editor_surface.present(presented);
+    agent_surface.present(presented);
+    settle(&integ_win);
+
+    // Exactly one Active lease for window 1 (from EditorSurface) and one for 65_534 (from AgentComposer).
+    let leases: Vec<(u16, u64, PresentationLifetime)> = integ_sent
+        .borrow()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::TextPresentationState(TextPresentationState {
+                window_id,
+                presentation_id,
+                state,
+            }) => Some((*window_id, *presentation_id, *state)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        leases,
+        vec![
+            (1, 101, PresentationLifetime::Active),
+            (PROMPT_WINDOW_ID, 777, PresentationLifetime::Active),
+        ]
+    );
+
+    assert!(chat_impl.composer_slot().is_visible());
+    assert!(chat_impl.composer().is_open());
+    assert!(chat_impl.completion().is_open());
+    assert!(
+        chat_impl.composer().editor_view().has_focus(),
+        "focused composer must hold GTK focus without EditorSurface stealing it"
+    );
+
+    let mounted_png = render_png(&integ_win, host_overlay.upcast_ref(), 520, 560);
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-mounted-chat-composer-catppuccin_frappe.png",
+        &mounted_png,
+    );
+
+    // Hide chat -> composer slot hides, completion closes, and 65_534 lease is discarded once.
+    integ_sent.borrow_mut().clear();
+    publish(
+        &mut model,
+        &mut chrome,
+        2,
+        vec![
+            full_window(&text_window(
+                1,
+                4,
+                StoreMode::Resident,
+                &["defmodule Demo do", "  def hi, do: :ok", "end"],
+            )),
+            Command::GuiTextPresentation(GuiTextPresentation {
+                window_id: 1,
+                presentation_id: 101,
+            }),
+            Command::GuiFocusOwner(GuiFocusOwner {
+                responder: 0,
+                surface: 0,
+                window_id: 1,
+                generation: 0,
+            }),
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 0,
+                    status: 0,
+                })],
+            }),
+        ],
+    );
+    let hidden_presented = Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    };
+    editor_surface.present(hidden_presented);
+    agent_surface.present(hidden_presented);
+    settle(&integ_win);
+
+    assert!(!chat_impl.composer_slot().is_visible());
+    assert!(!chat_impl.composer().is_open());
+    assert!(!chat_impl.completion().is_open());
+    let discarded: Vec<(u16, u64, PresentationLifetime)> = integ_sent
+        .borrow()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::TextPresentationState(TextPresentationState {
+                window_id,
+                presentation_id,
+                state,
+            }) => Some((*window_id, *presentation_id, *state)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        discarded,
+        vec![(PROMPT_WINDOW_ID, 777, PresentationLifetime::Discarded)]
+    );
+
+    integ_win.destroy();
 }

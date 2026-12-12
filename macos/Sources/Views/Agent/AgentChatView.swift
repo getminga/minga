@@ -91,7 +91,7 @@ public struct AgentChatView: View {
                 // Leave the composer its own allocation, then share the rest with the transcript.
                 let spareHeight = max(0, availableHeight - questionHeight - composerHeight)
                 AgentQueueView(
-                    queue: queue, maximumHeight: min(156, spareHeight * 0.55),
+                    queue: queue, maximumHeight: min(260, spareHeight * 0.55),
                     sendAction: childAction { .queue($0) }
                 )
                 .id(queue.origin)

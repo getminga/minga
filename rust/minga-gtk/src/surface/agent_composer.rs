@@ -16,12 +16,14 @@ use minga_model::pure::chat::Chat;
 use minga_wire::generated::messages::{ComposerHint, GuiAgentChatContinueTarget, ThinkingOption};
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::hand::set_cursor_shape::CursorShape;
-use minga_wire::outbound::{GuiAction, QueueKind};
+use minga_wire::outbound::{GuiAction, PresentationLifetime, QueueKind};
 
 use super::{IntentSink, Presented};
 use crate::editor::columns::checked_text;
 use crate::editor::source::{Caret, EditorSource, Row};
-use crate::editor::{CellMetrics, EditorTheme, EditorView, FontSpec, GridSize, PointerEvent};
+use crate::editor::{
+    CellMetrics, EditorTheme, EditorView, FontSpec, GridSize, PointerEvent, Preedit,
+};
 use crate::shell::pointer::{PaneOrigin, PointerIntent, ScrollRemainder, translate};
 use crate::shell::source::ModelSource;
 use crate::style::{Rgb, RoleColors, bundled_themes, metrics};
@@ -41,6 +43,11 @@ const ICON_SIZE_CHECK: i32 = 12;
 
 /// Vertical scroll step for discrete mouse wheels (3 lines, matching `shell::pointer::WHEEL_STEP`).
 const WHEEL_STEP: f64 = 3.0;
+
+/// Whether the composer capsule should be shown (`AgentChatView.swift:113`).
+pub fn is_composer_visible(chat: &Chat) -> bool {
+    chat.visible && (chat.lifecycle.is_none() || chat.prompt.visible_rows > 0)
+}
 
 /// Display name of a prompt `vim_mode` byte (`EditorSemanticTypes.swift:66-77`).
 pub fn mode_display_name(vim_mode: u8) -> &'static str {
@@ -651,8 +658,10 @@ struct SharedState {
     pointer_remainder: ScrollRemainder,
     scroll_remainder_y: f64,
     prompt_presentation: u64,
+    window_presentation: Option<u64>,
     last_grid: Option<GridSize>,
     last_fit: Option<(u64, u16, u16)>,
+    last_visible_rows: u8,
     primary_action: Option<PrimaryAction>,
     stop_target: Option<(Vec<u8>, Vec<u8>)>,
     font: FontSpec,
@@ -925,8 +934,10 @@ impl AgentComposer {
             pointer_remainder: ScrollRemainder::default(),
             scroll_remainder_y: 0.0,
             prompt_presentation: 0,
+            window_presentation: None,
             last_grid: None,
             last_fit: None,
+            last_visible_rows: 1,
             primary_action: None,
             stop_target: None,
             font: FontSpec::default(),
@@ -1138,16 +1149,69 @@ impl AgentComposer {
         &self.overflow_btn
     }
 
+    pub fn is_open(&self) -> bool {
+        self.root.is_visible()
+    }
+
+    /// Calls `callback` with the composer `EditorView` and caret cell whenever its caret moves.
+    pub fn connect_caret(&self, callback: impl Fn(&EditorView, Option<gdk::Rectangle>) + 'static) {
+        let view_weak = self.editor_view.downgrade();
+        self.editor_view.connect_caret_moved(move |rect| {
+            if let Some(view) = view_weak.upgrade() {
+                callback(&view, rect);
+            }
+        });
+    }
+
     /// Sets the monospace font used inside the composer buffer.
     pub fn set_font(&self, font: FontSpec) {
-        {
+        let visible_rows = {
             let mut state = self.state.borrow_mut();
             if state.font == font {
                 return;
             }
             state.font = font.clone();
+            state.last_visible_rows
+        };
+        self.editor_view.set_font(font.clone());
+        if self.root.is_visible() {
+            let cell_metrics = CellMetrics::measure(&self.editor_view.pango_context(), &font);
+            let height_px = (f64::from(visible_rows) * cell_metrics.pitch)
+                .ceil()
+                .max(1.0) as i32;
+            self.editor_view.set_height_request(height_px);
         }
-        self.editor_view.set_font(font);
+    }
+
+    /// Updates the editor theme and role colors used inside the composer.
+    pub fn set_theme(&self, roles: RoleColors, editor_theme: EditorTheme) {
+        let (pill_text, is_backdrop) = {
+            let mut state = self.state.borrow_mut();
+            state.roles = roles;
+            let is_backdrop = self
+                .model_pill_btn
+                .state_flags()
+                .contains(gtk::StateFlags::BACKDROP);
+            (state.pill_text.clone(), is_backdrop)
+        };
+        self.editor_view.set_theme(editor_theme);
+        apply_pill_attrs(
+            &self.model_pill_label,
+            &pill_text,
+            &self.state.borrow().roles,
+            is_backdrop,
+        );
+    }
+
+    /// Draws or clears the input method preedit inside the composer `EditorView`.
+    pub fn set_preedit(&self, preedit: Option<Preedit>) {
+        self.editor_view.set_preedit(preedit);
+    }
+
+    /// Enables or disables caret glide and blink animations.
+    pub fn set_caret_animation(&self, enabled: bool) {
+        self.editor_view.set_caret_animation(enabled);
+        self.editor_view.set_caret_blink(enabled);
     }
 
     /// Presents the composer from the published model.
@@ -1190,10 +1254,19 @@ impl AgentComposer {
         editor_theme: Option<EditorTheme>,
         cursor_animation: bool,
     ) {
-        let visible = chat.visible && (chat.lifecycle.is_none() || chat.prompt.visible_rows > 0);
+        let visible = is_composer_visible(chat);
         self.root.set_visible(visible);
         if !visible {
             self.overflow_popover.popdown();
+            let discarded = {
+                let mut state = self.state.borrow_mut();
+                state.prompt_source = None;
+                state.window_presentation.take()
+            };
+            if let Some(id) = discarded {
+                self.sink
+                    .presentation(PROMPT_WINDOW_ID, id, PresentationLifetime::Discarded);
+            }
             return;
         }
 
@@ -1203,7 +1276,7 @@ impl AgentComposer {
         if let Some(theme) = editor_theme {
             self.editor_view.set_theme(theme);
         }
-        self.editor_view.set_caret_blink(cursor_animation);
+        self.set_caret_animation(cursor_animation);
 
         // Mode label & border accent
         self.mode_label
@@ -1223,14 +1296,32 @@ impl AgentComposer {
             .max(1.0) as i32;
         self.editor_view.set_height_request(height_px);
 
-        {
+        let next_pres = prompt_source.as_ref().and_then(|s| s.presentation_id());
+        let leases = {
             let mut state = self.state.borrow_mut();
             if state.prompt_presentation != chat.prompt_presentation {
                 state.last_fit = None;
             }
             state.prompt_presentation = chat.prompt_presentation;
+            state.last_visible_rows = visible_rows;
             state.prompt_source = prompt_source.clone();
             maybe_report_fit(&mut state, &self.sink);
+
+            let mut leases = Vec::new();
+            if next_pres != state.window_presentation {
+                if let Some(id) = next_pres {
+                    leases.push((id, PresentationLifetime::Active));
+                }
+                if let Some(old) = state.window_presentation {
+                    leases.push((old, PresentationLifetime::Discarded));
+                }
+                state.window_presentation = next_pres;
+            }
+            leases
+        };
+        for (presentation_id, lifetime) in leases {
+            self.sink
+                .presentation(PROMPT_WINDOW_ID, presentation_id, lifetime);
         }
         if let Some(source) = prompt_source {
             self.editor_view.set_source(source);
