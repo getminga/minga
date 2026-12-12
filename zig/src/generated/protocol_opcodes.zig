@@ -160,6 +160,7 @@ pub const OP_GUI_OUTPUT_DRAWER: u8 = 0xB4;
 pub const OP_GUI_QUICKFIX_DRAWER: u8 = 0xB5;
 pub const OP_GUI_TASK_REVIEW: u8 = 0xB6;
 pub const OP_GUI_DROP_RESULT: u8 = 0xB7;
+pub const OP_GUI_WHICH_KEY_PANEL: u8 = 0xB8;
 
 // GUI action sub-opcodes.
 

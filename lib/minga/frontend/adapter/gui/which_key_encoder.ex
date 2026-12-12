@@ -55,7 +55,6 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyEncoder do
       |> Writer.string16(:entry_count, entry.count.text)
       |> Writer.uint8(:entry_count_tone, tone_byte(entry.count.tone))
       |> Writer.string8(:entry_platform_key, entry.platform_key)
-      |> Writer.string8(:entry_icon, entry.icon)
     end)
     |> Writer.finish()
   end

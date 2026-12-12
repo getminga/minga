@@ -275,6 +275,8 @@ pub const GUI_QUICKFIX_DRAWER: u8 = 0xB5;
 pub const GUI_TASK_REVIEW: u8 = 0xB6;
 /// `gui_drop_result`, beam_to_frontend.
 pub const GUI_DROP_RESULT: u8 = 0xB7;
+/// `gui_which_key_panel`, beam_to_frontend.
+pub const GUI_WHICH_KEY_PANEL: u8 = 0xB8;
 
 /// The `toggle_panel` GUI action.
 pub const GUI_ACTION_TOGGLE_PANEL: u8 = 0x07;
@@ -454,7 +456,7 @@ pub const GUI_ACTION_TASK_REVIEW_ACTION: u8 = 0x80;
 pub const GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE: u8 = 0x81;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 73] = [
+pub const BEAM_TO_FRONTEND: [u8; 74] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -528,6 +530,7 @@ pub const BEAM_TO_FRONTEND: [u8; 73] = [
     GUI_QUICKFIX_DRAWER,
     GUI_TASK_REVIEW,
     GUI_DROP_RESULT,
+    GUI_WHICH_KEY_PANEL,
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
@@ -664,6 +667,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_QUICKFIX_DRAWER => Some("gui_quickfix_drawer"),
         GUI_TASK_REVIEW => Some("gui_task_review"),
         GUI_DROP_RESULT => Some("gui_drop_result"),
+        GUI_WHICH_KEY_PANEL => Some("gui_which_key_panel"),
         _ => None,
     }
 }
@@ -744,6 +748,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_QUICKFIX_DRAWER => Some(Framing::Len32),
         GUI_TASK_REVIEW => Some(Framing::Len32),
         GUI_DROP_RESULT => Some(Framing::Len32),
+        GUI_WHICH_KEY_PANEL => Some(Framing::Len32),
         _ => None,
     }
 }

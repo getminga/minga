@@ -290,6 +290,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_task_review, do: 0xB6
   @spec gui_drop_result() :: non_neg_integer()
   def gui_drop_result, do: 0xB7
+  @spec gui_which_key_panel() :: non_neg_integer()
+  def gui_which_key_panel, do: 0xB8
 
 
   # GUI action sub-opcodes (Frontend to BEAM)

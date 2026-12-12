@@ -410,6 +410,22 @@ fn write_array_u16_tasks_drawer_row(out: &mut Vec<u8>, items: &[TasksDrawerRow])
     Ok(())
 }
 
+fn write_array_u16_which_key_panel_entry(out: &mut Vec<u8>, items: &[WhichKeyPanelEntry]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_which_key_panel_entry(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u32_diagnostics_drawer_row(out: &mut Vec<u8>, items: &[DiagnosticsDrawerRow]) -> Result<(), TooLarge> {
     match write_count_u32(out, items.len()) {
         Ok(()) => {}
@@ -818,6 +834,38 @@ fn write_array_u8_u16(out: &mut Vec<u8>, items: &[u16]) -> Result<(), TooLarge> 
     let mut index = 0;
     while index < items.len() {
         write_u16(out, items[index]);
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_which_key_crumb(out: &mut Vec<u8>, items: &[WhichKeyCrumb]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_which_key_crumb(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_which_key_hint(out: &mut Vec<u8>, items: &[WhichKeyHint]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_which_key_hint(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
         index += 1;
     }
     Ok(())
@@ -1398,6 +1446,35 @@ pub fn encode_menu_bar_item(value: &MenuBarItem, out: &mut Vec<u8>) -> Result<()
 
 /// Encodes one `WhichKeyEntry`.
 pub fn encode_which_key_entry(value: &WhichKeyEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.kind);
+    match write_string8(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u32(out, value.codepoint);
+    out.push(value.modifiers);
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.section) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.count) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.count_tone);
+    match write_string8(out, &value.platform_key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `WhichKeyPanelEntry`.
+pub fn encode_which_key_panel_entry(value: &WhichKeyPanelEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.kind);
     match write_string8(out, &value.key) {
         Ok(()) => {}
@@ -2665,6 +2742,35 @@ pub fn encode_gui_completion(value: &GuiCompletion, out: &mut Vec<u8>) -> Result
 /// Encodes one `GuiWhichKeyPrefix`.
 pub fn encode_gui_which_key_prefix(value: &GuiWhichKeyPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
+    Ok(())
+}
+
+/// Encodes one `GuiWhichKeyPanel`.
+pub fn encode_gui_which_key_panel(value: &GuiWhichKeyPanel, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.visible);
+    if value.visible == 1 {
+        match write_string16(out, &value.path) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match write_array_u8_which_key_crumb(out, &value.crumbs) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match write_string16(out, &value.count) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        out.push(value.count_tone);
+        match write_array_u8_which_key_hint(out, &value.hints) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        match write_array_u16_which_key_panel_entry(out, &value.entries) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+    }
     Ok(())
 }
 

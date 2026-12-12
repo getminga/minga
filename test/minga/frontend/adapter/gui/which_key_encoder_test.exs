@@ -62,9 +62,9 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyEncoderTest do
                1::8, "a", 5::16, "Agent", 5::16, "SPC a", byte_size(count)::16, count::binary,
                1::8, 1::8, byte_size(back)::8, back::binary, 4::16, "back", 2::16, 0::8, 1::8,
                "s", ?s::32, 0::8, 4::16, "Stop", 5::16, "Tasks", 0::16, 0::8,
-               byte_size(cmd_dot)::8, cmd_dot::binary, 4::8, "stop", 1::8, 1::8, "q", ?q::32,
-               0::8, byte_size("Queue ›")::16, "Queue ›", 0::16, byte_size(two)::16, two::binary,
-               2::8, 0::8, 5::8, "queue">>
+               byte_size(cmd_dot)::8, cmd_dot::binary, 1::8, 1::8, "q", ?q::32, 0::8,
+               byte_size("Queue ›")::16, "Queue ›", 0::16, byte_size(two)::16, two::binary, 2::8,
+               0::8>>
   end
 
   test "an unchanged model is not re-sent; a changed count is" do

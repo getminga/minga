@@ -41,6 +41,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
   alias Minga.Frontend.Adapter.GUI.ThemeEncoder
   alias Minga.Frontend.Adapter.GUI.WhichKeyEncoder
+  alias Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias Minga.RenderModel
   alias Minga.RenderModel.Window.RowDelta
@@ -50,6 +51,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   @component_encoders [
     {:theme, ThemeEncoder},
     {:which_key, WhichKeyEncoder},
+    {:which_key, WhichKeyPanelEncoder},
     {:focus_owner, FocusOwnerEncoder},
     {:notifications, NotificationsEncoder},
     {:search_state, SearchStateEncoder},

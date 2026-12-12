@@ -157,6 +157,8 @@ pub enum Command {
     GuiTaskReview(messages::GuiTaskReview),
     /// `gui_drop_result` (0xB7).
     GuiDropResult(hand::gui_drop_result::GuiDropResult),
+    /// `gui_which_key_panel` (0xB8).
+    GuiWhichKeyPanel(messages::GuiWhichKeyPanel),
 }
 
 impl Command {
@@ -236,6 +238,7 @@ impl Command {
             Command::GuiQuickfixDrawer(_) => opcodes::GUI_QUICKFIX_DRAWER,
             Command::GuiTaskReview(_) => opcodes::GUI_TASK_REVIEW,
             Command::GuiDropResult(_) => opcodes::GUI_DROP_RESULT,
+            Command::GuiWhichKeyPanel(_) => opcodes::GUI_WHICH_KEY_PANEL,
         }
     }
 
@@ -315,6 +318,7 @@ impl Command {
             Command::GuiQuickfixDrawer(_) => "gui_quickfix_drawer",
             Command::GuiTaskReview(_) => "gui_task_review",
             Command::GuiDropResult(_) => "gui_drop_result",
+            Command::GuiWhichKeyPanel(_) => "gui_which_key_panel",
         }
     }
 }
@@ -425,6 +429,7 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::GUI_QUICKFIX_DRAWER => decode_gui_quickfix_drawer_command(packet, offset, opcode),
         opcodes::GUI_TASK_REVIEW => decode_gui_task_review_command(packet, offset, opcode),
         opcodes::GUI_DROP_RESULT => decode_gui_drop_result_command(packet, offset, opcode),
+        opcodes::GUI_WHICH_KEY_PANEL => decode_gui_which_key_panel_command(packet, offset, opcode),
         _ => Err(fail(opcode, offset, ErrorKind::UnknownOpcode)),
     }
 }
@@ -1537,6 +1542,22 @@ fn decode_gui_drop_result_command(packet: &[u8], offset: usize, opcode: u8) -> R
     }
 }
 
+/// Decodes the `gui_which_key_panel` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_which_key_panel_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_which_key_panel(&mut body) {
+        Ok(message) => finish(Command::GuiWhichKeyPanel(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
 /// The offset where the command that starts at `offset` in `packet` ends. A custom-framed opcode is sized by its decoder or, until that lands, by its hand-written `size`.
 pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
     let mut head = Cursor {
@@ -1900,6 +1921,17 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
             out.push(opcode);
             out.extend_from_slice(&[0, 0, 0, 0]);
             if encode::encode_gui_task_review(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            if crate::codec::patch_len32(out, start + 1).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
+        Command::GuiWhichKeyPanel(message) => {
+            out.push(opcode);
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            if encode::encode_gui_which_key_panel(message, out).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             if crate::codec::patch_len32(out, start + 1).is_err() {

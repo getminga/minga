@@ -237,11 +237,11 @@ struct GUICompletionDecoderTests {
     }
 }
 
-// MARK: - gui_which_key (0x72)
+// MARK: - gui_which_key (0x72) & gui_which_key_panel (0xB8)
 
 @Suite("GUI Which Key Decoder")
 struct GUIWhichKeyDecoderTests {
-    @Test("Decode gui_which_key visible with bindings")
+    @Test("Decode gui_which_key visible with bindings (legacy 0x72 without icon)")
     func decodeVisible() throws {
         var data = Data()
         data.append(OP_GUI_WHICH_KEY)
@@ -265,7 +265,6 @@ struct GUIWhichKeyDecoderTests {
         appendString16(&data, "")
         data.append(0) // count tone: muted
         appendString8(&data, "⌘.")
-        appendString8(&data, "stop")
 
         // Entry 2: group
         data.append(1)
@@ -276,7 +275,79 @@ struct GUIWhichKeyDecoderTests {
         appendString16(&data, "· 2 errors")
         data.append(2) // count tone: error
         appendString8(&data, "")
-        appendString8(&data, "queue")
+
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == data.count)
+
+        guard case .guiWhichKey(let model) = cmd else {
+            Issue.record("Expected .guiWhichKey"); return
+        }
+
+        #expect(model.visible == true)
+        #expect(model.path == "SPC a")
+        #expect(model.breadcrumb == [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")])
+        #expect(model.count == "· 1 needs you")
+        #expect(model.countTone == .needsYou)
+        #expect(model.hints == [.init(key: "⌫", label: "back")])
+        #expect(model.entries == [
+            .init(kind: 0, key: "s", codepoint: 0x73, label: "Stop", section: "Tasks", platformKey: "⌘."),
+            .init(kind: 1, key: "q", codepoint: 0x71, label: "Queue ›", section: "Conversation", count: "· 2 errors",
+                  countTone: .error),
+        ])
+    }
+
+    @Test("Decode gui_which_key hidden")
+    func decodeHidden() throws {
+        let data = Data([OP_GUI_WHICH_KEY, 0])
+
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == 2)
+
+        guard case .guiWhichKey(let model) = cmd else {
+            Issue.record("Expected .guiWhichKey"); return
+        }
+        #expect(model.visible == false)
+        #expect(model.entries.isEmpty)
+    }
+
+    @Test("Decode gui_which_key_panel visible with semantic icons (0xB8)")
+    func decodePanelVisible() throws {
+        var body = Data([1]) // visible
+        appendString16(&body, "SPC a") // path
+        body.append(2) // crumb count
+        appendString8(&body, "SPC"); appendString16(&body, ""); appendString16(&body, "SPC")
+        appendString8(&body, "a"); appendString16(&body, "Agent"); appendString16(&body, "SPC a")
+        appendString16(&body, "· 1 needs you") // count
+        body.append(1) // count tone: needs you
+        body.append(1) // hint count
+        appendString8(&body, "⌫"); appendString16(&body, "back")
+        appendU16(&body, 2) // entry count
+
+        // Entry 1: command
+        body.append(0)
+        appendString8(&body, "s")
+        body.append(contentsOf: [0, 0, 0, 0x73, 0]) // codepoint "s", modifiers
+        appendString16(&body, "Stop")
+        appendString16(&body, "Tasks")
+        appendString16(&body, "")
+        body.append(0) // count tone: muted
+        appendString8(&body, "⌘.")
+        appendString8(&body, "stop")
+
+        // Entry 2: group
+        body.append(1)
+        appendString8(&body, "q")
+        body.append(contentsOf: [0, 0, 0, 0x71, 0])
+        appendString16(&body, "Queue ›")
+        appendString16(&body, "Conversation")
+        appendString16(&body, "· 2 errors")
+        body.append(2) // count tone: error
+        appendString8(&body, "")
+        appendString8(&body, "queue")
+
+        var data = Data([OP_GUI_WHICH_KEY_PANEL])
+        appendU32(&data, UInt32(body.count))
+        data.append(body)
 
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
@@ -298,12 +369,12 @@ struct GUIWhichKeyDecoderTests {
         ])
     }
 
-    @Test("Decode gui_which_key hidden")
-    func decodeHidden() throws {
-        let data = Data([OP_GUI_WHICH_KEY, 0])
+    @Test("Decode gui_which_key_panel hidden (0xB8)")
+    func decodePanelHidden() throws {
+        let data = Data([OP_GUI_WHICH_KEY_PANEL, 0, 0, 0, 1, 0])
 
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == 2)
+        #expect(size == 6)
 
         guard case .guiWhichKey(let model) = cmd else {
             Issue.record("Expected .guiWhichKey"); return

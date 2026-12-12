@@ -164,7 +164,7 @@ public struct WhichKeyOverlay: View {
         }
         .clipShape(panelShape)
         .anatomyPart("whichKey.panel")
-        .shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: -4)
+        .shadow(radius: 14, x: 0, y: -4)
     }
 
     // MARK: - Header

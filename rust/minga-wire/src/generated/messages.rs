@@ -357,6 +357,20 @@ pub struct WhichKeyEntry {
     pub count: Vec<u8>,
     pub count_tone: u8,
     pub platform_key: Vec<u8>,
+}
+
+/// The `which_key_panel_entry` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WhichKeyPanelEntry {
+    pub kind: u8,
+    pub key: Vec<u8>,
+    pub codepoint: u32,
+    pub modifiers: u8,
+    pub label: Vec<u8>,
+    pub section: Vec<u8>,
+    pub count: Vec<u8>,
+    pub count_tone: u8,
+    pub platform_key: Vec<u8>,
     pub icon: Vec<u8>,
 }
 
@@ -1113,6 +1127,18 @@ pub struct GuiCompletion {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWhichKeyPrefix {
     pub visible: u8,
+}
+
+/// The `gui_which_key_panel` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiWhichKeyPanel {
+    pub visible: u8,
+    pub path: Vec<u8>,
+    pub crumbs: Vec<WhichKeyCrumb>,
+    pub count: Vec<u8>,
+    pub count_tone: u8,
+    pub hints: Vec<WhichKeyHint>,
+    pub entries: Vec<WhichKeyPanelEntry>,
 }
 
 /// The `gui_focus_owner` command.

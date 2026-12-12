@@ -154,6 +154,7 @@ const (
 	OPGuiQuickfixDrawer         byte = 0xB5
 	OPGuiTaskReview             byte = 0xB6
 	OPGuiDropResult             byte = 0xB7
+	OPGuiWhichKeyPanel          byte = 0xB8
 
 	GUIActionTogglePanel                byte = 0x07
 	GUIActionOpenFile                   byte = 0x0C

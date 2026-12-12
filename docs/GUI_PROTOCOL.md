@@ -82,6 +82,7 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xB5 | gui_quickfix_drawer | The shared quickfix list in the `*quickfix*` drawer: its rows, highlight and current entry. |
 | 0xB6 | gui_task_review | The Review pane's structured task, file tree, actions and stable logical row mappings. |
 | 0xB7 | gui_drop_result | The BEAM's answer to one `drop_files` action: what happened to the drop and the sentence a screen reader speaks. |
+| 0xB8 | gui_which_key_panel | Schema-described which-key panel (`len32`) with BEAM-authored semantic icon names per entry, emitted alongside legacy `gui_which_key` (`0x72`). |
 
 ### 0xA3 — gui_extension_runtime
 
@@ -242,7 +243,6 @@ Per entry:
   + label_len(2) + label(label_len) + section_len(2) + section(section_len)
   + count_len(2) + count(count_len) + count_tone(1)
   + platform_key_len(1) + platform_key(platform_key_len)
-  + icon_len(1) + icon(icon_len)
 
 Kind: 0 = command, 1 = group (prefix for more keys)
 Count tone: 0 = muted, 1 = needs you, 2 = error
@@ -258,7 +258,18 @@ When hidden:
 - `kind` alone says whether a row is a group; frontends never infer it from the text. A group's `label` is final display text: a Title Case label with a trailing chevron, such as `Session ›`, never a `+label`. Frontends render labels verbatim and draw group rows in the `group` colour role (`docs/design/keys.md`, "Groups read like leaves").
 - `codepoint` and `modifiers` are the raw key the row stands for, in the `key_press` encoding.
 - `platform_key` is the macOS ⌘ equivalent (`⌘S`), sent only to native GUI frontends; empty when there is none.
-- `icon` is the BEAM-authored semantic icon name (such as `agent`, `search`, `file`), or empty when there is none; native GUI frontends map it to a platform symbol and never guess icons from labels.
+
+### 0xB8 — gui_which_key_panel
+
+Schema-described `len32` which-key panel emitted right after legacy `gui_which_key` (`0x72`). Carries the exact same breadcrumb, counts, hints, and entries as `0x72`, plus `icon(string8)` at the end of each `which_key_panel_entry`:
+
+```
+opcode(1) + payload_len(4) + visible(1)
+  [+ path(string16) + crumbs(u8 array of which_key_crumb) + count(string16) + count_tone(1)
+   + hints(u8 array of which_key_hint) + entries(u16 array of which_key_panel_entry)]
+```
+
+- `icon` is the BEAM-authored semantic icon name (such as `agent`, `search`, `file`), or empty when there is none; native GUI frontends map it to a platform symbol and never guess icons from labels. Legacy `0x72` remains untouched on the wire while frontends that consume `gui_which_key` migrate.
 
 ### 0x73 — gui_completion
 
