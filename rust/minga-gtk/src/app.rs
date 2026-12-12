@@ -123,6 +123,7 @@ struct Shell {
     chrome: RefCell<Chrome>,
     sink: IntentSink,
     editor: Rc<EditorSurface>,
+    agent_chat: Option<agent::AgentSurface>,
     surfaces: Vec<Box<dyn Surface>>,
     stylesheet: Option<Stylesheet>,
     default_roles: RoleColors,
@@ -178,8 +179,13 @@ impl Shell {
         for kind in drawers::KINDS {
             surfaces.push(Box::new(drawers::Drawer::new(kind, sink.clone())));
         }
+        let mut agent_chat = None;
         for kind in agent::KINDS {
-            surfaces.push(Box::new(agent::AgentSurface::new(kind, sink.clone())));
+            let surface = agent::AgentSurface::new(kind, sink.clone());
+            if kind == minga_gtk::surface::SurfaceKind::AgentChat {
+                agent_chat = Some(surface.clone());
+            }
+            surfaces.push(Box::new(surface));
         }
         for kind in popups::KINDS {
             surfaces.push(Box::new(popups::Popup::new(kind, sink.clone())));
@@ -200,6 +206,7 @@ impl Shell {
             chrome: RefCell::new(Chrome::default()),
             sink,
             editor,
+            agent_chat,
             surfaces,
             stylesheet,
             default_roles,
@@ -230,6 +237,9 @@ impl Shell {
 
     /// Opens the connection with the first grid, and reports every later one as `resize`.
     fn grid_changed(self: &Rc<Self>, grid: GridSize) {
+        if let Some(chat) = &self.agent_chat {
+            chat.set_pane_metrics(self.editor.cell_metrics(), Some(grid));
+        }
         if self.connection.borrow().is_some() {
             self.send(&Outbound::Resize(Resize {
                 width: grid.cols,
@@ -415,12 +425,18 @@ impl Shell {
             line_spacing,
             registered,
         });
+        if let Some(chat) = &self.agent_chat {
+            chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        }
     }
 
     /// Presents the published model to every surface.
     fn present(&self) {
         self.apply_theme();
         self.apply_font();
+        if let Some(chat) = &self.agent_chat {
+            chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        }
         {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();

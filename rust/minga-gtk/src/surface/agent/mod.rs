@@ -1,0 +1,583 @@
+//! The agent surfaces: the conversation and its transcript (`SurfaceKind::AgentChat`), plus
+//! placeholders for the queue, help, subagent peek and task review until Waves 4A-2/4A-3/4C.
+
+pub mod markdown;
+pub mod pane_label;
+pub mod tool_card;
+pub mod transcript;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::{glib, graphene};
+use gtk4 as gtk;
+use minga_model::conversation::{Chat, HeldTranscript};
+use minga_wire::generated::messages::Rect;
+use minga_wire::outbound::GuiAction;
+
+use crate::editor::columns::checked_text;
+use crate::editor::{CellMetrics, FontSpec, GridSize};
+use crate::style::metrics;
+use crate::surface::editor::fit as fit_editor_grid;
+use crate::surface::fallback::Placeholder;
+use crate::surface::{IntentSink, Presented, Surface, SurfaceKind};
+
+use pane_label::{LifecycleBanner, PaneLabel};
+pub use transcript::ApprovalCardHook;
+use transcript::TranscriptView;
+
+/// Surface registry ID for `agent_chat_content` (`MingaEditor.Layout.SurfaceRegistry`).
+pub const SURFACE_ID_AGENT_CHAT_CONTENT: u16 = 4;
+
+/// The surfaces this module owns.
+pub const KINDS: [SurfaceKind; 5] = [
+    SurfaceKind::AgentChat,
+    SurfaceKind::AgentQueue,
+    SurfaceKind::AgentHelp,
+    SurfaceKind::SubagentPeek,
+    SurfaceKind::TaskReview,
+];
+
+/// Computed pixel rectangles for the conversation pane label and body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChatLayout {
+    pub label: Option<(i32, i32, i32, i32)>,
+    pub body: (i32, i32, i32, i32),
+    pub is_split: bool,
+}
+
+/// Converts a BEAM `SurfacePlacement` rect (in editor cells/rows) into pixel allocations,
+/// matching `EditorSurface::place_panes` and macOS `ConversationPaneGeometry.frame`.
+pub fn compute_layout(
+    placement: Option<Rect>,
+    has_label_row: bool,
+    metrics: CellMetrics,
+    grid: GridSize,
+    avail_w: i32,
+    avail_h: i32,
+) -> ChatLayout {
+    let avail_w = avail_w.max(1);
+    let avail_h = avail_h.max(1);
+    let pitch_i = (metrics.pitch.round() as i32).max(metrics::ROW_PITCH as i32);
+
+    match placement {
+        Some(r) if r.width > 0 && r.height > 0 => {
+            let x = (f64::from(r.col) * metrics.cell_w).round() as i32;
+            let y = (f64::from(r.row) * metrics.pitch).round() as i32;
+            let end_col = u32::from(r.col) + u32::from(r.width);
+            let end_row = u32::from(r.row) + u32::from(r.height);
+            let right = if end_col >= u32::from(grid.cols) {
+                avail_w
+            } else {
+                (f64::from(end_col) * metrics.cell_w).round() as i32
+            };
+            let bottom = if end_row >= u32::from(grid.rows) {
+                avail_h
+            } else {
+                (f64::from(end_row) * metrics.pitch).round() as i32
+            };
+            let w = (right.min(avail_w) - x).max(1);
+            let h = (bottom.min(avail_h) - y).max(1);
+            let is_split = r.col > 0;
+
+            if has_label_row {
+                if r.row > 0 {
+                    let label_y = (f64::from(r.row - 1) * metrics.pitch).round() as i32;
+                    let label_h = (y - label_y).max(1);
+                    ChatLayout {
+                        label: Some((x, label_y, w, label_h)),
+                        body: (x, y, w, h),
+                        is_split,
+                    }
+                } else {
+                    let label_h = pitch_i.min(h);
+                    ChatLayout {
+                        label: Some((x, y, w, label_h)),
+                        body: (x, y + label_h, w, (h - label_h).max(1)),
+                        is_split,
+                    }
+                }
+            } else {
+                ChatLayout {
+                    label: None,
+                    body: (x, y, w, h),
+                    is_split,
+                }
+            }
+        }
+        _ => {
+            if has_label_row {
+                let label_h = pitch_i.min(avail_h);
+                ChatLayout {
+                    label: Some((0, 0, avail_w, label_h)),
+                    body: (0, label_h, avail_w, (avail_h - label_h).max(1)),
+                    is_split: false,
+                }
+            } else {
+                ChatLayout {
+                    label: None,
+                    body: (0, 0, avail_w, avail_h),
+                    is_split: false,
+                }
+            }
+        }
+    }
+}
+
+mod frame_imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct AgentChatFrame {
+        pub(super) pane_label: RefCell<Option<gtk::Widget>>,
+        pub(super) body_box: RefCell<Option<gtk::Widget>>,
+        pub(super) placement: RefCell<Option<Rect>>,
+        pub(super) pane_metrics: RefCell<Option<(CellMetrics, Option<GridSize>)>>,
+        pub(super) has_label_row: Cell<bool>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for AgentChatFrame {
+        const NAME: &'static str = "MingaAgentChatFrame";
+        type Type = super::AgentChatFrame;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("minga-agent-chat-frame");
+        }
+    }
+
+    impl ObjectImpl for AgentChatFrame {
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for AgentChatFrame {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::ConstantSize
+        }
+
+        fn measure(&self, _orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            (0, 0, -1, -1)
+        }
+
+        fn contains(&self, x: f64, y: f64) -> bool {
+            let Some(body) = self.body_box.borrow().clone() else {
+                return false;
+            };
+            if !body.is_visible() {
+                return false;
+            }
+            body.compute_bounds(&*self.obj()).is_some_and(|bounds| {
+                bounds.contains_point(&graphene::Point::new(x as f32, y as f32))
+            })
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
+            let obj = self.obj();
+            let (metrics, grid_opt) = match *self.pane_metrics.borrow() {
+                Some((m, g)) => (m, g),
+                None => (
+                    CellMetrics::measure(&obj.pango_context(), &FontSpec::default()),
+                    None,
+                ),
+            };
+            let grid = grid_opt
+                .unwrap_or_else(|| fit_editor_grid(f64::from(width), f64::from(height), &metrics));
+
+            let layout = compute_layout(
+                self.placement.borrow().clone(),
+                self.has_label_row.get(),
+                metrics,
+                grid,
+                width,
+                height,
+            );
+
+            if let Some(label_widget) = self.pane_label.borrow().as_ref() {
+                if layout.is_split {
+                    label_widget.add_css_class("minga-agent-split-pane");
+                } else {
+                    label_widget.remove_css_class("minga-agent-split-pane");
+                }
+                if let Some((lx, ly, lw, lh)) = layout.label {
+                    let _ = label_widget.measure(gtk::Orientation::Horizontal, -1);
+                    let _ = label_widget.measure(gtk::Orientation::Vertical, lw);
+                    label_widget.size_allocate(&gtk::Allocation::new(lx, ly, lw, lh), -1);
+                } else {
+                    label_widget.size_allocate(&gtk::Allocation::new(0, 0, 0, 0), -1);
+                }
+            }
+
+            if let Some(body) = self.body_box.borrow().as_ref() {
+                let (bx, by, bw, bh) = layout.body;
+                if layout.is_split {
+                    body.add_css_class("minga-agent-split-pane");
+                } else {
+                    body.remove_css_class("minga-agent-split-pane");
+                }
+                let _ = body.measure(gtk::Orientation::Horizontal, -1);
+                let _ = body.measure(gtk::Orientation::Vertical, bw);
+                body.size_allocate(&gtk::Allocation::new(bx, by, bw, bh), -1);
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct AgentChatFrame(ObjectSubclass<frame_imp::AgentChatFrame>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl AgentChatFrame {
+    pub fn new(pane_label: &gtk::Widget, body_box: &gtk::Widget) -> AgentChatFrame {
+        let obj: AgentChatFrame = glib::Object::new();
+        pane_label.set_parent(&obj);
+        body_box.set_parent(&obj);
+        let imp = obj.imp();
+        *imp.pane_label.borrow_mut() = Some(pane_label.clone());
+        *imp.body_box.borrow_mut() = Some(body_box.clone());
+        obj
+    }
+
+    pub fn set_placement(&self, placement: Option<Rect>, has_label_row: bool) {
+        let imp = self.imp();
+        let changed =
+            *imp.placement.borrow() != placement || imp.has_label_row.get() != has_label_row;
+        *imp.placement.borrow_mut() = placement;
+        imp.has_label_row.set(has_label_row);
+        if changed {
+            self.queue_allocate();
+        }
+    }
+
+    pub fn set_pane_metrics(&self, metrics: CellMetrics, grid: Option<GridSize>) {
+        let imp = self.imp();
+        let changed = *imp.pane_metrics.borrow() != Some((metrics, grid));
+        *imp.pane_metrics.borrow_mut() = Some((metrics, grid));
+        if changed {
+            self.queue_allocate();
+        }
+    }
+}
+
+/// Whether the current turn is active (`AgentStatus.hasActiveTurn`: thinking `1`, tool_executing `2`, approval_waiting `5`).
+pub fn has_active_turn(status: u8) -> bool {
+    matches!(status, 1 | 2 | 5)
+}
+
+/// Native GTK4 Agent Conversation surface (`SurfaceKind::AgentChat`).
+pub struct AgentChatSurface {
+    frame: AgentChatFrame,
+    pane_label: PaneLabel,
+    body_box: gtk::Box,
+    lifecycle: LifecycleBanner,
+    transcript: Rc<TranscriptView>,
+    queue_slot: gtk::Box,
+    question_slot: gtk::Box,
+    composer_slot: gtk::Box,
+    sink: IntentSink,
+    last_chat: RefCell<Chat>,
+}
+
+impl AgentChatSurface {
+    pub fn new(sink: IntentSink) -> AgentChatSurface {
+        let pane_label = PaneLabel::new();
+        let body_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .vexpand(true)
+            .css_classes(["minga-agent-chat"])
+            .build();
+        body_box.update_property(&[gtk::accessible::Property::Label("Agent conversation")]);
+
+        let lifecycle = LifecycleBanner::new(sink.clone());
+        let transcript = TranscriptView::new(sink.clone());
+
+        // Named mount slots for Wave 4C (`queue_slot`), Wave 4A-3 (`question_slot`),
+        // and Wave 4A-2 (`composer_slot`). Hidden until populated by sibling waves.
+        let queue_slot = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .visible(false)
+            .build();
+        let question_slot = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .visible(false)
+            .build();
+        let composer_slot = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .visible(false)
+            .build();
+
+        body_box.append(&lifecycle.widget());
+        body_box.append(&transcript.widget());
+        body_box.append(&queue_slot);
+        body_box.append(&question_slot);
+        body_box.append(&composer_slot);
+
+        let frame = AgentChatFrame::new(&pane_label.widget(), &body_box.clone().upcast());
+        frame.set_visible(false);
+        frame.set_can_target(false);
+
+        AgentChatSurface {
+            frame,
+            pane_label,
+            body_box,
+            lifecycle,
+            transcript,
+            queue_slot,
+            question_slot,
+            composer_slot,
+            sink,
+            last_chat: RefCell::new(Chat::default()),
+        }
+    }
+
+    pub fn widget(&self) -> gtk::Widget {
+        self.frame.clone().upcast()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.frame.is_visible()
+    }
+
+    pub fn queue_slot(&self) -> &gtk::Box {
+        &self.queue_slot
+    }
+
+    pub fn question_slot(&self) -> &gtk::Box {
+        &self.question_slot
+    }
+
+    pub fn composer_slot(&self) -> &gtk::Box {
+        &self.composer_slot
+    }
+
+    pub fn set_approval_hook(&self, hook: ApprovalCardHook) {
+        self.transcript.set_approval_hook(hook);
+    }
+
+    pub fn set_pane_metrics(&self, metrics: CellMetrics, grid: Option<GridSize>) {
+        self.frame.set_pane_metrics(metrics, grid);
+    }
+
+    pub fn transcript_view(&self) -> &Rc<TranscriptView> {
+        &self.transcript
+    }
+
+    pub fn pane_label(&self) -> &PaneLabel {
+        &self.pane_label
+    }
+
+    pub fn lifecycle_banner(&self) -> &LifecycleBanner {
+        &self.lifecycle
+    }
+
+    pub fn body_box(&self) -> &gtk::Box {
+        &self.body_box
+    }
+
+    /// Emits `GuiAction::AgentStopTurn` for the currently committed `stop_target`.
+    pub fn stop_turn(&self) -> bool {
+        let chat = self.last_chat.borrow();
+        let Some(target) = &chat.stop_target else {
+            return false;
+        };
+        self.sink.action(GuiAction::AgentStopTurn {
+            session_id: target.session_id.clone(),
+            request_id: target.request_id.clone(),
+        })
+    }
+
+    /// Emits `GuiAction::AgentContinueTurn` for the currently committed `continue_target`.
+    pub fn continue_turn(&self) -> bool {
+        let chat = self.last_chat.borrow();
+        let Some(target) = &chat.continue_target else {
+            return false;
+        };
+        self.sink.action(GuiAction::AgentContinueTurn {
+            session_id: target.session_id.clone(),
+            request_id: target.request_id.clone(),
+        })
+    }
+
+    /// Emits `GuiAction::ExecuteCommand` with `name`.
+    pub fn execute_command(&self, name: &str) -> bool {
+        self.sink.action(GuiAction::ExecuteCommand {
+            name: name.as_bytes().to_vec(),
+        })
+    }
+
+    /// Presents committed `Chat`, `HeldTranscript`, and optional `SurfacePlacement` rect.
+    pub fn present_conversation(
+        &self,
+        chat: &Chat,
+        transcript: &HeldTranscript,
+        placement: Option<Rect>,
+    ) {
+        *self.last_chat.borrow_mut() = chat.clone();
+        if !chat.visible {
+            if self.frame.is_visible() {
+                self.frame.set_visible(false);
+                self.frame.set_can_target(false);
+                self.pane_label.update(0, "", None);
+                self.lifecycle.update(None);
+                self.transcript.clear();
+            }
+            return;
+        }
+
+        let title = checked_text(&chat.title);
+        self.pane_label
+            .update(chat.status, title.as_ref(), chat.pane_label);
+        self.lifecycle.update(chat.lifecycle.as_ref());
+
+        let turn_active = has_active_turn(chat.status);
+        let actions_enabled = chat.lifecycle.is_none();
+        self.transcript
+            .update(transcript, turn_active, actions_enabled);
+
+        self.frame
+            .set_placement(placement, chat.pane_label.is_some());
+        self.frame.set_can_target(true);
+        self.frame.set_visible(true);
+    }
+}
+
+#[derive(Clone)]
+enum Inner {
+    Chat(Rc<AgentChatSurface>),
+    Placeholder(Rc<Placeholder>),
+}
+
+/// Unified `Surface` wrapper for [`KINDS`].
+#[derive(Clone)]
+pub struct AgentSurface {
+    inner: Inner,
+}
+
+impl AgentSurface {
+    /// One of [`KINDS`].
+    pub fn new(kind: SurfaceKind, sink: IntentSink) -> AgentSurface {
+        debug_assert!(KINDS.contains(&kind));
+        let inner = match kind {
+            SurfaceKind::AgentChat => Inner::Chat(Rc::new(AgentChatSurface::new(sink))),
+            _ => Inner::Placeholder(Rc::new(Placeholder::new(kind))),
+        };
+        AgentSurface { inner }
+    }
+
+    pub fn as_chat(&self) -> Option<&Rc<AgentChatSurface>> {
+        match &self.inner {
+            Inner::Chat(chat) => Some(chat),
+            Inner::Placeholder(_) => None,
+        }
+    }
+
+    pub fn set_pane_metrics(&self, metrics: CellMetrics, grid: Option<GridSize>) {
+        if let Inner::Chat(chat) = &self.inner {
+            chat.set_pane_metrics(metrics, grid);
+        }
+    }
+}
+
+impl Surface for AgentSurface {
+    fn kind(&self) -> SurfaceKind {
+        match &self.inner {
+            Inner::Chat(_) => SurfaceKind::AgentChat,
+            Inner::Placeholder(p) => p.kind(),
+        }
+    }
+
+    fn widget(&self) -> gtk::Widget {
+        match &self.inner {
+            Inner::Chat(c) => c.widget(),
+            Inner::Placeholder(p) => p.widget(),
+        }
+    }
+
+    fn present(&self, model: Presented<'_>) {
+        match &self.inner {
+            Inner::Chat(c) => {
+                let conv = model.committed.conversation();
+                let placement = model.chrome.surface_rect(SURFACE_ID_AGENT_CHAT_CONTENT);
+                c.present_conversation(conv.chat(), conv.transcript(), placement);
+            }
+            Inner::Placeholder(p) => p.present(model),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_layout_places_split_pane_with_reserved_label_row_above() {
+        let metrics = CellMetrics {
+            cell_w: 8.0,
+            cell_h: 18.0,
+            pitch: 20.0,
+            baseline: 14.0,
+            underline_y: 16.0,
+            underline_thickness: 1.0,
+            strike_y: 10.0,
+            strike_thickness: 1.0,
+        };
+        let grid = GridSize {
+            rows: 30,
+            cols: 120,
+        };
+        let placement = Rect {
+            row: 1,
+            col: 61,
+            width: 59,
+            height: 29,
+        };
+        let layout = compute_layout(Some(placement), true, metrics, grid, 980, 600);
+        assert!(layout.is_split);
+        assert_eq!(layout.label, Some((488, 0, 492, 20)));
+        assert_eq!(layout.body, (488, 20, 492, 580));
+    }
+
+    #[test]
+    fn compute_layout_fills_window_without_label_when_full_window() {
+        let metrics = CellMetrics {
+            cell_w: 8.0,
+            cell_h: 18.0,
+            pitch: 20.0,
+            baseline: 14.0,
+            underline_y: 16.0,
+            underline_thickness: 1.0,
+            strike_y: 10.0,
+            strike_thickness: 1.0,
+        };
+        let grid = GridSize {
+            rows: 30,
+            cols: 120,
+        };
+        let layout = compute_layout(None, false, metrics, grid, 980, 600);
+        assert!(!layout.is_split);
+        assert_eq!(layout.label, None);
+        assert_eq!(layout.body, (0, 0, 980, 600));
+    }
+
+    #[test]
+    fn has_active_turn_includes_thinking_tool_and_approval_waiting() {
+        assert!(!has_active_turn(0)); // idle
+        assert!(has_active_turn(1)); // thinking
+        assert!(has_active_turn(2)); // tool_executing
+        assert!(!has_active_turn(3)); // error
+        assert!(!has_active_turn(4)); // planning
+        assert!(has_active_turn(5)); // approval_waiting
+        assert!(!has_active_turn(6)); // needs_you
+        assert!(!has_active_turn(99)); // unknown
+    }
+}

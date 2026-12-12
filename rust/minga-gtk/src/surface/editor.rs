@@ -137,6 +137,10 @@ impl EditorSurface {
         self.state.borrow().grid
     }
 
+    pub fn cell_metrics(&self) -> CellMetrics {
+        self.metrics()
+    }
+
     fn metrics(&self) -> CellMetrics {
         let font = self.state.borrow().font.clone();
         CellMetrics::measure(&self.sizer.pango_context(), &font)
