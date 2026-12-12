@@ -1,0 +1,1184 @@
+//! Renders and exercises `AgentComposer` and `CompletionPopup` inside a real GTK4 window on a private Xvfb server with Cairo.
+//!
+//! Covers multi-line composer sizing (growing to 10 lines then clamping), mode badges, placeholders, attachments, model pill + tooltip, thinking/overflow popover actions, send/queue/continue/stop actions, pending model change, question queue note, focused hints, non-shifting completion popup with group headings, fuzzy match highlights, truncation modes, footer notes, `:backdrop`, and all three bundled themes (`astrodark`, `catppuccin_frappe`, `catppuccin_latte`).
+//!
+//! When `MINGA_CAPTURE_DIR` is set, writes PNG renders so a developer or CI step can visually inspect them.
+
+#[path = "support/xserver.rs"]
+mod xserver;
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use gtk::{gdk, glib, graphene, pango};
+use gtk4 as gtk;
+use minga_gtk::shell::chrome::Chrome;
+use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::style::{self, RoleColors, Stylesheet, bundled_themes};
+use minga_gtk::surface::agent::AgentSurface;
+use minga_gtk::surface::agent_completion::CompletionPopup;
+use minga_gtk::surface::agent_composer::{AgentComposer, MAX_VISIBLE_ROWS, PROMPT_WINDOW_ID};
+use minga_gtk::surface::editor::{EditorSurface, active_window};
+use minga_gtk::surface::{Presented, Surface, SurfaceKind};
+use minga_model::design_tokens::ColorRole;
+use minga_model::pure::chat::Chat;
+use minga_model::{Frame, FrameEnd, Model};
+use minga_reference::bugs::text_window;
+use minga_reference::build::theme_slots;
+use minga_reference::frame::Frame as ReferenceFrame;
+use minga_reference::generate::full_window;
+use minga_reference::state::StoreMode;
+use minga_wire::Command;
+use minga_wire::generated::messages::{
+    ComposerHint, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
+    GuiAgentChatDraftAttachments, GuiAgentChatHeader, GuiAgentChatModelPill,
+    GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget, GuiFocusOwner, ThinkingOption,
+};
+use minga_wire::hand::agent_conversation::{
+    MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
+};
+use minga_wire::hand::gui_agent_chat::{
+    AgentChatSection, ChatPrompt, CompletionCandidate, CompletionList, CompletionTrigger,
+    GuiAgentChat, PromptCompletion, QuestionCard, QuestionOption, StopTarget,
+};
+use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
+use minga_wire::hand::gui_theme::GuiTheme;
+use minga_wire::outbound::{
+    GuiAction, Outbound, PresentationLifetime, QueueKind, SemanticActivation, TextPresentationState,
+};
+
+const CHILD: &str = "MINGA_AGENT_COMPOSER_CHILD";
+const CAPTURE_ENV: &str = "MINGA_CAPTURE_DIR";
+
+fn main() {
+    if std::env::var_os(CHILD).is_some() {
+        child();
+        return;
+    }
+    let server = xserver::XServer::start();
+    let mut cmd = ProcessCommand::new(std::env::current_exe().expect("the test binary"));
+    cmd.env(CHILD, "1")
+        .env("DISPLAY", &server.display)
+        .env("GDK_BACKEND", "x11")
+        .env("GSK_RENDERER", "cairo")
+        .env("GDK_DISABLE", "gl,vulkan")
+        .env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .env("GSETTINGS_BACKEND", "memory")
+        .env("GTK_THEME", "Adwaita")
+        .env("GTK_A11Y", "none")
+        .env_remove("WAYLAND_DISPLAY");
+    if let Some(dir) = std::env::var_os(CAPTURE_ENV) {
+        cmd.env(CAPTURE_ENV, dir);
+    }
+    let output = cmd.output().expect("the child runs");
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        output.status.success(),
+        "agent_composer test failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!("test agent_composer ... ok");
+}
+
+fn settle(widget: &impl IsA<gtk::Widget>) {
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !widget.is_mapped() {
+        assert!(Instant::now() < deadline, "timed out waiting for map");
+        context.iteration(true);
+    }
+    let clock = widget.frame_clock().expect("mapped widget has frame clock");
+    let paints = Rc::new(std::cell::Cell::new(0u32));
+    let counter = Rc::clone(&paints);
+    let handler = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+    clock.request_phase(gdk::FrameClockPhase::PAINT);
+    while paints.get() < 2 {
+        assert!(Instant::now() < deadline, "timed out waiting for paint");
+        context.iteration(true);
+        clock.request_phase(gdk::FrameClockPhase::PAINT);
+    }
+    clock.disconnect(handler);
+    while context.iteration(false) {}
+}
+
+fn render_png(window: &gtk::Window, content: &gtk::Widget, width: i32, height: i32) -> Vec<u8> {
+    settle(window);
+    let renderer = window
+        .native()
+        .and_then(|n| n.renderer())
+        .expect("window has renderer");
+    let snapshot = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(content)).snapshot(
+        &snapshot,
+        f64::from(width),
+        f64::from(height),
+    );
+    let node = snapshot.to_node().expect("snapshot has node");
+    let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+    let texture = renderer.render_texture(node, Some(&bounds));
+    texture.save_to_png_bytes().to_vec()
+}
+
+fn maybe_save(capture_dir: Option<&Path>, name: &str, bytes: &[u8]) {
+    if let Some(dir) = capture_dir {
+        std::fs::create_dir_all(dir).expect("creates capture dir");
+        std::fs::write(dir.join(name), bytes).expect("writes capture png");
+    }
+}
+
+fn find_descendant<T: IsA<gtk::Widget>>(
+    root: &gtk::Widget,
+    pred: impl Fn(&T) -> bool + Copy,
+) -> Option<T> {
+    if let Ok(typed) = root.clone().downcast::<T>()
+        && pred(&typed)
+    {
+        return Some(typed);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_descendant(&c, pred) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+fn collect_descendants<T: IsA<gtk::Widget>>(root: &gtk::Widget, out: &mut Vec<T>) {
+    if let Ok(typed) = root.clone().downcast::<T>() {
+        out.push(typed);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        collect_descendants(&c, out);
+        child = c.next_sibling();
+    }
+}
+
+fn popup_colors(roles: &RoleColors) -> (style::Rgb, style::Rgb) {
+    (roles.get(ColorRole::Focus), roles.get(ColorRole::TextMuted))
+}
+
+fn base_chat() -> Chat {
+    Chat {
+        visible: true,
+        status: 0,
+        model: b"anthropic/claude-sonnet-4".to_vec(),
+        model_pill: "claude-sonnet-4 \u{00b7} medium".as_bytes().to_vec(),
+        thinking_level: b"medium".to_vec(),
+        thinking_options: vec![
+            ThinkingOption {
+                level: b"low".to_vec(),
+                label: b"Low".to_vec(),
+            },
+            ThinkingOption {
+                level: b"medium".to_vec(),
+                label: b"Medium".to_vec(),
+            },
+            ThinkingOption {
+                level: b"high".to_vec(),
+                label: b"High".to_vec(),
+            },
+        ],
+        prompt: ChatPrompt {
+            prompt: Vec::new(),
+            line_count: 1,
+            cursor_line: 0,
+            cursor_col: 0,
+            vim_mode: 1, // INSERT
+            visible_rows: 1,
+        },
+        input_focused: true,
+        prompt_presentation: 42,
+        context_usage: Some(GuiAgentChatContextUsage {
+            label: b"34.2k / 200.0k context".to_vec(),
+            detail: b"34.2k / 200.0k tokens reported".to_vec(),
+        }),
+        composer_hints: vec![
+            ComposerHint {
+                keys: "\u{21a9}".as_bytes().to_vec(),
+                action: b"send".to_vec(),
+            },
+            ComposerHint {
+                keys: b"Esc".to_vec(),
+                action: b"normal".to_vec(),
+            },
+            ComposerHint {
+                keys: b"/".to_vec(),
+                action: b"commands".to_vec(),
+            },
+            ComposerHint {
+                keys: b"@".to_vec(),
+                action: b"files".to_vec(),
+            },
+        ],
+        ..Chat::default()
+    }
+}
+
+fn slash_completion() -> CompletionList {
+    CompletionList {
+        kind: CompletionTrigger::Slash,
+        selected: 0,
+        anchor_line: 0,
+        anchor_col: 0,
+        note: "+3 more \u{00b7} Unknown command: /foo".as_bytes().to_vec(),
+        candidates: vec![
+            CompletionCandidate {
+                id: b"/compact".to_vec(),
+                name: b"/compact".to_vec(),
+                detail: b"Summarize older conversation turns to free context window budget"
+                    .to_vec(),
+                tag: b"session".to_vec(),
+                group: b"Conversation".to_vec(),
+                matches: vec![0, 1, 2, 3],
+            },
+            CompletionCandidate {
+                id: b"/clear".to_vec(),
+                name: b"/clear".to_vec(),
+                detail: b"Reset active conversation and start fresh".to_vec(),
+                tag: Vec::new(),
+                group: b"Conversation".to_vec(),
+                matches: vec![0, 1],
+            },
+            CompletionCandidate {
+                id: b"/model".to_vec(),
+                name: b"/model".to_vec(),
+                detail: b"Switch provider or model for subsequent turns".to_vec(),
+                tag: b"SPC a m".to_vec(),
+                group: b"Settings".to_vec(),
+                matches: vec![0, 1, 2],
+            },
+        ],
+    }
+}
+
+fn file_completion() -> CompletionList {
+    CompletionList {
+        kind: CompletionTrigger::Mention,
+        selected: 1,
+        anchor_line: 0,
+        anchor_col: 0,
+        note: b"Showing 3 of 18 matching files".to_vec(),
+        candidates: vec![
+            CompletionCandidate {
+                id: b"rust/minga-gtk/src/surface/agent_composer.rs".to_vec(),
+                name: b"agent_composer.rs".to_vec(),
+                detail: b"rust/minga-gtk/src/surface/agent_composer.rs".to_vec(),
+                tag: b"open".to_vec(),
+                group: b"Buffers".to_vec(),
+                matches: vec![0, 6, 7],
+            },
+            CompletionCandidate {
+                id: b"rust/minga-gtk/src/surface/agent_completion.rs".to_vec(),
+                name: b"agent_completion.rs".to_vec(),
+                detail: b"rust/minga-gtk/src/surface/agent_completion.rs".to_vec(),
+                tag: b"edited".to_vec(),
+                group: b"Buffers".to_vec(),
+                matches: vec![0, 6, 9, 10],
+            },
+            CompletionCandidate {
+                id: b"docs/design/surfaces.md".to_vec(),
+                name: b"surfaces.md".to_vec(),
+                detail: b"docs/design/surfaces.md".to_vec(),
+                tag: b"M".to_vec(),
+                group: b"Project files".to_vec(),
+                matches: vec![0, 4],
+            },
+        ],
+    }
+}
+
+fn child() {
+    gtk::init().expect("GTK starts");
+    let display = gdk::Display::default().expect("default display");
+    let settings = gtk::Settings::default().expect("settings");
+    settings.set_gtk_enable_animations(false);
+    assert!(style::reduce_motion());
+
+    let themes = bundled_themes().expect("bundled themes load");
+    let names: Vec<&str> = themes.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["astrodark", "catppuccin_frappe", "catppuccin_latte"],
+        "only the 3 bundled themes may exist"
+    );
+
+    let astrodark = &themes[0];
+    let frappe = &themes[1];
+    let latte = &themes[2];
+
+    let sheet = Stylesheet::install(&display, &frappe.roles);
+    let capture_dir = std::env::var_os(CAPTURE_ENV).map(PathBuf::from);
+
+    let sent = Rc::new(RefCell::new(Vec::<Outbound>::new()));
+    let log = Rc::clone(&sent);
+    let sink = IntentSink::new(move |m| {
+        log.borrow_mut().push(m.clone());
+        true
+    });
+
+    let composer = AgentComposer::new(sink.clone());
+    let completion = CompletionPopup::new(sink.clone());
+
+    // Realistic agent sidebar column: transcript spacer inside an Overlay so the completion
+    // popup floats directly above the composer without shifting the composer's vertical position.
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(0)
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["minga-surface"])
+        .build();
+
+    let transcript_overlay = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    let transcript_spacer = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    transcript_overlay.set_child(Some(&transcript_spacer));
+
+    let popup_holder = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .valign(gtk::Align::End)
+        .halign(gtk::Align::Fill)
+        .margin_start(8)
+        .margin_end(8)
+        .margin_bottom(4)
+        .build();
+    popup_holder.append(&completion.widget());
+    transcript_overlay.add_overlay(&popup_holder);
+
+    let composer_holder = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .margin_start(8)
+        .margin_end(8)
+        .margin_bottom(8)
+        .build();
+    composer_holder.append(&composer.widget());
+
+    column.append(&transcript_overlay);
+    column.append(&composer_holder);
+
+    let window = gtk::Window::builder()
+        .default_width(420)
+        .default_height(460)
+        .decorated(false)
+        .child(&column)
+        .build();
+    window.present();
+
+    // 1. Empty focused INSERT composer (regression: prompt_presentation 0 -> 42 -> 43 at unchanged GridSize)
+    let mut zero_gen = base_chat();
+    zero_gen.prompt_presentation = 0;
+    composer.present_chat(&zero_gen, None, Some(frappe.roles.clone()), false);
+    completion.present_completion(None, Some(popup_colors(&frappe.roles)));
+    settle(&window);
+    assert!(
+        sent.borrow().is_empty(),
+        "prompt_presentation == 0 must not emit AgentPromptFit"
+    );
+
+    let empty_chat = base_chat();
+    composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
+    settle(&window);
+
+    assert!(composer.widget().is_visible());
+    assert!(!completion.is_open());
+
+    // Transition 0 -> 42 at unchanged GridSize reports AgentPromptFit immediately.
+    let fit_cols_42 = {
+        let messages = sent.borrow();
+        assert_eq!(messages.len(), 1);
+        match &messages[0] {
+            Outbound::GuiAction(GuiAction::AgentPromptFit {
+                window_id,
+                generation,
+                columns,
+                max_rows,
+            }) => {
+                assert_eq!(*window_id, PROMPT_WINDOW_ID);
+                assert_eq!(*generation, 42);
+                assert!(*columns > 0);
+                assert_eq!(*max_rows, u16::from(MAX_VISIBLE_ROWS));
+                *columns
+            }
+            other => panic!("expected AgentPromptFit for 0 -> 42, got {other:?}"),
+        }
+    };
+    sent.borrow_mut().clear();
+
+    // Transition 42 -> 43 at unchanged GridSize must also emit AgentPromptFit without waiting for resize.
+    let mut gen_43 = empty_chat.clone();
+    gen_43.prompt_presentation = 43;
+    composer.present_chat(&gen_43, None, Some(frappe.roles.clone()), false);
+    {
+        let messages = sent.borrow();
+        assert_eq!(messages.len(), 1);
+        match &messages[0] {
+            Outbound::GuiAction(GuiAction::AgentPromptFit {
+                window_id,
+                generation,
+                columns,
+                max_rows,
+            }) => {
+                assert_eq!(*window_id, PROMPT_WINDOW_ID);
+                assert_eq!(*generation, 43);
+                assert_eq!(*columns, fit_cols_42);
+                assert_eq!(*max_rows, u16::from(MAX_VISIBLE_ROWS));
+            }
+            other => panic!("expected AgentPromptFit for 42 -> 43, got {other:?}"),
+        }
+    }
+    sent.borrow_mut().clear();
+
+    // Restore generation 42 and confirm duplicate frame with same (generation, cols, max_rows) is suppressed.
+    composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
+    assert_eq!(sent.borrow().len(), 1);
+    sent.borrow_mut().clear();
+    composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
+    assert!(sent.borrow().is_empty());
+
+    let mode_lbl: gtk::Label = find_descendant(&composer.widget(), |l: &gtk::Label| {
+        l.has_css_class("minga-composer-mode")
+    })
+    .expect("mode label exists");
+    assert_eq!(mode_lbl.text(), "INSERT");
+
+    let capsule: gtk::Box = find_descendant(&composer.widget(), |b: &gtk::Box| {
+        b.has_css_class("minga-composer-capsule")
+    })
+    .expect("capsule exists");
+    assert!(capsule.has_css_class("minga-composer-insert"));
+
+    let placeholder_lbl: gtk::Label = find_descendant(&composer.widget(), |l: &gtk::Label| {
+        l.has_css_class("minga-composer-placeholder")
+    })
+    .expect("placeholder exists");
+    assert!(placeholder_lbl.is_visible());
+    assert_eq!(placeholder_lbl.text(), "Ask Minga");
+
+    let primary_btn: gtk::Button = find_descendant(&composer.widget(), |b: &gtk::Button| {
+        b.has_css_class("minga-composer-primary")
+    })
+    .expect("primary button exists");
+    assert!(!primary_btn.is_sensitive());
+
+    let stop_btn: gtk::Button = find_descendant(&composer.widget(), |b: &gtk::Button| {
+        b.has_css_class("minga-composer-stop")
+    })
+    .expect("stop button exists");
+    assert!(!stop_btn.is_visible());
+
+    let hints_box: gtk::Box = find_descendant(&composer.widget(), |b: &gtk::Box| {
+        b.has_css_class("minga-composer-hints")
+    })
+    .expect("hints box exists");
+    assert!(hints_box.is_visible());
+
+    // Unfocused hides hints.
+    let mut unfocused = empty_chat.clone();
+    unfocused.input_focused = false;
+    composer.present_chat(&unfocused, None, Some(frappe.roles.clone()), false);
+    assert!(!hints_box.is_visible());
+
+    // Focus again for captures.
+    composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
+    let empty_frappe_png = render_png(&window, column.upcast_ref(), 420, 460);
+    maybe_save(
+        capture_dir.as_deref(),
+        "composer-empty-insert-catppuccin_frappe.png",
+        &empty_frappe_png,
+    );
+
+    // Record composer bounds when completion is closed so we verify no layout shift when popup opens.
+    let composer_bounds_closed = composer
+        .widget()
+        .compute_bounds(&column)
+        .expect("composer has bounds");
+
+    // 2. Multi-line draft scaling: 1 row < 5 rows < 10 rows, and 15 rows clamps at 10 rows.
+    let h1 = composer.editor_view().height_request();
+    let mut five_lines = base_chat();
+    five_lines.prompt.prompt = b"line 1\nline 2\nline 3\nline 4\nline 5".to_vec();
+    five_lines.prompt.line_count = 5;
+    five_lines.prompt.visible_rows = 5;
+    five_lines.prompt.cursor_line = 2;
+    five_lines.prompt.cursor_col = 4;
+    composer.present_chat(&five_lines, None, Some(frappe.roles.clone()), false);
+    settle(&window);
+    let h5 = composer.editor_view().height_request();
+    assert!(
+        h5 > h1,
+        "5-line draft must grow taller than 1-line: {h5} vs {h1}"
+    );
+    assert!(!placeholder_lbl.is_visible());
+
+    let mut ten_lines = base_chat();
+    ten_lines.prompt.prompt = (1..=10)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes();
+    ten_lines.prompt.line_count = MAX_VISIBLE_ROWS;
+    ten_lines.prompt.visible_rows = MAX_VISIBLE_ROWS;
+    composer.present_chat(&ten_lines, None, Some(frappe.roles.clone()), false);
+    let h10 = composer.editor_view().height_request();
+    assert!(
+        h10 > h5,
+        "10-line draft must grow taller than 5-line: {h10} vs {h5}"
+    );
+
+    let mut fifteen_lines = base_chat();
+    fifteen_lines.prompt.prompt = (1..=15)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes();
+    fifteen_lines.prompt.line_count = 15;
+    fifteen_lines.prompt.visible_rows = 15;
+    composer.present_chat(&fifteen_lines, None, Some(frappe.roles.clone()), false);
+    let h15 = composer.editor_view().height_request();
+    assert_eq!(h15, h10, "15-line draft must clamp internally at 10 rows");
+
+    // 3. Multi-line draft with attachments, active turn, stop target, pending model change, question note
+    let mut active_chat = base_chat();
+    active_chat.status = 1; // Thinking
+    active_chat.prompt = ChatPrompt {
+        prompt: b"Refactor AgentComposer layout\nand verify Cairo snapshot across\nall three bundled themes.".to_vec(),
+        line_count: 3,
+        cursor_line: 2,
+        cursor_col: 12,
+        vim_mode: 0, // NORMAL
+        visible_rows: 3,
+    };
+    active_chat.draft_attachments = GuiAgentChatDraftAttachments { count: 2, offer: 7 };
+    active_chat.pending_model_change =
+        b"Switching to claude-opus-4 after this turn completes".to_vec();
+    active_chat.question = Some(QuestionCard {
+        offer: 1,
+        focused: false,
+        step: 0,
+        steps: Vec::new(),
+        prompt: b"Confirm migration?".to_vec(),
+        multi_select: false,
+        options: vec![QuestionOption {
+            label: b"Yes".to_vec(),
+            description: Vec::new(),
+            checked: false,
+            recommended: false,
+        }],
+        highlight: 0,
+        typed: Vec::new(),
+        editing: false,
+        cursor: 0,
+        submit_label: b"Submit".to_vec(),
+        queue_note: b"Answer the pending prompt above, or queue your follow-up below.".to_vec(),
+    });
+    active_chat.stop_target = Some(StopTarget {
+        session_id: b"sess-1".to_vec(),
+        request_id: b"req-9".to_vec(),
+    });
+    active_chat.queue_target = Some(GuiAgentChatQueueTarget {
+        session_id: b"sess-1".to_vec(),
+        request_id: b"req-9".to_vec(),
+        sequence: 5,
+    });
+
+    composer.present_chat(&active_chat, None, Some(frappe.roles.clone()), false);
+    settle(&window);
+
+    assert_eq!(mode_lbl.text(), "NORMAL");
+    assert!(!capsule.has_css_class("minga-composer-insert"));
+    assert!(stop_btn.is_visible());
+    assert!(primary_btn.is_sensitive());
+
+    let pill_btn: gtk::Button = find_descendant(&composer.widget(), |b: &gtk::Button| {
+        b.has_css_class("minga-model-pill")
+    })
+    .expect("model pill button exists");
+    let pill_tip = pill_btn.tooltip_text().expect("model pill tooltip exists");
+    assert!(pill_tip.contains("anthropic"));
+    assert!(pill_tip.contains("claude-sonnet-4"));
+    assert!(pill_tip.contains("Medium"));
+    assert!(pill_tip.contains("34.2k / 200.0k"));
+
+    // Click attachments, pill, primary (steering queue because a question is open), and stop
+    let attach_btn: gtk::Button = find_descendant(&composer.widget(), |b: &gtk::Button| {
+        b.has_css_class("minga-composer-attach")
+    })
+    .expect("attachments button exists");
+    attach_btn.emit_clicked();
+    pill_btn.emit_clicked();
+    primary_btn.emit_clicked();
+    stop_btn.emit_clicked();
+
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[
+            Outbound::GuiAction(GuiAction::ExecuteCommand {
+                name: b"agent_draft_attachments".to_vec(),
+            }),
+            Outbound::GuiAction(GuiAction::ExecuteCommand {
+                name: b"agent_pick_model".to_vec(),
+            }),
+            Outbound::GuiAction(GuiAction::AgentComposerQueue {
+                prompt_generation: 42,
+                attachment_offer: 7,
+                kind: QueueKind::Steering,
+                session_id: b"sess-1".to_vec(),
+                request_id: b"req-9".to_vec(),
+                sequence: 5,
+            }),
+            Outbound::GuiAction(GuiAction::AgentStopTurn {
+                session_id: b"sess-1".to_vec(),
+                request_id: b"req-9".to_vec(),
+            }),
+        ]
+    );
+    sent.borrow_mut().clear();
+
+    // Test follow-up (no open question), idle submit, continue turn, and overflow menu items
+    let mut follow_up_chat = active_chat.clone();
+    follow_up_chat.question = None;
+    composer.present_chat(&follow_up_chat, None, Some(frappe.roles.clone()), false);
+    primary_btn.emit_clicked();
+
+    let mut idle_submit = follow_up_chat.clone();
+    idle_submit.status = 0;
+    idle_submit.stop_target = None;
+    idle_submit.queue_target = None;
+    composer.present_chat(&idle_submit, None, Some(frappe.roles.clone()), false);
+    primary_btn.emit_clicked();
+
+    let mut continue_chat = base_chat();
+    continue_chat.status = 7; // stopped -> resumable
+    continue_chat.continue_target = Some(GuiAgentChatContinueTarget {
+        session_id: b"sess-1".to_vec(),
+        request_id: b"req-prev".to_vec(),
+    });
+    composer.present_chat(&continue_chat, None, Some(frappe.roles.clone()), false);
+    assert_eq!(
+        placeholder_lbl.text(),
+        "Continue, or tell Minga what to do instead"
+    );
+    assert!(primary_btn.is_sensitive());
+    primary_btn.emit_clicked();
+
+    // Trigger overflow menu items
+    let popover = composer
+        .overflow_menu_button()
+        .popover()
+        .expect("overflow button has popover");
+    let menu_root = popover.child().expect("popover has child");
+    let mut menu_buttons = Vec::<gtk::Button>::new();
+    collect_descendants(&menu_root, &mut menu_buttons);
+    assert_eq!(
+        menu_buttons.len(),
+        8,
+        "3 thinking options + 5 overflow commands = 8 menu buttons"
+    );
+    // Click "High" thinking option (index 2) and "Tasks" command (index 3)
+    menu_buttons[2].emit_clicked();
+    menu_buttons[3].emit_clicked();
+
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[
+            Outbound::GuiAction(GuiAction::AgentComposerQueue {
+                prompt_generation: 42,
+                attachment_offer: 7,
+                kind: QueueKind::FollowUp,
+                session_id: b"sess-1".to_vec(),
+                request_id: b"req-9".to_vec(),
+                sequence: 5,
+            }),
+            Outbound::GuiAction(GuiAction::AgentComposerSubmit {
+                prompt_generation: 42,
+                attachment_offer: 7,
+            }),
+            Outbound::GuiAction(GuiAction::AgentContinueTurn {
+                session_id: b"sess-1".to_vec(),
+                request_id: b"req-prev".to_vec(),
+            }),
+            Outbound::GuiAction(GuiAction::ExecuteCommand {
+                name: b"agent_thinking_high".to_vec(),
+            }),
+            Outbound::GuiAction(GuiAction::ExecuteCommand {
+                name: b"agent_checklist".to_vec(),
+            }),
+        ]
+    );
+    sent.borrow_mut().clear();
+
+    // Test active turn queued placeholder rule
+    let mut queued_hint_chat = base_chat();
+    queued_hint_chat.status = 1;
+    queued_hint_chat.composer_hints = vec![ComposerHint {
+        keys: "\u{21a9}".as_bytes().to_vec(),
+        action: b"send queued now".to_vec(),
+    }];
+    composer.present_chat(&queued_hint_chat, None, Some(frappe.roles.clone()), false);
+    assert_eq!(
+        placeholder_lbl.text(),
+        "Press \u{21a9} again to send the first one now"
+    );
+
+    // Restore rich active multi-line composer for multi-theme captures
+    composer.present_chat(&active_chat, None, Some(frappe.roles.clone()), false);
+    let multi_frappe_png = render_png(&window, column.upcast_ref(), 420, 460);
+    maybe_save(
+        capture_dir.as_deref(),
+        "composer-multiline-active-catppuccin_frappe.png",
+        &multi_frappe_png,
+    );
+
+    // 4. Slash completion popup above composer (no layout shift, headings, 24px rows, match attrs, accept click)
+    let mut slash_chat = base_chat();
+    slash_chat.prompt.prompt = b"/com".to_vec();
+    slash_chat.prompt.cursor_col = 4;
+    composer.present_chat(&slash_chat, None, Some(frappe.roles.clone()), false);
+    let slash_list = slash_completion();
+    completion.present_completion(Some(&slash_list), Some(popup_colors(&frappe.roles)));
+    settle(&window);
+
+    assert!(completion.is_open());
+
+    let composer_bounds_open = composer
+        .widget()
+        .compute_bounds(&column)
+        .expect("composer bounds when popup open");
+    assert!(
+        (composer_bounds_open.y() - composer_bounds_closed.y()).abs() < 0.5,
+        "opening completion popup above composer must not shift composer y: closed={}, open={}",
+        composer_bounds_closed.y(),
+        composer_bounds_open.y()
+    );
+
+    let mut headings = Vec::<gtk::Label>::new();
+    let mut all_labels = Vec::<gtk::Label>::new();
+    collect_descendants(&completion.widget(), &mut all_labels);
+    for l in &all_labels {
+        if l.has_css_class("minga-completion-group") {
+            assert_eq!(l.accessible_role(), gtk::AccessibleRole::Heading);
+            headings.push(l.clone());
+        }
+    }
+    let heading_texts: Vec<String> = headings.iter().map(|h| h.text().to_string()).collect();
+    assert_eq!(heading_texts, vec!["Conversation", "Settings"]);
+
+    let mut row_buttons = Vec::<gtk::Button>::new();
+    collect_descendants(&completion.widget(), &mut row_buttons);
+    assert_eq!(row_buttons.len(), 3);
+    for (idx, row) in row_buttons.iter().enumerate() {
+        assert_eq!(row.height(), 24, "completion row pitch must be 24px");
+        assert_eq!(row.accessible_role(), gtk::AccessibleRole::Button);
+        assert_eq!(row.has_css_class("minga-completion-selected"), idx == 0);
+    }
+
+    let first_name: gtk::Label =
+        find_descendant(&row_buttons[0].clone().upcast(), |l: &gtk::Label| {
+            l.has_css_class("minga-completion-name")
+        })
+        .expect("name label");
+    assert!(first_name.width_request() >= 110);
+    assert!(
+        first_name.attributes().is_some(),
+        "fuzzy match Pango attributes applied"
+    );
+
+    let first_detail: gtk::Label =
+        find_descendant(&row_buttons[0].clone().upcast(), |l: &gtk::Label| {
+            l.has_css_class("minga-completion-detail")
+        })
+        .expect("detail label");
+    assert_eq!(first_detail.ellipsize(), pango::EllipsizeMode::End);
+
+    // Click second row -> SemanticItemActivate { AgentPromptCompletionAccept, 0, "/clear" }
+    row_buttons[1].emit_clicked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::SemanticItemActivate {
+            activation: SemanticActivation::AgentPromptCompletionAccept,
+            generation: 0,
+            item_id: b"/clear".to_vec(),
+        })]
+    );
+    sent.borrow_mut().clear();
+
+    let slash_frappe_png = render_png(&window, column.upcast_ref(), 420, 460);
+    maybe_save(
+        capture_dir.as_deref(),
+        "composer-slash-completion-catppuccin_frappe.png",
+        &slash_frappe_png,
+    );
+
+    // 5. `:backdrop` state changes rendered output on both composer and completion popup
+    column.set_state_flags(gtk::StateFlags::BACKDROP, false);
+    let backdrop_frappe_png = render_png(&window, column.upcast_ref(), 420, 460);
+    assert_ne!(
+        slash_frappe_png, backdrop_frappe_png,
+        ":backdrop must visibly change composer + completion popup"
+    );
+    maybe_save(
+        capture_dir.as_deref(),
+        "composer-backdrop-catppuccin_frappe.png",
+        &backdrop_frappe_png,
+    );
+    column.unset_state_flags(gtk::StateFlags::BACKDROP);
+
+    // 6. `@` file completion popup (middle ellipsized directory detail + right-aligned tags)
+    let mut mention_chat = base_chat();
+    mention_chat.prompt.prompt = b"@agent".to_vec();
+    mention_chat.prompt.cursor_col = 6;
+    composer.present_chat(&mention_chat, None, Some(frappe.roles.clone()), false);
+    let file_list = file_completion();
+    completion.present_completion(Some(&file_list), Some(popup_colors(&frappe.roles)));
+    settle(&window);
+
+    let mut file_rows = Vec::<gtk::Button>::new();
+    collect_descendants(&completion.widget(), &mut file_rows);
+    let file_detail: gtk::Label =
+        find_descendant(&file_rows[0].clone().upcast(), |l: &gtk::Label| {
+            l.has_css_class("minga-completion-detail")
+        })
+        .expect("file detail label");
+    assert_eq!(file_detail.ellipsize(), pango::EllipsizeMode::Middle);
+
+    let file_frappe_png = render_png(&window, column.upcast_ref(), 420, 460);
+    maybe_save(
+        capture_dir.as_deref(),
+        "composer-file-completion-catppuccin_frappe.png",
+        &file_frappe_png,
+    );
+
+    // 7. Render across the other two bundled themes (`catppuccin_latte`, `astrodark`)
+    for theme in [latte, astrodark] {
+        sheet.set_roles(&theme.roles);
+
+        composer.present_chat(&empty_chat, None, Some(theme.roles.clone()), false);
+        completion.present_completion(None, Some(popup_colors(&theme.roles)));
+        let empty_png = render_png(&window, column.upcast_ref(), 420, 460);
+        maybe_save(
+            capture_dir.as_deref(),
+            &format!("composer-empty-insert-{}.png", theme.id),
+            &empty_png,
+        );
+
+        composer.present_chat(&active_chat, None, Some(theme.roles.clone()), false);
+        let active_png = render_png(&window, column.upcast_ref(), 420, 460);
+        maybe_save(
+            capture_dir.as_deref(),
+            &format!("composer-multiline-active-{}.png", theme.id),
+            &active_png,
+        );
+
+        composer.present_chat(&slash_chat, None, Some(theme.roles.clone()), false);
+        completion.present_completion(Some(&slash_list), Some(popup_colors(&theme.roles)));
+        let slash_png = render_png(&window, column.upcast_ref(), 420, 460);
+        maybe_save(
+            capture_dir.as_deref(),
+            &format!("composer-slash-completion-{}.png", theme.id),
+            &slash_png,
+        );
+
+        column.set_state_flags(gtk::StateFlags::BACKDROP, false);
+        let backdrop_png = render_png(&window, column.upcast_ref(), 420, 460);
+        assert_ne!(
+            slash_png, backdrop_png,
+            ":backdrop must visibly change {}",
+            theme.id
+        );
+        maybe_save(
+            capture_dir.as_deref(),
+            &format!("composer-backdrop-{}.png", theme.id),
+            &backdrop_png,
+        );
+        column.unset_state_flags(gtk::StateFlags::BACKDROP);
+
+        composer.present_chat(&mention_chat, None, Some(theme.roles.clone()), false);
+        completion.present_completion(Some(&file_list), Some(popup_colors(&theme.roles)));
+        let file_png = render_png(&window, column.upcast_ref(), 420, 460);
+        maybe_save(
+            capture_dir.as_deref(),
+            &format!("composer-file-completion-{}.png", theme.id),
+            &file_png,
+        );
+    }
+
+    window.destroy();
+
+    // 8. Mounted AgentSurface + EditorSurface integration: single owner for PROMPT_WINDOW_ID (65_534).
+    sheet.set_roles(&frappe.roles);
+    let integ_sent = Rc::new(RefCell::new(Vec::<Outbound>::new()));
+    let integ_log = Rc::clone(&integ_sent);
+    let integ_sink = IntentSink::new(move |m| {
+        integ_log.borrow_mut().push(m.clone());
+        true
+    });
+
+    let editor_surface = EditorSurface::new(integ_sink.clone());
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, integ_sink);
+    agent_surface.set_theme(
+        frappe.roles.clone(),
+        minga_gtk::editor::EditorTheme::from_roles(&frappe.roles),
+    );
+    let chat_impl = agent_surface
+        .as_chat()
+        .expect("AgentChat exposes AgentChatSurface");
+    assert!(!chat_impl.composer_slot().is_visible());
+
+    let host_overlay = gtk::Overlay::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["minga-surface"])
+        .build();
+    host_overlay.set_child(Some(&editor_surface.widget()));
+    host_overlay.add_overlay(&agent_surface.widget());
+
+    let integ_win = gtk::Window::builder()
+        .default_width(520)
+        .default_height(560)
+        .decorated(false)
+        .child(&host_overlay)
+        .build();
+    integ_win.present();
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let frappe_theme_cmd = {
+        let mut by_slot: std::collections::HashMap<u8, (u8, u8, u8)> = ColorRole::ALL
+            .iter()
+            .map(|r| {
+                let c = frappe.roles.get(*r);
+                (r.slot(), (c.0, c.1, c.2))
+            })
+            .collect();
+        let bg = frappe.roles.get(ColorRole::Surface);
+        let fg = frappe.roles.get(ColorRole::Text);
+        by_slot.insert(0x01, (bg.0, bg.1, bg.2));
+        by_slot.insert(0x02, (fg.0, fg.1, fg.2));
+        let slots = theme_slots(1)
+            .into_iter()
+            .map(|mut s| {
+                if let Some(&(r, g, b)) = by_slot.get(&s.slot_id) {
+                    s.r = r;
+                    s.g = g;
+                    s.b = b;
+                }
+                s
+            })
+            .collect();
+        Command::GuiTheme(GuiTheme { slots })
+    };
+    let publish = |model: &mut Model, chrome: &mut Chrome, seq: u32, cmds: Vec<Command>| {
+        let mut all = vec![frappe_theme_cmd.clone()];
+        all.extend(cmds);
+        let rf = ReferenceFrame::committed(1, seq, 0, all);
+        let minga_reference::FrameEnd::Commit(commit) = rf.end() else {
+            unreachable!()
+        };
+        let frame = Frame {
+            begin: rf.begin(),
+            commands: rf.commands(),
+            end: FrameEnd::Commit(commit),
+        };
+        let (status, staged) = model.apply_checked(&frame, |next, f| chrome.stage(next, f));
+        assert!(matches!(status, Some(minga_model::Status::Applied(_))));
+        *chrome = staged.expect("frame staged").chrome;
+    };
+
+    publish(
+        &mut model,
+        &mut chrome,
+        1,
+        vec![
+            full_window(&text_window(
+                1,
+                4,
+                StoreMode::Resident,
+                &["defmodule Demo do", "  def hi, do: :ok", "end"],
+            )),
+            full_window(&text_window(
+                PROMPT_WINDOW_ID,
+                2,
+                StoreMode::Resident,
+                &["/com"],
+            )),
+            Command::GuiTextPresentation(GuiTextPresentation {
+                window_id: 1,
+                presentation_id: 101,
+            }),
+            Command::GuiTextPresentation(GuiTextPresentation {
+                window_id: PROMPT_WINDOW_ID,
+                presentation_id: 777,
+            }),
+            Command::GuiFocusOwner(GuiFocusOwner {
+                responder: 0,
+                surface: 2,
+                window_id: u32::from(PROMPT_WINDOW_ID),
+                generation: 88,
+            }),
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 0,
+                    }),
+                    AgentChatSection::Model {
+                        model: b"anthropic:claude-sonnet-4".to_vec(),
+                    },
+                    AgentChatSection::ModelPill(GuiAgentChatModelPill {
+                        label: "claude-sonnet-4 \u{00b7} medium".as_bytes().to_vec(),
+                    }),
+                    AgentChatSection::InputFocused(true),
+                    AgentChatSection::Prompt(ChatPrompt {
+                        prompt: b"/com".to_vec(),
+                        line_count: 1,
+                        cursor_line: 0,
+                        cursor_col: 4,
+                        vim_mode: 1,
+                        visible_rows: 1,
+                    }),
+                    AgentChatSection::PromptPresentation(GuiAgentChatPromptPresentation {
+                        generation: 88,
+                    }),
+                    AgentChatSection::Completion(PromptCompletion::Visible(slash_completion())),
+                ],
+            }),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 1,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![
+                    TranscriptMessage {
+                        id: 1,
+                        body: MessageBody::User {
+                            text: b"Explain how window 65534 is owned in GTK.".to_vec(),
+                        },
+                    },
+                    TranscriptMessage {
+                        id: 2,
+                        body: MessageBody::User {
+                            text: b"Check the slash completion popup placement too.".to_vec(),
+                        },
+                    },
+                ],
+            }),
+        ],
+    );
+
+    let presented = Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    };
+    assert_eq!(active_window(presented), Some(1));
+
+    integ_sent.borrow_mut().clear();
+    editor_surface.present(presented);
+    agent_surface.present(presented);
+    settle(&integ_win);
+
+    // Exactly one Active lease for window 1 (from EditorSurface) and one for 65_534 (from AgentComposer).
+    let leases: Vec<(u16, u64, PresentationLifetime)> = integ_sent
+        .borrow()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::TextPresentationState(TextPresentationState {
+                window_id,
+                presentation_id,
+                state,
+            }) => Some((*window_id, *presentation_id, *state)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        leases,
+        vec![
+            (1, 101, PresentationLifetime::Active),
+            (PROMPT_WINDOW_ID, 777, PresentationLifetime::Active),
+        ]
+    );
+
+    assert!(chat_impl.composer_slot().is_visible());
+    assert!(chat_impl.composer().is_open());
+    assert!(chat_impl.completion().is_open());
+    assert!(
+        chat_impl.composer().editor_view().has_focus(),
+        "focused composer must hold GTK focus without EditorSurface stealing it"
+    );
+
+    let mounted_png = render_png(&integ_win, host_overlay.upcast_ref(), 520, 560);
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-mounted-chat-composer-catppuccin_frappe.png",
+        &mounted_png,
+    );
+
+    // Hide chat -> composer slot hides, completion closes, and 65_534 lease is discarded once.
+    integ_sent.borrow_mut().clear();
+    publish(
+        &mut model,
+        &mut chrome,
+        2,
+        vec![
+            full_window(&text_window(
+                1,
+                4,
+                StoreMode::Resident,
+                &["defmodule Demo do", "  def hi, do: :ok", "end"],
+            )),
+            Command::GuiTextPresentation(GuiTextPresentation {
+                window_id: 1,
+                presentation_id: 101,
+            }),
+            Command::GuiFocusOwner(GuiFocusOwner {
+                responder: 0,
+                surface: 0,
+                window_id: 1,
+                generation: 0,
+            }),
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 0,
+                    status: 0,
+                })],
+            }),
+        ],
+    );
+    let hidden_presented = Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    };
+    editor_surface.present(hidden_presented);
+    agent_surface.present(hidden_presented);
+    settle(&integ_win);
+
+    assert!(!chat_impl.composer_slot().is_visible());
+    assert!(!chat_impl.composer().is_open());
+    assert!(!chat_impl.completion().is_open());
+    let discarded: Vec<(u16, u64, PresentationLifetime)> = integ_sent
+        .borrow()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::TextPresentationState(TextPresentationState {
+                window_id,
+                presentation_id,
+                state,
+            }) => Some((*window_id, *presentation_id, *state)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        discarded,
+        vec![(PROMPT_WINDOW_ID, 777, PresentationLifetime::Discarded)]
+    );
+
+    integ_win.destroy();
+}

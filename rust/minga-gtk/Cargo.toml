@@ -29,5 +29,13 @@ harness = false
 name = "which_key_minibuffer"
 harness = false
 
+[[test]]
+name = "agent_composer"
+harness = false
+
+[[test]]
+name = "agent_conversation"
+harness = false
+
 [lints]
 workspace = true

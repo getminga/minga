@@ -5,6 +5,8 @@
 //! Most surfaces are not drawn yet. Each of those shows [`Fallback`]: the design's empty-state anatomy (`docs/design/surfaces.md`, "Empty states and notices with actions"; `docs/design/anatomy.md`, "Empty state") with a title that names the surface and one muted line, shown exactly while the BEAM says the surface is open. Keys keep going to the BEAM, so the surface still works by keyboard. The agent surfaces stay placeholders until the macOS redesign (#5430, #5432, #5433, #5434) settles them.
 
 pub mod agent;
+pub mod agent_completion;
+pub mod agent_composer;
 pub mod drawers;
 pub mod editor;
 pub mod fallback;
@@ -255,9 +257,8 @@ impl SurfaceKind {
                 over(A::Center, A::Center)
             }
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
-            K::AgentChat | K::AgentQueue | K::AgentHelp | K::SubagentPeek | K::Extension => {
-                over(A::End, A::Fill)
-            }
+            K::AgentChat => over(A::Fill, A::Fill),
+            K::AgentQueue | K::AgentHelp | K::SubagentPeek | K::Extension => over(A::End, A::Fill),
             K::DiagnosticsDrawer
             | K::QuickfixDrawer
             | K::OutputDrawer
