@@ -94,8 +94,6 @@ public struct AgentChatView: View {
                     queue: queue, maximumHeight: min(260, spareHeight * 0.55),
                     sendAction: childAction { .queue($0) }
                 )
-                // Aligns AgentQueueView's Spacing.lg inset with ConversationMetrics.outerInset (Spacing.xl); remove if AgentQueueView adopts Spacing.xl directly.
-                .padding(.horizontal, Spacing.xs)
                 .id(queue.origin)
                 .layoutPriority(1)
             }
