@@ -317,7 +317,7 @@ impl WrapFlow {
 pub struct AgentApprovalCard {
     root: gtk::Box,
     sink: IntentSink,
-    current: RefCell<Option<ApprovalCard>>,
+    current: RefCell<Option<(ApprovalCard, bool)>>,
     target_ids: Rc<RefCell<Option<ApprovalTargetIds>>>,
 }
 
@@ -332,7 +332,7 @@ impl AgentApprovalCard {
         root.set_accessible_role(gtk::AccessibleRole::Group);
         root.update_property(&[gtk::accessible::Property::Label("Approval request")]);
 
-        let current: RefCell<Option<ApprovalCard>> = RefCell::new(None);
+        let current: RefCell<Option<(ApprovalCard, bool)>> = RefCell::new(None);
         let target_ids: Rc<RefCell<Option<ApprovalTargetIds>>> = Rc::new(RefCell::new(None));
         let card = AgentApprovalCard {
             root,
@@ -350,11 +350,17 @@ impl AgentApprovalCard {
 
     /// Updates the rendered card when `approval` changes.
     pub fn set_card(&self, approval: &ApprovalCard) {
-        if self.current.borrow().as_ref() == Some(approval) {
+        self.set_card_with_actions(approval, true);
+    }
+
+    /// Updates the rendered card and button sensitivity when `approval` or `actions_enabled` changes.
+    pub fn set_card_with_actions(&self, approval: &ApprovalCard, actions_enabled: bool) {
+        let next = (approval.clone(), actions_enabled);
+        if self.current.borrow().as_ref() == Some(&next) {
             return;
         }
-        *self.current.borrow_mut() = Some(approval.clone());
-        self.rebuild(approval);
+        *self.current.borrow_mut() = Some(next);
+        self.rebuild(approval, actions_enabled);
     }
 
     fn install_secondary_click(&self) {
@@ -364,6 +370,7 @@ impl AgentApprovalCard {
         gesture.connect_pressed(move |_, _, _, _| {
             if let Some(ids) = target_ids.borrow().as_ref()
                 && ids.pending
+                && ids.actions_enabled
             {
                 sink.action(GuiAction::ActMenuTarget(ActMenuTarget::Approval {
                     session_id: ids.session_id.clone(),
@@ -375,7 +382,7 @@ impl AgentApprovalCard {
         self.root.add_controller(gesture);
     }
 
-    fn rebuild(&self, card: &ApprovalCard) {
+    fn rebuild(&self, card: &ApprovalCard, actions_enabled: bool) {
         clear_box(&self.root);
         let pending = card.status == 0;
         if pending {
@@ -386,6 +393,7 @@ impl AgentApprovalCard {
 
         *self.target_ids.borrow_mut() = Some(ApprovalTargetIds {
             pending,
+            actions_enabled,
             session_id: card.session_id.clone(),
             request_id: card.request_id.clone(),
             tool_call_id: card.tool_call_id.clone(),
@@ -487,7 +495,8 @@ impl AgentApprovalCard {
 
         // BEAM-ordered controls when pending: allowing buttons first, Deny set apart after.
         if pending && !card.actions.is_empty() {
-            self.root.append(&self.build_controls(card));
+            self.root
+                .append(&self.build_controls(card, actions_enabled));
         }
 
         // Composer leave key hint when the composer owns keys.
@@ -513,7 +522,7 @@ impl AgentApprovalCard {
         }
     }
 
-    fn build_controls(&self, card: &ApprovalCard) -> gtk::Box {
+    fn build_controls(&self, card: &ApprovalCard, actions_enabled: bool) -> gtk::Box {
         let key_hint_empty = card.key_hint_keys.is_empty();
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -544,6 +553,7 @@ impl AgentApprovalCard {
                 .label(&title)
                 .can_focus(false)
                 .focus_on_click(false)
+                .sensitive(actions_enabled)
                 .css_classes(if is_primary {
                     vec!["minga-approval-btn", "minga-approval-btn-primary"]
                 } else if is_deny {
@@ -589,6 +599,7 @@ impl AgentApprovalCard {
 
 struct ApprovalTargetIds {
     pending: bool,
+    actions_enabled: bool,
     session_id: Vec<u8>,
     request_id: Vec<u8>,
     tool_call_id: Vec<u8>,

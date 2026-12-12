@@ -9,20 +9,35 @@ mod xserver;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Command as ProcessCommand;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 use gtk4 as gtk;
+use minga_gtk::editor::EditorTheme;
+use minga_gtk::shell::chrome::Chrome;
 use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::style::{Stylesheet, bundled_themes};
+use minga_gtk::surface::agent::AgentSurface;
 use minga_gtk::surface::agent_approval_card::AgentApprovalCard;
 use minga_gtk::surface::agent_question_card::{AgentQuestionCard, action_id};
+use minga_gtk::surface::{Presented, Surface, SurfaceKind};
+use minga_model::{Frame, FrameEnd, Model};
+use minga_reference::build::theme as ref_theme;
+use minga_reference::frame::Frame as ReferenceFrame;
+use minga_wire::Command;
 use minga_wire::generated::enums::AgentApprovalDecision;
-use minga_wire::hand::agent_conversation::{ApprovalAction, ApprovalCard, PreviewKind};
-use minga_wire::hand::gui_agent_chat::{QuestionCard, QuestionOption, QuestionStep as WireStep};
+use minga_wire::generated::messages::{GuiAgentChatConversationTitle, GuiAgentChatHeader};
+use minga_wire::hand::agent_conversation::{
+    ApprovalAction, ApprovalCard, MessageBody, PreviewKind, Transcript, TranscriptMessage,
+    TranscriptUpdate,
+};
+use minga_wire::hand::gui_agent_chat::{
+    AgentChatSection, ChatLifecycle, GuiAgentChat, LifecycleKind, LifecycleRemedy, QuestionCard,
+    QuestionOption, QuestionStep as WireStep,
+};
 use minga_wire::outbound::{
     ApprovalDecision, GuiAction, Outbound, QuestionActionId, QuestionIndex, QuestionStep,
 };
@@ -36,7 +51,7 @@ fn main() {
         return;
     }
     let server = xserver::XServer::start();
-    let mut cmd = Command::new(std::env::current_exe().expect("the test binary"));
+    let mut cmd = ProcessCommand::new(std::env::current_exe().expect("the test binary"));
     cmd.env(CHILD, "1")
         .env("DISPLAY", &server.display)
         .env("GDK_BACKEND", "x11")
@@ -709,4 +724,177 @@ fn child() {
     );
 
     window.destroy();
+
+    // ── 8. Mounted AgentSurface approval hook + question_slot ──────────────────────────────
+    let mounted_sent: Rc<RefCell<Vec<Outbound>>> = Rc::new(RefCell::new(Vec::new()));
+    let mounted_sink = {
+        let log = Rc::clone(&mounted_sent);
+        IntentSink::new(move |msg| {
+            log.borrow_mut().push(msg.clone());
+            true
+        })
+    };
+    sheet.set_roles(&frappe.roles);
+    let surface = AgentSurface::new(SurfaceKind::AgentChat, mounted_sink);
+    surface.set_theme(frappe.roles.clone(), EditorTheme::from_roles(&frappe.roles));
+    let chat_impl = surface.as_chat().expect("agent chat impl").clone();
+
+    let mounted_window = gtk::Window::builder()
+        .default_width(720)
+        .default_height(780)
+        .build();
+    mounted_window.set_child(Some(&surface.widget()));
+    mounted_window.present();
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let publish_chat = |model: &mut Model,
+                        chrome: &mut Chrome,
+                        seq: u32,
+                        question: Option<QuestionCard>,
+                        lifecycle: Option<ChatLifecycle>,
+                        visible: bool| {
+        let mut sections = vec![
+            AgentChatSection::Header(GuiAgentChatHeader {
+                visible: u8::from(visible),
+                status: if question.is_some() { 6 } else { 0 },
+            }),
+            AgentChatSection::ConversationTitle(GuiAgentChatConversationTitle {
+                title: b"Approval + Question Integration".to_vec(),
+            }),
+        ];
+        if let Some(q) = question {
+            sections.push(AgentChatSection::PendingQuestion(q));
+        }
+        if let Some(lc) = lifecycle {
+            sections.push(AgentChatSection::Lifecycle(lc));
+        }
+        let rf = ReferenceFrame::committed(
+            1,
+            seq,
+            0,
+            vec![
+                ref_theme(1),
+                Command::GuiAgentChat(GuiAgentChat { sections }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 1,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: vec![TranscriptMessage {
+                        id: 10,
+                        body: MessageBody::ApprovalToolCall(diff_approval_card(0)),
+                    }],
+                }),
+            ],
+        );
+        let minga_reference::FrameEnd::Commit(commit) = rf.end() else {
+            unreachable!()
+        };
+        let frame = Frame {
+            begin: rf.begin(),
+            commands: rf.commands(),
+            end: FrameEnd::Commit(commit),
+        };
+        let (status, staged) = model.apply_checked(&frame, |next, f| chrome.stage(next, f));
+        assert!(matches!(status, Some(minga_model::Status::Applied(_))));
+        *chrome = staged.expect("frame staged").chrome;
+        surface.present(Presented {
+            committed: model.committed(),
+            chrome,
+        });
+    };
+
+    publish_chat(
+        &mut model,
+        &mut chrome,
+        1,
+        Some(single_q.clone()),
+        None,
+        true,
+    );
+    let mounted_png = render_png(&mounted_window, &surface.widget(), 720, 780);
+    maybe_save(
+        capture_dir.as_deref(),
+        "mounted-agent-surface-frappe.png",
+        &mounted_png,
+    );
+
+    assert!(chat_impl.question_slot().is_visible());
+    assert!(chat_impl.question_slot().is_sensitive());
+    assert!(
+        find_descendant(
+            chat_impl.transcript_view().list_box().upcast_ref(),
+            |b: &gtk::Box| { b.css_classes().iter().any(|c| c == "minga-approval-card") }
+        )
+        .is_some(),
+        "mounted AgentSurface must render AgentApprovalCard via transcript hook"
+    );
+    assert!(
+        find_descendant(
+            chat_impl.transcript_view().list_box().upcast_ref(),
+            |b: &gtk::Box| {
+                b.css_classes()
+                    .iter()
+                    .any(|c| c == "minga-agent-approval-fallback")
+            }
+        )
+        .is_none(),
+        "mounted AgentSurface must replace the fallback approval card"
+    );
+    let mounted_approve: gtk::Button = find_descendant(
+        chat_impl.transcript_view().list_box().upcast_ref(),
+        |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-approval-btn-primary")
+        },
+    )
+    .expect("mounted approval primary button");
+    assert!(mounted_approve.is_sensitive());
+    mounted_approve.emit_clicked();
+    assert!(matches!(
+        mounted_sent.borrow().as_slice(),
+        [Outbound::GuiAction(GuiAction::AgentToolApproval {
+            decision: ApprovalDecision::Approve,
+            ..
+        })]
+    ));
+    mounted_sent.borrow_mut().clear();
+
+    // Lifecycle disables interactive actions on both transcript approval card and question_slot.
+    publish_chat(
+        &mut model,
+        &mut chrome,
+        2,
+        Some(single_q),
+        Some(ChatLifecycle {
+            kind: LifecycleKind::Failed,
+            reason: b"Connection lost.".to_vec(),
+            remedy: LifecycleRemedy::None,
+            action_label: Vec::new(),
+            key_hint: Vec::new(),
+            headline: b"Agent paused".to_vec(),
+            note: Vec::new(),
+        }),
+        true,
+    );
+    settle(&mounted_window);
+    assert!(!chat_impl.question_slot().is_sensitive());
+    let disabled_approve: gtk::Button = find_descendant(
+        chat_impl.transcript_view().list_box().upcast_ref(),
+        |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-approval-btn-primary")
+        },
+    )
+    .expect("mounted approval primary button during lifecycle");
+    assert!(!disabled_approve.is_sensitive());
+
+    // Closing chat hides question_slot and clears the question card.
+    publish_chat(&mut model, &mut chrome, 3, None, None, false);
+    settle(&mounted_window);
+    assert!(!chat_impl.question_slot().is_visible());
+
+    mounted_window.destroy();
 }

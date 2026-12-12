@@ -11,7 +11,7 @@ use minga_model::{Committed, Frame};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GutterEntry,
+    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSurfaceLayout, GutterEntry, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -69,6 +69,7 @@ pub struct Chrome {
     open: BTreeMap<SurfaceKind, bool>,
     which_key: Option<Rc<WhichKeyPanel>>,
     minibuffer: Option<Rc<MinibufferPanel>>,
+    surface_layout: Option<Rc<GuiSurfaceLayout>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -141,6 +142,22 @@ impl Chrome {
 
     pub fn minibuffer(&self) -> Option<&MinibufferPanel> {
         self.minibuffer.as_deref()
+    }
+
+    pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
+        self.surface_layout.as_deref()
+    }
+
+    /// Returns the last placement rect for `surface_id` in the published `gui_surface_layout`.
+    pub fn surface_rect(&self, surface_id: u16) -> Option<Rect> {
+        self.surface_layout
+            .as_deref()?
+            .placements
+            .as_deref()?
+            .iter()
+            .rev()
+            .find(|placement| placement.surface_id == surface_id)
+            .map(|placement| placement.rect.clone())
     }
 
     /// The surfaces that are open, in [`SurfaceKind`] order.
@@ -231,6 +248,9 @@ impl Chrome {
                         chrome.minibuffer = Some(Rc::new(panel.clone()));
                     }
                 },
+                Command::GuiSurfaceLayout(layout) => {
+                    chrome.surface_layout = Some(Rc::new(layout.clone()));
+                }
                 other => {
                     if let Some((kind, open)) = SurfaceKind::of(other) {
                         if let Some(open) = open {

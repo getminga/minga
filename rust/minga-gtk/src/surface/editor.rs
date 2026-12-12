@@ -14,6 +14,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use minga_wire::outbound::{GuiAction, PresentationLifetime};
 
+use super::agent_composer::PROMPT_WINDOW_ID;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::{
     CellMetrics, EditorTheme, EditorView, FontSpec, GUTTER_LEFT_MARGIN, GUTTER_RIGHT_GAP, GridSize,
@@ -135,6 +136,10 @@ impl EditorSurface {
 
     pub fn grid(&self) -> Option<GridSize> {
         self.state.borrow().grid
+    }
+
+    pub fn cell_metrics(&self) -> CellMetrics {
+        self.metrics()
     }
 
     fn metrics(&self) -> CellMetrics {
@@ -379,7 +384,7 @@ impl Surface for Rc<EditorSurface> {
             let gone: Vec<u16> = state
                 .panes
                 .keys()
-                .filter(|id| committed.window(**id).is_none())
+                .filter(|id| **id == PROMPT_WINDOW_ID || committed.window(**id).is_none())
                 .copied()
                 .collect();
             for window_id in gone {
@@ -391,6 +396,9 @@ impl Surface for Rc<EditorSurface> {
                 }
             }
             for (window_id, window) in committed.windows() {
+                if *window_id == PROMPT_WINDOW_ID {
+                    continue;
+                }
                 if !state.panes.contains_key(window_id) {
                     let pane = self.new_pane(*window_id, &state);
                     state.panes.insert(*window_id, pane);
@@ -424,8 +432,9 @@ impl Surface for Rc<EditorSurface> {
             self.sink.presentation(window_id, presentation_id, state);
         }
         self.place_panes();
-        // The active pane takes the keyboard focus, so Orca reads it, unless something else in the window has it.
-        if let Some(view) = self.active_view()
+        // The active pane takes the keyboard focus, so Orca reads it, unless another surface or non-editor widget owns focus.
+        if chrome.focus().is_none_or(|f| f.surface == 0)
+            && let Some(view) = self.active_view()
             && let Some(root) = view.root()
             && root.focus().is_none_or(|f| f.is::<EditorView>())
             && !view.has_focus()
@@ -445,6 +454,7 @@ impl Surface for Rc<EditorSurface> {
 pub fn active_window(model: Presented<'_>) -> Option<u16> {
     if let Some(owner) = model.chrome.focus()
         && let Ok(window_id) = u16::try_from(owner.window_id)
+        && window_id != PROMPT_WINDOW_ID
         && model.committed.window(window_id).is_some()
     {
         return Some(window_id);
@@ -453,17 +463,18 @@ pub fn active_window(model: Presented<'_>) -> Option<u16> {
     windows
         .keys()
         .find(|id| {
-            model
-                .chrome
-                .window(**id)
-                .and_then(|c| c.gutter.as_ref())
-                .is_some_and(|g| g.window.is_active != 0)
+            **id != PROMPT_WINDOW_ID
+                && model
+                    .chrome
+                    .window(**id)
+                    .and_then(|c| c.gutter.as_ref())
+                    .is_some_and(|g| g.window.is_active != 0)
         })
         .copied()
         .or_else(|| {
             windows
                 .iter()
-                .find(|(_, w)| w.geometry().is_some())
+                .find(|(id, w)| **id != PROMPT_WINDOW_ID && w.geometry().is_some())
                 .map(|(id, _)| *id)
         })
 }

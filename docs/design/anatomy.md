@@ -161,7 +161,27 @@ The drawer header holds the title and then the filters, each a pill with an icon
 
 ## Conversation queue
 
-A bounded list inside the conversation, after the transcript and before the composer. The header title and summary share a line, with the title first. Use the drawer's `md` title-to-summary spacing and `xs` inside each hint. Use list-row treatment for the selected message. The ordinal is muted, the preview is body text, and the removal note uses the secondary text colour. The empty queue uses the [empty state](#empty-state) anatomy.
+A bounded list inside the conversation, after the transcript and before the composer (`Chrome_Chat_States`). Its outer horizontal inset matches the transcript and composer, and its header appears only when focused, empty, or when removed entries are present so an unfocused queue sits quietly above the composer. When shown, the header title (`"Queued"`) and summary share a line with the title first, followed by focus-only hints.
+
+| Part | Token | macOS | TUI |
+|---|---|---|---|
+| Container horizontal inset | `xl` | 16 pt from pane edges | 1 column inside the agent body margin |
+| Container corner | `Radius.lg` | 8 pt | none |
+| Container maximum height | frame | `min(260, spareHeight * 0.55)` | `min(budget - composer, max(budget / 2, 2))` |
+| Header inset | `lg` horizontal, `xs` vertical | 12 pt, 4 pt | 1 column, 0 rows |
+| Title to summary | `md` | 8 pt | 1 column |
+| Hint pill | `OutputDrawerMetrics.pillHeight`, `Radius.xl` | 24 pt tall pill (`OutputDrawerMetrics.pillSide` side inset), `body` label + bold monospaced key (`sm` gap), `xs` between pills | `xs` inside each hint, `xl` between hints |
+| Row card inset from container | `xs` | 4 pt | 0 columns |
+| Row corner | `Radius.sm` | 4 pt | square |
+| Row vertical padding | `md` | 8 pt | 0 rows |
+| Row leading and trailing padding | `lg` leading, `md` trailing | 12 pt, 8 pt | 1 column |
+| Ordinal to preview | `md` / `xs` | 8 pt | 1 column |
+| Preview text | `emphasis` monospaced | 13 pt on 19 pt line height (`xs` line spacing) | normal |
+| More lines and attachment chips | `body` | 12 pt; chips use `hairline` by `md` (2 by 8 pt) pill padding | normal (`+ attachments` / `N more lines` when selected) |
+| Row action hit target | frame, `Radius.md` | 28 by 28 pt rounded buttons (`xs` apart) with resting fill, hairline border, and hover feedback | hints in header |
+| Selection edge and fill | `TasksDrawerMetrics.selectionEdgeWidth` | 3 pt leading accent bar on a ~10% accent tint | accent `›` marker on `AccentWash` |
+
+The title uses `body` semibold on macOS and `emphasis` bold in the TUI, with the summary in the secondary colour. The ordinal is muted, and the removal note uses `small` on macOS and `body` in the TUI in the secondary text colour. The selected row keeps its text, chips, and action icons in normal readable colours in both light and dark themes rather than inverting to a solid foreground fill. The empty queue uses the [empty state](#empty-state) anatomy.
 
 Keep the composer visible at the narrowest size. Fit what remains inside the queue's block and scroll its rows there. Do not grow the block with the number of messages. A hint with no selected row cannot act.
 

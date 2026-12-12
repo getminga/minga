@@ -6,6 +6,8 @@
 
 pub mod agent;
 pub mod agent_approval_card;
+pub mod agent_completion;
+pub mod agent_composer;
 pub mod agent_question_card;
 pub mod drawers;
 pub mod editor;
@@ -257,9 +259,8 @@ impl SurfaceKind {
                 over(A::Center, A::Center)
             }
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
-            K::AgentChat | K::AgentQueue | K::AgentHelp | K::SubagentPeek | K::Extension => {
-                over(A::End, A::Fill)
-            }
+            K::AgentChat => over(A::Fill, A::Fill),
+            K::AgentQueue | K::AgentHelp | K::SubagentPeek | K::Extension => over(A::End, A::Fill),
             K::DiagnosticsDrawer
             | K::QuickfixDrawer
             | K::OutputDrawer

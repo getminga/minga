@@ -9,7 +9,8 @@ use minga_reference::state::StoreMode;
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow, GutterEntry,
+    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow,
+    GuiSurfaceLayout, GutterEntry, Rect, SurfacePlacement,
 };
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
@@ -559,4 +560,60 @@ fn needs_you_count_tracks_status_bar_section_and_segment_fallback() {
     let staged4 = stage(&mut model, &chrome, &keyframe(4, vec![resident_window(1)])).unwrap();
     assert_eq!(staged4.chrome.needs_you_count(), 0);
     assert_eq!(staged4.effects, vec![Effect::NeedsYouCount(0)]);
+}
+
+#[test]
+fn surface_layout_is_retained_across_deltas_and_cleared_on_keyframe() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let layout = GuiSurfaceLayout {
+        placements: Some(vec![SurfacePlacement {
+            surface_id: 4,
+            rect: Rect {
+                row: 1,
+                col: 41,
+                width: 39,
+                height: 23,
+            },
+            z: 2,
+            hit_kind: 1,
+        }]),
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiSurfaceLayout(layout.clone()),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.surface_layout(), Some(&layout));
+    assert_eq!(
+        chrome.surface_rect(4),
+        Some(Rect {
+            row: 1,
+            col: 41,
+            width: 39,
+            height: 23,
+        })
+    );
+    assert_eq!(chrome.surface_rect(99), None);
+
+    // Delta without GuiSurfaceLayout retains it.
+    publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
+    assert_eq!(chrome.surface_layout(), Some(&layout));
+
+    // Keyframe resets it.
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(3, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert_eq!(chrome.surface_layout(), None);
+    assert_eq!(chrome.surface_rect(4), None);
 }

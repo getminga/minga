@@ -33,5 +33,13 @@ harness = false
 name = "agent_approvals_questions"
 harness = false
 
+[[test]]
+name = "agent_composer"
+harness = false
+
+[[test]]
+name = "agent_conversation"
+harness = false
+
 [lints]
 workspace = true

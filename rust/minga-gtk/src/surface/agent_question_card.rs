@@ -706,6 +706,7 @@ pub struct AgentQuestionCard {
     footer_box: gtk::Box,
     sink: IntentSink,
     current: RefCell<Option<QuestionCard>>,
+    last_roles: RefCell<Option<RoleColors>>,
     guard: Rc<RefCell<SingleKeyGuard>>,
     row_widgets: Rc<RefCell<Vec<gtk::Widget>>>,
     pending_highlight_scroll: Rc<Cell<Option<usize>>>,
@@ -719,6 +720,7 @@ impl AgentQuestionCard {
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::SM as i32)
             .hexpand(true)
+            .vexpand(false)
             .visible(false)
             .css_classes(["minga-question-card"])
             .build();
@@ -824,6 +826,7 @@ impl AgentQuestionCard {
             footer_box,
             sink,
             current: RefCell::new(None),
+            last_roles: RefCell::new(None),
             guard: Rc::new(RefCell::new(SingleKeyGuard::new())),
             row_widgets,
             pending_highlight_scroll,
@@ -848,11 +851,36 @@ impl AgentQuestionCard {
         self.body_scroll.vadjustment()
     }
 
+    /// Updates the theme role colours used by the card's typed answer view.
+    pub fn set_theme(&self, roles: &RoleColors) {
+        if self.last_roles.borrow().as_ref() == Some(roles) {
+            return;
+        }
+        *self.last_roles.borrow_mut() = Some(roles.clone());
+        if let Some(question) = self.current.borrow().as_ref() {
+            let typed_text = checked_text(&question.typed);
+            self.answer_view.update(
+                typed_text.as_ref(),
+                usize::from(question.cursor),
+                question.editing,
+                Some(roles),
+            );
+        }
+    }
+
     /// Updates the card for `question`. Hides the card when `None`.
     pub fn set_question(&self, question: Option<&QuestionCard>, roles: Option<&RoleColors>) {
         self.guard
             .borrow_mut()
             .record_card(question.map(|q| q.offer), Instant::now());
+
+        let roles_changed = match roles {
+            Some(r) if self.last_roles.borrow().as_ref() != Some(r) => {
+                *self.last_roles.borrow_mut() = Some(r.clone());
+                true
+            }
+            _ => false,
+        };
 
         let Some(question) = question else {
             self.pending_highlight_scroll.set(None);
@@ -867,7 +895,7 @@ impl AgentQuestionCard {
             return;
         };
 
-        if self.current.borrow().as_ref() == Some(question) && roles.is_none() {
+        if self.current.borrow().as_ref() == Some(question) && !roles_changed {
             return;
         }
         *self.current.borrow_mut() = Some(question.clone());
@@ -879,8 +907,10 @@ impl AgentQuestionCard {
             self.root.add_css_class("minga-question-unfocused");
         }
 
+        let stored_roles = self.last_roles.borrow().clone();
+        let active_roles = roles.or(stored_roles.as_ref());
         self.rebuild_header(question);
-        self.rebuild_body(question, roles);
+        self.rebuild_body(question, active_roles);
         self.rebuild_footer(question);
 
         let on_submit = usize::from(question.step) >= question.steps.len();
