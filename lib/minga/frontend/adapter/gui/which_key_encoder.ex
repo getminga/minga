@@ -62,12 +62,14 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyEncoder do
   @spec encode_each(Writer.t(), [term()], (term(), Writer.t() -> Writer.t())) :: Writer.t()
   defp encode_each(writer, items, fun), do: Enum.reduce(items, writer, fun)
 
+  @doc false
   @spec tone_byte(WhichKey.tone()) :: 0 | 1 | 2
-  defp tone_byte(:muted), do: 0
-  defp tone_byte(:needs_you), do: 1
-  defp tone_byte(:error), do: 2
+  def tone_byte(:muted), do: 0
+  def tone_byte(:needs_you), do: 1
+  def tone_byte(:error), do: 2
 
+  @doc false
   @spec kind_byte(WhichKey.kind()) :: 0 | 1
-  defp kind_byte(:group), do: 1
-  defp kind_byte(:command), do: 0
+  def kind_byte(:group), do: 1
+  def kind_byte(:command), do: 0
 end

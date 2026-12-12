@@ -2,6 +2,7 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder do
   @moduledoc false
 
   alias Minga.Frontend.Adapter.GUI.Caches
+  alias Minga.Frontend.Adapter.GUI.WhichKeyEncoder
   alias Minga.Frontend.Adapter.GUI.Wire.Writer
   alias Minga.Protocol.{Encode, Opcodes}
   alias Minga.RenderModel.UI.WhichKey
@@ -31,7 +32,7 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder do
           %{key: crumb.key, label: crumb.label, path: crumb.path}
         end),
       count: model.count.text,
-      count_tone: tone_byte(model.count.tone),
+      count_tone: WhichKeyEncoder.tone_byte(model.count.tone),
       hints: Enum.map(model.hints, fn hint -> %{key: hint.key, label: hint.label} end),
       entries: Enum.map(model.entries, &wire_entry/1)
     }
@@ -40,14 +41,14 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder do
   @spec wire_entry(WhichKey.entry()) :: map()
   defp wire_entry(entry) do
     %{
-      kind: kind_byte(entry.kind),
+      kind: WhichKeyEncoder.kind_byte(entry.kind),
       key: entry.key,
       codepoint: entry.codepoint,
       modifiers: entry.modifiers,
       label: entry.label,
       section: entry.section,
       count: entry.count.text,
-      count_tone: tone_byte(entry.count.tone),
+      count_tone: WhichKeyEncoder.tone_byte(entry.count.tone),
       platform_key: entry.platform_key,
       icon: entry.icon
     }
@@ -63,13 +64,4 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyPanelEncoder do
     |> Writer.payload32(:payload, payload)
     |> Writer.finish()
   end
-
-  @spec tone_byte(WhichKey.tone()) :: 0 | 1 | 2
-  defp tone_byte(:muted), do: 0
-  defp tone_byte(:needs_you), do: 1
-  defp tone_byte(:error), do: 2
-
-  @spec kind_byte(WhichKey.kind()) :: 0 | 1
-  defp kind_byte(:group), do: 1
-  defp kind_byte(:command), do: 0
 end
