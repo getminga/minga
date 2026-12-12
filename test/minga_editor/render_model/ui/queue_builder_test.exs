@@ -34,7 +34,14 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
           {[], [removed_later], "Nothing queued", [{"p", "put back", :paste_after}, @close]}
         ] do
       model = build(pending, removed)
-      assert %Queue{visible?: true, focused?: true, summary: ^summary, hints: ^hints} = model
+
+      assert %Queue{
+               visible?: true,
+               focused?: true,
+               title: "Queued",
+               summary: ^summary,
+               hints: ^hints
+             } = model
 
       assert model.removed_note ==
                if(removed == [],
@@ -75,8 +82,15 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
         removed: [row(2, :follow_up)]
       })
 
-    assert %Queue{visible?: true, focused?: false, hints: []} =
+    assert %Queue{visible?: true, focused?: false, title: "Queued", hints: []} =
              QueueBuilder.build(context(queue), true)
+  end
+
+  test "empty queue uses the human visual title while QueueSurface retains its buffer identity" do
+    model = build([], [])
+
+    assert %Queue{visible?: true, focused?: true, title: "Queued", summary: "0 queued"} = model
+    assert QueueSurface.buffer_name() == "*minga-queue*"
   end
 
   defp build(pending, removed) do

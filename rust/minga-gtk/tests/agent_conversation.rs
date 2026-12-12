@@ -1,0 +1,1099 @@
+//! Renders and exercises `AgentSurface` (`SurfaceKind::AgentChat`) inside a real GTK4 window
+//! on a private Xvfb server with Cairo.
+//!
+//! Covers all 3 bundled themes (`catppuccin_frappe`, `catppuccin_latte`, `astrodark`), split
+//! `GuiSurfaceLayout` placement, focused/unfocused/hidden pane label, lifecycle states and remedies,
+//! markdown blocks and non-actionable local prose URLs, live/folded thinking, tool calls (source
+//! link, retained output, folder recovery, failed expanded, consecutive read/search grouping),
+//! `UserSentNow`, `ApprovalToolCall` fallback, follow-output pill & Reduce Motion, incremental
+//! updates, narrow width, and `:backdrop` focus-lost styling.
+//!
+//! When `MINGA_CAPTURE_DIR` is set, writes PNG renders of every state for visual inspection.
+
+#[path = "support/xserver.rs"]
+mod xserver;
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use gtk::{gdk, glib, graphene};
+use gtk4 as gtk;
+use minga_gtk::shell::chrome::Chrome;
+use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::style::{self, Stylesheet, bundled_themes};
+use minga_gtk::surface::agent::transcript::ScrollGeometry;
+use minga_gtk::surface::agent::{AgentSurface, SURFACE_ID_AGENT_CHAT_CONTENT};
+use minga_gtk::surface::{Presented, Surface, SurfaceKind};
+use minga_model::{Frame, FrameEnd, Model};
+use minga_reference::build::theme as ref_theme;
+use minga_reference::frame::Frame as ReferenceFrame;
+use minga_wire::Command;
+use minga_wire::generated::enums::AgentApprovalDecision;
+use minga_wire::generated::messages::{
+    GuiAgentChatContinueTarget, GuiAgentChatConversationTitle, GuiAgentChatHeader,
+    GuiAgentChatPaneLabel, GuiSurfaceLayout, Rect, SurfacePlacement,
+};
+use minga_wire::hand::agent_conversation::{
+    ApprovalAction, ApprovalCard, AutoApproval, MarkdownBlock, MarkdownContent, MessageBody,
+    PreviewKind, SourceLink, StyledLine, StyledRun, ToolCall, ToolCallFooter, ToolCallHeader,
+    ToolStatus, Transcript, TranscriptMessage, TranscriptUpdate, Usage,
+};
+use minga_wire::hand::gui_agent_chat::{
+    AgentChatSection, ChatLifecycle, GuiAgentChat, LifecycleKind, LifecycleRemedy, StopTarget,
+};
+use minga_wire::outbound::{ApprovalDecision, GuiAction, Outbound, StartRemedy};
+
+const CHILD: &str = "MINGA_AGENT_CONV_CHILD";
+const CAPTURE_ENV: &str = "MINGA_CAPTURE_DIR";
+
+fn main() {
+    if std::env::var_os(CHILD).is_some() {
+        child();
+        return;
+    }
+    let server = xserver::XServer::start();
+    let mut cmd = ProcessCommand::new(std::env::current_exe().expect("the test binary"));
+    cmd.env(CHILD, "1")
+        .env("DISPLAY", &server.display)
+        .env("GDK_BACKEND", "x11")
+        .env("GSK_RENDERER", "cairo")
+        .env("GDK_DISABLE", "gl,vulkan")
+        .env("LIBGL_ALWAYS_SOFTWARE", "1")
+        .env("GSETTINGS_BACKEND", "memory")
+        .env("GTK_THEME", "Adwaita")
+        .env("GTK_A11Y", "none")
+        .env_remove("WAYLAND_DISPLAY");
+    if let Some(dir) = std::env::var_os(CAPTURE_ENV) {
+        cmd.env(CAPTURE_ENV, dir);
+    }
+    let output = cmd.output().expect("the child runs");
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        output.status.success(),
+        "agent_conversation test failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!("test agent_conversation ... ok");
+}
+
+fn settle(widget: &impl IsA<gtk::Widget>) {
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !widget.is_mapped() {
+        assert!(Instant::now() < deadline, "timed out waiting for map");
+        context.iteration(true);
+    }
+    let clock = widget.frame_clock().expect("mapped widget has frame clock");
+    let paints = Rc::new(std::cell::Cell::new(0u32));
+    let counter = Rc::clone(&paints);
+    let handler = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+    clock.request_phase(gdk::FrameClockPhase::PAINT);
+    while paints.get() < 2 {
+        assert!(Instant::now() < deadline, "timed out waiting for paint");
+        context.iteration(true);
+        clock.request_phase(gdk::FrameClockPhase::PAINT);
+    }
+    clock.disconnect(handler);
+    while context.iteration(false) {}
+}
+
+fn render_png(window: &gtk::Window, content: &gtk::Widget, width: i32, height: i32) -> Vec<u8> {
+    settle(window);
+    let renderer = window
+        .native()
+        .and_then(|n| n.renderer())
+        .expect("window has renderer");
+    let snapshot = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(content)).snapshot(
+        &snapshot,
+        f64::from(width),
+        f64::from(height),
+    );
+    let node = snapshot.to_node().expect("snapshot has node");
+    let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+    let texture = renderer.render_texture(node, Some(&bounds));
+    texture.save_to_png_bytes().to_vec()
+}
+
+fn maybe_save(capture_dir: Option<&Path>, name: &str, bytes: &[u8]) {
+    if let Some(dir) = capture_dir {
+        std::fs::create_dir_all(dir).expect("creates capture dir");
+        std::fs::write(dir.join(name), bytes).expect("writes capture png");
+    }
+}
+
+fn find_descendant<T: IsA<gtk::Widget>>(
+    root: &gtk::Widget,
+    pred: impl Fn(&T) -> bool + Copy,
+) -> Option<T> {
+    if let Ok(typed) = root.clone().downcast::<T>()
+        && pred(&typed)
+    {
+        return Some(typed);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_descendant(&c, pred) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+fn collect_descendants<T: IsA<gtk::Widget>>(root: &gtk::Widget, out: &mut Vec<T>) {
+    if let Ok(typed) = root.clone().downcast::<T>() {
+        out.push(typed);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        collect_descendants(&c, out);
+        child = c.next_sibling();
+    }
+}
+
+fn run(text: &str, fg: u32, flags: u8, url: Option<&str>) -> StyledRun {
+    StyledRun {
+        text: text.as_bytes().to_vec(),
+        fg,
+        bg: 0,
+        flags,
+        url: url.map(|u| u.as_bytes().to_vec()),
+    }
+}
+
+fn line(runs: Vec<StyledRun>) -> StyledLine {
+    StyledLine { runs }
+}
+
+fn tool_call(
+    id: u32,
+    name: &str,
+    step: &str,
+    status: ToolStatus,
+    duration_ms: u32,
+    result: &str,
+    preview_lines: Vec<&str>,
+) -> TranscriptMessage {
+    let is_error = status == ToolStatus::Error;
+    let state = if is_error { 5 } else { 6 };
+    let collapsed = !is_error;
+    TranscriptMessage {
+        id,
+        body: MessageBody::ToolCall(ToolCall {
+            header: ToolCallHeader {
+                status,
+                error: is_error,
+                collapsed,
+                duration_ms,
+                name: name.as_bytes().to_vec(),
+                summary: Vec::new(),
+                state,
+                step: step.as_bytes().to_vec(),
+            },
+            result: result.as_bytes().to_vec(),
+            footer: ToolCallFooter {
+                auto_approved: AutoApproval::No,
+                preview_kind: PreviewKind::Diff,
+                preview_lines: preview_lines
+                    .into_iter()
+                    .map(|l| l.as_bytes().to_vec())
+                    .collect(),
+            },
+        }),
+    }
+}
+
+fn publish_frame(model: &mut Model, chrome: &mut Chrome, seq: u32, commands: Vec<Command>) {
+    let mut all = vec![ref_theme(1)];
+    all.extend(commands);
+    let rf = ReferenceFrame::committed(1, seq, 0, all);
+    let minga_reference::FrameEnd::Commit(commit) = rf.end() else {
+        unreachable!()
+    };
+    let frame = Frame {
+        begin: rf.begin(),
+        commands: rf.commands(),
+        end: FrameEnd::Commit(commit),
+    };
+    let (status, staged) = model.apply_checked(&frame, |next, f| chrome.stage(next, f));
+    assert!(matches!(status, Some(minga_model::Status::Applied(_))));
+    *chrome = staged.expect("frame staged").chrome;
+}
+
+fn conversation_exchange_messages() -> Vec<TranscriptMessage> {
+    vec![
+        TranscriptMessage {
+            id: 1,
+            body: MessageBody::User {
+                text: b"Make the retry delay back off exponentially and cap it.".to_vec(),
+            },
+        },
+        TranscriptMessage {
+            id: 2,
+            body: MessageBody::Thinking {
+                collapsed: true,
+                text: b"Checking retry.ex for linear backoff calculation.".to_vec(),
+            },
+        },
+        TranscriptMessage {
+            id: 3,
+            body: MessageBody::AssistantMarkdown {
+                blocks: vec![
+                    MarkdownBlock {
+                        block_id: 1,
+                        flags: 1,
+                        content: MarkdownContent::Heading {
+                            level: 2,
+                            lines: vec![line(vec![run(
+                                "Exponential backoff",
+                                0x8CAAEE,
+                                0x01,
+                                None,
+                            )])],
+                        },
+                    },
+                    MarkdownBlock {
+                        block_id: 2,
+                        flags: 1,
+                        content: MarkdownContent::Paragraph {
+                            lines: vec![line(vec![
+                                run("I'll update ", 0, 0, None),
+                                run(
+                                    "retry.ex",
+                                    0x8CAAEE,
+                                    0x04 | 0x08,
+                                    Some("file:///home/user/retry.ex"),
+                                ),
+                                run(" and link the ", 0, 0, None),
+                                run(
+                                    "OTP docs",
+                                    0x8CAAEE,
+                                    0x04 | 0x08,
+                                    Some("https://hexdocs.pm"),
+                                ),
+                                run(".", 0, 0, None),
+                            ])],
+                        },
+                    },
+                    MarkdownBlock {
+                        block_id: 3,
+                        flags: 1,
+                        content: MarkdownContent::ListItem {
+                            indent: 0,
+                            ordered: false,
+                            ordinal: 1,
+                            lines: vec![line(vec![run("• Doubles each attempt", 0, 0, None)])],
+                        },
+                    },
+                    MarkdownBlock {
+                        block_id: 4,
+                        flags: 1,
+                        content: MarkdownContent::Blockquote {
+                            lines: vec![line(vec![run(
+                                "│ Capped at 30_000 ms",
+                                0x949CBB,
+                                0x02,
+                                None,
+                            )])],
+                        },
+                    },
+                    MarkdownBlock {
+                        block_id: 5,
+                        flags: 1,
+                        content: MarkdownContent::CodeBlock {
+                            language: b"elixir".to_vec(),
+                            label: b"Elixir".to_vec(),
+                            target_path: b"lib/retry.ex".to_vec(),
+                            capability_flags: 1,
+                            lines: vec![line(vec![run(
+                                "min(100 * Integer.pow(2, attempt), 30_000)",
+                                0xA6D189,
+                                0x10,
+                                None,
+                            )])],
+                        },
+                    },
+                ],
+            },
+        },
+        TranscriptMessage {
+            id: 4,
+            body: MessageBody::ToolCallWithSource {
+                source: SourceLink {
+                    offer: [7u8; 16],
+                    label: b"retry.ex".to_vec(),
+                    retained_output_offer: Some([9u8; 16]),
+                },
+                call: ToolCall {
+                    header: ToolCallHeader {
+                        status: ToolStatus::Complete,
+                        error: false,
+                        collapsed: true,
+                        duration_ms: 140,
+                        name: b"edit_file".to_vec(),
+                        summary: b"lib/retry.ex".to_vec(),
+                        state: 6,
+                        step: b"Edited".to_vec(),
+                    },
+                    result: b"Updated lib/retry.ex".to_vec(),
+                    footer: ToolCallFooter {
+                        auto_approved: AutoApproval::No,
+                        preview_kind: PreviewKind::Diff,
+                        preview_lines: vec![
+                            b"- attempt * 100".to_vec(),
+                            b"+ min(100 * Integer.pow(2, attempt), 30_000)".to_vec(),
+                        ],
+                    },
+                },
+            },
+        },
+        TranscriptMessage {
+            id: 5,
+            body: MessageBody::Usage(Usage {
+                input: 1240,
+                output: 310,
+                cache_read: 0,
+                cache_write: 0,
+                cost_micros: 45_000,
+            }),
+        },
+    ]
+}
+
+fn streaming_and_grouped_messages() -> Vec<TranscriptMessage> {
+    vec![
+        TranscriptMessage {
+            id: 10,
+            body: MessageBody::User {
+                text: b"Check why tests fail and add jitter.".to_vec(),
+            },
+        },
+        tool_call(
+            11,
+            "read_file",
+            "Read retry.ex",
+            ToolStatus::Complete,
+            40,
+            "ok",
+            vec![],
+        ),
+        tool_call(
+            12,
+            "read_file",
+            "Read retry_test.exs",
+            ToolStatus::Complete,
+            60,
+            "ok",
+            vec![],
+        ),
+        tool_call(
+            13,
+            "grep",
+            "Searched for retry_delay",
+            ToolStatus::Complete,
+            90,
+            "ok",
+            vec![],
+        ),
+        tool_call(
+            14,
+            "bash",
+            "Test run failed · 1 failure",
+            ToolStatus::Error,
+            3400,
+            "1) test backs off (RetryTest)\n   expected: 200\n   got: 100",
+            vec!["- expected: 200", "+ got: 100"],
+        ),
+        TranscriptMessage {
+            id: 15,
+            body: MessageBody::UserSentNow {
+                text: b"Use :rand for the jitter too.".to_vec(),
+            },
+        },
+        TranscriptMessage {
+            id: 16,
+            body: MessageBody::ToolCallWithFolderRecovery {
+                folder_recovery_offer: [3u8; 16],
+                action_label: "New conversation in folder\u{2026}".as_bytes().to_vec(),
+                key_hint: b"SPC a S f".to_vec(),
+                call: ToolCall {
+                    header: ToolCallHeader {
+                        status: ToolStatus::Denied,
+                        error: false,
+                        collapsed: true,
+                        duration_ms: 0,
+                        name: b"list_directory".to_vec(),
+                        summary: Vec::new(),
+                        state: 4,
+                        step: b"File listing stopped. This conversation has no working folder."
+                            .to_vec(),
+                    },
+                    result: Vec::new(),
+                    footer: ToolCallFooter {
+                        auto_approved: AutoApproval::No,
+                        preview_kind: PreviewKind::Args,
+                        preview_lines: Vec::new(),
+                    },
+                },
+            },
+        },
+        TranscriptMessage {
+            id: 17,
+            body: MessageBody::ApprovalToolCall(ApprovalCard {
+                status: 0,
+                name: b"edit_file".to_vec(),
+                summary: b"Allow this edit to retry.ex?".to_vec(),
+                tool_call_id: b"tc-1".to_vec(),
+                session_id: b"sess-1".to_vec(),
+                request_id: b"req-1".to_vec(),
+                preview_kind: PreviewKind::Diff,
+                preview_lines: vec![b"+ base + :rand.uniform(div(base, 4))".to_vec()],
+                access_lines: vec![],
+                rule_text: Vec::new(),
+                actions: vec![
+                    ApprovalAction {
+                        key: b"y".to_vec(),
+                        decision: AgentApprovalDecision::Approve,
+                        label: b"Allow once".to_vec(),
+                    },
+                    ApprovalAction {
+                        key: b"n".to_vec(),
+                        decision: AgentApprovalDecision::Reject,
+                        label: b"Deny".to_vec(),
+                    },
+                ],
+                key_hint_keys: Vec::new(),
+                key_hint_action: Vec::new(),
+            }),
+        },
+        TranscriptMessage {
+            id: 18,
+            body: MessageBody::Thinking {
+                collapsed: false,
+                text: b"Line one\nLine two\nLine three\nChecking final jitter bounds.".to_vec(),
+            },
+        },
+    ]
+}
+
+fn child() {
+    gtk::init().expect("GTK starts");
+    let display = gdk::Display::default().expect("default display");
+    let settings = gtk::Settings::default().expect("settings");
+    settings.set_gtk_enable_animations(false);
+    assert!(style::reduce_motion());
+
+    let themes = bundled_themes().expect("bundled themes load");
+    let astrodark = themes
+        .iter()
+        .find(|t| t.id == "astrodark")
+        .expect("astrodark");
+    let frappe = themes
+        .iter()
+        .find(|t| t.id == "catppuccin_frappe")
+        .expect("catppuccin_frappe");
+    let latte = themes
+        .iter()
+        .find(|t| t.id == "catppuccin_latte")
+        .expect("catppuccin_latte");
+    let sheet = Stylesheet::install(&display, &frappe.roles);
+
+    let capture_dir = std::env::var_os(CAPTURE_ENV).map(PathBuf::from);
+    let sent = Rc::new(RefCell::new(Vec::<Outbound>::new()));
+    let log = Rc::clone(&sent);
+    let sink = IntentSink::new(move |m| {
+        log.borrow_mut().push(m.clone());
+        true
+    });
+
+    let agent_surface = AgentSurface::new(SurfaceKind::AgentChat, sink.clone());
+    assert_eq!(agent_surface.kind(), SurfaceKind::AgentChat);
+    let chat_impl = agent_surface.as_chat().expect("AgentChat has chat surface");
+
+    // Verify parallel mount slots exist.
+    assert!(!chat_impl.queue_slot().is_visible());
+    assert!(!chat_impl.question_slot().is_visible());
+    assert!(!chat_impl.composer_slot().is_visible());
+
+    let container = gtk::Overlay::new();
+    container.add_css_class("minga-surface");
+    let bg = gtk::Box::builder().hexpand(true).vexpand(true).build();
+    container.set_child(Some(&bg));
+
+    let widget = agent_surface.widget();
+    widget.set_halign(gtk::Align::Fill);
+    widget.set_valign(gtk::Align::Fill);
+    container.add_overlay(&widget);
+
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(900, 720);
+    window.set_child(Some(&container));
+    window.present();
+    settle(&window);
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+
+    // ── 1. Split placement + focused pane label + full conversation exchange ────────────────
+    let split_layout = GuiSurfaceLayout {
+        placements: Some(vec![SurfacePlacement {
+            surface_id: SURFACE_ID_AGENT_CHAT_CONTENT,
+            rect: Rect {
+                row: 1,
+                col: 45,
+                width: 65,
+                height: 34,
+            },
+            z: 2,
+            hit_kind: 1,
+        }]),
+    };
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        1,
+        vec![
+            Command::GuiSurfaceLayout(split_layout),
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![
+                    AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 9,
+                    }),
+                    AgentChatSection::ConversationTitle(GuiAgentChatConversationTitle {
+                        title: b"Make the retry delay back off exponentially".to_vec(),
+                    }),
+                    AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 1 }),
+                    AgentChatSection::StopTarget(StopTarget {
+                        session_id: b"sess-1".to_vec(),
+                        request_id: b"req-1".to_vec(),
+                    }),
+                    AgentChatSection::ContinueTarget(GuiAgentChatContinueTarget {
+                        session_id: b"sess-1".to_vec(),
+                        request_id: b"req-0".to_vec(),
+                    }),
+                ],
+            }),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 1,
+                truncated: true,
+                update: TranscriptUpdate::FullReplace,
+                messages: conversation_exchange_messages(),
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    assert!(chat_impl.is_open());
+    assert!(chat_impl.pane_label().is_shown());
+
+    // Local markdown URL (`file:///home/user/retry.ex`) must NOT generate an anchor, while https does.
+    let mut labels = Vec::new();
+    collect_descendants::<gtk::Label>(&widget, &mut labels);
+    assert!(
+        labels
+            .iter()
+            .all(|l| !l.current_uri().is_some_and(|u| u.starts_with("file:"))),
+        "local file URL must not be an active URI"
+    );
+
+    let frappe_split_png = render_png(&window, container.upcast_ref(), 900, 720);
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-conv-split-focused-frappe.png",
+        &frappe_split_png,
+    );
+
+    // Hit-test: editor half (left) and pane label row must pass through `contains`, body must hit.
+    assert!(
+        !widget.contains(10.0, 100.0),
+        "left editor half must pass through"
+    );
+    assert!(
+        !widget.contains(500.0, 5.0),
+        "pane label click must fall through"
+    );
+    let body_bounds = chat_impl
+        .body_box()
+        .compute_bounds(&widget)
+        .expect("body bounds");
+    assert!(
+        widget.contains(
+            f64::from(body_bounds.x() + 20.0),
+            f64::from(body_bounds.y() + 20.0)
+        ),
+        "body box must intercept pointer events"
+    );
+
+    // Test source link, retained output, earlier messages, stop/continue turn actions.
+    let src_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-source-link")
+    })
+    .expect("source link button exists");
+    src_btn.emit_clicked();
+
+    let ret_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-tool-icon-btn")
+            && b.tooltip_text().as_deref() == Some("Read retained output")
+    })
+    .expect("retained output button exists");
+    ret_btn.emit_clicked();
+
+    let earlier_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-earlier-btn")
+    })
+    .expect("browse earlier button exists");
+    earlier_btn.emit_clicked();
+
+    assert!(chat_impl.stop_turn());
+    assert!(chat_impl.continue_turn());
+
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[
+            Outbound::GuiAction(GuiAction::AgentOpenTranscriptSource {
+                message_id: 4,
+                source_offer: [7u8; 16],
+            }),
+            Outbound::GuiAction(GuiAction::AgentReadRetainedOutput {
+                message_id: 4,
+                retained_output_offer: [9u8; 16],
+            }),
+            Outbound::GuiAction(GuiAction::ExecuteCommand {
+                name: b"agent_retained_history".to_vec(),
+            }),
+            Outbound::GuiAction(GuiAction::AgentStopTurn {
+                session_id: b"sess-1".to_vec(),
+                request_id: b"req-1".to_vec(),
+            }),
+            Outbound::GuiAction(GuiAction::AgentContinueTurn {
+                session_id: b"sess-1".to_vec(),
+                request_id: b"req-0".to_vec(),
+            }),
+        ]
+    );
+    sent.borrow_mut().clear();
+
+    // Unfocused pane label changes pixels.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        2,
+        vec![Command::GuiAgentChat(GuiAgentChat {
+            sections: vec![
+                AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 9,
+                }),
+                AgentChatSection::ConversationTitle(GuiAgentChatConversationTitle {
+                    title: b"Make the retry delay back off exponentially".to_vec(),
+                }),
+                AgentChatSection::PaneLabel(GuiAgentChatPaneLabel { focused: 0 }),
+            ],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    let unfocused_png = render_png(&window, container.upcast_ref(), 900, 720);
+    assert_ne!(frappe_split_png, unfocused_png);
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-conv-split-unfocused-frappe.png",
+        &unfocused_png,
+    );
+
+    // ── 2. Full-window streaming + tool grouping + failed expanded + UserSentNow + Latte/Astrodark ──
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        3,
+        vec![
+            Command::GuiSurfaceLayout(GuiSurfaceLayout {
+                placements: Some(vec![]),
+            }),
+            Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 1,
+                })],
+            }),
+            Command::GuiAgentTranscript(Transcript {
+                epoch: 2,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: streaming_and_grouped_messages(),
+            }),
+        ],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    assert!(
+        !chat_impl.pane_label().is_shown(),
+        "full window hides pane label"
+    );
+
+    // Verify grouped read/search row and live thinking (last 3 non-empty lines).
+    let mut all_labels = Vec::new();
+    collect_descendants::<gtk::Label>(&widget, &mut all_labels);
+    assert!(
+        all_labels
+            .iter()
+            .any(|l| l.text() == "Read 2 files and searched for 1 pattern"),
+        "expected grouped read/search summary"
+    );
+    assert!(
+        all_labels
+            .iter()
+            .any(|l| l.text() == "Line two\nLine three\nChecking final jitter bounds."),
+        "live thinking must display newest 3 lines"
+    );
+    assert!(
+        all_labels.iter().any(|l| l.text() == "\u{2191} sent now"),
+        "UserSentNow header must render"
+    );
+
+    let streaming_frappe_png = render_png(&window, container.upcast_ref(), 900, 720);
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-conv-streaming-frappe.png",
+        &streaming_frappe_png,
+    );
+
+    // Expand the grouped read/search row to show individual rows.
+    let group_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-tool-row-btn")
+            && find_descendant(b.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "Read 2 files and searched for 1 pattern"
+            })
+            .is_some()
+    })
+    .expect("group toggle button exists");
+    group_btn.emit_clicked();
+    settle(&window);
+    let mut expanded_labels = Vec::new();
+    collect_descendants::<gtk::Label>(&widget, &mut expanded_labels);
+    assert!(
+        expanded_labels.iter().any(|l| l.text() == "Read retry.ex"),
+        "expanding group must show individual call rows"
+    );
+
+    // Test folder recovery & fallback approval buttons.
+    let rec_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-recovery-btn")
+    })
+    .expect("folder recovery button exists");
+    rec_btn.emit_clicked();
+
+    let approve_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-approval-primary")
+    })
+    .expect("fallback approval button exists");
+    approve_btn.emit_clicked();
+
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[
+            Outbound::GuiAction(GuiAction::AgentFolderRecovery {
+                message_id: 16,
+                folder_recovery_offer: [3u8; 16],
+            }),
+            Outbound::GuiAction(GuiAction::AgentToolApproval {
+                session_id: b"sess-1".to_vec(),
+                request_id: b"req-1".to_vec(),
+                tool_call_id: b"tc-1".to_vec(),
+                decision: ApprovalDecision::Approve,
+            }),
+        ]
+    );
+    sent.borrow_mut().clear();
+
+    // Incremental append patch: fold thinking and append answer without rebuilding turn 0.
+    let turn0_ptr_before = chat_impl
+        .transcript_view()
+        .list_box()
+        .first_child()
+        .and_then(|c| c.next_sibling())
+        .expect("turn 0 widget");
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        4,
+        vec![Command::GuiAgentTranscript(Transcript {
+            epoch: 2,
+            truncated: false,
+            update: TranscriptUpdate::Append {
+                trim_front: 0,
+                base_count: 8,
+            },
+            messages: vec![
+                TranscriptMessage {
+                    id: 18,
+                    body: MessageBody::Thinking {
+                        collapsed: true,
+                        text: b"Line one\nLine two\nLine three\nChecking final jitter bounds."
+                            .to_vec(),
+                    },
+                },
+                TranscriptMessage {
+                    id: 19,
+                    body: MessageBody::Assistant {
+                        text: b"Done. Added exponential backoff with random jitter.".to_vec(),
+                    },
+                },
+            ],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    let turn0_ptr_after = chat_impl
+        .transcript_view()
+        .list_box()
+        .first_child()
+        .and_then(|c| c.next_sibling())
+        .expect("turn 0 widget after append");
+    assert_eq!(
+        turn0_ptr_before, turn0_ptr_after,
+        "incremental append must reuse unchanged leading turn widgets"
+    );
+
+    // Click folded Thought row -> emits AgentToolToggle(18).
+    let thought_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-thinking-btn")
+    })
+    .expect("folded thought button exists");
+    thought_btn.emit_clicked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::AgentToolToggle {
+            message_id: 18
+        })]
+    );
+    sent.borrow_mut().clear();
+
+    // Theme captures: catppuccin_latte and astrodark.
+    sheet.set_roles(&latte.roles);
+    let streaming_latte_png = render_png(&window, container.upcast_ref(), 900, 720);
+    assert_ne!(streaming_frappe_png, streaming_latte_png);
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-conv-streaming-latte.png",
+        &streaming_latte_png,
+    );
+
+    sheet.set_roles(&astrodark.roles);
+    let streaming_astro_png = render_png(&window, container.upcast_ref(), 900, 720);
+    assert_ne!(streaming_frappe_png, streaming_astro_png);
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-conv-streaming-astrodark.png",
+        &streaming_astro_png,
+    );
+
+    // Backdrop capture on frappe.
+    sheet.set_roles(&frappe.roles);
+    let focused_png = render_png(&window, container.upcast_ref(), 900, 720);
+    container.set_state_flags(gtk::StateFlags::BACKDROP, false);
+    let backdrop_png = render_png(&window, container.upcast_ref(), 900, 720);
+    assert_ne!(focused_png, backdrop_png, ":backdrop must change pixels");
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-conv-backdrop-frappe.png",
+        &backdrop_png,
+    );
+    container.unset_state_flags(gtk::StateFlags::BACKDROP);
+
+    // Narrow width capture.
+    window.set_default_size(380, 640);
+    let narrow_png = render_png(&window, container.upcast_ref(), 380, 640);
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-conv-narrow-frappe.png",
+        &narrow_png,
+    );
+    window.set_default_size(900, 720);
+
+    // ── 3. Follow-output pill + Reduce Motion transitions ─────────────────────────────────
+    window.set_default_size(900, 460);
+    settle(&window);
+    let tv = chat_impl.transcript_view();
+    assert!(tv.is_following());
+    assert!(!tv.follow_pill_visible());
+    // Scroll the real GtkScrolledWindow upward from the bottom so distance_from_bottom > BOTTOM_SLACK.
+    let vadj = tv.scroll_adjustment();
+    assert!(
+        vadj.upper() > vadj.page_size() + 60.0,
+        "transcript at 460px height must overflow to test real scroll: upper={} page={}",
+        vadj.upper(),
+        vadj.page_size()
+    );
+    vadj.set_value(0.0);
+    assert!(!tv.is_following());
+    assert!(tv.follow_pill_visible());
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::ChatScrolledAwayFromBottom)]
+    );
+    sent.borrow_mut().clear();
+
+    let pill_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-follow-pill")
+    })
+    .expect("follow output pill exists");
+    assert!(
+        pill_btn
+            .css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-follow-instant"),
+        "reduce motion must mark pill instant"
+    );
+    let pill_png = render_png(&window, container.upcast_ref(), 900, 460);
+    assert!(
+        pill_btn.is_visible() && pill_btn.width() > 0 && pill_btn.height() > 0,
+        "follow pill must have non-zero allocation, got {}x{} opacity={}",
+        pill_btn.width(),
+        pill_btn.height(),
+        pill_btn.opacity(),
+    );
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-conv-follow-pill-frappe.png",
+        &pill_png,
+    );
+    pill_btn.emit_clicked();
+    settle(&window);
+    assert!(tv.is_following());
+    assert!(!tv.follow_pill_visible());
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::ChatReturnedToBottom)]
+    );
+    sent.borrow_mut().clear();
+
+    window.set_default_size(900, 720);
+    settle(&window);
+
+    // Verify normal motion drops `.minga-agent-follow-instant`.
+    settings.set_gtk_enable_animations(true);
+    tv.apply_geometry_for_test(ScrollGeometry {
+        offset_y: 500.0,
+        visible_height: 400.0,
+        content_height: 900.0,
+        row_count: 10,
+    });
+    tv.apply_geometry_for_test(ScrollGeometry {
+        offset_y: 300.0,
+        visible_height: 400.0,
+        content_height: 900.0,
+        row_count: 10,
+    });
+    assert!(
+        !pill_btn
+            .css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-follow-instant"),
+        "normal motion must allow 200ms ease-out fade"
+    );
+    settings.set_gtk_enable_animations(false);
+    pill_btn.emit_clicked();
+    sent.borrow_mut().clear();
+
+    // ── 4. Lifecycle error state + clickable remedy ───────────────────────────────────────
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        5,
+        vec![Command::GuiAgentChat(GuiAgentChat {
+            sections: vec![
+                AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 1,
+                    status: 3,
+                }),
+                AgentChatSection::Lifecycle(ChatLifecycle {
+                    kind: LifecycleKind::Failed,
+                    reason: b"API key missing for Anthropic provider.".to_vec(),
+                    remedy: LifecycleRemedy::SetUpProvider,
+                    action_label: b"Set up provider".to_vec(),
+                    key_hint: b"r".to_vec(),
+                    headline: b"Could not start Agent".to_vec(),
+                    note: b"Your draft is saved. SPC a n starts a new session.".to_vec(),
+                }),
+            ],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    assert!(chat_impl.lifecycle_banner().is_shown());
+
+    let remedy_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-remedy-btn")
+    })
+    .expect("remedy button exists");
+    remedy_btn.emit_clicked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::AgentStartRemedy {
+            remedy: StartRemedy::SetUpProvider,
+        })]
+    );
+
+    let lifecycle_png = render_png(&window, container.upcast_ref(), 900, 720);
+    maybe_save(
+        capture_dir.as_deref(),
+        "agent-conv-lifecycle-error-frappe.png",
+        &lifecycle_png,
+    );
+
+    // ── 5. Hide surface cleanly ───────────────────────────────────────────────────────────
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        6,
+        vec![Command::GuiAgentChat(GuiAgentChat {
+            sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                visible: 0,
+                status: 0,
+            })],
+        })],
+    );
+    agent_surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    assert!(!chat_impl.is_open());
+
+    window.destroy();
+}
