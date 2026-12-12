@@ -14,12 +14,15 @@ use gtk::subclass::prelude::*;
 use gtk::{glib, graphene};
 use gtk4 as gtk;
 use minga_model::conversation::{Chat, HeldTranscript};
+use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::messages::Rect;
 use minga_wire::outbound::GuiAction;
 
 use crate::editor::columns::checked_text;
-use crate::editor::{CellMetrics, FontSpec, GridSize};
-use crate::style::metrics;
+use crate::editor::{CellMetrics, EditorTheme, EditorView, FontSpec, GridSize, Preedit};
+use crate::style::{RoleColors, metrics};
+use crate::surface::agent_completion::CompletionPopup;
+use crate::surface::agent_composer::{AgentComposer, is_composer_visible};
 use crate::surface::editor::fit as fit_editor_grid;
 use crate::surface::fallback::Placeholder;
 use crate::surface::{IntentSink, Presented, Surface, SurfaceKind};
@@ -282,6 +285,8 @@ pub struct AgentChatSurface {
     queue_slot: gtk::Box,
     question_slot: gtk::Box,
     composer_slot: gtk::Box,
+    composer: AgentComposer,
+    completion: CompletionPopup,
     sink: IntentSink,
     last_chat: RefCell<Chat>,
 }
@@ -302,7 +307,7 @@ impl AgentChatSurface {
         let transcript = TranscriptView::new(sink.clone());
 
         // Named mount slots for Wave 4C (`queue_slot`), Wave 4A-3 (`question_slot`),
-        // and Wave 4A-2 (`composer_slot`). Hidden until populated by sibling waves.
+        // and Wave 4A-2 (`composer_slot`). Hidden until populated.
         let queue_slot = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .visible(false)
@@ -316,10 +321,36 @@ impl AgentChatSurface {
             .visible(false)
             .build();
 
-        body_box.append(&lifecycle.widget());
-        body_box.append(&transcript.widget());
-        body_box.append(&queue_slot);
-        body_box.append(&question_slot);
+        let composer = AgentComposer::new(sink.clone());
+        let completion = CompletionPopup::new(sink.clone());
+        composer_slot.append(&composer.widget());
+
+        // Keep lifecycle, transcript, queue, and question slots inside an Overlay above
+        // `composer_slot` so the completion popup floats directly over the bottom edge
+        // above the composer without shifting layout.
+        let upper_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        upper_box.append(&lifecycle.widget());
+        upper_box.append(&transcript.widget());
+        upper_box.append(&queue_slot);
+        upper_box.append(&question_slot);
+
+        let upper_overlay = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+        upper_overlay.set_child(Some(&upper_box));
+
+        let completion_widget = completion.widget();
+        completion_widget.set_valign(gtk::Align::End);
+        completion_widget.set_halign(gtk::Align::Fill);
+        completion_widget.set_margin_start(metrics::spacing::LG as i32);
+        completion_widget.set_margin_end(metrics::spacing::LG as i32);
+        completion_widget.set_margin_bottom(metrics::spacing::XS as i32);
+        upper_overlay.add_overlay(&completion_widget);
+
+        body_box.append(&upper_overlay);
         body_box.append(&composer_slot);
 
         let frame = AgentChatFrame::new(&pane_label.widget(), &body_box.clone().upcast());
@@ -335,6 +366,8 @@ impl AgentChatSurface {
             queue_slot,
             question_slot,
             composer_slot,
+            composer,
+            completion,
             sink,
             last_chat: RefCell::new(Chat::default()),
         }
@@ -384,6 +417,28 @@ impl AgentChatSurface {
         &self.body_box
     }
 
+    pub fn composer(&self) -> &AgentComposer {
+        &self.composer
+    }
+
+    pub fn completion(&self) -> &CompletionPopup {
+        &self.completion
+    }
+
+    pub fn set_font(&self, font: FontSpec) {
+        self.composer.set_font(font);
+    }
+
+    pub fn set_theme(&self, roles: RoleColors, editor_theme: EditorTheme) {
+        self.completion
+            .set_colors((roles.get(ColorRole::Focus), roles.get(ColorRole::TextMuted)));
+        self.composer.set_theme(roles, editor_theme);
+    }
+
+    pub fn set_preedit(&self, preedit: Option<Preedit>) {
+        self.composer.set_preedit(preedit);
+    }
+
     /// Emits `GuiAction::AgentStopTurn` for the currently committed `stop_target`.
     pub fn stop_turn(&self) -> bool {
         let chat = self.last_chat.borrow();
@@ -413,6 +468,37 @@ impl AgentChatSurface {
         self.sink.action(GuiAction::ExecuteCommand {
             name: name.as_bytes().to_vec(),
         })
+    }
+
+    /// Presents a full published `Presented` frame (conversation, composer, completion, and focus).
+    pub fn present_model(&self, model: Presented<'_>) {
+        let conv = model.committed.conversation();
+        let placement = model.chrome.surface_rect(SURFACE_ID_AGENT_CHAT_CONTENT);
+        self.present_conversation(conv.chat(), conv.transcript(), placement);
+
+        let composer_visible = is_composer_visible(conv.chat());
+        self.composer_slot.set_visible(composer_visible);
+        self.composer.present(model);
+
+        if conv.chat().visible {
+            self.completion.present(model);
+        } else {
+            self.completion.present_completion(None, None);
+        }
+
+        if conv.chat().visible
+            && conv.chat().input_focused
+            && composer_visible
+            && model.chrome.focus().is_some_and(|f| f.surface == 2)
+        {
+            let view = self.composer.editor_view();
+            if let Some(root) = view.root()
+                && root.focus().is_none_or(|f| f.is::<EditorView>())
+                && !view.has_focus()
+            {
+                view.grab_focus();
+            }
+        }
     }
 
     /// Presents committed `Chat`, `HeldTranscript`, and optional `SurfacePlacement` rect.
@@ -486,6 +572,24 @@ impl AgentSurface {
             chat.set_pane_metrics(metrics, grid);
         }
     }
+
+    pub fn set_font(&self, font: FontSpec) {
+        if let Inner::Chat(chat) = &self.inner {
+            chat.set_font(font);
+        }
+    }
+
+    pub fn set_theme(&self, roles: RoleColors, editor_theme: EditorTheme) {
+        if let Inner::Chat(chat) = &self.inner {
+            chat.set_theme(roles, editor_theme);
+        }
+    }
+
+    pub fn set_preedit(&self, preedit: Option<Preedit>) {
+        if let Inner::Chat(chat) = &self.inner {
+            chat.set_preedit(preedit);
+        }
+    }
 }
 
 impl Surface for AgentSurface {
@@ -505,11 +609,7 @@ impl Surface for AgentSurface {
 
     fn present(&self, model: Presented<'_>) {
         match &self.inner {
-            Inner::Chat(c) => {
-                let conv = model.committed.conversation();
-                let placement = model.chrome.surface_rect(SURFACE_ID_AGENT_CHAT_CONTENT);
-                c.present_conversation(conv.chat(), conv.transcript(), placement);
-            }
+            Inner::Chat(c) => c.present_model(model),
             Inner::Placeholder(p) => p.present(model),
         }
     }
