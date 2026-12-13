@@ -60,10 +60,11 @@ struct TaskReviewPaneTests {
 
     @Test("Native fitting reserves header and toolbar once, independent of editor pitch")
     func fitAndRanges() throws {
-        let fit = TaskReviewFit(size: CGSize(width: 264, height: 121), headerRows: 2, columnWidth: 8)
+        #expect(TaskReviewFit.rowPitch == 28)
+        let fit = TaskReviewFit(size: CGSize(width: 272, height: 141), headerRows: 2, columnWidth: 8)
         #expect(fit.columns == 30)
         #expect(fit.rows == 3)
-        #expect(TaskReviewFit(size: CGSize(width: 264, height: 119), headerRows: 2, columnWidth: 8).rows == 2)
+        #expect(TaskReviewFit(size: CGSize(width: 272, height: 139), headerRows: 2, columnWidth: 8).rows == 2)
         let row = TaskReviewBodyRow(node: update().nodes[2], logicalText: "aé中", viewportRow: 0)
         #expect(row.byteRange(columns: 1..<2) == 1..<3)
         #expect(row.byteRange(columns: 2..<4) == 3..<6)
@@ -326,7 +327,7 @@ struct TaskReviewPaneTests {
         var sent: [TaskReviewPaneView.Action] = []
         let view = TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors()) { sent.append($0) }
         let host = NSHostingView(rootView: MountedReview(state: state))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 160),
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 180),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         window.orderFront(nil)
@@ -353,7 +354,7 @@ struct TaskReviewPaneTests {
         let parts = recorder.frames
         let paneFrame = try #require(parts.first { $0.name == "review.pane" }).frame
         let header = try #require(parts.first { $0.name == "review.header" }).frame
-        #expect(paneFrame.height == 160)
+        #expect(paneFrame.height == 180)
         #expect(header.height == TaskReviewFit.rowPitch)
         let selected = try #require(parts.first { $0.name == "review.emptySelection" })
         for (node, key, label) in [(show, "SPC a l", " Show agents"), (create, "SPC a t", " New background agent")] {
@@ -422,7 +423,7 @@ struct TaskReviewPaneTests {
         for (key, label) in [("y", " Keep"), ("n", " Reject"), ("=", " Hide diff")] {
             let keyPart = try #require(recorder.frames.first { $0.name == "review.hintKey" && $0.text == key })
             let labelPart = try #require(recorder.frames.first { $0.name == "review.hintLabel" && $0.text == label })
-            let font = NSFont.systemFont(ofSize: Typography.Step.small.rawValue)
+            let font = NSFont.systemFont(ofSize: Typography.Step.body.rawValue)
             let textWidth = (label.trimmingCharacters(in: .whitespaces) as NSString).size(withAttributes: [.font: font]).width
             #expect(labelPart.frame.width >= textWidth - 1)
             #expect(keyPart.frame.minX >= 0 && labelPart.frame.maxX <= width)

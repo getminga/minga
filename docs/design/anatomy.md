@@ -127,6 +127,8 @@ In Agents, keep the selected row readable when the drawer loses focus. The fill 
 
 Agents counts label Waiting and Stopped because those marks are intentionally identical. The selected goal and the full approval request take precedence over secondary activity and age. Fit whole state words and retry numbers with their units before ellipsizing secondary text; wrap the selected goal or use a word-safe ellipsis with the full goal available from the row's actions or accessible name.
 
+In `*minga-review*`, macOS steps up to a 28 pt row pitch (`TaskReviewFit.rowPitch`), `xl` (`16 pt`) horizontal insets, and a softly filled header without a bottom border rule. Primary labels (the header title, section headings, file paths, change descriptions, and empty-state action labels) use `emphasis` (13 pt), while metadata, `current` badges, header actions, diff lines, and monospaced keys use `body` (12 pt).
+
 ## Output row
 
 One row of Messages or Warnings. It reads in this order: a severity icon, the message, then its source and time dimmed at the right, so the eye finds the message first and the metadata only when it looks for it. The macOS numbers are the Chrome_Type proposal's.
@@ -185,6 +187,7 @@ The conversation pane, transcript, tool steps, approval card, question card, com
 | Composer controls | `ConversationMetrics.composerControlHeight` / `sendButtonSize` | 24 pt borderless attachments and overflow buttons (hover-tinted; subtle capsule when attachments > 0), 24 pt borderless model pill (12 pt text, 10 pt horizontal padding), 6 pt left control gaps, 26 pt circular Send/Continue/Stop buttons (12 pt Send/Continue icon, 10 pt Stop icon, 6 pt gap; disabled Send hidden while Minga works with an empty draft) | inline model label and hints |
 | Model hover card | `ConversationMetrics.cardRadius` | 340 pt min width, 10 pt corners, 13 pt detail rows (Provider, Model, Thinking, Context), 12 pt footer with `SPC a S m` and `SPC a S t` | echo / inspect |
 | Completion popup | `ConversationMetrics.cardRadius` | 10 pt corners, 28 pt row height, 10 pt column gaps, 13 pt candidate names, 12 pt descriptions and tags | floating candidate list |
+| Subagent peek | `xl` (`16 pt`) panel H inset, `ConversationMetrics.pillHeight` | 16 pt horizontal insets, 13 pt (`emphasis`) section headings (`Brief`, `So far`, `Result`), body labels, and child composer text, 12 pt (`body`) breadcrumbs, elapsed times, and sibling-strip hints, 28 pt action, close, and sibling controls | split subagent pane |
 
 ## Conversation queue
 

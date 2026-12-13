@@ -157,13 +157,13 @@ public final class TaskReviewPaneState {
 
 /// Native list pitch and fit, measured once against the allocated pane rather than the editor's cell pitch.
 public struct TaskReviewFit: Equatable, Sendable {
-    public static let rowPitch: CGFloat = 24
+    public static let rowPitch: CGFloat = 28
     public let columns: UInt16
     public let rows: UInt16
 
     public init(size: CGSize, headerRows: Int, columnWidth: CGFloat) {
         let bodyHeight = size.height - CGFloat(headerRows) * Self.rowPitch
         rows = UInt16(clamping: Int(floor(max(0, bodyHeight) / Self.rowPitch)))
-        columns = UInt16(clamping: Int(floor(max(0, size.width - 2 * Spacing.lg) / max(columnWidth, 1))))
+        columns = UInt16(clamping: Int(floor(max(0, size.width - 2 * Spacing.xl) / max(columnWidth, 1))))
     }
 }
