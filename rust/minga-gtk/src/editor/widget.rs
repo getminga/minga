@@ -98,11 +98,7 @@ pub(super) struct State {
 
 impl Default for State {
     fn default() -> State {
-        let roles = style::bundled_themes()
-            .ok()
-            .and_then(|t| t.into_iter().find(|t| t.id == "catppuccin_frappe"))
-            .map(|t| t.roles)
-            .unwrap_or_else(|| style::RoleColors::from_fn(|_| Rgb(0x80, 0x80, 0x80)));
+        let roles = style::RoleColors::default();
         State {
             source: Rc::new(EmptySource),
             theme: EditorTheme::from_roles(&roles),
@@ -1052,8 +1048,17 @@ impl EditorView {
             } else if blink_on {
                 match shape {
                     CursorShape::Block => {}
-                    CursorShape::Beam => snapshot
-                        .append_color(&rgba(theme.caret), &rect(x, y, CARET_BAR, snap(pitch))),
+                    CursorShape::Beam => {
+                        let beam_x = if x > text_x {
+                            (x + 1.0).min((width - CARET_BAR).max(0.0))
+                        } else {
+                            x
+                        };
+                        snapshot.append_color(
+                            &rgba(theme.caret),
+                            &rect(beam_x, y, CARET_BAR, snap(pitch)),
+                        );
+                    }
                     CursorShape::Underline => snapshot.append_color(
                         &rgba(theme.caret),
                         &rect(x, y + snap(pitch) - CARET_BAR, snap(cw), CARET_BAR),

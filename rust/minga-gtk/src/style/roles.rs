@@ -67,6 +67,29 @@ impl RoleColors {
     }
 }
 
+impl Default for RoleColors {
+    /// Catppuccin Frappe role colours before any `gui_theme` arrives, falling back to a dark slate palette.
+    fn default() -> RoleColors {
+        bundled_themes()
+            .ok()
+            .and_then(|t| t.into_iter().find(|t| t.id == "catppuccin_frappe"))
+            .map(|t| t.roles)
+            .unwrap_or_else(|| {
+                RoleColors::from_fn(|role| match role {
+                    ColorRole::Surface => Rgb(0x30, 0x34, 0x46),
+                    ColorRole::SurfaceBar => Rgb(0x29, 0x2C, 0x3C),
+                    ColorRole::SurfaceRaised => Rgb(0x41, 0x45, 0x59),
+                    ColorRole::Text => Rgb(0xC6, 0xD0, 0xF5),
+                    ColorRole::TextMuted => Rgb(0x94, 0x9C, 0xBB),
+                    ColorRole::Border => Rgb(0x83, 0x8B, 0xA7),
+                    ColorRole::Focus | ColorRole::You => Rgb(0x8C, 0xAA, 0xEE),
+                    ColorRole::Minga => Rgb(0xCA, 0x9E, 0xE6),
+                    _ => Rgb(0x80, 0x80, 0x80),
+                })
+            })
+    }
+}
+
 /// A bundled theme and its role colours.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BundledTheme {

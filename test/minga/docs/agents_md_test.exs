@@ -15,16 +15,16 @@ defmodule Minga.Docs.AgentsMdTest do
              |> Enum.map(&Path.relative_to(&1, @root)))
   @code_organization "docs/agents/code-organization.md"
   @elixir_style "docs/agents/elixir-style.md"
-  @repo_prefix ~r/^(lib|test|docs|macos|go|zig|scripts|credo|config|mix|extensions)\//
+  @repo_prefix ~r/^(lib|test|docs|macos|go|rust|zig|scripts|credo|config|mix|extensions)\//
   @module_name ~r/^Minga(?:Editor|Agent)?(?:\.[A-Z][A-Za-z0-9]*)*$/
 
   # Some generated sources are gitignored, so a fresh checkout has no such file until `mix codegen` runs.
   # A guide may still name them: the committed generator declares every path it writes.
   @generated_paths Minga.Mix.ProtocolGenerator.generated_paths()
 
-  # Local build output is gitignored, and only a local build (Xcode on a Mac) creates it.
-  # A fresh or Linux checkout never has it, but a guide may still name it.
-  @local_build_output ["macos/DerivedData"]
+  # Local build output is gitignored, and only a local build (Xcode on a Mac, Cargo for Rust) creates it.
+  # A fresh or Elixir-only checkout never has it, but a guide may still name it.
+  @local_build_output ["macos/DerivedData", "rust/target"]
 
   for guide <- @guides do
     @guide guide

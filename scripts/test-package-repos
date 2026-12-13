@@ -64,7 +64,8 @@ for image in ubuntu:24.04 debian:13; do
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends minga-gtk >/dev/null
       test \"\$(dpkg-query -W -f='\${Version}' minga-gtk)\" = \"\${VERSION/-dev./~dev.}\"
       test -x \"/usr/lib/minga/lib/minga-\$VERSION/priv/minga-renderer-gtk\"
-      grep -Fx 'Terminal=false' /usr/share/applications/minga-gtk.desktop
+      grep -Fx 'Terminal=false' /usr/share/applications/dev.mingacode.Minga.desktop
+      test -f /usr/share/icons/hicolor/scalable/apps/dev.mingacode.Minga.svg
       test \"\$(minga --version)\" = \"minga \$VERSION\"
     fi"
 done

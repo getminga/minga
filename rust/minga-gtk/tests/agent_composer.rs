@@ -205,7 +205,7 @@ fn base_chat() -> Chat {
                 action: b"send".to_vec(),
             },
             ComposerHint {
-                keys: b"Esc".to_vec(),
+                keys: b"esc".to_vec(),
                 action: b"normal".to_vec(),
             },
             ComposerHint {
@@ -227,29 +227,29 @@ fn slash_completion() -> CompletionList {
         selected: 0,
         anchor_line: 0,
         anchor_col: 0,
-        note: "+3 more \u{00b7} Unknown command: /foo".as_bytes().to_vec(),
+        note: b"+3 more commands".to_vec(),
         candidates: vec![
             CompletionCandidate {
-                id: b"/compact".to_vec(),
-                name: b"/compact".to_vec(),
+                id: b"compact".to_vec(),
+                name: b"compact".to_vec(),
                 detail: b"Summarize older conversation turns to free context window budget"
                     .to_vec(),
                 tag: b"session".to_vec(),
                 group: b"Conversation".to_vec(),
-                matches: vec![0, 1, 2, 3],
+                matches: vec![0, 1, 2],
             },
             CompletionCandidate {
-                id: b"/clear".to_vec(),
-                name: b"/clear".to_vec(),
-                detail: b"Reset active conversation and start fresh".to_vec(),
+                id: b"commit".to_vec(),
+                name: b"commit".to_vec(),
+                detail: b"Create a git commit from staged changes".to_vec(),
                 tag: Vec::new(),
                 group: b"Conversation".to_vec(),
-                matches: vec![0, 1],
+                matches: vec![0, 1, 2],
             },
             CompletionCandidate {
-                id: b"/model".to_vec(),
-                name: b"/model".to_vec(),
-                detail: b"Switch provider or model for subsequent turns".to_vec(),
+                id: b"commands".to_vec(),
+                name: b"commands".to_vec(),
+                detail: b"Inspect available slash commands and key bindings".to_vec(),
                 tag: b"SPC a m".to_vec(),
                 group: b"Settings".to_vec(),
                 matches: vec![0, 1, 2],
@@ -269,26 +269,26 @@ fn file_completion() -> CompletionList {
             CompletionCandidate {
                 id: b"rust/minga-gtk/src/surface/agent_composer.rs".to_vec(),
                 name: b"agent_composer.rs".to_vec(),
-                detail: b"rust/minga-gtk/src/surface/agent_composer.rs".to_vec(),
+                detail: b"rust/minga-gtk/src/surface".to_vec(),
                 tag: b"open".to_vec(),
                 group: b"Buffers".to_vec(),
-                matches: vec![0, 6, 7],
+                matches: vec![0, 1, 2, 3, 4],
             },
             CompletionCandidate {
                 id: b"rust/minga-gtk/src/surface/agent_completion.rs".to_vec(),
                 name: b"agent_completion.rs".to_vec(),
-                detail: b"rust/minga-gtk/src/surface/agent_completion.rs".to_vec(),
+                detail: b"rust/minga-gtk/src/surface".to_vec(),
                 tag: b"edited".to_vec(),
                 group: b"Buffers".to_vec(),
-                matches: vec![0, 6, 9, 10],
+                matches: vec![0, 1, 2, 3, 4],
             },
             CompletionCandidate {
-                id: b"docs/design/surfaces.md".to_vec(),
-                name: b"surfaces.md".to_vec(),
-                detail: b"docs/design/surfaces.md".to_vec(),
+                id: b"rust/minga-gtk/src/surface/agent_approval_card.rs".to_vec(),
+                name: b"agent_approval_card.rs".to_vec(),
+                detail: b"rust/minga-gtk/src/surface".to_vec(),
                 tag: b"M".to_vec(),
                 group: b"Project files".to_vec(),
-                matches: vec![0, 4],
+                matches: vec![0, 1, 2, 3, 4],
             },
         ],
     }
@@ -348,8 +348,8 @@ fn child() {
         .orientation(gtk::Orientation::Vertical)
         .valign(gtk::Align::End)
         .halign(gtk::Align::Fill)
-        .margin_start(8)
-        .margin_end(8)
+        .margin_start(16)
+        .margin_end(16)
         .margin_bottom(4)
         .build();
     popup_holder.append(&completion.widget());
@@ -357,9 +357,6 @@ fn child() {
 
     let composer_holder = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .margin_start(8)
-        .margin_end(8)
-        .margin_bottom(8)
         .build();
     composer_holder.append(&composer.widget());
 
@@ -445,17 +442,12 @@ fn child() {
     composer.present_chat(&empty_chat, None, Some(frappe.roles.clone()), false);
     assert!(sent.borrow().is_empty());
 
-    let mode_lbl: gtk::Label = find_descendant(&composer.widget(), |l: &gtk::Label| {
-        l.has_css_class("minga-composer-mode")
-    })
-    .expect("mode label exists");
-    assert_eq!(mode_lbl.text(), "INSERT");
-
     let capsule: gtk::Box = find_descendant(&composer.widget(), |b: &gtk::Box| {
         b.has_css_class("minga-composer-capsule")
     })
     .expect("capsule exists");
     assert!(capsule.has_css_class("minga-composer-insert"));
+    assert!(capsule.has_css_class("minga-composer-focused"));
 
     let placeholder_lbl: gtk::Label = find_descendant(&composer.widget(), |l: &gtk::Label| {
         l.has_css_class("minga-composer-placeholder")
@@ -590,12 +582,26 @@ fn child() {
         request_id: b"req-9".to_vec(),
         sequence: 5,
     });
+    active_chat.composer_hints = vec![
+        ComposerHint {
+            keys: "\u{21a9}".as_bytes().to_vec(),
+            action: b"queue".to_vec(),
+        },
+        ComposerHint {
+            keys: "\u{2303}\u{21a9}".as_bytes().to_vec(),
+            action: b"send now".to_vec(),
+        },
+        ComposerHint {
+            keys: b"esc".to_vec(),
+            action: b"normal".to_vec(),
+        },
+    ];
 
     composer.present_chat(&active_chat, None, Some(frappe.roles.clone()), false);
     settle(&window);
 
-    assert_eq!(mode_lbl.text(), "NORMAL");
     assert!(!capsule.has_css_class("minga-composer-insert"));
+    assert!(capsule.has_css_class("minga-composer-focused"));
     assert!(stop_btn.is_visible());
     assert!(primary_btn.is_sensitive());
 
@@ -603,11 +609,22 @@ fn child() {
         b.has_css_class("minga-model-pill")
     })
     .expect("model pill button exists");
-    let pill_tip = pill_btn.tooltip_text().expect("model pill tooltip exists");
-    assert!(pill_tip.contains("anthropic"));
-    assert!(pill_tip.contains("claude-sonnet-4"));
-    assert!(pill_tip.contains("Medium"));
-    assert!(pill_tip.contains("34.2k / 200.0k"));
+    assert!(pill_btn.tooltip_text().is_none());
+    let hover_popover = composer.model_hover_popover();
+    let hover_child = hover_popover.child().expect("hover card child");
+    let mut hover_labels = Vec::<gtk::Label>::new();
+    collect_descendants(&hover_child, &mut hover_labels);
+    let hover_text: String = hover_labels
+        .iter()
+        .map(|l| l.text().to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(hover_text.contains("anthropic"));
+    assert!(hover_text.contains("claude-sonnet-4"));
+    assert!(hover_text.contains("Medium"));
+    assert!(hover_text.contains("34.2k / 200.0k"));
+    assert!(hover_text.contains("SPC a S m"));
+    assert!(hover_text.contains("SPC a S t"));
 
     // Click attachments, pill, primary (steering queue because a question is open), and stop
     let attach_btn: gtk::Button = find_descendant(&composer.widget(), |b: &gtk::Button| {
@@ -739,10 +756,28 @@ fn child() {
         &multi_frappe_png,
     );
 
-    // 4. Slash completion popup above composer (no layout shift, headings, 24px rows, match attrs, accept click)
+    // 4. Slash completion popup above composer (no layout shift, headings, 28px rows, match attrs, accept click)
     let mut slash_chat = base_chat();
     slash_chat.prompt.prompt = b"/com".to_vec();
     slash_chat.prompt.cursor_col = 4;
+    slash_chat.composer_hints = vec![
+        ComposerHint {
+            keys: "\u{2191}\u{2193}".as_bytes().to_vec(),
+            action: b"choose".to_vec(),
+        },
+        ComposerHint {
+            keys: "\u{21e5}".as_bytes().to_vec(),
+            action: b"select".to_vec(),
+        },
+        ComposerHint {
+            keys: "\u{21a9}".as_bytes().to_vec(),
+            action: b"run".to_vec(),
+        },
+        ComposerHint {
+            keys: b"esc".to_vec(),
+            action: b"close".to_vec(),
+        },
+    ];
     composer.present_chat(&slash_chat, None, Some(frappe.roles.clone()), false);
     let slash_list = slash_completion();
     completion.present_completion(Some(&slash_list), Some(popup_colors(&frappe.roles)));
@@ -777,7 +812,7 @@ fn child() {
     collect_descendants(&completion.widget(), &mut row_buttons);
     assert_eq!(row_buttons.len(), 3);
     for (idx, row) in row_buttons.iter().enumerate() {
-        assert_eq!(row.height(), 24, "completion row pitch must be 24px");
+        assert_eq!(row.height(), 28, "completion row height must be 28px");
         assert_eq!(row.accessible_role(), gtk::AccessibleRole::Button);
         assert_eq!(row.has_css_class("minga-completion-selected"), idx == 0);
     }
@@ -800,14 +835,14 @@ fn child() {
         .expect("detail label");
     assert_eq!(first_detail.ellipsize(), pango::EllipsizeMode::End);
 
-    // Click second row -> SemanticItemActivate { AgentPromptCompletionAccept, 0, "/clear" }
+    // Click second row -> SemanticItemActivate { AgentPromptCompletionAccept, 0, "commit" }
     row_buttons[1].emit_clicked();
     assert_eq!(
         sent.borrow().as_slice(),
         &[Outbound::GuiAction(GuiAction::SemanticItemActivate {
             activation: SemanticActivation::AgentPromptCompletionAccept,
             generation: 0,
-            item_id: b"/clear".to_vec(),
+            item_id: b"commit".to_vec(),
         })]
     );
     sent.borrow_mut().clear();

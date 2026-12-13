@@ -32,7 +32,7 @@ Also: one key has one meaning per scope, vim state and overlay (a focused Diff R
 
 ## Mouse Support (first-class citizen)
 
-Mouse support is not optional or secondary to keyboard input. Minga ships multiple frontends (macOS GUI via Swift/Metal, TUI via Go/Bubble Tea, Linux GUI via GTK4 planned), and all must handle mouse interactions properly. The bar is **Doom Emacs**: if Doom supports a mouse interaction, Minga should too.
+Mouse support is not optional or secondary to keyboard input. Minga ships multiple frontends (macOS GUI via Swift/Metal, Linux GUI via Rust/GTK4, TUI via Go/Bubble Tea), and all must handle mouse interactions properly. The bar is **Doom Emacs**: if Doom supports a mouse interaction, Minga should too.
 
 ### Architecture
 

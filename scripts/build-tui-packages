@@ -29,10 +29,18 @@ CHECKER = Path(__file__).resolve().with_name("check-release-contents")
 LICENSE = CHECKER.parent.parent / "LICENSE"
 # Desktop launcher entry and its icon, shared with the Arch PKGBUILD.
 DESKTOP_ENTRY = CHECKER.parent.parent / "packaging/linux/minga.desktop"
-GTK_DESKTOP_ENTRY = DESKTOP_ENTRY.with_name("minga-gtk.desktop")
+GTK_APP_ID = "dev.mingacode.Minga"
+GTK_DESKTOP_ENTRY = DESKTOP_ENTRY.with_name(f"{GTK_APP_ID}.desktop")
 ICON = CHECKER.parent.parent / "packaging/linux/minga.png"
+GTK_ICON_DIR = DESKTOP_ENTRY.parent / GTK_APP_ID
+GTK_ICON_SIZES = (48, 64, 128, 256, 512)
+GTK_ICONS = (
+    (GTK_ICON_DIR / f"{GTK_APP_ID}.svg", f"usr/share/icons/hicolor/scalable/apps/{GTK_APP_ID}.svg"),
+    *((GTK_ICON_DIR / f"{GTK_APP_ID}-{size}.png", f"usr/share/icons/hicolor/{size}x{size}/apps/{GTK_APP_ID}.png")
+      for size in GTK_ICON_SIZES),
+)
 DESKTOP_PATH = "usr/share/applications/minga.desktop"
-GTK_DESKTOP_PATH = "usr/share/applications/minga-gtk.desktop"
+GTK_DESKTOP_PATH = f"usr/share/applications/{GTK_APP_ID}.desktop"
 GTK_RENDERER_PATH = "usr/lib/minga/lib/minga-{release_version}/priv/minga-renderer-gtk"
 ICON_PATH = "usr/share/icons/hicolor/512x512/apps/minga.png"
 SUMMARY = "Minga modal editor (terminal interface)"
@@ -119,6 +127,7 @@ cp -a "%{{minga_stage}}/." "%{{buildroot}}/"
 %defattr(-,root,root,-)
 /{renderer_path}
 /{desktop_path}
+{icon_files}
 %license /usr/share/licenses/minga-gtk/LICENSE
 """
 
@@ -259,6 +268,10 @@ def stage_gtk_tree(tree, renderer, renderer_path):
     desktop = tree / GTK_DESKTOP_PATH
     desktop.parent.mkdir(parents=True)
     copyfile(GTK_DESKTOP_ENTRY, desktop)
+    for source, path in GTK_ICONS:
+        destination = tree / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        copyfile(source, destination)
     return binary
 
 
@@ -274,8 +287,8 @@ def build_gtk_deb(renderer, release_version, version, arch, epoch, destination):
         copyright_file.parent.mkdir(parents=True)
         copyfile(LICENSE, copyright_file)
 
-        # Resolve direct cgo dependencies against the same native Ubuntu runtime
-        # used to link the renderer. Do not add them to the terminal package.
+        # Resolve direct shared library dependencies against the same native Ubuntu
+        # runtime used to link the renderer. Do not add them to the terminal package.
         debian = root / "debian"
         debian.mkdir()
         (debian / "control").write_text("Source: minga-gtk\n\nPackage: minga-gtk\nArchitecture: any\n")
@@ -305,8 +318,10 @@ def build_gtk_rpm(renderer, release_version, version, arch, epoch, destination):
         license_file.parent.mkdir(parents=True)
         copyfile(LICENSE, license_file)
         set_times(tree, epoch)
+        icon_files = "\n".join(f"/{path}" for _, path in GTK_ICONS)
         spec = GTK_SPEC.format(version=version, release=RPM_RELEASE, summary=GTK_SUMMARY,
-                               homepage=HOMEPAGE, renderer_path=renderer_path, desktop_path=GTK_DESKTOP_PATH)
+                               homepage=HOMEPAGE, renderer_path=renderer_path, desktop_path=GTK_DESKTOP_PATH,
+                               icon_files=icon_files)
         pack_rpm(tree, spec, arch, epoch, destination)
 
 

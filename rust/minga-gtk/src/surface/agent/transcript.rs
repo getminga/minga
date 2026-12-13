@@ -8,7 +8,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gtk::prelude::*;
-use gtk::{cairo, glib};
+use gtk::subclass::prelude::*;
+use gtk::{cairo, gdk, glib, graphene, gsk};
 use gtk4 as gtk;
 use minga_model::conversation::HeldTranscript;
 use minga_model::design_tokens::SpineState;
@@ -293,6 +294,106 @@ impl ItemSnapshot {
     }
 }
 
+mod turn_box_imp {
+    use super::*;
+
+    pub struct TurnBox {
+        pub(super) radius: Cell<f32>,
+        pub(super) fill_alpha: Cell<f32>,
+        pub(super) edge_width: Cell<f32>,
+    }
+
+    impl Default for TurnBox {
+        fn default() -> Self {
+            Self {
+                radius: Cell::new(10.0),
+                fill_alpha: Cell::new(0.035),
+                edge_width: Cell::new(3.0),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for TurnBox {
+        const NAME: &'static str = "MingaAgentTurnBox";
+        type Type = super::TurnBox;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("minga-turn-box");
+        }
+    }
+
+    impl ObjectImpl for TurnBox {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().set_layout_manager(Some(gtk::BinLayout::new()));
+            self.obj().set_hexpand(true);
+        }
+
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for TurnBox {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let obj = self.obj();
+            let w = obj.width() as f32;
+            let h = obj.height() as f32;
+            if w > 0.0 && h > 0.0 {
+                let r = self.radius.get().min(w / 2.0).min(h / 2.0);
+                let bounds = graphene::Rect::new(0.0, 0.0, w, h);
+                let rounded = gsk::RoundedRect::from_rect(bounds, r);
+                let accent = obj.color();
+                let is_backdrop = obj.state_flags().contains(gtk::StateFlags::BACKDROP);
+                let alpha = if is_backdrop {
+                    self.fill_alpha.get() * 0.5
+                } else {
+                    self.fill_alpha.get()
+                };
+                let fill = gdk::RGBA::new(accent.red(), accent.green(), accent.blue(), alpha);
+
+                snapshot.push_rounded_clip(&rounded);
+                snapshot.append_color(&fill, &bounds);
+                snapshot.append_color(
+                    &accent,
+                    &graphene::Rect::new(0.0, 0.0, self.edge_width.get(), h),
+                );
+                snapshot.pop();
+            }
+            self.parent_snapshot(snapshot);
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct TurnBox(ObjectSubclass<turn_box_imp::TurnBox>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl TurnBox {
+    pub fn new(radius: f32, fill_alpha: f32, edge_width: f32, css_class: &str) -> TurnBox {
+        let obj: TurnBox = glib::Object::new();
+        let imp = obj.imp();
+        imp.radius.set(radius);
+        imp.fill_alpha.set(fill_alpha);
+        imp.edge_width.set(edge_width);
+        obj.add_css_class(css_class);
+        obj
+    }
+
+    pub fn set_child(&self, child: &impl IsA<gtk::Widget>) {
+        while let Some(prev) = self.first_child() {
+            prev.unparent();
+        }
+        child.set_parent(self);
+    }
+}
+
 struct RenderedItem {
     snapshot: ItemSnapshot,
     widget: gtk::Widget,
@@ -301,6 +402,7 @@ struct RenderedItem {
 struct RenderedTurn {
     speaker: Speaker,
     top_gap: i32,
+    wrapper: TurnBox,
     container: gtk::Box,
     header_widget: gtk::Widget,
     items: Vec<RenderedItem>,
@@ -388,6 +490,7 @@ impl TranscriptView {
             .child(&pill_content)
             .halign(gtk::Align::Center)
             .valign(gtk::Align::End)
+            .margin_bottom(metrics::spacing::LG as i32)
             .focus_on_click(false)
             .can_focus(false)
             .can_target(false)
@@ -540,6 +643,7 @@ impl TranscriptView {
     }
 
     pub fn resume_follow(self: &Rc<Self>) {
+        self.follow.borrow_mut().last_geometry = None;
         self.set_following(true);
         self.schedule_scroll_to_bottom();
     }
@@ -822,7 +926,7 @@ impl TranscriptView {
         // Drop turns past `new_snapshots.len()`.
         while rendered.len() > new_snapshots.len() {
             if let Some(removed) = rendered.pop() {
-                self.list_box.remove(&removed.container);
+                self.list_box.remove(&removed.wrapper);
             }
         }
 
@@ -840,11 +944,11 @@ impl TranscriptView {
                 // Remove old turn from `turn_idx` onwards if speaker/gap changed.
                 while rendered.len() > turn_idx {
                     if let Some(removed) = rendered.pop() {
-                        self.list_box.remove(&removed.container);
+                        self.list_box.remove(&removed.wrapper);
                     }
                 }
                 let turn = self.build_turn_widget(speaker, top_gap, new_items);
-                self.list_box.append(&turn.container);
+                self.list_box.append(&turn.wrapper);
                 rendered.push(turn);
             }
         }
@@ -899,17 +1003,22 @@ impl TranscriptView {
         top_gap: i32,
         items: Vec<ItemSnapshot>,
     ) -> RenderedTurn {
-        let turn_class = match speaker {
-            Speaker::You => "minga-agent-turn-you",
-            Speaker::Minga => "minga-agent-turn-minga",
+        let (turn_class, fill_alpha) = match speaker {
+            Speaker::You => ("minga-agent-turn-you", 0.08_f32),
+            Speaker::Minga => ("minga-agent-turn-minga", 0.035_f32),
         };
+        let card_radius = (metrics::spacing::MD + metrics::spacing::HAIRLINE) as f32;
+        let edge_width = (metrics::spacing::PIXEL * 3) as f32;
+        let wrapper = TurnBox::new(card_radius, fill_alpha, edge_width, turn_class);
+        wrapper.set_margin_top(top_gap);
+
         let container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(metrics::spacing::XS as i32)
+            .spacing((metrics::spacing::XS + metrics::spacing::PIXEL) as i32)
             .hexpand(true)
-            .margin_top(top_gap)
-            .css_classes([turn_class])
+            .css_classes(["minga-agent-turn-content"])
             .build();
+        wrapper.set_child(&container);
 
         let speaker_lbl = gtk::Label::builder()
             .label(match speaker {
@@ -942,6 +1051,7 @@ impl TranscriptView {
         RenderedTurn {
             speaker,
             top_gap,
+            wrapper,
             container,
             header_widget,
             items: rendered_items,
@@ -1010,6 +1120,7 @@ impl TranscriptView {
                 let lbl = gtk::Label::builder()
                     .label(s.as_ref())
                     .xalign(0.0)
+                    .hexpand(true)
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .selectable(true)
@@ -1024,6 +1135,7 @@ impl TranscriptView {
                 let lbl = gtk::Label::builder()
                     .label(s.as_ref())
                     .xalign(0.0)
+                    .hexpand(true)
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .selectable(true)
@@ -1032,8 +1144,7 @@ impl TranscriptView {
                 lbl.upcast()
             }
             MessageBody::StyledAssistant { lines } => {
-                markdown::render_styled_lines(lines, metrics::TypeStep::Emphasis, false, true)
-                    .upcast()
+                markdown::render_styled_lines(lines, metrics::TypeStep::Title, false, true).upcast()
             }
             MessageBody::AssistantMarkdown { blocks } => {
                 markdown::render_markdown_blocks(blocks).upcast()
@@ -1073,7 +1184,7 @@ impl TranscriptView {
         self.expanded_groups.borrow_mut().clear();
         let mut rendered = self.rendered_turns.borrow_mut();
         for turn in rendered.drain(..) {
-            self.list_box.remove(&turn.container);
+            self.list_box.remove(&turn.wrapper);
         }
         self.earlier_btn.set_visible(false);
         let mut state = self.follow.borrow_mut();
@@ -1096,13 +1207,23 @@ impl TranscriptView {
     }
 }
 
-fn build_sent_now_box(text: &str) -> gtk::Box {
+fn build_sent_now_box(text: &str) -> TurnBox {
+    let wrapper = TurnBox::new(
+        metrics::radius::MD as f32,
+        0.08,
+        (metrics::spacing::PIXEL * 3) as f32,
+        "minga-agent-sent-now",
+    );
+    wrapper.set_margin_top(metrics::spacing::XS as i32);
+    wrapper.set_margin_bottom(metrics::spacing::XS as i32);
+
     let box_root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::XS as i32)
         .hexpand(true)
-        .css_classes(["minga-agent-sent-now"])
+        .css_classes(["minga-agent-sent-now-content"])
         .build();
+    wrapper.set_child(&box_root);
 
     let header = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -1110,7 +1231,7 @@ fn build_sent_now_box(text: &str) -> gtk::Box {
         .build();
     let you_lbl = gtk::Label::builder()
         .label("You")
-        .css_classes(["minga-agent-speaker-you"])
+        .css_classes(["minga-agent-sent-now-you"])
         .build();
     let spacer = gtk::Box::builder().hexpand(true).build();
     let badge_lbl = gtk::Label::builder()
@@ -1125,6 +1246,7 @@ fn build_sent_now_box(text: &str) -> gtk::Box {
     let body = gtk::Label::builder()
         .label(text)
         .xalign(0.0)
+        .hexpand(true)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .selectable(true)
@@ -1132,10 +1254,69 @@ fn build_sent_now_box(text: &str) -> gtk::Box {
         .build();
     box_root.append(&body);
 
-    box_root.update_property(&[gtk::accessible::Property::Label(&format!(
+    wrapper.update_property(&[gtk::accessible::Property::Label(&format!(
         "You, sent now: {text}"
     ))]);
-    box_root
+    wrapper
+}
+
+fn build_brain_icon() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(MARK_SIZE_PX)
+        .content_height(MARK_SIZE_PX)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    area.set_draw_func(|widget, cr, width, height| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
+        cr.set_line_width(1.4);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        // Minimal two-hemisphere brain silhouette inside 12x12 mark box.
+        cr.arc(
+            5.5,
+            6.2,
+            3.0,
+            std::f64::consts::FRAC_PI_2,
+            1.5 * std::f64::consts::PI,
+        );
+        cr.arc(
+            6.0,
+            10.0,
+            2.2,
+            std::f64::consts::PI * 0.85,
+            std::f64::consts::FRAC_PI_2,
+        );
+        let _ = cr.stroke();
+        cr.arc_negative(
+            10.5,
+            6.2,
+            3.0,
+            std::f64::consts::FRAC_PI_2,
+            1.5 * std::f64::consts::PI,
+        );
+        cr.arc_negative(
+            10.0,
+            10.0,
+            2.2,
+            std::f64::consts::PI * 0.15,
+            std::f64::consts::FRAC_PI_2,
+        );
+        let _ = cr.stroke();
+        cr.move_to(8.0, 3.2);
+        cr.line_to(8.0, 12.2);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    });
+    area
 }
 
 fn build_thinking_block(
@@ -1154,29 +1335,41 @@ fn build_thinking_block(
 
     let row_content = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(metrics::spacing::XS as i32)
+        .spacing((metrics::spacing::MD + metrics::spacing::HAIRLINE) as i32)
+        .hexpand(true)
         .build();
 
     if live {
         row_content.append(&build_state_mark(SpineState::Working, MARK_SIZE_PX));
     } else {
-        row_content.append(&build_chevron(collapsed));
+        row_content.append(&build_brain_icon());
     }
 
     let title_lbl = gtk::Label::builder()
         .label(if live { "Thinking\u{2026}" } else { "Thought" })
+        .xalign(0.0)
         .valign(gtk::Align::Center)
+        .hexpand(true)
         .build();
     row_content.append(&title_lbl);
+
+    if !live {
+        row_content.append(&build_chevron(collapsed));
+    }
 
     let can_toggle = !live && actions_enabled && message_id != 0;
     let btn = gtk::Button::builder()
         .child(&row_content)
-        .halign(gtk::Align::Start)
+        .halign(gtk::Align::Fill)
+        .hexpand(true)
         .focus_on_click(false)
         .can_focus(false)
         .sensitive(can_toggle)
-        .css_classes(["minga-agent-thinking-btn"])
+        .css_classes(if live {
+            vec!["minga-agent-thinking-btn", "minga-agent-thinking-live"]
+        } else {
+            vec!["minga-agent-thinking-btn"]
+        })
         .build();
     if can_toggle {
         btn.set_cursor_from_name(Some("pointer"));
@@ -1208,7 +1401,11 @@ fn build_thinking_block(
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .selectable(true)
-                .css_classes(["minga-agent-thinking-body"])
+                .css_classes(if live {
+                    vec!["minga-agent-thinking-body", "minga-agent-thinking-live"]
+                } else {
+                    vec!["minga-agent-thinking-body"]
+                })
                 .build();
             vbox.append(&body_lbl);
         }
@@ -1307,15 +1504,9 @@ fn build_system_icon(is_error: bool) -> gtk::DrawingArea {
         cr.set_line_cap(cairo::LineCap::Round);
         cr.set_line_join(cairo::LineJoin::Round);
         if is_error {
-            cr.move_to(8.0, 2.5);
-            cr.line_to(14.0, 13.5);
-            cr.line_to(2.0, 13.5);
-            cr.close_path();
-            let _ = cr.stroke();
-            cr.move_to(8.0, 6.5);
-            cr.line_to(8.0, 9.5);
-            let _ = cr.stroke();
-            cr.arc(8.0, 11.4, 0.7, 0.0, std::f64::consts::TAU);
+            cr.translate(8.0, 8.0);
+            cr.rotate(std::f64::consts::FRAC_PI_4);
+            cr.rectangle(-4.5, -4.5, 9.0, 9.0);
             let _ = cr.fill();
         } else {
             cr.arc(8.0, 8.0, 6.0, 0.0, std::f64::consts::TAU);

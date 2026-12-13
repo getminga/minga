@@ -195,7 +195,7 @@ Before release approval, also install and remove the ARM64 `.deb` and `.rpm` on 
 
 ### Prepare the Linux GTK4 companion
 
-The `minga-gtk` companion opens Minga in a native desktop window without changing the core package or its terminal command. Build the renderer from the same source as the core on Ubuntu 24.04, natively on each target architecture. Install `libgtk-4-dev`, `libgirepository1.0-dev`, `pkg-config`, `dpkg-dev`, and `rpm` first. For amd64:
+The `minga-gtk` companion opens Minga in a native desktop window without changing the core package or its terminal command. Build the renderer from the same source as the core on Ubuntu 24.04, natively on each target architecture. Install `libgtk-4-dev`, `pkg-config`, `dpkg-dev`, `rpm`, and the pinned Rust toolchain (`rust/rust-toolchain.toml`) first. For amd64:
 
 ```bash
 make native.gtk

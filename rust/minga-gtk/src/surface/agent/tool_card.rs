@@ -23,6 +23,10 @@ use crate::surface::IntentSink;
 
 const MAX_PREVIEW_LINES: usize = 8;
 const MAX_RESULT_HEIGHT_PX: i32 = 200;
+/// `ConversationMetrics.stepMarkGap` (10 px).
+const STEP_MARK_GAP: i32 = (metrics::spacing::MD + metrics::spacing::HAIRLINE) as i32;
+/// `ConversationMetrics.toolStepMinHeight` (26 px).
+const TOOL_STEP_MIN_HEIGHT_PX: i32 = 26;
 
 /// Category for grouping consecutive finished read/search/list calls (`MingaEditor.Agent.ToolGroup`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,7 +272,8 @@ pub fn render_tool_card(
 
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(metrics::spacing::XS as i32)
+        .spacing(metrics::spacing::SM as i32)
+        .height_request(TOOL_STEP_MIN_HEIGHT_PX)
         .hexpand(true)
         .build();
 
@@ -325,7 +330,7 @@ pub fn render_tool_card(
                 .child(&build_chevron(parts.header.collapsed))
                 .focus_on_click(false)
                 .can_focus(false)
-                .css_classes(["minga-agent-tool-icon-btn"])
+                .css_classes(["minga-agent-tool-chevron-btn"])
                 .build();
             chevron_btn.set_cursor_from_name(Some("pointer"));
             chevron_btn.update_property(&[gtk::accessible::Property::Label(
@@ -387,7 +392,7 @@ pub fn render_tool_card(
         let recovery_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::SM as i32)
-            .margin_start(MARK_SIZE_PX + metrics::spacing::SM as i32)
+            .margin_start(MARK_SIZE_PX + STEP_MARK_GAP)
             .build();
         let label_str = checked_text(action_label);
         let btn = gtk::Button::builder()
@@ -459,6 +464,7 @@ pub fn render_tool_group(
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(metrics::spacing::SM as i32)
+        .height_request(TOOL_STEP_MIN_HEIGHT_PX)
         .hexpand(true)
         .build();
 
@@ -648,10 +654,14 @@ fn build_step_lead(
 ) -> gtk::Box {
     let lead = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(metrics::spacing::SM as i32)
+        .spacing(STEP_MARK_GAP)
         .build();
     lead.append(&build_state_mark(state, MARK_SIZE_PX));
 
+    let text_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::SM as i32)
+        .build();
     let mut classes = vec!["minga-agent-tool-sentence"];
     if is_failed {
         classes.push("minga-agent-tool-failed");
@@ -669,11 +679,12 @@ fn build_step_lead(
         })
         .css_classes(classes)
         .build();
-    lead.append(&lbl);
+    text_box.append(&lbl);
 
     if show_chevron {
-        lead.append(&build_chevron(collapsed));
+        text_box.append(&build_chevron(collapsed));
     }
+    lead.append(&text_box);
     lead
 }
 
@@ -752,7 +763,7 @@ fn build_expanded_detail(parts: &ToolParts<'_>) -> gtk::Box {
     if let Some(lines) = parts.result_lines
         && !lines.is_empty()
     {
-        let lines_box = markdown::render_styled_lines(lines, TypeStep::Small, true, false);
+        let lines_box = markdown::render_styled_lines(lines, TypeStep::Body, true, false);
         detail.append(&scroll_result_box(&lines_box));
     } else if let Some(bytes) = parts.result
         && !bytes.is_empty()

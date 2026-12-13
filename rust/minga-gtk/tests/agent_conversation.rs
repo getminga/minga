@@ -22,14 +22,16 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 use gtk4 as gtk;
+use minga_gtk::editor::EditorTheme;
 use minga_gtk::shell::chrome::Chrome;
 use minga_gtk::shell::intents::IntentSink;
-use minga_gtk::style::{self, Stylesheet, bundled_themes};
+use minga_gtk::style::{self, RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::agent::transcript::ScrollGeometry;
 use minga_gtk::surface::agent::{AgentSurface, SURFACE_ID_AGENT_CHAT_CONTENT};
 use minga_gtk::surface::{Presented, Surface, SurfaceKind};
+use minga_model::design_tokens::ColorRole;
 use minga_model::{Frame, FrameEnd, Model};
-use minga_reference::build::theme as ref_theme;
+use minga_reference::build::theme_slots;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::AgentApprovalDecision;
@@ -45,6 +47,7 @@ use minga_wire::hand::agent_conversation::{
 use minga_wire::hand::gui_agent_chat::{
     AgentChatSection, ChatLifecycle, GuiAgentChat, LifecycleKind, LifecycleRemedy, StopTarget,
 };
+use minga_wire::hand::gui_theme::GuiTheme;
 use minga_wire::outbound::{ApprovalDecision, GuiAction, Outbound, StartRemedy};
 
 const CHILD: &str = "MINGA_AGENT_CONV_CHILD";
@@ -87,12 +90,13 @@ fn settle(widget: &impl IsA<gtk::Widget>) {
         assert!(Instant::now() < deadline, "timed out waiting for map");
         context.iteration(true);
     }
+    while context.iteration(false) {}
     let clock = widget.frame_clock().expect("mapped widget has frame clock");
     let paints = Rc::new(std::cell::Cell::new(0u32));
     let counter = Rc::clone(&paints);
     let handler = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
     clock.request_phase(gdk::FrameClockPhase::PAINT);
-    while paints.get() < 2 {
+    while paints.get() < 3 {
         assert!(Instant::now() < deadline, "timed out waiting for paint");
         context.iteration(true);
         clock.request_phase(gdk::FrameClockPhase::PAINT);
@@ -208,8 +212,44 @@ fn tool_call(
     }
 }
 
-fn publish_frame(model: &mut Model, chrome: &mut Chrome, seq: u32, commands: Vec<Command>) {
-    let mut all = vec![ref_theme(1)];
+fn theme_cmd(roles: &RoleColors) -> Command {
+    let mut by_slot: std::collections::HashMap<u8, (u8, u8, u8)> = ColorRole::ALL
+        .iter()
+        .map(|r| {
+            let c = roles.get(*r);
+            (r.slot(), (c.0, c.1, c.2))
+        })
+        .collect();
+    let surface = roles.get(ColorRole::Surface);
+    let text = roles.get(ColorRole::Text);
+    let focus = roles.get(ColorRole::Focus);
+    let muted = roles.get(ColorRole::TextMuted);
+    by_slot.insert(0x01, (surface.0, surface.1, surface.2));
+    by_slot.insert(0x02, (text.0, text.1, text.2));
+    by_slot.insert(0x50, (muted.0, muted.1, muted.2));
+    by_slot.insert(0x5B, (focus.0, focus.1, focus.2));
+    let slots = theme_slots(1)
+        .into_iter()
+        .map(|mut s| {
+            if let Some(&(r, g, b)) = by_slot.get(&s.slot_id) {
+                s.r = r;
+                s.g = g;
+                s.b = b;
+            }
+            s
+        })
+        .collect();
+    Command::GuiTheme(GuiTheme { slots })
+}
+
+fn publish_frame(
+    model: &mut Model,
+    chrome: &mut Chrome,
+    seq: u32,
+    roles: &RoleColors,
+    commands: Vec<Command>,
+) {
+    let mut all = vec![theme_cmd(roles)];
     all.extend(commands);
     let rf = ReferenceFrame::committed(1, seq, 0, all);
     let minga_reference::FrameEnd::Commit(commit) = rf.end() else {
@@ -295,7 +335,7 @@ fn conversation_exchange_messages() -> Vec<TranscriptMessage> {
                         flags: 1,
                         content: MarkdownContent::Blockquote {
                             lines: vec![line(vec![run(
-                                "│ Capped at 30_000 ms",
+                                "Capped at 30_000 ms",
                                 0x949CBB,
                                 0x02,
                                 None,
@@ -547,7 +587,7 @@ fn child() {
             rect: Rect {
                 row: 1,
                 col: 45,
-                width: 65,
+                width: 75,
                 height: 34,
             },
             z: 2,
@@ -558,6 +598,7 @@ fn child() {
         &mut model,
         &mut chrome,
         1,
+        &frappe.roles,
         vec![
             Command::GuiSurfaceLayout(split_layout),
             Command::GuiAgentChat(GuiAgentChat {
@@ -693,6 +734,7 @@ fn child() {
         &mut model,
         &mut chrome,
         2,
+        &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![
                 AgentChatSection::Header(GuiAgentChatHeader {
@@ -723,6 +765,7 @@ fn child() {
         &mut model,
         &mut chrome,
         3,
+        &frappe.roles,
         vec![
             Command::GuiSurfaceLayout(GuiSurfaceLayout {
                 placements: Some(vec![]),
@@ -842,6 +885,7 @@ fn child() {
         &mut model,
         &mut chrome,
         4,
+        &frappe.roles,
         vec![Command::GuiAgentTranscript(Transcript {
             epoch: 2,
             truncated: false,
@@ -900,6 +944,7 @@ fn child() {
 
     // Theme captures: catppuccin_latte and astrodark.
     sheet.set_roles(&latte.roles);
+    agent_surface.set_theme(latte.roles.clone(), EditorTheme::from_roles(&latte.roles));
     let streaming_latte_png = render_png(&window, container.upcast_ref(), 900, 720);
     assert_ne!(streaming_frappe_png, streaming_latte_png);
     maybe_save(
@@ -909,6 +954,10 @@ fn child() {
     );
 
     sheet.set_roles(&astrodark.roles);
+    agent_surface.set_theme(
+        astrodark.roles.clone(),
+        EditorTheme::from_roles(&astrodark.roles),
+    );
     let streaming_astro_png = render_png(&window, container.upcast_ref(), 900, 720);
     assert_ne!(streaming_frappe_png, streaming_astro_png);
     maybe_save(
@@ -919,6 +968,7 @@ fn child() {
 
     // Backdrop capture on frappe.
     sheet.set_roles(&frappe.roles);
+    agent_surface.set_theme(frappe.roles.clone(), EditorTheme::from_roles(&frappe.roles));
     let focused_png = render_png(&window, container.upcast_ref(), 900, 720);
     container.set_state_flags(gtk::StateFlags::BACKDROP, false);
     let backdrop_png = render_png(&window, container.upcast_ref(), 900, 720);
@@ -1025,6 +1075,7 @@ fn child() {
     );
     settings.set_gtk_enable_animations(false);
     pill_btn.emit_clicked();
+    settle(&window);
     sent.borrow_mut().clear();
 
     // ── 4. Lifecycle error state + clickable remedy ───────────────────────────────────────
@@ -1032,6 +1083,7 @@ fn child() {
         &mut model,
         &mut chrome,
         5,
+        &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![
                 AgentChatSection::Header(GuiAgentChatHeader {
@@ -1082,6 +1134,7 @@ fn child() {
         &mut model,
         &mut chrome,
         6,
+        &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
                 visible: 0,
