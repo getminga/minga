@@ -7,10 +7,11 @@ use minga_reference::frame::Frame as ReferenceFrame;
 use minga_reference::generate::full_window;
 use minga_reference::state::StoreMode;
 use minga_wire::Command;
-use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::generated::enums::{FrameRejectionReason, TaskReviewFieldRole, TaskReviewNodeKind};
 use minga_wire::generated::messages::{
     GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow,
-    GuiSurfaceLayout, GutterEntry, Rect, SurfacePlacement,
+    GuiSurfaceLayout, GuiTaskReview, GutterEntry, Rect, SurfacePlacement, TaskReviewField,
+    TaskReviewFold, TaskReviewNode,
 };
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
@@ -616,4 +617,136 @@ fn surface_layout_is_retained_across_deltas_and_cleared_on_keyframe() {
     .unwrap();
     assert_eq!(chrome.surface_layout(), None);
     assert_eq!(chrome.surface_rect(4), None);
+}
+
+#[test]
+fn task_review_retains_nodes_across_metadata_deltas_and_clears_on_zero_or_keyframe() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let node = TaskReviewNode {
+        id: b"change:1".to_vec(),
+        parent_id: b"file:a".to_vec(),
+        kind: TaskReviewNodeKind::Change,
+        line: 2,
+        flags: 0,
+        fields: vec![TaskReviewField {
+            role: TaskReviewFieldRole::Current,
+            state: 0,
+            action: 1,
+            first_byte: 0,
+            last_byte: 4,
+            text: b"@@ 1".to_vec(),
+        }],
+    };
+    let initial = GuiTaskReview {
+        window_id: 7,
+        generation: 1,
+        offer: 101,
+        selected_line: 2,
+        closed_groups: Vec::new(),
+        replace_nodes: 1,
+        nodes: vec![node.clone()],
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(1, vec![resident_window(1), Command::GuiTaskReview(initial)]),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::TaskReview));
+    assert_eq!(chrome.task_review().map(|r| r.offer), Some(101));
+    assert_eq!(chrome.task_review().map(|r| r.nodes.len()), Some(1));
+
+    // A metadata delta (`replace_nodes == 0`, `nodes == []`) retains prior nodes and updates offer/folds.
+    let metadata_delta = GuiTaskReview {
+        window_id: 7,
+        generation: 1,
+        offer: 202,
+        selected_line: u32::MAX,
+        closed_groups: vec![TaskReviewFold { line: 0 }],
+        replace_nodes: 0,
+        nodes: Vec::new(),
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(2, vec![Command::GuiTaskReview(metadata_delta)]),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::TaskReview));
+    let retained = chrome.task_review().unwrap();
+    assert_eq!(retained.offer, 202);
+    assert_eq!(retained.selected_line, u32::MAX);
+    assert_eq!(retained.closed_groups, vec![TaskReviewFold { line: 0 }]);
+    assert_eq!(retained.nodes, vec![node]);
+
+    // A metadata delta with a mismatched generation is rejected without changing chrome.
+    let wrong_gen = GuiTaskReview {
+        window_id: 7,
+        generation: 99,
+        offer: 303,
+        selected_line: 2,
+        closed_groups: Vec::new(),
+        replace_nodes: 0,
+        nodes: Vec::new(),
+    };
+    let refused = publish(
+        &mut model,
+        &mut chrome,
+        &delta(3, vec![Command::GuiTaskReview(wrong_gen)]),
+    );
+    assert_eq!(refused, Err(FrameRejectionReason::MissingWindowReference));
+    assert_eq!(chrome.task_review().map(|r| r.offer), Some(202));
+
+    // Closing (`generation == 0`) clears task_review and marks the surface closed.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            3,
+            vec![Command::GuiTaskReview(GuiTaskReview {
+                window_id: 0,
+                generation: 0,
+                offer: 0,
+                selected_line: u32::MAX,
+                closed_groups: Vec::new(),
+                replace_nodes: 1,
+                nodes: Vec::new(),
+            })],
+        ),
+    )
+    .unwrap();
+    assert!(!chrome.is_open(SurfaceKind::TaskReview));
+    assert_eq!(chrome.task_review(), None);
+
+    // Keyframe clears any previously open task_review.
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            4,
+            vec![
+                resident_window(1),
+                Command::GuiTaskReview(GuiTaskReview {
+                    window_id: 7,
+                    generation: 2,
+                    offer: 0,
+                    selected_line: u32::MAX,
+                    closed_groups: Vec::new(),
+                    replace_nodes: 1,
+                    nodes: Vec::new(),
+                }),
+            ],
+        ),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::TaskReview));
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(5, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert!(!chrome.is_open(SurfaceKind::TaskReview));
+    assert_eq!(chrome.task_review(), None);
 }

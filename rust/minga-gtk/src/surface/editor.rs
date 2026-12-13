@@ -45,6 +45,8 @@ struct State {
     caret_callbacks: Vec<Rc<CaretCallback>>,
     /// The window the gutter or focus owner names as active.
     active: Option<u16>,
+    /// The window id currently rendered natively by `TaskReviewSurface`.
+    suppressed_review_window: Option<u16>,
 }
 
 /// The editor panes.
@@ -86,6 +88,7 @@ impl EditorSurface {
                 grid_callbacks: Vec::new(),
                 caret_callbacks: Vec::new(),
                 active: None,
+                suppressed_review_window: None,
             })),
         });
         let weak = Rc::downgrade(&surface);
@@ -319,7 +322,11 @@ impl EditorSurface {
     fn place_panes(&self) {
         let metrics = self.metrics();
         let state = self.state.borrow();
-        for pane in state.panes.values() {
+        for (&window_id, pane) in &state.panes {
+            if state.suppressed_review_window == Some(window_id) {
+                pane.view.set_visible(false);
+                continue;
+            }
             let Some(geometry) = pane
                 .source
                 .as_ref()
@@ -370,8 +377,13 @@ impl Surface for Rc<EditorSurface> {
         let chrome = model.chrome;
         let mut leases = Vec::new();
         let active_changed;
+        let review_focused;
         {
             let mut state = self.state.borrow_mut();
+            state.suppressed_review_window = chrome
+                .task_review()
+                .filter(|r| r.generation != 0)
+                .map(|r| r.window_id);
             if let Some(enabled) = chrome.cursor_animation()
                 && state.cursor_animation != Some(enabled)
             {
@@ -427,6 +439,8 @@ impl Surface for Rc<EditorSurface> {
             }
             active_changed = state.active != active_window(model);
             state.active = active_window(model);
+            review_focused = state.suppressed_review_window.is_some()
+                && state.suppressed_review_window == state.active;
         }
         for (window_id, presentation_id, state) in leases {
             self.sink.presentation(window_id, presentation_id, state);
@@ -434,6 +448,7 @@ impl Surface for Rc<EditorSurface> {
         self.place_panes();
         // The active pane takes the keyboard focus, so Orca reads it, unless another surface or non-editor widget owns focus.
         if chrome.focus().is_none_or(|f| f.surface == 0)
+            && !review_focused
             && let Some(view) = self.active_view()
             && let Some(root) = view.root()
             && root.focus().is_none_or(|f| f.is::<EditorView>())

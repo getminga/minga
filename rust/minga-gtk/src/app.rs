@@ -26,7 +26,7 @@ use minga_gtk::surface::agent_question_card::SingleKeyGuard;
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, agent, drawers, file_tree, minibuffer, modeline, panels, picker,
-    popups, which_key,
+    popups, task_review, which_key,
 };
 use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
@@ -128,6 +128,7 @@ struct Shell {
     sink: IntentSink,
     editor: Rc<EditorSurface>,
     agent_chat: Option<agent::AgentSurface>,
+    task_review: Rc<task_review::TaskReviewSurface>,
     surfaces: Vec<Box<dyn Surface>>,
     stylesheet: Option<Stylesheet>,
     default_roles: RoleColors,
@@ -197,6 +198,9 @@ impl Shell {
             }
             surfaces.push(Box::new(surface));
         }
+        let task_review = Rc::new(task_review::TaskReviewSurface::new(sink.clone()));
+        task_review.set_theme(default_roles.clone());
+        surfaces.push(Box::new(Rc::clone(&task_review)));
         for kind in popups::KINDS {
             surfaces.push(Box::new(popups::Popup::new(kind, sink.clone())));
         }
@@ -217,6 +221,7 @@ impl Shell {
             sink,
             editor,
             agent_chat,
+            task_review,
             surfaces,
             stylesheet,
             default_roles,
@@ -264,6 +269,8 @@ impl Shell {
         if let Some(chat) = &self.agent_chat {
             chat.set_pane_metrics(self.editor.cell_metrics(), Some(grid));
         }
+        self.task_review
+            .set_pane_metrics(self.editor.cell_metrics(), Some(grid));
         if self.connection.borrow().is_some() {
             self.send(&Outbound::Resize(Resize {
                 width: grid.cols,
@@ -460,9 +467,12 @@ impl Shell {
         };
         self.editor.set_font(font_spec.clone());
         if let Some(chat) = &self.agent_chat {
-            chat.set_font(font_spec);
+            chat.set_font(font_spec.clone());
             chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         }
+        self.task_review.set_font(font_spec);
+        self.task_review
+            .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
     }
 
     /// Presents the published model to every surface.
@@ -472,6 +482,8 @@ impl Shell {
         if let Some(chat) = &self.agent_chat {
             chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         }
+        self.task_review
+            .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
@@ -528,6 +540,7 @@ impl Shell {
         };
         let editor_theme = EditorTheme::from_gui_theme(&roles, &slots);
         self.editor.set_theme(editor_theme.clone());
+        self.task_review.set_theme(roles.clone());
         if let Some(chat) = &self.agent_chat {
             chat.set_theme(roles, editor_theme);
         }
@@ -797,8 +810,33 @@ impl Shell {
         }
     }
 
+    fn focused_review_decision_window(&self) -> Option<u32> {
+        let chrome = self.chrome.borrow();
+        if chrome.is_open(minga_gtk::surface::SurfaceKind::WhichKey) {
+            return None;
+        }
+        let bar = chrome.status_bar()?;
+        let mode = bar.identity.as_ref().map_or(0, |id| id.mode);
+        let pending_empty = bar.pending_keys.as_ref().is_none_or(|p| p.keys.is_empty());
+        if mode != 0 || !pending_empty {
+            return None;
+        }
+        let focus = chrome.focus()?;
+        if focus.responder != 0 || focus.surface != 0 {
+            return None;
+        }
+        self.task_review
+            .accepts_keyboard_decision(focus.window_id)
+            .then_some(focus.window_id)
+    }
+
     /// Sends a key press unless the 300 ms question-card single-key guard rejects it.
     fn send_key(&self, codepoint: char, modifiers: u8) -> bool {
+        if self.focused_review_decision_window().is_some()
+            && self.task_review.decide_key(codepoint, modifiers)
+        {
+            return true;
+        }
         let composer_focused = self.composer_focused();
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();
@@ -820,6 +858,36 @@ impl Shell {
 
     /// Sends input method text as `Ime` routed it, honoring the 300 ms question-card guard on `Commit::Keys`.
     fn commit(&self, routed: Commit) {
+        if let Commit::Keys(ref chars) = routed
+            && self.focused_review_decision_window().is_some()
+        {
+            let rest: Vec<char> = chars
+                .iter()
+                .copied()
+                .filter(|&c| !self.task_review.decide_key(c, 0))
+                .collect();
+            if rest.is_empty() {
+                return;
+            }
+            let routed = Commit::Keys(rest);
+            let composer_focused = self.composer_focused();
+            let model = self.model.borrow();
+            let chat = model.committed().conversation().chat();
+            let question = chat
+                .visible
+                .then_some(&chat.question)
+                .and_then(|q| q.as_ref());
+            let guard = self.question_guard.borrow();
+            commit_with_guard(
+                &self.sink,
+                &guard,
+                composer_focused,
+                question,
+                routed,
+                Instant::now(),
+            );
+            return;
+        }
         let composer_focused = self.composer_focused();
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();

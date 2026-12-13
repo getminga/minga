@@ -11,7 +11,8 @@ use minga_model::{Committed, Frame};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSurfaceLayout, GutterEntry, Rect,
+    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSurfaceLayout, GuiTaskReview,
+    GutterEntry, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -70,6 +71,7 @@ pub struct Chrome {
     which_key: Option<Rc<WhichKeyPanel>>,
     minibuffer: Option<Rc<MinibufferPanel>>,
     surface_layout: Option<Rc<GuiSurfaceLayout>>,
+    task_review: Option<Rc<GuiTaskReview>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -146,6 +148,10 @@ impl Chrome {
 
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
         self.surface_layout.as_deref()
+    }
+
+    pub fn task_review(&self) -> Option<&GuiTaskReview> {
+        self.task_review.as_deref()
     }
 
     /// Returns the last placement rect for `surface_id` in the published `gui_surface_layout`.
@@ -250,6 +256,30 @@ impl Chrome {
                 },
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Rc::new(layout.clone()));
+                }
+                Command::GuiTaskReview(review) => {
+                    if review.generation == 0 {
+                        chrome.open.insert(SurfaceKind::TaskReview, false);
+                        chrome.task_review = None;
+                    } else if review.replace_nodes != 0 {
+                        chrome.open.insert(SurfaceKind::TaskReview, true);
+                        chrome.task_review = Some(Rc::new(review.clone()));
+                    } else {
+                        let prev = chrome
+                            .task_review
+                            .as_ref()
+                            .filter(|prev| {
+                                prev.window_id == review.window_id
+                                    && prev.generation == review.generation
+                                    && review.nodes.is_empty()
+                            })
+                            .ok_or(FrameRejectionReason::MissingWindowReference)?;
+                        let mut merged = review.clone();
+                        merged.nodes = prev.nodes.clone();
+                        merged.replace_nodes = 1;
+                        chrome.open.insert(SurfaceKind::TaskReview, true);
+                        chrome.task_review = Some(Rc::new(merged));
+                    }
                 }
                 other => {
                     if let Some((kind, open)) = SurfaceKind::of(other) {

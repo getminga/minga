@@ -1,5 +1,5 @@
 //! The agent surfaces: the conversation and its transcript (`SurfaceKind::AgentChat`), plus
-//! placeholders for the queue, help, subagent peek and task review until Waves 4A-2/4A-3/4C.
+//! placeholders for the queue, help, and subagent peek until Waves 4A-2/4A-3/4C.
 
 pub mod markdown;
 pub mod pane_label;
@@ -37,12 +37,11 @@ use transcript::TranscriptView;
 pub const SURFACE_ID_AGENT_CHAT_CONTENT: u16 = 4;
 
 /// The surfaces this module owns.
-pub const KINDS: [SurfaceKind; 5] = [
+pub const KINDS: [SurfaceKind; 4] = [
     SurfaceKind::AgentChat,
     SurfaceKind::AgentQueue,
     SurfaceKind::AgentHelp,
     SurfaceKind::SubagentPeek,
-    SurfaceKind::TaskReview,
 ];
 
 /// Computed pixel rectangles for the conversation pane label and body.
