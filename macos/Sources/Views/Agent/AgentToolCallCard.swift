@@ -55,15 +55,15 @@ public struct AgentToolCallCard: View {
     private var hasResult: Bool { result?.isEmpty == false || resultLines?.isEmpty == false }
 
     /// The mark is a shape, which takes all the room it is offered, so the step gives it the modeline mark's size.
-    static let markSize: CGFloat = Typography.Step.micro.rawValue
+    static let markSize: CGFloat = Typography.Step.caption.rawValue
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             if let sourceOffer {
                 sourceStepRow(sourceOffer)
             } else {
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                    HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                HStack(alignment: .center, spacing: Spacing.sm) {
+                    HStack(alignment: .center, spacing: ConversationMetrics.stepMarkGap) {
                         stepMark
                         stepText
                         if hasResult && sendAction != nil {
@@ -71,6 +71,7 @@ public struct AgentToolCallCard: View {
                         }
                         Spacer(minLength: 0)
                     }
+                    .frame(minHeight: ConversationMetrics.toolStepMinHeight)
                     .contentShape(Rectangle())
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(state.word): \(sentence)")
@@ -89,19 +90,19 @@ public struct AgentToolCallCard: View {
                             .foregroundStyle(theme.accent)
                     }
                     .buttonStyle(.borderless)
-                    .font(Typography.font(.small, weight: .medium))
+                    .font(Typography.font(.body, weight: .medium))
                     .accessibilityIdentifier("agent-folder-recovery-\(id)")
                     .accessibilityHint(Text(offer.keyHint))
                     .layoutPriority(1)
 
                     if !offer.keyHint.isEmpty {
                         Text(offer.keyHint)
-                            .font(Typography.monospacedSmall)
+                            .font(Typography.font(.body, weight: .medium, design: .monospaced))
                             .foregroundStyle(theme.agentMutedFg)
                             .accessibilityHidden(true)
                     }
                 }
-                .padding(.leading, Self.markSize + Spacing.sm)
+                .padding(.leading, ConversationMetrics.stepMarkColumnWidth + ConversationMetrics.stepMarkGap)
             }
 
             if !collapsed {
@@ -113,11 +114,12 @@ public struct AgentToolCallCard: View {
     private var stepMark: some View {
         StateMark(state: state)
             .frame(width: Self.markSize, height: Self.markSize)
+            .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
     }
 
     private var stepText: some View {
         Text(sentence)
-            .font(Typography.font(.body))
+            .font(Typography.font(.emphasis))
             .foregroundStyle(theme.agentTextFg)
             .lineLimit(step.folderRecovery == nil ? 1 : nil)
             .truncationMode(.middle)
@@ -127,14 +129,14 @@ public struct AgentToolCallCard: View {
 
     private var resultChevron: some View {
         Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-            .font(Typography.font(.micro, weight: .medium))
+            .font(Typography.font(.small, weight: .medium))
             .foregroundStyle(theme.agentMutedFg)
     }
 
     /// The filename is a sibling of the result controls, never inside their tap target.
     private func sourceStepRow(_ offer: Wire.TranscriptSourceOffer) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+        HStack(alignment: .center, spacing: Spacing.xs) {
+            HStack(alignment: .center, spacing: ConversationMetrics.stepMarkGap) {
                 stepMark
                 stepText
             }
@@ -151,7 +153,7 @@ public struct AgentToolCallCard: View {
             } label: {
                 Text(offer.label)
                     .underline()
-                    .font(Typography.font(.body))
+                    .font(Typography.font(.emphasis))
                     .foregroundStyle(theme.accent)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -170,6 +172,7 @@ public struct AgentToolCallCard: View {
             Spacer(minLength: 0)
             rowTrailing
         }
+        .frame(minHeight: ConversationMetrics.toolStepMinHeight)
     }
 
     /// The end of the row: the retained-output reader as an icon with a tooltip, then the finished call's duration.
@@ -178,8 +181,13 @@ public struct AgentToolCallCard: View {
         if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
             Button { sendAction(.readRetainedOutput(messageID: id, offer: offer)) } label: {
                 Image(systemName: "doc.text.magnifyingglass")
-                    .font(Typography.font(.small))
-                    .foregroundStyle(theme.agentMutedFg)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.agentSecondaryFg)
+                    .padding(.horizontal, Spacing.sm)
+                    .frame(height: ConversationMetrics.toolActionChipHeight)
+                    .background(Capsule().fill(theme.agentTextFg.opacity(0.08)))
+                    .overlay(Capsule().strokeBorder(theme.agentTextFg.opacity(0.14), lineWidth: Spacing.pixel))
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .help("Read retained output")
@@ -187,7 +195,7 @@ public struct AgentToolCallCard: View {
         }
         if state != .working, let duration = Self.durationLabel(durationMs) {
             Text(duration)
-                .font(Typography.font(.caption).monospacedDigit())
+                .font(Typography.font(.body).monospacedDigit())
                 .foregroundStyle(theme.agentMutedFg)
                 .fixedSize()
                 .accessibilityLabel("took \(duration)")
@@ -216,36 +224,58 @@ public struct AgentToolCallCard: View {
     private var expandedDetail: some View {
         let visiblePreviewLines = Array(previewLines.prefix(8))
 
-        if !visiblePreviewLines.isEmpty {
-            VStack(alignment: .leading, spacing: Spacing.hairline) {
-                ForEach(Array(visiblePreviewLines.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(Typography.font(.caption, design: .monospaced))
-                        .foregroundStyle(previewLineColor(line))
-                        .truncationMode(.tail)
-                }
-            }
-            .padding(.leading, Spacing.xl)
-        }
-
-        if hasResult {
-            ScrollView([.horizontal, .vertical]) {
-                if let lines = resultLines, !lines.isEmpty {
-                    VStack(alignment: .leading, spacing: Spacing.hairline) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
-                            AgentStyledLine(runs: runs, baseFontSize: Typography.Step.small.rawValue, monospaced: true)
+        if !visiblePreviewLines.isEmpty || hasResult {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                if !visiblePreviewLines.isEmpty {
+                    ScrollView(.horizontal) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(visiblePreviewLines.enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(Typography.font(.body, design: .monospaced))
+                                    .foregroundStyle(previewLineColor(line))
+                                    .lineSpacing(ConversationMetrics.monoOutputLineSpacing)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                     }
-                } else if let text = result, !text.isEmpty {
-                    Text(text)
-                        .font(Typography.font(.small, design: .monospaced))
-                        .foregroundStyle(theme.agentSecondaryFg)
-                        .textSelection(.enabled)
+                }
+
+                if hasResult {
+                    ViewThatFits(in: .vertical) {
+                        ScrollView(.horizontal) {
+                            resultContent
+                        }
+                        ScrollView([.horizontal, .vertical]) {
+                            resultContent
+                        }
+                        .frame(maxHeight: ConversationMetrics.toolOutputMaxHeight)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Spacing.md)
+            .padding(.horizontal, ConversationMetrics.insetCodePaddingH)
+            .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg))
+            .padding(.leading, ConversationMetrics.stepMarkColumnWidth + ConversationMetrics.stepMarkGap)
+        }
+    }
+
+    @ViewBuilder
+    private var resultContent: some View {
+        if let lines = resultLines, !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, runs in
+                    AgentStyledLine(runs: runs, baseFontSize: Typography.Step.body.rawValue, monospaced: true, allowHorizontalScroll: false)
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .frame(maxHeight: 200)
-            .padding(.leading, Spacing.xl)
+        } else if let text = result, !text.isEmpty {
+            Text(text)
+                .font(Typography.font(.body, design: .monospaced))
+                .foregroundStyle(theme.agentSecondaryFg)
+                .lineSpacing(ConversationMetrics.monoOutputLineSpacing)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 

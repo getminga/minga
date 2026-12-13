@@ -1207,11 +1207,11 @@ struct AgentChatViewTests {
         let strings = texts.compactMap { try? $0.string() }
 
         #expect(strings.contains("claude-sonnet-4"))
-        // NORMAL mode indicator shown in prompt border
-        #expect(strings.contains("NORMAL"))
+        // Redundant mode badge inside the capsule was removed in Chrome_Chat (#5547).
+        #expect(!strings.contains("NORMAL"))
     }
 
-    @Test("One model pill reads the model and level as the BEAM writes them, with the rest in its tooltip")
+    @Test("One model pill reads the model and level as the BEAM writes them, with the rest in its hover card")
     @MainActor func headerModelPill() throws {
         let state = AgentChatState()
         state.visible = true
@@ -1223,7 +1223,8 @@ struct AgentChatViewTests {
         state.setModelPill("Sonnet 4 · High")
         state.status = .idle
 
-        let body = try AgentChatControls(state: state, sendAction: nil)
+        let controls = AgentChatControls(state: state, sendAction: nil)
+        let body = try controls
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
@@ -1231,10 +1232,18 @@ struct AgentChatViewTests {
         #expect(!strings.contains("Anthropic:Claude Sonnet 4"))
 
         let pill = try body.find(ViewType.Button.self) { (try? $0.accessibilityLabel().string()) == "Agent model" }
-        let help = try pill.help().string()
-        #expect(help.contains("Provider: Anthropic"))
-        #expect(help.contains("Model: Claude Sonnet 4"))
-        #expect(help.contains("Thinking: High"))
+        #expect(try pill.accessibilityHint().string().contains("SPC a S m"))
+        #expect(try pill.accessibilityHint().string().contains("SPC a S t"))
+        let hoverStrings = try AgentModelHoverCard(state: state)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .findAll(ViewType.Text.self)
+            .compactMap { try? $0.string() }
+        #expect(hoverStrings.contains("Anthropic"))
+        #expect(hoverStrings.contains("Claude Sonnet 4"))
+        #expect(hoverStrings.contains("High"))
+        #expect(hoverStrings.contains("SPC a S m"))
+        #expect(hoverStrings.contains("SPC a S t"))
         // The levels are chosen from the model list, so there is no separate thinking menu.
         #expect(body.findAll(ViewType.Menu.self).allSatisfy { (try? $0.accessibilityLabel().string()) != "Agent thinking level" })
     }
@@ -1289,9 +1298,15 @@ struct AgentChatViewTests {
         for modelButton in modelButtons {
             let label = try modelButton.labelView().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
             #expect(label.contains(name))
-            #expect(try modelButton.help().string().contains(provider))
             #expect(try modelButton.accessibilityValue().string() == "\(name), \(provider)")
         }
+        let hoverStrings = try AgentModelHoverCard(state: state)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .findAll(ViewType.Text.self)
+            .compactMap { try? $0.string() }
+        #expect(hoverStrings.contains(provider))
+        #expect(hoverStrings.contains(name))
     }
 
     /// The BEAM sends status text with an empty provider (`:text`) when the text contains `:`.
@@ -1384,7 +1399,7 @@ struct AgentChatViewTests {
 
         func tap(_ title: String) throws {
             let button = try #require(buttons.first(where: {
-                ((try? $0.labelView().text().string()) ?? "") == title
+                ((try? $0.accessibilityLabel().string()) ?? "") == title
             }))
             try button.tap()
         }
@@ -1432,11 +1447,13 @@ struct AgentChatViewTests {
         // Only the card's own controls: the composer below it has buttons of its own.
         let card = try body.find(AgentApprovalCard.self)
         let buttons = card.findAll(ViewType.Button.self)
-        let titles = buttons.compactMap { try? $0.labelView().text().string() }
+        let titles = buttons.compactMap { try? $0.accessibilityLabel().string() }
         // The labels are drawn verbatim, backticks included, in the BEAM's order. The card offers them as a row and as a
         // column (`ViewThatFits`), and the inspector sees both, so each layout must carry the same four, in that order.
         let expected = ["[y] Allow once", "[l] Trust `gh pr view` with network for this session", "[a] Always for this project", "[n] Deny"]
         #expect(titles == expected + expected)
+        let firstAllowTexts = buttons[0].findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(firstAllowTexts == ["Allow once", "y"])
         for button in buttons.prefix(expected.count) { try button.tap() }
 
         #expect(spy.actions == [
@@ -1480,31 +1497,39 @@ struct AgentChatViewTests {
 
     @Test("An approval card shows its keys only while they answer it, and otherwise says how to reach them")
     @MainActor func approvalCardKeysFollowTheComposer() throws {
-        func strings(_ offer: Wire.ApprovalOffer) throws -> [String] {
+        func strings(_ offer: Wire.ApprovalOffer) throws -> (texts: [String], labels: [String]) {
             let card = AgentApprovalCard(name: "shell", summary: "Run `echo`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["$ echo ok"], offer: offer, sendAction: nil)
                 .environment(\.themeColors, ThemeColors())
-            return try card.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+            let body = try card.inspect()
+            return (
+                body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() },
+                body.findAll(ViewType.Button.self).compactMap { try? $0.accessibilityLabel().string() }
+            )
         }
 
         let ready = try strings(Self.standardApprovalOffer)
-        #expect(ready.contains("[y] Allow once"))
-        #expect(ready.contains("[n] Deny"))
-        #expect(!ready.contains("esc esc"))
+        #expect(ready.labels.contains("[y] Allow once"))
+        #expect(ready.labels.contains("[n] Deny"))
+        #expect(ready.texts.contains("y"))
+        #expect(ready.texts.contains("n"))
+        #expect(!ready.texts.contains("esc esc"))
 
         let composer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: Self.standardApprovalOffer.actions, keyHint: AgentComposerHint(keys: "esc esc", action: "answer with keys"))
         let focused = try strings(composer)
-        #expect(focused.contains("Allow once"))
-        #expect(focused.contains("Deny"))
-        #expect(!focused.contains { $0.hasPrefix("[") })
-        #expect(focused.contains("esc esc"))
-        #expect(focused.contains("answer with keys"))
+        #expect(focused.labels.contains("Allow once"))
+        #expect(focused.labels.contains("Deny"))
+        #expect(!focused.labels.contains { $0.hasPrefix("[") })
+        #expect(!focused.texts.contains("y"))
+        #expect(!focused.texts.contains("n"))
+        #expect(focused.texts.contains("esc esc"))
+        #expect(focused.texts.contains("answer with keys"))
     }
 
     @Test("An approval card leads with Allow once and sets Deny apart after the ways to allow")
     @MainActor func approvalCardSetsDenyApart() throws {
         let card = AgentApprovalCard(name: "write_file", summary: "Write notes.txt?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 1, previewLines: ["+hello", "-bye", " same"], offer: Self.standardApprovalOffer, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
-        let titles = try card.inspect().findAll(ViewType.Button.self).compactMap { try? $0.labelView().text().string() }
+        let titles = try card.inspect().findAll(ViewType.Button.self).compactMap { try? $0.accessibilityLabel().string() }
         // The wide layout and the narrow fallback each draw the controls once; in both, Deny comes last.
         #expect(titles.first == "[y] Allow once")
         let half = Array(titles.prefix(titles.count / 2))
@@ -2103,8 +2128,72 @@ struct AgentToolOutcomeViewTests {
         // The conversation offers each row its full width and as much height as it wants.
         let size = hosting.sizeThatFits(in: CGSize(width: 1_500, height: 2_000))
 
-        #expect(size.height > 0)
-        #expect(size.height <= 24, "the step is \(size.height) pt tall")
+        #expect(size.height >= ConversationMetrics.toolStepMinHeight)
+        #expect(size.height <= 30, "the step is \(size.height) pt tall")
+    }
+
+    @Test("Model pill hover card renders provider, full model, thinking level, context usage, and both shortcuts")
+    @MainActor func modelHoverCardRendersDetails() throws {
+        let state = AgentChatState(status: .idle, model: "anthropic:claude-sonnet-5", thinkingLevel: "low")
+        state.setContextUsage(.init(label: "38k of 200k", detail: "38k of 200k"))
+        let card = AgentModelHoverCard(state: state)
+            .environment(\.themeColors, ThemeColors())
+        let strings = try card.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(strings.contains("Provider"))
+        #expect(strings.contains("anthropic"))
+        #expect(strings.contains("Model"))
+        #expect(strings.contains("claude-sonnet-5"))
+        #expect(strings.contains("Thinking"))
+        #expect(strings.contains("Low"))
+        #expect(strings.contains("Context"))
+        #expect(strings.contains("38k of 200k"))
+        #expect(strings.contains("SPC a S m"))
+        #expect(strings.contains("SPC a S t"))
+    }
+
+    @Test("Approval pill buttons stay single-line at 220, 320, and 760 point workspace widths",
+          arguments: [CGFloat(220), CGFloat(320), CGFloat(760)])
+    @MainActor func approvalPillButtonsFitNarrowWidth(width: CGFloat) throws {
+        func measuredHeight(actions: [Wire.ApprovalAction]) -> CGFloat {
+            let offer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: actions)
+            let card = AgentApprovalCard(
+                name: "shell", summary: "git diff --cached",
+                toolCallId: "tool-a", sessionId: "session-a", requestId: "request-a",
+                previewKind: 2, previewLines: ["git diff --cached"],
+                offer: offer, sendAction: nil
+            )
+            .padding(.horizontal, Spacing.xl)
+            .frame(width: width, alignment: .topLeading)
+            .environment(\.themeColors, ThemeColors())
+            return NSHostingController(rootView: card).sizeThatFits(in: CGSize(width: width, height: 1000)).height
+        }
+
+        let standardHeight = measuredHeight(actions: [
+            Wire.ApprovalAction(key: "y", decision: .approve, label: "Allow once"),
+            Wire.ApprovalAction(key: "a", decision: .approveSession, label: "Always for this session"),
+            Wire.ApprovalAction(key: "t", decision: .approveTurn, label: "This turn"),
+            Wire.ApprovalAction(key: "n", decision: .reject, label: "Deny"),
+        ])
+        let shortHeight = measuredHeight(actions: [
+            Wire.ApprovalAction(key: "y", decision: .approve, label: "Yes"),
+            Wire.ApprovalAction(key: "a", decision: .approveSession, label: "All"),
+            Wire.ApprovalAction(key: "t", decision: .approveTurn, label: "Turn"),
+            Wire.ApprovalAction(key: "n", decision: .reject, label: "No"),
+        ])
+        #expect(standardHeight > 0)
+        // At 220pt both stack vertically; at 320pt+ standard wraps into VStack while short may sit in HStack.
+        // In every width, no standard label may wrap to a second line inside its pill (which adds ~15pt per wrapped button above stacked 28pt rows).
+        if width <= 220 {
+            #expect(abs(standardHeight - shortHeight) < 1, "Approval button labels wrapped onto multiple lines at width \(width): standard=\(standardHeight) short=\(shortHeight)")
+        } else {
+            let singleLineVStackEstimate = measuredHeight(actions: [
+                Wire.ApprovalAction(key: "y", decision: .approve, label: "Allow once"),
+                Wire.ApprovalAction(key: "a", decision: .approveSession, label: "Always for session"),
+                Wire.ApprovalAction(key: "t", decision: .approveTurn, label: "This turn"),
+                Wire.ApprovalAction(key: "n", decision: .reject, label: "Deny"),
+            ])
+            #expect(abs(standardHeight - singleLineVStackEstimate) < 1, "Approval button labels wrapped at width \(width): standard=\(standardHeight) baseline=\(singleLineVStackEstimate)")
+        }
     }
 
     @Test("The composer's controls keep the model selector and leave the state mark to the modeline",

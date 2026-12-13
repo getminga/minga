@@ -161,8 +161,8 @@ struct AgentWorkspaceNarrowLayoutTests {
             #expect(abs(transcript.maxY - composer.minY) < 1)
         }
         #expect(abs(composer.maxY - pane.maxY) < 1)
-        #expect(abs(capsule.minX - pane.minX - Spacing.lg) < 1)
-        #expect(abs(pane.maxX - capsule.maxX - Spacing.lg) < 1)
+        #expect(abs(capsule.minX - pane.minX - Spacing.xl) < 1)
+        #expect(abs(pane.maxX - capsule.maxX - Spacing.xl) < 1)
     }
 
     @Test("The editor regains the search toolbar's height when search closes")
