@@ -26,18 +26,19 @@ use crate::editor::{
 };
 use crate::shell::pointer::{PaneOrigin, PointerIntent, ScrollRemainder, translate};
 use crate::shell::source::ModelSource;
-use crate::style::{Rgb, RoleColors, bundled_themes, metrics};
+use crate::style::{RoleColors, metrics};
 
 /// Reserved window id for the agent prompt `RenderWindow` (`PromptRenderWindow.prompt_window_id/0`).
 pub const PROMPT_WINDOW_ID: u16 = 65_534;
 /// Maximum visible text lines before internal scrolling (`PromptProjection.@max_visible_rows`).
 pub const MAX_VISIBLE_ROWS: u8 = 10;
 
-const ICON_SIZE_ATTACH: i32 = 16;
-const ICON_SIZE_PILL_CPU: i32 = 14;
-const ICON_SIZE_CHEVRON: i32 = 10;
-const ICON_SIZE_OVERFLOW: i32 = 16;
-const ICON_SIZE_ACTION: i32 = 14;
+const ICON_SIZE_ATTACH: i32 = 13;
+const ICON_SIZE_PILL_CPU: i32 = 12;
+const ICON_SIZE_CHEVRON: i32 = 9;
+const ICON_SIZE_OVERFLOW: i32 = 12;
+const ICON_SIZE_ACTION: i32 = 12;
+const ICON_SIZE_STOP: i32 = 10;
 const ICON_SIZE_NOTE: i32 = 12;
 const ICON_SIZE_CHECK: i32 = 12;
 
@@ -446,11 +447,7 @@ impl EditorSource for ChatPromptSource {
 }
 
 fn default_roles() -> RoleColors {
-    bundled_themes()
-        .ok()
-        .and_then(|t| t.into_iter().find(|t| t.id == "catppuccin_frappe"))
-        .map(|t| t.roles)
-        .unwrap_or_else(|| RoleColors::from_fn(|_| Rgb(0x80, 0x80, 0x80)))
+    RoleColors::default()
 }
 
 fn theme_from_model(model: Presented<'_>, fallback: &RoleColors) -> (RoleColors, EditorTheme) {
@@ -485,7 +482,7 @@ enum ComposerIcon {
     Paperclip,
     Cpu,
     ChevronDown,
-    EllipsisCircle,
+    Ellipsis,
     ArrowUp,
     StopSquare,
     PlayTriangle,
@@ -525,33 +522,34 @@ fn draw_icon(cr: &cairo::Context, icon: ComposerIcon) {
     cr.set_line_join(cairo::LineJoin::Round);
     match icon {
         ComposerIcon::Paperclip => {
-            cr.set_line_width(1.5);
-            cr.move_to(11.0, 5.0);
-            cr.line_to(5.8, 10.2);
+            // Centered in [1.5..14.5] x [1.5..14.5] with half-stroke clearance.
+            cr.set_line_width(1.45);
+            cr.move_to(10.0, 5.386);
+            cr.line_to(6.293, 9.093);
             cr.arc_negative(
-                6.8,
-                11.2,
-                1.4,
+                7.0,
+                9.8,
+                1.0,
                 std::f64::consts::FRAC_PI_4 * 5.0,
                 std::f64::consts::FRAC_PI_4,
             );
-            cr.line_to(13.0, 6.0);
+            cr.line_to(11.414, 6.800);
             cr.arc_negative(
-                11.0,
-                4.0,
-                2.8,
+                10.0,
+                5.386,
+                2.0,
                 std::f64::consts::FRAC_PI_4,
                 std::f64::consts::FRAC_PI_4 * 5.0,
             );
-            cr.line_to(3.8, 9.2);
+            cr.line_to(4.879, 7.679);
             cr.arc_negative(
-                6.8,
-                12.2,
-                4.2,
+                7.0,
+                9.8,
+                3.0,
                 std::f64::consts::FRAC_PI_4 * 5.0,
                 std::f64::consts::FRAC_PI_4,
             );
-            cr.line_to(11.8, 9.2);
+            cr.line_to(11.221, 9.821);
             let _ = cr.stroke();
         }
         ComposerIcon::Cpu => {
@@ -580,12 +578,9 @@ fn draw_icon(cr: &cairo::Context, icon: ComposerIcon) {
             cr.line_to(12.0, 6.0);
             let _ = cr.stroke();
         }
-        ComposerIcon::EllipsisCircle => {
-            cr.set_line_width(1.4);
-            cr.arc(8.0, 8.0, 6.4, 0.0, std::f64::consts::TAU);
-            let _ = cr.stroke();
-            for x in [5.0, 8.0, 11.0] {
-                cr.arc(x, 8.0, 0.9, 0.0, std::f64::consts::TAU);
+        ComposerIcon::Ellipsis => {
+            for x in [3.5, 8.0, 12.5] {
+                cr.arc(x, 8.0, 1.25, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
             }
         }
@@ -653,6 +648,16 @@ fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64
     cr.close_path();
 }
 
+#[derive(Default, PartialEq, Eq)]
+struct HoverSignature {
+    model: Vec<u8>,
+    thinking_level: Vec<u8>,
+    thinking_options: Vec<ThinkingOption>,
+    pending_model_change: Vec<u8>,
+    context_label: Option<Vec<u8>>,
+    context_detail: Option<Vec<u8>>,
+}
+
 struct SharedState {
     prompt_source: Option<Rc<ModelSource>>,
     pointer_remainder: ScrollRemainder,
@@ -668,20 +673,23 @@ struct SharedState {
     roles: RoleColors,
     pill_text: String,
     menu_signature: (Vec<ThinkingOption>, Vec<u8>),
+    hover_signature: HoverSignature,
     hints_signature: (bool, Vec<ComposerHint>),
+    hover_timer: Option<gtk::glib::SourceId>,
 }
 
-/// The native GTK4 agent composer capsule, model pill, thinking/overflow menu, and action controls.
+/// The native GTK4 agent composer capsule, separated footer toolbar, model pill + hover card, and action controls.
 pub struct AgentComposer {
     root: gtk::Box,
     capsule: gtk::Box,
-    mode_label: gtk::Label,
     editor_view: EditorView,
     placeholder_label: gtk::Label,
     attach_count_label: gtk::Label,
     attach_btn: gtk::Button,
     model_pill_btn: gtk::Button,
     model_pill_label: gtk::Label,
+    model_hover_popover: gtk::Popover,
+    model_hover_box: gtk::Box,
     overflow_btn: gtk::MenuButton,
     overflow_popover_box: gtk::Box,
     overflow_popover: gtk::Popover,
@@ -700,6 +708,10 @@ pub struct AgentComposer {
 impl AgentComposer {
     pub fn new(sink: IntentSink) -> AgentComposer {
         let default_role_colors = default_roles();
+        let initial_font = FontSpec {
+            size_px: f64::from(metrics::TypeStep::Title.px()),
+            ..FontSpec::default()
+        };
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -714,30 +726,14 @@ impl AgentComposer {
             .orientation(gtk::Orientation::Vertical)
             .spacing(0)
             .hexpand(true)
+            .overflow(gtk::Overflow::Hidden)
             .css_classes(["minga-composer-capsule"])
             .build();
-
-        let mode_row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::XS as i32)
-            .css_classes(["minga-composer-mode-row"])
-            .build();
-        let mode_label = gtk::Label::builder()
-            .label("NORMAL")
-            .xalign(0.0)
-            .single_line_mode(true)
-            .css_classes([
-                "minga-composer-mode",
-                "monospace",
-                "minga-text-micro",
-                "minga-bold",
-            ])
-            .build();
-        mode_row.append(&mode_label);
 
         let editor_view = EditorView::new();
         editor_view.set_vexpand(false);
         editor_view.set_hexpand(true);
+        editor_view.set_font(initial_font.clone());
         editor_view.set_theme(EditorTheme::from_roles(&default_role_colors));
 
         let placeholder_label = gtk::Label::builder()
@@ -745,11 +741,11 @@ impl AgentComposer {
             .xalign(0.0)
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
-            .margin_start(3)
+            .margin_start(metrics::spacing::XS as i32)
             .can_target(false)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["minga-composer-placeholder", "minga-text-body"])
+            .css_classes(["minga-composer-placeholder", "minga-text-title"])
             .build();
 
         let prompt_overlay = gtk::Overlay::builder()
@@ -758,6 +754,12 @@ impl AgentComposer {
             .build();
         prompt_overlay.set_child(Some(&editor_view));
         prompt_overlay.add_overlay(&placeholder_label);
+
+        let divider = gtk::Box::builder()
+            .height_request(1)
+            .hexpand(true)
+            .css_classes(["minga-composer-divider"])
+            .build();
 
         let controls_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -775,7 +777,7 @@ impl AgentComposer {
         let attach_count_label = gtk::Label::builder()
             .visible(false)
             .single_line_mode(true)
-            .css_classes(["minga-text-caption", "monospace"])
+            .css_classes(["minga-text-body", "monospace"])
             .build();
         attach_content.append(&attach_count_label);
 
@@ -789,10 +791,10 @@ impl AgentComposer {
         attach_btn.set_cursor_from_name(Some("pointer"));
         attach_btn.update_property(&[gtk::accessible::Property::Label("Draft attachments")]);
 
-        // Model pill button
+        // Model pill button + hover popover card
         let pill_content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::XS as i32)
+            .spacing((metrics::spacing::MD - metrics::spacing::PIXEL) as i32)
             .valign(gtk::Align::Center)
             .build();
         pill_content.append(&build_icon(
@@ -805,7 +807,7 @@ impl AgentComposer {
             .xalign(0.0)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["minga-text-small"])
+            .css_classes(["minga-text-body"])
             .build();
         pill_content.append(&model_pill_label);
         pill_content.append(&build_icon(
@@ -824,6 +826,20 @@ impl AgentComposer {
         model_pill_btn.set_cursor_from_name(Some("pointer"));
         model_pill_btn.update_property(&[gtk::accessible::Property::Label("Agent model")]);
 
+        let model_hover_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .css_classes(["minga-model-hover-content"])
+            .build();
+        let model_hover_popover = gtk::Popover::builder()
+            .child(&model_hover_box)
+            .has_arrow(false)
+            .position(gtk::PositionType::Top)
+            .autohide(false)
+            .css_classes(["minga-model-hover-card"])
+            .build();
+        model_hover_popover.set_parent(&model_pill_btn);
+
         // Thinking / overflow menu button
         let overflow_popover_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -836,11 +852,7 @@ impl AgentComposer {
             .autohide(true)
             .build();
         let overflow_btn = gtk::MenuButton::builder()
-            .child(&build_icon(
-                ComposerIcon::EllipsisCircle,
-                ICON_SIZE_OVERFLOW,
-                &[],
-            ))
+            .child(&build_icon(ComposerIcon::Ellipsis, ICON_SIZE_OVERFLOW, &[]))
             .popover(&overflow_popover)
             .can_focus(false)
             .focus_on_click(false)
@@ -871,7 +883,7 @@ impl AgentComposer {
 
         // Stop button
         let stop_btn = gtk::Button::builder()
-            .child(&build_icon(ComposerIcon::StopSquare, ICON_SIZE_ACTION, &[]))
+            .child(&build_icon(ComposerIcon::StopSquare, ICON_SIZE_STOP, &[]))
             .can_focus(false)
             .focus_on_click(false)
             .visible(false)
@@ -888,8 +900,8 @@ impl AgentComposer {
         controls_row.append(&primary_btn);
         controls_row.append(&stop_btn);
 
-        capsule.append(&mode_row);
         capsule.append(&prompt_overlay);
+        capsule.append(&divider);
         capsule.append(&controls_row);
 
         // Below capsule: pending model change, question queue note, focused composer hints
@@ -940,11 +952,13 @@ impl AgentComposer {
             last_visible_rows: 1,
             primary_action: None,
             stop_target: None,
-            font: FontSpec::default(),
+            font: initial_font,
             roles: default_role_colors,
             pill_text: "Agent".to_string(),
             menu_signature: (Vec::new(), Vec::new()),
+            hover_signature: HoverSignature::default(),
             hints_signature: (false, Vec::new()),
+            hover_timer: None,
         }));
 
         // Wire button signals
@@ -958,11 +972,61 @@ impl AgentComposer {
         }
         {
             let sink = sink.clone();
+            let popover_weak = model_hover_popover.downgrade();
+            let shared = Rc::clone(&state);
             model_pill_btn.connect_clicked(move |_| {
+                if let Some(id) = shared.borrow_mut().hover_timer.take() {
+                    id.remove();
+                }
+                if let Some(popover) = popover_weak.upgrade() {
+                    popover.popdown();
+                }
                 sink.action(GuiAction::ExecuteCommand {
                     name: b"agent_pick_model".to_vec(),
                 });
             });
+        }
+        {
+            let motion = gtk::EventControllerMotion::new();
+            let shared = Rc::clone(&state);
+            let popover_weak = model_hover_popover.downgrade();
+            motion.connect_enter(move |_, _, _| {
+                if let Some(id) = shared.borrow_mut().hover_timer.take() {
+                    id.remove();
+                }
+                let animations_on = gtk::Settings::default()
+                    .map(|s| s.is_gtk_enable_animations())
+                    .unwrap_or(true);
+                if !animations_on {
+                    if let Some(popover) = popover_weak.upgrade() {
+                        popover.popup();
+                    }
+                    return;
+                }
+                let shared_inner = Rc::clone(&shared);
+                let pop_inner = popover_weak.clone();
+                let source_id = gtk::glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(350),
+                    move || {
+                        shared_inner.borrow_mut().hover_timer = None;
+                        if let Some(popover) = pop_inner.upgrade() {
+                            popover.popup();
+                        }
+                    },
+                );
+                shared.borrow_mut().hover_timer = Some(source_id);
+            });
+            let shared_leave = Rc::clone(&state);
+            let popover_leave = model_hover_popover.downgrade();
+            motion.connect_leave(move |_| {
+                if let Some(id) = shared_leave.borrow_mut().hover_timer.take() {
+                    id.remove();
+                }
+                if let Some(popover) = popover_leave.upgrade() {
+                    popover.popdown();
+                }
+            });
+            model_pill_btn.add_controller(motion);
         }
         {
             let sink = sink.clone();
@@ -1112,13 +1176,14 @@ impl AgentComposer {
         let composer = AgentComposer {
             root,
             capsule,
-            mode_label,
             editor_view,
             placeholder_label,
             attach_count_label,
             attach_btn,
             model_pill_btn,
             model_pill_label,
+            model_hover_popover,
+            model_hover_box,
             overflow_btn,
             overflow_popover_box,
             overflow_popover,
@@ -1149,6 +1214,10 @@ impl AgentComposer {
         &self.overflow_btn
     }
 
+    pub fn model_hover_popover(&self) -> &gtk::Popover {
+        &self.model_hover_popover
+    }
+
     pub fn is_open(&self) -> bool {
         self.root.is_visible()
     }
@@ -1163,8 +1232,9 @@ impl AgentComposer {
         });
     }
 
-    /// Sets the monospace font used inside the composer buffer.
-    pub fn set_font(&self, font: FontSpec) {
+    /// Sets the monospace font used inside the composer buffer, keeping the `14 pt` `#5576` prose size.
+    pub fn set_font(&self, mut font: FontSpec) {
+        font.size_px = f64::from(metrics::TypeStep::Title.px());
         let visible_rows = {
             let mut state = self.state.borrow_mut();
             if state.font == font {
@@ -1258,8 +1328,12 @@ impl AgentComposer {
         self.root.set_visible(visible);
         if !visible {
             self.overflow_popover.popdown();
+            self.model_hover_popover.popdown();
             let discarded = {
                 let mut state = self.state.borrow_mut();
+                if let Some(id) = state.hover_timer.take() {
+                    id.remove();
+                }
                 state.prompt_source = None;
                 state.window_presentation.take()
             };
@@ -1278,13 +1352,16 @@ impl AgentComposer {
         }
         self.set_caret_animation(cursor_animation);
 
-        // Mode label & border accent
-        self.mode_label
-            .set_label(mode_display_name(chat.prompt.vim_mode));
+        // Mode & focus border accent (Normal mode also keeps focus ring when focused).
         if is_insert_mode(chat.prompt.vim_mode) {
             self.capsule.add_css_class("minga-composer-insert");
         } else {
             self.capsule.remove_css_class("minga-composer-insert");
+        }
+        if chat.input_focused {
+            self.capsule.add_css_class("minga-composer-focused");
+        } else {
+            self.capsule.remove_css_class("minga-composer-focused");
         }
 
         // Prompt height & source
@@ -1343,16 +1420,20 @@ impl AgentComposer {
         if attach_count > 0 {
             self.attach_count_label.set_label(&attach_count.to_string());
             self.attach_count_label.set_visible(true);
+            self.attach_btn
+                .add_css_class("minga-composer-attach-active");
         } else {
             self.attach_count_label.set_label("");
             self.attach_count_label.set_visible(false);
+            self.attach_btn
+                .remove_css_class("minga-composer-attach-active");
         }
         self.attach_btn
             .update_property(&[gtk::accessible::Property::Description(&format!(
                 "{attach_count} attached"
             ))]);
 
-        // Model pill
+        // Model pill + hover card
         let pill_text = model_pill_label(chat);
         self.model_pill_label.set_label(&pill_text);
         {
@@ -1369,8 +1450,18 @@ impl AgentComposer {
                 is_backdrop,
             );
         }
-        let tooltip = model_tooltip(chat);
-        self.model_pill_btn.set_tooltip_text(Some(&tooltip));
+        let hover_sig = HoverSignature {
+            model: chat.model.clone(),
+            thinking_level: chat.thinking_level.clone(),
+            thinking_options: chat.thinking_options.clone(),
+            pending_model_change: chat.pending_model_change.clone(),
+            context_label: chat.context_usage.as_ref().map(|u| u.label.clone()),
+            context_detail: chat.context_usage.as_ref().map(|u| u.detail.clone()),
+        };
+        if self.state.borrow().hover_signature != hover_sig {
+            self.rebuild_model_hover_card(chat);
+            self.state.borrow_mut().hover_signature = hover_sig;
+        }
         let full_model = checked_text(&chat.model);
         let (provider, _) = split_model_name(full_model.as_ref());
         let a11y_value = if provider.is_empty() {
@@ -1391,6 +1482,10 @@ impl AgentComposer {
 
         // Primary & Stop action buttons
         let primary = primary_button_state(chat);
+        let active = is_turn_active(chat);
+        let has_draft = chat.prompt_presentation != 0 && !chat.prompt.prompt.is_empty();
+        self.primary_btn
+            .set_visible(resume_target(chat).is_some() || !active || has_draft);
         self.primary_btn.set_sensitive(primary.action.is_some());
         self.primary_btn.set_tooltip_text(Some(primary.tooltip));
         self.primary_btn
@@ -1571,6 +1666,54 @@ impl AgentComposer {
         }
     }
 
+    fn rebuild_model_hover_card(&self, chat: &Chat) {
+        clear_box(&self.model_hover_box);
+        let model = checked_text(&chat.model);
+        let (provider, display_model) = split_model_name(model.as_ref());
+
+        if !provider.is_empty() {
+            self.model_hover_box
+                .append(&build_hover_detail_row("Provider", provider));
+        }
+        let model_name = if display_model.is_empty() {
+            "Agent"
+        } else {
+            display_model
+        };
+        self.model_hover_box
+            .append(&build_hover_detail_row("Model", model_name));
+        if !chat.thinking_options.is_empty() || !chat.thinking_level.is_empty() {
+            let thinking = thinking_display_label(chat);
+            self.model_hover_box
+                .append(&build_hover_detail_row("Thinking", &thinking));
+        }
+        if let Some(usage) = &chat.context_usage {
+            let detail = checked_text(&usage.detail);
+            let label = checked_text(&usage.label);
+            let text = if detail.is_empty() { label } else { detail };
+            if !text.is_empty() {
+                self.model_hover_box
+                    .append(&build_hover_detail_row("Context", text.as_ref()));
+            }
+        }
+
+        let sep = gtk::Box::builder()
+            .height_request(1)
+            .hexpand(true)
+            .css_classes(["minga-model-hover-divider"])
+            .build();
+        self.model_hover_box.append(&sep);
+
+        let footer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::LG as i32)
+            .css_classes(["minga-model-hover-footer"])
+            .build();
+        footer.append(&build_hover_key_hint("SPC a S m", "model"));
+        footer.append(&build_hover_key_hint("SPC a S t", "thinking"));
+        self.model_hover_box.append(&footer);
+    }
+
     fn rebuild_hints(&self, input_focused: bool, hints: &[ComposerHint]) {
         clear_box(&self.hints_box);
         if !input_focused || hints.is_empty() {
@@ -1593,7 +1736,7 @@ impl AgentComposer {
                     .single_line_mode(true)
                     .css_classes([
                         "minga-composer-hint-key",
-                        "minga-text-caption",
+                        "minga-text-small",
                         "minga-medium",
                     ])
                     .build();
@@ -1603,7 +1746,7 @@ impl AgentComposer {
                 let action_lbl = gtk::Label::builder()
                     .label(action.as_ref())
                     .single_line_mode(true)
-                    .css_classes(["minga-composer-hint-action", "minga-text-caption"])
+                    .css_classes(["minga-composer-hint-action", "minga-text-small"])
                     .build();
                 item.append(&action_lbl);
             }
@@ -1612,6 +1755,58 @@ impl AgentComposer {
         self.hints_box
             .set_visible(self.hints_box.first_child().is_some());
     }
+}
+
+fn build_hover_detail_row(label: &str, value: &str) -> gtk::Box {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing((metrics::spacing::MD + metrics::spacing::HAIRLINE) as i32)
+        .css_classes(["minga-model-hover-row"])
+        .build();
+    let label_w = gtk::Label::builder()
+        .label(label)
+        .xalign(0.0)
+        .valign(gtk::Align::Start)
+        .width_request(70)
+        .single_line_mode(true)
+        .css_classes(["minga-model-hover-label", "minga-text-emphasis"])
+        .build();
+    let value_w = gtk::Label::builder()
+        .label(value)
+        .xalign(0.0)
+        .hexpand(true)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .css_classes(["minga-model-hover-value", "minga-text-emphasis"])
+        .build();
+    row.append(&label_w);
+    row.append(&value_w);
+    row
+}
+
+fn build_hover_key_hint(keys: &str, action: &str) -> gtk::Box {
+    let item = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .build();
+    let key_lbl = gtk::Label::builder()
+        .label(keys)
+        .single_line_mode(true)
+        .css_classes([
+            "minga-composer-hint-key",
+            "minga-text-body",
+            "minga-medium",
+            "monospace",
+        ])
+        .build();
+    let action_lbl = gtk::Label::builder()
+        .label(action)
+        .single_line_mode(true)
+        .css_classes(["minga-composer-hint-action", "minga-text-body"])
+        .build();
+    item.append(&key_lbl);
+    item.append(&action_lbl);
+    item
 }
 
 fn resolve_visible_rows(chat: &Chat, prompt_source: Option<&ModelSource>) -> u8 {

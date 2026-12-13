@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib, graphene, pango};
+use gtk::{gdk, glib, graphene, gsk, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
 use minga_wire::hand::gui_agent_chat::{QuestionCard, QuestionOption};
@@ -133,6 +133,7 @@ struct AnswerState {
     cursor_grapheme: usize,
     editing: bool,
     scroll_y: f64,
+    bg_color: gdk::RGBA,
     text_color: gdk::RGBA,
     placeholder_color: gdk::RGBA,
     caret_color: gdk::RGBA,
@@ -148,6 +149,7 @@ impl Default for AnswerState {
             cursor_grapheme: 0,
             editing: false,
             scroll_y: 0.0,
+            bg_color: role_rgba(default_role_rgb(ColorRole::Surface, Rgb(0x30, 0x34, 0x46))),
             text_color: role_rgba(default_role_rgb(ColorRole::Text, Rgb(0xC6, 0xD0, 0xF5))),
             placeholder_color: role_rgba(default_role_rgb(
                 ColorRole::TextMuted,
@@ -337,6 +339,7 @@ impl QuestionAnswerView {
             state.cursor_grapheme = cursor_grapheme;
             state.editing = editing;
             if let Some(roles) = roles {
+                state.bg_color = role_rgba(roles.get(ColorRole::Surface));
                 state.text_color = role_rgba(roles.get(ColorRole::Text));
                 state.placeholder_color = role_rgba(roles.get(ColorRole::TextMuted));
                 state.caret_color = role_rgba(roles.get(ColorRole::Focus));
@@ -502,11 +505,13 @@ impl QuestionAnswerView {
             return;
         }
         let layout = self.build_layout(width);
+        let (_, total_h) = layout.pixel_size();
         let (caret_x, caret_y, caret_h) = self.caret_rect(&layout);
         let (
             show_placeholder,
             editing,
             scroll_y,
+            bg_color,
             text_color,
             placeholder_color,
             caret_color,
@@ -517,6 +522,7 @@ impl QuestionAnswerView {
                 state.text.is_empty() && !state.editing,
                 state.editing,
                 state.scroll_y,
+                state.bg_color,
                 state.text_color,
                 state.placeholder_color,
                 state.caret_color,
@@ -557,6 +563,43 @@ impl QuestionAnswerView {
         }
 
         snapshot.restore();
+
+        let clipped_above = scroll_y > 1.0;
+        let clipped_below = f64::from(total_h) > f64::from(height) + 1.0
+            && scroll_y + f64::from(height) < f64::from(total_h) - 1.0;
+        let fade_h = (metrics::spacing::XL as f32).min(height as f32 / 3.0);
+        let mut opaque = bg_color;
+        opaque.set_alpha(0.98);
+        let mut mid = bg_color;
+        mid.set_alpha(0.82);
+        let mut clear = bg_color;
+        clear.set_alpha(0.0);
+        if clipped_above {
+            snapshot.append_linear_gradient(
+                &graphene::Rect::new(0.0, 0.0, width as f32, fade_h),
+                &graphene::Point::new(0.0, 0.0),
+                &graphene::Point::new(0.0, fade_h),
+                &[
+                    gsk::ColorStop::new(0.0, opaque),
+                    gsk::ColorStop::new(0.35, mid),
+                    gsk::ColorStop::new(1.0, clear),
+                ],
+            );
+        }
+        if clipped_below {
+            let y0 = (height as f32) - fade_h;
+            snapshot.append_linear_gradient(
+                &graphene::Rect::new(0.0, y0, width as f32, fade_h),
+                &graphene::Point::new(0.0, y0),
+                &graphene::Point::new(0.0, height as f32),
+                &[
+                    gsk::ColorStop::new(0.0, clear),
+                    gsk::ColorStop::new(0.65, mid),
+                    gsk::ColorStop::new(1.0, opaque),
+                ],
+            );
+        }
+
         snapshot.pop();
     }
 }
@@ -1019,8 +1062,8 @@ impl AgentQuestionCard {
         }
         let text = gtk::Label::builder()
             .label(label)
-            .wrap(true)
-            .wrap_mode(pango::WrapMode::WordChar)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
             .build();
         content.append(&text);
 
@@ -1103,15 +1146,23 @@ impl AgentQuestionCard {
         let is_focused_sel = is_selected && q.focused;
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::XS as i32)
+            .spacing(0)
             .hexpand(true)
             .build();
 
         let accent = gtk::Box::builder()
+            .vexpand(true)
             .css_classes(["minga-question-accent-bar"])
             .visible(is_focused_sel)
             .build();
         row.append(&accent);
+
+        let inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .hexpand(true)
+            .css_classes(["minga-question-row-inner"])
+            .build();
 
         let num = gtk::Label::builder()
             .label(format!("{}", index + 1))
@@ -1121,10 +1172,10 @@ impl AgentQuestionCard {
             .css_classes(["minga-question-num", "monospace"])
             .build();
         key_group.add_widget(&num);
-        row.append(&num);
+        inner.append(&num);
 
         if q.multi_select {
-            row.append(&build_checkbox(option.checked, roles_focus_flag(q.focused)));
+            inner.append(&build_checkbox(option.checked, roles_focus_flag(q.focused)));
         }
 
         let content_col = gtk::Box::builder()
@@ -1160,13 +1211,15 @@ impl AgentQuestionCard {
                 .build();
             content_col.append(&desc);
         }
-        row.append(&content_col);
+        inner.append(&content_col);
+        row.append(&inner);
 
         let btn = gtk::Button::builder()
             .child(&row)
             .can_focus(false)
             .focus_on_click(false)
             .hexpand(true)
+            .overflow(gtk::Overflow::Hidden)
             .css_classes(if is_selected {
                 vec!["minga-question-row", "minga-question-row-selected"]
             } else {
@@ -1213,15 +1266,23 @@ impl AgentQuestionCard {
 
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::XS as i32)
+            .spacing(0)
             .hexpand(true)
             .build();
 
         let accent = gtk::Box::builder()
+            .vexpand(true)
             .css_classes(["minga-question-accent-bar"])
             .visible(is_focused_sel)
             .build();
         row.append(&accent);
+
+        let inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .hexpand(true)
+            .css_classes(["minga-question-row-inner"])
+            .build();
 
         let num = gtk::Label::builder()
             .label(format!("{}", index + 1))
@@ -1232,11 +1293,11 @@ impl AgentQuestionCard {
             .css_classes(["minga-question-num", "monospace"])
             .build();
         key_group.add_widget(&num);
-        row.append(&num);
+        inner.append(&num);
 
         if q.multi_select {
             let spacer = gtk::Box::builder().width_request(18).build();
-            row.append(&spacer);
+            inner.append(&spacer);
         }
 
         let typed_text = checked_text(&q.typed);
@@ -1263,13 +1324,15 @@ impl AgentQuestionCard {
             })
             .build();
         answer_box.append(&self.answer_view);
-        row.append(&answer_box);
+        inner.append(&answer_box);
+        row.append(&inner);
 
         let btn = gtk::Button::builder()
             .child(&row)
             .can_focus(false)
             .focus_on_click(false)
             .hexpand(true)
+            .overflow(gtk::Overflow::Hidden)
             .css_classes(if is_selected {
                 vec!["minga-question-row", "minga-question-row-selected"]
             } else {
@@ -1292,13 +1355,16 @@ impl AgentQuestionCard {
     fn rebuild_footer(&self, q: &QuestionCard) {
         clear_box(&self.footer_box);
 
-        let row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::MD as i32)
-            .hexpand(true)
-            .build();
-
-        let hints_flow = WrapFlow::new(metrics::spacing::LG as i32, metrics::spacing::XS as i32);
+        let submit_text = checked_text(&q.submit_label);
+        let hints_flow = if !submit_text.is_empty() {
+            WrapFlow::new_with_trailing(
+                metrics::spacing::MD as i32,
+                metrics::spacing::XS as i32,
+                metrics::spacing::MD as i32,
+            )
+        } else {
+            WrapFlow::new(metrics::spacing::MD as i32, metrics::spacing::XS as i32)
+        };
         hints_flow.set_hexpand(true);
 
         for spec in footer_hints(q) {
@@ -1310,11 +1376,13 @@ impl AgentQuestionCard {
             let k = gtk::Label::builder()
                 .label(&spec.key)
                 .valign(gtk::Align::Baseline)
+                .single_line_mode(true)
                 .css_classes(["minga-question-hint-key", "monospace"])
                 .build();
             let l = gtk::Label::builder()
                 .label(&spec.label)
                 .valign(gtk::Align::Baseline)
+                .single_line_mode(true)
                 .css_classes(["minga-question-hint-label"])
                 .build();
             content.append(&k);
@@ -1342,9 +1410,7 @@ impl AgentQuestionCard {
             });
             hints_flow.append(&btn);
         }
-        row.append(&hints_flow);
 
-        let submit_text = checked_text(&q.submit_label);
         if !submit_text.is_empty() {
             let content = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
@@ -1353,9 +1419,13 @@ impl AgentQuestionCard {
                 .build();
             let key = gtk::Label::builder()
                 .label("\u{21a9}")
+                .single_line_mode(true)
                 .css_classes(["monospace"])
                 .build();
-            let label = gtk::Label::builder().label(submit_text.as_ref()).build();
+            let label = gtk::Label::builder()
+                .label(submit_text.as_ref())
+                .single_line_mode(true)
+                .build();
             content.append(&key);
             content.append(&label);
 
@@ -1380,10 +1450,10 @@ impl AgentQuestionCard {
             submit_btn.connect_clicked(move |_| {
                 send_question_action(&sink, offer, step, act, 0);
             });
-            row.append(&submit_btn);
+            hints_flow.append(&submit_btn);
         }
 
-        self.footer_box.append(&row);
+        self.footer_box.append(&hints_flow);
     }
 
     fn schedule_highlight_scroll(&self, index: usize) {
