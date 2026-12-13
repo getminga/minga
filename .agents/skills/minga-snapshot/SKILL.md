@@ -13,7 +13,7 @@ Pick the smallest proof that covers the change, and use both frontends when the 
 
 Run `scripts/preview.sh <ViewName>` for one SwiftUI chrome view, `scripts/preview.sh --all` for every registered view, or `scripts/preview.sh --agent-workspace --wall-timeout 600` for the full workspace fixture. Set `PREVIEW_OUTPUT_DIR` to a private directory; without it the PNGs land in `macos/Tests/Snapshots/` inside the repo. `docs/recipes/capture-agent-workspace.md` has the capture and provenance rules.
 
-Look at the PNG; the exit status says nothing about layout. PreviewHost is a small macOS app target that renders one view with mock state, captures the window to a PNG, and exits. It needs no BEAM, Metal renderer or protocol stack, so it builds fast, but it doesn't exercise live input.
+Look at the PNG; the exit status says nothing about layout. For visual work, also render the target design board with `python3 design/tools/storyboard/review.py board <board>` and inspect Storyboard PNGs across AstroDark, Catppuccin Frappé, and Catppuccin Latte against `docs/design/style_guide.md` (`audit.py` only proves bounds, not proportions or contrast). PreviewHost is a small macOS app target that renders one view with mock state, captures the window to a PNG, and exits. It needs no BEAM, Metal renderer or protocol stack, so it builds fast, but it doesn't exercise live input.
 
 The view names are the `case` labels in `PreviewRegistry.view(named:)` in `macos/Sources/PreviewRegistry.swift`, and the mock state lives in the `macos/Sources/PreviewRegistry+*.swift` files. To add a preview, add a `case` there with a private factory that builds realistic state and returns the view; `scripts/preview.sh` reads the registry, so there is no second list to update.
 
