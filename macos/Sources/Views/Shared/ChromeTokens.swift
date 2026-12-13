@@ -96,7 +96,7 @@ nonisolated public enum PaneHeaderMetrics {
     public static let tabInnerPaddingH: CGFloat = Spacing.lg
     public static let railPaddingH: CGFloat = Spacing.xl
     public static let iconSlotSize: CGFloat = Spacing.panel
-    public static let iconSize: CGFloat = Typography.Step.emphasis.rawValue
+    public static let iconSize: CGFloat = Typography.Step.title.rawValue
     public static let iconToTitleGap: CGFloat = Spacing.md
     public static let titleToSecondaryGap: CGFloat = Spacing.xl
     public static let secondaryToMetaGap: CGFloat = Spacing.md

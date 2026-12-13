@@ -111,6 +111,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       visible?: true,
       title: "Fix the λ parser",
       pane_label: :focused,
+      pane_target: {2, 7},
       context_usage: {"62k / 200k context · 31%", "60k reported, 2k estimated"},
       lifecycle:
         {:failed, "The provider rejected the key.",
@@ -256,6 +257,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       end)
       |> maybe(m.pane_label in [:focused, :unfocused], fn ->
         s.("pane_label", %{focused: bool(m.pane_label == :focused)})
+      end)
+      |> maybe(m.pane_target != nil, fn ->
+        {window_id, generation} = m.pane_target
+        s.("pane_target", %{window_id: window_id, generation: generation})
       end)
       |> maybe(m.model_pill not in [nil, ""], fn ->
         s.("model_pill", %{label: m.model_pill})

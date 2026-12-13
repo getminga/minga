@@ -120,17 +120,17 @@ public struct SplitPaneHeaderView: View {
                     .lineLimit(1)
             } else {
                 Image(systemName: "doc.text")
-                    .font(Typography.font(.caption))
+                    .font(.system(size: PaneHeaderMetrics.iconSize, weight: .regular))
                     .foregroundStyle(theme.roleColor(focused ? .text : .textMuted))
             }
 
         case .agent(let status, _):
             if let spineState = status.spineState {
                 StateMark(state: spineState)
-                    .frame(width: PaneHeaderMetrics.iconSlotSize, height: PaneHeaderMetrics.iconSlotSize)
+                    .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
             } else {
                 Image(systemName: "sparkles")
-                    .font(Typography.font(.caption))
+                    .font(.system(size: PaneHeaderMetrics.iconSize, weight: .regular))
                     .foregroundStyle(theme.roleColor(focused ? .minga : .textMuted))
             }
         }

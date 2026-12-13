@@ -502,6 +502,26 @@ struct WindowContentFrameMetricsTests {
         #expect(texts.contains(""))
     }
 
+    @Test("Split agent header constrains StateMark and fallback icons to 14 pt inside the slot")
+    @MainActor func splitAgentHeaderIconSizing() throws {
+        #expect(PaneHeaderMetrics.iconSize == 14)
+        let working = try SplitPaneHeaderView(
+            kind: .agent(status: .thinking, title: "Show the plan limit"),
+            focused: true
+        ).environment(\.themeColors, ThemeColors()).inspect()
+        let mark = try working.find(StateMark.self)
+        let size = try mark.fixedFrame()
+        #expect(size.width == PaneHeaderMetrics.iconSize)
+        #expect(size.height == PaneHeaderMetrics.iconSize)
+
+        let idle = try SplitPaneHeaderView(
+            kind: .agent(status: .idle, title: "Ask Minga"),
+            focused: false
+        ).environment(\.themeColors, ThemeColors()).inspect()
+        let sparkle = try idle.find(ViewType.Image.self)
+        #expect(try sparkle.actualImage().name() == "sparkles")
+    }
+
     @Test("Atlas slot demand ignores retained rows outside the visible pane")
     func atlasDemandIgnoresOffscreenRecoveryRows() throws {
         let rows = (0..<5_000).map { index in
