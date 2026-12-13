@@ -241,34 +241,54 @@ struct AgentConversationList: View {
 
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionPaused) private var motionPaused
     @Environment(\.agentConversationListEvaluationProbe) private var evaluationProbe
     /// When true, auto-scroll is paused to let the user read earlier content.
     @State private var userHasScrolledUp: Bool = false
     @State private var position = ScrollPosition()
+    @State private var activePromptScrolledPastTop: Bool = false
+    @State private var activePromptLastMaxY: CGFloat?
+    @State private var isTranscriptOverflowing: Bool = false
+    @State private var scrollOffsetY: CGFloat = 0
+    @State private var transcriptViewportHeight: CGFloat = 0
     /// Whether auto-scroll should follow streaming output.
     private var shouldAutoScroll: Bool { !userHasScrolledUp }
+    private var animationsDisabled: Bool { reduceMotion || motionPaused }
 
     var body: some View {
         let _ = evaluationProbe?.record()
+        let showWorkingTail = state.hasActiveTurn && state.status.isWorking && state.question == nil
+        let segmentation = AgentTranscriptSegmentation.build(
+            state.messages,
+            peekState: peekState,
+            showWorkingTail: showWorkingTail
+        )
+        let animateIncremental = state.hasActiveTurn && state.lastTranscriptWasIncremental && !animationsDisabled
+
         ZStack {
             ScrollView(.vertical) {
-                // Rows meet without spacing: each row adds the gap its turn placement asks for, so one reply's rows form one box.
+                // Rows meet without spacing: each segment adds the gap its turn placement asks for, so one reply's rows form one box.
                 LazyVStack(spacing: 0) {
                     if state.transcriptTruncated {
                         olderMessagesOmittedIndicator
                     }
 
-                    // One immutable snapshot per body: row identities, contents, and divider predecessors all come from it, so a row SwiftUI evaluates later still describes this snapshot.
-                    let rows = AgentTranscriptRows(state.messages)
-                    ForEach(rows, id: \.id) { row in
-                        turnRow(rows.message(at: row), placement: rows.turnPlacement(of: row), index: row.offset)
+                    ForEach(segmentation.segments) { segment in
+                        segmentRow(
+                            segment,
+                            messages: state.messages,
+                            activeUserID: segmentation.activeUserID,
+                            animateIncremental: animateIncremental
+                        )
+                        .id(segment.id)
                     }
-
                 }
                 .padding(.horizontal, ConversationMetrics.outerInset)
                 .padding(.top, Spacing.lg)
                 .padding(.bottom, Spacing.xl)
+                .animation(animateIncremental ? .easeOut(duration: 0.16) : nil, value: state.transcriptRevision)
             }
+            .coordinateSpace(name: "transcriptScroll")
             .scrollPosition($position)
             // Open at the newest message, and sit a conversation shorter
             // than the pane directly above the composer.
@@ -282,6 +302,9 @@ struct AgentConversationList: View {
                     rowCount: state.messages.count
                 )
             } action: { old, new in
+                transcriptViewportHeight = new.visibleHeight
+                scrollOffsetY = new.offsetY
+                isTranscriptOverflowing = new.contentHeight > new.visibleHeight + Spacing.xl
                 // Output that outruns the view is not a scroll, so it never shows the pill or tells the BEAM that you scrolled away.
                 switch TranscriptFollow.decide(following: shouldAutoScroll, turnActive: state.hasActiveTurn, from: old, to: new) {
                 case .following(let catchUp):
@@ -290,6 +313,10 @@ struct AgentConversationList: View {
                 case .holding:
                     setScrolledUp(true)
                 }
+            }
+            .onChange(of: segmentation.activeUserID) { _, _ in
+                activePromptScrolledPastTop = false
+                activePromptLastMaxY = nil
             }
             .onChange(of: state.messages.count) { _, _ in
                 if shouldAutoScroll {
@@ -304,6 +331,27 @@ struct AgentConversationList: View {
                     scrollToBottom()
                 }
             }
+
+            if let activeUserID = segmentation.activeUserID,
+               let activeUserText = segmentation.activeUserText,
+               isTranscriptOverflowing,
+               activePromptScrolledPastTop || (activePromptLastMaxY == nil && !userHasScrolledUp && scrollOffsetY > Spacing.section) {
+                VStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        stickyPromptBar(id: activeUserID, text: activeUserText)
+                            .padding(.horizontal, ConversationMetrics.outerInset)
+                            .padding(.vertical, Spacing.sm)
+                        Rectangle()
+                            .fill(theme.roleColor(.border).opacity(0.45))
+                            .frame(height: Spacing.pixel)
+                    }
+                    .background(theme.editorBg)
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .animation(animationsDisabled ? nil : .easeOut(duration: 0.14), value: activePromptScrolledPastTop)
+            }
+
             // Keep the latest-output action available after generation finishes.
             if userHasScrolledUp {
                 VStack {
@@ -321,7 +369,7 @@ struct AgentConversationList: View {
                 }
                 .transition(.opacity)
                 .animation(
-                    reduceMotion ? nil : .easeOut(duration: 0.2),
+                    animationsDisabled ? nil : .easeOut(duration: 0.2),
                     value: userHasScrolledUp
                 )
             }
@@ -348,10 +396,14 @@ struct AgentConversationList: View {
     }
 
 
-    /// One row of a turn box, as one view per ForEach iteration so LazyVStack never miscalculates tap targets from
-    /// variable-height implicit Groups. A box has a coloured leading edge in its speaker's role and a faint fill; the row
-    /// that opens it names the speaker and rounds the top corners, and the row that closes it rounds the bottom ones.
-    private func turnRow(_ msg: ChatMessageEntry, placement: AgentTurnPlacement, index: Int) -> some View {
+    @ViewBuilder
+    private func segmentRow(
+        _ segment: AgentTranscriptSegment,
+        messages: AgentTranscriptMessages,
+        activeUserID: Int?,
+        animateIncremental: Bool
+    ) -> some View {
+        let placement = segment.placement
         let role: ColorRole = placement.speaker == .you ? .you : .minga
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: placement.opens ? ConversationMetrics.cardRadius : 0,
@@ -359,11 +411,31 @@ struct AgentConversationList: View {
             bottomTrailingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
             topTrailingRadius: placement.opens ? ConversationMetrics.cardRadius : 0
         )
-        return VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
+        let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
             if placement.opens {
                 turnSpeaker(placement.speaker)
             }
-            messageView(msg, index: index)
+            switch segment.kind {
+            case .message(let offset):
+                messageView(messages[offset], index: offset)
+            case .rail(let range, let isActivePhase, let followedByProse):
+                let railEntries = range.map { messages[$0] }
+                AgentActivityRailView(
+                    entries: railEntries,
+                    isActivePhase: isActivePhase,
+                    followedByProse: followedByProse,
+                    animateIncremental: animateIncremental,
+                    sendAction: toolCallAction
+                )
+            case .workingPlaceholder:
+                AgentActivityRailView(
+                    entries: [],
+                    isActivePhase: true,
+                    followedByProse: false,
+                    animateIncremental: animateIncremental,
+                    sendAction: nil
+                )
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, ConversationMetrics.turnPaddingH + Self.turnEdgeWidth)
@@ -380,6 +452,68 @@ struct AgentConversationList: View {
                 .accessibilityHidden(true)
         }
         .padding(.top, placement.gap.height)
+
+        if case .message(let offset) = segment.kind,
+           let activeUserID,
+           messages[offset].id == activeUserID {
+            baseRow
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.frame(in: .named("transcriptScroll")).maxY
+                } action: { _, maxY in
+                    activePromptLastMaxY = maxY
+                    activePromptScrolledPastTop = maxY < Spacing.lg
+                }
+                .onDisappear {
+                    if let lastMaxY = activePromptLastMaxY {
+                        let midpoint = max(transcriptViewportHeight / 2, Spacing.section)
+                        activePromptScrolledPastTop = lastMaxY < midpoint
+                    }
+                }
+        } else {
+            baseRow
+        }
+    }
+
+    private func stickyPromptBar(id: Int, text: String) -> some View {
+        let firstLine = text
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty }) ?? text
+        let shape = RoundedRectangle(cornerRadius: Radius.lg)
+
+        return Button {
+            let anim: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.2)
+            withAnimation(anim) {
+                position.scrollTo(id: AgentTranscriptSegment.ID.message(id), anchor: .top)
+            }
+        } label: {
+            HStack(spacing: Spacing.md) {
+                HStack(spacing: Spacing.sm) {
+                    Text("You")
+                        .font(Typography.font(.body, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.you))
+                        .fixedSize()
+                    Text(AgentInlineCode.attributedString(firstLine, step: .body, color: theme.agentSecondaryFg, theme: theme))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text("Jump to prompt ↑")
+                    .font(Typography.font(.small, weight: .medium))
+                    .foregroundStyle(theme.roleColor(.you))
+                    .fixedSize()
+            }
+            .padding(.horizontal, ConversationMetrics.stickyBarPaddingH)
+            .padding(.vertical, ConversationMetrics.stickyBarPaddingV)
+            .background(theme.roleColor(.surfaceBar).opacity(0.95), in: shape)
+            .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(0.75), lineWidth: Spacing.pixel))
+            .shadow(color: .black.opacity(0.16), radius: Radius.sm, y: Spacing.hairline)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+        .accessibilityLabel("Jump to prompt: \(firstLine)")
     }
 
     /// The coloured leading edge that tells you and Minga apart at a glance.
@@ -455,10 +589,10 @@ struct AgentConversationList: View {
         case .thinking(let id, let text, let collapsed):
             // Thinking is live while it is the newest row of a running turn and has not folded yet.
             thinkingBlock(id: id, text: text, collapsed: collapsed, live: !collapsed && state.hasActiveTurn && index == state.messages.count - 1)
-        case .toolCall(let id, let name, let summary, _, _, let collapsed, let autoApprovedScope, let durationMs, let result, _, let previewLines, let offer, let sourceOffer, let step):
-            AgentToolCallCard(messageID: id, name: name, summary: summary, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: result, resultLines: nil, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, sendAction: toolCallAction)
-        case .styledToolCall(let id, let name, let summary, _, _, let collapsed, let autoApprovedScope, let durationMs, let resultLines, _, let previewLines, let offer, let sourceOffer, let step):
-            AgentToolCallCard(messageID: id, name: name, summary: summary, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: nil, resultLines: resultLines, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, sendAction: toolCallAction)
+        case .toolCall(let id, let name, let summary, let status, let isError, let collapsed, let autoApprovedScope, let durationMs, let result, _, let previewLines, let offer, let sourceOffer, let step):
+            AgentToolCallCard(messageID: id, name: name, summary: summary, status: status, isError: isError, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: result, resultLines: nil, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, sendAction: toolCallAction)
+        case .styledToolCall(let id, let name, let summary, let status, let isError, let collapsed, let autoApprovedScope, let durationMs, let resultLines, _, let previewLines, let offer, let sourceOffer, let step):
+            AgentToolCallCard(messageID: id, name: name, summary: summary, status: status, isError: isError, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: nil, resultLines: resultLines, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, sendAction: toolCallAction)
         case .approvalToolCall(_, let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer):
             AgentApprovalCard(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer, sendAction: childAction { .toolApproval($0) })
         case .system(_, let text, let isError):
@@ -477,9 +611,7 @@ struct AgentConversationList: View {
     }
 
     private func userMessage(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.font(.title))
-            .foregroundStyle(theme.agentTextFg)
+        Text(AgentInlineCode.attributedString(text, step: .title, color: theme.agentTextFg, theme: theme))
             .textSelection(.enabled)
             .lineSpacing(ConversationMetrics.proseLineSpacing)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -504,9 +636,7 @@ struct AgentConversationList: View {
                 .foregroundStyle(theme.roleColor(.warning))
             }
             .accessibilityHidden(true)
-            Text(text)
-                .font(Typography.font(.title))
-                .foregroundStyle(theme.agentTextFg)
+            Text(AgentInlineCode.attributedString(text, step: .title, color: theme.agentTextFg, theme: theme))
                 .textSelection(.enabled)
                 .lineSpacing(ConversationMetrics.proseLineSpacing)
         }
@@ -807,7 +937,7 @@ struct AgentConversationList: View {
 
     /// Scrolls to the bottom edge with a short ease-out, or none under Reduce Motion.
     private func scrollToBottom() {
-        let animation: Animation? = reduceMotion ? nil : .easeOut(duration: 0.15)
+        let animation: Animation? = animationsDisabled ? nil : .easeOut(duration: 0.15)
         withAnimation(animation) {
             position.scrollTo(edge: .bottom)
         }
@@ -925,4 +1055,178 @@ struct AgentTurnPlacement: Equatable {
     let opens: Bool
     let closes: Bool
     let gap: Gap
+}
+
+/// One top-level visual segment in `AgentConversationList`: a standalone message, a grouped activity rail,
+/// or the immediate `Working…` rail shown right after prompt submission before the first step arrives.
+struct AgentTranscriptSegment: Identifiable {
+    nonisolated enum ID: Hashable, Sendable {
+        case message(Int)
+        case rail(Int)
+        case workingPlaceholder
+    }
+
+    enum Kind {
+        case message(offset: Int)
+        case rail(range: Range<Int>, isActivePhase: Bool, followedByProse: Bool)
+        case workingPlaceholder
+    }
+
+    let id: ID
+    let kind: Kind
+    let placement: AgentTurnPlacement
+}
+
+/// Groups contiguous non-prose activity (`Thought` and `Tool` steps) between narrative replies into
+/// single-fold rails in one sequential pass over `AgentTranscriptMessages`.
+enum AgentTranscriptSegmentation {
+    struct Result {
+        let segments: [AgentTranscriptSegment]
+        let activeUserID: Int?
+        let activeUserText: String?
+    }
+
+    private struct RawSegment {
+        let id: AgentTranscriptSegment.ID
+        let speaker: AgentTurnPlacement.Speaker
+        var kind: AgentTranscriptSegment.Kind
+    }
+
+    @MainActor
+    static func build(
+        _ messages: AgentTranscriptMessages,
+        peekState: SubagentPeekState?,
+        showWorkingTail: Bool
+    ) -> Result {
+        var raw: [RawSegment] = []
+        var activeUserID: Int?
+        var activeUserText: String?
+
+        var railStartOffset: Int?
+        var railFirstID: Int?
+        var lastMessage: ChatMessageEntry?
+
+        func flushRail(endingAt endOffset: Int, followedByProse: Bool, isActivePhase: Bool) {
+            guard let start = railStartOffset, let firstID = railFirstID else { return }
+            raw.append(RawSegment(
+                id: .rail(firstID),
+                speaker: .minga,
+                kind: .rail(range: start..<endOffset, isActivePhase: isActivePhase, followedByProse: followedByProse)
+            ))
+            railStartOffset = nil
+            railFirstID = nil
+        }
+
+        var offset = 0
+        for msg in messages {
+            lastMessage = msg
+            if case .user(let id, let text) = msg {
+                activeUserID = id
+                activeUserText = text
+            }
+
+            let isRailActivity: Bool = {
+                if let peekState, peekState.stepsByEntryID[msg.id] != nil {
+                    return false
+                }
+                switch msg {
+                case .thinking, .toolCall, .styledToolCall:
+                    return true
+                default:
+                    return false
+                }
+            }()
+
+            if isRailActivity {
+                if railStartOffset == nil {
+                    railStartOffset = offset
+                    railFirstID = msg.id
+                }
+            } else {
+                let isProse = isNarrativeProse(msg)
+                flushRail(endingAt: offset, followedByProse: isProse, isActivePhase: false)
+
+                let speaker: AgentTurnPlacement.Speaker = {
+                    if case .user = msg { return .you }
+                    return .minga
+                }()
+                raw.append(RawSegment(
+                    id: .message(msg.id),
+                    speaker: speaker,
+                    kind: .message(offset: offset)
+                ))
+            }
+            offset += 1
+        }
+
+        // Flush any trailing activity rail. If the turn is actively working, this rail is live.
+        let hasTrailingRail = railStartOffset != nil
+        flushRail(endingAt: offset, followedByProse: false, isActivePhase: showWorkingTail)
+
+        if showWorkingTail, !hasTrailingRail, needsImmediateWorkingPlaceholder(lastMessage: lastMessage) {
+            raw.append(RawSegment(
+                id: .workingPlaceholder,
+                speaker: .minga,
+                kind: .workingPlaceholder
+            ))
+        }
+
+        var segments: [AgentTranscriptSegment] = []
+        segments.reserveCapacity(raw.count)
+
+        for index in raw.indices {
+            let item = raw[index]
+            let prevSpeaker = index > 0 ? raw[index - 1].speaker : nil
+            let nextSpeaker = index + 1 < raw.count ? raw[index + 1].speaker : nil
+
+            let gap: AgentTurnPlacement.Gap
+            if index == 0 {
+                gap = .none
+            } else if item.speaker == .you {
+                gap = prevSpeaker == .you ? .withinExchange : .betweenExchanges
+            } else {
+                gap = prevSpeaker == .you ? .withinExchange : .none
+            }
+
+            let placement: AgentTurnPlacement
+            if item.speaker == .you {
+                placement = AgentTurnPlacement(speaker: .you, opens: true, closes: true, gap: gap)
+            } else {
+                placement = AgentTurnPlacement(
+                    speaker: .minga,
+                    opens: index == 0 || prevSpeaker == .you,
+                    closes: index + 1 == raw.count || nextSpeaker == .you,
+                    gap: gap
+                )
+            }
+
+            segments.append(AgentTranscriptSegment(id: item.id, kind: item.kind, placement: placement))
+        }
+
+        return Result(segments: segments, activeUserID: activeUserID, activeUserText: activeUserText)
+    }
+
+    private static func isNarrativeProse(_ message: ChatMessageEntry) -> Bool {
+        switch message {
+        case .assistant, .styledAssistant, .assistantMarkdown:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func needsImmediateWorkingPlaceholder(lastMessage: ChatMessageEntry?) -> Bool {
+        guard let lastMessage else { return true }
+        switch lastMessage {
+        case .assistant, .styledAssistant, .assistantMarkdown, .approvalToolCall:
+            return false
+        case .thinking(_, _, let collapsed):
+            return collapsed
+        case .toolCall(_, _, _, let status, let isError, _, _, _, _, _, _, _, _, let step),
+             .styledToolCall(_, _, _, let status, let isError, _, _, _, _, _, _, _, _, let step):
+            return AgentToolCallCard.resolvedState(step: step, status: status, isError: isError) != .working
+        case .user, .sentNow, .system, .usage:
+            return true
+        }
+    }
 }

@@ -61,8 +61,29 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStepTest do
     sentence = ToolStep.sentence("read_file", %{"path" => String.duplicate("a", 300)}, :complete)
 
     assert String.ends_with?(sentence, "…")
-    assert String.length(sentence) < 120
+    assert String.length(sentence) <= 250
+    assert String.length(sentence) > 200
     refute sentence =~ "\n"
+  end
+
+  test "normalizes run_command, manage_task, capitalized Path/EndLine, and /Users/<name> prefixes" do
+    assert ToolStep.sentence(
+             "run_command",
+             %{"CommandLine" => "rg -n foo /Users/alice/code/lib/bar.ex"},
+             :running
+           ) == "Running `rg -n foo ~/code/lib/bar.ex`"
+
+    assert ToolStep.sentence(
+             "read_file",
+             %{"Path" => "/Users/alice/code/lib/bar.ex", "StartLine" => 1, "EndLine" => 616},
+             :complete
+           ) == "Read ~/code/lib/bar.ex (1-616)"
+
+    assert ToolStep.sentence(
+             "manage_task",
+             %{"Action" => "status", "TaskId" => "task-12"},
+             :running
+           ) == "Managing task status task-12"
   end
 
   test "an approval card asks its question in the decision's words, never by the tool's name" do

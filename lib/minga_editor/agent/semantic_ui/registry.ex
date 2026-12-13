@@ -286,19 +286,10 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
 
   def handle_info(_msg, table), do: {:noreply, table}
 
+  # Bundled status notes stay available for explicit registration and action-dispatch
+  # tests, but are no longer seeded into every live conversation transcript.
   @spec seed_bundled_sources(table()) :: :ok
-  defp seed_bundled_sources(table) do
-    source = MingaEditor.Agent.SemanticUI.BundledStatusNote.source()
-
-    case do_register_many(
-           table,
-           source,
-           MingaEditor.Agent.SemanticUI.BundledStatusNote.entries()
-         ) do
-      :ok -> :ok
-      {:error, reason} -> log_manifest_entry_error(source, reason)
-    end
-  end
+  defp seed_bundled_sources(_table), do: :ok
 
   @spec seed_from_running_extensions(table()) :: :ok
   defp seed_from_running_extensions(table) do

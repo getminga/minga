@@ -12,11 +12,13 @@ public struct AgentToolCallCard: View {
         case folderRecovery(messageID: UInt32, offer: Wire.FolderRecoveryOffer)
     }
 
-    public init(messageID: Int, name: String, summary: String, step: Wire.ToolStep, collapsed: Bool, autoApprovedScope: UInt8, result: String? = nil, resultLines: [[Wire.StyledTextRun]]? = nil, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, durationMs: UInt32 = 0, sendAction: ViewActionHandler<Action>?) {
+    public init(messageID: Int, name: String, summary: String, status: UInt8 = 0, isError: Bool = false, step: Wire.ToolStep, collapsed: Bool, autoApprovedScope: UInt8, result: String? = nil, resultLines: [[Wire.StyledTextRun]]? = nil, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, durationMs: UInt32 = 0, insideRail: Bool = false, sendAction: ViewActionHandler<Action>?) {
         self.durationMs = durationMs
         self.messageID = messageID
         self.name = name
         self.summary = summary
+        self.status = status
+        self.isError = isError
         self.step = step
         self.collapsed = collapsed
         self.autoApprovedScope = autoApprovedScope
@@ -25,11 +27,14 @@ public struct AgentToolCallCard: View {
         self.previewLines = previewLines
         self.retainedOutputOffer = retainedOutputOffer
         self.sourceOffer = sourceOffer
+        self.insideRail = insideRail
         self.sendAction = sendAction
     }
     public let messageID: Int
     public let name: String
     public let summary: String
+    public let status: UInt8
+    public let isError: Bool
     public let step: Wire.ToolStep
     public let collapsed: Bool
     public let autoApprovedScope: UInt8
@@ -40,11 +45,27 @@ public struct AgentToolCallCard: View {
     public let sourceOffer: Wire.TranscriptSourceOffer?
     /// How long the call ran, as the BEAM measured it; 0 when it has not finished or was never run.
     public let durationMs: UInt32
+    /// Whether this step sits inside a grouped activity rail.
+    public let insideRail: Bool
     @Environment(\.themeColors) private var theme
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.motionPaused) private var motionPaused
     public let sendAction: ViewActionHandler<Action>?
 
-    /// The state the BEAM drew the step in; an unknown byte draws as working rather than inventing a word.
-    private var state: SpineState { SpineState(wire: step.state) ?? .working }
+    private var reduceMotion: Bool { systemReduceMotion || motionPaused }
+
+    /// The state the BEAM drew the step in, falling back to legacy status/isError when `step.state` is 0.
+    public static func resolvedState(step: Wire.ToolStep, status: UInt8, isError: Bool) -> SpineState {
+        if let explicit = SpineState(wire: step.state) {
+            return explicit
+        }
+        if isError || status == 2 { return .failed }
+        if status == 1 { return .done }
+        return .working
+    }
+
+    /// The resolved state for this step row.
+    private var state: SpineState { Self.resolvedState(step: step, status: status, isError: isError) }
 
     /// The sentence, falling back to the tool's name and arguments for a BEAM that sent none.
     private var sentence: String {
@@ -66,7 +87,7 @@ public struct AgentToolCallCard: View {
                     HStack(alignment: .center, spacing: ConversationMetrics.stepMarkGap) {
                         stepMark
                         stepText
-                        if hasResult && sendAction != nil {
+                        if hasResult && !collapsed && sendAction != nil {
                             resultChevron
                         }
                         Spacer(minLength: 0)
@@ -77,6 +98,13 @@ public struct AgentToolCallCard: View {
                     .accessibilityLabel("\(state.word): \(sentence)")
                     .onTapGesture { toggleResult() }
                     rowTrailing
+                }
+                .padding(.horizontal, state == .working && insideRail ? Spacing.md : 0)
+                .background {
+                    if state == .working && insideRail {
+                        RoundedRectangle(cornerRadius: Radius.md)
+                            .fill(theme.roleColor(.minga).opacity(0.09))
+                    }
                 }
             }
 
@@ -112,19 +140,171 @@ public struct AgentToolCallCard: View {
     }
 
     private var stepMark: some View {
-        StateMark(state: state)
-            .frame(width: Self.markSize, height: Self.markSize)
-            .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
+        Group {
+            if state == .done && insideRail {
+                Image(systemName: "checkmark")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.agentMutedFg)
+                    .accessibilityLabel(state.accessibilityLabel)
+            } else {
+                StateMark(state: state)
+                    .frame(width: Self.markSize, height: Self.markSize)
+            }
+        }
+        .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: state)
     }
 
     private var stepText: some View {
-        Text(sentence)
-            .font(Typography.font(.emphasis))
-            .foregroundStyle(theme.agentTextFg)
+        Text(styledSentence)
             .lineLimit(step.folderRecovery == nil ? 1 : nil)
             .truncationMode(.middle)
             .fixedSize(horizontal: false, vertical: step.folderRecovery != nil)
             .layoutPriority(1)
+    }
+
+    private var styledSentence: AttributedString {
+        let (verb, target) = Self.splitSentence(sentence)
+        let verbWeight: Font.Weight = (state == .working || state == .failed) ? .medium : .regular
+        let verbColor: Color
+        let targetColor: Color
+
+        switch state {
+        case .working:
+            verbColor = theme.roleColor(.minga)
+            targetColor = theme.agentTextFg
+        case .failed:
+            verbColor = theme.roleColor(.failure)
+            targetColor = theme.roleColor(.failure)
+        case .done, .stopped, .needsYou, .waiting:
+            verbColor = theme.agentSecondaryFg
+            targetColor = theme.agentMutedFg
+        }
+
+        var result = AttributedString(verb)
+        result.font = Typography.font(.emphasis, weight: verbWeight)
+        result.foregroundColor = verbColor
+
+        if !target.isEmpty {
+            var targetAttr = AttributedString(" " + target)
+            targetAttr.font = Typography.font(.body, design: .monospaced)
+            targetAttr.foregroundColor = targetColor
+            result += targetAttr
+        }
+
+        return result
+    }
+
+    private static let knownVerbPrefixes: [String] = [
+        "Approval expired for ",
+        "Stopped while ",
+        "Applying a diff to ",
+        "Applied a diff to ",
+        "Asking you a question",
+        "Asked you a question",
+        "Searching for ",
+        "Searched for ",
+        "Managing task ",
+        "Managed task ",
+        "You denied ",
+        "Could not ",
+        "Reading ",
+        "Writing ",
+        "Editing ",
+        "Deleting ",
+        "Listing ",
+        "Finding ",
+        "Running ",
+        "Staging ",
+        "Committing ",
+        "Starting ",
+        "Read ",
+        "Wrote ",
+        "Edited ",
+        "Deleted ",
+        "Listed ",
+        "Found ",
+        "Ran ",
+        "Staged ",
+        "Committed ",
+        "Started "
+    ]
+
+    private static let compoundClausePrefixes: [String] = [
+        "Approval expired for ",
+        "Stopped while ",
+        "You denied ",
+        "Could not "
+    ]
+
+    private static let innerVerbPrefixes: [String] = [
+        "applying a diff to ",
+        "apply a diff to ",
+        "searching for ",
+        "search for ",
+        "managing task ",
+        "manage task ",
+        "reading ",
+        "writing ",
+        "editing ",
+        "deleting ",
+        "listing ",
+        "finding ",
+        "running ",
+        "staging ",
+        "committing ",
+        "starting ",
+        "read ",
+        "write ",
+        "edit ",
+        "delete ",
+        "list ",
+        "find ",
+        "run ",
+        "stage ",
+        "commit ",
+        "start "
+    ]
+
+    /// Splits a BEAM-authored tool sentence into its verb phrase and target, stripping enclosing backticks around shell commands.
+    static func splitSentence(_ sentence: String) -> (verb: String, target: String) {
+        let trimmed = sentence.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return ("", "") }
+
+        for prefix in compoundClausePrefixes where trimmed.hasPrefix(prefix) {
+            let afterCompound = String(trimmed.dropFirst(prefix.count))
+            for inner in innerVerbPrefixes where afterCompound.hasPrefix(inner) {
+                let verb = prefix + String(inner.dropLast())
+                let rawTarget = String(afterCompound.dropFirst(inner.count))
+                return (verb, stripEnclosingBackticks(rawTarget))
+            }
+            return (prefix.trimmingCharacters(in: .whitespaces), stripEnclosingBackticks(afterCompound))
+        }
+
+        for prefix in knownVerbPrefixes where trimmed.hasPrefix(prefix) {
+            if prefix.hasSuffix(" ") {
+                let verb = String(prefix.dropLast())
+                let rawTarget = String(trimmed.dropFirst(prefix.count))
+                return (verb, stripEnclosingBackticks(rawTarget))
+            }
+            return (prefix, "")
+        }
+
+        if let space = trimmed.firstIndex(of: " ") {
+            let verb = String(trimmed[..<space])
+            let rawTarget = String(trimmed[trimmed.index(after: space)...]).trimmingCharacters(in: .whitespaces)
+            return (verb, stripEnclosingBackticks(rawTarget))
+        }
+
+        return (trimmed, "")
+    }
+
+    static func stripEnclosingBackticks(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("`"), trimmed.hasSuffix("`"), trimmed.count >= 2 {
+            return String(trimmed.dropFirst().dropLast())
+        }
+        return trimmed
     }
 
     private var resultChevron: some View {
@@ -255,7 +435,16 @@ public struct AgentToolCallCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, Spacing.md)
             .padding(.horizontal, ConversationMetrics.insetCodePaddingH)
-            .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg))
+            .background(
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .fill(state == .failed ? theme.roleColor(.failure).opacity(0.075) : theme.agentCodeBg)
+            )
+            .overlay {
+                if state == .failed {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .strokeBorder(theme.roleColor(.failure).opacity(0.28), lineWidth: Spacing.pixel)
+                }
+            }
             .padding(.leading, ConversationMetrics.stepMarkColumnWidth + ConversationMetrics.stepMarkGap)
         }
     }

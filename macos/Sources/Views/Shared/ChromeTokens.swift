@@ -221,6 +221,24 @@ public enum ConversationMetrics {
     public static let hoverCardWidth: CGFloat = 340
     /// 3pt: vertical padding inside model hover card rows.
     public static let hoverRowPaddingV: CGFloat = Spacing.xs - Spacing.pixel
+    /// 5: maximum number of recent tool steps shown in an active rolling activity rail.
+    public static let railRollingStepLimit: Int = 5
+    /// 188pt: maximum scroll height for the rolling activity rail body (~170 to 200 pt).
+    public static let railRollingMaxHeight: CGFloat = 188
+    /// 8pt: corner radius for recessed activity rails inside Minga's turn box.
+    public static let railCornerRadius: CGFloat = Radius.lg
+    /// 8pt: vertical padding inside the activity rail header bar.
+    public static let railHeaderPaddingV: CGFloat = Spacing.md
+    /// 12pt: horizontal padding inside the activity rail header and body.
+    public static let railPaddingH: CGFloat = Spacing.lg
+    /// 6pt: vertical padding inside the activity rail body.
+    public static let railBodyPaddingV: CGFloat = Spacing.sm
+    /// 25pt: minimum row height for compact completed steps inside an activity rail.
+    public static let railRowMinHeight: CGFloat = 25
+    /// 6pt: vertical padding inside the sticky prompt anchor bar.
+    public static let stickyBarPaddingV: CGFloat = Spacing.sm
+    /// 12pt: horizontal padding inside the sticky prompt anchor bar.
+    public static let stickyBarPaddingH: CGFloat = Spacing.lg
 
     private static func lineSpacing(for font: NSFont, lineHeight: CGFloat) -> CGFloat {
         max(0, lineHeight - (font.ascender - font.descender + font.leading))

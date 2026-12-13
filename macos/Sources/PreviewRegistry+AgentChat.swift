@@ -198,4 +198,157 @@ extension PreviewRegistry {
 
         return productionAgentChatView(state: state, width: 760, height: 600)
     }
+
+    // MARK: - AgentChatRollingRail
+
+    static func agentChatRollingRailPreview() -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .executingTool,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "high",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .insert,
+            promptVisibleRows: 1,
+            promptCompletion: nil
+        )
+        var messages: [Wire.ChatMessage] = [
+            Wire.ChatMessage(beamId: 1, content: .user(text: "Also look at why `Gemini 4 Hydrogen` says `High` when it doesn't emit reasoning tokens."))
+        ]
+        var nextID: UInt32 = 2
+        let toolSteps: [(String, String, String, UInt32)] = [
+            ("read_file", "lib/minga_editor/commands/agent_sub_state.ex (1-616)", "Read lib/minga_editor/commands/agent_sub_state.ex (1-616)", 100),
+            ("grep", "describe_model|thinking_levels in session.ex", "Searched for describe_model|thinking_levels in session.ex", 800),
+            ("read_file", "lib/minga_agent/session/model_switch.ex (1-25)", "Read ~/code/self/minga/lib/minga_agent/session/model_switch.ex (1-25)", 120),
+            ("run_command", "rg -n \"project_connection_model\" ~/code/self/minga/lib/", "Ran `rg -n \"project_connection_model\" ~/code/self/minga/lib/`", 700),
+            ("read_file", "lib/minga/extension/providers.ex", "Read lib/minga/extension/providers.ex", 100),
+            ("run_command", "ls -la ~/.local/share/minga/extensions", "Ran `ls -la ~/.local/share/minga/extensions`", 400),
+            ("grep", "thinking in test/minga_editor/input/", "Searched for thinking in test/minga_editor/input/", 200),
+            ("edit_file", "lib/minga_agent/session/model_switch.ex", "Edited lib/minga_agent/session/model_switch.ex", 180)
+        ]
+        for (idx, item) in toolSteps.enumerated() {
+            messages.append(Wire.ChatMessage(beamId: nextID, content: .thinking(text: "Checking step \(idx + 1)", collapsed: true)))
+            nextID += 1
+            messages.append(Wire.ChatMessage(beamId: nextID, content: .toolCall(
+                name: item.0, summary: item.1, status: 1, isError: false, collapsed: true,
+                autoApprovedScope: 1, durationMs: item.3, result: "ok", previewKind: 0, previewLines: [],
+                step: Wire.ToolStep(text: item.2, state: 6)
+            )))
+            nextID += 1
+        }
+        messages.append(Wire.ChatMessage(beamId: nextID, content: .toolCall(
+            name: "run_command", summary: "rg -n \"refresh_external_model|report_models\" ~/code/self/minga/lib/",
+            status: 0, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "",
+            previewKind: 0, previewLines: [],
+            step: Wire.ToolStep(text: "Running `rg -n \"refresh_external_model|report_models\" ~/code/self/minga/lib/`", state: 1)
+        )))
+        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: messages)
+
+        let queue = Wire.AgentQueue(
+            focused: false,
+            origin: .init(workspaceID: 1, recordID: "rolling-rail"),
+            title: "Queued",
+            summary: "1 queued",
+            removedNote: "",
+            selectedID: nil,
+            hints: [],
+            pending: [
+                Wire.AgentQueue.Row(
+                    identity: .init(id: 1, revision: 1),
+                    kind: .followUp,
+                    label: "1",
+                    preview: "Also when I type in `backticks` my entry in the chat list should render inline code.",
+                    attachmentCount: 0,
+                    moreLines: 0,
+                    sendNow: true,
+                    attachments: []
+                )
+            ],
+            removed: [],
+            empty: nil
+        )
+
+        return productionAgentChatView(state: state, queue: queue, width: 760, height: 600)
+    }
+
+    // MARK: - AgentChatEmptyQueue
+
+    static func agentChatEmptyQueuePreview() -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 1,
+            promptCompletion: nil
+        )
+        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
+            Wire.ChatMessage(beamId: 1, content: .user(text: "Verify `QueueSurface` auto-close")),
+            Wire.ChatMessage(beamId: 2, content: .assistant(text: "The queue closed automatically after the last item was consumed."))
+        ])
+
+        let queue = Wire.AgentQueue(
+            focused: true,
+            origin: .init(workspaceID: 1, recordID: "empty-queue"),
+            title: "Queued",
+            summary: "0 queued",
+            removedNote: "",
+            selectedID: nil,
+            hints: [.init(action: .close, key: "q", label: "close")],
+            pending: [],
+            removed: [],
+            empty: Wire.EmptyList(glyph: "", title: "Nothing queued", why: "", selected: 0, actions: [])
+        )
+
+        return productionAgentChatView(state: state, queue: queue, width: 760, height: 600)
+    }
+
+    // MARK: - AgentChatStickyPrompt
+
+    static func agentChatStickyPromptPreview() -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .idle,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 1,
+            promptCompletion: nil
+        )
+        var longLines: [String] = ["Detailed analysis across the codebase:"]
+        for i in 1...28 {
+            longLines.append("\(i). Verified module \(i) invariants and edge cases for `AgentActivityRailView` and `ToolArgSummary`.")
+        }
+        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
+            Wire.ChatMessage(beamId: 1, content: .user(text: "Why does `Gemini 4 Hydrogen` display `High` when it doesn't emit reasoning tokens?")),
+            Wire.ChatMessage(beamId: 2, content: .toolCall(
+                name: "read_file", summary: "lib/minga_agent/session/model_switch.ex", status: 1, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 120, result: "ok", previewKind: 0, previewLines: [],
+                step: Wire.ToolStep(text: "Read ~/code/self/minga/lib/minga_agent/session/model_switch.ex (1-25)", state: 6)
+            )),
+            Wire.ChatMessage(beamId: 3, content: .toolCall(
+                name: "grep", summary: "describe_model in lib/", status: 1, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 420, result: "ok", previewKind: 0, previewLines: [],
+                step: Wire.ToolStep(text: "Searched for describe_model in lib/", state: 6)
+            )),
+            Wire.ChatMessage(beamId: 4, content: .assistant(text: longLines.joined(separator: "\n\n")))
+        ])
+
+        return productionAgentChatView(state: state, width: 760, height: 600)
+    }
 }

@@ -78,6 +78,27 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummaryTest do
       assert ToolArgSummary.summarize("find", %{name: "*.ex"}) == "*.ex"
     end
 
+    test "normalizes run_command, manage_task, capitalized Path/EndLine/StartLine, and home prefixes" do
+      assert ToolArgSummary.summarize("run_command", %{
+               "CommandLine" => "rg -n defmodule /Users/alice/code/minga/lib",
+               "WaitMsBeforeAsync" => 5000
+             }) == "rg -n defmodule ~/code/minga/lib"
+
+      assert ToolArgSummary.summarize("read_file", %{
+               "Path" => "/Users/alice/code/minga/lib/app.ex",
+               "StartLine" => 10,
+               "EndLine" => 40
+             }) == "~/code/minga/lib/app.ex (10-40)"
+
+      assert ToolArgSummary.summarize("read_file", %{
+               "Path" => "/Users/alice/code/minga/lib/app.ex",
+               "EndLine" => 25
+             }) == "~/code/minga/lib/app.ex (1-25)"
+
+      assert ToolArgSummary.summarize("manage_task", %{"Action" => "status", "TaskId" => "task-9"}) ==
+               "status task-9"
+    end
+
     test "any other tool reads as its plain arguments, never as an Elixir map" do
       for {args, summary} <- [
             {%{"query" => "drafts"}, "drafts"},

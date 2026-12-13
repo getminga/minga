@@ -119,18 +119,7 @@ defmodule MingaEditor.Agent.QueueWorkflow do
 
   @doc "Runs a focused queue key against the current revision, never against a list position."
   @spec key(State.t(), key_action()) :: State.t()
-  def key(state, :queue_close) do
-    case QueueSurface.close(state.workspace.agent_ui.queue) do
-      {:closed, :composer, surface} ->
-        state |> install(surface) |> AgentCommands.scope_focus_input()
-
-      {:closed, :transcript, surface} ->
-        state |> install(surface) |> AgentCommands.scope_unfocus_input()
-
-      :not_focused ->
-        state
-    end
-  end
+  def key(state, :queue_close), do: close_surface(state)
 
   def key(state, :queue_next), do: move(state, :next)
   def key(state, :queue_previous), do: move(state, :previous)
@@ -471,7 +460,11 @@ defmodule MingaEditor.Agent.QueueWorkflow do
          :completed,
          contents
        ) do
-    install(state, QueueSurface.refresh(state.workspace.agent_ui.queue, origin, contents))
+    previous = state.workspace.agent_ui.queue
+    refreshed = QueueSurface.refresh(previous, origin, contents)
+    state = install(state, refreshed)
+
+    if auto_close?(previous, refreshed), do: close_surface(state), else: state
   end
 
   defp apply_result(state, %{operation: :read_queue_contents}, :failed, reason),
@@ -500,6 +493,29 @@ defmodule MingaEditor.Agent.QueueWorkflow do
     do: NoticeWorkflow.publish(state, "Put the message back in the queue.")
 
   defp apply_result(state, _effect, :failed, reason), do: refuse(state, reason)
+
+  @spec close_surface(State.t()) :: State.t()
+  defp close_surface(state) do
+    case QueueSurface.close(state.workspace.agent_ui.queue) do
+      {:closed, :composer, surface} ->
+        state |> install(surface) |> AgentCommands.scope_focus_input()
+
+      {:closed, :transcript, surface} ->
+        state |> install(surface) |> AgentCommands.scope_unfocus_input()
+
+      :not_focused ->
+        state
+    end
+  end
+
+  @spec auto_close?(QueueSurface.t(), QueueSurface.t()) :: boolean()
+  defp auto_close?(
+         %QueueSurface{focus: {:focused, _}, contents: %{pending: [_ | _]}},
+         %QueueSurface{focus: {:focused, _}, contents: %{pending: [], removed: []}}
+       ),
+       do: true
+
+  defp auto_close?(_previous, _refreshed), do: false
 
   @spec report_read_refusal(State.t(), term()) :: State.t()
   defp report_read_refusal(state, reason) do

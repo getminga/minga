@@ -1409,11 +1409,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         "minga.queue.empty",
         queue_scene([], [
           Check.new(
-            "the empty queue explains where messages wait and offers the composer",
-            &assert_empty_state(&1,
-              title: "Nothing queued.",
-              actions: [{"↩", "Back to the composer"}]
-            )
+            "the empty queue renders a slim empty state with close and no Back to composer bar",
+            fn model ->
+              queue = model.ui.agent_queue
+              assert queue.visible?
+              assert queue.focused?
+              assert queue.pending == []
+              assert queue.removed == []
+              assert queue.hints == [{"q", "close", :close}]
+              assert queue.empty.title == "Nothing queued"
+              assert queue.empty.actions == []
+              model
+            end
           )
         ])
       ),
