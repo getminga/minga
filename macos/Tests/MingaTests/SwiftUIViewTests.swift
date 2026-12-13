@@ -479,6 +479,21 @@ struct SemanticPopupViewTests {
         #expect(try inspected.find(text: "y").attributes().font() == Typography.font(.body, design: .monospaced))
         #expect(try inspected.find(text: "Close").attributes().font() == Typography.font(.body))
         #expect(try inspected.find(text: "q/Esc").attributes().font() == Typography.font(.body, design: .monospaced))
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let host = NSHostingView(rootView: HoverPopupOverlay(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors()))
+        host.frame = CGRect(x: 0, y: 0, width: 420, height: 180)
+        host.layoutSubtreeIfNeeded()
+        for pair in [("hover.copyAction", "hover.copyActionKey"), ("hover.closeAction", "hover.closeActionKey")] {
+            let label = try #require(recorder.frames.first { $0.name == pair.0 })
+            let key = try #require(recorder.frames.first { $0.name == pair.1 })
+            let labelBaseline = try #require(label.baseline)
+            let keyBaseline = try #require(key.baseline)
+            #expect(abs(labelBaseline - keyBaseline) <= 0.5)
+        }
     }
 
     @Test("Float popup renders current title and lines")

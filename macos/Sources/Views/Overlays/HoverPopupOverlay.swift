@@ -184,6 +184,7 @@ private struct HoverFooterAction: View {
                 Text(label)
                     .font(Typography.font(.body))
                     .foregroundStyle(theme.accent)
+                    .anatomyPart(part, text: label, font: .body)
                     .padding(.horizontal, Spacing.xs)
                     .padding(.vertical, Spacing.hairline)
                     .background(
@@ -191,7 +192,6 @@ private struct HoverFooterAction: View {
                             .fill(theme.accent.opacity(isHovered ? 0.14 : 0))
                     )
                     .contentShape(Rectangle())
-                    .anatomyPart(part, text: label, font: .body)
             }
             .buttonStyle(.plain)
             .onHover { isHovered = $0 }
