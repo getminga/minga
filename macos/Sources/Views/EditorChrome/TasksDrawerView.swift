@@ -128,15 +128,18 @@ public struct TasksDrawerView: View {
     @ViewBuilder private func viewBody(_ drawer: Wire.TasksDrawer) -> some View {
         if drawer.view == .output {
             let parts = drawer.viewTitle.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                let step: Typography.Step = index == 0 ? .emphasis : .body
-                Text(String(part))
-                    .font(Typography.font(step, weight: index == 0 ? .semibold : .regular))
-                    .foregroundStyle(index == 0 ? drawer.counts.first.map { theme.stateColor($0.state) } ?? theme.popupFg : theme.popupFg)
-                    .lineLimit(nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .anatomyPart(index == 0 ? "output.header" : "output.reference", text: String(part), font: step)
+            VStack(alignment: .leading, spacing: Spacing.hairline) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                    let step: Typography.Step = index == 0 ? .emphasis : .body
+                    Text(String(part))
+                        .font(Typography.font(step, weight: index == 0 ? .semibold : .regular))
+                        .foregroundStyle(index == 0 ? drawer.counts.first.map { theme.stateColor($0.state) } ?? theme.popupFg : theme.popupFg)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .anatomyPart(index == 0 ? "output.header" : "output.reference", text: String(part), font: step)
+                }
             }
+            .padding(.bottom, Spacing.sm)
         } else {
             // The approval header: the state and task in the state's colour, then the operation on the exact path
             // with its size, then the change's scope (board Batch2_minga_approval_diff).
@@ -162,39 +165,42 @@ public struct TasksDrawerView: View {
             .padding(.bottom, Spacing.sm)
         }
         let numberWidth = drawer.viewLineNumbers.filter { $0 != 0 }.map { String($0).count }.max() ?? 0
-        ForEach(Array(drawer.viewLines.enumerated()).dropFirst(drawer.viewOffset), id: \.offset) { index, line in
-            if drawer.view == .output {
-                Text(line.isEmpty ? " " : line)
-                    .font(Typography.font(.body, design: .monospaced))
-                    .lineSpacing(ListDrawerMetrics.monoLineSpacing)
-                    .foregroundStyle(theme.popupFg)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .anatomyPart("output.body", text: line, font: .body)
-            } else {
-                let number = index < drawer.viewLineNumbers.count ? drawer.viewLineNumbers[index] : 0
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                    if numberWidth > 0 {
-                        // Padded in the monospaced face, so every number column is as wide as the largest number.
-                        let digits = number == 0 ? "" : String(number)
-                        Text(String(repeating: " ", count: max(numberWidth - digits.count, 0)) + digits)
-                            .font(Typography.font(.body, design: .monospaced))
-                            .lineSpacing(ListDrawerMetrics.monoLineSpacing)
-                            .foregroundStyle(theme.popupSecondaryFg)
-                            .fixedSize()
-                            .accessibilityHidden(true)
-                    }
+        LazyVStack(alignment: .leading, spacing: ListDrawerMetrics.monoRowSpacing) {
+            ForEach(Array(drawer.viewLines.enumerated()).dropFirst(drawer.viewOffset), id: \.offset) { index, line in
+                if drawer.view == .output {
                     Text(line.isEmpty ? " " : line)
                         .font(Typography.font(.body, design: .monospaced))
                         .lineSpacing(ListDrawerMetrics.monoLineSpacing)
-                        .foregroundStyle(lineColor(line, diff: true))
+                        .foregroundStyle(theme.popupFg)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .anatomyPart("output.body", text: line, font: .body)
+                } else {
+                    let number = index < drawer.viewLineNumbers.count ? drawer.viewLineNumbers[index] : 0
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                        if numberWidth > 0 {
+                            // Padded in the monospaced face, so every number column is as wide as the largest number.
+                            let digits = number == 0 ? "" : String(number)
+                            Text(String(repeating: " ", count: max(numberWidth - digits.count, 0)) + digits)
+                                .font(Typography.font(.body, design: .monospaced))
+                                .lineSpacing(ListDrawerMetrics.monoLineSpacing)
+                                .foregroundStyle(theme.popupSecondaryFg)
+                                .fixedSize()
+                                .accessibilityHidden(true)
+                        }
+                        Text(line.isEmpty ? " " : line)
+                            .font(Typography.font(.body, design: .monospaced))
+                            .lineSpacing(ListDrawerMetrics.monoLineSpacing)
+                            .foregroundStyle(lineColor(line, diff: true))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .anatomyPart("approval.body", text: line, font: .body)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(number == 0 ? line : "line \(number) \(line)")
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(number == 0 ? line : "line \(number) \(line)")
             }
         }
     }

@@ -37,10 +37,15 @@ enum ListDrawerMetrics {
     static let chipSide = Spacing.md - Spacing.pixel
     /// 18pt from one 12pt monospaced line to the next.
     static let monoLineHeight: CGFloat = 18
-    /// Extra space SwiftUI adds between 12pt monospaced lines to reach `monoLineHeight`.
+    /// Extra space SwiftUI adds between 12pt monospaced lines to reach `monoLineHeight` inside one `Text`.
     static let monoLineSpacing: CGFloat = {
         let font = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
         return max(0, monoLineHeight - (font.ascender - font.descender + font.leading))
+    }()
+    /// Inter-row spacing in a stack of single-line 12pt monospaced `Text` views (whose height rounds up to whole points).
+    static let monoRowSpacing: CGFloat = {
+        let font = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+        return max(0, monoLineHeight - ceil(font.ascender - font.descender + font.leading))
     }()
     /// 5pt: resize hit target height over the 1pt top divider.
     static let dividerHitHeight: CGFloat = 5

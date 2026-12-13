@@ -139,6 +139,47 @@ struct TasksDrawerPresentationTests {
         #expect(rowFrames.allSatisfy { $0.frame.height >= ListDrawerMetrics.rowHeight - 0.5 })
     }
 
+    @Test("Tasks diff and output views lay out consecutive monospaced lines at 18pt pitch",
+          arguments: [Wire.TasksDrawer.View.output, .diff])
+    func viewBodyLinePitch(viewMode: Wire.TasksDrawer.View) throws {
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let drawer = Wire.TasksDrawer(
+            visible: true, focused: true,
+            name: viewMode == .output ? "*minga-output*" : "*minga-approval*",
+            title: viewMode == .output ? "Read only" : "Add tests",
+            note: "",
+            counts: [(.failed, 1)],
+            hints: [.init(key: "q", label: "close")],
+            rows: [],
+            view: viewMode,
+            viewTitle: "Line 1\nLine 2",
+            viewLines: ["+line one", "+line two", "+line three"],
+            viewLineNumbers: viewMode == .diff ? [1, 2, 3] : [],
+            viewOffset: 0,
+            prompt: "",
+            empty: nil,
+            keyOffer: 0
+        )
+        let state = TasksDrawerState(drawer: drawer)
+        let host = NSHostingView(rootView: TasksDrawerView(state: state, sendAction: nil, availableHeight: 900)
+            .environment(\.themeColors, PreviewFixtures.theme()))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1000, height: 400),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        let partName = viewMode == .output ? "output.body" : "approval.body"
+        let lines = recorder.frames.filter { $0.name == partName }
+        #expect(lines.count == 3)
+        for index in 1..<lines.count {
+            let pitch = lines[index].frame.minY - lines[index - 1].frame.minY
+            #expect(abs(pitch - ListDrawerMetrics.monoLineHeight) < 0.5,
+                    "Expected \(ListDrawerMetrics.monoLineHeight)pt pitch, got \(pitch)pt")
+        }
+    }
+
     @Test("A long provider error cannot collapse the other task goals", arguments: [CGFloat(1440), 720])
     func longStatePreservesGoals(width: CGFloat) throws {
         var tasks = rows
