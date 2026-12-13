@@ -48,7 +48,7 @@ Pending edits from the same task on the same or consecutive source lines form on
 | Rejected | gone with the text | |
 | Current change while reviewing | head gets a soft halo in the minga role at about 18% (circle r=7) | |
 
-Each line draws its own segment, so the ribbon stays aligned at any line height. The files use a 26 pt line; scale the height to the real line height and keep the crossing in the top 18 pt. The crossing gap is drawn in the code background colour (`#1e1f24` in the default theme). A single-line change uses the head shape with both strands ending at 21 pt.
+Each line draws its own segment, so the ribbon stays aligned at any line height. The files use a 26 pt line; scale the height to the real line height and keep the crossing in the top 18 pt. The crossing gap is drawn in the code background colour (`#303446` in Catppuccin Frappé, `#1e1f24` on the older dark boards). A single-line change uses the head shape with both strands ending at 21 pt.
 
 **Only in the code gutter.** The twist marks a place in your text, so its crossing and continuing strands appear only in the code gutter. Lists, menus, popovers and headers never carry a ribbon: in a list where every row is Minga's change, the same mark on every row says nothing, and the header already names the source.
 
