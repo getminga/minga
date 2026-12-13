@@ -166,6 +166,35 @@ struct CompletionOverlayViewTests {
 
         #expect(recorder.actions == [.select(generation: 9, itemID: "stable-item")])
     }
+
+    @Test("Completion overlay uses 28 pt rows, 20 pt badges, 12 pt details, and synced maxHeight")
+    @MainActor func completionChromeScale() throws {
+        func makeOverlay(count: Int) -> some View {
+            let state = CompletionState()
+            state.update(
+                visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 0,
+                rawItems: (0..<count).map { Wire.CompletionItem(kind: 7, label: "item_\($0)", detail: "keyword", id: "id-\($0)") },
+                documentation: []
+            )
+            return CompletionOverlay(state: state, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+        }
+
+        let sut = makeOverlay(count: 5)
+        let inspected = try sut.inspect()
+
+        let detailText = try inspected.find(text: "keyword")
+        #expect(try detailText.attributes().font() == Typography.font(.body))
+
+        let badgeFrame = try inspected.find(where: { (try? $0.fixedFrame().width) == 20 }).fixedFrame()
+        #expect(badgeFrame.width == 20 && badgeFrame.height == 20)
+
+        let fittingFive = NSHostingView(rootView: sut).fittingSize
+        let fittingSix = NSHostingView(rootView: makeOverlay(count: 6)).fittingSize
+        // 5 rows * 28 pt + 8 pt vertical list padding + 8 pt outer padding = 156 pt.
+        #expect(abs(fittingFive.height - 156) < 2)
+        #expect(abs((fittingSix.height - fittingFive.height) - 28) < 1)
+    }
 }
 
 // MARK: - Semantic Popups
@@ -410,17 +439,46 @@ struct SemanticPopupViewTests {
             Wire.Signature(label: "call(value)", documentation: "function docs", parameters: [
                 Wire.SignatureParameter(label: "value", documentation: "Current parameter docs"),
             ]),
+            Wire.Signature(label: "call(value, extra)", documentation: "", parameters: [
+                Wire.SignatureParameter(label: "value", documentation: ""),
+            ]),
         ])
 
-        let strings = try SignatureHelpOverlay(state: state)
+        let inspected = try SignatureHelpOverlay(state: state)
             .environment(\.themeColors, ThemeColors())
             .inspect()
+        let strings = inspected
             .findAll(ViewInspectorQuery.text)
             .compactMap { try? $0.string() }
 
         #expect(strings.contains("Argument 1 · value"))
         #expect(strings.contains("call(value)"))
+        #expect(strings.contains("1/2"))
         #expect(strings.contains("Current parameter docs"))
+        #expect(try inspected.find(text: "Argument 1 · value").attributes().font() == Typography.font(.emphasis, weight: .semibold, design: .monospaced))
+        #expect(try inspected.find(text: "call(value)").attributes().font() == Typography.font(.emphasis, design: .monospaced))
+        #expect(try inspected.find(text: "1/2").attributes().font() == Typography.font(.body, design: .monospaced))
+        #expect(try inspected.find(text: "Current parameter docs").attributes().font() == Typography.font(.body))
+    }
+
+    @Test("Hover popup uses 12 pt focused guidance and footer actions and keys")
+    @MainActor func hoverChromeTypography() throws {
+        let state = HoverPopupState()
+        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Documentation line"),
+            ]),
+        ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: false, openLabel: ""))
+
+        let inspected = try HoverPopupOverlay(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+
+        #expect(try inspected.find(text: "Focused · j/k scroll").attributes().font() == Typography.font(.body))
+        #expect(try inspected.find(text: "Copy").attributes().font() == Typography.font(.body))
+        #expect(try inspected.find(text: "y").attributes().font() == Typography.font(.body, design: .monospaced))
+        #expect(try inspected.find(text: "Close").attributes().font() == Typography.font(.body))
+        #expect(try inspected.find(text: "q/Esc").attributes().font() == Typography.font(.body, design: .monospaced))
     }
 
     @Test("Float popup renders current title and lines")
@@ -437,6 +495,49 @@ struct SemanticPopupViewTests {
         #expect(strings.contains("Current help"))
         #expect(strings.contains("first"))
         #expect(strings.contains("second"))
+    }
+}
+
+// MARK: - SearchToolbar
+
+@Suite("SearchToolbar View Structure")
+struct SearchToolbarViewTests {
+    @Test("Search toolbar uses 28 pt fields, >= 24 pt controls, 12 to 13 pt text, and no 1 pt border rules")
+    @MainActor func searchToolbarChromeScale() throws {
+        let state = SearchState()
+        state.update(active: true, matchCount: 12, currentIndex: 3, flags: SearchFlags.caseSensitive, query: "needle", sessionID: 1, acknowledgedEditSeq: 0)
+
+        let sut = SearchToolbar(searchState: state, sendAction: { _ in })
+            .environment(\.themeColors, ThemeColors())
+
+        let inspected = try sut.inspect()
+        let stack = try inspected.find(ViewType.VStack.self)
+        #expect(stack.count == 2)
+
+        let buttons = inspected.findAll(ViewType.Button.self)
+        #expect(buttons.count == 7)
+        for button in buttons {
+            let size = try button.labelView().fixedFrame()
+            #expect(size.width >= 26 && size.height >= 26)
+        }
+
+        let matchText = try inspected.find(text: "3 of 12")
+        #expect(try matchText.attributes().font() == Typography.font(.body))
+
+        let caseToggle = try inspected.find(text: "Aa")
+        #expect(try caseToggle.attributes().font() == Typography.font(.body, weight: .semibold, design: .monospaced))
+
+        let host = NSHostingView(rootView: sut)
+        host.frame = CGRect(x: 0, y: 0, width: 800, height: 80)
+        host.layoutSubtreeIfNeeded()
+        #expect(abs(host.fittingSize.height - 40) < 1)
+
+        func findSearchField(in view: NSView) -> SearchNSTextField? {
+            if let field = view as? SearchNSTextField { return field }
+            return view.subviews.lazy.compactMap { findSearchField(in: $0) }.first
+        }
+        let queryField = try #require(findSearchField(in: host))
+        #expect(queryField.font?.pointSize == Typography.Step.emphasis.rawValue)
     }
 }
 
