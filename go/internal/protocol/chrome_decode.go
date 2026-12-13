@@ -17,6 +17,46 @@ func decodeChrome(payload []byte) (ChromePayload, bool, error) {
 		chrome.Complete, chrome.Summary, chrome.Bytes = decodeCompletion(payload)
 	case generated.OPGuiWhichKey:
 		chrome.Which, chrome.Summary, chrome.Bytes = decodeWhichKey(payload)
+	case generated.OPGuiWhichKeyPanel:
+		size := payloadLen32Size(payload)
+		if size == 0 {
+			return ChromePayload{}, true, fmt.Errorf("malformed gui_which_key_panel: truncated payload")
+		}
+		panel, end, err := generated.DecodeGuiWhichKeyPanelFields(payload, 5, size)
+		if err != nil {
+			return ChromePayload{}, true, fmt.Errorf("malformed gui_which_key_panel: %w", err)
+		}
+		if end != size || panel.Visible > 1 {
+			return ChromePayload{}, true, fmt.Errorf("malformed gui_which_key_panel: invalid flag or trailing data")
+		}
+		entries := make([]generated.WhichKeyEntry, 0, len(panel.Entries))
+		summary := make([]string, 0, len(panel.Entries))
+		for _, entry := range panel.Entries {
+			entries = append(entries, generated.WhichKeyEntry{
+				Kind:        entry.Kind,
+				Key:         entry.Key,
+				Codepoint:   entry.Codepoint,
+				Modifiers:   entry.Modifiers,
+				Label:       entry.Label,
+				Section:     entry.Section,
+				Count:       entry.Count,
+				CountTone:   entry.CountTone,
+				PlatformKey: entry.PlatformKey,
+			})
+			summary = append(summary, entry.Key+" "+entry.Label)
+		}
+		chrome.Which = WhichKey{
+			Visible:    panel.Visible == 1,
+			Path:       panel.Path,
+			Breadcrumb: panel.Crumbs,
+			Count:      panel.Count,
+			CountTone:  panel.CountTone,
+			Hints:      panel.Hints,
+			Entries:    entries,
+		}
+		chrome.WhichPanel = panel
+		chrome.Summary = stringsJoin(summary, "  ")
+		chrome.Bytes = size
 	case generated.OPGuiPicker:
 		var err error
 		chrome.Picker, chrome.Summary, chrome.Bytes, err = decodePicker(payload)

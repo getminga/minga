@@ -88,7 +88,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
           end),
           Check.new(
             "entries read in the designed sections",
-            &assert_sections(&1, ["Groups", "Often", "More"])
+            &assert_sections(&1, ["Core", "Workspace", "Often", "Pinned & App"])
           )
         ]
       ),

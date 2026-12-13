@@ -705,6 +705,26 @@ fn read_array_u16_tasks_drawer_row(cursor: &mut Cursor<'_>) -> Result<Vec<TasksD
     Ok(items)
 }
 
+fn read_array_u16_which_key_panel_entry(cursor: &mut Cursor<'_>) -> Result<Vec<WhichKeyPanelEntry>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 16 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_which_key_panel_entry(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u32_diagnostics_drawer_row(cursor: &mut Cursor<'_>) -> Result<Vec<DiagnosticsDrawerRow>, ErrorKind> {
     let count = match cursor.read_u32() {
         Ok(v) => v as usize,
@@ -1217,6 +1237,46 @@ fn read_array_u8_u16(cursor: &mut Cursor<'_>) -> Result<Vec<u16>, ErrorKind> {
     let mut index = 0;
     while index < count {
         match cursor.read_u16() {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_which_key_crumb(cursor: &mut Cursor<'_>) -> Result<Vec<WhichKeyCrumb>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 5 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_which_key_crumb(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_which_key_hint(cursor: &mut Cursor<'_>) -> Result<Vec<WhichKeyHint>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 3 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_which_key_hint(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -2293,6 +2353,62 @@ pub fn decode_which_key_entry(cursor: &mut Cursor<'_>) -> Result<WhichKeyEntry, 
         count: f_count,
         count_tone: f_count_tone,
         platform_key: f_platform_key,
+    })
+}
+
+/// Decodes one `WhichKeyPanelEntry`.
+pub fn decode_which_key_panel_entry(cursor: &mut Cursor<'_>) -> Result<WhichKeyPanelEntry, ErrorKind> {
+    let f_kind = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_codepoint = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_modifiers = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_section = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_count = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_count_tone = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_platform_key = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_icon = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(WhichKeyPanelEntry {
+        kind: f_kind,
+        key: f_key,
+        codepoint: f_codepoint,
+        modifiers: f_modifiers,
+        label: f_label,
+        section: f_section,
+        count: f_count,
+        count_tone: f_count_tone,
+        platform_key: f_platform_key,
+        icon: f_icon,
     })
 }
 
@@ -4596,6 +4712,55 @@ pub fn decode_gui_which_key_prefix(cursor: &mut Cursor<'_>) -> Result<GuiWhichKe
     };
     Ok(GuiWhichKeyPrefix {
         visible: f_visible,
+    })
+}
+
+/// Decodes one `GuiWhichKeyPanel`.
+pub fn decode_gui_which_key_panel(cursor: &mut Cursor<'_>) -> Result<GuiWhichKeyPanel, ErrorKind> {
+    let f_visible = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut f_path: Vec<u8> = Vec::new();
+    let mut f_crumbs: Vec<WhichKeyCrumb> = Vec::new();
+    let mut f_count: Vec<u8> = Vec::new();
+    let mut f_count_tone: u8 = 0;
+    let mut f_hints: Vec<WhichKeyHint> = Vec::new();
+    let mut f_entries: Vec<WhichKeyPanelEntry> = Vec::new();
+    if f_visible == 1 {
+        f_path = match cursor.read_string16() {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        f_crumbs = match read_array_u8_which_key_crumb(cursor) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        f_count = match cursor.read_string16() {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        f_count_tone = match cursor.read_u8() {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        f_hints = match read_array_u8_which_key_hint(cursor) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        f_entries = match read_array_u16_which_key_panel_entry(cursor) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+    }
+    Ok(GuiWhichKeyPanel {
+        visible: f_visible,
+        path: f_path,
+        crumbs: f_crumbs,
+        count: f_count,
+        count_tone: f_count_tone,
+        hints: f_hints,
+        entries: f_entries,
     })
 }
 

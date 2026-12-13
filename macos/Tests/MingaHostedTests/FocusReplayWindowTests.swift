@@ -618,8 +618,8 @@ struct FocusReplayWindowTests {
                     if visible {
                         let panel = try #require(commandParts.first { $0.name == "whichKey.panel" }).frame
                         let bar = try #require(current["modeline"]).frame
-                        #expect(panel.minX >= Spacing.md - 0.5 && panel.maxX <= width - Spacing.md + 0.5)
-                        #expect(abs(panel.maxY - bar.minY + Spacing.md) < 0.5)
+                        #expect(abs(panel.minX) < 0.5 && abs(panel.maxX - width) < 0.5)
+                        #expect(abs(panel.maxY - bar.minY) < 0.5)
                         #expect(commandParts.allSatisfy { panel.insetBy(dx: -0.5, dy: -0.5).contains($0.frame) })
                     }
                     let focused = try await settle(kind: "picker_query", editor: editor, host: host, window: window,

@@ -1304,6 +1304,66 @@ func DecodeWhichKeyEntry(data []byte, offset int, windowEnd int) (WhichKeyEntry,
 	}, pos, nil
 }
 
+func DecodeWhichKeyPanelEntry(data []byte, offset int, windowEnd int) (WhichKeyPanelEntry, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+1, "kind"); err != nil {
+		return WhichKeyPanelEntry{}, offset, err
+	}
+	kind := data[pos]
+	pos++
+	key, pos, err := decodeString8Window(data, pos, windowEnd)
+	if err != nil {
+		return WhichKeyPanelEntry{}, offset, err
+	}
+	if err := decodeRequireWindow(windowEnd, pos+4, "codepoint"); err != nil {
+		return WhichKeyPanelEntry{}, offset, err
+	}
+	codepoint := decodeU32(data, pos)
+	pos += 4
+	if err := decodeRequireWindow(windowEnd, pos+1, "modifiers"); err != nil {
+		return WhichKeyPanelEntry{}, offset, err
+	}
+	modifiers := data[pos]
+	pos++
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return WhichKeyPanelEntry{}, offset, err
+	}
+	section, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return WhichKeyPanelEntry{}, offset, err
+	}
+	countVal, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return WhichKeyPanelEntry{}, offset, err
+	}
+	if err := decodeRequireWindow(windowEnd, pos+1, "count_tone"); err != nil {
+		return WhichKeyPanelEntry{}, offset, err
+	}
+	countTone := data[pos]
+	pos++
+	platformKey, pos, err := decodeString8Window(data, pos, windowEnd)
+	if err != nil {
+		return WhichKeyPanelEntry{}, offset, err
+	}
+	icon, pos, err := decodeString8Window(data, pos, windowEnd)
+	if err != nil {
+		return WhichKeyPanelEntry{}, offset, err
+	}
+	return WhichKeyPanelEntry{
+		Kind:        kind,
+		Key:         key,
+		Codepoint:   codepoint,
+		Modifiers:   modifiers,
+		Label:       label,
+		Section:     section,
+		Count:       countVal,
+		CountTone:   countTone,
+		PlatformKey: platformKey,
+		Icon:        icon,
+	}, pos, nil
+}
+
 func DecodeTasksDrawerCount(data []byte, offset int, windowEnd int) (TasksDrawerCount, int, error) {
 	pos := offset
 	if err := decodeRequireWindow(windowEnd, pos+1, "state"); err != nil {
@@ -4376,6 +4436,90 @@ func DecodeGuiWhichKeyFields(data []byte, offset int, windowEnd int) (GuiWhichKe
 	pos++
 	return GuiWhichKeyFields{
 		Visible: visible,
+	}, pos, nil
+}
+
+// Command field decoder for gui_which_key_panel
+
+func DecodeGuiWhichKeyPanelFields(data []byte, offset int, windowEnd int) (GuiWhichKeyPanelFields, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+1, "visible"); err != nil {
+		return GuiWhichKeyPanelFields{}, offset, err
+	}
+	visible := data[pos]
+	pos++
+	var path string
+	var crumbs []WhichKeyCrumb
+	var countVal string
+	var countTone uint8
+	var hints []WhichKeyHint
+	var entries []WhichKeyPanelEntry
+	if visible == 1 {
+		var err error
+		path, pos, err = decodeString16Window(data, pos, windowEnd)
+		if err != nil {
+			return GuiWhichKeyPanelFields{}, offset, err
+		}
+		if err := decodeRequireWindow(windowEnd, pos+1, "crumbs count"); err != nil {
+			return GuiWhichKeyPanelFields{}, offset, err
+		}
+		crumbsCount := int(data[pos])
+		pos += 1
+		crumbs = make([]WhichKeyCrumb, 0, min(crumbsCount, len(data)-pos))
+		for i := 0; i < crumbsCount; i++ {
+			item, nextPos, err := DecodeWhichKeyCrumb(data, pos, windowEnd)
+			if err != nil {
+				return GuiWhichKeyPanelFields{}, offset, err
+			}
+			pos = nextPos
+			crumbs = append(crumbs, item)
+		}
+		countVal, pos, err = decodeString16Window(data, pos, windowEnd)
+		if err != nil {
+			return GuiWhichKeyPanelFields{}, offset, err
+		}
+		if err := decodeRequireWindow(windowEnd, pos+1, "count_tone"); err != nil {
+			return GuiWhichKeyPanelFields{}, offset, err
+		}
+		countTone = data[pos]
+		pos++
+		if err := decodeRequireWindow(windowEnd, pos+1, "hints count"); err != nil {
+			return GuiWhichKeyPanelFields{}, offset, err
+		}
+		hintsCount := int(data[pos])
+		pos += 1
+		hints = make([]WhichKeyHint, 0, min(hintsCount, len(data)-pos))
+		for i := 0; i < hintsCount; i++ {
+			item, nextPos, err := DecodeWhichKeyHint(data, pos, windowEnd)
+			if err != nil {
+				return GuiWhichKeyPanelFields{}, offset, err
+			}
+			pos = nextPos
+			hints = append(hints, item)
+		}
+		if err := decodeRequireWindow(windowEnd, pos+2, "entries count"); err != nil {
+			return GuiWhichKeyPanelFields{}, offset, err
+		}
+		entriesCount := int(decodeU16(data, pos))
+		pos += 2
+		entries = make([]WhichKeyPanelEntry, 0, min(entriesCount, len(data)-pos))
+		for i := 0; i < entriesCount; i++ {
+			item, nextPos, err := DecodeWhichKeyPanelEntry(data, pos, windowEnd)
+			if err != nil {
+				return GuiWhichKeyPanelFields{}, offset, err
+			}
+			pos = nextPos
+			entries = append(entries, item)
+		}
+	}
+	return GuiWhichKeyPanelFields{
+		Visible:   visible,
+		Path:      path,
+		Crumbs:    crumbs,
+		Count:     countVal,
+		CountTone: countTone,
+		Hints:     hints,
+		Entries:   entries,
 	}, pos, nil
 }
 

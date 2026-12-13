@@ -104,7 +104,8 @@ func decodeGUIWhichKeyCommand(data: Data, offset: Int, rest: Int) throws -> (Ren
             let (e, next) = try GeneratedProtocol.decodeWhichKeyEntry(data, pos, end)
             entries.append(Wire.WhichKeyEntry(kind: e.kind, key: e.key, codepoint: e.codepoint, modifiers: e.modifiers,
                                               label: e.label, section: e.section, count: e.count,
-                                              countTone: Wire.WhichKeyCountTone(byte: e.countTone), platformKey: e.platformKey))
+                                              countTone: Wire.WhichKeyCountTone(byte: e.countTone), platformKey: e.platformKey,
+                                              icon: ""))
             pos = next
         }
         let model = Wire.WhichKey(visible: true, path: path, breadcrumb: breadcrumb, count: count, countTone: countTone,
@@ -571,6 +572,33 @@ func decodeGUIActMenuCommand(data: Data, rest: Int) throws -> (RenderCommand?, I
             selectedID: fields.selected, title: fields.title, query: fields.query,
             lead: fields.lead.map(row), rows: fields.rows.map(row), boundKeys: fields.boundKeys != 0
         )), 5 + payloadLength)
+    } catch is GeneratedProtocol.DecodeError {
+        throw ProtocolDecodeError.malformed
+    }
+}
+
+func decodeGUIWhichKeyPanelCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
+    var header = try ByteCursor(data, range: rest..<data.endIndex)
+    let payloadLength = Int(try header.readUInt32())
+    let payload = try header.readSubcursor(count: payloadLength)
+    let end = payload.offset + payloadLength
+    do {
+        let (fields, decodedEnd) = try GeneratedProtocol.decodeGuiWhichKeyPanelFields(data, payload.offset, end)
+        guard decodedEnd == end, fields.visible <= 1 else { throw ProtocolDecodeError.malformed }
+        if fields.visible == 0 {
+            return (.guiWhichKey(Wire.WhichKey(visible: false, path: "", breadcrumb: [], count: "", countTone: .muted, hints: [], entries: [])), 5 + payloadLength)
+        }
+        let breadcrumb = fields.crumbs.map { Wire.WhichKeyCrumb(key: $0.key, label: $0.label, path: $0.path) }
+        let hints = fields.hints.map { Wire.WhichKeyHint(key: $0.key, label: $0.label) }
+        let entries = fields.entries.map {
+            Wire.WhichKeyEntry(kind: $0.kind, key: $0.key, codepoint: $0.codepoint, modifiers: $0.modifiers,
+                               label: $0.label, section: $0.section, count: $0.count,
+                               countTone: Wire.WhichKeyCountTone(byte: $0.countTone), platformKey: $0.platformKey,
+                               icon: $0.icon)
+        }
+        let model = Wire.WhichKey(visible: true, path: fields.path, breadcrumb: breadcrumb, count: fields.count,
+                                  countTone: Wire.WhichKeyCountTone(byte: fields.countTone), hints: hints, entries: entries)
+        return (.guiWhichKey(model), 5 + payloadLength)
     } catch is GeneratedProtocol.DecodeError {
         throw ProtocolDecodeError.malformed
     }

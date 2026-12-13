@@ -172,6 +172,7 @@ pub const OP_GUI_OUTPUT_DRAWER = opcodes.OP_GUI_OUTPUT_DRAWER;
 pub const OP_GUI_QUICKFIX_DRAWER = opcodes.OP_GUI_QUICKFIX_DRAWER;
 pub const OP_GUI_TASK_REVIEW = opcodes.OP_GUI_TASK_REVIEW;
 pub const OP_GUI_DROP_RESULT = opcodes.OP_GUI_DROP_RESULT;
+pub const OP_GUI_WHICH_KEY_PANEL = opcodes.OP_GUI_WHICH_KEY_PANEL;
 
 pub const GUI_ACTION_TOGGLE_PANEL = opcodes.GUI_ACTION_TOGGLE_PANEL;
 pub const GUI_ACTION_OPEN_FILE = opcodes.GUI_ACTION_OPEN_FILE;
@@ -3915,7 +3916,7 @@ test "generated commandSize matches protocol.commandSize" {
 test "generated-sized unrendered opcode does not consume following command" {
     const cases = [_][]const u8{
         &[_]u8{ opcodes.OP_GUI_INDENT_GUIDES, 0x00, 0x06, 1, 2, 3, 4, 5, 6, OP_COMMIT_FRAME, 0, 0, 0, 1, 0, 0, 0, 0 },
-        &[_]u8{ 0xB8, 0x00, 0x02, 0xAA, 0xBB, OP_COMMIT_FRAME, 0, 0, 0, 1, 0, 0, 0, 0 },
+        &[_]u8{ 0xFE, 0x00, 0x02, 0xAA, 0xBB, OP_COMMIT_FRAME, 0, 0, 0, 1, 0, 0, 0, 0 },
     };
 
     for (cases) |packet| {

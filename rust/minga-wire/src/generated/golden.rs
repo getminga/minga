@@ -373,6 +373,21 @@ pub fn golden_which_key_entry(value: &WhichKeyEntry) -> GoldenValue {
     ])
 }
 
+pub fn golden_which_key_panel_entry(value: &WhichKeyPanelEntry) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Kind", GoldenValue::Int(u64::from(value.kind))),
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+        ("Codepoint", GoldenValue::Int(u64::from(value.codepoint))),
+        ("Modifiers", GoldenValue::Int(u64::from(value.modifiers))),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Section", GoldenValue::Bytes(value.section.clone())),
+        ("Count", GoldenValue::Bytes(value.count.clone())),
+        ("CountTone", GoldenValue::Int(u64::from(value.count_tone))),
+        ("PlatformKey", GoldenValue::Bytes(value.platform_key.clone())),
+        ("Icon", GoldenValue::Bytes(value.icon.clone())),
+    ])
+}
+
 pub fn golden_tasks_drawer_count(value: &TasksDrawerCount) -> GoldenValue {
     GoldenValue::Map(vec![
         ("State", GoldenValue::Int(u64::from(value.state))),
@@ -1128,6 +1143,18 @@ pub fn golden_gui_which_key_prefix(value: &GuiWhichKeyPrefix) -> GoldenValue {
     ])
 }
 
+pub fn golden_gui_which_key_panel(value: &GuiWhichKeyPanel) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Visible", GoldenValue::Int(u64::from(value.visible))),
+        ("Path", GoldenValue::Bytes(value.path.clone())),
+        ("Crumbs", GoldenValue::List(value.crumbs.iter().map(golden_which_key_crumb).collect())),
+        ("Count", GoldenValue::Bytes(value.count.clone())),
+        ("CountTone", GoldenValue::Int(u64::from(value.count_tone))),
+        ("Hints", GoldenValue::List(value.hints.iter().map(golden_which_key_hint).collect())),
+        ("Entries", GoldenValue::List(value.entries.iter().map(golden_which_key_panel_entry).collect())),
+    ])
+}
+
 pub fn golden_gui_focus_owner(value: &GuiFocusOwner) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Responder", GoldenValue::Int(u64::from(value.responder))),
@@ -1551,6 +1578,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiTasksDrawerFields" => decode_gui_tasks_drawer(&mut cursor).map(|v| golden_gui_tasks_drawer(&v)),
         "GuiThemeFields" => decode_gui_theme_prefix(&mut cursor).map(|v| golden_gui_theme_prefix(&v)),
         "GuiWhichKeyFields" => decode_gui_which_key_prefix(&mut cursor).map(|v| golden_gui_which_key_prefix(&v)),
+        "GuiWhichKeyPanelFields" => decode_gui_which_key_panel(&mut cursor).map(|v| golden_gui_which_key_panel(&v)),
         "GuiWindowContentAccessibility" => decode_gui_window_content_accessibility(&mut cursor).map(|v| golden_gui_window_content_accessibility(&v)),
         "GuiWindowContentAnnotations" => decode_gui_window_content_annotations(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_annotation).collect())),
         "GuiWindowContentCursorline" => decode_gui_window_content_cursorline(&mut cursor).map(|v| golden_gui_window_content_cursorline(&v)),
@@ -2526,6 +2554,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_which_key_prefix(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiWhichKeyPanelFields" => Some(match decode_gui_which_key_panel(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_which_key_panel(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_which_key_panel(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

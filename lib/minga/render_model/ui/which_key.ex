@@ -21,7 +21,7 @@ defmodule Minga.RenderModel.UI.WhichKey do
   @type kind :: :command | :group
 
   @typedoc """
-  One row. `key` is the formatted key (`"a"`, `"SPC"`, `"C-s"`), and `codepoint` with `modifiers` is the raw key a click presses. `count` is the live count drawn after the label and `platform_key` the macOS ⌘ equivalent (`"⌘S"`); both are empty when there is none.
+  One row. `key` is the formatted key (`"a"`, `"SPC"`, `"C-s"`), and `codepoint` with `modifiers` is the raw key a click presses. `count` is the live count drawn after the label, `platform_key` the macOS ⌘ equivalent (`"⌘S"`), and `icon` the BEAM-authored semantic icon name (`"agent"`, `"file"`); each is empty when there is none.
   """
   @type entry :: %{
           key: String.t(),
@@ -31,7 +31,8 @@ defmodule Minga.RenderModel.UI.WhichKey do
           kind: kind(),
           section: String.t(),
           count: count(),
-          platform_key: String.t()
+          platform_key: String.t(),
+          icon: String.t()
         }
 
   @typedoc "One breadcrumb part: the key, the group label it opened, and the prefix a click on it returns to."
