@@ -4,6 +4,8 @@ The visual review uses local frames drawn by scripts/check_storyboard. See docs/
 
   python3 design/tools/storyboard/review.py inputs --storyboard DIR [--scenario ID] [--out DIR]
       Writes the selected scenarios' TUI and macOS frames and boards as PNGs, plus review.json. Repeat --scenario to select several built scenarios or omit it to select all.
+  python3 design/tools/storyboard/review.py board BOARD [BOARD ...] [--out DIR] [--width W] [--height H]
+      Renders standalone PNGs of design/boards HTML files in headless Chrome into DIR (default _build/boards).
   python3 design/tools/storyboard/review.py inputs --run RUN_ID [--out DIR] [--all]
       Reads historical Storyboard CI artifacts while they remain available.
   python3 design/tools/storyboard/review.py comment --pr N --record FILE [--review review.json] [--dry-run]
@@ -44,6 +46,7 @@ import renders  # noqa: E402
 
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 DEFAULT_OUT = ROOT / "_build" / "visual-review"
+DEFAULT_BOARD_OUT = ROOT / "_build" / "boards"
 COMMENT_MARKER = "<!-- minga-visual-review -->"
 # GitHub rejects an issue or comment body over 65536 characters.
 BODY_LIMIT = 65536
@@ -304,6 +307,90 @@ def cmd_comment(args):
     return 0
 
 
+def board_dimensions(html_path):
+    """Infers capture viewport (width, height) from $preview props or CSS dimensions."""
+    text = html_path.read_text(encoding="utf-8", errors="replace")
+    props_match = re.search(r"data-props='([^']+)'", text)
+    if props_match:
+        try:
+            preview = json.loads(html.unescape(props_match.group(1))).get("$preview") or {}
+            w, h = preview.get("width"), preview.get("height")
+            if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+                return w + 20, h + 20
+        except ValueError:
+            pass
+    border_box = "box-sizing:border-box" in text.replace(" ", "").lower()
+    body_attr = re.search(r"<body[^>]*\bstyle=\"([^\"]*)\"", text, re.IGNORECASE)
+    body_css = re.search(r"body\s*\{([^}]*)\}", text)
+    body_style = ";".join(m.group(1) for m in (body_css, body_attr) if m)
+    pad_match = re.search(r"\bpadding\s*:\s*(\d+)px", body_style)
+    pad = int(pad_match.group(1)) if pad_match else 0
+    extra_pad = 0 if border_box else pad * 2
+    width_match = re.search(r"\bwidth\s*:\s*(\d+)px", body_style)
+    height_match = re.search(r"\bheight\s*:\s*(\d+)px", body_style)
+    div_widths = [int(m) for m in re.findall(r"<div[^>]*\bstyle=\"[^\"]*\bwidth\s*:\s*(\d+)px", text, re.IGNORECASE)]
+    div_heights = [int(m) for m in re.findall(r"<div[^>]*\bstyle=\"[^\"]*\bheight\s*:\s*(\d+)px", text, re.IGNORECASE)]
+    max_div_w = max(div_widths) if div_widths else 0
+    max_div_h = max(div_heights) if div_heights else 0
+    tall_blocks = [h for h in div_heights if h >= 500]
+    h2_count = len(re.findall(r"<h2\b", text, re.IGNORECASE))
+    body_width = (int(width_match.group(1)) + extra_pad) if width_match else 0
+    width = max(body_width, max_div_w + pad * 2) if (body_width or max_div_w > 1200) else 1460
+    if height_match:
+        height = int(height_match.group(1)) + extra_pad
+    elif width_match or max_div_h > 700:
+        # Multi-section proposal boards stack multiple cards or panes vertically without an explicit body height.
+        unmarked_sections = max(0, h2_count - len(tall_blocks))
+        stacked_h = sum(tall_blocks) + unmarked_sections * 850 + pad * 2 + 220
+        height = max(1600, stacked_h)
+    else:
+        height = 920
+    return width, height
+
+
+def resolve_board(name_or_path):
+    """Resolves a board stem, filename, or repo-relative path inside design/boards."""
+    boards_dir = renders.BOARDS.resolve()
+    raw = str(name_or_path)
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        repo_rel = (ROOT / candidate).resolve()
+        if repo_rel.is_file() and repo_rel.is_relative_to(boards_dir):
+            return repo_rel
+        named = raw if raw.endswith(".dc.html") else f"{raw}.dc.html"
+        candidate = (renders.BOARDS / named).resolve()
+    else:
+        candidate = candidate.resolve()
+    if not candidate.is_relative_to(boards_dir):
+        raise Failure(f"board {name_or_path!r} is outside design/boards")
+    if not candidate.is_file():
+        raise Failure(f"board {name_or_path!r} was not found in design/boards")
+    return candidate
+
+
+def cmd_board(args):
+    """Renders standalone PNGs of requested design boards on demand."""
+    targets = [(resolve_board(item), args.out) for item in args.boards]
+    args.out.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    written = []
+    for source, out_dir in targets:
+        stem = source.name.removesuffix(".dc.html")
+        png = out_dir / f"{stem}.png"
+        auto_w, auto_h = board_dimensions(source)
+        w = args.width or auto_w
+        h = args.height or auto_h
+        jobs.append(partial(screenshot, source, png, w, h))
+        written.append(png)
+    if jobs:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            for future in as_completed([executor.submit(job) for job in jobs]):
+                future.result()
+    for png in written:
+        print(png)
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -314,13 +401,18 @@ def main(argv=None):
     inputs.add_argument("--scenario", action="append", help="built scenario ID to review, repeatable")
     inputs.add_argument("--out", type=Path, default=DEFAULT_OUT)
     inputs.add_argument("--all", action="store_true")
+    board = sub.add_parser("board")
+    board.add_argument("boards", nargs="+", help="board name, filename, or design/boards path")
+    board.add_argument("--out", type=Path, default=DEFAULT_BOARD_OUT)
+    board.add_argument("--width", type=int, help="override capture viewport width")
+    board.add_argument("--height", type=int, help="override capture viewport height")
     comment = sub.add_parser("comment")
     comment.add_argument("--pr", required=True)
     comment.add_argument("--record", required=True)
     comment.add_argument("--review", help="review.json from inputs, to check the record covers every changed scenario")
     comment.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    handlers = {"inputs": cmd_inputs, "comment": cmd_comment}
+    handlers = {"inputs": cmd_inputs, "board": cmd_board, "comment": cmd_comment}
     try:
         return handlers[args.command](args) or 0
     except (Failure, renders.Failure) as error:
