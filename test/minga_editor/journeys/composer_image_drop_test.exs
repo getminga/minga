@@ -275,7 +275,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
           case state.workspace.agent_ui.draft_save do
             %{request: {:ready, _, ^empty_marker}} -> true
             %{request: {:saving, _, _, _, ^empty_marker}} -> true
-            %{request: {:ready, _, _}, timer: timer} when not is_nil(timer) -> true
+            %{request: {:ready, _, _}, timer: timer} when is_reference(timer) -> true
             _ -> false
           end
         end,
@@ -288,7 +288,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
         %{request: {:ready, _, ^empty_marker}} ->
           :ok
 
-        %{timer: token} when not is_nil(token) ->
+        %{timer: token} when is_reference(token) ->
           owner = MingaEditor.State.Conversations.focused_id(state)
           send(ctx.editor, {:composer_draft_due, owner, token})
 
