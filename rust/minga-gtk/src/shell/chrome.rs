@@ -11,7 +11,8 @@ use minga_model::{Committed, Frame};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSurfaceLayout, GutterEntry, Rect,
+    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSurfaceLayout, GuiTasksDrawer,
+    GutterEntry, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -69,6 +70,7 @@ pub struct Chrome {
     open: BTreeMap<SurfaceKind, bool>,
     which_key: Option<Rc<WhichKeyPanel>>,
     minibuffer: Option<Rc<MinibufferPanel>>,
+    tasks_drawer: Option<Rc<GuiTasksDrawer>>,
     surface_layout: Option<Rc<GuiSurfaceLayout>>,
 }
 
@@ -142,6 +144,10 @@ impl Chrome {
 
     pub fn minibuffer(&self) -> Option<&MinibufferPanel> {
         self.minibuffer.as_deref()
+    }
+
+    pub fn tasks_drawer(&self) -> Option<&GuiTasksDrawer> {
+        self.tasks_drawer.as_deref()
     }
 
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
@@ -248,6 +254,11 @@ impl Chrome {
                         chrome.minibuffer = Some(Rc::new(panel.clone()));
                     }
                 },
+                Command::GuiTasksDrawer(drawer) => {
+                    let open = drawer.visible != 0;
+                    chrome.open.insert(SurfaceKind::TasksDrawer, open);
+                    chrome.tasks_drawer = open.then(|| Rc::new(drawer.clone()));
+                }
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Rc::new(layout.clone()));
                 }

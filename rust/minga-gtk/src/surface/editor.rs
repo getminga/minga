@@ -52,6 +52,7 @@ pub struct EditorSurface {
     root: gtk::Overlay,
     sizer: gtk::DrawingArea,
     fixed: gtk::Fixed,
+    tasks_dimming: gtk::Box,
     sink: IntentSink,
     state: Rc<RefCell<State>>,
 }
@@ -65,6 +66,15 @@ impl EditorSurface {
             .build();
         let fixed = gtk::Fixed::builder().hexpand(true).vexpand(true).build();
         fixed.set_overflow(gtk::Overflow::Hidden);
+        let tasks_dimming = gtk::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .can_target(false)
+            .focusable(false)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["minga-tasks-editor-dimming"])
+            .build();
         let root = gtk::Overlay::builder()
             .hexpand(true)
             .vexpand(true)
@@ -72,10 +82,12 @@ impl EditorSurface {
             .build();
         root.set_child(Some(&sizer));
         root.add_overlay(&fixed);
+        root.add_overlay(&tasks_dimming);
         let surface = Rc::new(EditorSurface {
             root,
             sizer,
             fixed,
+            tasks_dimming,
             sink,
             state: Rc::new(RefCell::new(State {
                 panes: BTreeMap::new(),
@@ -432,6 +444,13 @@ impl Surface for Rc<EditorSurface> {
             self.sink.presentation(window_id, presentation_id, state);
         }
         self.place_panes();
+        let tasks_focused = !chrome.is_open(SurfaceKind::Picker)
+            && chrome
+                .tasks_drawer()
+                .is_some_and(|d| d.visible != 0 && d.focused != 0);
+        if self.tasks_dimming.is_visible() != tasks_focused {
+            self.tasks_dimming.set_visible(tasks_focused);
+        }
         // The active pane takes the keyboard focus, so Orca reads it, unless another surface or non-editor widget owns focus.
         if chrome.focus().is_none_or(|f| f.surface == 0)
             && let Some(view) = self.active_view()
