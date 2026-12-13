@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -395,6 +395,8 @@ mod header_imp {
 
     impl ObjectImpl for WhichKeyHeader {
         fn dispose(&self) {
+            self.crumbs.borrow_mut().take();
+            self.hints.borrow_mut().take();
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
             }
@@ -428,20 +430,21 @@ mod header_imp {
                         || c_nat_w.saturating_add(gap).saturating_add(h_nat_w) <= for_size;
                     if fits_single {
                         let c_w = if for_size < 0 {
-                            c_nat_w
+                            c_nat_w.max(c_min_w)
                         } else {
-                            for_size.saturating_sub(h_nat_w + gap).max(0)
+                            for_size.saturating_sub(h_nat_w + gap).max(c_min_w)
                         };
                         let (c_min_h, c_nat_h, _, _) =
                             crumbs.measure(gtk::Orientation::Vertical, c_w);
                         let (h_min_h, h_nat_h, _, _) =
-                            hints.measure(gtk::Orientation::Vertical, h_nat_w);
+                            hints.measure(gtk::Orientation::Vertical, h_nat_w.max(h_min_w));
                         (c_min_h.max(h_min_h), c_nat_h.max(h_nat_h), -1, -1)
                     } else {
                         let w = for_size.max(1);
                         let (c_min_h, c_nat_h, _, _) =
-                            crumbs.measure(gtk::Orientation::Vertical, w);
-                        let (h_min_h, h_nat_h, _, _) = hints.measure(gtk::Orientation::Vertical, w);
+                            crumbs.measure(gtk::Orientation::Vertical, w.max(c_min_w));
+                        let (h_min_h, h_nat_h, _, _) =
+                            hints.measure(gtk::Orientation::Vertical, w.max(h_min_w));
                         let min_h = c_min_h + h_min_h + v_gap + 2 * v_pad;
                         let nat_h = c_nat_h + h_nat_h + v_gap + 2 * v_pad;
                         (min_h, nat_h, -1, -1)
@@ -540,6 +543,8 @@ mod flow_imp {
 
     impl ObjectImpl for ColumnFlow {
         fn dispose(&self) {
+            self.on_rebalance.borrow_mut().take();
+            self.dividers.borrow_mut().clear();
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
             }
@@ -618,13 +623,15 @@ mod flow_imp {
             if self.single_unnamed.get()
                 && cols_per_band != self.built_cols.get()
                 && !self.rebalance_scheduled.get()
-                && let Some(cb) = self.on_rebalance.borrow().as_ref().cloned()
+                && let Some(cb) = self.on_rebalance.borrow().as_ref().map(Rc::downgrade)
             {
                 self.rebalance_scheduled.set(true);
                 let flag = Rc::clone(&self.rebalance_scheduled);
                 glib::idle_add_local_once(move || {
                     flag.set(false);
-                    cb(cols_per_band);
+                    if let Some(cb) = cb.upgrade() {
+                        cb(cols_per_band);
+                    }
                 });
             }
 
@@ -704,6 +711,10 @@ impl ColumnFlow {
         *self.imp().on_rebalance.borrow_mut() = Some(Rc::new(handler));
     }
 
+    pub fn clear_rebalance_handler(&self) {
+        self.imp().on_rebalance.borrow_mut().take();
+    }
+
     pub fn clear(&self) {
         self.imp().dividers.borrow_mut().clear();
         while let Some(child) = self.first_child() {
@@ -750,6 +761,8 @@ mod frame_imp {
 
     impl ObjectImpl for WhichKeyFrame {
         fn dispose(&self) {
+            self.header.borrow_mut().take();
+            self.flow.borrow_mut().take();
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
             }
@@ -776,15 +789,19 @@ mod frame_imp {
         fn panel_vertical(&self, child: &gtk::Widget, panel_w: i32) -> (i32, i32) {
             let side = (metrics::spacing::XL as i32) * 2;
             let body_pad_v = (metrics::spacing::LG as i32) + (metrics::spacing::XL as i32) + 1;
-            let content_w = panel_w.saturating_sub(side).max(1);
-            let (c_min, _, _, _) = child.measure(gtk::Orientation::Vertical, panel_w);
+            let (c_min_w, _, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
+            let safe_panel_w = panel_w.max(c_min_w);
+            let (c_min, _, _, _) = child.measure(gtk::Orientation::Vertical, safe_panel_w);
             let (h_min, h_nat) = self.header.borrow().as_ref().map_or((0, 0), |h| {
-                let (a, b, _, _) = h.measure(gtk::Orientation::Vertical, panel_w);
+                let (h_min_w, _, _, _) = h.measure(gtk::Orientation::Horizontal, -1);
+                let (a, b, _, _) = h.measure(gtk::Orientation::Vertical, panel_w.max(h_min_w));
                 (a, b)
             });
             // `GtkScrolledWindow` with `propagate_natural_width(false)` queries its child with `for_size = -1`, so query `ColumnFlow` directly at `content_w` to preserve band-wrapped height.
+            let content_w = panel_w.saturating_sub(side).max(1);
             let (_, f_nat) = self.flow.borrow().as_ref().map_or((0, 0), |f| {
-                let (a, b, _, _) = f.measure(gtk::Orientation::Vertical, content_w);
+                let (f_min_w, _, _, _) = f.measure(gtk::Orientation::Horizontal, -1);
+                let (a, b, _, _) = f.measure(gtk::Orientation::Vertical, content_w.max(f_min_w));
                 (a, b)
             });
             let wrapped_nat = h_nat.saturating_add(f_nat).saturating_add(body_pad_v);
@@ -868,20 +885,32 @@ impl Default for WhichKeyFrame {
     }
 }
 
-/// The GTK4 which-key surface (`SurfaceKind::WhichKey`).
-#[derive(Clone)]
-pub struct WhichKey {
+struct WhichKeyInner {
     frame: WhichKeyFrame,
     panel: gtk::Box,
     header_crumbs: gtk::Box,
     header_hints: gtk::Box,
     flow: ColumnFlow,
     sink: IntentSink,
-    current_panel: Rc<RefCell<Option<GuiWhichKeyPanel>>>,
+    current_panel: RefCell<Option<GuiWhichKeyPanel>>,
     /// The `path` of the currently presented panel; stale click closures compare against this before sending actions.
     active_path: Rc<RefCell<Option<Vec<u8>>>>,
     open: Rc<Cell<bool>>,
     hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
+}
+
+impl Drop for WhichKeyInner {
+    fn drop(&mut self) {
+        if let Some(timer) = self.hide_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        self.flow.clear_rebalance_handler();
+    }
+}
+
+/// The GTK4 which-key surface (`SurfaceKind::WhichKey`).
+pub struct WhichKey {
+    inner: Rc<WhichKeyInner>,
 }
 
 impl WhichKey {
@@ -933,32 +962,40 @@ impl WhichKey {
         *frame.imp().flow.borrow_mut() = Some(flow.clone());
         frame.set_child(&panel);
 
-        let surface = WhichKey {
+        let inner = Rc::new(WhichKeyInner {
             frame,
             panel,
             header_crumbs,
             header_hints,
             flow,
             sink,
-            current_panel: Rc::new(RefCell::new(None)),
+            current_panel: RefCell::new(None),
             active_path: Rc::new(RefCell::new(None)),
             open: Rc::new(Cell::new(false)),
             hide_timer: Rc::new(RefCell::new(None)),
-        };
+        });
 
-        let weak_surface = surface.clone();
-        surface.flow.set_rebalance_handler(move |cols| {
-            let borrowed = weak_surface.current_panel.borrow().clone();
+        let weak_inner: Weak<WhichKeyInner> = Rc::downgrade(&inner);
+        inner.flow.set_rebalance_handler(move |cols| {
+            let Some(inner) = weak_inner.upgrade() else {
+                return;
+            };
+            let borrowed = inner.current_panel.borrow().clone();
             if let Some(panel) = borrowed.as_ref() {
-                weak_surface.rebuild_columns(panel, cols);
+                inner.rebuild_columns(panel, cols);
             }
         });
 
-        surface
+        WhichKey { inner }
     }
 
     pub fn is_open(&self) -> bool {
-        self.open.get()
+        self.inner.open.get()
+    }
+
+    /// Number of strong handles to the internal state (used by disposal tests to assert zero reference cycles).
+    pub fn inner_strong_count(&self) -> usize {
+        Rc::strong_count(&self.inner)
     }
 
     /// The fade duration in milliseconds for the current Reduce Motion setting (`WhichKeyOverlay.fadeDuration`).
@@ -969,14 +1006,20 @@ impl WhichKey {
     /// Updates light-theme pill and header translucency (`WhichKeyOverlay.isLightTheme`).
     pub fn set_light_theme(&self, is_light: bool) {
         if is_light {
-            self.panel.add_css_class("minga-wk-light");
+            self.inner.panel.add_css_class("minga-wk-light");
         } else {
-            self.panel.remove_css_class("minga-wk-light");
+            self.inner.panel.remove_css_class("minga-wk-light");
         }
     }
 
     /// Presents one `GuiWhichKeyPanel` directly (used by `Surface::present` and visual/unit tests).
     pub fn set_panel(&self, panel: Option<&GuiWhichKeyPanel>) {
+        self.inner.set_panel(panel);
+    }
+}
+
+impl WhichKeyInner {
+    fn set_panel(&self, panel: Option<&GuiWhichKeyPanel>) {
         let visible_panel = panel.filter(|p| p.visible != 0 && !p.entries.is_empty());
         let same = self.current_panel.borrow().as_ref() == visible_panel;
         if same {
@@ -1003,14 +1046,19 @@ impl WhichKey {
                 if reduce {
                     self.frame.set_visible(false);
                 } else {
-                    let frame = self.frame.clone();
-                    let open = Rc::clone(&self.open);
-                    let timer_slot = Rc::clone(&self.hide_timer);
+                    let frame_weak = self.frame.downgrade();
+                    let open_weak = Rc::downgrade(&self.open);
+                    let timer_weak = Rc::downgrade(&self.hide_timer);
                     let id = glib::timeout_add_local_once(
                         std::time::Duration::from_millis(u64::from(FADE_DURATION_MS)),
                         move || {
-                            *timer_slot.borrow_mut() = None;
-                            if !open.get() {
+                            if let Some(timer_slot) = timer_weak.upgrade() {
+                                *timer_slot.borrow_mut() = None;
+                            }
+                            if let (Some(frame), Some(open)) =
+                                (frame_weak.upgrade(), open_weak.upgrade())
+                                && !open.get()
+                            {
                                 frame.set_visible(false);
                             }
                         },
@@ -1046,10 +1094,13 @@ impl WhichKey {
                 if reduce || was_open {
                     self.panel.add_css_class("minga-wk-open");
                 } else {
-                    let widget = self.panel.clone();
-                    let open = Rc::clone(&self.open);
+                    let panel_weak = self.panel.downgrade();
+                    let open_weak = Rc::downgrade(&self.open);
                     glib::idle_add_local_once(move || {
-                        if open.get() {
+                        if let (Some(widget), Some(open)) =
+                            (panel_weak.upgrade(), open_weak.upgrade())
+                            && open.get()
+                        {
                             widget.add_css_class("minga-wk-open");
                         }
                     });
@@ -1410,7 +1461,7 @@ impl Surface for WhichKey {
     }
 
     fn widget(&self) -> gtk::Widget {
-        self.frame.clone().upcast()
+        self.inner.frame.clone().upcast()
     }
 
     fn present(&self, model: Presented<'_>) {

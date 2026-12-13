@@ -19,7 +19,7 @@ use gtk4 as gtk;
 use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::style::{self, RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::minibuffer::{Minibuffer, grapheme_byte_offset, grapheme_char_offset};
-use minga_gtk::surface::which_key::{ColumnFlow, WhichKey, is_light_rgb};
+use minga_gtk::surface::which_key::{ColumnFlow, WhichKey, WhichKeyHeader, is_light_rgb};
 use minga_gtk::surface::{Placement, Surface, SurfaceKind};
 use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::messages::{
@@ -453,6 +453,33 @@ fn child() {
         .count();
     assert_eq!(chevron_count, 3, "3 group entries render a 9px chevron");
 
+    // Verify runtime hit-testing: above the docked tray passes through to `bg`; inside a row hits the tray.
+    assert!(
+        panel_bounds.y() > 40.0,
+        "expected space above tray for pass-through pick test, y={}",
+        panel_bounds.y()
+    );
+    let above_pick = container
+        .pick(100.0, 20.0, gtk::PickFlags::DEFAULT)
+        .expect("point above tray picks background");
+    assert_eq!(
+        above_pick,
+        bg.clone().upcast::<gtk::Widget>(),
+        "point above docked tray must pass through to underlying sibling"
+    );
+    let row_in_container = first_row
+        .compute_bounds(&container)
+        .expect("first row bounds in container");
+    let row_cx = f64::from(row_in_container.x() + row_in_container.width() / 2.0);
+    let row_cy = f64::from(row_in_container.y() + row_in_container.height() / 2.0);
+    let row_pick = container
+        .pick(row_cx, row_cy, gtk::PickFlags::DEFAULT)
+        .expect("point inside entry row picks tray");
+    assert!(
+        row_pick == wk_widget || row_pick.is_ancestor(&wk_widget),
+        "point inside entry row must hit which-key tray"
+    );
+
     // Verify 16px leading edge aligns across breadcrumb chip, column heading, and entry row pill.
     let first_crumb: gtk::Button = find_descendant(&wk_widget, |b: &gtk::Button| {
         b.css_classes().iter().any(|c| c == "minga-wk-crumb")
@@ -879,13 +906,37 @@ fn child() {
     );
     which_key.set_panel(Some(&v41));
     assert_eq!(which_key.fade_duration_ms(), 120);
+    settle(&window);
+    let fade_row = find_descendant(&wk_widget, |r: &gtk::ListBoxRow| {
+        r.css_classes().iter().any(|c| c == "minga-wk-row")
+    })
+    .expect("row before fade-out");
+    let fade_bounds = fade_row
+        .compute_bounds(&container)
+        .expect("row bounds before fade-out");
+    let fade_cx = f64::from(fade_bounds.x() + fade_bounds.width() / 2.0);
+    let fade_cy = f64::from(fade_bounds.y() + fade_bounds.height() / 2.0);
+    // Start 120 ms fade-out: while `wk_widget` is still visible during the fade, `can_target == false` passes clicks through.
+    which_key.set_panel(None);
+    assert!(
+        wk_widget.is_visible() && !wk_widget.can_target(),
+        "fading tray must stay visible briefly while disabling pointer targeting"
+    );
+    let fade_pick = container
+        .pick(fade_cx, fade_cy, gtk::PickFlags::DEFAULT)
+        .expect("point over fading tray picks background");
+    assert_eq!(
+        fade_pick,
+        bg.clone().upcast::<gtk::Widget>(),
+        "point over fading tray with can_target=false must pass through"
+    );
 
     settings.set_gtk_enable_animations(false);
-    which_key.set_panel(None);
-    assert!(!wk_widget.is_visible(), "reduce motion hides immediately");
     which_key.set_panel(Some(&v41));
     assert_eq!(which_key.fade_duration_ms(), 0);
     assert!(wk_widget.is_visible());
+    which_key.set_panel(None);
+    assert!(!wk_widget.is_visible(), "reduce motion hides immediately");
     minibuffer.set_panel(None, None);
     minibuffer.set_panel(Some(&err_panel), None);
     assert_eq!(mb_revealer.transition_duration(), 0);
@@ -895,4 +946,71 @@ fn child() {
     );
 
     window.destroy();
+
+    // Verify WhichKey / ColumnFlow / WhichKeyHeader / WhichKeyFrame release all references cleanly on disposal.
+    let wk_disposal = WhichKey::new(sink);
+    assert_eq!(
+        wk_disposal.inner_strong_count(),
+        1,
+        "ColumnFlow rebalance handler must not hold a strong cycle back to WhichKey"
+    );
+    let disp_widget = wk_disposal.widget();
+    let frame_weak = disp_widget.downgrade();
+    let flow_weak = find_descendant::<ColumnFlow>(&disp_widget, |_| true)
+        .expect("flow descendant")
+        .downgrade();
+    let header_weak = find_descendant::<WhichKeyHeader>(&disp_widget, |_| true)
+        .expect("header descendant")
+        .downgrade();
+    let panel_weak = find_descendant::<gtk::Box>(&disp_widget, |b: &gtk::Box| {
+        b.css_classes().iter().any(|c| c == "minga-which-key")
+    })
+    .expect("panel descendant")
+    .downgrade();
+
+    let disp_overlay = gtk::Overlay::new();
+    disp_overlay.add_overlay(&disp_widget);
+    let disp_window = gtk::Window::new();
+    disp_window.set_decorated(false);
+    disp_window.set_default_size(900, 320);
+    disp_window.set_child(Some(&disp_overlay));
+    disp_window.present();
+    settle(&disp_window);
+
+    settings.set_gtk_enable_animations(true);
+    wk_disposal.set_panel(Some(&v41));
+    settle(&disp_window);
+    wk_disposal.set_panel(None);
+
+    drop(wk_disposal);
+    disp_overlay.remove_overlay(&disp_widget);
+    disp_window.set_child(None::<&gtk::Widget>);
+    disp_window.destroy();
+    drop(disp_widget);
+    drop(disp_overlay);
+    drop(disp_window);
+    let ctx = glib::MainContext::default();
+    let timer_deadline = Instant::now() + Duration::from_millis(180);
+    while Instant::now() < timer_deadline {
+        while ctx.iteration(false) {}
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    while ctx.iteration(false) {}
+
+    assert!(
+        frame_weak.upgrade().is_none(),
+        "WhichKeyFrame must dispose cleanly with no reference cycle"
+    );
+    assert!(
+        flow_weak.upgrade().is_none(),
+        "ColumnFlow must dispose cleanly after clearing rebalance handler"
+    );
+    assert!(
+        header_weak.upgrade().is_none(),
+        "WhichKeyHeader must dispose cleanly"
+    );
+    assert!(
+        panel_weak.upgrade().is_none(),
+        "WhichKey panel box must dispose cleanly"
+    );
 }
