@@ -77,7 +77,8 @@ EXPECT
 
   dnf -y -q remove minga-gtk
   test ! -e "/usr/lib/minga/lib/minga-${VERSION}/priv/minga-renderer-gtk"
-  test ! -e /usr/share/applications/minga-gtk.desktop
+  test ! -e /usr/share/applications/dev.mingacode.Minga.desktop
+  test ! -e /usr/share/icons/hicolor/scalable/apps/dev.mingacode.Minga.svg
   test "$(minga --version)" = "minga $VERSION"
   # With the companion gone, the default launch uses the terminal in the
   # same graphical environment, without needing the --tui override.
