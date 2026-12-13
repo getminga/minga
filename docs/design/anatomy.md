@@ -107,6 +107,27 @@ A real split along the bottom of the window. Structure: divider, header, body.
 
 The title uses `emphasis` semibold. Counts and hints use `small`, and hint keys use the accent colour. On macOS, the count numerals use the panel foreground and the adjacent marks carry the state colours. In the TUI the title and counts sit in the top border and the hints in the bottom border, only while the drawer has focus. There is no second hint line on either frontend.
 
+## Sidebar
+
+The leading sidebar column (File Tree, Git Status, BEAM Observatory). All three share one column header (`SidebarSizing`) and aligned row insets.
+
+| Part | Token | macOS | TUI |
+|---|---|---|---|
+| Header height | `SidebarSizing.headerHeight` | 30 pt | top border row |
+| Header leading inset | `SidebarSizing.headerLeadingInset` (`lg`) | 12 pt | 1 column |
+| Header trailing inset | `md` | 8 pt | 1 column |
+| Header text and action icons | `body` | 12 pt (`body` semibold project name, `body` branch, counts, and buttons) | normal / bold in top border |
+| File tree and Git file row height | `FileTreeView.rowHeight` / frame | 26 pt | 1 row |
+| Git section header height | frame | 28 pt | 1 row |
+| Row leading and trailing inset | `lg` | 12 pt (plus 14 pt per nested tree level, 55% past depth 4) | 1 column |
+| Disclosure chevron slot | frame | 14 pt wide, `caption` (10 pt) semibold chevron | `▾` / `▸` cell |
+| File or status glyph slot | frame | 18 pt wide (`emphasis` 13 pt Nerd Font icon in File Tree; `body` 12 pt bold monospaced letter in Git Status) | 1 or 2 columns |
+| Glyph to filename gap | `sm` | 6 pt | 1 column |
+| Row filename | `emphasis` | 13 pt | normal |
+| Row status, directory, and section text | `body` | 12 pt (File Tree diagnostics; Git section labels, counts, directories, and action buttons) | normal / faint |
+| Git commit-box padding and gap | `lg` / `md` | 12 pt outer padding, 8 pt vertical stack gap, `body` (12 pt) Amend, draft, counter, and remote buttons, 28 pt Commit button | bordered commit prompt |
+| Observatory header and rows | `lg` / `md` / `sm` | `lg` by `md` header on a 4.5% foreground wash (no divider rule), `emphasis` (13 pt) semibold title and process names, `body` (12 pt) tabular-digit counts, memory, and PIDs, 32 by 14 pt sparkline, 20 by 24 pt info button | tree buffer / sidebar |
+
 ## List row
 
 One row of a list buffer: tasks, review, diagnostics, the switcher, quickfix.

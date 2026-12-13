@@ -28,7 +28,9 @@ public struct GitStatusHeaderView: View {
                     sendAction?(.executeCommand(name: "git_status_close:\(panelID)"))
                 } label: {
                     Image(systemName: "xmark")
-                        .font(Typography.font(.small))
+                        .font(Typography.font(.body))
+                        .frame(width: 24, height: SidebarSizing.headerHeight)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(theme.treeFg)
@@ -147,7 +149,7 @@ public struct GitStatusHeaderView: View {
 
     private var stashBadge: some View {
         Text("Stashes: \(state.snapshot.stashCount)")
-            .font(Typography.font(.caption, weight: .medium).monospacedDigit())
+            .font(Typography.font(.body, weight: .medium).monospacedDigit())
             .foregroundStyle(theme.tabActiveFg.opacity(0.7))
     }
 
@@ -157,18 +159,18 @@ public struct GitStatusHeaderView: View {
             if state.snapshot.ahead > 0 {
                 HStack(spacing: Spacing.pixel) {
                     Image(systemName: "arrow.up")
-                        .font(Typography.font(.symbol, weight: .bold))
+                        .font(Typography.font(.small, weight: .semibold))
                     Text("\(state.snapshot.ahead)")
-                        .font(Typography.font(.caption, weight: .medium).monospacedDigit())
+                        .font(Typography.font(.body, weight: .medium).monospacedDigit())
                 }
                 .foregroundStyle(theme.gitAddedFg)
             }
             if state.snapshot.behind > 0 {
                 HStack(spacing: Spacing.pixel) {
                     Image(systemName: "arrow.down")
-                        .font(Typography.font(.symbol, weight: .bold))
+                        .font(Typography.font(.small, weight: .semibold))
                     Text("\(state.snapshot.behind)")
-                        .font(Typography.font(.caption, weight: .medium).monospacedDigit())
+                        .font(Typography.font(.body, weight: .medium).monospacedDigit())
                 }
                 .foregroundStyle(theme.gutterErrorFg)
             }
