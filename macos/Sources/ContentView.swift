@@ -907,6 +907,11 @@ public struct ContentView<EditorSurface: View>: View {
                         }
                     }
 
+                if !input.splitPaneHeaderState.headers.isEmpty,
+                   let placement = input.agentChatState.conversationPaneGeometry {
+                    splitPaneHeadersLayer(input, geometry: placement)
+                }
+
                 if !input.taskReviewPaneState.panes.isEmpty,
                    let placement = input.agentChatState.conversationPaneGeometry {
                     taskReviewPanes(input, placement: placement)
@@ -988,26 +993,59 @@ public struct ContentView<EditorSurface: View>: View {
         }
     }
 
+    private func splitPaneHeadersLayer(_ input: EditorHostInput, geometry: ConversationPaneGeometry) -> some View {
+        GeometryReader { viewport in
+            ForEach(input.splitPaneHeaderState.headers) { entry in
+                let paneFrame = geometry.frame(
+                    for: entry.totalRect,
+                    viewport: viewport.size,
+                    displayScale: displayScale
+                )
+                let split = geometry.splitHeaderFrames(for: paneFrame, hasHeader: true)
+                if let headerFrame = split.headerFrame {
+                    SplitPaneHeaderView(
+                        kind: .file(entry.fileIdentity, icon: entry.fileIcon, reviewSource: entry.reviewSource),
+                        focused: entry.fileIdentity.isFocused,
+                        hasTopHorizontalDivider: geometry.hasTopHorizontalDivider(for: entry.totalRect),
+                        accessibilityID: "minga.pane-header.\(entry.id).\(entry.generation)",
+                        onFocus: {
+                            encoder?.send(.focusWindow(windowID: entry.id, generation: entry.generation))
+                        }
+                    )
+                    .frame(width: headerFrame.width, height: headerFrame.height)
+                    .offset(x: headerFrame.minX, y: headerFrame.minY)
+                }
+            }
+        }
+    }
+
     private func agentConversationSurface(_ input: EditorHostInput, rect: GUICellRect, geometry: ConversationPaneGeometry) -> some View {
         let peek = input.subagentPeekState
         let pane = peek.metadata.pane
         return GeometryReader { viewport in
-            let frame = geometry.frame(
+            let paneFrame = geometry.frame(
                 for: rect, viewport: viewport.size, displayScale: displayScale
             )
+            let split = geometry.splitHeaderFrames(
+                for: paneFrame,
+                hasHeader: input.agentChatState.paneLabel != .none
+            )
+            let bodyFrame = split.contentFrame
             ZStack(alignment: .topLeading) {
-                // Beside another window the BEAM reserves the row above the conversation for its label, the same row
-                // a file pane's label takes, so both labels share one height. Clicks fall through to the editor, which focuses the pane.
-                if input.agentChatState.paneLabel != .none, rect.row > 0 {
-                    let labelFrame = geometry.frame(
-                        for: GUICellRect(row: rect.row - 1, col: rect.col, width: rect.width, height: 1),
-                        viewport: viewport.size, displayScale: displayScale
+                if let headerFrame = split.headerFrame {
+                    SplitPaneHeaderView(
+                        kind: .agent(status: input.agentChatState.status, title: input.agentChatState.title),
+                        focused: input.agentChatState.paneLabel == .focused,
+                        hasTopHorizontalDivider: geometry.hasTopHorizontalDivider(for: rect),
+                        accessibilityID: "minga.agent-pane-header",
+                        onFocus: {
+                            if let target = input.agentChatState.paneTarget {
+                                encoder?.send(.focusWindow(windowID: target.windowID, generation: target.generation))
+                            }
+                        }
                     )
-                    AgentPaneLabelView(state: input.agentChatState)
-                        .frame(width: labelFrame.width, height: labelFrame.height)
-                        .clipped()
-                        .offset(x: labelFrame.minX, y: labelFrame.minY)
-                        .allowsHitTesting(false)
+                    .frame(width: headerFrame.width, height: headerFrame.height)
+                    .offset(x: headerFrame.minX, y: headerFrame.minY)
                 }
                 AgentChatView(
                     state: input.agentChatState,
@@ -1017,20 +1055,22 @@ public struct ContentView<EditorSurface: View>: View {
                     isInsertMode: input.agentChatState.isPromptInsertMode,
                     sendAction: translatedAction(FrontendActionComposition.outbound)
                 )
-                .frame(width: frame.width, height: frame.height)
+                .frame(width: bodyFrame.width, height: bodyFrame.height)
                 .clipped()
-                .offset(x: frame.minX, y: frame.minY)
+                .offset(x: bodyFrame.minX, y: bodyFrame.minY)
 
                 if let pane {
                     let child = pane.peekRect
-                    let peekFrame = geometry.frame(
+                    let rawPeekFrame = geometry.frame(
                         for: GUICellRect(row: child.row, col: child.col, width: child.width, height: child.height),
                         viewport: viewport.size, displayScale: displayScale
                     )
+                    let peekTop = max(rawPeekFrame.minY, bodyFrame.minY)
+                    let peekHeight = max(0, rawPeekFrame.maxY - peekTop)
                     SubagentPeekView(pane: pane, transcript: peek.transcript, sendAction: translatedAction(FrontendActionComposition.outbound), resultScrollAttachment: peek.resultScrollAttachment)
-                        .frame(width: peekFrame.width, height: peekFrame.height)
+                        .frame(width: rawPeekFrame.width, height: peekHeight)
                         .clipped()
-                        .offset(x: peekFrame.minX, y: peekFrame.minY)
+                        .offset(x: rawPeekFrame.minX, y: peekTop)
                 }
             }
         }
@@ -1049,9 +1089,25 @@ public struct ContentView<EditorSurface: View>: View {
         cellHeight: CGFloat,
         gutterPad: CGFloat
     ) -> CGPoint {
+        overlayContentOrigin(
+            textCol: textCol,
+            y: CGFloat(textRow) * cellHeight,
+            scrollLeft: scrollLeft,
+            cellWidth: cellWidth,
+            gutterPad: gutterPad
+        )
+    }
+
+    nonisolated static func overlayContentOrigin(
+        textCol: UInt16,
+        y: CGFloat,
+        scrollLeft: UInt16,
+        cellWidth: CGFloat,
+        gutterPad: CGFloat
+    ) -> CGPoint {
         CGPoint(
             x: CGFloat(textCol) * cellWidth + gutterPad - CGFloat(scrollLeft) * cellWidth,
-            y: CGFloat(textRow) * cellHeight
+            y: y
         )
     }
 
@@ -1076,12 +1132,15 @@ public struct ContentView<EditorSurface: View>: View {
                 let content = input.windowContent(for: wid)
                 let geometry = content?.paneGeometry
                 let scrollLeft = content?.scrollLeft ?? 0
+                let hasPaneHeader = content?.fileIdentity?.showsLabel == true
+                let textRowY = hasPaneHeader
+                    ? CGFloat(geometry?.textRect.row ?? 0) * ch + PaneHeaderMetrics.height
+                    : CGFloat(geometry?.textRect.row ?? 0) * ch
                 let origin = Self.overlayContentOrigin(
                     textCol: geometry?.textRect.col ?? frameGutterCols,
-                    textRow: geometry?.textRect.row ?? 0,
+                    y: textRowY,
                     scrollLeft: scrollLeft,
                     cellWidth: cw,
-                    cellHeight: ch,
                     gutterPad: gutterPad
                 )
 

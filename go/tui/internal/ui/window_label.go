@@ -84,9 +84,14 @@ func (m Model) renderWindowLabel(identity generated.PaneFileIdentity, width int)
 // Review keeps the basename and position legible before spending cells on a directory.
 func (m Model) renderReviewWindowLabel(identity generated.PaneFileIdentity, source generated.PaneReviewSource, width int) string {
 	palette := m.palette()
-	base := textBody.style(palette).Background(m.editorBackground())
-	nameStyle := base.Bold(true).Foreground(palette.slotOr(byte(generated.ColorRoleText), themeEditorFG))
-	directoryStyle := base.Foreground(palette.slotOr(byte(generated.ColorRoleTextMuted), themeTabInactiveFG))
+	focused := identity.Flags&protocol.FileIdentityFocused != 0
+	base := textBody.style(palette).Background(m.windowLabelSurface(focused))
+	muted := palette.slotOr(byte(generated.ColorRoleTextMuted), themeTabInactiveFG)
+	nameStyle := base.Foreground(muted)
+	if focused {
+		nameStyle = base.Bold(true).Foreground(palette.slotOr(byte(generated.ColorRoleText), themeEditorFG))
+	}
+	directoryStyle := base.Foreground(muted)
 	positionStyle := base.Foreground(palette.slotOr(byte(generated.ColorRoleMinga), themeEditorFG))
 	separation := gap(windowLabelGap)
 	name := sanitizeTerminalText(identity.Basename)
@@ -115,16 +120,13 @@ func (m Model) renderReviewWindowLabel(identity generated.PaneFileIdentity, sour
 		base.Render(separation) + positionStyle.Render(position)
 }
 
-// windowLabelSurface is the soft fill under a pane's one-row label, so panes are told apart by fills rather than a rule under the label.
-// The focused pane's fill is tinted with the focus role.
+// windowLabelSurface fills a split pane's one-row label: the active pane lifts to editorBg while
+// unfocused panes stay recessed on surfaceBar.
 func (m Model) windowLabelSurface(focused bool) color.Color {
-	p := m.palette()
 	if focused {
-		if _, ok := p.colors[byte(generated.ColorRoleFocus)]; ok {
-			return p.blendSlots(themeEditorBG, byte(generated.ColorRoleFocus), 0.13)
-		}
-		return p.AccentWash()
+		return m.editorBackground()
 	}
+	p := m.palette()
 	if _, ok := p.colors[byte(generated.ColorRoleSurfaceBar)]; ok {
 		return p.Role(generated.ColorRoleSurfaceBar)
 	}

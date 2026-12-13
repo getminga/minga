@@ -83,9 +83,15 @@ The wordmark and file title line up with the centers of the traffic lights. In f
 
 ## Window labels
 
-When at least two windows that show a buffer or a conversation are visible, each label occupies one reserved editor row and starts at the leading edge of its text (ADR-0009). Every label row is the same height, one row at the row pitch, whether its pane holds a file or a conversation. The row is marked by a soft fill across the pane's width, not by a line under it: the `surface_bar` role, tinted with the `focus` role (13%) on the focused pane. The split's divider starts below the label row, so no line crosses it. A conversation's label carries its state mark, "Minga" (semibold `text` when focused, regular `text_muted` otherwise) and the conversation's goal in `text_muted`. The focused window's basename uses `body` semibold in `text`; other basenames use regular `body` in `text_muted`. The directory uses regular `body` in `text_muted` in every window. On macOS the label uses the body size or the editor font size, whichever is smaller, and reduces further if its actual glyphs need more height than the reserved row. It centers the glyphs within that row without changing the editor's geometry. In the TUI the focused basename is bold and the others are regular.
+When at least two windows that show a buffer or a conversation are visible, both file panes and conversation panes share one header grammar (ADR-0009). With a single pane there is no split header.
 
-The gap between the basename and directory, and before a Review change position, is `xl` (16 pt on macOS, 2 columns in the TUI). The unsaved dot uses `sm` between the mark and name.
+On macOS, every split pane header occupies a shared `32 pt` (`PaneHeaderMetrics.height`) chrome rail on `surface_bar`, whether the pane holds a file or a conversation. Each header starts with a `14 pt` leading icon slot at a shared `16 pt` leading edge from the pane left (`tabOuterInset` 4 pt plus `tabInnerPaddingH` 12 pt on the active tab, `railPaddingH` 16 pt on unfocused panes). The focused pane lifts to `surface` (the editor background) with `8 pt` (`Radius.lg`) top corners, `4 pt` (`Spacing.xs`) top and side inset inside the rail, and an open seamless bottom edge flowing straight into the pane body. Unfocused panes stay recessed in `surface_bar` with a `1 pt` bottom hairline divider in `divider`. The split's vertical divider starts below the `32 pt` rail so no line crosses the top bar.
+
+In a file header, the leading slot shows the file's Nerd Font devicon in its language tint (or the modified dot when dirty and unlabeled or overlaid), followed by the basename in `13 pt` semibold `text` when focused (or regular `text_muted` when unfocused) and the project-relative directory or review change counter (`change N of M`) in `12 pt` `text_muted` (or purple accent for review position). In a conversation header, the leading slot shows the agent state mark followed by `Minga` (`13 pt` semibold `text` when focused, regular `text_muted` otherwise) and the conversation's goal in `12 pt` `text_muted`.
+
+In the TUI, each split header occupies one row at the row pitch, aligned to the leading edge of its text. The focused pane lifts to the editor background (`editorBg`) and unfocused panes stay on `surface_bar`; the focused basename or `Minga` title is bold and unfocused titles are regular muted.
+
+The gap between the basename and directory, and before a Review change position, is `xl` (16 pt on macOS, 2 columns in the TUI), or `md` (`8 pt`) between icon, title, and metadata inside the compact macOS header rail. The unsaved dot uses `sm` between the mark and name.
 
 Gutter numbers use the editor's monospaced font and cell pitch, not a fixed chrome size. Ordinary numbers use the gutter's secondary text colour; the current line uses the theme's current-number colour and bold in absolute and hybrid numbering. This keeps the code and its numbers aligned when the editor font changes.
 
@@ -166,7 +172,7 @@ The conversation pane, transcript, tool steps, approval card, question card, com
 | Part | Token | macOS | TUI |
 |---|---|---|---|
 | Outer horizontal inset | `ConversationMetrics.outerInset` (`xl`) | 16 pt, shared across pane label, transcript, queue, question card, and composer | 0 columns; full pane width |
-| Pane label text | `emphasis` | 13 pt (semibold `Minga` when focused, regular muted otherwise), 12 pt state mark | bold / normal in top label row |
+| Pane label text | `emphasis` | 13 pt (semibold `Minga` or basename when focused, regular muted otherwise), 12 pt directory/goal, 14 pt leading icon/state mark in 32 pt rail | bold / normal in top label row |
 | Turn box corner | `ConversationMetrics.cardRadius` | 10 pt | 1-column coloured leading edge |
 | Turn box inner padding | `ConversationMetrics.turnPaddingH` / `turnPaddingTop` / `turnPaddingBottom` | 14 pt horizontal (past the 3 pt leading edge bar), 9 pt top, 11 pt bottom | 1 column after edge bar |
 | Speaker label | `emphasis` semibold | 13 pt (`You` / `Minga`), 5 pt gap above body | bold speaker label |

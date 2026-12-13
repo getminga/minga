@@ -266,6 +266,7 @@ func decodeGUIWindowContentCommand(data: Data, rest: Int) throws -> (RenderComma
     var wcSawRows = false
     var wcHiddenRows: HiddenRowRanges?
     var wcFileIdentity: GUIFileIdentityUpdate?
+    var wcFileIcon: GUIFileIconUpdate?
     var wcReviewSource: GUIReviewSourceUpdate?
     var wcMingaCursor: GUIMingaCursorUpdate?
     var wcExtraMingaCursors: [GUIMingaCursor]?
@@ -324,6 +325,12 @@ func decodeGUIWindowContentCommand(data: Data, rest: Int) throws -> (RenderComma
             guard wcExtraMingaCursors == nil else { throw ProtocolDecodeError.malformed }
             wcExtraMingaCursors = try decodeExtraMingaCursors(data, start: wcSStart, end: wcSStart + wcSLen, allowsRowSplices: nil)
 
+        case 0x13:
+            guard wcFileIcon == nil else { throw ProtocolDecodeError.malformed }
+            let end = wcSStart + wcSLen
+            let (section, next) = try GeneratedProtocol.decodeGuiWindowContentFileIcon(data, wcSStart, end)
+            wcFileIcon = try decodeFileIcon(section.icon, next: next, start: wcSStart, end: end)
+
         default: break
         }
 
@@ -361,6 +368,7 @@ func decodeGUIWindowContentCommand(data: Data, rest: Int) throws -> (RenderComma
         accessibilitySelectionRanges: wcOverlays.accessibilitySelectionRanges,
         hiddenRows: wcHiddenRows ?? .empty,
         fileIdentity: wcFileIdentity?.identity,
+        fileIcon: wcFileIcon?.fileIcon,
         reviewSource: wcReviewSource?.source,
         mingaCursor: resolvedMingaCursor?.cursor,
         mingaCursors: resolvedMingaCursor?.cursors,
@@ -556,6 +564,7 @@ func decodeWindowRowsDelta(data: Data, offset: Int,
     var sawRowSplices = false
     var hiddenRows: HiddenRowRanges?
     var fileIdentity: GUIFileIdentityUpdate?
+    var fileIcon: GUIFileIconUpdate?
     var reviewSource: GUIReviewSourceUpdate?
     var mingaCursor: GUIMingaCursorUpdate?
     var extraMingaCursors: [GUIMingaCursor]?
@@ -626,6 +635,16 @@ func decodeWindowRowsDelta(data: Data, offset: Int,
             guard extraMingaCursors == nil else { throw ProtocolDecodeError.malformed }
             extraMingaCursors = try decodeExtraMingaCursors(data, start: sectionStart, end: sectionEnd, allowsRowSplices: allowsRowSplices)
 
+        case 0x13:
+            guard fileIcon == nil else { throw ProtocolDecodeError.malformed }
+            if allowsRowSplices {
+                let (section, next) = try GeneratedProtocol.decodeGuiWindowRowsDeltaFileIcon(data, sectionStart, sectionEnd)
+                fileIcon = try decodeFileIcon(section.icon, next: next, start: sectionStart, end: sectionEnd)
+            } else {
+                let (section, next) = try GeneratedProtocol.decodeGuiWindowViewportDeltaFileIcon(data, sectionStart, sectionEnd)
+                fileIcon = try decodeFileIcon(section.icon, next: next, start: sectionStart, end: sectionEnd)
+            }
+
         default:
             break
         }
@@ -654,7 +673,7 @@ func decodeWindowRowsDelta(data: Data, offset: Int,
             accessibilityCursor: overlays.accessibilityCursor,
             accessibilitySelectionRanges: overlays.accessibilitySelectionRanges,
             hiddenRows: hiddenRows,
-            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource, mingaCursorUpdate: resolvedMingaCursor
+            fileIdentityUpdate: fileIdentity, fileIconUpdate: fileIcon, reviewSourceUpdate: reviewSource, mingaCursorUpdate: resolvedMingaCursor
         )
     } else {
         delta = GUIWindowRowsDelta(
@@ -671,7 +690,7 @@ func decodeWindowRowsDelta(data: Data, offset: Int,
             accessibilityCursor: overlays.accessibilityCursor,
             accessibilitySelectionRanges: overlays.accessibilitySelectionRanges,
             hiddenRows: hiddenRows,
-            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource, mingaCursorUpdate: resolvedMingaCursor
+            fileIdentityUpdate: fileIdentity, fileIconUpdate: fileIcon, reviewSourceUpdate: reviewSource, mingaCursorUpdate: resolvedMingaCursor
         )
     }
 
@@ -947,6 +966,16 @@ private func decodeFileIdentity(_ value: GeneratedProtocol.PaneFileIdentity, nex
         basename: value.basename, directory: value.directory, qualifier: value.qualifier,
         isFocused: value.flags & 1 != 0, isModified: value.flags & 2 != 0, showsLabel: value.flags & 4 != 0
     ))
+}
+
+private func decodeFileIcon(_ value: GeneratedProtocol.PaneFileIcon, next: Int, start: Int, end: Int) throws -> GUIFileIconUpdate {
+    guard next == end, end - start == 4 + value.icon.utf8.count else {
+        throw ProtocolDecodeError.malformed
+    }
+    if value.icon.isEmpty, value.color == 0 {
+        return .clear
+    }
+    return .set(GUIFileIcon(icon: value.icon, color: value.color))
 }
 
 private func decodeReviewSource(_ value: GeneratedProtocol.PaneReviewSource, next: Int, start: Int, end: Int) throws -> GUIReviewSourceUpdate {

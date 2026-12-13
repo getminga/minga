@@ -807,12 +807,19 @@ public final class AgentChatState {
     public func setThinkingOptions(_ options: [AgentThinkingOption]) {
         if thinkingOptions != options { thinkingOptions = options }
     }
-    /// Whether the conversation's pane carries the one-row window label above its rect, and whether it is the focused
+    /// Whether the conversation's pane carries the split pane header above its content, and whether it is the focused
     /// window, as the BEAM decides it (ADR-0009). `none` while the conversation fills the window, which has no header.
     public private(set) var paneLabel: AgentPaneLabel = .none
 
     public func setPaneLabel(_ label: AgentPaneLabel) {
         if paneLabel != label { paneLabel = label }
+    }
+
+    /// Target window identity `{windowID, generation}` for clicking a split conversation header to focus it.
+    public private(set) var paneTarget: AgentPaneTarget?
+
+    public func setPaneTarget(_ target: AgentPaneTarget?) {
+        if paneTarget != target { paneTarget = target }
     }
 
     /// The model pill's label, "Sonnet 5 · Low", as the BEAM authors it; empty when the chat names no model yet.
@@ -1143,6 +1150,7 @@ public final class AgentChatState {
         setPendingModelChange("")
         setThinkingOptions([])
         setPaneLabel(.none)
+        setPaneTarget(nil)
         placeConversation(nil)
         promptFocused = false
         lifecycle = .conversation

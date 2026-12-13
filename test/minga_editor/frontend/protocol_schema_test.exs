@@ -304,7 +304,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       task_review_action: 0x80,
       agent_open_transcript_source: 0x81,
       drop_files: 0x84,
-      inline_object_action: 0x85
+      inline_object_action: 0x85,
+      pane_row_fit: 0x86
     )
   end
 

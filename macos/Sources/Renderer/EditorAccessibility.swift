@@ -124,11 +124,12 @@ package struct EditorAccessibilityProjection: Sendable {
         localTransform: EditorLocalPresentationTransform?,
         cellWidth: CGFloat,
         cellHeight: CGFloat,
-        promptTransform: AgentPromptPresentationTransform? = nil
+        promptTransform: AgentPromptPresentationTransform? = nil,
+        sourceFrameOverride: CGRect? = nil
     ) -> EditorAccessibilityProjection {
         let content = surface.content
         let geometry = surface.paneGeometry
-        let sourceFrame = CGRect(
+        let sourceFrame = sourceFrameOverride ?? CGRect(
             x: CGFloat(geometry.textRect.col) * cellWidth,
             y: CGFloat(geometry.textRect.row) * cellHeight,
             width: CGFloat(geometry.textRect.width) * cellWidth,

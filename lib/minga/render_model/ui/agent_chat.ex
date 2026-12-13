@@ -119,6 +119,9 @@ defmodule Minga.RenderModel.UI.AgentChat do
   """
   @type pane_label :: :focused | :unfocused | nil
 
+  @typedoc "Target window identity `{window_id, accessibility_generation}` for focusing a split conversation pane."
+  @type pane_target :: {pos_integer(), non_neg_integer()} | nil
+
   @typedoc """
   Availability of the Agent pane, independent of turn execution.
 
@@ -134,6 +137,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           visible?: boolean(),
           title: String.t() | nil,
           pane_label: pane_label(),
+          pane_target: pane_target(),
           context_usage: context_usage() | nil,
           lifecycle: lifecycle(),
           lifecycle_headline: String.t(),
@@ -172,6 +176,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
   defstruct visible?: false,
             title: nil,
             pane_label: nil,
+            pane_target: nil,
             context_usage: nil,
             lifecycle: :conversation,
             lifecycle_headline: "",

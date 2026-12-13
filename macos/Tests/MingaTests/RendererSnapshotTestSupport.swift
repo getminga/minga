@@ -182,11 +182,7 @@ extension CoreTextMetalRenderer {
             return total + gutterTextureDemand(gutter, slice: slice)
         }
 
-        let labels = windowContents.values.reduce(0) { total, content in
-            guard visibleSlices[content.windowId] != nil, let geometry = content.paneGeometry else { return total }
-            return total + (PresentedWindowSurface.fileLabel(in: content, geometry: geometry) == nil ? 0 : 1)
-        }
-        let demand = bufferRows + lineAnnotations + gutterTextures + labels
+        let demand = bufferRows + lineAnnotations + gutterTextures
         let slack = max(Int(frameState.rows), 32)
         return max(demand + slack, 1)
     }

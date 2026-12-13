@@ -21,8 +21,12 @@ defmodule Minga.Credo.ExplicitTargetCheck do
     category: :design,
     param_defaults: [identity_opcodes: []],
     explanations: [
-      check: "Thread the explicit target through the operation. GUI activations must carry identity, not a bare list position.",
-      params: [identity_opcodes: "At most ten {subopcode_attribute, reason} exemptions for existing 16-bit identity contracts."]
+      check:
+        "Thread the explicit target through the operation. GUI activations must carry identity, not a bare list position.",
+      params: [
+        identity_opcodes:
+          "At most ten {subopcode_attribute, reason} exemptions for existing 16-bit identity contracts."
+      ]
     ]
 
   @impl Credo.Check
@@ -37,7 +41,12 @@ defmodule Minga.Credo.ExplicitTargetCheck do
     |> List.flatten()
   end
 
-  defp inspect_module({:defmodule, _, [{:__aliases__, _, parts}, [do: body]]} = ast, issues, meta, exemptions) do
+  defp inspect_module(
+         {:defmodule, _, [{:__aliases__, _, parts}, [do: body]]} = ast,
+         issues,
+         meta,
+         exemptions
+       ) do
     if scoped?(parts) do
       {_body, found} = Macro.prewalk(body, [], &inspect_clause(&1, &2, meta, exemptions))
       {ast, found ++ issues}
@@ -49,7 +58,10 @@ defmodule Minga.Credo.ExplicitTargetCheck do
   defp inspect_module(ast, issues, _meta, _exemptions), do: {ast, issues}
 
   defp scoped?([:MingaEditor, :Commands | _]), do: true
-  defp scoped?([:MingaEditor, :Handlers, handler]), do: handler in [:GuiActionHandler, :GUIActionHandler]
+
+  defp scoped?([:MingaEditor, :Handlers, handler]),
+    do: handler in [:GuiActionHandler, :GUIActionHandler]
+
   defp scoped?([:MingaEditor, owner]), do: owner in [:Mouse, :WindowFocus, :TabWorkflow]
   defp scoped?([:MingaEditor, :Frontend, :Protocol, :GUI]), do: true
   defp scoped?(_parts), do: false
@@ -64,29 +76,47 @@ defmodule Minga.Credo.ExplicitTargetCheck do
   defp inspect_clause(ast, issues, _meta, _exemptions), do: {ast, issues}
 
   defp target_head?(head) do
-    {_head, found?} = Macro.prewalk(head, false, fn
-      {:%, _, [{:__aliases__, _, parts}, _]} = ast, found ->
-        {ast, found or parts in [[:Target], [:MingaEditor, :Target]]}
-      ast, found -> {ast, found}
-    end)
+    {_head, found?} =
+      Macro.prewalk(head, false, fn
+        {:%, _, [{:__aliases__, _, parts}, _]} = ast, found ->
+          {ast, found or parts in [[:Target], [:MingaEditor, :Target]]}
+
+        ast, found ->
+          {ast, found}
+      end)
+
     found?
   end
 
   defp active_reads(body, meta) do
-    {_body, issues} = Macro.prewalk(body, [], fn ast, issues ->
-      case active_read(ast) do
-        nil -> {ast, issues}
-        {line, trigger} ->
-          issue = format_issue(meta, line_no: line, trigger: trigger, message: "Explicit target clause reads #{trigger}. Use the named target or return :target_mismatch; comparison-only reads belong in the state owner.")
-          {ast, [issue | issues]}
-      end
-    end)
+    {_body, issues} =
+      Macro.prewalk(body, [], fn ast, issues ->
+        case active_read(ast) do
+          nil ->
+            {ast, issues}
+
+          {line, trigger} ->
+            issue =
+              format_issue(meta,
+                line_no: line,
+                trigger: trigger,
+                message:
+                  "Explicit target clause reads #{trigger}. Use the named target or return :target_mismatch; comparison-only reads belong in the state owner."
+              )
+
+            {ast, [issue | issues]}
+        end
+      end)
+
     issues
   end
 
-  defp active_read({{:., _, [{{:., _, [_receiver, parent]}, _, []}, :active]}, meta, []}) when parent in [:buffers, :windows],
-    do: {meta[:line], ".#{parent}.active"}
+  defp active_read({{:., _, [{{:., _, [_receiver, parent]}, _, []}, :active]}, meta, []})
+       when parent in [:buffers, :windows],
+       do: {meta[:line], ".#{parent}.active"}
+
   defp active_read({{:., _, [_receiver, :active_id]}, meta, []}), do: {meta[:line], ".active_id"}
+
   defp active_read({{:., _, [{:__aliases__, _, parts}, function]}, meta, _args}) do
     case {List.last(parts), function} do
       {:TabBar, :active} -> {meta[:line], "TabBar.active"}
@@ -95,22 +125,39 @@ defmodule Minga.Credo.ExplicitTargetCheck do
       _ -> nil
     end
   end
-  defp active_read({:active_window, meta, args}) when is_list(args), do: {meta[:line], "active_window"}
+
+  defp active_read({:active_window, meta, args}) when is_list(args),
+    do: {meta[:line], "active_window"}
+
   defp active_read(_ast), do: nil
 
-  defp position_issues({:when, _, [head | _guards]}, meta, exemptions), do: position_issues(head, meta, exemptions)
-  defp position_issues({:decode_gui_action, _, [{:@, _, [{opcode, _, _}]}, payload]}, meta, exemptions) do
+  defp position_issues({:when, _, [head | _guards]}, meta, exemptions),
+    do: position_issues(head, meta, exemptions)
+
+  defp position_issues(
+         {:decode_gui_action, _, [{:@, _, [{opcode, _, _}]}, payload]},
+         meta,
+         exemptions
+       ) do
     fields = binary_fields(payload)
+
     if Keyword.has_key?(exemptions, opcode) or
-         identity?(fields) or presentation_rank?(opcode, fields) or physical_capacity?(opcode, fields) or
+         identity?(fields) or presentation_rank?(opcode, fields) or
+         physical_capacity?(opcode, fields) or
          act_target?(opcode, fields) do
       []
     else
       for {name, line} <- bare_positions(fields) do
-        format_issue(meta, line_no: line, trigger: Atom.to_string(name), message: "GUI action #{opcode} decodes a bare 16-bit position. Carry a stable item identity and generation with semantic_item_activate.")
+        format_issue(meta,
+          line_no: line,
+          trigger: Atom.to_string(name),
+          message:
+            "GUI action #{opcode} decodes a bare 16-bit position. Carry a stable item identity and generation with semantic_item_activate."
+        )
       end
     end
   end
+
   defp position_issues(_head, _meta, _exemptions), do: []
 
   defp binary_fields({:<<>>, _, fields}), do: fields
@@ -148,6 +195,16 @@ defmodule Minga.Credo.ExplicitTargetCheck do
     unsigned_integer_width(generation_type) == 32 and unsigned_integer_width(rows_type) == 16
   end
 
+  defp physical_capacity?(:gui_action_pane_row_fit, [
+         {:"::", _, [{:window_id, _, _}, window_type]},
+         {:"::", _, [{:generation, _, _}, generation_type]},
+         {:"::", _, [{:rows, _, _}, rows_type]}
+       ]) do
+    unsigned_integer_width(window_type) == 16 and
+      unsigned_integer_width(generation_type) == 64 and
+      unsigned_integer_width(rows_type) == 16
+  end
+
   defp physical_capacity?(:gui_action_task_review_action, [
          window,
          generation,
@@ -175,14 +232,25 @@ defmodule Minga.Credo.ExplicitTargetCheck do
     do: act_fields(fields) == [offer: 64, id: 16]
 
   defp act_target?(:gui_action_review_ribbon_act, fields),
-    do: act_fields(fields) == [window: 16, revision: 64, kind: 8, unit: 64, row: 32, column: 32, y: 16, x: 16]
+    do:
+      act_fields(fields) == [
+        window: 16,
+        revision: 64,
+        kind: 8,
+        unit: 64,
+        row: 32,
+        column: 32,
+        y: 16,
+        x: 16
+      ]
 
   defp act_target?(:gui_action_act_menu_target, [1 | fields]),
     do: act_fields(fields) == [window: 16, generation: 64, line: 32]
 
   defp act_target?(:gui_action_task_review_action, [window, generation, offer, 0, line, field]),
-    do: act_fields([window, generation, offer, line, field]) ==
-      [window: 16, generation: 64, offer: 64, line: 32, field: 16]
+    do:
+      act_fields([window, generation, offer, line, field]) ==
+        [window: 16, generation: 64, offer: 64, line: 32, field: 16]
 
   defp act_target?(:gui_action_task_review_action, fields),
     do: act_fields(fields) == [window: 16, generation: 64, offer: 64, kind: 8]
@@ -209,7 +277,8 @@ defmodule Minga.Credo.ExplicitTargetCheck do
            (name == :id or String.ends_with?(Atom.to_string(name), "_id"))) or
           (name == :item_id and framed_binary_identity?(fields, type))
 
-      _ -> false
+      _ ->
+        false
     end)
   end
 
@@ -219,10 +288,13 @@ defmodule Minga.Credo.ExplicitTargetCheck do
         Enum.any?(fields, fn
           {:"::", _, [{:item_id_len, _, _}, length_type]} ->
             unsigned_integer_width(length_type) == 16
-          _ -> false
+
+          _ ->
+            false
         end)
 
-      _ -> false
+      _ ->
+        false
     end
   end
 
@@ -241,33 +313,46 @@ defmodule Minga.Credo.ExplicitTargetCheck do
   end
 
   defp segment({:-, _, [left, right]}, spec), do: segment(right, segment(left, spec))
+
   defp segment(size, {kind, signed?, _, unit}) when is_integer(size),
     do: {kind, signed?, size, unit}
+
   defp segment({:size, _, [size]}, {kind, signed?, _, unit}),
     do: {kind, signed?, size, unit}
+
   defp segment({:unit, _, [unit]}, {kind, signed?, size, _}),
     do: {kind, signed?, size, unit}
+
   defp segment({:signed, _, _}, {kind, _, size, unit}), do: {kind, true, size, unit}
   defp segment({:unsigned, _, _}, {kind, _, size, unit}), do: {kind, false, size, unit}
   defp segment({:bytes, _, _}, {_, signed?, size, unit}), do: {:binary, signed?, size, unit}
+
   defp segment({kind, _, _}, {_, signed?, size, unit})
        when kind in [:binary, :bitstring, :bits, :integer, :float, :utf8, :utf16, :utf32],
        do: {kind, signed?, size, unit}
+
   defp segment(_type, spec), do: spec
 
   defp length_field?(fields, name) do
-    {_fields, used?} = Macro.prewalk(fields, false, fn
-      {:size, _, [{^name, _, _}]} = ast, _found -> {ast, true}
-      ast, found -> {ast, found}
-    end)
+    {_fields, used?} =
+      Macro.prewalk(fields, false, fn
+        {:size, _, [{^name, _, _}]} = ast, _found -> {ast, true}
+        ast, found -> {ast, found}
+      end)
+
     used?
   end
 
   defp validate_exemptions!(entries) do
-    valid? = is_list(entries) and length(entries) <= 10 and Enum.all?(entries, fn
-      {name, reason} when is_atom(name) and is_binary(reason) -> String.trim(reason) != ""
-      _ -> false
-    end)
-    unless valid?, do: raise(ArgumentError, "ExplicitTargetCheck requires at most ten reasoned identity_opcodes")
+    valid? =
+      is_list(entries) and length(entries) <= 10 and
+        Enum.all?(entries, fn
+          {name, reason} when is_atom(name) and is_binary(reason) -> String.trim(reason) != ""
+          _ -> false
+        end)
+
+    unless valid?,
+      do:
+        raise(ArgumentError, "ExplicitTargetCheck requires at most ten reasoned identity_opcodes")
   end
 end

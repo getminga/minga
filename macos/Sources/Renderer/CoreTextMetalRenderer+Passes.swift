@@ -112,7 +112,6 @@ struct RenderPassEncodingContext {
     let candidateInstanceBuffer: MTLBuffer?
     let candidateQuadBuffer: MTLBuffer?
     let gutterChromeQuads: [QuadGPU]
-    let paneLabelFillQuads: [QuadGPU]
     let preparedSurfaces: [PreparedPresentedSurface]
     let surfaces: [PresentedWindowSurface]
     let frameState: FrameState
@@ -791,6 +790,7 @@ extension CoreTextMetalRenderer {
         let candidateQuadBuffer = ctx.candidateQuadBuffer
         let preparedSurfaces = ctx.preparedSurfaces
         let frameState = ctx.frameState
+        let metadata = ctx.metadata
         let cellW = ctx.cellW
         let displayCellH = ctx.displayCellH
         let scale = ctx.scale
@@ -849,9 +849,19 @@ extension CoreTextMetalRenderer {
             )
             let guideScrollOffsetY = guideScrollOffset.y
             let guideScrollOffsetX = guideScrollOffset.x
-            let guideTopY = Float(paneGeometry.textRect.row) * displayCellH * scale
+            let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                surface: surface,
+                frameCols: frameState.cols,
+                frameRows: frameState.rows,
+                metadata: metadata,
+                cellW: cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: sourceClipExtentPx,
+                scale: scale
+            )
+            let guideTopY = Float(surfaceBoundsPt.contentFrame.minY) * scale
             let guideHeightPx = Float(max(Int(paneGeometry.textRect.height), 0)) * lineCellH
-            let guideBottomY = min(guideTopY + guideHeightPx, Float(sourceClipExtentPx.height))
+            let guideBottomY = min(guideTopY + guideHeightPx, min(Float(surfaceBoundsPt.contentFrame.maxY) * scale, Float(sourceClipExtentPx.height)))
             let textRightPx = contentRightPx
 
             var guideQuads: [QuadGPU] = []
@@ -943,7 +953,6 @@ extension CoreTextMetalRenderer {
     ) {
         let encoder = ctx.encoder
         let candidateAtlas = ctx.candidateAtlas
-        let candidateWindowRenderer = ctx.candidateWindowRenderer
         let candidateInstanceBuffer = ctx.candidateInstanceBuffer
         let candidateQuadBuffer = ctx.candidateQuadBuffer
         let gutterChromeQuads = ctx.gutterChromeQuads
@@ -1003,10 +1012,13 @@ extension CoreTextMetalRenderer {
             }
             let cursorBounds = cursorSurface.flatMap { surface in
                 CoreTextMetalRenderer.paneVerticalBounds(
-                    geometry: surface.paneGeometry,
+                    surface: surface,
+                    frameState: frameState,
+                    metadata: metadata,
+                    cellW: cellW,
                     displayCellH: displayCellH,
                     scale: scale,
-                    viewportHeight: Float(sourceClipExtentPx.height)
+                    viewportSize: sourceClipExtentPx
                 )
             }
             var shouldDrawCursor = true
@@ -1080,17 +1092,36 @@ extension CoreTextMetalRenderer {
         if metadata.splitBorderColor != 0 {
             let sepColor = colorFromU24(metadata.splitBorderColor, default: SIMD3<Float>(0.3, 0.3, 0.3))
 
-            // Vertical separators: 1px-wide lines spanning startRow..endRow. A separator starts below the pane labels
-            // beside it, so the labels' fills meet without a line crossing them.
-            let labelCells = surfaces.compactMap { $0.fileLabel?.cells }
+            // Vertical separators: 1px-wide lines spanning startRow..endRow. Any separator beside a split header
+            // starts below its 32 pt top rail so the shared chrome rail stays visually continuous.
             for vert in metadata.verticalSeparators {
-                let besideLabel = labelCells.contains { label in
-                    label.row == vert.startRow && (label.col &+ label.width == vert.col || label.col == vert.col &+ 1)
+                let adjacentHeader = surfaces.first { surface in
+                    surface.content.fileIdentity?.showsLabel == true &&
+                    surface.paneGeometry.totalRect.row == vert.startRow &&
+                    (surface.paneGeometry.totalRect.col &+ surface.paneGeometry.totalRect.width == vert.col ||
+                     surface.paneGeometry.totalRect.col == vert.col &+ 1)
                 }
-                let startRow = besideLabel && vert.endRow > vert.startRow ? vert.startRow &+ 1 : vert.startRow
+                let defaultSepY = Float(vert.startRow) * displayCellH * scale
+                let sepY: Float
+                if let headerSurface = adjacentHeader {
+                    let boundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                        surface: headerSurface,
+                        frameCols: frameState.cols,
+                        frameRows: frameState.rows,
+                        metadata: metadata,
+                        cellW: cellW,
+                        displayCellH: displayCellH,
+                        viewportSizePx: sourceClipExtentPx,
+                        scale: scale
+                    )
+                    sepY = max(defaultSepY, Float(boundsPt.contentFrame.minY) * scale)
+                } else {
+                    sepY = defaultSepY
+                }
                 let sepX = Float(vert.col) * cellW * scale
-                let sepY = Float(startRow) * displayCellH * scale
-                let sepH = Float(vert.endRow &- startRow &+ 1) * displayCellH * scale
+                let sepBottomY = Float(vert.endRow &+ 1) * displayCellH * scale
+                let sepH = max(0, sepBottomY - sepY)
+                guard sepH > 0 else { continue }
 
                 var vertQuad = QuadGPU()
                 vertQuad.position = SIMD2<Float>(sepX, sepY)
@@ -1123,53 +1154,6 @@ extension CoreTextMetalRenderer {
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
             }
         }
-
-        // The label belongs to the pane, not the divider or the scrolled document. Its whole row carries a soft fill
-        // with no rule under it: the bar surface, or a tint of the focus role on the focused pane.
-        if !ctx.paneLabelFillQuads.isEmpty {
-            encoder.setRenderPipelineState(bgPipeline)
-            drawQuadBatches(ctx.paneLabelFillQuads, buffer: candidateQuadBuffer, writeOffset: &quadWriteOffset, encoder: encoder, uniforms: &uniforms)
-        }
-        do {
-            let primary = themeColors?.roleColorRGB(.text) ?? candidateWindowRenderer.defaultFgRGB
-            let secondary = themeColors?.roleColorRGB(.textMuted) ?? primary
-            let reviewInk = themeColors?.roleColorRGB(.minga) ?? primary
-            for surface in surfaces {
-                guard let label = surface.fileLabel else { continue }
-                let rect = label.rect(cellWidth: CGFloat(cellW * scale), rowPitch: CGFloat(displayCellH * scale))
-                    .intersection(CGRect(origin: .zero, size: sourceClipExtentPx))
-                guard !rect.isNull, !rect.isEmpty else { continue }
-                let leading = if surface.content.reviewSource != nil {
-                    // The Review title belongs to the whole pane, rather than the code inset.
-                    Float(rect.minX) + 16 * scale
-                } else {
-                    Float(surface.paneGeometry.textRect.col) * cellW * scale + gutterLeftMarginPx + gutterPaddingPx
-                }
-                let x = ceil(min(max(Float(rect.minX), leading), Float(rect.minX + rect.width / 4)))
-                let availablePixels = Int(rect.maxX.rounded(.down)) - Int(x)
-                guard let entry = candidateWindowRenderer.renderFileLabel(
-                    label.identity, source: surface.content.reviewSource, windowId: surface.windowId, maxPixelWidth: availablePixels,
-                    primary: primary, secondary: secondary, reviewInk: reviewInk, atlas: candidateAtlas, metrics: &frameMetrics
-                ), let atlasTexture = candidateAtlas.texture else { continue }
-
-                let height = min(Float(rect.height), Float(entry.pixelHeight))
-                let y = Float(rect.minY) + (Float(rect.height) - height) / 2
-                let (uvOrigin, uvSize) = candidateAtlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
-                let yRatio = height / Float(entry.pixelHeight)
-                guard var labelGPU = Self.clippedHorizontalLineGPU(
-                    x: x, y: y, width: Float(entry.pixelWidth), height: height,
-                    uvOrigin: SIMD2<Float>(uvOrigin.x, uvOrigin.y + uvSize.y * (1 - yRatio) / 2),
-                    uvSize: SIMD2<Float>(uvSize.x, uvSize.y * yRatio),
-                    clipLeft: Float(rect.minX), clipRight: Float(rect.maxX)
-                ) else { continue }
-                encoder.setRenderPipelineState(linePipeline)
-                encoder.setVertexBytes(&labelGPU, length: MemoryLayout<LineGPU>.stride, index: 0)
-                encoder.setVertexBytes(&uniforms, length: MemoryLayout<CTUniformsGPU>.size, index: 1)
-                encoder.setFragmentTexture(atlasTexture, index: 0)
-                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
-            }
-        }
-
 
         // Pass 6: Cursor overlay for beam and underline shapes.
         // Block cursor is drawn in pass 2 (before text) so text shows on top.
@@ -1205,10 +1189,13 @@ extension CoreTextMetalRenderer {
 
             let cursorBounds = cursorSurface.flatMap { surface in
                 CoreTextMetalRenderer.paneVerticalBounds(
-                    geometry: surface.paneGeometry,
+                    surface: surface,
+                    frameState: frameState,
+                    metadata: metadata,
+                    cellW: cellW,
                     displayCellH: displayCellH,
                     scale: scale,
-                    viewportHeight: Float(sourceClipExtentPx.height)
+                    viewportSize: sourceClipExtentPx
                 )
             }
 

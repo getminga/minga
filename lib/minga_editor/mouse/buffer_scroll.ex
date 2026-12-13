@@ -308,8 +308,13 @@ defmodule MingaEditor.Mouse.BufferScroll do
   @spec pane_viewport(Layout.t(), Window.t()) :: Viewport.t()
   defp pane_viewport(layout, window) do
     case Map.get(layout.window_layouts, window.id) do
-      %{content: {_row, _col, width, height}} ->
-        Window.fit_content(window, width, height)
+      %{content: {_row, _col, width, height}} = win_layout ->
+        Window.fit_content(
+          window,
+          width,
+          height,
+          MingaEditor.Layout.pane_header_visible?(win_layout)
+        )
 
       nil ->
         window.viewport

@@ -15,6 +15,7 @@ defmodule MingaEditor.RenderModel.Window.Builder do
   window's content rect, with fold/wrap adjustments applied).
   """
 
+  alias Minga.Language.Devicon
   alias Minga.Buffer.RendererConsume
   alias Minga.Buffer.ReviewDamage
   alias Minga.Config
@@ -452,12 +453,15 @@ defmodule MingaEditor.RenderModel.Window.Builder do
 
     minga_cursors = minga_cursors(state, scroll, resident_build_state, resident_entries)
 
+    identity = file_identity(state, buffer, scroll, win_id)
+
     render_window = %RenderWindow{
       window_id: win_id,
       text_presentation_id: text_presentation.presentation_id,
       content_kind: content_kind,
       accessibility_label: accessibility_label(snapshot),
-      file_identity: file_identity(state, buffer, scroll, win_id),
+      file_identity: identity,
+      file_icon: file_icon(identity, scroll.snapshot.filetype),
       minga_cursor: List.first(minga_cursors),
       minga_cursors: minga_cursors,
       review_source:
@@ -732,13 +736,17 @@ defmodule MingaEditor.RenderModel.Window.Builder do
           qualifier: qualifier,
           focused: scroll.is_active,
           modified: scroll.snapshot.dirty,
-          label_visible: Map.has_key?(scroll.win_layout, :file_label)
+          label_visible: Layout.pane_header_visible?(scroll.win_layout)
         }
 
       nil ->
         nil
     end
   end
+
+  @spec file_icon(RenderWindow.file_identity() | nil, atom()) :: RenderWindow.file_icon() | nil
+  defp file_icon(nil, _filetype), do: nil
+  defp file_icon(_identity, filetype), do: Devicon.icon_and_color(filetype)
 
   @spec accessibility_label(Minga.Buffer.RenderSnapshot.t()) :: String.t()
   defp accessibility_label(%{name: name, read_only: read_only}) when is_binary(name) do

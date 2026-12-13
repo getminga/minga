@@ -231,6 +231,14 @@ package final class EditorNSView: MTKView {
     package private(set) var agentPromptPlacement: AgentPromptPlacement?
     var agentPromptPlacementOwner: ObjectIdentifier?
     var lastPromptFit: OutboundAction?
+    private struct ReportedPaneRowFit: Equatable {
+        let generation: UInt64
+        let cols: UInt16
+        let rows: UInt16
+        let showsLabel: Bool
+        let measuredRows: UInt16
+    }
+    private var lastPaneRowFits: [UInt16: ReportedPaneRowFit] = [:]
     var promptScrollAccumulator = ScrollAccumulator()
 
     /// Installs discardable physical placement; no draft or responder ownership moves.
@@ -252,6 +260,68 @@ package final class EditorNSView: MTKView {
               let action = placement.fit(cellWidth: cellWidth, rowPitch: cellHeight * CGFloat(snapshot.frameState.lineSpacing), generation: generation),
               action != lastPromptFit else { return }
         if encoder.send(action) == .accepted { lastPromptFit = action }
+    }
+
+    func paneGeometryProjection(for snapshot: CommittedEditorSnapshot) -> ConversationPaneGeometry? {
+        let rowPitch = cellHeight * CGFloat(snapshot.frameState.lineSpacing)
+        guard cellWidth > 0, rowPitch > 0, snapshot.frameState.cols > 0, snapshot.frameState.rows > 0 else { return nil }
+        return ConversationPaneGeometry(
+            cellWidth: cellWidth,
+            rowPitch: rowPitch,
+            columns: snapshot.frameState.cols,
+            rows: snapshot.frameState.rows,
+            verticalSeparators: snapshot.metadata.verticalSeparators,
+            horizontalSeparators: snapshot.metadata.horizontalSeparators
+        )
+    }
+
+    func paneContentFrame(for surface: PresentedWindowSurface, snapshot: CommittedEditorSnapshot) -> CGRect {
+        let hasHeader = surface.content.fileIdentity?.showsLabel == true
+        let rowPitch = effectiveCellHeight > 0 ? effectiveCellHeight : CGFloat(fontManager.cellHeight) * CGFloat(snapshot.frameState.lineSpacing)
+        if let geo = paneGeometryProjection(for: snapshot), bounds.width > 0, bounds.height > 0 {
+            let scale = window?.backingScaleFactor ?? 2.0
+            let paneFrame = geo.frame(for: surface.paneGeometry.totalRect, viewport: bounds.size, displayScale: scale)
+            return geo.splitHeaderFrames(for: paneFrame, hasHeader: hasHeader).contentFrame
+        }
+        let headerH: CGFloat = hasHeader && surface.paneGeometry.totalRect.row == surface.paneGeometry.textRect.row ? PaneHeaderMetrics.height : 0
+        let total = surface.paneGeometry.totalRect
+        let top = CGFloat(surface.paneGeometry.textRect.row) * rowPitch + headerH
+        return CGRect(
+            x: CGFloat(total.col) * cellWidth,
+            y: top,
+            width: CGFloat(total.width) * cellWidth,
+            height: max(0, CGFloat(total.height) * rowPitch - headerH)
+        )
+    }
+
+    private func reportPaneRowFits(snapshot: CommittedEditorSnapshot) {
+        guard let geo = paneGeometryProjection(for: snapshot), bounds.width > 0, bounds.height > 0 else { return }
+        let scale = window?.backingScaleFactor ?? 2.0
+        var activeIDs: Set<UInt16> = []
+        for surface in snapshot.surfaces {
+            guard surface.windowId != 65_534, surface.content.fileIdentity != nil else { continue }
+            let showsLabel = surface.content.fileIdentity?.showsLabel == true
+            let paneFrame = geo.frame(for: surface.paneGeometry.totalRect, viewport: bounds.size, displayScale: scale)
+            let contentFrame = geo.splitHeaderFrames(for: paneFrame, hasHeader: showsLabel).contentFrame
+            let measured = UInt16(clamping: geo.bodyRowCapacity(for: contentFrame))
+            guard measured > 0 else { continue }
+            let allocatedCols = surface.paneGeometry.contentRect.width
+            let allocatedRows = surface.paneGeometry.contentRect.height
+            let generation = surface.content.accessibilityGeneration
+            activeIDs.insert(surface.windowId)
+            let previous = lastPaneRowFits[surface.windowId]
+            let shouldReport = showsLabel || measured != allocatedRows || previous?.showsLabel == true
+            guard shouldReport else { continue }
+            let candidate = ReportedPaneRowFit(
+                generation: generation, cols: allocatedCols, rows: allocatedRows,
+                showsLabel: showsLabel, measuredRows: measured
+            )
+            guard previous != candidate else { continue }
+            if encoder.send(.paneRowFit(windowID: surface.windowId, generation: generation, rows: measured)) == .accepted {
+                lastPaneRowFits[surface.windowId] = candidate
+            }
+        }
+        lastPaneRowFits = lastPaneRowFits.filter { activeIDs.contains($0.key) }
     }
 
     /// File drops, inline object capsules and their pointer state (#5297); the logic is in `EditorNSView+InlineObjects.swift`.
@@ -295,7 +365,6 @@ package final class EditorNSView: MTKView {
 
     /// Stable virtual accessibility elements keyed by core, pane, and buffer lifetime.
     var accessibilityPaneCache: [EditorAccessibilityIdentity: EditorPaneAccessibilityElement] = [:]
-    var accessibilityFileLabelCache: [EditorAccessibilityIdentity: EditorFileLabelAccessibilityElement] = [:]
     var mingaCursorButtons: [String: NSButton] = [:]
     let accessibilityElementsSnapshot = AccessibilityElementsSnapshot()
     var accessibilityProjections: [EditorAccessibilityProjection] = []
@@ -384,7 +453,6 @@ package final class EditorNSView: MTKView {
         removeWindowObservers()
         focusPolicy.detach()
         accessibilityElementsSnapshot.writeFocus(nil)
-        accessibilityElementsSnapshot.writeLabels([])
     }
 
     package override var acceptsFirstResponder: Bool { true }
@@ -765,6 +833,7 @@ package final class EditorNSView: MTKView {
             return
         }
         reportAgentPromptFit(snapshot: committedSnapshot)
+        reportPaneRowFits(snapshot: committedSnapshot)
         let promptPlacement = agentPromptPlacement
 
         let localScrollPresentation = prepareLocalScrollPresentationForDraw(committedSnapshot: committedSnapshot)
@@ -941,11 +1010,6 @@ package final class EditorNSView: MTKView {
             textLayout: textLayout,
             connectionID: connectionID
         )
-        // A split can reserve this row under a stationary pointer. Nothing on it
-        // should retain the hover or link state of the former document row.
-        if dividerDragState == .none, let point = lastPointerPoint, fileLabel(at: point) != nil {
-            clearFileLabelPointerState()
-        }
         cancelIMECompositionIfTargetChanged()
         updateMingaCursorButtons(geometry.mingaCursors, snapshot: snapshot)
         publishAccessibilityPresentationChanges()
@@ -1334,9 +1398,7 @@ package final class EditorNSView: MTKView {
         focusPolicy.swiftUIUpdateDidOccur()
     }
 
-    @objc private func windowDidMove(_ notification: Notification) {
-        if !accessibilityFileLabelCache.isEmpty { _ = updateAccessibilityFileLabels() }
-    }
+    @objc private func windowDidMove(_ notification: Notification) {}
 
     @objc private func windowDidBecomeKey(_ notification: Notification) {
         focusPolicy.windowDidBecomeKey()
@@ -1625,13 +1687,11 @@ package final class EditorNSView: MTKView {
         guard agentChatVisible != visible else { return }
         focusPolicy.agentOverlayVisibilityDidChange(visible)
         layer?.isOpaque = !visible
-        if visible, updateAccessibilityFileLabels() {
-            NSAccessibility.post(element: self, notification: .layoutChanged)
-        }
         if !visible {
             agentPromptPlacement = nil
             agentPromptPlacementOwner = nil
             lastPromptFit = nil
+            lastPaneRowFits.removeAll(keepingCapacity: true)
             promptScrollAccumulator.reset()
         }
         presentationAvailabilityEpoch &+= 1

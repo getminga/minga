@@ -136,8 +136,8 @@ struct CoreTextMetalRendererCursorTests {
         #expect(bounds.after == 1)
     }
 
-    @Test("file label texture is clipped horizontally to its pane label region")
-    func fileLabelTextureClipsToLabelRegion() {
+    @Test("horizontal line GPU helper clips horizontally to its target region")
+    func horizontalLineGPUClipsToRegion() {
         let clipped = CoreTextMetalRenderer.clippedHorizontalLineGPU(
             x: 80,
             y: 12,

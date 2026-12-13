@@ -206,11 +206,14 @@ defmodule MingaEditor.State.Windows do
   end
 
   @doc "Resizes one window."
-  @spec resize(t(), Window.id(), non_neg_integer(), non_neg_integer()) :: t()
-  def resize(%__MODULE__{} = state, id, rows, cols) do
+  @spec resize(t(), Window.id(), non_neg_integer(), non_neg_integer(), boolean() | nil) :: t()
+  def resize(%__MODULE__{} = state, id, rows, cols, label_visible? \\ nil) do
     case fetch(state, id) do
-      {:ok, window} -> replace_window(state, id, Window.resize(window, rows, cols))
-      :error -> state
+      {:ok, window} ->
+        replace_window(state, id, Window.resize(window, rows, cols, label_visible?))
+
+      :error ->
+        state
     end
   end
 

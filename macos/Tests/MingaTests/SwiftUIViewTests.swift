@@ -2222,7 +2222,10 @@ struct AgentToolOutcomeViewTests {
         let state = AgentChatState(status: .thinking, model: "test")
         state.setTitle("Make the retry delay back off")
         state.setPaneLabel(.focused)
-        let label = try AgentPaneLabelView(state: state).environment(\.themeColors, ThemeColors()).inspect()
+        let label = try SplitPaneHeaderView(
+            kind: .agent(status: state.status, title: state.title),
+            focused: state.paneLabel == .focused
+        ).environment(\.themeColors, ThemeColors()).inspect()
         let strings = label.findAll(ViewType.Text.self).compactMap { try? $0.string() }
         #expect(strings.contains("Minga"))
         #expect(strings.contains("Make the retry delay back off"))

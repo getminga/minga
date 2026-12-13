@@ -82,6 +82,31 @@ defmodule MingaEditor.WindowTest do
                Window.fit_content(source, 120, 36)
     end
 
+    test "a pane's reported row fit keys on allocated dimensions and header visibility" do
+      window = make_window() |> Window.scroll_viewport(10, 100)
+      fitted = Window.report_row_fit(window, 60, 24, true, 22)
+      assert fitted.row_fit == {60, 24, true, 22}
+      assert %Viewport{top: 10, cols: 60, rows: 22, reserved: 0} = fitted.viewport
+
+      # Matching layout and header visibility preserves the measured row capacity.
+      assert %Viewport{top: 10, cols: 60, rows: 22, reserved: 0} =
+               fitted |> Window.resize(24, 60, true) |> Window.fit_content(60, 24, true)
+
+      # Header visibility flip (e.g., split opened or closed) invalidates stale row_fit.
+      reverted = Window.resize(fitted, 24, 60, false)
+      assert reverted.row_fit == nil
+      assert %Viewport{top: 10, cols: 60, rows: 24} = reverted.viewport
+
+      # Allocated size change invalidates stale row_fit.
+      shorter = Window.resize(fitted, 20, 60, true)
+      assert shorter.row_fit == nil
+      assert %Viewport{top: 10, cols: 60, rows: 20} = shorter.viewport
+
+      # Buffer replacement and empty state drop row_fit.
+      assert Window.show_buffer(fitted, self()).row_fit == nil
+      assert Window.show_empty_state(fitted).row_fit == nil
+    end
+
     test "scrolling and authoritative scroll markers remain editor-owned" do
       window = make_window() |> Window.scroll_viewport(5, 100) |> Window.mark_scroll_echo()
       marked = Window.mark_authoritative_scroll(window)

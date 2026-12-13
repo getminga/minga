@@ -77,8 +77,8 @@ public struct AgentChatView: View {
 
     public var body: some View {
         let queue = state.lifecycle == .conversation ? queueState?.snapshot : nil
-        // No header: beside another window the conversation's label sits in the row the BEAM reserved above this
-        // view (`AgentPaneLabelView`), and a conversation that fills the window needs none. Its controls are at the composer's foot.
+        // No header inside AgentChatView: beside another window the shared 32 pt split header rail sits above this
+        // view (`SplitPaneHeaderView`), and a conversation that fills the window needs none. Its controls are at the composer's foot.
         VStack(spacing: 0) {
             if state.lifecycle != .conversation {
                 lifecycleNoticeView

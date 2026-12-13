@@ -55,6 +55,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
           content: Content.t(),
           viewport: Viewport.t(),
           content_fit: {pos_integer(), pos_integer()} | nil,
+          row_fit: {pos_integer(), pos_integer(), boolean(), pos_integer()} | nil,
           cursor: Buffer.position(),
           fold_map: FoldMap.t(),
           fold_ranges: [FoldRange.t()],
@@ -69,7 +70,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
         }
 
   @enforce_keys @fields
-  defstruct @fields ++ [content_fit: nil, source_authorship: nil]
+  defstruct @fields ++ [content_fit: nil, row_fit: nil, source_authorship: nil]
 
   @spec materialize(
           MingaEditor.Window.id(),
@@ -85,6 +86,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
       fills_editor: carrier.fills_editor,
       viewport: carrier.viewport,
       content_fit: carrier.content_fit,
+      row_fit: carrier.row_fit,
       cursor: carrier.cursor,
       fold_map: carrier.fold_map,
       fold_ranges: carrier.fold_ranges,

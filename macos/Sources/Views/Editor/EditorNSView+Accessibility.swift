@@ -23,7 +23,6 @@ final class AccessibilityElementsSnapshot: @unchecked Sendable {
     // @unchecked: NSAccessibilityElement subclasses are not Sendable; the lock guards their references.
     private let lock = Mutex(())
     private var focused: EditorPaneAccessibilityElement?
-    private var labels: [(frame: CGRect, element: EditorFileLabelAccessibilityElement)] = []
 
     func readFocus() -> EditorPaneAccessibilityElement? {
         // Copy through a local so the result is not a `sending` value.
@@ -34,16 +33,6 @@ final class AccessibilityElementsSnapshot: @unchecked Sendable {
 
     func writeFocus(_ element: EditorPaneAccessibilityElement?) {
         lock.withLock { _ in focused = element }
-    }
-
-    func label(at point: CGPoint) -> EditorFileLabelAccessibilityElement? {
-        var result: EditorFileLabelAccessibilityElement?
-        lock.withLock { _ in result = labels.first(where: { $0.frame.contains(point) })?.element }
-        return result
-    }
-
-    func writeLabels(_ labels: [(frame: CGRect, element: EditorFileLabelAccessibilityElement)]) {
-        lock.withLock { _ in self.labels = labels }
     }
 }
 
@@ -77,19 +66,12 @@ extension EditorNSView {
     }
 
     package override func accessibilityChildren() -> [Any]? {
-        let panes = accessibilityPaneElements()
-        _ = updateAccessibilityFileLabels()
-        var children: [Any] = []
-        for pane in panes {
-            if let label = accessibilityFileLabelCache[pane.identity] { children.append(label) }
-            children.append(pane)
-        }
+        var children: [Any] = accessibilityPaneElements().map { $0 as Any }
         children.append(contentsOf: mingaCursorButtons.values.map { $0 as Any })
         return children
     }
 
     package nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-        if let label = accessibilityElementsSnapshot.label(at: point) { return label }
         return super.accessibilityHitTest(point)
     }
 
@@ -131,43 +113,6 @@ extension EditorNSView {
         encoder.send(.focusWindow(windowID: identity.windowID, generation: identity.generation))
     }
 
-    func updateAccessibilityFileLabels() -> Bool {
-        var shown: Set<EditorAccessibilityIdentity> = []
-        var hitFrames: [(CGRect, EditorFileLabelAccessibilityElement)] = []
-        var changed = false
-        if let presentation = editorPresentation {
-            for surface in presentation.snapshot.surfaces {
-                guard let (label, rect) = visibleFileLabel(for: surface, presentation: presentation) else { continue }
-                let identity = fileLabelIdentity(for: surface)
-                shown.insert(identity)
-                let element: EditorFileLabelAccessibilityElement
-                if let existing = accessibilityFileLabelCache[identity] {
-                    element = existing
-                } else {
-                    element = EditorFileLabelAccessibilityElement(parent: self, identity: identity) { [weak self] in
-                        guard let self, self.accessibilityFileLabelCache[identity] != nil,
-                              let presentation = self.editorPresentation,
-                              let pane = presentation.snapshot.surface(for: identity.windowID),
-                              self.fileLabelIdentity(for: pane) == identity,
-                              self.visibleFileLabel(for: pane, presentation: presentation) != nil else { return }
-                        self.requestAccessibilityFocus(for: identity)
-                    }
-                    accessibilityFileLabelCache[identity] = element
-                    changed = true
-                }
-                let frame = accessibilityScreenRect(for: rect)
-                hitFrames.append((frame, element))
-                changed = element.update(label: label.identity, frame: frame) || changed
-            }
-        }
-        for identity in accessibilityFileLabelCache.keys where !shown.contains(identity) {
-            accessibilityFileLabelCache.removeValue(forKey: identity)?.setAccessibilityEnabled(false)
-            changed = true
-        }
-        accessibilityElementsSnapshot.writeLabels(hitFrames)
-        return changed
-    }
-
     func nativeApplicationFocusDidSettle() {
         refreshAccessibilityNativeFocus()
         guard let focusedPane = accessibilityFocusedUIElement else { return }
@@ -202,6 +147,8 @@ extension EditorNSView {
         // Built from the committed snapshot, not the drawn rows: accessibility describes the document, so a fold in motion is already at its final layout here.
         guard let presentation = editorPresentation, cellWidth > 0, effectiveCellHeight > 0 else { return [] }
         let snapshot = presentation.snapshot
+        let paneProjection = paneGeometryProjection(for: snapshot)
+        let displayScale = window?.backingScaleFactor ?? 2.0
         return snapshot.surfaces
             .filter { presentation.textLayout?.renderedWindowIDs.contains($0.windowId) ?? true }
             .sorted { lhs, rhs in
@@ -210,14 +157,33 @@ extension EditorNSView {
                 return (left.row, left.col, lhs.windowId) < (right.row, right.col, rhs.windowId)
             }
             .map { surface in
-                EditorAccessibilityProjection.build(
+                let sourceFrameOverride: CGRect?
+                if surface.windowId != 65534, let paneProjection, bounds.width > 0, bounds.height > 0 {
+                    let geometry = surface.paneGeometry
+                    let paneFramePt = paneProjection.frame(for: geometry.totalRect, viewport: bounds.size, displayScale: displayScale)
+                    let hasHeader = surface.content.fileIdentity?.showsLabel == true
+                    let contentFramePt = paneProjection.splitHeaderFrames(for: paneFramePt, hasHeader: hasHeader).contentFrame
+                    let textX = CGFloat(geometry.textRect.col) * cellWidth
+                    let textW = max(0, paneFramePt.maxX - textX)
+                    sourceFrameOverride = CGRect(
+                        x: textX,
+                        y: contentFramePt.minY,
+                        width: min(CGFloat(geometry.textRect.width) * cellWidth, textW),
+                        height: min(CGFloat(geometry.viewport.rows) * effectiveCellHeight, contentFramePt.height)
+                    )
+                } else {
+                    sourceFrameOverride = nil
+                }
+
+                return EditorAccessibilityProjection.build(
                     surface: surface,
                     connectionID: dispatcher.connectionID,
                     isActivePane: snapshot.activeSurface?.windowId == surface.windowId,
                     localTransform: presentation.localTransform,
                     cellWidth: cellWidth,
                     cellHeight: effectiveCellHeight,
-                    promptTransform: surface.windowId == 65534 ? presentation.textLayout?.promptTransform : nil
+                    promptTransform: surface.windowId == 65534 ? presentation.textLayout?.promptTransform : nil,
+                    sourceFrameOverride: sourceFrameOverride
                 )
             }
     }
@@ -276,13 +242,10 @@ extension EditorNSView {
         for element in accessibilityPaneCache.values {
             element.invalidate()
         }
-        for label in accessibilityFileLabelCache.values { label.setAccessibilityEnabled(false) }
-        accessibilityFileLabelCache.removeAll(keepingCapacity: true)
         accessibilityPaneCache.removeAll(keepingCapacity: true)
         accessibilityProjections.removeAll(keepingCapacity: true)
         accessibilityProjectionKey = nil
         accessibilityElementsSnapshot.writeFocus(nil)
-        accessibilityElementsSnapshot.writeLabels([])
         lastAccessibilityIdentities.removeAll(keepingCapacity: true)
         lastAccessibilitySelections.removeAll(keepingCapacity: true)
         lastAccessibilityActiveIdentity = nil
@@ -293,8 +256,7 @@ extension EditorNSView {
         let projections = accessibilityProjections
         let paneElements = accessibilityPaneElements()
         let identities = Set(projections.map(\.identity))
-        let labelsChanged = updateAccessibilityFileLabels()
-        if identities != lastAccessibilityIdentities || labelsChanged {
+        if identities != lastAccessibilityIdentities {
             lastAccessibilityIdentities = identities
             NSAccessibility.post(element: self, notification: .layoutChanged)
         }

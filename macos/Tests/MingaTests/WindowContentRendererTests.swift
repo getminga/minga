@@ -11,6 +11,7 @@ import CoreText
 import Foundation
 import Metal
 import MingaProtocol
+import ViewInspector
 
 @Suite("Window Content Renderer - Display Column Mapping")
 struct DisplayColumnMappingTests {
@@ -459,99 +460,46 @@ struct WindowContentFrameMetricsTests {
         #expect(demand == 2 + 1 + 2 + 1 + 32)
     }
 
-    @Test("Compact duplicate labels keep the distinguishing directory and modified dot")
-    @MainActor func compactFileLabelKeepsDistinguishingDirectory() {
-        let regular = NSFont.systemFont(ofSize: Typography.Step.body.rawValue) as CTFont
-        let focused = NSFont.systemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold) as CTFont
-        func reference(_ basename: String, _ trailing: String, nameFont: CTFont, modified: Bool = false) -> CTLine {
-            let name = (modified ? "● " : "") + basename
-            let text = NSMutableAttributedString(string: name, attributes: [.font: nameFont])
-            text.append(NSAttributedString(string: " " + trailing, attributes: [.font: regular]))
-            return CTLineCreateWithAttributedString(text)
-        }
-        func width(_ basename: String, _ trailing: String, nameFont: CTFont, modified: Bool = false) -> CGFloat {
-            func advance(_ text: String, font: CTFont) -> CGFloat {
-                let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
-                return CTLineGetTypographicBounds(line, nil, nil, nil)
-            }
-            return ceil(advance(basename, font: nameFont) + Spacing.xl + advance(trailing, font: regular)
-                        + (modified ? advance("●", font: nameFont) + Spacing.sm : 0))
-        }
-        func glyphs(_ line: CTLine) -> [CGGlyph] {
-            guard let runs = CTLineGetGlyphRuns(line) as NSArray as? [CTRun] else {
-                Issue.record("CoreText line did not contain glyph runs")
-                return []
-            }
-            return runs.flatMap { run -> [CGGlyph] in
-                var result = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
-                CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &result)
-                return result
-            }
-        }
-        // A full parent fits in a wide pane without repeating the basename.
-        let wide = reference("config.ex", "services/platform/api/src", nameFont: focused, modified: true)
-        let api = reference("config.ex", "api/src", nameFont: focused, modified: true)
-        let web = reference("config.ex", "web/src", nameFont: regular)
-        let compactWidth = max(width("config.ex", "api/src", nameFont: focused, modified: true),
-                               width("config.ex", "web/src", nameFont: regular))
-        let left = GUIFileIdentity(basename: "config.ex", directory: "services/platform/api/src",
-                                   qualifier: "api/src", isFocused: true, isModified: true, showsLabel: true)
-        let right = GUIFileIdentity(basename: "config.ex", directory: "services/platform/web/src",
-                                    qualifier: "web/src", isFocused: false, showsLabel: true)
-        let external = GUIFileIdentity(basename: "config.ex", directory: "", qualifier: "web/src", isFocused: false)
-        for (identity, expected) in [(left, api), (right, web), (external, web)] {
-            let line = WindowContentRenderer.fileLabelLine(
-                identity, width: compactWidth, nameFont: identity.isFocused ? focused : regular,
-                directoryFont: regular, primary: .white, secondary: .gray
-            )
-            #expect(glyphs(line) == glyphs(expected))
-        }
-        let full = WindowContentRenderer.fileLabelLine(
-            left, width: 1_000, nameFont: focused, directoryFont: regular, primary: .white, secondary: .gray
+    @Test("Horizontal split panes meet at the 1 px Metal divider")
+    @MainActor func horizontalSplitPanesMeetAtDivider() {
+        let geometry = ConversationPaneGeometry(
+            cellWidth: 8,
+            rowPitch: 20,
+            columns: 80,
+            rows: 24,
+            verticalSeparators: [],
+            horizontalSeparators: [.init(row: 11, col: 0, width: 80)]
         )
-        #expect(glyphs(full) == glyphs(wide))
-        let directoryIndex = ("● config.ex" as NSString).length
-        let directoryGap = CTLineGetOffsetForStringIndex(full, directoryIndex + 1, nil)
-            - CTLineGetOffsetForStringIndex(full, directoryIndex, nil)
-        #expect(abs(directoryGap - Spacing.xl) < 0.05)
-        let markerGap = CTLineGetOffsetForStringIndex(full, 2, nil) - CTLineGetOffsetForStringIndex(full, 1, nil)
-        #expect(abs(markerGap - Spacing.sm) < 0.05)
-
-        let source = GUIReviewSource(ordinal: 1, total: 2, path: "/work/services/platform/api/src/config.ex")
-        let wanted = reference("config.ex", "change 1 of 2", nameFont: focused, modified: true)
-        let review = WindowContentRenderer.fileLabelLine(
-            left, width: width("config.ex", "change 1 of 2", nameFont: focused, modified: true),
-            nameFont: focused, directoryFont: regular, primary: .white, secondary: .gray, source: source
-        )
-        #expect(glyphs(review) == glyphs(wanted))
-
-        let named = GUIFileIdentity(basename: "project_search.ex", directory: "lib/ledger/search",
-                                    isFocused: false, isModified: true, showsLabel: true)
-        let exact = GUIReviewSource(ordinal: 1, total: 2, path: "/work/lib/ledger/search/project_search.ex")
-        let shortest = reference("project_search.ex", "1/2", nameFont: regular, modified: true)
-        let compact = WindowContentRenderer.fileLabelLine(
-            named, width: width("project_search.ex", "1/2", nameFont: regular, modified: true),
-            nameFont: regular, directoryFont: regular, primary: .white, secondary: .gray, source: exact
-        )
-        #expect(glyphs(compact) == glyphs(shortest))
+        let viewport = CGSize(width: 640, height: 480)
+        let topPane = geometry.frame(for: GUICellRect(row: 0, col: 0, width: 80, height: 11), viewport: viewport, displayScale: 2)
+        let bottomPane = geometry.frame(for: GUICellRect(row: 12, col: 0, width: 80, height: 12), viewport: viewport, displayScale: 2)
+        let splitY: CGFloat = 11.5 * 20
+        #expect(topPane.maxY == splitY)
+        #expect(bottomPane.minY == splitY)
+        let topSplit = geometry.splitHeaderFrames(for: topPane, hasHeader: true)
+        let bottomSplit = geometry.splitHeaderFrames(for: bottomPane, hasHeader: true)
+        #expect(topSplit.headerFrame?.height == PaneHeaderMetrics.height)
+        #expect(bottomSplit.headerFrame?.height == PaneHeaderMetrics.height)
+        #expect(topSplit.contentFrame.minY == PaneHeaderMetrics.height)
+        #expect(bottomSplit.contentFrame.minY == splitY + PaneHeaderMetrics.height)
+        #expect(geometry.hasTopHorizontalDivider(for: GUICellRect(row: 12, col: 0, width: 80, height: 12)))
+        #expect(!geometry.hasTopHorizontalDivider(for: GUICellRect(row: 0, col: 0, width: 80, height: 11)))
     }
 
-    @Test("Pane labels fit their actual glyph bounds in a short editor row")
-    @MainActor func fileLabelFitsCustomRowMetrics() {
-        let identity = GUIFileIdentity(basename: "Ág_日本.swift", directory: "work/🚀", qualifier: "", isFocused: true)
-        for rowHeight in [CGFloat(7), 11, 18] {
-            let (line, baseline) = WindowContentRenderer.fileLabelLayout(
-                identity, width: 1_000, rowHeight: rowHeight, editorFontSize: 12, primary: .white, secondary: .gray
-            )
-            var ascent: CGFloat = 0, descent: CGFloat = 0
-            let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-            let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-            #expect(width > 0)
-            #expect(baseline - descent >= -0.01)
-            #expect(baseline + ascent <= rowHeight + 0.01)
-            #expect(baseline + ink.minY >= -0.01)
-            #expect(baseline + ink.maxY <= rowHeight + 0.01)
-        }
+    @Test("Split file pane headers expose basename, directory, and review position in SwiftUI")
+    @MainActor func splitFileHeaderContent() throws {
+        let identity = GUIFileIdentity(basename: "project_search.ex", directory: "lib/ledger/search",
+                                       isFocused: true, isModified: true, showsLabel: true)
+        let source = GUIReviewSource(ordinal: 1, total: 2, path: "/work/lib/ledger/search/project_search.ex")
+        let inspected = try SplitPaneHeaderView(
+            kind: .file(identity, icon: GUIFileIcon(icon: "", color: 0x9B59B6), reviewSource: source),
+            focused: true
+        ).environment(\.themeColors, ThemeColors()).inspect()
+        let texts = inspected.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(texts.contains("project_search.ex"))
+        #expect(texts.contains("lib/ledger/search"))
+        #expect(texts.contains("change 1 of 2"))
+        #expect(texts.contains(""))
     }
 
     @Test("Atlas slot demand ignores retained rows outside the visible pane")

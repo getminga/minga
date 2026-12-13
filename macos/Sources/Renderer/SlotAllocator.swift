@@ -17,7 +17,6 @@ package struct AtlasKey: Hashable, CustomStringConvertible {
         case cursorDiagnostic
         case annotationIcon
         case lineAnnotation
-        case fileLabel
         /// An inline object capsule's icon slot: its photo icon or remove button, one slot per style.
         case inlineObjectIcon
         /// An inline object capsule's label, such as "Image 1", one slot per object and ink.
@@ -58,10 +57,6 @@ package struct AtlasKey: Hashable, CustomStringConvertible {
 
     package static func lineAnnotation(windowId: UInt16, row: UInt16, subIndex: UInt16) -> AtlasKey {
         AtlasKey(namespace: .lineAnnotation, windowId: windowId, row: UInt64(row), subIndex: subIndex)
-    }
-
-    package static func fileLabel(windowId: UInt16) -> AtlasKey {
-        AtlasKey(namespace: .fileLabel, windowId: windowId, row: 0, subIndex: 0)
     }
 }
 

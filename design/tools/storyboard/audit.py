@@ -93,6 +93,9 @@ class Scale:
         self.which_key_mac_icon_to_label = _spacing_expr(self.points, wk_source, "iconToLabelGap")
         anatomy = ANATOMY.read_text()
         self.row_pitch = float(re.search(r"every clickable row is (\d+) pt", anatomy).group(1))
+        pane_header_block = re.search(r"enum PaneHeaderMetrics \{(.*?)\n\}", swift, re.S).group(1)
+        self.pane_header_height = _spacing_expr(self.points, pane_header_block, "height")
+        self.pane_header_inset = _spacing_expr(self.points, pane_header_block, "railPaddingH")
         if set(self.go_steps) != set(self.points):
             raise Failure(f"the macOS and TUI spacing scales name different steps: {sorted(set(self.points) ^ set(self.go_steps))}")
 
@@ -472,6 +475,36 @@ def act_menu(audit, frame, parts, samples, mac):
             audit.flag(frame, "actMenu.decision", "aligned decisions", "two equal boxes on the same top edge", decisions)
 
 
+def pane_headers(audit, frame, parts, mac):
+    """Shared 32 pt split pane header rail: fixed height, shared leading inset, non-overlapping body (#5571)."""
+    if not mac:
+        return
+    headers = [p for p in by_part(parts, "pane.header") if not p.get("missing")]
+    if not headers:
+        return
+    scale = audit.scale
+    icons = [p for p in by_part(parts, "pane.header.icon") if not p.get("missing")]
+    conv_panes = [p for p in by_part(parts, "conversation.pane") if not p.get("missing")]
+    for header in headers:
+        hx, hy, hw, hh = header["frame"]
+        audit.check(frame, "pane.header", "rail height", scale.pane_header_height, hh, MAC_TOLERANCE)
+        audit.record(frame, "pane.header", "height", hh)
+        in_header = [
+            icon for icon in icons
+            if hx - MAC_TOLERANCE <= icon["frame"][0] <= hx + hw
+            and hy - MAC_TOLERANCE <= icon["frame"][1] <= hy + hh
+        ]
+        if in_header:
+            icon = min(in_header, key=lambda p: p["frame"][0])
+            audit.check(frame, "pane.header.icon", "shared leading inset", scale.pane_header_inset, icon["frame"][0] - hx, MAC_TOLERANCE)
+        for cp in conv_panes:
+            cx, cy, cw, ch = cp["frame"]
+            overlaps_x = cx < hx + hw - MAC_TOLERANCE and hx < cx + cw - MAC_TOLERANCE
+            overlaps_y = cy < hy + hh - MAC_TOLERANCE and hy < cy + ch - MAC_TOLERANCE
+            if overlaps_x and overlaps_y:
+                audit.flag(frame, "pane.header", "non-overlapping body", f"body starts at >= {hy + hh}", cp["frame"])
+
+
 def same_component(audit):
     for (frontend, theme, size, part, rule), values in audit.metrics.items():
         if len(set(values.values())) > 1:
@@ -555,6 +588,7 @@ def run_audit(out, frontends, chosen=None):
             which_key(audit, frame, parts, mac)
             modeline(audit, frame, parts, mac)
             queue_header(audit, frame, parts, mac)
+            pane_headers(audit, frame, parts, mac)
             act_menu(audit, frame, parts, export.get("samples", []), mac)
             fold_summary(audit, frame, parts, export.get("samples", []), mac)
     same_component(audit)

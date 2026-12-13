@@ -114,6 +114,18 @@ public enum AgentPaneLabel: String, Sendable, Equatable {
     case focused
 }
 
+/// Target window identity `{window_id, accessibility_generation}` carried by gui_agent_chat section 0x18
+/// so clicking a split conversation header focuses its pane.
+public struct AgentPaneTarget: Sendable, Equatable {
+    public let windowID: UInt16
+    public let generation: UInt64
+
+    public init(windowID: UInt16, generation: UInt64) {
+        self.windowID = windowID
+        self.generation = generation
+    }
+}
+
 /// How full the conversation's context is, as the BEAM authors it (gui_agent_chat section 0x13):
 /// the short label the header shows and the detail that separates reported tokens from estimated ones.
 public struct AgentContextUsage: Sendable, Equatable {
@@ -1641,7 +1653,7 @@ public enum Wire {
     }
 
     /// A horizontal split separator line.
-    public struct HorizontalSeparator: Sendable {
+    public struct HorizontalSeparator: Equatable, Sendable {
         public let row: UInt16
         public let col: UInt16
         public let width: UInt16

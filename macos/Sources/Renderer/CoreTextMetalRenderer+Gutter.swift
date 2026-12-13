@@ -19,6 +19,8 @@ extension CoreTextMetalRenderer {
         gutter: Wire.WindowGutter,
         cellW: Float, cellH: Float, scale: Float,
         textYOffset: Float,
+        contentTopPx: Float,
+        contentBottomPx: Float,
         frameState: FrameState,
         gutterLeftMarginPx: Float,
         gutterPaddingPx: Float,
@@ -41,12 +43,11 @@ extension CoreTextMetalRenderer {
         ribbonMarks: inout [PresentedEditorGeometry.RibbonMark]
     ) {
         let signColWidth = Int(gutter.signColWidth)
-        let baseRow = gutter.contentRow
         let baseCol = gutter.contentCol
 
-        let clipTop = Float(gutter.contentRow) * cellH * scale
-        let paneClipBottom = Float(gutter.contentRow + gutter.contentHeight) * cellH * scale
-        let rowOrigin = Float(baseRow) * cellH * scale - scrollOffsetY
+        let clipTop = contentTopPx
+        let paneClipBottom = contentBottomPx
+        let rowOrigin = contentTopPx - scrollOffsetY
         var firstVisibleSourceRow = true
         var twistClipTop = clipTop
 
@@ -743,7 +744,9 @@ extension CoreTextMetalRenderer {
     }
 
     func indentGuideQuadCounts(
-        frameState: FrameState, preparedSurfaces: [PreparedPresentedSurface],
+        frameState: FrameState,
+        metadata: EditorSnapshotMetadata = .empty,
+        preparedSurfaces: [PreparedPresentedSurface],
         cellW: Float, displayCellH: Float, scale: Float,
         gutterLeftMarginPx: Float, gutterPaddingPx: Float,
         viewportSize: CGSize, scrollTargetWindowId: UInt16?,
@@ -770,9 +773,19 @@ extension CoreTextMetalRenderer {
                     scrollOffsetPx: smoothScrollOffsetPx
                 )
             )
-            let top = Float(paneGeometry.textRect.row) * displayCellH * scale
+            let boundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                surface: surface,
+                frameCols: frameState.cols,
+                frameRows: frameState.rows,
+                metadata: metadata,
+                cellW: cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: viewportSize,
+                scale: scale
+            )
+            let top = Float(boundsPt.contentFrame.minY) * scale
             let height = Float(max(Int(paneGeometry.textRect.height), 0)) * lineCellH
-            let bottom = min(top + height, Float(viewportSize.height))
+            let bottom = min(top + height, min(Float(boundsPt.contentFrame.maxY) * scale, Float(viewportSize.height)))
             let tabWidth = max(UInt16(guideData.tabWidth), 1)
             var count = 0
             if guideData.rows == nil {
@@ -925,7 +938,6 @@ extension CoreTextMetalRenderer {
 
     package nonisolated static func atlasSlotDemand(
         frameState: FrameState,
-        showsFileLabels: Bool = true,
         preparedSurfaces: [PreparedPresentedSurface]
     ) -> Int {
         let bufferRows = preparedSurfaces.reduce(0) { $0 + $1.slice.rows.count }
@@ -951,8 +963,7 @@ extension CoreTextMetalRenderer {
             return total + gutterTextureDemand(gutter, slice: preparedSurface.slice)
         }
 
-        let labels = showsFileLabels ? preparedSurfaces.reduce(0) { $0 + ($1.surface.fileLabel == nil ? 0 : 1) } : 0
-        let demand = bufferRows + lineAnnotations + gutterTextures + labels
+        let demand = bufferRows + lineAnnotations + gutterTextures
         let slack = max(Int(frameState.rows), 32)
         return max(demand + slack, 1)
     }

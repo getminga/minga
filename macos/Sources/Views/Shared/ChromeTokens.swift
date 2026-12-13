@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Frontend-owned chrome gaps. Editor cells and scroll tracks keep their own metrics.
-public enum Spacing {
+nonisolated public enum Spacing {
     /// 1pt: optical separation for compact badges and rules.
     public static let pixel: CGFloat = 1
     /// 2pt: badge internals and tight vertical rhythm.
@@ -40,7 +40,7 @@ enum TitleBarMetrics {
 /// Chrome text sizes and shared styles, independent of theme and editor state.
 public enum Typography {
     /// Named point sizes, including display-only symbols that must not shrink to body text.
-    public enum Step: CGFloat, Sendable {
+    nonisolated public enum Step: CGFloat, Sendable {
         case tiny = 7
         case symbol = 8
         case micro = 9
@@ -71,7 +71,7 @@ public enum Typography {
 }
 
 /// Chrome corner treatments, unrelated to scroll-thumb geometry.
-public enum Radius {
+nonisolated public enum Radius {
     /// 1pt: a narrow active-row accent, not a rounded card.
     public static let accent: CGFloat = 1
     /// 4pt: compact rows, badges, and fields.
@@ -85,11 +85,26 @@ public enum Radius {
 }
 
 /// Empty state: every empty list and every notice with actions (docs/design/anatomy.md, "Empty state").
-/// Pane labels (ADR-0009): one row on a soft fill with no rule under it. The focused pane's fill is the surface tinted
-/// with the focus role at this opacity; the others use the bar surface. The Metal file labels and the conversation's
-/// SwiftUI label share it, so both labels beside each other read as one kind of thing.
-public enum PaneLabelMetrics {
-    public static let focusTint = 0.13
+/// Split pane header rail (#5571, ADR-0009): one 32 pt recessed chrome rail shared by file and agent split panes.
+/// The focused pane lifts to `surface` (`editorBg`) with 8 pt top corners, 4 pt top/side inset inside the rail,
+/// and an open seamless bottom edge into the canvas; unfocused panes stay recessed on `surfaceBar` with a 1 pt
+/// bottom hairline divider. Both share one 16 pt leading edge (`tabOuterInset + tabInnerPaddingH == railPaddingH`).
+nonisolated public enum PaneHeaderMetrics {
+    public static let height: CGFloat = Spacing.section
+    public static let tabCornerRadius: CGFloat = Radius.lg
+    public static let tabOuterInset: CGFloat = Spacing.xs
+    public static let tabInnerPaddingH: CGFloat = Spacing.lg
+    public static let railPaddingH: CGFloat = Spacing.xl
+    public static let iconSlotSize: CGFloat = Spacing.panel
+    public static let iconSize: CGFloat = Typography.Step.emphasis.rawValue
+    public static let iconToTitleGap: CGFloat = Spacing.md
+    public static let titleToSecondaryGap: CGFloat = Spacing.xl
+    public static let secondaryToMetaGap: CGFloat = Spacing.md
+    public static let modifiedDotSize: CGFloat = Spacing.sm
+    public static let hairlineHeight: CGFloat = Spacing.pixel
+    public static let dividerTopClearance: CGFloat = Spacing.xs
+    public static let unfocusedReviewOpacity = 0.75
+    public static let unfocusedHairlineOpacity = 0.45
 }
 
 public enum EmptyStateMetrics {
