@@ -30,6 +30,10 @@ name = "which_key_minibuffer"
 harness = false
 
 [[test]]
+name = "agent_approvals_questions"
+harness = false
+
+[[test]]
 name = "agent_composer"
 harness = false
 
