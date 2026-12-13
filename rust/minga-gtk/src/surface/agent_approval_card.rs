@@ -157,6 +157,106 @@ pub(crate) fn arrange_wrapped(
     (used_w, y.saturating_add(row_h), rects)
 }
 
+/// Pure horizontal flow layout that places the final `trailing` item right-aligned on the last
+/// row of preceding items if it fits with `trailing_gap`, or wraps it onto its own row below.
+pub(crate) fn arrange_with_trailing(
+    sizes: &[(i32, i32)],
+    max_width: i32,
+    h_gap: i32,
+    v_gap: i32,
+    trailing_gap: i32,
+) -> (i32, i32, Vec<WrapRect>) {
+    let Some((&trailing, head)) = sizes.split_last() else {
+        return (0, 0, Vec::new());
+    };
+    if head.is_empty() {
+        return arrange_wrapped(sizes, max_width, h_gap, v_gap);
+    }
+    let limit = max_width.max(1);
+    let (head_w, head_h, mut rects) = arrange_wrapped(head, limit, h_gap, v_gap);
+    let tw = trailing.0.min(limit).max(0);
+    let th = trailing.1.max(0);
+
+    let last_y = rects.last().map_or(0, |r| r.y);
+    let mut last_end_x = 0i32;
+    let mut last_row_h = 0i32;
+    for r in &rects {
+        if r.y == last_y {
+            last_end_x = last_end_x.max(r.x.saturating_add(r.width));
+            last_row_h = last_row_h.max(r.height);
+        }
+    }
+
+    if last_end_x.saturating_add(trailing_gap).saturating_add(tw) <= limit {
+        let tx = (limit - tw).max(last_end_x.saturating_add(trailing_gap));
+        let row_bottom = last_y.saturating_add(last_row_h.max(th));
+        rects.push(WrapRect {
+            x: tx,
+            y: last_y,
+            width: tw,
+            height: th,
+        });
+        (
+            head_w.max(tx.saturating_add(tw)),
+            head_h.max(row_bottom),
+            rects,
+        )
+    } else {
+        let ty = head_h.saturating_add(v_gap);
+        rects.push(WrapRect {
+            x: 0,
+            y: ty,
+            width: tw,
+            height: th,
+        });
+        (head_w.max(tw), ty.saturating_add(th), rects)
+    }
+}
+
+fn draw_approval_icon(is_deny: bool) -> gtk::DrawingArea {
+    let box_px = if is_deny { 11 } else { 13 };
+    let area = gtk::DrawingArea::builder()
+        .content_width(box_px)
+        .content_height(box_px)
+        .valign(gtk::Align::Center)
+        .can_focus(false)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    if is_deny {
+        area.add_css_class("minga-role-failure");
+    }
+    area.set_draw_func(move |widget, cr, width, height| {
+        let color = widget.color();
+        cr.set_source_rgba(
+            f64::from(color.red()),
+            f64::from(color.green()),
+            f64::from(color.blue()),
+            f64::from(color.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        cr.set_line_join(gtk::cairo::LineJoin::Round);
+        if is_deny {
+            cr.set_line_width(2.0);
+            cr.move_to(3.8, 3.8);
+            cr.line_to(12.2, 12.2);
+            let _ = cr.stroke();
+            cr.move_to(12.2, 3.8);
+            cr.line_to(3.8, 12.2);
+            let _ = cr.stroke();
+        } else {
+            cr.set_line_width(1.9);
+            cr.move_to(2.8, 8.4);
+            cr.line_to(6.2, 11.8);
+            cr.line_to(13.2, 4.4);
+            let _ = cr.stroke();
+        }
+        let _ = cr.restore();
+    });
+    area
+}
+
 mod flow_imp {
     use super::*;
 
@@ -164,6 +264,8 @@ mod flow_imp {
     pub struct WrapFlow {
         pub(super) h_gap: std::cell::Cell<i32>,
         pub(super) v_gap: std::cell::Cell<i32>,
+        pub(super) trailing_separate: std::cell::Cell<bool>,
+        pub(super) trailing_gap: std::cell::Cell<i32>,
     }
 
     #[glib::object_subclass]
@@ -197,15 +299,23 @@ mod flow_imp {
             }
             let h_gap = self.h_gap.get();
             let v_gap = self.v_gap.get();
+            let trailing_sep = self.trailing_separate.get();
+            let trailing_gap = self.trailing_gap.get();
             match orientation {
                 gtk::Orientation::Horizontal => {
                     let mut min_w = 0i32;
                     let mut nat_w = 0i32;
+                    let last_idx = children.len().saturating_sub(1);
                     for (idx, child) in children.iter().enumerate() {
                         let (c_min, c_nat, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
                         min_w = min_w.max(c_min);
                         if idx > 0 {
-                            nat_w = nat_w.saturating_add(h_gap);
+                            let gap = if trailing_sep && idx == last_idx {
+                                trailing_gap
+                            } else {
+                                h_gap
+                            };
+                            nat_w = nat_w.saturating_add(gap);
                         }
                         nat_w = nat_w.saturating_add(c_nat);
                     }
@@ -222,7 +332,11 @@ mod flow_imp {
                             (cw, ch)
                         })
                         .collect();
-                    let (_, total_h, _) = arrange_wrapped(&sizes, width, h_gap, v_gap);
+                    let (_, total_h, _) = if trailing_sep {
+                        arrange_with_trailing(&sizes, width, h_gap, v_gap, trailing_gap)
+                    } else {
+                        arrange_wrapped(&sizes, width, h_gap, v_gap)
+                    };
                     (total_h, total_h, -1, -1)
                 }
                 _ => (0, 0, -1, -1),
@@ -245,7 +359,11 @@ mod flow_imp {
                     (cw, ch)
                 })
                 .collect();
-            let (_, _, rects) = arrange_wrapped(&sizes, width, h_gap, v_gap);
+            let (_, _, rects) = if self.trailing_separate.get() {
+                arrange_with_trailing(&sizes, width, h_gap, v_gap, self.trailing_gap.get())
+            } else {
+                arrange_wrapped(&sizes, width, h_gap, v_gap)
+            };
             // Align items within each visual row by baseline when available, falling back to vertical center.
             let baselines: Vec<i32> = children
                 .iter()
@@ -293,6 +411,13 @@ impl WrapFlow {
         let obj: WrapFlow = glib::Object::new();
         obj.imp().h_gap.set(h_gap);
         obj.imp().v_gap.set(v_gap);
+        obj
+    }
+
+    pub fn new_with_trailing(h_gap: i32, v_gap: i32, trailing_gap: i32) -> WrapFlow {
+        let obj = WrapFlow::new(h_gap, v_gap);
+        obj.imp().trailing_separate.set(true);
+        obj.imp().trailing_gap.set(trailing_gap);
         obj
     }
 
@@ -444,6 +569,7 @@ impl AgentApprovalCard {
                 .orientation(gtk::Orientation::Vertical)
                 .spacing(0)
                 .hexpand(true)
+                .overflow(gtk::Overflow::Hidden)
                 .css_classes(["minga-approval-preview"])
                 .build();
             let is_diff = card.preview_kind == PreviewKind::Diff;
@@ -522,35 +648,57 @@ impl AgentApprovalCard {
         }
     }
 
-    fn build_controls(&self, card: &ApprovalCard, actions_enabled: bool) -> gtk::Box {
+    fn build_controls(&self, card: &ApprovalCard, actions_enabled: bool) -> WrapFlow {
         let key_hint_empty = card.key_hint_keys.is_empty();
-        let row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::XL as i32)
-            .hexpand(true)
-            .build();
+        let mut allow_btns: Vec<gtk::Button> = Vec::new();
+        let mut deny_btns: Vec<gtk::Button> = Vec::new();
 
-        let allow_flow = WrapFlow::new(metrics::spacing::SM as i32, metrics::spacing::SM as i32);
-        allow_flow.set_hexpand(true);
-
-        let deny_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::SM as i32)
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::Start)
-            .build();
-
-        let mut has_allow = false;
-        let mut has_deny = false;
         for (idx, action) in card.actions.iter().enumerate() {
             let Some(decision) = outbound_decision(action.decision) else {
                 continue;
             };
-            let title = control_label(action, key_hint_empty);
+            let accessible_title = control_label(action, key_hint_empty);
+            let label_text = checked_text(&action.label);
+            let key_text = checked_text(&action.key);
             let is_deny = decision == ApprovalDecision::Reject;
             let is_primary = idx == 0 && !is_deny;
+
+            let pill_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing((metrics::spacing::MD - metrics::spacing::PIXEL) as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            if is_primary || is_deny {
+                pill_box.append(&draw_approval_icon(is_deny));
+            }
+            let lbl = gtk::Label::builder()
+                .label(label_text.as_ref())
+                .single_line_mode(true)
+                .css_classes(if is_primary {
+                    vec!["minga-approval-pill-label", "minga-medium"]
+                } else {
+                    vec!["minga-approval-pill-label"]
+                })
+                .build();
+            pill_box.append(&lbl);
+            if key_hint_empty && !key_text.is_empty() {
+                let key_lbl = gtk::Label::builder()
+                    .label(key_text.as_ref())
+                    .single_line_mode(true)
+                    .css_classes([
+                        "monospace",
+                        if is_primary {
+                            "minga-approval-pill-key-primary"
+                        } else {
+                            "minga-approval-pill-key"
+                        },
+                    ])
+                    .build();
+                pill_box.append(&key_lbl);
+            }
+
             let btn = gtk::Button::builder()
-                .label(&title)
+                .child(&pill_box)
                 .can_focus(false)
                 .focus_on_click(false)
                 .sensitive(actions_enabled)
@@ -563,7 +711,7 @@ impl AgentApprovalCard {
                 })
                 .build();
             btn.set_cursor_from_name(Some("pointer"));
-            btn.update_property(&[gtk::accessible::Property::Label(&title)]);
+            btn.update_property(&[gtk::accessible::Property::Label(&accessible_title)]);
 
             let sink = self.sink.clone();
             let session_id = card.session_id.clone();
@@ -579,21 +727,30 @@ impl AgentApprovalCard {
             });
 
             if is_deny {
-                has_deny = true;
-                deny_box.append(&btn);
+                deny_btns.push(btn);
             } else {
-                has_allow = true;
-                allow_flow.append(&btn);
+                allow_btns.push(btn);
             }
         }
 
-        if has_allow {
-            row.append(&allow_flow);
+        let use_trailing = !allow_btns.is_empty() && deny_btns.len() == 1;
+        let flow = if use_trailing {
+            WrapFlow::new_with_trailing(
+                metrics::spacing::MD as i32,
+                metrics::spacing::SM as i32,
+                metrics::spacing::XL as i32,
+            )
+        } else {
+            WrapFlow::new(metrics::spacing::MD as i32, metrics::spacing::SM as i32)
+        };
+        flow.set_hexpand(true);
+        for btn in allow_btns {
+            flow.append(&btn);
         }
-        if has_deny {
-            row.append(&deny_box);
+        for btn in deny_btns {
+            flow.append(&btn);
         }
-        row
+        flow
     }
 }
 
@@ -711,5 +868,48 @@ mod tests {
                 height: 24
             }
         );
+    }
+
+    #[test]
+    fn wrap_flow_trailing_places_deny_on_last_row_when_allowing_wraps() {
+        // Three allowing pills + Deny at max_width=240: pills 0..2 wrap across 2 rows,
+        // so Deny sits trailing on row 2 (or its own row 3 if row 2 lacks room).
+        let sizes = vec![(110, 28), (110, 28), (110, 28), (70, 28)];
+        let (_, h, rects) = arrange_with_trailing(&sizes, 240, 8, 6, 16);
+        assert_eq!(rects[0].y, 0);
+        assert_eq!(rects[1].y, 0);
+        assert_eq!(
+            rects[2],
+            WrapRect {
+                x: 0,
+                y: 34,
+                width: 110,
+                height: 28
+            }
+        );
+        assert_eq!(
+            rects[3],
+            WrapRect {
+                x: 170,
+                y: 34,
+                width: 70,
+                height: 28
+            }
+        );
+        assert_eq!(h, 62);
+
+        // When row 2 is too wide for Deny + trailing_gap, Deny wraps onto row 3.
+        let sizes_tight = vec![(110, 28), (110, 28), (170, 28), (70, 28)];
+        let (_, h_tight, rects_tight) = arrange_with_trailing(&sizes_tight, 240, 8, 6, 16);
+        assert_eq!(
+            rects_tight[3],
+            WrapRect {
+                x: 0,
+                y: 68,
+                width: 70,
+                height: 28
+            }
+        );
+        assert_eq!(h_tight, 96);
     }
 }

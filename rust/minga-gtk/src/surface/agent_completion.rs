@@ -20,6 +20,8 @@ use crate::style::{Rgb, bundled_themes, metrics};
 
 /// Minimum width of the name column so descriptions align vertically (`AgentPromptCompletionPopup.swift:22`).
 pub const NAME_COLUMN_WIDTH: i32 = 110;
+/// Row height in the composer completion popup (`ConversationMetrics.completionRowHeight`).
+pub const COMPLETION_ROW_HEIGHT: i32 = 28;
 
 /// The heading drawn above candidate `index`, or `None` when the row shares its group with the previous candidate or has an empty group (`AgentPromptCompletionPopup.heading`).
 pub fn heading_for_row(candidates: &[CompletionCandidate], index: usize) -> Option<String> {
@@ -143,7 +145,7 @@ impl CompletionPopup {
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
             .visible(false)
-            .css_classes(["minga-completion-note", "minga-text-small"])
+            .css_classes(["minga-completion-note", "minga-text-body"])
             .build();
 
         root.append(&rows_box);
@@ -291,10 +293,14 @@ impl CompletionPopup {
                             "minga-completion-group",
                             "minga-completion-group-first",
                             "minga-text-small",
-                            "minga-bold",
+                            "minga-semibold",
                         ]
                     } else {
-                        vec!["minga-completion-group", "minga-text-small", "minga-bold"]
+                        vec![
+                            "minga-completion-group",
+                            "minga-text-small",
+                            "minga-semibold",
+                        ]
                     })
                     .build();
                 self.rows_box.append(&heading_label);
@@ -327,7 +333,7 @@ impl CompletionPopup {
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::MD as i32)
+            .spacing((metrics::spacing::MD + metrics::spacing::HAIRLINE) as i32)
             .hexpand(true)
             .build();
 
@@ -337,7 +343,7 @@ impl CompletionPopup {
             .xalign(0.0)
             .single_line_mode(true)
             .width_request(NAME_COLUMN_WIDTH)
-            .css_classes(["minga-completion-name", "minga-text-body"])
+            .css_classes(["minga-completion-name", "minga-text-emphasis"])
             .build();
         if let Some(attrs) = match_attrs(&ranges, is_backdrop, colors) {
             name_label.set_attributes(Some(&attrs));
@@ -355,7 +361,7 @@ impl CompletionPopup {
                 } else {
                     pango::EllipsizeMode::Middle
                 })
-                .css_classes(["minga-completion-detail", "minga-text-small"])
+                .css_classes(["minga-completion-detail", "minga-text-body"])
                 .build();
             content.append(&detail_label);
         } else if !tag.is_empty() {
@@ -368,7 +374,7 @@ impl CompletionPopup {
                 .label(tag.as_ref())
                 .xalign(1.0)
                 .single_line_mode(true)
-                .css_classes(["minga-completion-tag", "minga-text-small"])
+                .css_classes(["minga-completion-tag", "minga-text-body"])
                 .build();
             content.append(&tag_label);
         }

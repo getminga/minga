@@ -24,8 +24,9 @@ use minga_gtk::surface::agent::AgentSurface;
 use minga_gtk::surface::agent_approval_card::AgentApprovalCard;
 use minga_gtk::surface::agent_question_card::{AgentQuestionCard, action_id};
 use minga_gtk::surface::{Presented, Surface, SurfaceKind};
+use minga_model::design_tokens::ColorRole;
 use minga_model::{Frame, FrameEnd, Model};
-use minga_reference::build::theme as ref_theme;
+use minga_reference::build::theme_slots;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::AgentApprovalDecision;
@@ -38,6 +39,7 @@ use minga_wire::hand::gui_agent_chat::{
     AgentChatSection, ChatLifecycle, GuiAgentChat, LifecycleKind, LifecycleRemedy, QuestionCard,
     QuestionOption, QuestionStep as WireStep,
 };
+use minga_wire::hand::gui_theme::GuiTheme;
 use minga_wire::outbound::{
     ApprovalDecision, GuiAction, Outbound, QuestionActionId, QuestionIndex, QuestionStep,
 };
@@ -368,16 +370,17 @@ fn child() {
         .spacing(12)
         .margin_top(12)
         .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
+        .margin_start(16)
+        .margin_end(16)
         .css_classes(["minga-surface"])
         .build();
+    approval.widget().set_valign(gtk::Align::Start);
     root.append(&approval.widget());
     root.append(&question.widget());
 
     let window = gtk::Window::new();
     window.set_decorated(false);
-    window.set_default_size(560, 760);
+    window.set_default_size(560, 380);
     window.set_child(Some(&root));
     window.present();
     settle(&window);
@@ -424,7 +427,7 @@ fn child() {
     );
     sent.borrow_mut().clear();
 
-    let diff_frappe = render_png(&window, root.upcast_ref(), 560, 340);
+    let diff_frappe = render_png(&window, root.upcast_ref(), 560, 380);
     maybe_save(
         capture_dir.as_deref(),
         "approval-diff-frappe.png",
@@ -432,7 +435,7 @@ fn child() {
     );
 
     sheet.set_roles(&latte.roles);
-    let diff_latte = render_png(&window, root.upcast_ref(), 560, 340);
+    let diff_latte = render_png(&window, root.upcast_ref(), 560, 380);
     assert_ne!(diff_frappe, diff_latte);
     maybe_save(
         capture_dir.as_deref(),
@@ -441,7 +444,7 @@ fn child() {
     );
 
     sheet.set_roles(&astrodark.roles);
-    let diff_astro = render_png(&window, root.upcast_ref(), 560, 340);
+    let diff_astro = render_png(&window, root.upcast_ref(), 560, 380);
     assert_ne!(diff_frappe, diff_astro);
     maybe_save(
         capture_dir.as_deref(),
@@ -451,14 +454,24 @@ fn child() {
 
     // ── 2. Shell command approval card (with key hint & rule trust) ─────────────────────────
     sheet.set_roles(&frappe.roles);
+    window.set_default_size(560, 340);
     approval.set_card(&shell_approval_card());
     let mut shell_btns: Vec<gtk::Button> = Vec::new();
     collect_descendants(&approval.widget(), &mut shell_btns);
     assert_eq!(shell_btns.len(), 4);
-    assert_eq!(
-        shell_btns[0].label().as_deref(),
-        Some("Allow once"),
-        "controls omit [key] when composer hint is present"
+    let primary_lbl: gtk::Label =
+        find_descendant(&shell_btns[0].clone().upcast(), |l: &gtk::Label| {
+            l.has_css_class("minga-approval-pill-label")
+        })
+        .expect("primary pill label exists");
+    assert_eq!(primary_lbl.text(), "Allow once");
+    assert!(
+        find_descendant(&shell_btns[0].clone().upcast(), |l: &gtk::Label| {
+            l.has_css_class("minga-approval-pill-key")
+                || l.has_css_class("minga-approval-pill-key-primary")
+        })
+        .is_none(),
+        "controls omit trailing key badge when composer hint is present"
     );
     shell_btns[1].emit_clicked();
     assert_eq!(
@@ -472,7 +485,7 @@ fn child() {
     );
     sent.borrow_mut().clear();
 
-    let shell_png = render_png(&window, root.upcast_ref(), 560, 320);
+    let shell_png = render_png(&window, root.upcast_ref(), 560, 340);
     maybe_save(
         capture_dir.as_deref(),
         "approval-shell-frappe.png",
@@ -480,6 +493,7 @@ fn child() {
     );
 
     // ── 3. Resolved approval card ───────────────────────────────────────────────────────────
+    window.set_default_size(560, 320);
     approval.set_card(&diff_approval_card(1));
     let mut resolved_btns: Vec<gtk::Button> = Vec::new();
     collect_descendants(&approval.widget(), &mut resolved_btns);
@@ -492,7 +506,7 @@ fn child() {
     })
     .expect("resolved badge exists");
     assert_eq!(badge.text(), "Approved");
-    let resolved_png = render_png(&window, root.upcast_ref(), 560, 300);
+    let resolved_png = render_png(&window, root.upcast_ref(), 560, 320);
     maybe_save(
         capture_dir.as_deref(),
         "approval-resolved-frappe.png",
@@ -769,12 +783,39 @@ fn child() {
         if let Some(lc) = lifecycle {
             sections.push(AgentChatSection::Lifecycle(lc));
         }
+        let frappe_theme_cmd = {
+            let mut by_slot: std::collections::HashMap<u8, (u8, u8, u8)> = ColorRole::ALL
+                .iter()
+                .map(|r| {
+                    let c = frappe.roles.get(*r);
+                    (r.slot(), (c.0, c.1, c.2))
+                })
+                .collect();
+            let s = frappe.roles.get(ColorRole::Surface);
+            let t = frappe.roles.get(ColorRole::Text);
+            let f = frappe.roles.get(ColorRole::Focus);
+            by_slot.insert(0x01, (s.0, s.1, s.2));
+            by_slot.insert(0x02, (t.0, t.1, t.2));
+            by_slot.insert(0x5B, (f.0, f.1, f.2));
+            let slots = theme_slots(1)
+                .into_iter()
+                .map(|mut slot| {
+                    if let Some(&(r, g, b)) = by_slot.get(&slot.slot_id) {
+                        slot.r = r;
+                        slot.g = g;
+                        slot.b = b;
+                    }
+                    slot
+                })
+                .collect();
+            Command::GuiTheme(GuiTheme { slots })
+        };
         let rf = ReferenceFrame::committed(
             1,
             seq,
             0,
             vec![
-                ref_theme(1),
+                frappe_theme_cmd,
                 Command::GuiAgentChat(GuiAgentChat { sections }),
                 Command::GuiAgentTranscript(Transcript {
                     epoch: 1,

@@ -130,6 +130,8 @@ pub fn render_styled_line(
         let mut classes = vec![step_class.as_str()];
         if monospaced {
             classes.push("monospace");
+        } else if step == TypeStep::Title {
+            classes.push("minga-agent-prose-line");
         }
         return gtk::Label::builder()
             .label(" ")
@@ -144,6 +146,8 @@ pub fn render_styled_line(
     let mut classes = vec![step_class.as_str()];
     if monospaced {
         classes.push("monospace");
+    } else if step == TypeStep::Title {
+        classes.push("minga-agent-prose-line");
     }
 
     let label = gtk::Label::builder()
@@ -216,23 +220,23 @@ pub fn render_markdown_blocks(blocks: &[MarkdownBlock]) -> gtk::Box {
     for block in blocks {
         let widget: gtk::Widget = match &block.content {
             MarkdownContent::Paragraph { lines } => {
-                render_styled_lines(lines, TypeStep::Emphasis, false, true).upcast()
+                render_styled_lines(lines, TypeStep::Title, false, true).upcast()
             }
             MarkdownContent::Heading { level, lines } => {
                 let step = if *level <= 1 {
-                    TypeStep::Toolbar
+                    TypeStep::Heading
                 } else {
-                    TypeStep::Title
+                    TypeStep::Toolbar
                 };
                 render_styled_lines(lines, step, false, true).upcast()
             }
             MarkdownContent::ListItem { indent, lines, .. } => {
-                let item = render_styled_lines(lines, TypeStep::Emphasis, false, true);
+                let item = render_styled_lines(lines, TypeStep::Title, false, true);
                 item.set_margin_start(i32::from(*indent) * metrics::spacing::LG as i32);
                 item.upcast()
             }
             MarkdownContent::Blockquote { lines } => {
-                let quote = render_styled_lines(lines, TypeStep::Emphasis, false, true);
+                let quote = render_styled_lines(lines, TypeStep::Title, false, true);
                 quote.add_css_class("minga-agent-md-blockquote");
                 quote.upcast()
             }
