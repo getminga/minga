@@ -303,8 +303,8 @@ struct FocusReplayWindowTests {
             try #require(isVisible(), "\(rowTitle) did not appear inside the drawer")
         }
 
-        let scrolledRow = covered == .diagnostics ? 30 : 40
-        let selectedAfterWheelRow = covered == .diagnostics ? 31 : 42
+        let scrolledRow = 30
+        let selectedAfterWheelRow = 31
 
         try commit(2, [drawerCommand(selected: 25), .guiFocusOwner(editorOwner)])
         _ = try await settlePart("drawer.title", text: title)
