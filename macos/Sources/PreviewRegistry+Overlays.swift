@@ -149,30 +149,30 @@ extension PreviewRegistry {
     static func whichKeyPreview() -> some View {
         let theme = PreviewFixtures.theme()
         let model = whichKeyModel(path: "SPC", crumbs: [.init(key: "SPC", label: "Leader", path: "SPC")], count: "", entries: [
-            .init(kind: 1, key: "a", label: "Agent ›", section: "Groups", count: "· 1 needs you", countTone: .needsYou),
-            .init(kind: 1, key: "s", label: "Search ›", section: "Groups"),
-            .init(kind: 1, key: "c", label: "Code ›", section: "Groups", count: "· 1 error", countTone: .error),
-            .init(kind: 1, key: "f", label: "Files ›", section: "Groups"),
-            .init(kind: 1, key: "b", label: "Buffers ›", section: "Groups"),
-            .init(kind: 1, key: "w", label: "Windows ›", section: "Groups"),
-            .init(kind: 1, key: "o", label: "Open ›", section: "Groups"),
-            .init(kind: 1, key: "h", label: "Help ›", section: "Groups"),
-            .init(kind: 1, key: "t", label: "Toggles ›", section: "Groups"),
-            .init(kind: 1, key: "q", label: "Quit ›", section: "Groups"),
-            .init(kind: 0, key: "SPC", label: "Find file in project", section: "Often"),
-            .init(kind: 0, key: ",", label: "Switch file", section: "Often"),
-            .init(kind: 0, key: "/", label: "Search project", section: "Often"),
-            .init(kind: 0, key: ":", label: "Execute command", section: "Often"),
-            .init(kind: 1, key: "m", label: "Filetype ›", section: "More"),
-            .init(kind: 1, key: "p", label: "Project ›", section: "More"),
-            .init(kind: 0, key: "1", label: "Pinned 1", section: "More"),
-            .init(kind: 0, key: "2", label: "Pinned 2", section: "More"),
-            .init(kind: 0, key: "3", label: "Pinned 3", section: "More"),
-            .init(kind: 0, key: "4", label: "Pinned 4", section: "More"),
-            .init(kind: 0, key: ";", label: "Eval expression", section: "More"),
+            .init(kind: 1, key: "a", label: "Agent ›", section: "Core", count: "· 1 needs you", countTone: .needsYou, icon: "agent"),
+            .init(kind: 1, key: "s", label: "Search ›", section: "Core", icon: "search"),
+            .init(kind: 1, key: "c", label: "Code ›", section: "Core", count: "· 1 error", countTone: .error, icon: "code"),
+            .init(kind: 1, key: "f", label: "Files ›", section: "Core", icon: "file"),
+            .init(kind: 1, key: "p", label: "Project ›", section: "Core", icon: "file"),
+            .init(kind: 1, key: "b", label: "Buffers ›", section: "Workspace", icon: "buffers"),
+            .init(kind: 1, key: "w", label: "Windows ›", section: "Workspace", icon: "windows"),
+            .init(kind: 1, key: "o", label: "Open ›", section: "Workspace", icon: "open"),
+            .init(kind: 1, key: "t", label: "Toggles ›", section: "Workspace", icon: "toggles"),
+            .init(kind: 1, key: "m", label: "Filetype ›", section: "Workspace", icon: "code"),
+            .init(kind: 0, key: "SPC", label: "Find file in project", section: "Often", icon: "file"),
+            .init(kind: 0, key: ",", label: "Switch file", section: "Often", icon: "buffers"),
+            .init(kind: 0, key: "/", label: "Search project", section: "Often", icon: "search"),
+            .init(kind: 0, key: ":", label: "Execute command", section: "Often", icon: "terminal"),
+            .init(kind: 0, key: ";", label: "Eval expression", section: "Often", icon: "spark"),
+            .init(kind: 0, key: "1", label: "Pinned 1", section: "Pinned & App", platformKey: "⌘1", icon: "pin"),
+            .init(kind: 0, key: "2", label: "Pinned 2", section: "Pinned & App", platformKey: "⌘2", icon: "pin"),
+            .init(kind: 0, key: "3", label: "Pinned 3", section: "Pinned & App", platformKey: "⌘3", icon: "pin"),
+            .init(kind: 0, key: "4", label: "Pinned 4", section: "Pinned & App", platformKey: "⌘4", icon: "pin"),
+            .init(kind: 1, key: "h", label: "Help ›", section: "Pinned & App", icon: "help"),
+            .init(kind: 1, key: "q", label: "Quit ›", section: "Pinned & App", icon: "quit"),
         ])
         return WhichKeyOverlay(state: WhichKeyState(model: model))
-            .frame(width: 720, height: 300)
+            .frame(width: 1200, height: 300)
             .background(theme.editorBg)
             .environment(theme)
     }
@@ -186,26 +186,28 @@ extension PreviewRegistry {
             crumbs: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
             count: "· 1 \(SpineState.needsYou.word.lowercased())",
             entries: [
-                .init(kind: 0, key: "l", label: "Agents", section: "Agents", count: "· 1 \(SpineState.needsYou.word.lowercased())", countTone: .needsYou),
-                .init(kind: 0, key: "t", label: "New background agent", section: "Agents"),
-                .init(kind: 0, key: "i", label: "Inspect subagent", section: "Agents"),
-                .init(kind: 0, key: "s", label: "Stop", section: "Agents", platformKey: "⌘."),
-                .init(kind: 0, key: "n", label: "New agent", section: "Agent"),
-                .init(kind: 0, key: "v", label: "Agent split", section: "Agent"),
-                .init(kind: 0, key: "?", label: "Ask about this", section: "Agent"),
-                .init(kind: 0, key: "e", label: "Rewrite selection", section: "Agent"),
-                .init(kind: 1, key: "q", label: "Queue ›", section: "Agent"),
-                .init(kind: 0, key: "r", label: "Review agent changes", section: "Changes", count: "· 2"),
-                .init(kind: 0, key: "y", label: "Keep Minga change", section: "Changes"),
-                .init(kind: 0, key: "d", label: "Reject Minga change", section: "Changes"),
-                .init(kind: 0, key: "u", label: "Reject all…", section: "Changes"),
-                .init(kind: 1, key: "x", label: "Context ›", section: "More"),
-                .init(kind: 1, key: "S", label: "Agent ›", section: "More"),
-                .init(kind: 0, key: "W", label: "Why this line", section: "More"),
-                .init(kind: 0, key: "A", label: "Code autobiography", section: "More"),
+                .init(kind: 0, key: "l", label: "Agents", section: "Agents", count: "· 1 \(SpineState.needsYou.word.lowercased())", countTone: .needsYou, icon: "list"),
+                .init(kind: 0, key: "t", label: "New background agent", section: "Agents", icon: "spark"),
+                .init(kind: 0, key: "i", label: "Inspect subagent", section: "Agents", icon: "search"),
+                .init(kind: 0, key: "s", label: "Stop", section: "Agents", platformKey: "⌘.", icon: "stop"),
+                .init(kind: 0, key: "n", label: "New agent", section: "Agent", icon: "spark"),
+                .init(kind: 0, key: "v", label: "Agent split", section: "Agent", icon: "windows"),
+                .init(kind: 0, key: "?", label: "Ask about this", section: "Agent", icon: "help"),
+                .init(kind: 0, key: "e", label: "Rewrite selection", section: "Agent", icon: "edit"),
+                .init(kind: 1, key: "q", label: "Queue ›", section: "Agent", icon: "queue"),
+                .init(kind: 0, key: "r", label: "Review agent changes", section: "Changes", count: "· 2", icon: "check"),
+                .init(kind: 0, key: "y", label: "Keep Minga change", section: "Changes", icon: "check"),
+                .init(kind: 0, key: "d", label: "Reject Minga change", section: "Changes", icon: "trash"),
+                .init(kind: 0, key: "u", label: "Reject all…", section: "Changes", icon: "trash"),
+                .init(kind: 1, key: "x", label: "Context ›", section: "More", icon: "copy"),
+                .init(kind: 1, key: "S", label: "Agent ›", section: "More", icon: "agent"),
+                .init(kind: 0, key: "W", label: "Why this line", section: "More", icon: "help"),
+                .init(kind: 0, key: "A", label: "Code autobiography", section: "More", icon: "code"),
+                .init(kind: 0, key: "[", label: "Previous", section: "More", icon: "prev"),
+                .init(kind: 0, key: "]", label: "Next", section: "More", icon: "next"),
             ])
         return WhichKeyOverlay(state: WhichKeyState(model: model))
-            .frame(width: 900, height: 300)
+            .frame(width: 1200, height: 300)
             .background(theme.editorBg)
             .environment(theme)
     }

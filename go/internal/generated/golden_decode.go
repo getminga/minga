@@ -244,6 +244,9 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 	case "GuiWhichKeyFields":
 		v, n, err := DecodeGuiWhichKeyFields(payload, 0, len(payload))
 		return v, n, err
+	case "GuiWhichKeyPanelFields":
+		v, n, err := DecodeGuiWhichKeyPanelFields(payload, 0, len(payload))
+		return v, n, err
 	case "GuiWindowContentAccessibility":
 		v, n, err := DecodeGuiWindowContentAccessibility(payload, 0, len(payload))
 		return v, n, err

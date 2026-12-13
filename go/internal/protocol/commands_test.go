@@ -618,6 +618,58 @@ func TestDecodeWhichKeyChromeDoesNotSwallowFollowingCommands(t *testing.T) {
 	}
 }
 
+func TestDecodeWhichKeyPanelIsBoundedByItsLength(t *testing.T) {
+	body := []byte{1}
+	body = append(body, string16("SPC a")...)
+	body = append(body, 2)
+	body = append(body, string8("SPC")...)
+	body = append(body, string16("")...)
+	body = append(body, string16("SPC")...)
+	body = append(body, string8("a")...)
+	body = append(body, string16("Agent")...)
+	body = append(body, string16("SPC a")...)
+	body = append(body, string16("· 1 needs you")...)
+	body = append(body, WhichKeyCountNeedsYou)
+	body = append(body, 1)
+	body = append(body, string8("⌫")...)
+	body = append(body, string16("back")...)
+	body = append(body, 0, 1)
+	body = append(body, 1)
+	body = append(body, string8("q")...)
+	body = append(body, 0, 0, 0, 'q', 0)
+	body = append(body, string16("Queue ›")...)
+	body = append(body, string16("Conversation")...)
+	body = append(body, string16("· 2 errors")...)
+	body = append(body, WhichKeyCountError)
+	body = append(body, string8("⌘.")...)
+	body = append(body, string8("queue")...)
+
+	size := 5 + len(body)
+	packet := append([]byte{generated.OPGuiWhichKeyPanel, 0, 0, byte(len(body) >> 8), byte(len(body))}, body...)
+	packet = append(packet, generated.OPGuiWhichKeyPanel, 0, 0, 0, 1, 0)
+
+	visible, err := DecodeCommand(packet)
+	if err != nil || visible.Kind != CommandChrome || visible.Size != size {
+		t.Fatalf("visible which-key panel decoded as %+v, err=%v; want size %d", visible, err, size)
+	}
+	panel := visible.Chrome.WhichPanel
+	if panel.Visible != 1 || panel.Path != "SPC a" || panel.Count != "· 1 needs you" || panel.CountTone != WhichKeyCountNeedsYou ||
+		len(panel.Crumbs) != 2 || len(panel.Hints) != 1 || len(panel.Entries) != 1 {
+		t.Fatalf("which-key panel decoded incorrectly: %+v", panel)
+	}
+	want := generated.WhichKeyPanelEntry{
+		Kind: 1, Key: "q", Codepoint: 'q', Label: "Queue ›", Section: "Conversation",
+		Count: "· 2 errors", CountTone: WhichKeyCountError, PlatformKey: "⌘.", Icon: "queue",
+	}
+	if panel.Entries[0] != want {
+		t.Fatalf("panel entry = %+v, want %+v", panel.Entries[0], want)
+	}
+	clear, err := DecodeCommand(packet[visible.Size:])
+	if err != nil || clear.Kind != CommandChrome || clear.Size != 6 || clear.Chrome.WhichPanel.Visible != 0 {
+		t.Fatalf("hidden command decoded as %+v, err=%v", clear, err)
+	}
+}
+
 func TestDecodeActMenuIsBoundedByItsLength(t *testing.T) {
 	body := []byte{1, 1, 2, 3, 4, 5, 6, 7, 8, 1, 1, 0, 4, 0, 5, 0, 17}
 	body = append(body, string16("Target")...)

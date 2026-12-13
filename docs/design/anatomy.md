@@ -159,29 +159,52 @@ Diagnostics shares these Chrome_Type drawer header and row measurements on macOS
 
 The drawer header holds the title and then the filters, each a pill with an icon, its words and its real key: the levels (`Info and up` `l`), the sources (`All sources` `s`) and the search (`Search` `/`, or the query in quotes once there is one). The BEAM names the filters, so every frontend reads them the same way. `Reset filters` `r` appears only while a filter differs from the preset's defaults. Following (or Latest while held) `G` and Close `q` sit at the trailing end as pills too. When the header is too narrow, each pill drops its words and keeps its icon and key at the same 24 pt height, with the words in its tooltip. The TUI writes the same filters as key and words, `l Info and up  s All sources  / Search`, with `r Reset filters` only after a change. The header has a subtle fill of its own instead of a rule under it.
 
-## Conversation queue
+## Conversation and composer
 
-A bounded list inside the conversation, after the transcript and before the composer (`Chrome_Chat_States`). Its outer horizontal inset matches the transcript and composer, and its header appears only when focused, empty, or when removed entries are present so an unfocused queue sits quietly above the composer. When shown, the header title (`"Queued"`) and summary share a line with the title first, followed by focus-only hints.
+The conversation pane, transcript, tool steps, approval card, question card, composer, and completion popup follow the Chrome_Chat boards (`Chrome_Chat`, `Chrome_Chat_States`, `Chrome_Chat_Complete`). On macOS, frame metrics and 10 pt card radii live in `ConversationMetrics` (`ChromeTokens.swift`) so shared drawer, tree, and picker tokens stay unchanged.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Container horizontal inset | `xl` | 16 pt from pane edges | 1 column inside the agent body margin |
-| Container corner | `Radius.lg` | 8 pt | none |
-| Container maximum height | frame | `min(260, spareHeight * 0.55)` | `min(budget - composer, max(budget / 2, 2))` |
-| Header inset | `lg` horizontal, `xs` vertical | 12 pt, 4 pt | 1 column, 0 rows |
-| Title to summary | `md` | 8 pt | 1 column |
-| Hint pill | `OutputDrawerMetrics.pillHeight`, `Radius.xl` | 24 pt tall pill (`OutputDrawerMetrics.pillSide` side inset), `body` label + bold monospaced key (`sm` gap), `xs` between pills | `xs` inside each hint, `xl` between hints |
-| Row card inset from container | `xs` | 4 pt | 0 columns |
-| Row corner | `Radius.sm` | 4 pt | square |
-| Row vertical padding | `md` | 8 pt | 0 rows |
-| Row leading and trailing padding | `lg` leading, `md` trailing | 12 pt, 8 pt | 1 column |
-| Ordinal to preview | `md` / `xs` | 8 pt | 1 column |
-| Preview text | `emphasis` monospaced | 13 pt on 19 pt line height (`xs` line spacing) | normal |
-| More lines and attachment chips | `body` | 12 pt; chips use `hairline` by `md` (2 by 8 pt) pill padding | normal (`+ attachments` / `N more lines` when selected) |
-| Row action hit target | frame, `Radius.md` | 28 by 28 pt rounded buttons (`xs` apart) with resting fill, hairline border, and hover feedback | hints in header |
-| Selection edge and fill | `TasksDrawerMetrics.selectionEdgeWidth` | 3 pt leading accent bar on a ~10% accent tint | accent `›` marker on `AccentWash` |
+| Outer horizontal inset | `ConversationMetrics.outerInset` (`xl`) | 16 pt, shared across pane label, transcript, queue, question card, and composer | 0 columns; full pane width |
+| Pane label text | `emphasis` | 13 pt (semibold `Minga` when focused, regular muted otherwise), 12 pt state mark | bold / normal in top label row |
+| Turn box corner | `ConversationMetrics.cardRadius` | 10 pt | 1-column coloured leading edge |
+| Turn box inner padding | `ConversationMetrics.turnPaddingH` / `turnPaddingTop` / `turnPaddingBottom` | 14 pt horizontal (past the 3 pt leading edge bar), 9 pt top, 11 pt bottom | 1 column after edge bar |
+| Speaker label | `emphasis` semibold | 13 pt (`You` / `Minga`), 5 pt gap above body | bold speaker label |
+| Conversation prose | `title` | 14 pt on a 21 pt line height (`ConversationMetrics.proseLineSpacing`), full inner width | normal text |
+| Inline code in prose | `emphasis` monospaced | 13 pt monospaced on dark code surface (`agentCodeBg`) | styled code span |
+| Thinking header | `emphasis` medium | 13 pt, at least 24 pt tall, 12 pt mark column, 10 pt mark gap, tinted in `minga` while live | normal / bold in `minga` while live |
+| Thinking body | `emphasis` | 13 pt on a 20 pt line height, 2 pt left rule inset 5 pt with 16 pt inner leading padding | muted text |
+| Tool step row | `emphasis` | 13 pt sentence, at least 26 pt tall, 12 pt mark column, 10 pt mark gap, 12 pt duration | 1 row per step |
+| Expanded tool output | `body` monospaced, `Radius.md` | 12 pt monospaced on an 18 pt line height in a rounded dark inset card (6 pt corners, 8 pt vertical by 10 pt horizontal padding, 22 pt leading margin) | indented output lines |
+| Approval card | `ConversationMetrics.cardRadius` | 10 pt corners, 12 pt padding, subtle `needs-you` fill tint (10%), 14 pt headline, 12 pt access lines | rounded border in `needs-you` |
+| Approval diff preview | `body` monospaced, `Radius.md` | 12 pt monospaced on a 22 pt line height, 6 pt corners, 10 pt horizontal row padding | shaded diff rows |
+| Approval pill buttons | `ConversationMetrics.pillHeight` | 28 pt tall capsules, 12 pt text, 11 pt horizontal padding, 7 pt internal gap, leading icon, trailing monospaced key, 12 pt below preview | `[key] label` chips |
+| Question card | `ConversationMetrics.cardRadius` | 16 pt outer inset, 10 pt corners, 13 pt header, 14 pt prompt, 13 pt semibold option labels, 12 pt step strip, descriptions, and footer hints | bordered panel above composer |
+| Agent help sheet | `ConversationMetrics.cardRadius` | 14 pt title, 13 pt semibold group headings and descriptions, 12 pt monospaced keys, 10 pt corners | help buffer |
+| Composer capsule | `ConversationMetrics.composerRadius` (`Radius.xl`), `composerTextPaddingV` / `composerTextPaddingH` | 16 pt outer horizontal inset (8 pt top, 12 pt bottom), 12 pt corners, 14 pt placeholder and draft text with 14 pt writing-zone padding all around, 1 pt divider, tinted footer toolbar (8 pt vertical by 12 pt horizontal padding), 6 pt hint gap with 11 pt key hints | bordered prompt above modeline |
+| Composer controls | `ConversationMetrics.composerControlHeight` / `sendButtonSize` | 24 pt borderless attachments and overflow buttons (hover-tinted; subtle capsule when attachments > 0), 24 pt borderless model pill (12 pt text, 10 pt horizontal padding), 6 pt left control gaps, 26 pt circular Send/Continue/Stop buttons (12 pt Send/Continue icon, 10 pt Stop icon, 6 pt gap; disabled Send hidden while Minga works with an empty draft) | inline model label and hints |
+| Model hover card | `ConversationMetrics.cardRadius` | 340 pt min width, 10 pt corners, 13 pt detail rows (Provider, Model, Thinking, Context), 12 pt footer with `SPC a S m` and `SPC a S t` | echo / inspect |
+| Completion popup | `ConversationMetrics.cardRadius` | 10 pt corners, 28 pt row height, 10 pt column gaps, 13 pt candidate names, 12 pt descriptions and tags | floating candidate list |
 
-The title uses `body` semibold on macOS and `emphasis` bold in the TUI, with the summary in the secondary colour. The ordinal is muted, and the removal note uses `small` on macOS and `body` in the TUI in the secondary text colour. The selected row keeps its text, chips, and action icons in normal readable colours in both light and dark themes rather than inverting to a solid foreground fill. The empty queue uses the [empty state](#empty-state) anatomy.
+## Conversation queue
+
+A bounded outbox list inside the conversation, after the transcript and before the composer (`Chrome_Chat_States`). Its outer horizontal inset matches the transcript and composer (`Spacing.xl` on macOS) without a heavy outer wrapper box. While unfocused with pending entries and no removals, macOS collapses the queue into a single dashed capsule outbox strip (with a stepped peek edge underneath when more than one draft waits) that expands into focus when clicked. When focused, empty, or holding removed entries, a lightweight header (`"Queued"` and summary on the left, quiet clickable hints on the right) sits above rounded `Radius.xl` dashed draft cards.
+
+| Part | Token | macOS | TUI |
+|---|---|---|---|
+| Horizontal inset from pane | `xl` | 16 pt from pane edges | 1 column inside the agent body margin |
+| Collapsed outbox strip | `Capsule`, `lg` + `hairline` H, `sm` V | `editorBg` fill, 1 pt dashed border (`[4, 3]`), 14 by 6 pt padding, `clock` icon, single-line preview, `+N queued` pill, and 24 pt controls | compact rows |
+| Collapsed peek edge | `xl` + `hairline` inset, `md` + `sm` corner | 5 pt tall bottom-rounded strip below the capsule when `count > 1` | none |
+| Expanded card spacing and shape | `sm` gap, `Radius.xl` | 6 pt between cards, 12 pt rounded cards (`lg` + `hairline` H by `md` V padding) | 1 row per item |
+| Container maximum height | frame | `min(260, spareHeight * 0.55)` | `min(budget - composer, max(budget / 2, 2))` |
+| Header title and summary | `small` | `clock` icon, semibold title (`md` gap to summary), both in muted ink | `emphasis` bold title, `body` muted summary |
+| Header hints | `xs` inside, `md` between | inline clickable `small` hints (accent key + muted label), wrapping via `TasksActionFlow` | `xs` inside each hint, `xl` between hints |
+| Preview text | `emphasis` | 13 pt (`xs` line spacing), with monospaced `agentCodeBg` inset for multi-line/indented code | normal |
+| More lines and attachment chips | `body` / `small` | 12 pt `+N more lines` in accent; `small` capsule attachment chips (`hairline` by `md` padding) | normal (`+ attachments` / `N more lines` when selected) |
+| Row action controls | frame | 24 pt `Send` pill on selected row (`24x24` `↑` circle otherwise), plus borderless `24x24` `✎` and `×` (`xs` apart) | hints in header |
+| Selection treatment | `accent` | 1 pt solid `accent` border on a ~10% `accent` tint (`1 pt` dashed border otherwise) | accent `›` marker on `AccentWash` |
+
+The ordinal is muted, and the removal note uses `small` on macOS and `body` in the TUI in the secondary text colour. Selected cards keep their text, chips, and action icons in normal readable colours in both light and dark themes rather than inverting to a solid foreground fill. The empty queue uses the [empty state](#empty-state) anatomy inside a `Radius.xl` dashed card.
 
 Keep the composer visible at the narrowest size. Fit what remains inside the queue's block and scroll its rows there. Do not grow the block with the number of messages. A hint with no selected row cannot act.
 
@@ -236,21 +259,22 @@ Labels use `body`; menu keys and direct keys use semibold, small monospaced text
 
 ## Which-key panel
 
-One panel anchored above the modeline.
+One full-width edge-to-edge docked tray anchored flush above the modeline.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Corner | `Radius.lg` | 8 pt | rounded border |
-| Margin from the window edges | `md` | 8 pt | 0 columns, full width |
-| Inset | `lg` horizontal, `md` vertical | 12 pt, 8 pt | 1 column, 0 rows |
-| Breadcrumb | row pitch | 24 pt header row | in the top border |
-| Column gap | `panel` | 24 pt | 3 columns |
-| Group name to first entry | `xs` | 4 pt | 0 rows |
-| Entry pitch | row pitch | 24 pt | 1 row |
-| Key to label | `md` | 8 pt, in a fixed key column | 1 column, in a fixed key column |
-| Label to ⌘ equivalent or count | `md` | 8 pt | 1 column |
+| Corner | `Radius.lg` top, square bottom | 8 pt top corners, 0 pt bottom corners | rounded border |
+| Margin from the window edges | `0` horizontal and above modeline | 0 pt sides, 0 pt above modeline (flush) | 0 columns, full width |
+| Inset | `xl` horizontal, `lg` top, `xl` bottom | 16 pt internal horizontal (matching `StatusBarView.sideInset`), 12 pt top, 16 pt bottom | `lg` (1 column), 0 rows |
+| Header band | frame metric | 40 pt tinted header band (surface bar on dark, translucent editor background on light, 1 pt bottom divider) with 24 pt capsule breadcrumb and action pills | in the top border (`⌫ back`, `esc close` in the bottom border) |
+| Column gap | `panel` | 24 pt with centered 1 pt vertical column divider | 3 columns |
+| Group name to first entry | `sm` | 6 pt | 0 rows |
+| Entry pitch | frame metric | 26 pt minimum full-row soft pill height (`Radius.lg` 8 pt corners, 10 pt horizontal padding) with 6 pt (`sm`) spacing between row pills (32 pt pitch) | 1 row |
+| Entry key | `small` monospaced | Trailing bold monospaced key in `focus` on the right edge of the row pill (no nested keycap box) | plain key in `focus` |
+| Icon to label | `md` | 12 pt (`body` regular centered in 18 pt box) icon to label, 8 pt gap (omit icon slot when a panel has no icons) | 1 column, in a fixed key column |
+| Label to ⌘ equivalent, count, or key | `md` minimum | 8 pt minimum, right-aligned inside the row pill | 1 column |
 
-Keys use `Typography.monospacedSmall` in the accent colour. Leaves use `body`; groups use `body` in the group role with a trailing `›`. Group names and counts use `caption` in the secondary colour. On macOS, ⌘ equivalents use bold monospaced `body` in the panel foreground so the symbols stay legible on 1× displays. Each column is as wide as its longest entry, and the panel is as tall as its longest group plus the breadcrumb. The panel's own keys (`⌫ back`, `esc close`) sit at the trailing end of the breadcrumb row on macOS and in the bottom border in the TUI. A group taller than the window allows continues in a further column, filled top to bottom; in the TUI, columns that do not fit side by side wrap onto a second band under their own group names, and labels truncate with `…` only when even that does not fit.
+On macOS, every entry row is a single full-row soft pill button (`26 pt` tall, `Radius.lg` 8 pt corners, `10 pt` inner horizontal padding, subtle resting fill and 1 pt hairline border, `focus`-tinted hover fill). Semantic icons on macOS are 12 pt SF Symbols (`body` regular centered in an 18 pt wide slot) authored by the BEAM, tinted in the `needs_you`, `group`, or `text_muted` role. Leaves use `emphasis` (13 pt) on macOS (`body` in the TUI); groups keep their name in primary foreground with a `9 pt` semibold `chevron.right` SF Symbol tinted in the `group` role on macOS (`group` colour role and `›` on the TUI). Group names use `small` (11 pt) semibold uppercase tracked (`0.6`) in the secondary colour; live counts use `body` (12 pt) on macOS (`caption` in the TUI) with a 6 pt haloed `needs_you` status dot beside needs-you counts (without a duplicate `·`); `⌘` shortcut badges use `small` (11 pt) plain muted monospaced text inside the row pill; and entry keys use `small` (11 pt) semibold monospaced in `focus` right-aligned at the trailing edge of the row pill (`small` leading key in the TUI). On macOS, columns divide the full-width tray into a balanced 3-to-4-column grid with subtle 1 pt vertical dividers centered in the 24 pt column gaps, distributing smaller submenus evenly across columns. The panel's own keys (`⌫ back`, `esc close`) and breadcrumb chips sit as 24 pt capsule pills in the 40 pt header band on macOS and in the borders in the TUI. In the TUI, each column is as wide as its longest entry, and columns that do not fit side by side wrap onto a second band under their own group names, truncating labels with `…` only when even that does not fit.
 
 ## Modeline segments
 

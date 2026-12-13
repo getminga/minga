@@ -1204,8 +1204,8 @@ public enum Wire {
     }
 
     /// One which-key row from gui_which_key (docs/GUI_PROTOCOL.md). `key` is the formatted key and
-    /// `codepoint` with `modifiers` the raw key a click presses; `count` and `platformKey` are final
-    /// display text, empty when there is none. `countTone` names the count's colour role.
+    /// `codepoint` with `modifiers` the raw key a click presses; `count`, `platformKey`, and `icon`
+    /// are final display or semantic values, empty when there is none. `countTone` names the count's colour role.
     public struct WhichKeyEntry: Sendable, Equatable {
         public let kind: UInt8  // 0 = command, 1 = group
         public let key: String
@@ -1216,11 +1216,13 @@ public enum Wire {
         public let count: String
         public let countTone: WhichKeyCountTone
         public let platformKey: String
+        public let icon: String
 
         public var isGroup: Bool { kind == 1 }
 
         public init(kind: UInt8, key: String, codepoint: UInt32 = 0, modifiers: UInt8 = 0, label: String,
-                    section: String = "", count: String = "", countTone: WhichKeyCountTone = .muted, platformKey: String = "") {
+                    section: String = "", count: String = "", countTone: WhichKeyCountTone = .muted,
+                    platformKey: String = "", icon: String = "") {
             self.kind = kind
             self.key = key
             self.codepoint = codepoint
@@ -1230,6 +1232,7 @@ public enum Wire {
             self.count = count
             self.countTone = countTone
             self.platformKey = platformKey
+            self.icon = icon
         }
     }
 

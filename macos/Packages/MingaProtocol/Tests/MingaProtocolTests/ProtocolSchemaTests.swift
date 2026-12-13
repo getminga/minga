@@ -177,7 +177,7 @@ struct ProtocolSchemaSwiftTests {
             ("gui_window_rows_delta", OP_GUI_WINDOW_ROWS_DELTA),
             ("gui_surface_layout", OP_GUI_SURFACE_LAYOUT)
         ])
-        try expectOpcodes(schema, "gui_semantic", [("gui_request", OP_GUI_REQUEST), ("gui_output_drawer", OP_GUI_OUTPUT_DRAWER)])
+        try expectOpcodes(schema, "gui_semantic", [("gui_request", OP_GUI_REQUEST), ("gui_output_drawer", OP_GUI_OUTPUT_DRAWER), ("gui_which_key_panel", OP_GUI_WHICH_KEY_PANEL)])
     }
 
     @Test("GUI action sub-opcode constants match schema")

@@ -141,6 +141,7 @@ test "generated opcode constants match schema" {
     try std.testing.expectEqual(@as(u8, 0xB5), opcodes.OP_GUI_QUICKFIX_DRAWER);
     try std.testing.expectEqual(@as(u8, 0xB6), opcodes.OP_GUI_TASK_REVIEW);
     try std.testing.expectEqual(@as(u8, 0xB7), opcodes.OP_GUI_DROP_RESULT);
+    try std.testing.expectEqual(@as(u8, 0xB8), opcodes.OP_GUI_WHICH_KEY_PANEL);
     try std.testing.expectEqual(@as(u8, 0x07), opcodes.GUI_ACTION_TOGGLE_PANEL);
     try std.testing.expectEqual(@as(u8, 0x0C), opcodes.GUI_ACTION_OPEN_FILE);
     try std.testing.expectEqual(@as(u8, 0x0F), opcodes.GUI_ACTION_FILE_TREE_COLLAPSE_ALL);
@@ -366,6 +367,7 @@ test "protocol re-exports generated opcode constants" {
     try std.testing.expectEqual(opcodes.OP_GUI_QUICKFIX_DRAWER, protocol.OP_GUI_QUICKFIX_DRAWER);
     try std.testing.expectEqual(opcodes.OP_GUI_TASK_REVIEW, protocol.OP_GUI_TASK_REVIEW);
     try std.testing.expectEqual(opcodes.OP_GUI_DROP_RESULT, protocol.OP_GUI_DROP_RESULT);
+    try std.testing.expectEqual(opcodes.OP_GUI_WHICH_KEY_PANEL, protocol.OP_GUI_WHICH_KEY_PANEL);
     try std.testing.expectEqual(opcodes.GUI_ACTION_TOGGLE_PANEL, protocol.GUI_ACTION_TOGGLE_PANEL);
     try std.testing.expectEqual(opcodes.GUI_ACTION_OPEN_FILE, protocol.GUI_ACTION_OPEN_FILE);
     try std.testing.expectEqual(opcodes.GUI_ACTION_FILE_TREE_COLLAPSE_ALL, protocol.GUI_ACTION_FILE_TREE_COLLAPSE_ALL);
@@ -592,6 +594,7 @@ test "protocol exposes generated opcode declarations" {
         if (!@hasDecl(protocol, "OP_GUI_QUICKFIX_DRAWER")) @compileError("missing OP_GUI_QUICKFIX_DRAWER");
         if (!@hasDecl(protocol, "OP_GUI_TASK_REVIEW")) @compileError("missing OP_GUI_TASK_REVIEW");
         if (!@hasDecl(protocol, "OP_GUI_DROP_RESULT")) @compileError("missing OP_GUI_DROP_RESULT");
+        if (!@hasDecl(protocol, "OP_GUI_WHICH_KEY_PANEL")) @compileError("missing OP_GUI_WHICH_KEY_PANEL");
         if (!@hasDecl(protocol, "GUI_ACTION_TOGGLE_PANEL")) @compileError("missing GUI_ACTION_TOGGLE_PANEL");
         if (!@hasDecl(protocol, "GUI_ACTION_OPEN_FILE")) @compileError("missing GUI_ACTION_OPEN_FILE");
         if (!@hasDecl(protocol, "GUI_ACTION_FILE_TREE_COLLAPSE_ALL")) @compileError("missing GUI_ACTION_FILE_TREE_COLLAPSE_ALL");
