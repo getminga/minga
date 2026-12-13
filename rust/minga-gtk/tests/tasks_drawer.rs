@@ -1048,6 +1048,72 @@ fn child() {
         }))
     );
 
+    // ── 8b. VIEW_LIST stop-confirmation prompt (`pending: {:stop, ...}`) ──────────
+    let mut stop_prompt_drawer = v41_populated_drawer(true);
+    stop_prompt_drawer.prompt =
+        "Stop \u{201c}Show the plan limit\u{201d}? y stop \u{b7} n keep it running"
+            .as_bytes()
+            .to_vec();
+    stop_prompt_drawer.key_offer = 105;
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        vec![
+            theme_command_for(&frappe.roles),
+            Command::GuiTasksDrawer(stop_prompt_drawer.clone()),
+        ],
+    );
+    drawer.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    settle(&window);
+    assert!(
+        drawer.request_visible(105),
+        "VIEW_LIST stop prompt must report request_visible(key_offer) == true"
+    );
+    assert!(
+        !drawer.request_visible(81),
+        "stale row approval offer must not claim target_visible during stop confirmation"
+    );
+    sink.action(GuiAction::TasksDrawerAction {
+        offer: 105,
+        target_visible: drawer.request_visible(105),
+        input: TasksDrawerInput::Key {
+            codepoint: 'y',
+            modifiers: 0,
+        },
+    });
+    assert_eq!(
+        sent.borrow().last(),
+        Some(&Outbound::GuiAction(GuiAction::TasksDrawerAction {
+            offer: 105,
+            target_visible: true,
+            input: TasksDrawerInput::Key {
+                codepoint: 'y',
+                modifiers: 0,
+            },
+        }))
+    );
+
+    stop_prompt_drawer.focused = 0;
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        vec![
+            theme_command_for(&frappe.roles),
+            Command::GuiTasksDrawer(stop_prompt_drawer),
+        ],
+    );
+    drawer.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    assert!(
+        !drawer.request_visible(105),
+        "unfocused VIEW_LIST stop prompt must not claim keyboard offer visibility"
+    );
+
     // ── 9. Height share clamping, 40% split, and minimum 96 px ───────────────────────
     drawer.set_available_height(800);
     assert!((drawer.height_share() - DEFAULT_SHARE).abs() < f64::EPSILON);
