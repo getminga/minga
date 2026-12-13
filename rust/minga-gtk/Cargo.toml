@@ -41,5 +41,9 @@ harness = false
 name = "agent_conversation"
 harness = false
 
+[[test]]
+name = "agent_wave4c"
+harness = false
+
 [lints]
 workspace = true

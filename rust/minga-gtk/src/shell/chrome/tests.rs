@@ -9,10 +9,12 @@ use minga_reference::state::StoreMode;
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow,
-    GuiSurfaceLayout, GutterEntry, Rect, SurfacePlacement,
+    GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident,
+    GuiGutterWindow, GuiSubagentPeek, GuiSurfaceLayout, GutterEntry, Rect, SubagentPeekPane,
+    SurfacePlacement,
 };
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
+use minga_wire::hand::gui_agent_help::{GuiAgentHelp, HelpBinding, HelpGroup};
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
 use minga_wire::hand::gui_status_bar::{
@@ -616,4 +618,110 @@ fn surface_layout_is_retained_across_deltas_and_cleared_on_keyframe() {
     .unwrap();
     assert_eq!(chrome.surface_layout(), None);
     assert_eq!(chrome.surface_rect(4), None);
+}
+
+#[test]
+fn agent_queue_help_and_subagent_peek_retain_across_deltas_and_clear_on_hide_or_keyframe() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let queue = GuiAgentQueue {
+        visible: 1,
+        focused: 1,
+        workspace_id: 1,
+        record_id: b"rec-1".to_vec(),
+        title: b"Queued".to_vec(),
+        ..GuiAgentQueue::default()
+    };
+    let help = GuiAgentHelp::Visible(vec![HelpGroup {
+        title: b"Agent".to_vec(),
+        bindings: vec![HelpBinding {
+            key: b"q".to_vec(),
+            description: b"Close help".to_vec(),
+        }],
+    }]);
+    let peek = GuiSubagentPeek {
+        parent_window_id: 2,
+        steps: Vec::new(),
+        panes: vec![SubagentPeekPane {
+            window_id: 3,
+            token: b"sub-1".to_vec(),
+            title: b"Auditor".to_vec(),
+            ..SubagentPeekPane::default()
+        }],
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiAgentQueue(queue.clone()),
+                Command::GuiAgentHelp(help.clone()),
+                Command::GuiSubagentPeek(peek.clone()),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.agent_queue(), Some(&queue));
+    assert_eq!(chrome.agent_help(), Some(&help));
+    assert_eq!(chrome.subagent_peek(), Some(&peek));
+    assert!(chrome.is_open(SurfaceKind::AgentQueue));
+    assert!(chrome.is_open(SurfaceKind::AgentHelp));
+    assert!(chrome.is_open(SurfaceKind::SubagentPeek));
+
+    // Delta retains all three.
+    publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
+    assert_eq!(chrome.agent_queue(), Some(&queue));
+    assert_eq!(chrome.agent_help(), Some(&help));
+    assert_eq!(chrome.subagent_peek(), Some(&peek));
+
+    // Hidden / empty clears them.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            3,
+            vec![
+                Command::GuiAgentQueue(GuiAgentQueue {
+                    visible: 0,
+                    ..GuiAgentQueue::default()
+                }),
+                Command::GuiAgentHelp(GuiAgentHelp::Hidden),
+                Command::GuiSubagentPeek(GuiSubagentPeek::default()),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.agent_queue(), None);
+    assert_eq!(chrome.agent_help(), None);
+    assert_eq!(chrome.subagent_peek(), None);
+    assert!(!chrome.is_open(SurfaceKind::AgentQueue));
+    assert!(!chrome.is_open(SurfaceKind::AgentHelp));
+    assert!(!chrome.is_open(SurfaceKind::SubagentPeek));
+
+    // Keyframe resets retained payloads.
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            4,
+            vec![
+                resident_window(1),
+                Command::GuiAgentQueue(queue.clone()),
+                Command::GuiAgentHelp(help.clone()),
+                Command::GuiSubagentPeek(peek.clone()),
+            ],
+        ),
+    )
+    .unwrap();
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(5, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert_eq!(chrome.agent_queue(), None);
+    assert_eq!(chrome.agent_help(), None);
+    assert_eq!(chrome.subagent_peek(), None);
 }

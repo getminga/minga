@@ -11,11 +11,13 @@ use minga_model::{Committed, Frame};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSurfaceLayout, GutterEntry, Rect,
+    GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSubagentPeek,
+    GuiSurfaceLayout, GutterEntry, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
+use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
@@ -70,6 +72,9 @@ pub struct Chrome {
     which_key: Option<Rc<WhichKeyPanel>>,
     minibuffer: Option<Rc<MinibufferPanel>>,
     surface_layout: Option<Rc<GuiSurfaceLayout>>,
+    agent_queue: Option<Rc<GuiAgentQueue>>,
+    agent_help: Option<Rc<GuiAgentHelp>>,
+    subagent_peek: Option<Rc<GuiSubagentPeek>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -146,6 +151,18 @@ impl Chrome {
 
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
         self.surface_layout.as_deref()
+    }
+
+    pub fn agent_queue(&self) -> Option<&GuiAgentQueue> {
+        self.agent_queue.as_deref()
+    }
+
+    pub fn agent_help(&self) -> Option<&GuiAgentHelp> {
+        self.agent_help.as_deref()
+    }
+
+    pub fn subagent_peek(&self) -> Option<&GuiSubagentPeek> {
+        self.subagent_peek.as_deref()
     }
 
     /// Returns the last placement rect for `surface_id` in the published `gui_surface_layout`.
@@ -250,6 +267,26 @@ impl Chrome {
                 },
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Rc::new(layout.clone()));
+                }
+                Command::GuiAgentQueue(queue) => {
+                    let open = queue.visible != 0;
+                    chrome.open.insert(SurfaceKind::AgentQueue, open);
+                    chrome.agent_queue = open.then(|| Rc::new(queue.clone()));
+                }
+                Command::GuiAgentHelp(help) => match help {
+                    GuiAgentHelp::Hidden => {
+                        chrome.open.insert(SurfaceKind::AgentHelp, false);
+                        chrome.agent_help = None;
+                    }
+                    GuiAgentHelp::Visible(_) => {
+                        chrome.open.insert(SurfaceKind::AgentHelp, true);
+                        chrome.agent_help = Some(Rc::new(help.clone()));
+                    }
+                },
+                Command::GuiSubagentPeek(peek) => {
+                    let open = !peek.panes.is_empty() || !peek.steps.is_empty();
+                    chrome.open.insert(SurfaceKind::SubagentPeek, open);
+                    chrome.subagent_peek = open.then(|| Rc::new(peek.clone()));
                 }
                 other => {
                     if let Some((kind, open)) = SurfaceKind::of(other) {

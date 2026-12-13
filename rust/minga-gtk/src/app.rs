@@ -128,6 +128,7 @@ struct Shell {
     sink: IntentSink,
     editor: Rc<EditorSurface>,
     agent_chat: Option<agent::AgentSurface>,
+    agent_peek: Option<agent::AgentSurface>,
     surfaces: Vec<Box<dyn Surface>>,
     stylesheet: Option<Stylesheet>,
     default_roles: RoleColors,
@@ -186,6 +187,7 @@ impl Shell {
             surfaces.push(Box::new(drawers::Drawer::new(kind, sink.clone())));
         }
         let mut agent_chat = None;
+        let mut agent_peek = None;
         for kind in agent::KINDS {
             let surface = agent::AgentSurface::new(kind, sink.clone());
             if kind == minga_gtk::surface::SurfaceKind::AgentChat {
@@ -194,6 +196,12 @@ impl Shell {
                     EditorTheme::from_roles(&default_roles),
                 );
                 agent_chat = Some(surface.clone());
+            } else if kind == minga_gtk::surface::SurfaceKind::SubagentPeek {
+                surface.set_theme(
+                    default_roles.clone(),
+                    EditorTheme::from_roles(&default_roles),
+                );
+                agent_peek = Some(surface.clone());
             }
             surfaces.push(Box::new(surface));
         }
@@ -217,6 +225,7 @@ impl Shell {
             sink,
             editor,
             agent_chat,
+            agent_peek,
             surfaces,
             stylesheet,
             default_roles,
@@ -263,6 +272,9 @@ impl Shell {
     fn grid_changed(self: &Rc<Self>, grid: GridSize) {
         if let Some(chat) = &self.agent_chat {
             chat.set_pane_metrics(self.editor.cell_metrics(), Some(grid));
+        }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_pane_metrics(self.editor.cell_metrics(), Some(grid));
         }
         if self.connection.borrow().is_some() {
             self.send(&Outbound::Resize(Resize {
@@ -463,6 +475,9 @@ impl Shell {
             chat.set_font(font_spec);
             chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        }
     }
 
     /// Presents the published model to every surface.
@@ -471,6 +486,9 @@ impl Shell {
         self.apply_font();
         if let Some(chat) = &self.agent_chat {
             chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         }
         {
             let model = self.model.borrow();
@@ -529,7 +547,10 @@ impl Shell {
         let editor_theme = EditorTheme::from_gui_theme(&roles, &slots);
         self.editor.set_theme(editor_theme.clone());
         if let Some(chat) = &self.agent_chat {
-            chat.set_theme(roles, editor_theme);
+            chat.set_theme(roles.clone(), editor_theme.clone());
+        }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_theme(roles, editor_theme);
         }
         *self.theme.borrow_mut() = Some(theme.clone());
     }
@@ -737,6 +758,14 @@ impl Shell {
     }
 
     fn composer_focused(&self) -> bool {
+        let peek_focused = self
+            .agent_peek
+            .as_ref()
+            .and_then(|s| s.as_subagent_peek())
+            .is_some_and(|p| p.is_focused());
+        if peek_focused {
+            return false;
+        }
         let chrome = self.chrome.borrow();
         let focus_is_agent = chrome.focus().is_some_and(|f| f.surface == 2);
         let model = self.model.borrow();
@@ -820,6 +849,14 @@ impl Shell {
 
     /// Sends input method text as `Ime` routed it, honoring the 300 ms question-card guard on `Commit::Keys`.
     fn commit(&self, routed: Commit) {
+        if let Commit::Ordered(ref text) = routed
+            && let Some(peek) = self.agent_peek.as_ref().and_then(|s| s.as_subagent_peek())
+            && peek.is_focused()
+            && peek.is_editing()
+            && peek.insert_text(text)
+        {
+            return;
+        }
         let composer_focused = self.composer_focused();
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();

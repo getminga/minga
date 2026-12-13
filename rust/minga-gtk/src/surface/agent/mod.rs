@@ -1,8 +1,12 @@
-//! The agent surfaces: the conversation and its transcript (`SurfaceKind::AgentChat`), plus
-//! placeholders for the queue, help, subagent peek and task review until Waves 4A-2/4A-3/4C.
+//! The agent surfaces: the conversation, transcript, and outbox queue (`SurfaceKind::AgentChat` /
+//! `AgentQueue`), Agent Help (`SurfaceKind::AgentHelp`), Subagent Peek (`SurfaceKind::SubagentPeek`),
+//! and placeholder for Task Review until Wave 4C-4.
 
+pub mod help;
 pub mod markdown;
 pub mod pane_label;
+pub mod queue;
+pub mod subagent_peek;
 pub mod tool_card;
 pub mod transcript;
 
@@ -29,17 +33,19 @@ use crate::surface::editor::fit as fit_editor_grid;
 use crate::surface::fallback::Placeholder;
 use crate::surface::{IntentSink, Presented, Surface, SurfaceKind};
 
+use help::AgentHelpSurface;
 use pane_label::{LifecycleBanner, PaneLabel};
+use queue::AgentQueueView;
+use subagent_peek::SubagentPeekSurface;
 pub use transcript::ApprovalCardHook;
 use transcript::TranscriptView;
 
 /// Surface registry ID for `agent_chat_content` (`MingaEditor.Layout.SurfaceRegistry`).
 pub const SURFACE_ID_AGENT_CHAT_CONTENT: u16 = 4;
 
-/// The surfaces this module owns.
-pub const KINDS: [SurfaceKind; 5] = [
+/// The top-level overlay surfaces this module owns (`AgentQueue` mounts inside `AgentChatSurface::queue_slot()`).
+pub const KINDS: [SurfaceKind; 4] = [
     SurfaceKind::AgentChat,
-    SurfaceKind::AgentQueue,
     SurfaceKind::AgentHelp,
     SurfaceKind::SubagentPeek,
     SurfaceKind::TaskReview,
@@ -283,6 +289,7 @@ pub struct AgentChatSurface {
     lifecycle: LifecycleBanner,
     transcript: Rc<TranscriptView>,
     queue_slot: gtk::Box,
+    queue: AgentQueueView,
     question_slot: gtk::Box,
     question: AgentQuestionCard,
     composer_slot: gtk::Box,
@@ -318,6 +325,8 @@ impl AgentChatSurface {
             .orientation(gtk::Orientation::Vertical)
             .visible(false)
             .build();
+        let queue = AgentQueueView::new(sink.clone());
+        queue_slot.append(&queue.widget());
         let question_slot = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .vexpand(false)
@@ -376,6 +385,7 @@ impl AgentChatSurface {
             lifecycle,
             transcript,
             queue_slot,
+            queue,
             question_slot,
             question,
             composer_slot,
@@ -396,6 +406,10 @@ impl AgentChatSurface {
 
     pub fn queue_slot(&self) -> &gtk::Box {
         &self.queue_slot
+    }
+
+    pub fn queue(&self) -> &AgentQueueView {
+        &self.queue
     }
 
     pub fn question_slot(&self) -> &gtk::Box {
@@ -447,6 +461,7 @@ impl AgentChatSurface {
     }
 
     pub fn set_theme(&self, roles: RoleColors, editor_theme: EditorTheme) {
+        self.queue.set_theme(&roles);
         self.question.set_theme(&roles);
         self.completion
             .set_colors((roles.get(ColorRole::Focus), roles.get(ColorRole::TextMuted)));
@@ -499,11 +514,25 @@ impl AgentChatSurface {
                     .map(crate::editor::theme::rgb24)
                     .unwrap_or_else(|| fallback.get(role))
             });
+            self.queue.set_theme(&roles);
             self.question.set_theme(&roles);
         }
         let conv = model.committed.conversation();
+        self.transcript.set_peek_steps(model.chrome.subagent_peek());
         let placement = model.chrome.surface_rect(SURFACE_ID_AGENT_CHAT_CONTENT);
         self.present_conversation(conv.chat(), conv.transcript(), placement);
+
+        let show_queue = conv.chat().visible && conv.chat().lifecycle.is_none();
+        if show_queue
+            && let Some(queue) = model.chrome.agent_queue()
+            && queue.visible != 0
+        {
+            self.queue.present(queue);
+            self.queue_slot.set_visible(true);
+        } else {
+            self.queue.clear();
+            self.queue_slot.set_visible(false);
+        }
 
         let composer_visible = is_composer_visible(conv.chat());
         self.composer_slot.set_visible(composer_visible);
@@ -516,10 +545,15 @@ impl AgentChatSurface {
         }
 
         let question_focused = conv.chat().question.as_ref().is_some_and(|q| q.focused);
+        let peek_focused = model
+            .chrome
+            .subagent_peek()
+            .is_some_and(|p| p.panes.first().is_some_and(|pane| pane.flags & 0x01 != 0));
         if conv.chat().visible
             && conv.chat().input_focused
             && composer_visible
             && !question_focused
+            && !peek_focused
             && model.chrome.focus().is_some_and(|f| f.surface == 2)
         {
             let view = self.composer.editor_view();
@@ -550,6 +584,9 @@ impl AgentChatSurface {
                 self.lifecycle.update(None);
                 self.transcript.clear();
             }
+            self.transcript.set_peek_steps(None);
+            self.queue.clear();
+            self.queue_slot.set_visible(false);
             self.question.set_question(None, None);
             self.question_slot.set_visible(false);
             return;
@@ -579,6 +616,8 @@ impl AgentChatSurface {
 #[derive(Clone)]
 enum Inner {
     Chat(Rc<AgentChatSurface>),
+    Help(Rc<AgentHelpSurface>),
+    SubagentPeek(Rc<SubagentPeekSurface>),
     Placeholder(Rc<Placeholder>),
 }
 
@@ -594,6 +633,10 @@ impl AgentSurface {
         debug_assert!(KINDS.contains(&kind));
         let inner = match kind {
             SurfaceKind::AgentChat => Inner::Chat(Rc::new(AgentChatSurface::new(sink))),
+            SurfaceKind::AgentHelp => Inner::Help(Rc::new(AgentHelpSurface::new(sink))),
+            SurfaceKind::SubagentPeek => {
+                Inner::SubagentPeek(Rc::new(SubagentPeekSurface::new(sink)))
+            }
             _ => Inner::Placeholder(Rc::new(Placeholder::new(kind))),
         };
         AgentSurface { inner }
@@ -602,13 +645,29 @@ impl AgentSurface {
     pub fn as_chat(&self) -> Option<&Rc<AgentChatSurface>> {
         match &self.inner {
             Inner::Chat(chat) => Some(chat),
-            Inner::Placeholder(_) => None,
+            _ => None,
+        }
+    }
+
+    pub fn as_help(&self) -> Option<&Rc<AgentHelpSurface>> {
+        match &self.inner {
+            Inner::Help(help) => Some(help),
+            _ => None,
+        }
+    }
+
+    pub fn as_subagent_peek(&self) -> Option<&Rc<SubagentPeekSurface>> {
+        match &self.inner {
+            Inner::SubagentPeek(peek) => Some(peek),
+            _ => None,
         }
     }
 
     pub fn set_pane_metrics(&self, metrics: CellMetrics, grid: Option<GridSize>) {
-        if let Inner::Chat(chat) = &self.inner {
-            chat.set_pane_metrics(metrics, grid);
+        match &self.inner {
+            Inner::Chat(chat) => chat.set_pane_metrics(metrics, grid),
+            Inner::SubagentPeek(peek) => peek.set_pane_metrics(metrics, grid),
+            _ => {}
         }
     }
 
@@ -619,8 +678,10 @@ impl AgentSurface {
     }
 
     pub fn set_theme(&self, roles: RoleColors, editor_theme: EditorTheme) {
-        if let Inner::Chat(chat) = &self.inner {
-            chat.set_theme(roles, editor_theme);
+        match &self.inner {
+            Inner::Chat(chat) => chat.set_theme(roles, editor_theme),
+            Inner::SubagentPeek(peek) => peek.set_theme(roles),
+            _ => {}
         }
     }
 
@@ -635,6 +696,8 @@ impl Surface for AgentSurface {
     fn kind(&self) -> SurfaceKind {
         match &self.inner {
             Inner::Chat(_) => SurfaceKind::AgentChat,
+            Inner::Help(_) => SurfaceKind::AgentHelp,
+            Inner::SubagentPeek(_) => SurfaceKind::SubagentPeek,
             Inner::Placeholder(p) => p.kind(),
         }
     }
@@ -642,6 +705,8 @@ impl Surface for AgentSurface {
     fn widget(&self) -> gtk::Widget {
         match &self.inner {
             Inner::Chat(c) => c.widget(),
+            Inner::Help(h) => h.widget(),
+            Inner::SubagentPeek(p) => p.widget(),
             Inner::Placeholder(p) => p.widget(),
         }
     }
@@ -649,6 +714,8 @@ impl Surface for AgentSurface {
     fn present(&self, model: Presented<'_>) {
         match &self.inner {
             Inner::Chat(c) => c.present_model(model),
+            Inner::Help(h) => h.present(model),
+            Inner::SubagentPeek(p) => p.present(model),
             Inner::Placeholder(p) => p.present(model),
         }
     }
