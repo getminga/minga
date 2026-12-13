@@ -231,12 +231,12 @@ The top of the act menu and every surface where Minga asks a yes or no question.
 | Inset from the panel edge | `md` | 8 pt | 1 column |
 | Gap between halves | `xs` | 4 pt | 1 column |
 | Half corner | `Radius.md` | 6 pt | square |
-| Half vertical padding | `sm` | 6 pt | 0 rows |
+| Half vertical padding | `md` | 8 pt | 0 rows |
 | Key to label | `sm` | 6 pt | 1 column |
 | Label to consequence | `hairline` | 2 pt | next row |
-| Height | content | label plus consequence, at least 44 pt | at least 2 rows, wrap consequence as needed |
+| Height | content | label plus consequence, at least 48 pt | at least 2 rows, wrap consequence as needed |
 
-On macOS both cards share the same top edge, heading baseline and bottom shortcut baseline. The consequence starts below the heading and aligns with its text, not its key. The label uses `emphasis` semibold and the consequence uses smaller text. The selected half uses a light tint and outline in the target's role. The TUI centers consequences and aligns headings and shortcuts to their own columns when both shortcuts fit. When space is tight, it centers both headings and omits both shortcuts. The TUI uses reverse video in the target's role. The no half is never preselected.
+On macOS both cards share the same top edge, heading baseline and bottom shortcut baseline. The consequence starts below the heading and aligns with its text, not its key. The label uses `emphasis` (13 pt) semibold, and the key, consequence, and shortcut use `body` (12 pt) (`body` monospaced semibold for the key and shortcut, `body` regular for the consequence). The selected half uses a light tint and outline in the target's role. The TUI centers consequences and aligns headings and shortcuts to their own columns when both shortcuts fit. When space is tight, it centers both headings and omits both shortcuts. The TUI uses reverse video in the target's role. The no half is never preselected.
 
 ## Popover and menu
 
@@ -246,16 +246,16 @@ The act menu, the twist-head menu's successor, and any compact panel at a target
 |---|---|---|---|
 | Corner | `Radius.lg` | 8 pt | rounded border |
 | Edge colour | role | target's role colour on the leading edge | the border in the target's role colour |
-| Header | row pitch | 24 pt: glyph, `xs`, target words; "› filter" right-aligned | in the top border |
+| Header | frame metric | 28 pt minimum height with `lg` (12 pt) inset: `title` (14 pt) semibold target words; "› filter" right-aligned | in the top border |
 | Header to first block | `md` | 8 pt | 0 rows |
-| Row pitch | row pitch | 24 pt | 1 row |
-| Row leading and trailing inset | `md` | 8 pt | 1 column |
+| Row pitch | frame metric | 28 pt (`sm` 6 pt vertical padding) | 1 row |
+| Row leading and trailing inset | `lg` | 12 pt | 1 column |
 | Menu key column | fixed | widest key plus `md` | widest key plus 1 column |
 | Label to direct key | `xl` minimum | 16 pt, direct key right-aligned | 2 columns, right-aligned |
 | Width | content | 280 to 420 pt | 36 to 64 columns |
 | Panel vertical padding | `xs` | 4 pt | 0 rows |
 
-Labels use `body`; menu keys and direct keys use semibold, small monospaced text on macOS so single glyphs stay legible on non-Retina displays. The storyboard audit checks that the menu's text drew visible ink. Help sits in the bottom border in the TUI and is absent on macOS. The panel fits its content and stays within the viewport.
+On macOS, action labels use `emphasis` (13 pt) medium, section headers use `small` (11 pt) semibold, and menu keys, direct keys, and descriptions use `body` (12 pt) (`body` semibold monospaced for keys and direct keys so single glyphs stay legible on non-Retina displays). In the TUI, labels use `body` and keys use `small`. The storyboard audit checks that the menu's text drew visible ink. Help sits in the bottom border in the TUI and is absent on macOS. The panel fits its content and stays within the viewport.
 
 ## Which-key panel
 
@@ -311,7 +311,9 @@ The command line, confirmations, and the query row of a picker.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Leading inset | `sm` | 6 pt | 1 column |
+| Input bar height | frame metric | 32 pt, aligned with the modeline | 1 row |
+| Candidate row and new-task control bar height | frame metric | 28 pt | 1 row |
+| Leading inset | `lg` (minibuffer) / `sm` (picker query) | 12 pt (minibuffer) / 6 pt | 1 column |
 | Prompt label to query | `md` | 8 pt | 1 column |
 | Chip padding | `sm` horizontal, `hairline` vertical | 6 pt, 2 pt | 0 columns; the key is a reverse-video cell |
 | Chip corner | `Radius.sm` | 4 pt | square |
@@ -319,7 +321,7 @@ The command line, confirmations, and the query row of a picker.
 | Chip to chip | `xl` | 16 pt | 2 columns |
 | Query row to results | `xs` | 4 pt | 0 rows |
 
-The prompt label uses `body` semibold; the query uses `body`. Picker results are list rows.
+On macOS the minibuffer prompt label (`emphasis` 13 pt semibold), input text (`emphasis` 13 pt monospaced), and candidate labels (`emphasis` 13 pt monospaced) sit above `body` (12 pt) candidate descriptions, shortcut annotations, `newTaskControls` context and actions, and candidate counts. In the TUI the prompt label uses `body` semibold and the query uses `body`. Picker results are list rows.
 
 When the selected picker row reports an error, the terminal wraps its explanation above the ordinary key hints, leaving room for the selected row and its section headers. If the explanation is taller than the available space, the footer pages it with `⇧↑` and `⇧↓` or the clickable previous and next controls. Paging changes only the reading position, not the selected model or item fit. A current-value mark keeps its column across the whole offered list, including when the marked row scrolls out of view.
 
