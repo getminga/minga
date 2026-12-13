@@ -329,6 +329,60 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   end
 
   @tag :rendered
+  test "clicking select on an unfocused queue focuses *minga-queue* and q returns to the composer",
+       %{editor_ctx: ctx, session: session} do
+    send_keys_async(ctx, "start")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+
+    queue(ctx, "first")
+    queue(ctx, "second")
+
+    %{
+      origin: {_, ^session, _} = origin,
+      contents: %{pending: [first, _second]}
+    } =
+      wait_until(
+        ctx,
+        fn s ->
+          match?(%{contents: %{pending: [_, _]}}, s.workspace.agent_ui.queue)
+        end,
+        message: "expected two queued messages in unfocused queue"
+      ).workspace.agent_ui.queue
+
+    {workspace, record} = QueueSurface.control_origin(origin)
+
+    send_gui_action(
+      ctx,
+      {:agent_queue_action, {workspace, record}, :select, first.identity, nil}
+    )
+
+    focused_state =
+      wait_until(
+        ctx,
+        fn s ->
+          QueueSurface.focused?(s.workspace.agent_ui.queue) and
+            s.workspace.agent_ui.queue.selected_id == elem(first.identity, 0)
+        end,
+        message: "expected :select click on unfocused queue to focus *minga-queue*"
+      )
+
+    assert FocusOwner.derive(focused_state).surface == :queue
+
+    send_keys_sync(ctx, "q")
+
+    returned_state =
+      wait_until(
+        ctx,
+        fn s -> not QueueSurface.focused?(s.workspace.agent_ui.queue) end,
+        message: "expected q to return focus from queue to composer"
+      )
+
+    assert FocusOwner.derive(returned_state).surface == :agent
+    assert returned_state.workspace.agent_ui.panel.input_focused
+  end
+
+  @tag :rendered
   test "a queue click cannot remove a row with a stale conversation or revision", %{
     editor_ctx: ctx,
     session: session

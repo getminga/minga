@@ -35,7 +35,7 @@ public struct AgentApprovalCard: View {
     public var body: some View {
         let visiblePreviewLines = Array(previewLines.prefix(8))
 
-        VStack(alignment: .leading, spacing: Spacing.md) {
+        VStack(alignment: .leading, spacing: ConversationMetrics.approvalSectionGap) {
             approvalToolCallHeader(headline: summary)
 
             if !visiblePreviewLines.isEmpty {
@@ -48,6 +48,7 @@ public struct AgentApprovalCard: View {
 
             if !offer.actions.isEmpty {
                 approvalButtons
+                    .padding(.top, Spacing.hairline)
             }
 
             if let keyHint = offer.keyHint {
@@ -66,12 +67,12 @@ public struct AgentApprovalCard: View {
     private func approvalToolCallHeader(headline: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
             Image(systemName: "exclamationmark.shield")
-                .font(Typography.font(.emphasis))
+                .font(Typography.font(.title))
                 .foregroundStyle(theme.roleColor(.needsYou))
                 .accessibilityHidden(true)
 
             Text(headline)
-                .font(Typography.font(.body, weight: .semibold))
+                .font(Typography.font(.title, weight: .semibold))
                 .foregroundStyle(theme.agentTextFg)
                 .lineLimit(2)
         }
@@ -85,7 +86,7 @@ public struct AgentApprovalCard: View {
                 approvalPreviewLine(line)
             }
         }
-        .padding(.vertical, Spacing.md)
+        .padding(.vertical, Spacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(approvalPreviewBackground)
         .clipShape(RoundedRectangle(cornerRadius: Radius.md))
@@ -96,18 +97,22 @@ public struct AgentApprovalCard: View {
     private func approvalPreviewLine(_ line: String) -> some View {
         let role = Self.diffRole(line)
         return Text(line)
-            .font(Typography.font(.caption, design: .monospaced))
-            .foregroundStyle(role.map { theme.roleColor($0) } ?? theme.agentTextFg.opacity(0.75))
+            .font(Typography.font(.body, design: .monospaced))
+            .foregroundStyle(role.map { theme.roleColor($0) } ?? theme.agentTextFg.opacity(0.85))
+            .lineSpacing(ConversationMetrics.approvalDiffLineSpacing)
             .lineLimit(nil)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, Spacing.md)
-            .padding(.vertical, Spacing.pixel)
+            .padding(.horizontal, ConversationMetrics.insetCodePaddingH)
+            .padding(.vertical, ConversationMetrics.approvalDiffRowPaddingV)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(role.map { theme.roleColor($0).opacity(Self.diffShade) } ?? Color.clear)
     }
 
     /// How strongly an added or removed line's role shades its row.
     static let diffShade = 0.14
+    /// Subtle needs-you fill tint for the approval card.
+    static let cardTint = 0.10
+    static let cardBorderOpacity = 0.75
 
     /// The colour role of a diff line: added, removed, or neither (context and file headers).
     static func diffRole(_ line: String) -> ColorRole? {
@@ -124,7 +129,7 @@ public struct AgentApprovalCard: View {
         VStack(alignment: .leading, spacing: Spacing.hairline) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 Text(line)
-                    .font(Typography.font(.caption))
+                    .font(Typography.font(.body))
                     .foregroundStyle(theme.agentTextFg)
                     .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
@@ -138,7 +143,7 @@ public struct AgentApprovalCard: View {
     private var approvalButtons: some View {
         // Deny is set apart from the ways to allow: at the trailing edge of a wide card, after a larger gap in a narrow one.
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: Spacing.sm) {
+            HStack(spacing: Spacing.md) {
                 approvalButtonContent(allowing)
                 if !denying.isEmpty {
                     Spacer(minLength: Spacing.xl)
@@ -153,7 +158,6 @@ public struct AgentApprovalCard: View {
                 }
             }
         }
-        .controlSize(.small)
         .contentShape(Rectangle())
         .overlay {
             SecondaryClick {
@@ -186,15 +190,46 @@ public struct AgentApprovalCard: View {
     @ViewBuilder
     private func approvalButton(_ action: Wire.ApprovalAction, prominent: Bool) -> some View {
         // A String title is drawn verbatim; a literal would be read as a localized, Markdown-styled key and restyle the BEAM's backticks.
-        let title: String = offer.keyHint == nil ? "[\(action.key)] \(action.label)" : action.label
-        let button = Button(title) {
+        let accessibleTitle: String = offer.keyHint == nil ? "[\(action.key)] \(action.label)" : action.label
+        Button {
             sendAction?(.decide(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: action.decision))
+        } label: {
+            HStack(spacing: ConversationMetrics.pillContentGap) {
+                if prominent {
+                    Image(systemName: "checkmark")
+                        .font(Typography.font(.emphasis, weight: .semibold))
+                        .accessibilityHidden(true)
+                } else if action.decision == .reject {
+                    Image(systemName: "xmark")
+                        .font(Typography.font(.body, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.failure))
+                        .accessibilityHidden(true)
+                }
+                Text(action.label)
+                    .font(Typography.font(.body, weight: prominent ? .medium : .regular))
+                    .lineLimit(1)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(0.92)
+                if offer.keyHint == nil {
+                    Text(action.key)
+                        .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(prominent ? theme.editorBg.opacity(0.75) : theme.accent)
+                }
+            }
+            .foregroundStyle(prominent ? theme.editorBg : theme.agentTextFg)
+            .padding(.horizontal, ConversationMetrics.pillPaddingH)
+            .frame(minHeight: ConversationMetrics.pillHeight)
+            .background(Capsule().fill(prominent ? theme.accent : theme.agentTextFg.opacity(0.12)))
+            .overlay(
+                Capsule().strokeBorder(
+                    prominent ? Color.clear : theme.agentTextFg.opacity(0.16),
+                    lineWidth: Spacing.pixel
+                )
+            )
+            .contentShape(Capsule())
         }
-        if prominent {
-            button.buttonStyle(.borderedProminent)
-        } else {
-            button.buttonStyle(.bordered)
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibleTitle)
     }
 
     // MARK: - Key hint
@@ -203,10 +238,10 @@ public struct AgentApprovalCard: View {
     private func approvalKeyHint(_ hint: AgentComposerHint) -> some View {
         HStack(spacing: Spacing.xs) {
             Text(hint.keys)
-                .font(Typography.font(.caption, weight: .medium))
+                .font(Typography.font(.body, weight: .medium, design: .monospaced))
                 .foregroundStyle(theme.agentTextFg)
             Text(hint.action)
-                .font(Typography.font(.caption))
+                .font(Typography.font(.body))
                 .foregroundStyle(theme.agentMutedFg)
         }
         .lineLimit(1)
@@ -216,15 +251,17 @@ public struct AgentApprovalCard: View {
     // MARK: - Card chrome
 
     private var approvalCardBackground: some View {
-        RoundedRectangle(cornerRadius: Radius.lg).fill(theme.agentCodeBg.opacity(0.9))
+        RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+            .fill(theme.roleColor(.needsYou).opacity(Self.cardTint))
     }
 
     private var approvalCardBorder: some View {
-        RoundedRectangle(cornerRadius: Radius.lg).stroke(theme.roleColor(.needsYou).opacity(0.5), lineWidth: 1)
+        RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+            .strokeBorder(theme.roleColor(.needsYou).opacity(Self.cardBorderOpacity), lineWidth: Spacing.pixel)
     }
 
     private var approvalPreviewBackground: some View {
-        RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg.opacity(0.8))
+        RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg)
     }
 
     private func approvalPreviewLabel(_ kind: UInt8) -> String {

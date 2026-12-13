@@ -883,6 +883,7 @@ defmodule MingaEditor.EffectSchedulerTest do
 
   test "manual headless Editor generation provisions a generation-owned scheduler" do
     editor_name = {:global, {__MODULE__, make_ref(), :editor}}
+    events_registry = start_events_registry()
 
     assert {:ok, generation} =
              GenerationSupervisor.start_editor_generation_link(
@@ -890,7 +891,8 @@ defmodule MingaEditor.EffectSchedulerTest do
                backend: :headless,
                rendering: :disabled,
                port_manager: nil,
-               suppress_tool_prompts: true
+               suppress_tool_prompts: true,
+               events_registry: events_registry
              )
 
     assert {:ok, editor} = GenerationSupervisor.editor_owner(generation)
@@ -903,6 +905,7 @@ defmodule MingaEditor.EffectSchedulerTest do
 
   test "supervised Editor tracks and tears down the whole generation" do
     editor_name = {:global, {__MODULE__, make_ref(), :supervised_editor}}
+    events_registry = start_events_registry()
 
     generation =
       start_supervised!(
@@ -911,7 +914,8 @@ defmodule MingaEditor.EffectSchedulerTest do
          backend: :headless,
          rendering: :disabled,
          port_manager: nil,
-         suppress_tool_prompts: true},
+         suppress_tool_prompts: true,
+         events_registry: events_registry},
         restart: :temporary
       )
 
@@ -1014,6 +1018,13 @@ defmodule MingaEditor.EffectSchedulerTest do
       {^child_id, child, _type, _modules} when is_pid(child) -> child
       _missing -> raise "missing generation child #{inspect(child_id)}"
     end
+  end
+
+  @spec start_events_registry() :: Minga.Events.registry()
+  defp start_events_registry do
+    name = :"effect_scheduler_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: name})
+    name
   end
 
   @spec start_scheduler(keyword()) :: pid()

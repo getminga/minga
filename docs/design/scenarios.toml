@@ -1773,14 +1773,14 @@ surfaces = ["split:conversation", "composer", "popover:mention"]
 states = ["working"]
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+boards = { macos = "Chrome_Chat_Complete.dc.html", tui = "Chrome_Chat_Complete.dc.html" }
 reached_by = "typing @ at the start of a word in the composer"
 transient = true
 exits = [
   { key = "↩", click = "a file row", to = "minga.conversation" },
   { key = "esc", click = "", to = "minga.conversation", keyboard_only = "Escape closes the popup and keeps the draft; a click elsewhere in the composer keeps typing" },
 ]
-notes = "A bare @ lists at most 8 files: the open file and other open buffers first, then files this conversation mentioned or edited, then uncommitted changes, each tagged open, edited or M; with none of those it says Type to search files. Typing narrows with the file name weighted (exact name, then name prefix, then fuzzy), the full path only once the query has a /, and a +N more line when the list is cut off. Folders end in / and keep completing after you accept one. The popup floats over the transcript above the composer, so the transcript and composer keep their size and position (compare minga.conversation). The boards are the conversation's: the popup itself has no board yet and follows the popover and list row anatomy, so this scenario renders on both frontends against the conversation it floats over."
+notes = "A bare @ lists at most 8 files: the open file and other open buffers first, then files this conversation mentioned or edited, then uncommitted changes, each tagged open, edited or M; with none of those it says Type to search files. Typing narrows with the file name weighted (exact name, then name prefix, then fuzzy), the full path only once the query has a /, and a +N more line when the list is cut off. Folders end in / and keep completing after you accept one. The popup floats over the transcript above the composer, so the transcript and composer keep their size and position (compare minga.conversation). Its completion layout matches Chrome_Chat_Complete.dc.html alongside the popover and list row anatomy."
 
 [[scenario]]
 id = "minga.conversation.slash"
@@ -1840,7 +1840,7 @@ surfaces = ["split:conversation", "buffer:queue", "composer"]
 states = ["working"]
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+boards = { macos = "Chrome_Chat_States.dc.html", tui = "Chrome_Chat_States.dc.html" }
 list = true
 empty_state = "minga.queue.empty"
 exits = [
@@ -1849,7 +1849,7 @@ exits = [
   { key = "↩", click = "edit", to = "minga.conversation" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret. Each row shows the message's first four lines as typed, then \"N more lines\" when it is longer, and its attachments by name. On macOS each waiting row has send now (↑, only while it can be sent now), edit (pencil) and remove (×) icon buttons with tooltips, on a subtle fill rather than between lines; in the terminal the selected message is marked at the start of its row and shows its lines, and the header's keys are clicks. Nothing has been removed, so the header offers no put-back keys. With the composer empty, ↩ sends the first queued message now (#5433)."
+notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret. Each row shows the message's first four lines as typed, then \"N more lines\" when it is longer, and its attachments by name. On macOS, unfocused queues collapse into a single dashed capsule outbox strip (with a 5 pt peek layer when multiple drafts wait) and expanded focused cards offer send now (↑ Send pill on selection, ↑ circle otherwise), edit (pencil) and remove (×) 24 pt buttons; in the terminal the selected message is marked at the start of its row and shows its lines, and the header's keys are clicks. Nothing has been removed, so the header offers no put-back keys. With the composer empty, ↩ sends the first queued message now (#5433)."
 
 [[scenario]]
 id = "minga.queue.removed"
@@ -1859,7 +1859,7 @@ surfaces = ["split:conversation", "buffer:queue", "composer"]
 states = ["working"]
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+boards = { macos = "Chrome_Chat_States.dc.html", tui = "Chrome_Chat_States.dc.html" }
 reached_by = "Removing the second of two queued messages with dd, or clicking it and then remove."
 exits = [
   { key = "p", click = "put back after", to = "minga.queue" },
