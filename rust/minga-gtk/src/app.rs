@@ -10,6 +10,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -18,8 +19,10 @@ use minga_gtk::shell::chrome::{Chrome, Effect, effect_of};
 use minga_gtk::shell::composition::Ime;
 use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::shell::keys::{self, Commit, CommitOwner, KeyRoute};
+use minga_gtk::shell::notifications::DesktopNotifications;
 use minga_gtk::shell::quit::{QuitHandshake, QuitOutcome};
 use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
+use minga_gtk::surface::agent_question_card::SingleKeyGuard;
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, agent, drawers, file_tree, minibuffer, modeline, panels, picker,
@@ -31,6 +34,7 @@ use minga_model::design_tokens::ColorRole;
 use minga_model::model::Theme;
 use minga_wire::generated::opcodes::PROTOCOL_VERSION;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
+use minga_wire::hand::gui_agent_chat::QuestionCard;
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
     ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground, GuiAction,
@@ -130,6 +134,8 @@ struct Shell {
     theme: RefCell<Option<Theme>>,
     font: RefCell<FontState>,
     quit: RefCell<QuitHandshake>,
+    notifications: RefCell<DesktopNotifications>,
+    question_guard: RefCell<SingleKeyGuard>,
     error: ErrorOverlay,
     notice: Notice,
     im: gtk::IMMulticontext,
@@ -217,6 +223,8 @@ impl Shell {
             theme: RefCell::new(None),
             font: RefCell::new(FontState::default()),
             quit: RefCell::new(QuitHandshake::default()),
+            notifications: RefCell::new(DesktopNotifications::new()),
+            question_guard: RefCell::new(SingleKeyGuard::new()),
             error,
             notice,
             im: gtk::IMMulticontext::new(),
@@ -227,6 +235,18 @@ impl Shell {
             wake_pending: Arc::new(AtomicBool::new(false)),
         });
         PUMP.with(|pump| *pump.borrow_mut() = Some(Rc::downgrade(&shell)));
+        let open_shell = Rc::downgrade(&shell);
+        DesktopNotifications::install_action(app, move |identity| {
+            let Some(shell) = open_shell.upgrade() else {
+                return;
+            };
+            shell.window.present();
+            if let Some(identity) = identity {
+                shell
+                    .sink
+                    .action(GuiAction::AgentNotificationOpen { identity });
+            }
+        });
         shell.install_keys();
         shell.install_window_signals();
         let weak = Rc::downgrade(&shell);
@@ -398,6 +418,15 @@ impl Shell {
                         self.notice.show(&text);
                     }
                 }
+                Effect::AgentDesktopNotification(notification) => {
+                    self.notifications
+                        .borrow_mut()
+                        .receive(&notification, Some(&self.app));
+                }
+                Effect::NeedsYouCount(count) => {
+                    self.notifications.borrow_mut().set_needs_you_count(count);
+                    self.window.set_needs_you_count(count);
+                }
                 Effect::Shutdown => self.exit_requested.set(true),
             }
         }
@@ -450,6 +479,15 @@ impl Shell {
                 committed: model.committed(),
                 chrome: &chrome,
             };
+            let chat = model.committed().conversation().chat();
+            let offer = if chat.visible {
+                chat.question.as_ref().map(|q| q.offer)
+            } else {
+                None
+            };
+            self.question_guard
+                .borrow_mut()
+                .record_card(offer, Instant::now());
             for surface in &self.surfaces {
                 surface.present(presented);
             }
@@ -511,6 +549,10 @@ impl Shell {
 
     /// The connection ended, or the BEAM asked the app to stop: exit, as the macOS app does.
     fn end(&self, end: Option<TransportEnd>) {
+        self.notifications
+            .borrow_mut()
+            .retire_connection(Some(&self.app));
+        self.window.set_needs_you_count(0);
         let connection = self.connection.borrow_mut().take();
         if let Some(connection) = connection {
             match end {
@@ -555,6 +597,7 @@ impl Shell {
             .connect_is_active_notify(move |window| {
                 let Some(shell) = weak.upgrade() else { return };
                 let active = window.is_active();
+                shell.window.set_active(active);
                 if active {
                     shell.ime().focus_in();
                 } else {
@@ -660,7 +703,7 @@ impl Shell {
                     codepoint,
                     modifiers,
                 } => {
-                    shell.sink.key(codepoint, modifiers);
+                    shell.send_key(codepoint, modifiers);
                 }
                 KeyRoute::Copy => {
                     shell.sink.action(GuiAction::CmdCopy);
@@ -754,32 +797,99 @@ impl Shell {
         }
     }
 
-    /// Sends input method text as `Ime` routed it.
+    /// Sends a key press unless the 300 ms question-card single-key guard rejects it.
+    fn send_key(&self, codepoint: char, modifiers: u8) -> bool {
+        let composer_focused = self.composer_focused();
+        let model = self.model.borrow();
+        let chat = model.committed().conversation().chat();
+        let question = chat
+            .visible
+            .then_some(&chat.question)
+            .and_then(|q| q.as_ref());
+        let guard = self.question_guard.borrow();
+        send_key_with_guard(
+            &self.sink,
+            &guard,
+            composer_focused,
+            question,
+            codepoint,
+            modifiers,
+            Instant::now(),
+        )
+    }
+
+    /// Sends input method text as `Ime` routed it, honoring the 300 ms question-card guard on `Commit::Keys`.
     fn commit(&self, routed: Commit) {
-        match routed {
-            Commit::Keys(chars) => {
-                for c in chars {
-                    self.sink.key(c, 0);
-                }
+        let composer_focused = self.composer_focused();
+        let model = self.model.borrow();
+        let chat = model.committed().conversation().chat();
+        let question = chat
+            .visible
+            .then_some(&chat.question)
+            .and_then(|q| q.as_ref());
+        let guard = self.question_guard.borrow();
+        commit_with_guard(
+            &self.sink,
+            &guard,
+            composer_focused,
+            question,
+            routed,
+            Instant::now(),
+        );
+    }
+}
+
+fn send_key_with_guard(
+    sink: &IntentSink,
+    guard: &SingleKeyGuard,
+    composer_focused: bool,
+    question: Option<&QuestionCard>,
+    codepoint: char,
+    modifiers: u8,
+    now: Instant,
+) -> bool {
+    let guarded = !composer_focused
+        && question.is_some_and(|q| {
+            q.focused && guard.is_guarded(codepoint, modifiers, q.editing, q.multi_select, now)
+        });
+    if guarded {
+        false
+    } else {
+        sink.key(codepoint, modifiers)
+    }
+}
+
+fn commit_with_guard(
+    sink: &IntentSink,
+    guard: &SingleKeyGuard,
+    composer_focused: bool,
+    question: Option<&QuestionCard>,
+    routed: Commit,
+    now: Instant,
+) {
+    match routed {
+        Commit::Keys(chars) => {
+            for c in chars {
+                send_key_with_guard(sink, guard, composer_focused, question, c, 0, now);
             }
-            Commit::Ordered(text) => {
-                self.sink.text_commit(TextCommit::Ordered {
-                    text: text.into_bytes(),
-                });
-            }
-            Commit::Document {
+        }
+        Commit::Ordered(text) => {
+            sink.text_commit(TextCommit::Ordered {
+                text: text.into_bytes(),
+            });
+        }
+        Commit::Document {
+            window_id,
+            presentation_id,
+            text,
+        } => {
+            sink.text_commit(TextCommit::DocumentComposition {
                 window_id,
                 presentation_id,
-                text,
-            } => {
-                self.sink.text_commit(TextCommit::DocumentComposition {
-                    window_id,
-                    presentation_id,
-                    text: text.into_bytes(),
-                });
-            }
-            Commit::Discard => {}
+                text: text.into_bytes(),
+            });
         }
+        Commit::Discard => {}
     }
 }
 
@@ -842,4 +952,90 @@ fn layout(surfaces: &[Box<dyn Surface>], error: &ErrorOverlay, notice: &Notice) 
     root.add_overlay(&notice.widget());
     root.add_overlay(&error.widget());
     root.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn recording_sink() -> (IntentSink, Rc<RefCell<Vec<char>>>) {
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&sent);
+        let sink = IntentSink::new(move |msg| {
+            if let Outbound::KeyPress(key) = msg {
+                log.borrow_mut().push(key.codepoint);
+            }
+            true
+        });
+        (sink, sent)
+    }
+
+    fn focused_question(multi_select: bool) -> QuestionCard {
+        QuestionCard {
+            offer: 77,
+            focused: true,
+            step: 0,
+            steps: Vec::new(),
+            prompt: b"Pick one".to_vec(),
+            multi_select,
+            options: Vec::new(),
+            highlight: 0,
+            typed: Vec::new(),
+            editing: false,
+            cursor: 0,
+            submit_label: Vec::new(),
+            queue_note: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn commit_keys_and_route_keys_both_honor_300ms_single_key_guard() {
+        let (sink, sent) = recording_sink();
+        let mut guard = SingleKeyGuard::new();
+        let t0 = Instant::now();
+        guard.record_card(Some(77), t0);
+        let question = focused_question(true);
+
+        // Within 300 ms: IM-committed answer keys ('1', 'n', ' ') are dropped; navigation ('j') passes.
+        let before = t0 + Duration::from_millis(150);
+        commit_with_guard(
+            &sink,
+            &guard,
+            false,
+            Some(&question),
+            Commit::Keys(vec!['1', 'n', ' ', 'j']),
+            before,
+        );
+        send_key_with_guard(&sink, &guard, false, Some(&question), '\r', 0, before);
+        assert_eq!(sent.borrow().as_slice(), &['j']);
+
+        // While composer_focused is true, typing '1', 'n', ' ' passes straight through even inside 300 ms.
+        sent.borrow_mut().clear();
+        commit_with_guard(
+            &sink,
+            &guard,
+            true,
+            Some(&question),
+            Commit::Keys(vec!['1', 'n', ' ']),
+            before,
+        );
+        send_key_with_guard(&sink, &guard, true, Some(&question), '\r', 0, before);
+        assert_eq!(sent.borrow().as_slice(), &['1', 'n', ' ', '\r']);
+
+        // At >= 300 ms: IM-committed answer keys and Return pass through.
+        sent.borrow_mut().clear();
+        let after = t0 + Duration::from_millis(300);
+        commit_with_guard(
+            &sink,
+            &guard,
+            false,
+            Some(&question),
+            Commit::Keys(vec!['1', 'n', ' ']),
+            after,
+        );
+        send_key_with_guard(&sink, &guard, false, Some(&question), '\r', 0, after);
+        assert_eq!(sent.borrow().as_slice(), &['1', 'n', ' ', '\r']);
+    }
 }
