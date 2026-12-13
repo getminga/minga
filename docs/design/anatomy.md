@@ -95,17 +95,16 @@ A real split along the bottom of the window. Structure: divider, header, body.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Divider | `pixel` | 1 pt line, 5 pt hit area | the drawer's top border row |
-| Header height | row pitch | 24 pt | in the top border |
-| Header leading and trailing inset | `lg` | 12 pt | 1 column |
-| Title to counts | `md` | 8 pt | 1 column |
-| Count group to next count group | `xl` | 16 pt | 2 columns |
-| Key to its hint label | `xs` | 4 pt | 1 column |
-| Hint to next hint | `xl` | 16 pt | 2 columns |
-| Body leading and trailing inset | `lg` | 12 pt | 1 column |
+| Divider | `pixel` | 1 pt line, 5 pt hit area (`ListDrawerMetrics.dividerHitHeight`) | the drawer's top border row |
+| Header height | `ListDrawerMetrics.headerHeight` | 42 pt tinted band (`ListDrawerFill.header`), no rule under it | in the top border |
+| Header leading and trailing inset | `xl` (`ListDrawerMetrics.sideInset`) | 16 pt | 1 column |
+| Gap between header items | `md` + `hairline` (`ListDrawerMetrics.headerGap`) | 10 pt | 1 column |
+| Count group to next count group | `lg` | 12 pt | 2 columns |
+| Hint pill | `ListDrawerMetrics.pillHeight`, `Radius.xl` | 24 pt tall, 12 pt corners, 11 pt (`lg` − `pixel`) side padding, `sm` (`6 pt`) between key and label | key and words in the bottom border |
+| Body leading and trailing inset | `0` on list scroll, `xl` on diff/output views | 16 pt inside each row and diff/output body | 1 column |
 | Body top inset | `sm` | 6 pt | 0 rows |
 
-The title uses `emphasis` semibold. Counts and hints use `small`, and hint keys use the accent colour. On macOS, the count numerals use the panel foreground and the adjacent marks carry the state colours. In the TUI the title and counts sit in the top border and the hints in the bottom border, only while the drawer has focus. There is no second hint line on either frontend.
+The title uses `emphasis` semibold without repeating raw buffer prefixes such as `*minga-tasks*` or `*quickfix*`. Counts, header notes, and hint pills use `body` (`12 pt`), and hint keys use `body` monospaced semibold in the accent colour. On macOS, the count numerals use the panel foreground and the adjacent marks carry the state colours. In the TUI the title and counts sit in the top border and the hints in the bottom border, only while the drawer has focus. There is no second hint line on either frontend. (The Switcher drawer keeps the legacy `24 pt` `TasksDrawerMetrics` header until `#5550`.)
 
 ## List row
 
@@ -113,15 +112,16 @@ One row of a list buffer: tasks, review, diagnostics, the switcher, quickfix.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Pitch | row pitch | 24 pt | 1 row |
-| Selection edge | `accent` | 3 pt bar in the row's role colour at the leading edge | `▌` in the row's role colour, column 0 |
-| Glyph to title | `sm` | 6 pt | 1 column |
+| Minimum row height | `ListDrawerMetrics.rowHeight` | 32 pt (wrapped or expanded rows grow) | 1 row |
+| Inter-row gap | `hairline` (`ListDrawerMetrics.rowGap`) | 2 pt of the drawer background | none |
+| Row fill | `ListDrawerFill.row` / `ListDrawerFill.tint` | full-width `0.035` subtle fill (`0.12` role tint on attention, warning, and error rows) | alternating surface fill |
+| Leading edge | `ListDrawerMetrics.selectionEdgeWidth` | 3 pt bar flush at the leading edge on selected and attention rows | `▌` in the row's role colour, column 0 |
+| Leading and trailing inset | `xl` (`ListDrawerMetrics.sideInset`) | 16 pt | 1 column |
+| Glyph or mark to title | `sm` / `lg` | 6 pt after the task state mark, 12 pt after a 14 pt severity or current-row column | 1 column |
 | Title to meta | `xl` minimum | 16 pt | 2 columns |
-| Trailing inset | `lg` | 12 pt | 1 column |
-| Selection background | `Radius.sm` | rounded, inset `xs` from the panel edges | full-width bar |
-| Expanded sub-lines | aligned to the title | the title's x position | the title's column |
+| Expanded sub-lines | aligned to the title | the title's x position, `12 pt` monospaced on an `18 pt` line (`ListDrawerMetrics.monoLineSpacing`) | the title's column |
 
-The title uses `body`; state words and age use `small` in the secondary colour. A needs-you row that expands shows its request and its actions on sub-lines aligned with the title, with the actions laid out like drawer hints (`xs` inside a hint, `xl` between hints).
+The primary title, goal, or location uses `emphasis` (`13 pt`); state words, ages, and secondary details use `body` (`12 pt`) in the secondary colour. In Agents diff and output views (`*minga-approval*` and task output), diff and log lines render at `body` (`12 pt`) monospaced on an `18 pt` line height. A needs-you row that expands shows its request and its 24 pt rounded pill actions on sub-lines aligned with the title, with generous vertical padding (`sm` above the request, `md` before the action pills).
 
 In Agents, keep the selected row readable when the drawer loses focus. The fill changes from the active selection to a muted one, but the state words, age and action key use the same readable text colour as the title. The mark and the selection edge keep the state colour.
 
@@ -151,11 +151,11 @@ One row of Messages or Warnings. It reads in this order: a severity icon, the me
 | Source chip | `small`, `Radius.sm` | 11 pt text, 2 pt (`hairline`) by 7 pt (`md` − `pixel`) padding, 4 pt corners, secondary colour | the source in the muted colour |
 | Time | `body` | 12 pt with tabular digits, secondary colour | the time in the muted colour, right-aligned with the source |
 | Stack trace | `body` monospaced, `Radius.md` | 12 pt on an 18 pt line, 8 pt (`md`) by 12 pt (`lg`) padding, 6 pt corners; 42 pt from the row's leading edge (the side inset, the icon column and the gap, so it lines up under the message), 16 pt (`xl`) from the trailing edge and 10 pt (`md` + `hairline`) above the row's bottom | not shown; the terminal row keeps one line |
-| Leading edge | `TasksDrawerMetrics.selectionEdgeWidth` | 3 pt in the level colour | `▌` in the level colour, column 0 |
+| Leading edge | `ListDrawerMetrics.selectionEdgeWidth` | 3 pt in the level colour | `▌` in the level colour, column 0 |
 
 Warning and error rows are tinted with their level colour at about 12% and carry the leading edge in that colour. The tint stays under the selection fill, so a selected warning is still a warning. Debug and info rows take the edge only when selected. Rows are separated by fills and the 2 pt gap, never by rules, and a row's own height does the spacing.
 
-Diagnostics shares these Chrome_Type drawer header and row measurements on macOS (42 pt header with 24 pt hint pills, 32 pt minimum row height, 14 pt SF Symbol severity icons, 13 pt message, 11 pt producer chip, 12 pt location, 12% warning/error tint, and 3 pt leading edge), while keeping single-line message truncation before the metadata so every row fits on one line.
+Messages, Diagnostics, Agents, and Quickfix all share these `ListDrawerMetrics` drawer header and row measurements on macOS (42 pt header with 24 pt hint pills, 16 pt horizontal insets, 32 pt minimum row height, 2 pt inter-row gap, subtle row fills, and 3 pt leading edge). Diagnostics keeps single-line message truncation before the metadata so every row fits on one line.
 
 The drawer header holds the title and then the filters, each a pill with an icon, its words and its real key: the levels (`Info and up` `l`), the sources (`All sources` `s`) and the search (`Search` `/`, or the query in quotes once there is one). The BEAM names the filters, so every frontend reads them the same way. `Reset filters` `r` appears only while a filter differs from the preset's defaults. Following (or Latest while held) `G` and Close `q` sit at the trailing end as pills too. When the header is too narrow, each pill drops its words and keeps its icon and key at the same 24 pt height, with the words in its tooltip. The TUI writes the same filters as key and words, `l Info and up  s All sources  / Search`, with `r Reset filters` only after a change. The header has a subtle fill of its own instead of a rule under it.
 

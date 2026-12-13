@@ -31,7 +31,7 @@ public struct DiagnosticsDrawerView: View {
             header(drawer)
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Spacing.hairline) {
+                    LazyVStack(alignment: .leading, spacing: ListDrawerMetrics.rowGap) {
                         if let empty = drawer.empty {
                             emptyBody(empty, offer: drawer.offer)
                                 .padding(.horizontal, Spacing.lg)
@@ -56,7 +56,7 @@ public struct DiagnosticsDrawerView: View {
                 })
             }
         }
-        .frame(height: max(availableHeight * TasksDrawerMetrics.defaultShare, TasksDrawerMetrics.minimumHeight))
+        .frame(height: max(availableHeight * ListDrawerMetrics.defaultShare, ListDrawerMetrics.minimumHeight))
         .background(theme.editorBg)
         .anatomyPart("drawer")
         .accessibilityElement(children: .contain)
@@ -65,7 +65,7 @@ public struct DiagnosticsDrawerView: View {
     }
 
     private func header(_ drawer: Wire.DiagnosticsDrawer) -> some View {
-        HStack(spacing: OutputDrawerMetrics.headerGap) {
+        HStack(spacing: ListDrawerMetrics.headerGap) {
             Text(drawer.title)
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.editorFg)
@@ -74,34 +74,18 @@ public struct DiagnosticsDrawerView: View {
             Spacer(minLength: Spacing.md)
             ForEach(drawer.hints, id: \.key) { hint in
                 if hint.key == "q" {
-                    Button { sendAction?(.close(offer: drawer.offer)) } label: { hintPill(hint) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Close Diagnostics")
-                        .help("Close Diagnostics (q)")
+                    Button { sendAction?(.close(offer: drawer.offer)) } label: {
+                        ListDrawerHintPill(key: hint.key, label: hint.label)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close Diagnostics")
+                    .help("Close Diagnostics (q)")
                 } else if drawer.focused {
-                    hintPill(hint)
+                    ListDrawerHintPill(key: hint.key, label: hint.label)
                 }
             }
         }
-        .padding(.horizontal, Spacing.xl)
-        .frame(height: OutputDrawerMetrics.headerHeight)
-        .background(theme.editorFg.opacity(OutputDrawerFill.header))
-        .anatomyPart("drawer.header")
-    }
-
-    private func hintPill(_ hint: Wire.TasksDrawer.Hint) -> some View {
-        HStack(spacing: Spacing.sm) {
-            Text(hint.key)
-                .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-                .foregroundStyle(theme.accent)
-            Text(hint.label)
-                .font(Typography.font(.body))
-                .foregroundStyle(theme.editorFg)
-        }
-        .padding(.horizontal, OutputDrawerMetrics.pillSide)
-        .frame(height: OutputDrawerMetrics.pillHeight)
-        .background(theme.editorFg.opacity(OutputDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.xl))
-        .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
+        .listDrawerHeader(surfaceFg: theme.editorFg)
     }
 
     private func diagnosticRow(_ row: Wire.DiagnosticDrawerRow, offer: UInt64, selected: Bool, locationWidth: CGFloat) -> some View {
@@ -112,7 +96,7 @@ public struct DiagnosticsDrawerView: View {
                 Image(systemName: symbol)
                     .font(Typography.font(.title, weight: .semibold))
                     .foregroundStyle(color)
-                    .frame(width: OutputDrawerMetrics.iconWidth)
+                    .frame(width: ListDrawerMetrics.iconWidth)
                     .accessibilityHidden(true)
                 Text(row.message)
                     .font(Typography.font(.emphasis))
@@ -125,9 +109,9 @@ public struct DiagnosticsDrawerView: View {
                     if !row.producer.isEmpty {
                         Text(row.producer)
                             .font(Typography.font(.small))
-                            .padding(.horizontal, OutputDrawerMetrics.chipSide)
+                            .padding(.horizontal, ListDrawerMetrics.chipSide)
                             .padding(.vertical, Spacing.hairline)
-                            .background(theme.editorFg.opacity(OutputDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.sm))
+                            .background(theme.editorFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.sm))
                     }
                     Text(row.location)
                         .font(Typography.font(.body))
@@ -138,20 +122,20 @@ public struct DiagnosticsDrawerView: View {
                 .lineLimit(1)
                 .layoutPriority(1)
             }
-            .padding(.horizontal, Spacing.xl)
+            .padding(.horizontal, ListDrawerMetrics.sideInset)
             .padding(.vertical, Spacing.sm)
-            .frame(minHeight: OutputDrawerMetrics.rowHeight)
+            .frame(minHeight: ListDrawerMetrics.rowHeight)
             .background {
                 ZStack {
                     Rectangle().fill(rowFill(row.severity, color: color))
                     if selected {
-                        Rectangle().fill(theme.treeSelectionBg.opacity(OutputDrawerFill.selected))
+                        Rectangle().fill(theme.treeSelectionBg.opacity(ListDrawerFill.selected))
                     }
                 }
             }
             .overlay(alignment: .leading) {
                 if marksEdge {
-                    Rectangle().fill(color).frame(width: TasksDrawerMetrics.selectionEdgeWidth)
+                    Rectangle().fill(color).frame(width: ListDrawerMetrics.selectionEdgeWidth)
                         .modifier(OptionalAnatomyPart(active: selected, name: "listRow.selection", text: row.message))
                         .allowsHitTesting(false)
                 }
@@ -188,8 +172,8 @@ public struct DiagnosticsDrawerView: View {
 
     private func rowFill(_ severity: UInt8, color: Color) -> Color {
         switch severity {
-        case 1, 2: color.opacity(OutputDrawerFill.tint)
-        default: theme.editorFg.opacity(OutputDrawerFill.row)
+        case 1, 2: color.opacity(ListDrawerFill.tint)
+        default: theme.editorFg.opacity(ListDrawerFill.row)
         }
     }
 
@@ -199,20 +183,6 @@ public struct DiagnosticsDrawerView: View {
         case 2: ("exclamationmark.triangle.fill", theme.gutterWarningFg)
         case 3: ("info.circle", theme.chromeSecondaryFg)
         default: ("circle", theme.chromeSecondaryFg)
-        }
-    }
-}
-
-private struct OptionalAnatomyPart: ViewModifier {
-    let active: Bool
-    let name: String
-    let text: String
-
-    func body(content: Content) -> some View {
-        if active {
-            content.anatomyPart(name, text: text)
-        } else {
-            content
         }
     }
 }
