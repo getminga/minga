@@ -15,7 +15,7 @@ defmodule Minga.Docs.AgentsMdTest do
              |> Enum.map(&Path.relative_to(&1, @root)))
   @code_organization "docs/agents/code-organization.md"
   @elixir_style "docs/agents/elixir-style.md"
-  @repo_prefix ~r/^(lib|test|docs|macos|go|zig|scripts|credo|config|mix|extensions)\//
+  @repo_prefix ~r/^(lib|test|docs|macos|go|rust|zig|scripts|credo|config|mix|extensions)\//
   @module_name ~r/^Minga(?:Editor|Agent)?(?:\.[A-Z][A-Za-z0-9]*)*$/
 
   # Some generated sources are gitignored, so a fresh checkout has no such file until `mix codegen` runs.

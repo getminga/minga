@@ -138,11 +138,11 @@ native.mcp:
 
 native.gtk:
 	@test "$(OS)" = Linux || { echo "make native.gtk is only available on Linux." >&2; exit 1; }
-	@pkg-config --atleast-version=4.14 gtk4 && pkg-config --exists gobject-introspection-1.0 || { \
-		echo "Install GTK 4.14+ and GObject Introspection development packages and pkg-config." >&2; exit 1; \
+	@pkg-config --atleast-version=4.14 gtk4 || { \
+		echo "Install GTK 4.14+ development packages and pkg-config." >&2; exit 1; \
 	}
-	cd go/gtk4 && CGO_ENABLED=1 go build ./cmd/minga-renderer-gtk
-	install -m 755 go/gtk4/minga-renderer-gtk priv/minga-renderer-gtk
+	cd rust && cargo build --locked --release -p minga-gtk
+	install -Dm755 rust/target/release/minga-gtk priv/minga-renderer-gtk
 
 # ── XcodeGen ────────────────────────────────────────────────────────────
 
@@ -221,13 +221,13 @@ else
 	@echo "\033[31mError: make install-mac is only available on macOS.\033[0m"; exit 1
 endif
 
-# Builds the Rust GTK app and installs it with the desktop entry and icon its app ID names, so the desktop shows Minga's name and icon in its frame and task switcher. The entry's Exec is the installed binary's full path, because a desktop session's PATH often lacks $(BINDIR).
+# Builds the Rust GTK app and installs it with the desktop entry and icon its app ID names, so the desktop shows Minga's name and icon in its frame and task switcher. The entry's Exec uses the installed launcher's full path, because a desktop session's PATH often lacks $(BINDIR).
 install-rust-gtk:
 	@test "$(OS)" = Linux || { echo "make install-rust-gtk is only available on Linux." >&2; exit 1; }
 	cd rust && cargo build --locked --release -p minga-gtk
 	install -Dm755 rust/target/release/minga-gtk "$(BINDIR)/minga-gtk"
 	@mkdir -p "$(dir $(RUST_GTK_DESKTOP))"
-	sed 's|^Exec=minga-gtk$$|Exec=$(BINDIR)/minga-gtk|' packaging/linux/$(RUST_GTK_APP_ID).desktop > "$(RUST_GTK_DESKTOP)"
+	sed 's|^Exec=minga |Exec=$(BINDIR)/minga |' packaging/linux/$(RUST_GTK_APP_ID).desktop > "$(RUST_GTK_DESKTOP)"
 	install -Dm644 $(RUST_GTK_ICON_SOURCE)/$(RUST_GTK_APP_ID).svg "$(RUST_GTK_ICON_DIR)/scalable/apps/$(RUST_GTK_APP_ID).svg"
 	for size in $(RUST_GTK_ICON_SIZES); do install -Dm644 $(RUST_GTK_ICON_SOURCE)/$(RUST_GTK_APP_ID)-$$size.png "$(RUST_GTK_ICON_DIR)/$${size}x$${size}/apps/$(RUST_GTK_APP_ID).png"; done
 	-gtk-update-icon-cache -f -t "$(RUST_GTK_ICON_DIR)"

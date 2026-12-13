@@ -8,7 +8,7 @@ Before you build a surface, read `docs/design/linux.md` and the surface's board 
 
 ## Standing rules
 
-1. **Do not read `go/gtk4` for design.** It is the old Go frontend, it is unpolished, and it is deleted when the Rust app replaces it. Copying from it copies the problems the Rust app exists to fix.
+1. **Do not revive or port old Go GTK4 patterns.** The legacy Go GTK4 prototype was removed because it was unpolished and bypassed the design boards. Start from the design docs, boards, and macOS app.
 2. **No protocol changes until the first published version ships.** Do not edit the wire format, `docs/protocol_schema.toml` on the wire, or any generated Go or Swift file. A surface the app does not draw yet shows one designed fallback message and keeps passing keys to the BEAM.
 3. **Do not retry what the macOS app abandoned.** Velocity-based scroll prefetch (removed in #2680), cursor prediction in the frontend (ADR-0005), synchronous rendering for a live frontend (#2970), and absolute latency ceilings in CI. Read `docs/adr/0005-frontend-owns-immediate-ui-feedback.md` before touching anything that gives immediate feedback.
 4. **One surface per ticket, finished in every state its board shows:** empty, loading, error, focus lost, reduced motion, each bundled theme, keyboard, mouse and Orca. The states are the ticket's acceptance criteria. A surface that is not finished is left out, not shipped rough. Anything the board shows is fixed in the PR, not dropped with a note.
@@ -42,7 +42,7 @@ Nothing in this build waits on a person. The order of authority is: the design d
 
 ## The app shell and the surface trait
 
-`minga-gtk/src/app.rs` is the shell. The BEAM starts the binary as its frontend; `MINGA_GTK_RENDERER` points the BEAM and `bin/minga` at it while the Go frontend is still the default. Once the editor pane knows how many rows and columns fit, the shell sends `ready` and from then on hands each delivery to `Model::handle_checked`, with `Chrome::stage` (`shell/chrome.rs`) as the check, so the model and everything the frame carries beside it (gutters, guides, presentation identities, the focus owner, which surfaces are open) publish together or not at all. Only after the status is queued do the frame's effects run (title, clipboard, fonts, the quit response) and every surface present. `scripts/smoke-rust-gtk` runs a real BEAM with the app under Xvfb with Cairo and no GPU; CI runs it in "GTK4 editor smoke".
+`minga-gtk/src/app.rs` is the shell. The BEAM starts the binary as its frontend; `make native.gtk` builds and installs it to `priv/minga-renderer-gtk`, and `MINGA_GTK_RENDERER` overrides the binary path (for example to a debug build). Once the editor pane knows how many rows and columns fit, the shell sends `ready` and from then on hands each delivery to `Model::handle_checked`, with `Chrome::stage` (`shell/chrome.rs`) as the check, so the model and everything the frame carries beside it (gutters, guides, presentation identities, the focus owner, which surfaces are open) publish together or not at all. Only after the status is queued do the frame's effects run (title, clipboard, fonts, the quit response) and every surface present. `scripts/smoke-rust-gtk` runs a real BEAM with the app under Xvfb with Cairo and no GPU; CI runs it in "GTK4 editor smoke".
 
 Each part of the window is a surface: one module under `minga-gtk/src/surface/` that implements this trait.
 

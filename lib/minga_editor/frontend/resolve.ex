@@ -9,27 +9,33 @@ defmodule MingaEditor.Frontend.Resolve do
 
   @type backend :: :tui | :gui | :gtk
 
-  @spec renderer_path(backend()) :: String.t()
-  def renderer_path(:gui) do
-    case System.get_env("MINGA_GUI_RENDERER") do
-      nil -> default_renderer_path(:gui)
+  @spec renderer_path(backend(), keyword()) :: String.t()
+  def renderer_path(backend, opts \\ [])
+
+  def renderer_path(:gui, opts) do
+    get_env = Keyword.get(opts, :get_env, &System.get_env/1)
+
+    case get_env.("MINGA_GUI_RENDERER") do
+      nil -> default_renderer_path(:gui, opts)
       path -> Path.expand(path)
     end
   end
 
-  def renderer_path(:tui), do: default_renderer_path(:tui)
+  def renderer_path(:tui, opts), do: default_renderer_path(:tui, opts)
 
-  # MINGA_GTK_RENDERER names another Linux GUI frontend binary, such as the Rust app in rust/minga-gtk.
-  def renderer_path(:gtk) do
-    case System.get_env("MINGA_GTK_RENDERER") do
-      nil -> default_renderer_path(:gtk)
-      "" -> default_renderer_path(:gtk)
+  # MINGA_GTK_RENDERER overrides the Linux GTK4 frontend binary path (for example a debug build of rust/minga-gtk).
+  def renderer_path(:gtk, opts) do
+    get_env = Keyword.get(opts, :get_env, &System.get_env/1)
+
+    case get_env.("MINGA_GTK_RENDERER") do
+      nil -> default_renderer_path(:gtk, opts)
+      "" -> default_renderer_path(:gtk, opts)
       path -> Path.expand(path)
     end
   end
 
-  @spec default_renderer_path(backend()) :: String.t()
-  defp default_renderer_path(backend) do
+  @spec default_renderer_path(backend(), keyword()) :: String.t()
+  defp default_renderer_path(backend, opts) do
     binary_name = renderer_binary_name(backend)
 
     case find_app_bundle_binary(binary_name, backend) do
@@ -37,8 +43,11 @@ defmodule MingaEditor.Frontend.Resolve do
         path
 
       :not_in_bundle ->
-        priv_path = Application.app_dir(:minga, "priv/#{binary_name}")
-        if File.exists?(priv_path), do: priv_path, else: dev_fallback_path(backend)
+        priv_dir =
+          Keyword.get_lazy(opts, :priv_dir, fn -> Application.app_dir(:minga, "priv") end)
+
+        priv_path = Path.join(priv_dir, binary_name)
+        if File.exists?(priv_path), do: priv_path, else: dev_fallback_path(backend, opts)
     end
   end
 
@@ -105,14 +114,20 @@ defmodule MingaEditor.Frontend.Resolve do
     end
   end
 
-  @spec dev_fallback_path(backend()) :: String.t()
-  defp dev_fallback_path(:gui), do: find_xcode_build_product("Minga")
+  @spec dev_fallback_path(backend(), keyword()) :: String.t()
+  defp dev_fallback_path(:gui, _opts), do: find_xcode_build_product("Minga")
 
-  defp dev_fallback_path(:tui),
-    do: Path.join([File.cwd!(), "go", "tui", "bin", "minga-renderer-go"])
+  defp dev_fallback_path(:tui, opts) do
+    cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
+    Path.join([cwd, "go", "tui", "bin", "minga-renderer-go"])
+  end
 
-  defp dev_fallback_path(:gtk),
-    do: Path.join([File.cwd!(), "go", "gtk4", "minga-renderer-gtk"])
+  defp dev_fallback_path(:gtk, opts) do
+    cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
+    release = Path.join([cwd, "rust", "target", "release", "minga-gtk"])
+    debug = Path.join([cwd, "rust", "target", "debug", "minga-gtk"])
+    if File.exists?(release), do: release, else: debug
+  end
 
   @spec find_xcode_build_product(String.t()) :: String.t()
   defp find_xcode_build_product(product_name) do
