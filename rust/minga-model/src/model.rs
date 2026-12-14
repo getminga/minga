@@ -151,26 +151,39 @@ impl Model {
         check: impl FnOnce(&Committed, &Frame<'_>) -> Result<T, FrameRejectionReason>,
     ) -> (Option<Status>, Option<T>) {
         let last_applied = self.committed.last_applied_frame_seq();
-        let decision = match validate(&self.committed, incoming) {
+        let (decision, checked, kept) = match validate(&self.committed, incoming) {
             Decision::Publish(next) => match check(&next, incoming) {
-                Ok(kept) => {
-                    let published = Decision::Publish(next);
-                    let answer = status(incoming, last_applied, &published);
-                    if let Decision::Publish(next) = published {
-                        self.publish(next);
-                    }
-                    return (answer, Some(kept));
-                }
-                Err(reason) => Decision::Reject(reason),
+                Ok(kept) => (Decision::Publish(next), Ok(()), Some(kept)),
+                Err(reason) => (Decision::Publish(next), Err(reason), None),
             },
-            other => other,
+            other => (other, Ok(()), None),
         };
-        (status(incoming, last_applied, &decision), None)
+        let answer = self.publish(incoming, last_applied, decision, checked);
+        (answer, kept)
     }
 
-    /// Installs a validated model in one assignment. The previous one is dropped here, or lives on in any clone a reader still holds.
-    fn publish(&mut self, next: Committed) {
-        self.committed = next;
+    /// Settles a frame once `validate` has decided it and the caller's check has run, and returns the status to send for it. `last_applied_frame_seq` is the committed model's before the frame, and `checked` is the check's outcome: `Ok(())` when it passed or did not run, which is for every decision but `Decision::Publish`, and `Err(reason)` when it refused.
+    ///
+    /// A decision to publish that the check passed installs the frame's model in one assignment and answers `frame_applied`. A decision to publish that the check refused installs nothing and answers a rejection with the check's reason. Any other decision installs nothing and answers what `status` gives for it, whatever `checked` says, because the check never sees a frame `validate` refused. The previous model is dropped here, or lives on in any clone a reader still holds.
+    fn publish(
+        &mut self,
+        incoming: &Frame<'_>,
+        last_applied_frame_seq: u32,
+        decision: Decision,
+        checked: Result<(), FrameRejectionReason>,
+    ) -> Option<Status> {
+        let settled = match checked {
+            Ok(()) => decision,
+            Err(reason) => match decision {
+                Decision::Publish(_) => Decision::Reject(reason),
+                other => other,
+            },
+        };
+        let answer = status(incoming, last_applied_frame_seq, &settled);
+        if let Decision::Publish(next) = settled {
+            self.committed = next;
+        }
+        answer
     }
 
     /// Handles one item from the connection (`crate::connection::Delivery`) and returns the message to queue for it. A frame is applied; a transaction that did not decode goes through `apply` too, so it gets the same answer as any broken frame, including no answer when its generation is older; commands outside a transaction change nothing the model holds.
