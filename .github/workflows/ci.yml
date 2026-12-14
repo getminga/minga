@@ -554,6 +554,9 @@ jobs:
         with:
           go-version-file: go/go.mod
           cache-dependency-path: go/go.sum
+      - name: Install the pinned Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install
       - *linux-deps-platform
       - *restore-linux-test-deps
       - run: mix deps.get
@@ -561,7 +564,7 @@ jobs:
         env:
           # setup-zig caches the workspace root, but Mix runs zig build inside zig/.
           ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
-      - run: mix native.build.go_mcp
+      - run: mix native.build.mcp
       - name: Compile Minga for the test lanes
         run: mix compile --warnings-as-errors
       - name: Archive the test build
@@ -851,14 +854,18 @@ jobs:
           version-file: .tool-versions
           version-type: strict
 
+      - name: Install the pinned Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install
+
       - *linux-deps-platform
       - *restore-linux-test-deps
 
       - run: mix deps.get
 
-      # Build the production Go renderer and MCP bridge binaries into priv/.
+      # Build the production Go renderer and Rust MCP bridge binaries into priv/.
       - run: mix native.build.go_tui
-      - run: mix native.build.go_mcp
+      - run: mix native.build.mcp
 
       # Boot the default Go frontend under a real PTY (via MINGA_TTY) and assert its ready protocol packet.
       # This proves startup and sizing, not rendered output; scripts/go_tui_capture.py supplies terminal-output evidence.

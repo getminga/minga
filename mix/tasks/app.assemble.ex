@@ -41,7 +41,7 @@ defmodule Mix.Tasks.App.Assemble do
               minga                  # Launch Services-aware primary CLI
               minga-tui              # Explicit standalone/TUI wrapper
               minga-ipc              # Authenticated AF_UNIX CLI helper
-              minga-mcp              # Lightweight Go MCP stdio bridge
+              minga-mcp              # Lightweight Rust MCP stdio bridge
             release/                 # Self-contained BEAM release
               bin/minga_macos        # Release entry script
               lib/                   # BEAM modules and native support/TUI binaries

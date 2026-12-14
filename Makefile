@@ -24,7 +24,7 @@ help:
 	@printf "  \033[1mmake native.support\033[0m Build parser and native helper binaries for tests and source runs\n"
 	@printf "  \033[1mmake native.tui\033[0m     Build the TUI binaries (Go renderer, parser)\n"
 	@printf "  \033[1mmake native.go-tui\033[0m  Build only the Go TUI renderer\n"
-	@printf "  \033[1mmake native.mcp\033[0m     Build the Go MCP stdio bridge (minga-mcp)\n"
+	@printf "  \033[1mmake native.mcp\033[0m     Build the Rust MCP stdio bridge (minga-mcp)\n"
 	@printf "  \033[1mmake native.gtk\033[0m     Build and install the Linux GTK4 renderer in priv\n"
 	@printf "  \033[1mmake xcodegen-install\033[0m Install the pinned XcodeGen locally\n"
 	@printf "  \033[1mmake xcodegen-generate\033[0m Regenerate the macOS Xcode project\n\n"
@@ -134,7 +134,7 @@ native.go-tui:
 	mix native.build.go_tui
 
 native.mcp:
-	mix native.build.go_mcp
+	mix native.build.mcp
 
 native.gtk:
 	@test "$(OS)" = Linux || { echo "make native.gtk is only available on Linux." >&2; exit 1; }
