@@ -218,14 +218,18 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   def health_check_delay(%__MODULE__{}), do: nil
 
   @doc "Installs the one-shot health timer for the current attachment."
-  @spec install_health_timer(t(), reference()) :: t()
+  @spec install_health_timer(t(), reference()) :: {:ok, t()} | {:invalid_phase, t()}
   def install_health_timer(
         %__MODULE__{phase: {:running, pid, monitor_ref, lease, retry}} = lifecycle,
         timer_ref
       )
       when is_reference(timer_ref) do
-    %{lifecycle | phase: {:running, pid, monitor_ref, lease, %{retry | health_timer: timer_ref}}}
+    {:ok,
+     %{lifecycle | phase: {:running, pid, monitor_ref, lease, %{retry | health_timer: timer_ref}}}}
   end
+
+  def install_health_timer(%__MODULE__{} = lifecycle, timer_ref) when is_reference(timer_ref),
+    do: {:invalid_phase, lifecycle}
 
   @doc "Returns the current attachment's health timer for cancellation."
   @spec health_timer(t()) :: reference() | nil
@@ -326,11 +330,11 @@ defmodule MingaAgent.Session.ProviderLifecycle do
 
   @doc "Stops the lifecycle and clears attached process, lease, retry, and failure state."
   @spec stop(t()) ::
-          {:stop_provider, t(), pid(), reference(), CodeLease.t() | nil}
+          {:stop_provider, t(), pid(), reference(), CodeLease.t() | nil, reference() | nil}
           | {:stop_detached, t(), CodeLease.t() | nil, retry_timer() | nil}
-  def stop(%__MODULE__{phase: {:running, pid, monitor_ref, lease, _retry}} = lifecycle) do
+  def stop(%__MODULE__{phase: {:running, pid, monitor_ref, lease, retry}} = lifecycle) do
     next = %{lifecycle | phase: {:stopped, nil, initial_retry_state()}}
-    {:stop_provider, next, pid, monitor_ref, lease}
+    {:stop_provider, next, pid, monitor_ref, lease, retry.health_timer}
   end
 
   def stop(%__MODULE__{} = lifecycle) do

@@ -33,9 +33,10 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
     assert replaced.provider_name == "openai"
     assert replaced.opts[:model] == "openai:gpt-5"
 
-    assert {:stop_provider, stopped, pid, ^monitor_ref, ^lease} =
+    assert {:stop_provider, stopped, pid, ^monitor_ref, ^lease, health_timer} =
              ProviderLifecycle.stop(replaced)
 
+    assert health_timer == ProviderLifecycle.health_timer(replaced)
     assert pid == self()
     assert_stopped(stopped)
   end
@@ -125,13 +126,13 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
     {:ok, running} = ProviderLifecycle.attach(starting, pid, make_ref())
     assert ProviderLifecycle.health_check_delay(running) == 1_001
     first_health_timer = make_ref()
-    running = ProviderLifecycle.install_health_timer(running, first_health_timer)
+    {:ok, running} = ProviderLifecycle.install_health_timer(running, first_health_timer)
     {:failed, crashed, nil} = ProviderLifecycle.failure(running, :crashed)
     assert {:retry, second_retry, 20} = ProviderLifecycle.retry(crashed)
 
     {:ok, replacement} = second_retry |> retry_due() |> ProviderLifecycle.attach(pid, make_ref())
     replacement_timer = make_ref()
-    replacement = ProviderLifecycle.install_health_timer(replacement, replacement_timer)
+    {:ok, replacement} = ProviderLifecycle.install_health_timer(replacement, replacement_timer)
 
     assert :stale = ProviderLifecycle.health_check_due(replacement, first_health_timer)
 
@@ -212,6 +213,33 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
     end
   end
 
+  test "health timer installation rejects every non-running phase" do
+    phases = lifecycle_phases()
+    timer_ref = make_ref()
+
+    for name <- [:stopped, :starting, :retrying, :terminal_failure] do
+      lifecycle = Map.fetch!(phases, name)
+
+      assert {:invalid_phase, ^lifecycle} =
+               ProviderLifecycle.install_health_timer(lifecycle, timer_ref)
+    end
+  end
+
+  test "stop returns active health timer from running phase and clears it" do
+    phases = lifecycle_phases()
+    timer_ref = make_ref()
+    {:ok, running} = ProviderLifecycle.install_health_timer(phases.running, timer_ref)
+
+    assert {:stop_provider, stopped, pid, monitor_ref, lease, ^timer_ref} =
+             ProviderLifecycle.stop(running)
+
+    assert pid == ProviderLifecycle.pid(running)
+    assert monitor_ref == ProviderLifecycle.monitor_ref(running)
+    assert lease == ProviderLifecycle.lease(running)
+    assert ProviderLifecycle.health_timer(stopped) == nil
+    assert_stopped(stopped)
+  end
+
   test "replace and stop are exhaustive across every phase" do
     for {name, lifecycle} <- lifecycle_phases() do
       replaced =
@@ -222,10 +250,11 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
       assert replaced.provider_name == "new-provider"
 
       case {name, ProviderLifecycle.stop(lifecycle)} do
-        {:running, {:stop_provider, stopped, pid, monitor_ref, lease}} ->
+        {:running, {:stop_provider, stopped, pid, monitor_ref, lease, health_timer}} ->
           assert pid == ProviderLifecycle.pid(lifecycle)
           assert monitor_ref == ProviderLifecycle.monitor_ref(lifecycle)
           assert lease == ProviderLifecycle.lease(lifecycle)
+          assert health_timer == ProviderLifecycle.health_timer(lifecycle)
           assert_stopped(stopped)
 
         {_detached, {:stop_detached, stopped, lease, retry_timer}} ->
