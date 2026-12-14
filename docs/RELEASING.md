@@ -6,7 +6,9 @@ Stable preparation and independent verification only upload GitHub Actions artif
 
 ## Rolling publication
 
-When protected-main push CI passes release coverage, its completion starts preparation for the exact qualified revision. Preparation builds the Apple Silicon macOS TUI archive, the signed and notarized GUI DMG, and both Linux TUI archives. It uploads an immutable candidate handle and a separate `homebrew-recipes` artifact.
+When protected-main CI passes release coverage, its completion starts preparation for the exact qualified revision. Preparation builds the Apple Silicon macOS TUI archive, the signed and notarized GUI DMG, and both Linux TUI archives. It uploads an immutable candidate handle and a separate `homebrew-recipes` artifact.
+
+To cut a rolling release on demand without waiting for the hourly CI schedule or supplying a SHA, run the **Cut Release** workflow (`.github/workflows/cut-release.yml`) on `main`. It reuses a passing CI run on `main` HEAD if one already exists, otherwise dispatches `CI` on `main` and waits for it to pass, then runs `Prepare Release Candidate` with `publish=true` for that exact tested SHA.
 
 A qualified revision may still prepare after main advances. Rolling versions use `0.1.0-dev.N`, where `N` is the release workflow's run number plus a fixed offset so new builds sort after the older commit-numbered builds. Retrying a release run keeps its number. Failed or skipped runs can leave gaps. Publication skips a candidate that would move the version or source backwards, or give the same source a second version. An exact retry can still finish publishing the existing release.
 

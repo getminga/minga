@@ -94,7 +94,7 @@ jobs:
           elif [ "${PUBLISH_RELEASE:-false}" = true ]; then
             ci_match=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&head_sha=$SOURCE_SHA&status=completed&per_page=20" --jq '[.workflow_runs[] | select(.conclusion == "success" and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch"))] | max_by(.id) // empty')
             if [ -z "$ci_match" ]; then
-              echo "::error::No passing full CI run on main exists for $SOURCE_SHA. Run CI on main first before publishing." >&2
+              echo "::error::No passing full CI run on main exists for $SOURCE_SHA. Run the Cut Release workflow on main instead." >&2
               exit 1
             fi
             CI_RUN_ID=$(jq -er .id <<< "$ci_match")
