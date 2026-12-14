@@ -1,0 +1,17 @@
+[package]
+name = "minga-macos-core"
+description = "Narrow C ABI staticlib wrapping minga-wire and minga-model for the macOS frontend."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+minga-wire = { path = "../minga-wire" }
+minga-model = { path = "../minga-model" }
+
+[lints]
+workspace = true

@@ -1,0 +1,369 @@
+import CMingaMacosCore
+import Foundation
+
+/// Status summary returned from feeding `{:packet, 4}` BEAM stream bytes into `MingaCoreSession`.
+public struct MingaFeedStatus: Sendable, Equatable {
+    /// Whether stream framing succeeded. False indicates an invalid buffer or fatal framing error.
+    public let ok: Bool
+    /// Monotonic committed revision after this feed call (0 before the first committed frame).
+    public let revision: UInt64
+    /// Number of frames newly committed during this feed call.
+    public let framesCommitted: UInt32
+    /// Number of frames rejected or ref-missed during this feed call.
+    public let framesRejected: UInt32
+    /// Committed frame generation (0 when no frame has been committed).
+    public let lastAppliedGeneration: UInt32
+    /// Committed frame sequence number (0 when no frame has been committed).
+    public let lastAppliedFrameSeq: UInt32
+    /// Whether `renderer_shutdown` was observed.
+    public let shutdownRequested: Bool
+    /// Whether `protocol_error` was observed.
+    public let protocolError: Bool
+
+    init(_ raw: CMingaMacosCore.MingaFeedStatus) {
+        self.ok = raw.ok
+        self.revision = raw.revision
+        self.framesCommitted = raw.frames_committed
+        self.framesRejected = raw.frames_rejected
+        self.lastAppliedGeneration = raw.last_applied_generation
+        self.lastAppliedFrameSeq = raw.last_applied_frame_seq
+        self.shutdownRequested = raw.shutdown_requested
+        self.protocolError = raw.protocol_error
+    }
+}
+
+/// Committed frame identity (generation and sequence number).
+public struct MingaFrameIdentity: Sendable, Equatable {
+    public let generation: UInt32
+    public let frameSeq: UInt32
+
+    public init(generation: UInt32, frameSeq: UInt32) {
+        self.generation = generation
+        self.frameSeq = frameSeq
+    }
+}
+
+/// Summary of key 24-bit RGB colors (`0xRRGGBB`) from the committed theme and window background.
+public struct MingaThemeSummary: Sendable, Equatable {
+    public let hasTheme: Bool
+    public let editorBg: UInt32
+    public let editorFg: UInt32
+    public let accent: UInt32
+    public let selectionBg: UInt32
+    public let gutterFg: UInt32
+    public let gutterCurrentFg: UInt32
+    public let windowBg: UInt32?
+
+    init(_ raw: CMingaMacosCore.MingaThemeSummary) {
+        self.hasTheme = raw.has_theme
+        self.editorBg = raw.editor_bg
+        self.editorFg = raw.editor_fg
+        self.accent = raw.accent
+        self.selectionBg = raw.selection_bg
+        self.gutterFg = raw.gutter_fg
+        self.gutterCurrentFg = raw.gutter_current_fg
+        self.windowBg = raw.has_window_bg ? raw.window_bg : nil
+    }
+}
+
+/// Active primary font configuration and line spacing committed by the BEAM.
+public struct MingaFontConfig: Sendable, Equatable {
+    public let family: String
+    public let size: UInt16
+    public let weight: UInt8
+    public let ligatures: Bool
+    public let lineSpacingX100: UInt16
+
+    public init(
+        family: String,
+        size: UInt16,
+        weight: UInt8,
+        ligatures: Bool,
+        lineSpacingX100: UInt16
+    ) {
+        self.family = family
+        self.size = size
+        self.weight = weight
+        self.ligatures = ligatures
+        self.lineSpacingX100 = lineSpacingX100
+    }
+}
+
+/// Cell-grid rectangle matching the wire `Rect` structure.
+public struct MingaCellRect: Sendable, Equatable {
+    public let row: UInt16
+    public let col: UInt16
+    public let width: UInt16
+    public let height: UInt16
+
+    init(_ raw: CMingaMacosCore.MingaRect) {
+        self.row = raw.row
+        self.col = raw.col
+        self.width = raw.width
+        self.height = raw.height
+    }
+}
+
+/// Row storage mode for a window.
+public enum MingaStoreMode: UInt8, Sendable, Equatable {
+    case windowed = 0
+    case resident = 1
+    case residentWrapped = 2
+}
+
+/// Cursor shape for a window.
+public enum MingaCursorShape: UInt8, Sendable, Equatable {
+    case block = 0
+    case beam = 1
+    case underline = 2
+}
+
+/// Geometry section snapshot for a committed window.
+public struct WindowGeometrySnapshot: Sendable, Equatable {
+    public let totalRect: MingaCellRect
+    public let contentRect: MingaCellRect
+    public let textRect: MingaCellRect
+    public let gutterRect: MingaCellRect
+    public let clipRect: MingaCellRect
+    public let viewportRows: UInt16
+    public let viewportCols: UInt16
+    public let viewportTop: UInt32
+    public let viewportLeft: UInt16
+    public let viewportTotalLines: UInt32
+    public let viewportVisualRowOffset: UInt32
+    public let viewportTotalVisualRows: UInt32
+    public let lineNumberWidth: UInt16
+    public let signColWidth: UInt16
+}
+
+/// Snapshot of a committed window's metadata, cursor, geometry, and anchor.
+public struct WindowSnapshot: Sendable, Equatable {
+    public let windowID: UInt16
+    public let contentEpoch: UInt32
+    public let storeMode: MingaStoreMode
+    public let active: Bool
+    public let geometry: WindowGeometrySnapshot?
+    public let cursorVisible: Bool
+    public let cursorRow: UInt16
+    public let cursorCol: UInt16
+    public let cursorShape: MingaCursorShape
+    public let scrollLeft: UInt16
+    public let rowCount: Int
+    public let anchorRow: UInt64?
+    public let anchorLine: UInt64?
+
+    init(_ raw: CMingaMacosCore.MingaWindowMeta) {
+        self.windowID = raw.window_id
+        self.contentEpoch = raw.content_epoch
+        self.storeMode = MingaStoreMode(rawValue: raw.store_mode) ?? .windowed
+        self.active = raw.active
+        if raw.has_geometry {
+            self.geometry = WindowGeometrySnapshot(
+                totalRect: MingaCellRect(raw.total_rect),
+                contentRect: MingaCellRect(raw.content_rect),
+                textRect: MingaCellRect(raw.text_rect),
+                gutterRect: MingaCellRect(raw.gutter_rect),
+                clipRect: MingaCellRect(raw.clip_rect),
+                viewportRows: raw.viewport_rows,
+                viewportCols: raw.viewport_cols,
+                viewportTop: raw.viewport_top,
+                viewportLeft: raw.viewport_left,
+                viewportTotalLines: raw.viewport_total_lines,
+                viewportVisualRowOffset: raw.viewport_visual_row_offset,
+                viewportTotalVisualRows: raw.viewport_total_visual_rows,
+                lineNumberWidth: raw.line_number_width,
+                signColWidth: raw.sign_col_width
+            )
+        } else {
+            self.geometry = nil
+        }
+        self.cursorVisible = raw.cursor_visible
+        self.cursorRow = raw.cursor_row
+        self.cursorCol = raw.cursor_col
+        self.cursorShape = MingaCursorShape(rawValue: raw.cursor_shape) ?? .block
+        self.scrollLeft = raw.scroll_left
+        self.rowCount = Int(raw.row_count)
+        if raw.has_anchor {
+            self.anchorRow = raw.anchor_row
+            self.anchorLine = raw.anchor_line
+        } else {
+            self.anchorRow = nil
+            self.anchorLine = nil
+        }
+    }
+}
+
+/// Metadata for a single row inside a committed window's store.
+public struct WindowRowView: Sendable, Equatable {
+    public let rowType: UInt8
+    public let rowID: UInt64
+    public let bufLine: UInt32
+    public let contentHash: UInt32
+    public let sourceLines: UInt32
+    public let spanCount: Int
+    public let inlineObjectCount: Int
+
+    init(_ raw: CMingaMacosCore.MingaWindowRowView) {
+        self.rowType = raw.row_type
+        self.rowID = raw.row_id
+        self.bufLine = raw.buf_line
+        self.contentHash = raw.content_hash
+        self.sourceLines = raw.source_lines
+        self.spanCount = Int(raw.span_count)
+        self.inlineObjectCount = Int(raw.inline_object_count)
+    }
+}
+
+/// One syntax/highlight span on a window row.
+public struct RowSpan: Sendable, Equatable {
+    public let startCol: UInt16
+    public let endCol: UInt16
+    public let fg: UInt32
+    public let bg: UInt32
+    public let attrs: UInt8
+    public let fontWeight: UInt8
+    public let fontID: UInt8
+
+    init(_ raw: CMingaMacosCore.MingaRowSpan) {
+        self.startCol = raw.start_col
+        self.endCol = raw.end_col
+        self.fg = raw.fg
+        self.bg = raw.bg
+        self.attrs = raw.attrs
+        self.fontWeight = raw.font_weight
+        self.fontID = raw.font_id
+    }
+}
+
+/// Direction for `scroll_batch` outbound messages.
+public enum ScrollDirection: UInt8, Sendable, Equatable {
+    case down = 0
+    case up = 1
+}
+
+/// Frontend capability block sent in `ready` (0x03).
+public struct MingaCapabilities: Sendable, Equatable {
+    public var frontendType: UInt8
+    public var colorDepth: UInt8
+    public var unicodeWidth: UInt8
+    public var imageSupport: UInt8
+    public var floatSupport: UInt8
+    public var textRendering: UInt8
+    public var semanticUI: UInt8
+    public var resourcePolicyVersion: UInt8
+    public var maxFrameBytes: UInt32
+    public var maxFrameCommands: UInt32
+    public var maxWindowRows: UInt32
+    public var v3: CapabilitiesV3?
+
+    /// Format-3 capability tail.
+    public struct CapabilitiesV3: Sendable, Equatable {
+        public var platform: UInt8
+        public var presentationBoundary: UInt8
+        public var focusEvidence: UInt8
+
+        public init(platform: UInt8, presentationBoundary: UInt8, focusEvidence: UInt8) {
+            self.platform = platform
+            self.presentationBoundary = presentationBoundary
+            self.focusEvidence = focusEvidence
+        }
+    }
+
+    public init(
+        frontendType: UInt8,
+        colorDepth: UInt8,
+        unicodeWidth: UInt8,
+        imageSupport: UInt8,
+        floatSupport: UInt8,
+        textRendering: UInt8,
+        semanticUI: UInt8,
+        resourcePolicyVersion: UInt8,
+        maxFrameBytes: UInt32,
+        maxFrameCommands: UInt32,
+        maxWindowRows: UInt32,
+        v3: CapabilitiesV3? = nil
+    ) {
+        self.frontendType = frontendType
+        self.colorDepth = colorDepth
+        self.unicodeWidth = unicodeWidth
+        self.imageSupport = imageSupport
+        self.floatSupport = floatSupport
+        self.textRendering = textRendering
+        self.semanticUI = semanticUI
+        self.resourcePolicyVersion = resourcePolicyVersion
+        self.maxFrameBytes = maxFrameBytes
+        self.maxFrameCommands = maxFrameCommands
+        self.maxWindowRows = maxWindowRows
+        self.v3 = v3
+    }
+
+    /// Default capabilities advertised by the macOS GUI frontend.
+    public static var macOSDefault: MingaCapabilities {
+        let raw = minga_core_default_macos_capabilities()
+        return MingaCapabilities(
+            frontendType: raw.frontend_type,
+            colorDepth: raw.color_depth,
+            unicodeWidth: raw.unicode_width,
+            imageSupport: raw.image_support,
+            floatSupport: raw.float_support,
+            textRendering: raw.text_rendering,
+            semanticUI: raw.semantic_ui,
+            resourcePolicyVersion: raw.resource_policy_version,
+            maxFrameBytes: raw.max_frame_bytes,
+            maxFrameCommands: raw.max_frame_commands,
+            maxWindowRows: raw.max_window_rows
+        )
+    }
+
+    var cValue: CMingaMacosCore.MingaCapabilities {
+        CMingaMacosCore.MingaCapabilities(
+            frontend_type: frontendType,
+            color_depth: colorDepth,
+            unicode_width: unicodeWidth,
+            image_support: imageSupport,
+            float_support: floatSupport,
+            text_rendering: textRendering,
+            semantic_ui: semanticUI,
+            resource_policy_version: resourcePolicyVersion,
+            max_frame_bytes: maxFrameBytes,
+            max_frame_commands: maxFrameCommands,
+            max_window_rows: maxWindowRows,
+            has_v3: v3 != nil,
+            platform: v3?.platform ?? 0,
+            presentation_boundary: v3?.presentationBoundary ?? 0,
+            focus_evidence: v3?.focusEvidence ?? 0
+        )
+    }
+}
+
+/// Semantic `gui_action` (0x07) variants supported through `MingaOutboundEncoder`.
+public enum MingaGuiAction: Sendable, Equatable {
+    case togglePanel(panel: UInt8)
+    case openFile(path: String)
+    case fileTreeCollapseAll
+    case fileTreeRefresh
+    case executeCommand(name: String)
+    case scrollToLine(windowID: UInt16, generation: UInt64, line: UInt32)
+    case foldToggleAtLine(windowID: UInt16, generation: UInt64, bufferLine: UInt32)
+    case focusWindow(windowID: UInt16, generation: UInt64)
+    case paneRowFit(windowID: UInt16, generation: UInt64, rows: UInt16)
+    case pickerQueryChanged(generation: UInt32, editSeq: UInt32, query: String)
+    case pickerItemActivate(activationGeneration: UInt32, activationID: UInt32)
+    case pickerFit(generation: UInt32, rows: UInt16)
+    case searchQuery(sessionID: UInt32, editSeq: UInt32, query: String, flags: UInt8)
+    case searchNext
+    case searchPrev
+    case searchDismiss
+    case fontSizeAdjust(FontSizeAdjustment)
+    case cmdCopy
+    case cmdCut
+    case systemWillSleep
+    case systemDidWake
+
+    /// Font size adjustment kinds for `fontSizeAdjust`.
+    public enum FontSizeAdjustment: UInt8, Sendable, Equatable {
+        case decrease = 0
+        case increase = 1
+        case reset = 2
+    }
+}
