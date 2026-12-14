@@ -106,21 +106,34 @@ fn settle(widget: &impl IsA<gtk::Widget>) {
 }
 
 fn render_png(window: &gtk::Window, content: &gtk::Widget, width: i32, height: i32) -> Vec<u8> {
-    settle(window);
-    let renderer = window
-        .native()
-        .and_then(|n| n.renderer())
-        .expect("window has renderer");
-    let snapshot = gtk::Snapshot::new();
-    gtk::WidgetPaintable::new(Some(content)).snapshot(
-        &snapshot,
-        f64::from(width),
-        f64::from(height),
-    );
-    let node = snapshot.to_node().expect("snapshot has node");
-    let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
-    let texture = renderer.render_texture(node, Some(&bounds));
-    texture.save_to_png_bytes().to_vec()
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        settle(window);
+        if content.is_mapped() && content.width() > 0 && content.height() > 0 {
+            let renderer = window
+                .native()
+                .and_then(|n| n.renderer())
+                .expect("window has renderer");
+            let snapshot = gtk::Snapshot::new();
+            gtk::WidgetPaintable::new(Some(content)).snapshot(
+                &snapshot,
+                f64::from(width),
+                f64::from(height),
+            );
+            if let Some(node) = snapshot.to_node() {
+                let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+                let texture = renderer.render_texture(node, Some(&bounds));
+                return texture.save_to_png_bytes().to_vec();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "snapshot has node (mapped={}, width={}, height={})",
+            content.is_mapped(),
+            content.width(),
+            content.height()
+        );
+    }
 }
 
 fn maybe_save(capture_dir: Option<&Path>, name: &str, bytes: &[u8]) {
