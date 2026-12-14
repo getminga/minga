@@ -119,6 +119,16 @@
 (*     and the detachment point by the edit's line delta, and always       *)
 (*     record the shifted top as an echo, so it is not an authoritative    *)
 (*     move.                                                               *)
+(*   AnchorIgnoresEdits: Render compares the resolved top to lastAnchor    *)
+(*     without rebasing lastAnchor through edits since lastVer, so an edit *)
+(*     above the view after a jump looks like an anchor move and bumps     *)
+(*     scroll_seq. Corrected: rebase lastAnchor from lastVer to s.ver.     *)
+(*   BeamAppliesPreJumpWheels: with absolute reports, BeamWheel applies a  *)
+(*     wheel report sent before a jump or cursor-following resize          *)
+(*     (Head(inbox).a < auth) to the post-move view and Ideal includes     *)
+(*     pre-move reports. Corrected: BeamJump and cursor-following          *)
+(*     BeamResize bump auth, and BeamWheel acknowledges stale wheel        *)
+(*     reports without moving the view.                                    *)
 (*   With absolute reports a target goes stale when lines change above it.*)
 (*     Corrected (part of the absolute-report fix): each report carries    *)
 (*     the buffer version it was measured against, the BEAM rebases it     *)
@@ -167,7 +177,7 @@ CONSTANTS
     \* today's behaviour (TRUE) or the corrected rule (FALSE), one per finding
     WheelReportIsRelative, GoZeroesOffsetOnEcho, SwiftCountsUnconfirmedLines,
     NewGestureDropsLines, LayoutResetDropsLines, SwiftDropsGestureTail,
-    EditKeepsTopLine,
+    EditKeepsTopLine, AnchorIgnoresEdits, BeamAppliesPreJumpWheels,
     \* TRUE when the buffer's text ends with a newline, so its last line is the
     \* empty line after it, which is not a line of text (#4687)
     FinalNewline,
@@ -242,7 +252,7 @@ VARIABLES
     \* ghost: user jumps the BEAM has handled
     gj,
     \* renderer (WindowCache scroll_seq baselines, layout generation)
-    snaps, lastAnchor, lastAuth, seq, lgen, lastRows, obs,
+    snaps, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows, obs,
     \* channels: ordered input to the BEAM, frames to the frontends
     inbox, fq,
     \* each frontend's committed frame and drawn top line
@@ -259,7 +269,7 @@ VARIABLES
     ug, budget, wheelLog, dirF, backstep, textSlide, diverged
 
 beamVars == <<buf, top, cursor, detach, echo, auth, rows, wheelsDone, jumpTarget, edits, gj>>
-rendVars == <<snaps, lastAnchor, lastAuth, seq, lgen, lastRows, obs>>
+rendVars == <<snaps, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows, obs>>
 swiftVars == <<unc, lastConf, phase, alive>>
 ackVars == <<tgt, base, ackUsed, ackTop>>
 userVars == <<ug, budget, wheelLog>>
@@ -338,11 +348,11 @@ Init ==
           /\ detach = cursor /\ echo = top
     /\ auth = 0 /\ wheelsDone = 0 /\ jumpTarget = NONE
     /\ snaps = <<>> /\ obs = NoObs
-    /\ lastAnchor = top /\ lastAuth = 0 /\ seq = 0 /\ lgen = 0 /\ lastRows = RowsA
+    /\ lastAnchor = top /\ lastAuth = 0 /\ lastVer = 0 /\ seq = 0 /\ lgen = 0 /\ lastRows = RowsA
     /\ inbox = <<>>
     /\ fq = <<>>
     /\ com = [fe \in FEs |-> [top |-> top, seq |-> 0, lgen |-> 0, buf |-> buf,
-                               rows |-> RowsA, acked |-> 0, ver |-> 0, jn |-> 0, cur |-> cursor]]
+                               rows |-> RowsA, acked |-> 0, ver |-> 0, jn |-> 0, cur |-> cursor, auth |-> 0]]
     /\ edits = <<>>
     /\ gj = 0
     /\ shown = [fe \in FEs |-> top]
@@ -399,8 +409,8 @@ Wheel(d, trackpad) ==
                    ELSE Clamp(AckTop("swift", fs, fs.acked, base["swift"], fs.top) + d, 0, FeLimit("swift", fs))
            gNew == IF GoZeroesOffsetOnEcho THEN GoTop(fg, g2)
                    ELSE Clamp(AckTop("go", fg, fg.acked, base["go"], fg.top) + d, 0, FeLimit("go", fg))
-       IN /\ inbox' = Append(inbox, [kind |-> "wheel", d |-> d, t |-> gNew, v |-> fg.ver])
-          /\ wheelLog' = Append(wheelLog, [d |-> d, t |-> gNew, v |-> fg.ver])
+       IN /\ inbox' = Append(inbox, [kind |-> "wheel", d |-> d, t |-> gNew, v |-> fg.ver, a |-> fg.auth])
+          /\ wheelLog' = Append(wheelLog, [d |-> d, t |-> gNew, v |-> fg.ver, a |-> fg.auth])
           \* With absolute targets the two frontends must agree on the target.
           /\ diverged' = (diverged \/ ~sTakes \/ (~WheelReportIsRelative /\ sNew # gNew))
           /\ IF SwiftCountsUnconfirmedLines /\ sTakes
@@ -482,17 +492,21 @@ feVars == <<fq, com, shown, swiftVars, gOff, ackVars>>
 
 BeamWheel ==
     /\ inbox # <<>> /\ Head(inbox).kind = "wheel"
-    /\ LET \* today the line delta moves the editor's own top, which a jump's
-           \* cursor follow reaches only through the render receipt
-           t == IF WheelReportIsRelative
-                THEN ScrollTo(top + Head(inbox).d, top, BeamLimit(Len(buf), rows))
-                ELSE ScrollTo(IF GuardBeamNoRebase THEN Head(inbox).t ELSE Rebase(Head(inbox).t, Head(inbox).v, Len(edits)),
-                              top, BeamLimit(Len(buf), rows))
-       IN /\ top' = t /\ echo' = t /\ detach' = cursor
-          /\ wheelsDone' = wheelsDone + 1 /\ jumpTarget' = NONE
-          /\ Submit(buf, t, cursor, cursor, t, auth, rows, wheelsDone + 1, NONE, Len(edits), gj)
+    /\ IF ~BeamAppliesPreJumpWheels /\ ~WheelReportIsRelative /\ Head(inbox).a < auth
+       THEN /\ wheelsDone' = wheelsDone + 1
+            /\ Submit(buf, top, cursor, detach, echo, auth, rows, wheelsDone + 1, jumpTarget, Len(edits), gj)
+            /\ UNCHANGED <<top, echo, detach, jumpTarget>>
+       ELSE LET \* today the line delta moves the editor's own top, which a jump's
+                \* cursor follow reaches only through the render receipt
+                t == IF WheelReportIsRelative
+                     THEN ScrollTo(top + Head(inbox).d, top, BeamLimit(Len(buf), rows))
+                     ELSE ScrollTo(IF GuardBeamNoRebase THEN Head(inbox).t ELSE Rebase(Head(inbox).t, Head(inbox).v, Len(edits)),
+                                   top, BeamLimit(Len(buf), rows))
+            IN /\ top' = t /\ echo' = t /\ detach' = cursor
+               /\ wheelsDone' = wheelsDone + 1 /\ jumpTarget' = NONE
+               /\ Submit(buf, t, cursor, cursor, t, auth, rows, wheelsDone + 1, NONE, Len(edits), gj)
     /\ inbox' = Tail(inbox)
-    /\ UNCHANGED <<gj, edits, buf, cursor, auth, rows, lastAnchor, lastAuth, seq, lgen, lastRows,
+    /\ UNCHANGED <<gj, edits, buf, cursor, auth, rows, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows,
                    feVars, userVars, checkVars>>
 
 BeamJump ==
@@ -504,17 +518,20 @@ BeamJump ==
           /\ jumpTarget' = c /\ gj' = gj + 1
           /\ Submit(buf, top, c, d2, e2, auth + 1, rows, wheelsDone, c, Len(edits), gj + 1)
     /\ inbox' = Tail(inbox)
-    /\ UNCHANGED <<edits, buf, top, rows, wheelsDone, lastAnchor, lastAuth, seq, lgen, lastRows,
+    /\ UNCHANGED <<edits, buf, top, rows, wheelsDone, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows,
                    feVars, userVars, checkVars>>
 
 BeamResize ==
     /\ inbox # <<>> /\ Head(inbox).kind = "resize"
     /\ LET r == IF rows = RowsA THEN RowsB ELSE RowsA
-       IN /\ rows' = r
-          /\ Submit(buf, top, cursor, detach, echo, auth, r, wheelsDone, jumpTarget, Len(edits), gj)
+           follows == Resolve(Snapshot(buf, top, cursor, detach, echo, auth, r, wheelsDone, jumpTarget, Len(edits), gj))
+                      # Resolve(Snapshot(buf, top, cursor, detach, echo, auth, rows, wheelsDone, jumpTarget, Len(edits), gj))
+           a2 == IF ~BeamAppliesPreJumpWheels /\ ~WheelReportIsRelative /\ follows THEN auth + 1 ELSE auth
+       IN /\ rows' = r /\ auth' = a2
+          /\ Submit(buf, top, cursor, detach, echo, a2, r, wheelsDone, jumpTarget, Len(edits), gj)
     /\ inbox' = Tail(inbox)
-    /\ UNCHANGED <<gj, edits, buf, top, cursor, detach, echo, auth, wheelsDone, jumpTarget,
-                   lastAnchor, lastAuth, seq, lgen, lastRows,
+    /\ UNCHANGED <<gj, edits, buf, top, cursor, detach, echo, wheelsDone, jumpTarget,
+                   lastAnchor, lastVer, lastAuth, seq, lgen, lastRows,
                    feVars, userVars, checkVars>>
 
 \* An edit made elsewhere inserts or deletes one line above the view. Today
@@ -538,8 +555,8 @@ BeamEdit ==
             c == IF EditKeepsTopLine THEN cursor ELSE Min(Shift(cursor), Len(b) - 1)
             d == Shift(detach)
             j == IF jumpTarget = NONE THEN NONE ELSE Min(Shift(jumpTarget), Len(b) - 1)
-            \* GuardEditEchoNone restores the earlier guard that kept an unset echo.
-            e == IF EditKeepsTopLine \/ (GuardEditEchoNone /\ echo = NONE) THEN echo ELSE t
+            \* GuardEditEchoNone skips updating echo on an edit above the view.
+            e == IF EditKeepsTopLine \/ GuardEditEchoNone THEN echo ELSE t
         IN /\ c < Len(b)
            /\ buf' = b /\ top' = t /\ cursor' = c /\ detach' = d /\ echo' = e
            /\ jumpTarget' = j
@@ -547,7 +564,7 @@ BeamEdit ==
            /\ Submit(b, t, c, d, e, auth, rows, wheelsDone, j, Len(edits) + 1, gj)
     /\ budget' = [budget EXCEPT !.edit = @ + 1]
     /\ UNCHANGED <<gj, auth, rows, wheelsDone,
-                   lastAnchor, lastAuth, seq, lgen, lastRows, inbox,
+                   lastAnchor, lastAuth, lastVer, seq, lgen, lastRows, inbox,
                    feVars, ug, wheelLog, checkVars>>
 
 \* A render receipt writes the resolved viewport back only at the current
@@ -557,7 +574,7 @@ Observe ==
     /\ top' = IF obs.fresh /\ obs.ver = Len(edits) THEN obs.top ELSE top
     /\ obs' = NoObs
     /\ UNCHANGED <<gj, edits, buf, cursor, detach, echo, auth, rows, wheelsDone, jumpTarget,
-                   snaps, lastAnchor, lastAuth, seq, lgen, lastRows,
+                   snaps, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows,
                    inbox, feVars, userVars, checkVars>>
 
 -----------------------------------------------------------------------------
@@ -568,12 +585,13 @@ Render ==
     /\ LET s == Head(snaps)
            t == Resolve(s)
            authMove == s.auth # lastAuth
-           anchorMove == lastAnchor # NONE /\ t # lastAnchor /\ (GuardSettleIgnoresEcho \/ t # s.echo)
+           anchorRef == IF AnchorIgnoresEdits THEN lastAnchor ELSE Rebase(lastAnchor, lastVer, s.ver)
+           anchorMove == lastAnchor # NONE /\ t # anchorRef /\ (GuardSettleIgnoresEcho \/ t # s.echo)
            seq2 == IF authMove \/ anchorMove THEN seq + 1 ELSE seq
            lgen2 == IF s.rows # lastRows THEN lgen + 1 ELSE lgen
            frame == [top |-> t, seq |-> seq2, lgen |-> lgen2, buf |-> s.buf,
-                     rows |-> s.rows, acked |-> s.acked, ver |-> s.ver, jn |-> s.jn, cur |-> s.cursor]
-       IN /\ seq' = seq2 /\ lastAnchor' = t /\ lastAuth' = s.auth
+                     rows |-> s.rows, acked |-> s.acked, ver |-> s.ver, jn |-> s.jn, cur |-> s.cursor, auth |-> s.auth]
+       IN /\ seq' = seq2 /\ lastAnchor' = t /\ lastAuth' = s.auth /\ lastVer' = s.ver
           /\ lgen' = lgen2 /\ lastRows' = s.rows
           /\ fq' = Append(fq, frame)
           \* Only the newest receipt can be fresh, so older ones need no queue.
@@ -584,7 +602,7 @@ Render ==
 Coalesce ==
     /\ Len(snaps) > 1
     /\ snaps' = Tail(snaps)
-    /\ UNCHANGED <<beamVars, lastAnchor, lastAuth, seq, lgen, lastRows, obs,
+    /\ UNCHANGED <<beamVars, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows, obs,
                    inbox, feVars, userVars, checkVars>>
 
 -----------------------------------------------------------------------------
@@ -622,7 +640,8 @@ Receive ==
            \* A deliberate exemption for the documented resize-follows-cursor
            \* behaviour. findings/layout-reset-steps-back.cfg already tracks resets
            \* on resize and catches any widening of this to all resizes.
-           followFrame == f.rows # prev.rows /\ Follow(prev.top, f.cur, f.rows, Len(f.buf)) # prev.top
+           prevTop == Rebased(prev.buf, f.buf, prev.top)
+           followFrame == f.rows # prev.rows /\ Follow(prevTop, f.cur, f.rows, Len(f.buf)) # prevTop
            moveOK == jumpFrame \/ followFrame
            layoutReset == f.lgen # prev.lgen
            reset == authReset \/ layoutReset
@@ -700,7 +719,10 @@ Quiescent ==
 
 \* The top the BEAM will commit once it has handled the reports sent past frame f.
 Ideal(f) ==
-    LET rs == SubSeq(wheelLog, f.acked + 1, Len(wheelLog))
+    LET raw == SubSeq(wheelLog, f.acked + 1, Len(wheelLog))
+        rs == IF ~BeamAppliesPreJumpWheels /\ ~WheelReportIsRelative
+              THEN SelectSeq(raw, LAMBDA r : r.a >= f.auth)
+              ELSE raw
         lim == BeamLimit(Len(f.buf), f.rows)
     IN IF WheelReportIsRelative
        THEN ApplyAll(f.top, [i \in 1..Len(rs) |-> rs[i].d], lim)
