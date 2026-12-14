@@ -91,7 +91,7 @@ Read in this order:
    - **Use Minga:** [Configuration](docs/CONFIGURATION.md) · [Projects](docs/PROJECTS.md) · [Model Selection](docs/AGENT-MODEL-SELECTION.md) · [Key reference](docs/AGENTIC-KEYMAP.md)
    - **Run agents unattended:** [Hooks](docs/HOOKS.md) · [MCP Servers](docs/MCP.md) · [Remote Agents](docs/REMOTE_AGENTS.md)
    - **Extend Minga:** [Extension API](docs/EXTENSION_API.md)
-   - **How it works:** [Architecture](docs/ARCHITECTURE.md) · [Buffer-Aware Agents](docs/BUFFER-AWARE-AGENTS.md) · [Session Recovery](docs/SESSION-RECOVERY.md) · [Keymap Scopes](docs/KEYMAP-SCOPES.md) · [Port Protocol](docs/PROTOCOL.md) · [GUI Protocol](docs/GUI_PROTOCOL.md) · [Go TUI Renderer](docs/CHARM_TUI.md)
+   - **How it works:** [Architecture](docs/ARCHITECTURE.md) · [Buffer-Aware Agents](docs/BUFFER-AWARE-AGENTS.md) · [Session Recovery](docs/SESSION-RECOVERY.md) · [Keymap Scopes](docs/KEYMAP-SCOPES.md) · [Port Protocol](docs/PROTOCOL.md) · [GUI Protocol](docs/GUI_PROTOCOL.md)
    - **Design and decisions:** [Design System](docs/design/README.md) · [Architecture Decisions (ADRs)](https://github.com/getminga/minga/tree/main/docs/adr)
 
 Working on Minga itself? [Contributing](CONTRIBUTING.md) is the index for contributor docs: testing, performance gates, releasing, and the step-by-step recipes.

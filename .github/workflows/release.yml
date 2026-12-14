@@ -31,7 +31,6 @@ env:
   MIX_ENV: prod
   ELIXIR_VERSION: "1.20.5-otp-29"
   OTP_VERSION: "29.1.3"
-  GO_VERSION: "1.27.4"
   NATIVE_ZIG_VERSION: "0.17.1"
   RETENTION_DAYS: 14
 
@@ -125,10 +124,10 @@ jobs:
           pins = read_toolchains(Path(os.environ["RUNNER_TEMP"], "source-tool-versions"))
           if not re.fullmatch(r"\d+\.\d+\.\d+-otp-\d+", pins["elixir"]):
               sys.exit("Unsupported Elixir pin")
-          if any(not re.fullmatch(r"\d+\.\d+\.\d+", pins[key]) for key in ("otp", "go", "native_zig")):
-              sys.exit("Unsupported OTP, Go, or Zig pin")
+          if any(not re.fullmatch(r"\d+\.\d+\.\d+", pins[key]) for key in ("otp", "native_zig")):
+              sys.exit("Unsupported OTP or Zig pin")
           if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-              expected = {"elixir": "ELIXIR_VERSION", "otp": "OTP_VERSION", "go": "GO_VERSION", "native_zig": "NATIVE_ZIG_VERSION"}
+              expected = {"elixir": "ELIXIR_VERSION", "otp": "OTP_VERSION", "native_zig": "NATIVE_ZIG_VERSION"}
               if pins != {key: os.environ[name] for key, name in expected.items()}:
                   sys.exit("Source tool pins differ from trusted preparation pins")
           print(json.dumps(pins, separators=(",", ":")))
@@ -189,12 +188,9 @@ jobs:
       XCODE_PATH: ${{ needs.validate.outputs.xcode_path }}
       ELIXIR_VERSION: ${{ fromJSON(needs.validate.outputs.toolchains).elixir }}
       OTP_VERSION: ${{ fromJSON(needs.validate.outputs.toolchains).otp }}
-      GO_VERSION: ${{ fromJSON(needs.validate.outputs.toolchains).go }}
       NATIVE_ZIG_VERSION: ${{ fromJSON(needs.validate.outputs.toolchains).native_zig }}
       TARGET_OS: ${{ matrix.os }}
       TARGET_ARCH: ${{ matrix.arch }}
-      GOARCH: ${{ matrix.goarch }}
-      GOTOOLCHAIN: local
       CANDIDATE_CONTEXT: ${{ needs.validate.outputs.context }}
       PAYLOAD: ${{ matrix.filename }}
     steps:
@@ -229,9 +225,9 @@ jobs:
           test "$(uname -m)" = '${{ matrix.uname }}'
           if [ "$TARGET_OS" = macos ]; then test "$(uname -s)" = Darwin; else test "$(uname -s)" = Linux; fi
           root="$RUNNER_TEMP/candidate-$PAYLOAD"
-          mkdir -p "$root"/{home,config,data,cache,state,tmp,mix,hex,rebar,zig,go-build,go-mod,out}
+          mkdir -p "$root"/{home,config,data,cache,state,tmp,mix,hex,rebar,zig,out}
           printf 'CANDIDATE_RUNNER_HOME=%s\n' "$HOME" >> "$GITHUB_ENV"
-          for entry in "HOME=home" "XDG_CONFIG_HOME=config" "XDG_DATA_HOME=data" "XDG_CACHE_HOME=cache" "XDG_STATE_HOME=state" "TMPDIR=tmp" "MIX_HOME=mix" "HEX_HOME=hex" "REBAR_CACHE_DIR=rebar" "ZIG_GLOBAL_CACHE_DIR=zig" "GOCACHE=go-build" "GOMODCACHE=go-mod"; do
+          for entry in "HOME=home" "XDG_CONFIG_HOME=config" "XDG_DATA_HOME=data" "XDG_CACHE_HOME=cache" "XDG_STATE_HOME=state" "TMPDIR=tmp" "MIX_HOME=mix" "HEX_HOME=hex" "REBAR_CACHE_DIR=rebar" "ZIG_GLOBAL_CACHE_DIR=zig"; do
             printf '%s=%s/%s\n' "${entry%%=*}" "$root" "${entry#*=}" >> "$GITHUB_ENV"
           done
           printf 'CANDIDATE_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
@@ -249,10 +245,6 @@ jobs:
         with:
           otp-version: ${{ env.OTP_VERSION }}
           elixir-version: ${{ env.ELIXIR_VERSION }}
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.NATIVE_ZIG_VERSION }}
@@ -269,13 +261,10 @@ jobs:
           test "$otp" = "$OTP_VERSION"
           beam_arch=$(elixir -e 'IO.write(:erlang.system_info(:system_architecture))')
           case "$beam_arch" in "$TARGET_ARCH"-*) ;; *) echo "Wrong host ERTS architecture: $beam_arch" >&2; exit 1;; esac
-          test "$(go env GOVERSION)" = "go$GO_VERSION"
-          test "$(go env GOHOSTARCH)" = '${{ matrix.goarch }}'
-          test "$(go env GOARCH)" = '${{ matrix.goarch }}'
           test "$(zig version)" = "$NATIVE_ZIG_VERSION"
           erts=$(elixir -e 'IO.write(:erlang.system_info(:version))')
           printf 'EXPECTED_ERTS=%s\n' "$erts" >> "$GITHUB_ENV"
-          jq -n --arg elixir "$(elixir -e 'IO.write(System.version())')-otp-$(elixir -e 'IO.write(:erlang.system_info(:otp_release))')" --arg otp "$otp" --arg go "$(go env GOVERSION | cut -c 3-)" --arg zig "$(zig version)" --arg host "$beam_arch" --arg erts "$erts" '{elixir:$elixir,otp:$otp,go:$go,native_zig:$zig,host_erts_arch:$host,erts:$erts}' > "$CANDIDATE_ROOT/toolchains.json"
+          jq -n --arg elixir "$(elixir -e 'IO.write(System.version())')-otp-$(elixir -e 'IO.write(:erlang.system_info(:otp_release))')" --arg otp "$otp" --arg zig "$(zig version)" --arg host "$beam_arch" --arg erts "$erts" '{elixir:$elixir,otp:$otp,native_zig:$zig,host_erts_arch:$host,erts:$erts}' > "$CANDIDATE_ROOT/toolchains.json"
           mix local.hex --force
           mix local.rebar --force
           mix deps.get --only prod
@@ -298,7 +287,7 @@ jobs:
           test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.39'
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential binutils perl ca-certificates
-      - name: Build native Go and Zig with repository pins
+      - name: Build native headless binaries with repository pins
         if: '!matrix.gui'
         run: |
           set -euo pipefail

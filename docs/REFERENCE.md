@@ -52,7 +52,6 @@ Guides to what Minga does underneath. You do not need them to use Minga; read th
 - [Session Recovery](SESSION-RECOVERY.md): How agent conversations survive a crash or a restart, and what is restored.
 - [Keymap Scopes](KEYMAP-SCOPES.md): Why the same key means different things in a file, the agent view and a list, and how Minga resolves a key. Read it to rebind keys per view.
 - [Terminal Protocol](PROTOCOL.md) and [GUI Protocol](GUI_PROTOCOL.md): The messages the editor core and the frontends exchange. Read these to build or debug a frontend.
-- [Charm Terminal Frontend](CHARM_TUI.md): How the terminal client is built, run and tested.
 
 ## Design System
 
@@ -66,7 +65,6 @@ How Minga looks and behaves on every frontend. [ADR-0006](adr/0006-the-spine.md)
 - [Surfaces](design/surfaces.md): The resting screen and the buffers that appear when you ask for them.
 - [Surface anatomy](design/anatomy.md): Spacing, alignment and polish for each surface.
 - [The built-in terminal](design/terminal.md): The interaction contract for terminal buffers.
-- [The terminal UI](design/tui.md): How the Go TUI draws the same screens as macOS.
 - [Storyboard](design/storyboard.md): The executable scenarios that keep both frontends on one design.
 - [Visual review rubric](design/visual_rubric.md): How a pull request that changes a scenario's look is reviewed.
 
