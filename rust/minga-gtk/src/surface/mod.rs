@@ -18,6 +18,7 @@ pub mod modeline;
 pub mod panels;
 pub mod picker;
 pub mod popups;
+pub mod task_review;
 pub mod tasks_drawer;
 pub mod which_key;
 
@@ -179,7 +180,10 @@ impl SurfaceKind {
                 Some(!peek.panes.is_empty() || !peek.steps.is_empty()),
             ),
             Command::GuiSubagentPeekTranscript(_) => (K::SubagentPeek, None),
-            Command::GuiTaskReview(review) => (K::TaskReview, Some(review.offer != 0)),
+            Command::GuiTaskReview(review) => (
+                K::TaskReview,
+                Some(review.generation != 0 || review.offer != 0),
+            ),
             Command::GuiEditTimeline(t) => (
                 K::EditTimeline,
                 Some(matches!(t.visibility, TimelineVisibility::Visible { .. })),
@@ -259,11 +263,9 @@ impl SurfaceKind {
         match self {
             K::Editor => Placement::Editor,
             K::Modeline => Placement::Bottom,
-            K::EmptyState | K::Settings | K::Picker | K::TaskReview | K::EditTimeline => {
-                over(A::Center, A::Center)
-            }
+            K::EmptyState | K::Settings | K::Picker | K::EditTimeline => over(A::Center, A::Center),
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
-            K::AgentChat => over(A::Fill, A::Fill),
+            K::AgentChat | K::TaskReview => over(A::Fill, A::Fill),
             K::AgentQueue | K::AgentHelp | K::SubagentPeek | K::Extension => over(A::End, A::Fill),
             K::DiagnosticsDrawer | K::QuickfixDrawer | K::OutputDrawer | K::Minibuffer => {
                 over(A::Fill, A::End)

@@ -109,6 +109,16 @@ impl ModelSource {
         &self.window
     }
 
+    /// The source line and logical row text for presented row `presented`, when `source_lines > 0`.
+    pub fn review_row(&self, presented: usize) -> Option<(u32, &str)> {
+        let row = self.store_row(presented)?;
+        if row.source_lines() == 0 {
+            return None;
+        }
+        let line = self.line_of(presented)?;
+        Some((line, row.text()))
+    }
+
     pub fn gutter(&self) -> Option<&Gutter> {
         self.chrome.gutter.as_deref()
     }
