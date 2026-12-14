@@ -893,7 +893,7 @@ fn child() {
     strip_btn.emit_clicked();
 
     let send_btn = find_descendant::<gtk::Button>(&q_widget, |b| {
-        has_css_class(b, "minga-agent-queue-circle-primary")
+        has_css_class(b, "minga-agent-queue-send-pill")
     })
     .expect("collapsed SendNow button");
     send_btn.emit_clicked();
@@ -1662,5 +1662,108 @@ fn child() {
         capture_dir.as_deref(),
         "wave4c-peek-editing-frappe.png",
         &peek_edit_png,
+    );
+
+    // Slim single-line empty queue capsule (no pending or removed rows).
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        22,
+        &frappe.roles,
+        vec![Command::GuiAgentQueue(GuiAgentQueue {
+            visible: 1,
+            focused: 1,
+            workspace_id: 7,
+            record_id: b"conv-main".to_vec(),
+            empty: EmptyList {
+                title: b"Nothing queued".to_vec(),
+                ..EmptyList::default()
+            },
+            ..GuiAgentQueue::default()
+        })],
+    );
+    present_all(&model, &chrome);
+    assert!(
+        find_descendant::<gtk::Widget>(&q_widget, |w| {
+            has_css_class(w, "minga-agent-queue-empty-capsule")
+        })
+        .is_some(),
+        "truly empty queue must render slim dashed empty capsule"
+    );
+    assert!(
+        find_descendant::<gtk::Widget>(&q_widget, |w| {
+            has_css_class(w, "minga-agent-queue-empty-inner")
+        })
+        .is_none(),
+        "truly empty queue must omit tall empty card body"
+    );
+
+    // Queue theme switch must refresh baked inline-code Pango background attributes without a new
+    // queue command.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        23,
+        &frappe.roles,
+        vec![Command::GuiAgentQueue(GuiAgentQueue {
+            visible: 1,
+            focused: 0,
+            workspace_id: 7,
+            record_id: b"conv-main".to_vec(),
+            pending: vec![queue_row(QueueRowSpec {
+                id: 201,
+                revision: 1,
+                label: "#1",
+                preview: "Run `mix test` next",
+                attachment_count: 0,
+                more_lines: 0,
+                send_now: 1,
+                attachments: &[],
+            })],
+            ..GuiAgentQueue::default()
+        })],
+    );
+    present_all(&model, &chrome);
+    let preview_lbl_before = find_descendant::<gtk::Label>(&q_widget, |l| {
+        has_css_class(l, "minga-agent-queue-preview-secondary")
+    })
+    .expect("collapsed queue preview label");
+    let bg_frappe = preview_lbl_before
+        .attributes()
+        .and_then(|attrs| {
+            attrs
+                .attributes()
+                .into_iter()
+                .find(|a| a.attr_class().type_() == gtk::pango::AttrType::Background)
+                .and_then(|a| a.downcast::<gtk::pango::AttrColor>().ok())
+                .map(|c| {
+                    let col = c.color();
+                    (col.red(), col.green(), col.blue())
+                })
+        })
+        .expect("inline code span must have Pango background color");
+
+    apply_theme(&sheet, &chat_surface, &peek_surface, &latte.roles);
+    let preview_lbl_after = find_descendant::<gtk::Label>(&q_widget, |l| {
+        has_css_class(l, "minga-agent-queue-preview-secondary")
+    })
+    .expect("collapsed queue preview label after theme switch");
+    let bg_latte = preview_lbl_after
+        .attributes()
+        .and_then(|attrs| {
+            attrs
+                .attributes()
+                .into_iter()
+                .find(|a| a.attr_class().type_() == gtk::pango::AttrType::Background)
+                .and_then(|a| a.downcast::<gtk::pango::AttrColor>().ok())
+                .map(|c| {
+                    let col = c.color();
+                    (col.red(), col.green(), col.blue())
+                })
+        })
+        .expect("inline code span after theme switch must have Pango background color");
+    assert_ne!(
+        bg_frappe, bg_latte,
+        "switching themes must refresh inline code background attributes on queue labels"
     );
 }

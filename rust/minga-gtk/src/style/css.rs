@@ -6,7 +6,7 @@
 
 use minga_model::design_tokens::ColorRole;
 
-use super::metrics::{self, TypeStep, radius, spacing};
+use super::metrics::{self, TypeStep, conversation, radius, spacing};
 use super::roles::RoleColors;
 
 /// The name of a role's CSS named colour, without the `@`: `minga_surface`.
@@ -1167,6 +1167,25 @@ fn agent_conversation() -> String {
     );
     let (radius_sm, radius_md, radius_lg, radius_xl) =
         (radius::SM, radius::MD, radius::LG, radius::XL);
+    let (
+        rail_r,
+        rail_hdr_v,
+        rail_pad_h,
+        rail_body_top,
+        rail_body_bot,
+        rail_row_min,
+        sticky_v,
+        sticky_h,
+    ) = (
+        conversation::RAIL_CORNER_RADIUS_PX,
+        conversation::RAIL_HEADER_PADDING_V_PX,
+        conversation::RAIL_PADDING_H_PX,
+        conversation::RAIL_BODY_PADDING_TOP_PX,
+        conversation::RAIL_BODY_PADDING_BOTTOM_PX,
+        conversation::RAIL_ROW_MIN_HEIGHT_PX,
+        conversation::STICKY_BAR_PADDING_V_PX,
+        conversation::STICKY_BAR_PADDING_H_PX,
+    );
     let edge = pixel * 3;
     let turn_h_pad = lg + hairline;
     let turn_lead_pad = turn_h_pad + edge;
@@ -1378,6 +1397,12 @@ fn agent_conversation() -> String {
   border-radius: {radius_md}px;
   background-color: @minga_surface_bar;
 }}
+.minga-agent-tool-detail.minga-agent-tool-detail-failed {{
+  background-color: alpha(@minga_failure, 0.07);
+  border: 1px solid alpha(@minga_failure, 0.25);
+}}
+.minga-agent-tool-verb {{ font-weight: 500; }}
+.minga-agent-tool-target {{ color: @minga_text_muted; }}
 .minga-agent-tool-preview {{ font-size: {body}px; line-height: 18px; font-family: monospace; color: @minga_text_muted; }}
 .minga-agent-tool-preview-add {{ font-size: {body}px; line-height: 18px; font-family: monospace; color: @minga_done; }}
 .minga-agent-tool-preview-del {{ font-size: {body}px; line-height: 18px; font-family: monospace; color: @minga_failure; }}
@@ -1386,6 +1411,98 @@ fn agent_conversation() -> String {
   margin-left: {lg}px;
   padding-left: {sm}px;
   border-left: 1px solid alpha(@minga_border, 0.30);
+}}
+
+.minga-agent-rail {{
+  border-radius: {rail_r}px;
+  background-color: alpha(@minga_text, 0.03);
+  border: 1px solid alpha(@minga_border, 0.30);
+}}
+.minga-agent-rail-header {{
+  padding: {rail_hdr_v}px {rail_pad_h}px;
+}}
+button.minga-agent-rail-toggle-btn {{
+  min-height: 0;
+  padding: 0;
+  border-radius: {radius_sm}px;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  background-color: transparent;
+  color: @minga_text;
+}}
+button.minga-agent-rail-toggle-btn:hover {{ background-color: alpha(@minga_text, 0.05); }}
+button.minga-agent-rail-toggle-btn:disabled {{ background-color: transparent; background-image: none; border: none; box-shadow: none; opacity: 1; }}
+.minga-agent-rail-title-idle {{ color: alpha(@minga_text, 0.80); }}
+.minga-agent-rail-divider {{
+  min-height: 1px;
+  background-color: alpha(@minga_border, 0.25);
+}}
+.minga-agent-rail-body {{
+  padding: {rail_body_top}px {rail_pad_h}px {rail_body_bot}px {rail_pad_h}px;
+}}
+.minga-agent-rail .minga-agent-tool-row-btn {{ min-height: {rail_row_min}px; }}
+.minga-agent-rail-pill,
+button.minga-agent-rail-pill {{
+  min-height: 0;
+  padding: 2px {sm}px;
+  border-radius: {pill_r}px;
+  background-image: none;
+  box-shadow: none;
+  background-color: alpha(@minga_text, 0.05);
+  border: 1px solid alpha(@minga_border, 0.30);
+  font-size: {caption}px;
+  color: @minga_text_muted;
+}}
+button.minga-agent-rail-pill:hover {{
+  background-color: alpha(@minga_text, 0.09);
+  color: @minga_text;
+}}
+.minga-agent-rail-done-mark {{ color: alpha(@minga_done, 0.65); }}
+.minga-agent-rail-thought-inline {{
+  color: @minga_text_muted;
+  font-style: italic;
+}}
+.minga-agent-rail-row-working {{
+  background-color: alpha(@minga_focus, 0.07);
+  border-radius: {radius_sm}px;
+  padding: 2px {xs}px;
+}}
+.minga-agent-step-working {{ color: @minga_focus; }}
+.minga-agent-step-failed {{ color: @minga_failure; }}
+.minga-agent-step-idle {{ color: alpha(@minga_text, 0.82); }}
+
+.minga-agent-milestone-row {{ padding: {xs}px 0; }}
+.minga-agent-milestone-rule {{
+  min-height: 1px;
+  background-color: alpha(@minga_text, 0.11);
+}}
+
+.minga-agent-sticky-wrap {{ background-color: @minga_surface; }}
+.minga-agent-sticky-border {{
+  min-height: 1px;
+  background-color: alpha(@minga_border, 0.45);
+}}
+button.minga-agent-sticky-bar {{
+  min-height: 0;
+  margin: {sm}px {xl}px;
+  padding: {sticky_v}px {sticky_h}px;
+  border-radius: {radius_lg}px;
+  background-image: none;
+  box-shadow: none;
+  background-color: alpha(@minga_surface_bar, 0.95);
+  border: 1px solid alpha(@minga_border, 0.75);
+  color: @minga_text;
+}}
+button.minga-agent-sticky-bar:hover {{
+  background-color: @minga_surface_bar;
+  border-color: @minga_border;
+}}
+.minga-agent-sticky-preview {{ color: alpha(@minga_text, 0.78); }}
+.minga-agent-sticky-jump {{
+  color: @minga_you;
+  font-size: {small}px;
+  font-weight: 500;
 }}
 
 .minga-agent-approval-fallback {{
@@ -1421,8 +1538,19 @@ fn agent_conversation() -> String {
 }}
 .minga-agent-chat button.minga-agent-approval-action:disabled {{ background-image: none; box-shadow: none; background-color: alpha({raised_card}, 0.65); color: alpha(@minga_text, 0.65); opacity: 1; }}
 
-.minga-agent-system {{ font-size: {small}px; color: @minga_text_muted; }}
-.minga-agent-system-error {{ font-size: {small}px; color: @minga_failure; }}
+.minga-agent-system {{
+  padding: 0 {xs}px;
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-agent-system-error {{
+  padding: {md}px {lg}px;
+  border-radius: {radius_md}px;
+  background-color: alpha(@minga_failure, 0.075);
+  border: 1px solid alpha(@minga_failure, 0.28);
+  font-size: {small}px;
+  color: @minga_failure;
+}}
 .minga-agent-usage {{ font-size: {caption}px; color: alpha(@minga_text_muted, 0.72); }}
 
 .minga-agent-chat button.minga-agent-follow-pill {{
@@ -1500,7 +1628,9 @@ button.minga-agent-queue-strip-btn {{
 }}
 button.minga-agent-queue-strip-btn:hover {{ background-color: transparent; }}
 .minga-agent-queue-preview {{ color: @minga_text; }}
-.minga-agent-queue:backdrop .minga-agent-queue-preview {{ color: alpha(@minga_text, 0.80); }}
+.minga-agent-queue-preview-secondary {{ color: alpha(@minga_text, 0.78); }}
+.minga-agent-queue:backdrop .minga-agent-queue-preview,
+.minga-agent-queue:backdrop .minga-agent-queue-preview-secondary {{ color: alpha(@minga_text, 0.80); }}
 .minga-agent-queue-code-preview {{
   padding: {xs}px {md}px;
   border-radius: {radius_sm}px;
@@ -2594,6 +2724,32 @@ mod tests {
             ".minga-review-diff-line {",
             ".minga-review-diff-hunk {",
             ".minga-review-file-badge {",
+        ] {
+            assert!(rules.contains(selector), "missing CSS rule `{selector}`");
+        }
+    }
+
+    #[test]
+    fn agent_activity_rail_sticky_and_milestone_rules_present() {
+        let rules = rules();
+        for selector in [
+            ".minga-agent-rail {",
+            ".minga-agent-rail-header {",
+            "button.minga-agent-rail-toggle-btn {",
+            ".minga-agent-rail-divider {",
+            ".minga-agent-rail-body {",
+            "button.minga-agent-rail-pill {",
+            ".minga-agent-rail-row-working {",
+            ".minga-agent-step-working {",
+            ".minga-agent-step-failed {",
+            ".minga-agent-step-idle {",
+            ".minga-agent-tool-detail.minga-agent-tool-detail-failed {",
+            ".minga-agent-milestone-row {",
+            ".minga-agent-milestone-rule {",
+            ".minga-agent-system-error {",
+            ".minga-agent-sticky-wrap {",
+            "button.minga-agent-sticky-bar {",
+            ".minga-agent-queue-preview-secondary {",
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }
