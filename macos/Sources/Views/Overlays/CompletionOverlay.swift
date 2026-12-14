@@ -23,7 +23,8 @@ public struct CompletionOverlay: View {
     public let sendAction: ViewActionHandler<Action>?
 
     private let maxVisibleItems = 10
-    private let itemHeight: CGFloat = 24
+    private let itemHeight: CGFloat = ConversationMetrics.completionRowHeight
+    private let listVerticalPadding: CGFloat = Spacing.xs
     private let popupWidth: CGFloat = 340
 
     @State private var hoveredItemId: String? = nil
@@ -43,6 +44,7 @@ public struct CompletionOverlay: View {
                                     completionRow(item, content: content)
                                 }
                             }
+                            .padding(.vertical, listVerticalPadding)
                         }
                         .onChange(of: content.effectiveSelectedItemID) { _, newID in
                             withAnimation(nil) {
@@ -50,7 +52,7 @@ public struct CompletionOverlay: View {
                             }
                         }
                     }
-                    .frame(maxHeight: CGFloat(min(content.items.count, maxVisibleItems)) * itemHeight + 8)
+                    .frame(maxHeight: CGFloat(min(content.items.count, maxVisibleItems)) * itemHeight + listVerticalPadding * 2)
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Completion choices")
                     .accessibilityValue(content.items.count == 1 ? "1 choice" : "\(content.items.count) choices")
@@ -62,13 +64,13 @@ public struct CompletionOverlay: View {
                 }
                 .frame(width: popupWidth)
                 .background(
-                    RoundedRectangle(cornerRadius: Radius.lg)
+                    RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
                         .fill(theme.popupBg)
                         .shadow(color: .black.opacity(0.4), radius: 12, y: overlayContext.shadowYOffset)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: Radius.lg)
-                        .strokeBorder(theme.popupBorder.opacity(0.5), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: ConversationMetrics.cardRadius)
+                        .strokeBorder(theme.popupBorder.opacity(0.5), lineWidth: Spacing.pixel)
                 )
                 .padding(Spacing.xs)
             }
@@ -84,18 +86,21 @@ public struct CompletionOverlay: View {
     @ViewBuilder
     private func documentationPane(_ content: CompletionContent) -> some View {
         if !content.documentation.isEmpty {
+            let maxDocHeight = overlayContext.maxHeight.isFinite
+                ? min(docPaneMaxHeight, max(Spacing.panel * 2, overlayContext.maxHeight * 0.4))
+                : docPaneMaxHeight
             Divider()
                 .overlay(theme.popupBorder.opacity(0.4))
             ScrollView(.vertical, showsIndicators: true) {
                 // The same styled text view hover uses, so Markdown looks alike on both.
-                HoverSelectableDocument(content: .document(lines: content.documentation), theme: theme, maximumWidth: popupWidth - 2 * Spacing.md, sendAction: nil, selectable: false)
+                HoverSelectableDocument(content: .document(lines: content.documentation), theme: theme, maximumWidth: popupWidth - 2 * Spacing.lg, sendAction: nil, selectable: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Spacing.md)
-                    .padding(.vertical, Spacing.sm)
+                    .padding(.horizontal, Spacing.lg)
+                    .padding(.vertical, Spacing.md)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { docTextHeight = $0 }
             }
             // A scroll view takes all the height it is offered, so size it to its text.
-            .frame(height: min(docTextHeight, docPaneMaxHeight))
+            .frame(height: min(docTextHeight, maxDocHeight))
         }
     }
 
@@ -107,8 +112,8 @@ public struct CompletionOverlay: View {
         let labelText: AttributedString = TextHighlighting.attributedString(
             item.label,
             matchPositions: matchPositions(item.matchRanges, in: item.label),
-            baseFont: Typography.monospacedSmall,
-            matchFont: Typography.font(.small, weight: .semibold, design: .monospaced),
+            baseFont: Typography.font(.emphasis, weight: .medium, design: .monospaced),
+            matchFont: Typography.font(.emphasis, weight: .semibold, design: .monospaced),
             baseColor: labelBaseColor,
             matchColor: theme.popupKeyFg
         )
@@ -131,12 +136,12 @@ public struct CompletionOverlay: View {
                 Text(labelText)
                     .lineLimit(1)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: Spacing.sm)
 
                 // Detail (type info)
                 if !item.detail.isEmpty {
                     Text(item.detail)
-                        .font(Typography.font(.small))
+                        .font(Typography.font(.body))
                         .foregroundStyle(detailColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -145,7 +150,7 @@ public struct CompletionOverlay: View {
             .padding(.horizontal, Spacing.md)
             .frame(height: itemHeight)
             .background(rowFill)
-            .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.md))
             .padding(.horizontal, Spacing.xs)
             .contentShape(Rectangle())
         }
@@ -212,9 +217,9 @@ public struct CompletionOverlay: View {
     private func kindBadge(_ kind: CompletionKind) -> some View {
         let (letter, color) = kindDisplay(kind)
         Text(letter)
-            .font(Typography.font(.micro, weight: .bold, design: .monospaced))
+            .font(Typography.font(.small, weight: .bold, design: .monospaced))
             .foregroundStyle(color)
-            .frame(width: 18, height: 18)
+            .frame(width: 20, height: 20)
             .background(
                 RoundedRectangle(cornerRadius: Radius.sm)
                     .fill(color.opacity(0.15))

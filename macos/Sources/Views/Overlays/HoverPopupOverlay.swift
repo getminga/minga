@@ -60,7 +60,7 @@ public struct HoverPopupOverlay: View {
             VStack(alignment: .leading, spacing: 0) {
                 if content.focused, let offer = content.offer, offer.canCloseDocument {
                     Text(offer.hasDocumentLinks ? "Focused · j/k scroll · Tab/↩ link" : "Focused · j/k scroll")
-                        .font(Typography.font(.caption))
+                        .font(Typography.font(.body))
                         .foregroundStyle(theme.popupMutedFg)
                         .padding(.horizontal, Spacing.lg)
                         .padding(.top, Spacing.md)
@@ -159,7 +159,7 @@ public struct HoverPopupOverlay: View {
             }
         }
         .padding(.horizontal, Spacing.lg)
-        .padding(.top, Spacing.xs)
+        .padding(.top, Spacing.sm)
         .padding(.bottom, Spacing.md)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -182,15 +182,16 @@ private struct HoverFooterAction: View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Button(action: action) {
                 Text(label)
-                    .font(Typography.font(.caption))
+                    .font(Typography.font(.body))
                     .foregroundStyle(theme.accent)
+                    .anatomyPart(part, text: label, font: .body)
                     .padding(.horizontal, Spacing.xs)
+                    .padding(.vertical, Spacing.hairline)
                     .background(
                         RoundedRectangle(cornerRadius: Radius.sm)
                             .fill(theme.accent.opacity(isHovered ? 0.14 : 0))
                     )
                     .contentShape(Rectangle())
-                    .anatomyPart(part, text: label, font: .caption)
             }
             .buttonStyle(.plain)
             .onHover { isHovered = $0 }
@@ -198,9 +199,9 @@ private struct HoverFooterAction: View {
             .accessibilityLabel(label)
             if !shortcut.isEmpty {
                 Text(shortcut)
-                    .font(Typography.font(.caption, design: .monospaced))
+                    .font(Typography.font(.body, design: .monospaced))
                     .foregroundStyle(theme.popupMutedFg)
-                    .anatomyPart("\(part)Key", text: shortcut, font: .caption, monospaced: true)
+                    .anatomyPart("\(part)Key", text: shortcut, font: .body, monospaced: true)
                     .accessibilityHidden(true)
             }
         }

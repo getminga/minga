@@ -9,6 +9,17 @@
 
 import SwiftUI
 
+private enum SearchToolbarMetrics {
+    static let rowHeight: CGFloat = 28
+    static let fieldHeight: CGFloat = 28
+    static let controlSize: CGFloat = 26
+    static let toggleWidth: CGFloat = 28
+    static let surfaceWash: Double = 0.045
+    static let fieldBorderOpacity: Double = 0.22
+    static let hoverWash: Double = 0.08
+    static let activeToggleWash: Double = 0.16
+}
+
 /// Find/replace toolbar view.
 public struct SearchToolbar: View {
     public enum Action: Equatable, Sendable {
@@ -51,27 +62,16 @@ public struct SearchToolbar: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            // Top border
-            Rectangle()
-                .fill(theme.popupBorder.opacity(0.3))
-                .frame(height: 1)
-
-            VStack(spacing: Spacing.xs) {
-                searchRow
-                if searchState.replaceMode {
-                    replaceRow
-                }
+        VStack(spacing: Spacing.sm) {
+            searchRow
+            if searchState.replaceMode {
+                replaceRow
             }
-            .padding(.horizontal, Spacing.md)
-            .padding(.vertical, Spacing.sm)
-            .background(theme.editorBg)
-
-            // Bottom border
-            Rectangle()
-                .fill(theme.popupBorder.opacity(0.3))
-                .frame(height: 1)
         }
+        .padding(.horizontal, Spacing.xl)
+        .padding(.vertical, Spacing.sm)
+        .background(theme.editorFg.opacity(SearchToolbarMetrics.surfaceWash))
+        .background(theme.editorBg)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Find and Replace")
     }
@@ -80,22 +80,18 @@ public struct SearchToolbar: View {
 
     @ViewBuilder
     private var searchRow: some View {
-        HStack(spacing: Spacing.xs) {
+        HStack(spacing: Spacing.sm) {
             // Replace mode toggle (chevron)
-            Button {
+            toolbarButton(
+                icon: searchState.replaceMode ? "chevron.down" : "chevron.right",
+                label: searchState.replaceMode ? "Hide Replace" : "Show Replace",
+                weight: .semibold
+            ) {
                 sendAction?(.focus(replaceMode: !searchState.replaceMode))
-            } label: {
-                Image(systemName: searchState.replaceMode ? "chevron.down" : "chevron.right")
-                    .font(Typography.font(.caption, weight: .semibold))
-                    .foregroundStyle(theme.editorFg.opacity(0.6))
-                    .frame(width: 20, height: 22)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(searchState.replaceMode ? "Hide Replace" : "Show Replace")
 
             // Search text field with match count badge
-            HStack(spacing: 0) {
+            HStack(spacing: Spacing.sm) {
                 SearchQueryField(
                     searchState: searchState,
                     style: InlineEditFieldStyle(
@@ -106,30 +102,30 @@ public struct SearchToolbar: View {
                     ),
                     sendAction: searchFieldAction
                 )
-                .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if !matchCountText.isEmpty {
                     Text(matchCountText)
-                        .font(Typography.font(.caption))
+                        .font(Typography.font(.body))
+                        .monospacedDigit()
                         .foregroundStyle(
                             searchState.status != .failed
-                                ? theme.editorFg.opacity(0.5)
-                                : theme.gutterErrorFg.opacity(0.8)
+                                ? theme.chromeMutedFg
+                                : theme.gutterErrorFg
                         )
-                        .padding(.trailing, Spacing.xs)
                         .lineLimit(1)
                         .fixedSize()
                 }
             }
-            .padding(.horizontal, Spacing.sm)
-            .padding(.vertical, Spacing.xs)
+            .padding(.horizontal, Spacing.md)
+            .frame(height: SearchToolbarMetrics.fieldHeight)
             .background(
-                RoundedRectangle(cornerRadius: Radius.sm)
-                    .fill(theme.popupBg)
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .fill(theme.editorBg)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: Radius.sm)
-                    .stroke(theme.popupBorder.opacity(0.4), lineWidth: 1)
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .stroke(theme.popupBorder.opacity(SearchToolbarMetrics.fieldBorderOpacity), lineWidth: Spacing.pixel)
             )
 
             // Previous match
@@ -148,7 +144,7 @@ public struct SearchToolbar: View {
             }
 
             // Whole word toggle
-            toggleButton(label: "ab", accessibilityLabel: "Match Whole Word", isActive: searchState.wholeWord, bordered: true) {
+            toggleButton(label: "ab", accessibilityLabel: "Match Whole Word", isActive: searchState.wholeWord) {
                 sendEdit(searchState.toggle(.wholeWord))
             }
 
@@ -164,32 +160,32 @@ public struct SearchToolbar: View {
                 sendAction?(.dismiss)
             }
         }
-        .frame(height: 24)
+        .frame(height: SearchToolbarMetrics.rowHeight)
     }
 
     // MARK: - Replace Row
 
     @ViewBuilder
     private var replaceRow: some View {
-        HStack(spacing: Spacing.xs) {
+        HStack(spacing: Spacing.sm) {
             // Spacer to align with search field (matches the chevron toggle width)
             Color.clear
-                .frame(width: 20, height: 22)
+                .frame(width: SearchToolbarMetrics.controlSize, height: SearchToolbarMetrics.controlSize)
 
             // Replace text field
             TextField("Replace", text: $replaceText)
                 .textFieldStyle(.plain)
-                .font(Typography.font(.body))
+                .font(Typography.font(.emphasis))
                 .foregroundStyle(theme.editorFg)
-                .padding(.horizontal, Spacing.sm)
-                .padding(.vertical, Spacing.xs)
+                .padding(.horizontal, Spacing.md)
+                .frame(height: SearchToolbarMetrics.fieldHeight)
                 .background(
-                    RoundedRectangle(cornerRadius: Radius.sm)
-                        .fill(theme.popupBg)
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .fill(theme.editorBg)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: Radius.sm)
-                        .stroke(theme.popupBorder.opacity(0.4), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .stroke(theme.popupBorder.opacity(SearchToolbarMetrics.fieldBorderOpacity), lineWidth: Spacing.pixel)
                 )
                 .onSubmit {
                     sendAction?(.replace(replaceText))
@@ -207,46 +203,19 @@ public struct SearchToolbar: View {
 
             Spacer(minLength: 0)
         }
-        .frame(height: 24)
+        .frame(height: SearchToolbarMetrics.rowHeight)
     }
 
     // MARK: - Buttons
 
     @ViewBuilder
-    private func toolbarButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(Typography.font(.small))
-                .foregroundStyle(theme.editorFg.opacity(0.7))
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+    private func toolbarButton(icon: String, label: String, weight: Font.Weight = .regular, action: @escaping () -> Void) -> some View {
+        SearchToolbarIconButton(icon: icon, label: label, weight: weight, theme: theme, action: action)
     }
 
     @ViewBuilder
-    private func toggleButton(label: String, accessibilityLabel: String, isActive: Bool, bordered: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(Typography.font(.small, weight: isActive ? .bold : .regular, design: .monospaced))
-                .foregroundStyle(isActive ? theme.accent : theme.editorFg.opacity(0.6))
-                .frame(width: 24, height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: Radius.sm)
-                        .fill(isActive ? theme.accent.opacity(0.15) : Color.clear)
-                )
-                .overlay {
-                    if bordered && !isActive {
-                        RoundedRectangle(cornerRadius: Radius.sm)
-                            .stroke(theme.editorFg.opacity(0.15), lineWidth: 1)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityAddTraits(isActive ? .isSelected : [])
+    private func toggleButton(label: String, accessibilityLabel: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+        SearchToolbarToggleButton(label: label, accessibilityLabel: accessibilityLabel, isActive: isActive, theme: theme, action: action)
     }
 
     // MARK: - Helpers
@@ -266,5 +235,66 @@ public struct SearchToolbar: View {
             case .dismiss: sendAction(.dismiss)
             }
         }
+    }
+}
+
+private struct SearchToolbarIconButton: View {
+    let icon: String
+    let label: String
+    let weight: Font.Weight
+    let theme: ThemeColors
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(Typography.font(.body, weight: weight))
+                .foregroundStyle(theme.chromeSecondaryFg)
+                .frame(width: SearchToolbarMetrics.controlSize, height: SearchToolbarMetrics.controlSize)
+                .background(
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .fill(theme.editorFg.opacity(isHovered ? SearchToolbarMetrics.hoverWash : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .pointingHandCursor()
+        .accessibilityLabel(label)
+    }
+}
+
+private struct SearchToolbarToggleButton: View {
+    let label: String
+    let accessibilityLabel: String
+    let isActive: Bool
+    let theme: ThemeColors
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(Typography.font(.body, weight: isActive ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(isActive ? theme.accent : theme.chromeMutedFg)
+                .frame(width: SearchToolbarMetrics.toggleWidth, height: SearchToolbarMetrics.controlSize)
+                .background(
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .fill(
+                            isActive
+                                ? theme.accent.opacity(SearchToolbarMetrics.activeToggleWash)
+                                : (isHovered ? theme.editorFg.opacity(SearchToolbarMetrics.hoverWash) : Color.clear)
+                        )
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .pointingHandCursor()
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }

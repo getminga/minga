@@ -25,7 +25,7 @@ struct SearchQueryField: NSViewRepresentable {
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: Typography.Step.body.rawValue)
+        field.font = .systemFont(ofSize: Typography.Step.emphasis.rawValue)
         field.lineBreakMode = .byClipping
         field.isSelectable = true
         field.isEditable = sendAction != nil
@@ -54,6 +54,10 @@ struct SearchQueryField: NSViewRepresentable {
         coordinator.focusPolicy?.unregister(field, as: .searchQuery)
         field.window?.endEditing(for: field)
         coordinator.focusPolicy?.nativeTextEditingDidEnd()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView field: SearchNSTextField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? field.fittingSize.width, height: field.fittingSize.height)
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
