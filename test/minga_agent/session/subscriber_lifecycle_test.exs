@@ -258,6 +258,91 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
     assert SubscriberLifecycle.reclaim_timer(stopped) == nil
   end
 
+  test "prepare_subscribe and complete_subscribe reject a PID with an active editor reservation until taken" do
+    endpoint = self()
+    reservation = make_ref()
+    reserve_monitor = make_ref()
+
+    assert {:ok, reserved} =
+             SubscriberLifecycle.reserve_editor(
+               SubscriberLifecycle.new(),
+               endpoint,
+               reservation,
+               reserve_monitor
+             )
+
+    assert {:error, :already_reserved} =
+             SubscriberLifecycle.prepare_subscribe(reserved, endpoint, :driver)
+
+    assert {:error, :already_reserved} =
+             SubscriberLifecycle.prepare_subscribe(reserved, endpoint, :viewer)
+
+    assert {:error, :already_reserved} =
+             SubscriberLifecycle.complete_subscribe(
+               reserved,
+               {reserved, endpoint, :driver},
+               make_ref()
+             )
+
+    assert {:ok, consumed, ^reserve_monitor} =
+             SubscriberLifecycle.take_editor_reservation(reserved, endpoint, reservation)
+
+    assert {:monitor, preparation} =
+             SubscriberLifecycle.prepare_subscribe(consumed, endpoint, :driver)
+
+    assert {:ok, attached, :driver_initialized, nil} =
+             SubscriberLifecycle.complete_subscribe(consumed, preparation, make_ref())
+
+    assert SubscriberLifecycle.driver(attached) == endpoint
+  end
+
+  test "reconcile_reclaim and complete_reclaim_schedule respect active editor reservations" do
+    endpoint = self()
+    reservation = make_ref()
+    reserve_monitor = make_ref()
+
+    assert {:ok, reserved} =
+             SubscriberLifecycle.reserve_editor(
+               SubscriberLifecycle.new(),
+               endpoint,
+               reservation,
+               reserve_monitor
+             )
+
+    assert :unchanged = SubscriberLifecycle.reconcile_reclaim(reserved, true, true)
+
+    assert {:error, :subscriber_attached} =
+             SubscriberLifecycle.complete_reclaim_schedule(reserved, reserved, make_ref())
+
+    timer_ref = make_ref()
+    scheduled = install_timer(SubscriberLifecycle.new(), timer_ref)
+
+    assert {:ok, scheduled_with_reservation} =
+             SubscriberLifecycle.reserve_editor(scheduled, endpoint, reservation, reserve_monitor)
+
+    assert {:cancel_timer, ^timer_ref, cancelled} =
+             SubscriberLifecycle.reconcile_reclaim(scheduled_with_reservation, true, true)
+
+    assert SubscriberLifecycle.reclaim_timer(cancelled) == nil
+  end
+
+  test "reclaim_timeout keeps the session when an editor reservation is active" do
+    endpoint = self()
+    reservation = make_ref()
+    reserve_monitor = make_ref()
+    timer_ref = make_ref()
+
+    scheduled = install_timer(SubscriberLifecycle.new(), timer_ref)
+
+    assert {:ok, scheduled_with_reservation} =
+             SubscriberLifecycle.reserve_editor(scheduled, endpoint, reservation, reserve_monitor)
+
+    assert {:keep, kept} =
+             SubscriberLifecycle.reclaim_timeout(scheduled_with_reservation, timer_ref, true)
+
+    assert SubscriberLifecycle.reclaim_timer(kept) == nil
+  end
+
   defp attach(lifecycle, pid, role, monitor_ref) do
     assert {:monitor, preparation} = SubscriberLifecycle.prepare_subscribe(lifecycle, pid, role)
 
