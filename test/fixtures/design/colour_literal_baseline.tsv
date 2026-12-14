@@ -65,10 +65,3 @@ macos/Sources/Views/Overlays/LatencyHUDOverlay.swift	.shadow(color: .black.opaci
 macos/Sources/Views/Overlays/NotificationCenterView.swift	.shadow(color: .black.opacity(0.32), radius: 16, x: 0, y: 8)
 macos/Sources/Views/Overlays/PickerOverlay.swift	.shadow(color: .black.opacity(0.35), radius: 12, y: 4)
 macos/Sources/Views/Overlays/SignatureHelpOverlay.swift	.shadow(color: .black.opacity(0.4), radius: 12, y: overlayContext.shadowYOffset)
-macos/Sources/Views/Sidebar/ObservatoryView.swift	if node.messageQueueLen == 0 { return .green }
-macos/Sources/Views/Sidebar/ObservatoryView.swift	if node.messageQueueLen <= 10 { return .orange }
-macos/Sources/Views/Sidebar/ObservatoryView.swift	return .red
-macos/Sources/Views/Sidebar/ObservatoryView.swift	case .supervisor: return .blue
-macos/Sources/Views/Sidebar/ObservatoryView.swift	case .buffer: return .cyan
-macos/Sources/Views/Sidebar/ObservatoryView.swift	case .agentSession: return .purple
-macos/Sources/Views/Sidebar/ObservatoryView.swift	case .lsp: return .indigo
