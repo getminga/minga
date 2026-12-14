@@ -858,6 +858,8 @@ pub fn chat_sections_absent_and_repeated<M: ConversationModel>() -> Result<(), S
             | AgentChatSection::ThinkingOptions(_)
             | AgentChatSection::PaneLabel(_)
             | AgentChatSection::ModelPill(_) => {}
+            #[allow(unreachable_patterns)]
+            _ => {}
         }
     }
     if expected.completion.is_none() || expected.question.is_none() || expected.model.is_empty() {
