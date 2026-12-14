@@ -57,6 +57,7 @@ pub fn rules() -> String {
     css.push_str(&tasks_drawer());
     css.push_str(&task_review());
     css.push_str(&pane_header());
+    css.push_str(&act_menu());
     css
 }
 
@@ -2596,6 +2597,156 @@ button.minga-tasks-empty-btn.minga-tasks-empty-unfocused {{ background-color: al
     )
 }
 
+/// Act menu overlay (`ActMenuOverlay.swift`, `ActMenu_DirectionA.dc.html`, `Mouse_ActMenu.dc.html`).
+fn act_menu() -> String {
+    let pixel = spacing::PIXEL;
+    let hairline = spacing::HAIRLINE;
+    let xs = spacing::XS;
+    let sm = spacing::SM;
+    let md = spacing::MD;
+    let lg = spacing::LG;
+    let radius_sm = radius::SM;
+    let radius_md = radius::MD;
+    let radius_lg = radius::LG;
+    let small = TypeStep::Small.px();
+    let body = TypeStep::Body.px();
+    let emphasis = TypeStep::Emphasis.px();
+    let title = TypeStep::Title.px();
+    let edge_w = metrics::act_menu::EDGE_WIDTH_PX;
+    let decision_min_h = metrics::act_menu::DECISION_MIN_HEIGHT_PX;
+    let row_min_h = metrics::act_menu::ROW_MIN_HEIGHT_PX;
+    let stripe_w = metrics::act_menu::ROW_STRIPE_WIDTH_PX;
+    let stripe_inset = metrics::act_menu::ROW_STRIPE_INSET_PX;
+    format!(
+        "
+.minga-act-scrim {{ background-color: transparent; }}
+
+.minga-act-panel {{
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  border: {pixel}px solid alpha(@minga_border, 0.50);
+  border-radius: {radius_lg}px;
+  box-shadow: 0 {xs}px {lg}px alpha(shade(@minga_surface_bar, 0.2), 0.35);
+}}
+.minga-act-panel:backdrop {{
+  background-color: @minga_surface;
+  color: @minga_text_muted;
+  border-color: alpha(@minga_border, 0.35);
+  box-shadow: 0 {hairline}px {sm}px alpha(shade(@minga_surface_bar, 0.2), 0.18);
+}}
+
+.minga-act-edge {{ min-width: {edge_w}px; }}
+.minga-act-role-neutral .minga-act-edge {{ background-color: @minga_border; }}
+.minga-act-role-minga .minga-act-edge {{ background-color: @minga_minga; }}
+.minga-act-role-failure .minga-act-edge {{ background-color: @minga_failure; }}
+.minga-act-panel:backdrop .minga-act-edge {{ opacity: 0.65; }}
+
+.minga-act-header {{ padding: {lg}px; }}
+.minga-act-title {{ font-size: {title}px; font-weight: 600; color: @minga_text; }}
+.minga-act-panel:backdrop .minga-act-title {{ color: @minga_text_muted; }}
+
+button.minga-act-filter {{
+  min-height: 0;
+  padding: {pixel}px {xs}px;
+  border-radius: {radius_sm}px;
+  background-color: transparent;
+  color: alpha(@minga_text, 0.72);
+  font-size: {small}px;
+  font-weight: 500;
+}}
+button.minga-act-filter.minga-act-filter-active {{ color: @minga_text; }}
+button.minga-act-filter:hover {{ background-color: alpha(@minga_text, 0.08); color: @minga_text; }}
+button.minga-act-filter:active {{ background-color: alpha(@minga_text, 0.14); }}
+.minga-act-panel:backdrop button.minga-act-filter {{ color: @minga_text_muted; }}
+
+.minga-act-rule {{
+  background-color: alpha(@minga_border, 0.45);
+  min-height: {pixel}px;
+  min-width: {pixel}px;
+}}
+.minga-act-panel:backdrop .minga-act-rule {{ background-color: alpha(@minga_border, 0.28); }}
+
+.minga-act-decision-bar {{ padding: {md}px {lg}px; }}
+
+button.minga-act-decision {{
+  min-height: {decision_min_h}px;
+  padding: {md}px {lg}px;
+  border-radius: {radius_md}px;
+  background-color: alpha(@minga_text, 0.03);
+  border: {pixel}px solid alpha(@minga_border, 0.50);
+  color: @minga_text;
+}}
+button.minga-act-decision:hover {{ background-color: alpha(@minga_text, 0.07); }}
+button.minga-act-decision:active {{ background-color: alpha(@minga_text, 0.12); }}
+
+.minga-act-role-neutral button.minga-act-decision.minga-act-selected {{
+  background-color: alpha(@minga_border, 0.08);
+  border-color: alpha(@minga_border, 0.65);
+}}
+.minga-act-role-minga button.minga-act-decision.minga-act-selected {{
+  background-color: alpha(@minga_minga, 0.08);
+  border-color: alpha(@minga_minga, 0.65);
+}}
+.minga-act-role-failure button.minga-act-decision.minga-act-selected {{
+  background-color: alpha(@minga_failure, 0.08);
+  border-color: alpha(@minga_failure, 0.65);
+}}
+.minga-act-panel:backdrop button.minga-act-decision.minga-act-selected {{
+  background-color: alpha(@minga_text, 0.08);
+  border-color: alpha(@minga_border, 0.45);
+}}
+
+.minga-act-section-wrap {{ padding: {sm}px {lg}px {xs}px {lg}px; }}
+.minga-act-section {{ font-size: {small}px; font-weight: 600; color: @minga_text; }}
+.minga-act-panel:backdrop .minga-act-section {{ color: @minga_text_muted; }}
+
+.minga-act-list {{ padding-bottom: {xs}px; }}
+
+button.minga-act-row {{
+  min-height: {row_min_h}px;
+  padding: {sm}px {lg}px;
+  border-radius: 0;
+  background-color: transparent;
+  color: @minga_text;
+}}
+button.minga-act-row:hover {{ background-color: alpha(@minga_text, 0.06); }}
+button.minga-act-row:active {{ background-color: alpha(@minga_text, 0.12); }}
+
+.minga-act-role-neutral button.minga-act-row.minga-act-selected {{ background-color: alpha(@minga_border, 0.08); }}
+.minga-act-role-minga button.minga-act-row.minga-act-selected {{ background-color: alpha(@minga_minga, 0.08); }}
+.minga-act-role-failure button.minga-act-row.minga-act-selected {{ background-color: alpha(@minga_failure, 0.08); }}
+.minga-act-panel:backdrop button.minga-act-row.minga-act-selected {{ background-color: alpha(@minga_text, 0.08); }}
+
+.minga-act-row-stripe {{ min-width: {stripe_w}px; margin-left: {stripe_inset}px; }}
+.minga-act-role-neutral .minga-act-row-stripe {{ background-color: @minga_border; }}
+.minga-act-role-minga .minga-act-row-stripe {{ background-color: @minga_minga; }}
+.minga-act-role-failure .minga-act-row-stripe {{ background-color: @minga_failure; }}
+.minga-act-panel:backdrop .minga-act-row-stripe {{ opacity: 0.65; }}
+
+button.minga-act-decision:disabled,
+button.minga-act-row:disabled {{
+  opacity: 0.42;
+  background-color: transparent;
+}}
+button.minga-act-decision:disabled label,
+button.minga-act-row:disabled label {{ color: inherit; }}
+
+.minga-act-key {{ font-size: {body}px; font-weight: 600; color: @minga_text; }}
+.minga-act-decision-label {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
+.minga-act-row-label {{ font-size: {emphasis}px; font-weight: 500; color: @minga_text; }}
+.minga-act-detail {{ font-size: {body}px; color: @minga_text; }}
+.minga-act-shortcut {{ font-size: {body}px; font-weight: 600; color: @minga_text; }}
+.minga-act-panel:backdrop .minga-act-key,
+.minga-act-panel:backdrop .minga-act-decision-label,
+.minga-act-panel:backdrop .minga-act-row-label,
+.minga-act-panel:backdrop .minga-act-detail,
+.minga-act-panel:backdrop .minga-act-shortcut {{ color: @minga_text_muted; }}
+
+.minga-act-empty {{ padding: {lg}px; font-size: {body}px; color: @minga_text_muted; }}
+"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2853,6 +3004,29 @@ mod tests {
             ".minga-pane-header-primary {",
             ".minga-pane-header-dot {",
             ".minga-pane-header-review {",
+        ] {
+            assert!(rules.contains(selector), "missing CSS rule `{selector}`");
+        }
+    }
+
+    #[test]
+    fn act_menu_rules_cover_roles_selection_disabled_and_backdrop() {
+        let rules = rules();
+        for selector in [
+            ".minga-act-scrim {",
+            ".minga-act-panel {",
+            ".minga-act-panel:backdrop {",
+            ".minga-act-role-neutral .minga-act-edge {",
+            ".minga-act-role-minga .minga-act-edge {",
+            ".minga-act-role-failure .minga-act-edge {",
+            "button.minga-act-filter {",
+            "button.minga-act-decision {",
+            "button.minga-act-row {",
+            "button.minga-act-decision:disabled,",
+            "button.minga-act-decision:disabled label,",
+            ".minga-act-role-minga button.minga-act-decision.minga-act-selected {",
+            ".minga-act-role-minga button.minga-act-row.minga-act-selected {",
+            ".minga-act-empty {",
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }

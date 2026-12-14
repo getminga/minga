@@ -209,6 +209,34 @@ pub mod conversation {
     pub const MILESTONE_MAX_LENGTH: usize = 72;
 }
 
+/// Act menu overlay measurements (`macos/Sources/Views/Overlays/ActMenuOverlay.swift`).
+pub mod act_menu {
+    use super::spacing;
+
+    /// Maximum panel width (`ActMenuOverlay.swift:21`, `min(420, size.width - 2 * Spacing.md)`).
+    pub const MAX_WIDTH_PX: u32 = 420;
+    /// Window edge clamp inset (`ActMenuOverlay.swift:21, 33`, `Spacing.md`).
+    pub const WINDOW_INSET_PX: u32 = spacing::MD;
+    /// Vertical gap between anchor rect and panel (`ActMenuOverlay.swift:33`, `Spacing.xs`).
+    pub const ANCHOR_GAP_PX: u32 = spacing::XS;
+    /// Leading role accent edge width (`ActMenuOverlay.swift:158`, `Spacing.hairline + Spacing.pixel`).
+    pub const EDGE_WIDTH_PX: u32 = spacing::HAIRLINE + spacing::PIXEL;
+    /// Minimum height of a decision bar card (`ActMenuOverlay.swift:363`).
+    pub const DECISION_MIN_HEIGHT_PX: u32 = 48;
+    /// Minimum height of a list action row (`ActMenuOverlay.swift:363`).
+    pub const ROW_MIN_HEIGHT_PX: u32 = 28;
+    /// Leading key column width in decision cards (`ActMenuOverlay.swift:288`, `Spacing.xl`).
+    pub const DECISION_KEY_WIDTH_PX: u32 = spacing::XL;
+    /// Leading key column width in list rows (`ActMenuOverlay.swift:267`, `Spacing.panel`).
+    pub const ROW_KEY_WIDTH_PX: u32 = spacing::PANEL;
+    /// Leading detail indent under decision cards (`ActMenuOverlay.swift:302`, `Spacing.xl + Spacing.sm`).
+    pub const DECISION_DETAIL_INDENT_PX: u32 = spacing::XL + spacing::SM;
+    /// Selected list row accent stripe width (`ActMenuOverlay.swift:389`, `Spacing.hairline`).
+    pub const ROW_STRIPE_WIDTH_PX: u32 = spacing::HAIRLINE;
+    /// Selected list row accent stripe leading inset (`ActMenuOverlay.swift:390`, `Spacing.xs`).
+    pub const ROW_STRIPE_INSET_PX: u32 = spacing::XS;
+}
+
 /// A named chrome text size, from `Typography.Step`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeStep {
@@ -535,6 +563,34 @@ mod tests {
             assert!(
                 conv_block.contains(&line),
                 "ConversationMetrics has no `{line}`"
+            );
+        }
+    }
+
+    #[test]
+    fn values_match_act_menu_overlay_swift() {
+        let swift = include_str!("../../../../macos/Sources/Views/Overlays/ActMenuOverlay.swift");
+        for needle in [
+            format!(
+                "min({}, size.width - 2 * Spacing.md)",
+                act_menu::MAX_WIDTH_PX
+            ),
+            "inset: Spacing.md, gap: Spacing.xs".to_string(),
+            "width: Spacing.hairline + Spacing.pixel".to_string(),
+            format!(
+                "minHeight: decision ? {} : {}",
+                act_menu::DECISION_MIN_HEIGHT_PX,
+                act_menu::ROW_MIN_HEIGHT_PX
+            ),
+            "key(row.key).frame(width: Spacing.xl".to_string(),
+            "key(row.key).frame(width: Spacing.panel".to_string(),
+            ".padding(.leading, Spacing.xl + Spacing.sm)".to_string(),
+            "width: Spacing.hairline".to_string(),
+            ".padding(.leading, Spacing.xs)".to_string(),
+        ] {
+            assert!(
+                swift.contains(&needle),
+                "ActMenuOverlay.swift has no `{needle}`"
             );
         }
     }

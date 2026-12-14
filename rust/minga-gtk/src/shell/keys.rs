@@ -164,6 +164,8 @@ pub enum CommitOwner {
     },
     /// The subagent peek's inline composer has keyboard focus (`surface == 2`, `focused && editing`).
     SubagentPeek { window_id: u16, token_hash: u64 },
+    /// A bound act menu owns keyboard focus (`surface == 16`, `bound_keys != 0`).
+    ActMenuBound { offer_id: u64 },
     /// The BEAM has not named a focus owner yet.
     Unknown,
     /// Something other than a document has focus, such as a prompt or modal overlay.
@@ -185,6 +187,8 @@ pub enum Commit {
     },
     /// One `subagent_peek_action` (`InsertText`) into the active subagent composer.
     SubagentPeek { window_id: u16, text: String },
+    /// One `act_menu_action` (`filter_text`) into the active bound act menu.
+    ActMenuFilter { offer_id: u64, text: String },
     /// Nothing: a composition with nowhere it can safely land.
     Discard,
 }
@@ -219,12 +223,23 @@ pub fn commit(text: &str, was_composing: bool, owner: CommitOwner) -> Commit {
                 Commit::Discard
             }
         }
+        CommitOwner::ActMenuBound { offer_id } if was_composing || several => {
+            if offer_id != 0 {
+                Commit::ActMenuFilter {
+                    offer_id,
+                    text: text.to_string(),
+                }
+            } else {
+                Commit::Discard
+            }
+        }
         CommitOwner::Unknown if was_composing => Commit::Discard,
         CommitOwner::Document { .. } | CommitOwner::Unknown if several => {
             Commit::Ordered(text.to_string())
         }
         CommitOwner::Document { .. }
         | CommitOwner::SubagentPeek { .. }
+        | CommitOwner::ActMenuBound { .. }
         | CommitOwner::Unknown
         | CommitOwner::Other => Commit::Keys(text.chars().collect()),
     }
@@ -379,6 +394,26 @@ mod tests {
                     token_hash: 99
                 }
             ),
+            Commit::Discard
+        );
+        let bound_menu = CommitOwner::ActMenuBound { offer_id: 42 };
+        assert_eq!(commit("y", false, bound_menu), Commit::Keys(vec!['y']));
+        assert_eq!(
+            commit("é", true, bound_menu),
+            Commit::ActMenuFilter {
+                offer_id: 42,
+                text: "é".into()
+            }
+        );
+        assert_eq!(
+            commit("ren", false, bound_menu),
+            Commit::ActMenuFilter {
+                offer_id: 42,
+                text: "ren".into()
+            }
+        );
+        assert_eq!(
+            commit("é", true, CommitOwner::ActMenuBound { offer_id: 0 }),
             Commit::Discard
         );
     }

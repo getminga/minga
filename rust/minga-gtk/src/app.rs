@@ -24,8 +24,8 @@ use minga_gtk::shell::quit::{QuitHandshake, QuitOutcome};
 use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
-    Placement, Presented, Surface, agent, drawers, file_tree, minibuffer, modeline, panels, picker,
-    popups, task_review, tasks_drawer, which_key,
+    Placement, Presented, Surface, act_menu, agent, drawers, file_tree, minibuffer, modeline,
+    panels, picker, popups, task_review, tasks_drawer, which_key,
 };
 use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
@@ -35,9 +35,9 @@ use minga_wire::generated::opcodes::PROTOCOL_VERSION;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
-    ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground, GuiAction,
-    LogMessage, Outbound, Ready, ReadyBody, Resize, SubagentPeekAction, TasksDrawerInput,
-    TextCommit,
+    ActMenuAction, ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground,
+    GuiAction, LogMessage, Outbound, Ready, ReadyBody, Resize, SubagentPeekAction,
+    TasksDrawerInput, TextCommit,
 };
 
 use crate::overlay::{ErrorOverlay, Notice};
@@ -143,6 +143,7 @@ pub(crate) struct Shell {
     agent_peek: Option<agent::AgentSurface>,
     task_review: Rc<task_review::TaskReviewSurface>,
     tasks_drawer: Rc<tasks_drawer::TasksDrawer>,
+    act_menu: Rc<act_menu::ActMenu>,
     surfaces: Vec<Box<dyn Surface>>,
     stylesheet: Option<Stylesheet>,
     default_roles: RoleColors,
@@ -250,6 +251,8 @@ impl Shell {
         for kind in popups::KINDS {
             surfaces.push(Box::new(popups::Popup::new(kind, sink.clone())));
         }
+        let act_menu = act_menu::ActMenu::new(sink.clone());
+        surfaces.push(Box::new(Rc::clone(&act_menu)));
         surfaces.push(Box::new(picker::Picker::new(sink.clone())));
         surfaces.push(Box::new(which_key::WhichKey::new(sink.clone())));
         surfaces.push(Box::new(minibuffer::Minibuffer::new(sink.clone())));
@@ -270,6 +273,7 @@ impl Shell {
             agent_peek,
             task_review,
             tasks_drawer,
+            act_menu,
             surfaces,
             stylesheet,
             default_roles,
@@ -287,6 +291,47 @@ impl Shell {
             storyboard_stats: RefCell::new(ReplayStats::default()),
             primary: RefCell::new(None),
             wake_pending: Arc::new(AtomicBool::new(false)),
+        });
+        let shell_for_anchor = Rc::downgrade(&shell);
+        let act_widget = shell.act_menu.widget();
+        shell.act_menu.set_anchor_provider(move || {
+            let Some(shell) = shell_for_anchor.upgrade() else {
+                return act_menu::AnchorContext::default();
+            };
+            let metrics = shell.editor.cell_metrics();
+            let origin = shell
+                .editor
+                .widget()
+                .compute_point(&act_widget, &gtk::graphene::Point::new(0.0, 0.0))
+                .map(|p| (f64::from(p.x()), f64::from(p.y())));
+            let caret_view = if shell.composer_focused() {
+                shell
+                    .agent_chat
+                    .as_ref()
+                    .and_then(|s| s.as_chat())
+                    .map(|c| c.composer().editor_view().clone())
+            } else {
+                shell.editor.active_view()
+            };
+            let caret_rect = caret_view.and_then(|view| {
+                let rect = view.caret_rect()?;
+                let pt = view.compute_point(
+                    &act_widget,
+                    &gtk::graphene::Point::new(rect.x() as f32, rect.y() as f32),
+                )?;
+                Some((
+                    f64::from(pt.x()),
+                    f64::from(pt.y()),
+                    f64::from(rect.width()),
+                    f64::from(rect.height()),
+                ))
+            });
+            act_menu::AnchorContext {
+                editor_origin: origin,
+                cell_w: metrics.cell_w,
+                pitch: metrics.pitch,
+                caret_rect,
+            }
         });
         shell.install_keys();
         if !storyboard_mode {
@@ -951,6 +996,19 @@ impl Shell {
             .then_some(focus.window_id)
     }
 
+    /// Returns `(offer, target_visible)` when a bound act menu owns keyboard focus (`surface == 16`, `bound_keys != 0`).
+    fn act_menu_key_offer(&self) -> Option<(u64, bool)> {
+        let chrome = self.chrome.borrow();
+        let focus_is_act_menu = chrome.focus().is_some_and(|f| f.surface == 16);
+        let menu = chrome.act_menu()?;
+        if !focus_is_act_menu || menu.visible == 0 || menu.bound_keys == 0 {
+            return None;
+        }
+        let offer = menu.offer_id;
+        let target_visible = offer != 0 && self.act_menu.request_visible(offer);
+        Some((offer, target_visible))
+    }
+
     /// Returns `(offer, target_visible)` when the tasks drawer owns keyboard focus (`surface == 14`).
     fn tasks_key_offer(&self) -> Option<(u64, bool)> {
         let chrome = self.chrome.borrow();
@@ -966,6 +1024,19 @@ impl Shell {
 
     /// Sends a key press immediately to the BEAM.
     fn send_key(&self, codepoint: char, modifiers: u8) -> bool {
+        if let Some((offer_id, target_visible)) = self.act_menu_key_offer() {
+            if offer_id != 0 {
+                return self
+                    .sink
+                    .action(GuiAction::ActMenuAction(ActMenuAction::Key {
+                        offer_id,
+                        codepoint,
+                        modifiers,
+                        target_visible,
+                    }));
+            }
+            return false;
+        }
         if let Some((offer, target_visible)) = self.tasks_key_offer() {
             return self.sink.action(GuiAction::TasksDrawerAction {
                 offer,
@@ -987,6 +1058,20 @@ impl Shell {
     /// Sends input method text as `Ime` routed it, with no local key delay or filter.
     fn commit(&self, routed: Commit) {
         let routed = if let Commit::Keys(ref chars) = routed {
+            if let Some((offer_id, target_visible)) = self.act_menu_key_offer() {
+                if offer_id != 0 {
+                    for &codepoint in chars {
+                        self.sink
+                            .action(GuiAction::ActMenuAction(ActMenuAction::Key {
+                                offer_id,
+                                codepoint,
+                                modifiers: 0,
+                                target_visible,
+                            }));
+                    }
+                }
+                return;
+            }
             if let Some((offer, target_visible)) = self.tasks_key_offer() {
                 for &codepoint in chars {
                     self.sink.action(GuiAction::TasksDrawerAction {
@@ -1058,6 +1143,14 @@ fn send_commit(sink: &IntentSink, peek_target: Option<(u16, &[u8])>, routed: Com
                 ));
             }
         }
+        Commit::ActMenuFilter { offer_id, text } => {
+            if offer_id != 0 && !text.is_empty() {
+                sink.action(GuiAction::ActMenuAction(ActMenuAction::FilterText {
+                    offer_id,
+                    text: text.into_bytes(),
+                }));
+            }
+        }
         Commit::Discard => {}
     }
 }
@@ -1111,6 +1204,7 @@ fn layout(
     let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
     let mut drawers = Vec::new();
     let mut bottom = Vec::new();
+    let mut window_overlays = Vec::new();
     for surface in surfaces {
         let widget = surface.widget();
         match surface.kind().placement() {
@@ -1122,6 +1216,7 @@ fn layout(
                 widget.set_valign(valign);
                 panes.add_overlay(&widget);
             }
+            Placement::Window => window_overlays.push(widget),
         }
     }
     split_box.append(&panes);
@@ -1151,6 +1246,9 @@ fn layout(
     }
     let root = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
     root.set_child(Some(&column));
+    for widget in window_overlays {
+        root.add_overlay(&widget);
+    }
     root.add_overlay(&notice.widget());
     root.add_overlay(&error.widget());
     root.upcast()
