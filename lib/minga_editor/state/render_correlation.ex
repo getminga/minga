@@ -21,7 +21,8 @@ defmodule MingaEditor.State.RenderCorrelation do
             last_receipt_seq: non_neg_integer()
           }
 
-  @type freshness_reason :: :superseded_intent | :stale_receipt_revision | :stale_sequence
+  @type freshness_reason ::
+          :superseded_intent | :ahead_of_intent | :stale_receipt_revision | :stale_sequence
   @type freshness :: {:fresh, non_neg_integer()} | {:stale, freshness_reason()}
   @type timer_delivery :: {:current, t()} | {:stale, t()}
 
@@ -34,8 +35,8 @@ defmodule MingaEditor.State.RenderCorrelation do
   def next_timer_identity(%__MODULE__{timer_sequence: sequence}),
     do: {:render_window, sequence + 1}
 
-  @doc "Admits one render timer or coalesces into the already scheduled timer."
-  @spec schedule(t(), timer_identity(), reference()) :: {:scheduled | :coalesced, t()}
+  @doc "Admits one render timer, coalesces into an active timer, or rejects a stale window identity."
+  @spec schedule(t(), timer_identity(), reference()) :: {:scheduled | :coalesced | :stale, t()}
   def schedule(
         %__MODULE__{timer: nil, timer_sequence: sequence} = correlation,
         {:render_window, next_sequence} = identity,
@@ -51,9 +52,14 @@ defmodule MingaEditor.State.RenderCorrelation do
      }}
   end
 
-  def schedule(%__MODULE__{} = correlation, {:render_window, sequence}, timer)
-      when is_integer(sequence) and sequence > 0 and is_reference(timer),
+  def schedule(%__MODULE__{timer: existing} = correlation, {:render_window, sequence}, timer)
+      when is_reference(existing) and is_integer(sequence) and sequence > 0 and
+             is_reference(timer),
       do: {:coalesced, correlation}
+
+  def schedule(%__MODULE__{timer: nil} = correlation, {:render_window, sequence}, timer)
+      when is_integer(sequence) and sequence > 0 and is_reference(timer),
+      do: {:stale, correlation}
 
   @doc "Returns whether a render timer currently owns the throttle window."
   @spec scheduled?(t()) :: boolean()
@@ -169,6 +175,11 @@ defmodule MingaEditor.State.RenderCorrelation do
   defp classify_normalized(correlation, revision, _frame_seq)
        when revision < correlation.latest_intent_revision,
        do: {:stale, :superseded_intent}
+
+  defp classify_normalized(correlation, revision, _frame_seq)
+       when correlation.latest_intent_revision > 0 and
+              revision > correlation.latest_intent_revision,
+       do: {:stale, :ahead_of_intent}
 
   defp classify_normalized(correlation, revision, _frame_seq)
        when revision <= correlation.last_receipt_revision,
