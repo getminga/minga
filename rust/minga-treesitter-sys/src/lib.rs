@@ -983,6 +983,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the node's numeric symbol id (including any grammar aliases).
+    #[inline]
     #[must_use]
     pub fn symbol(&self) -> u16 {
         #[allow(unsafe_code)]
@@ -1002,6 +1003,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the node's numeric symbol id as it appears in the grammar, ignoring aliases.
+    #[inline]
     #[must_use]
     pub fn grammar_symbol(&self) -> u16 {
         #[allow(unsafe_code)]
@@ -2158,6 +2160,7 @@ impl QueryCursor {
     }
 
     /// Executes `query` on `node` and yields matches in match-completion order.
+    #[inline]
     pub fn matches<'cursor, 'query, 'tree>(
         &'cursor mut self,
         query: &'query Query,
@@ -2216,6 +2219,7 @@ impl QueryCursor {
     }
 
     /// Executes `query` on `node` and yields captures in document order.
+    #[inline]
     pub fn captures<'cursor, 'query, 'tree>(
         &'cursor mut self,
         query: &'query Query,
