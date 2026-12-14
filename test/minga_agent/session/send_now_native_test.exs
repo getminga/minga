@@ -20,6 +20,11 @@ defmodule MingaAgent.Session.SendNowNativeTest do
     assert :ok = Session.send_queued_input_now(session, id, {2, 1})
     assert_receive {:transport_request, 2, second_messages, _opts}
 
+    assert_receive {:agent_event, ^session, {:continue_target_changed, {^id, _stopped_req}}}
+    assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}
+    assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+    assert %{continue_target: nil, status: :thinking} = Session.editor_snapshot(session)
+
     # The interrupted request stays stopped before the new user turn in the transcript.
     assert [
              {:system, _, :info},
@@ -51,6 +56,10 @@ defmodule MingaAgent.Session.SendNowNativeTest do
 
     assert Enum.any?(saved.messages, &match?({:system, "Stopped", :info}, &1))
     assert Enum.any?(saved.messages, &match?({:user, "Send immediately"}, &1))
+
+    assert :ok = Session.send_prompt(session, "Follow-up after send now")
+    assert_receive {:transport_request, 4, _messages, _opts}
+    await_idle(session)
   end
 
   test "send_queued_input_now interrupts a Native turn waiting on a question and dispatches immediately",

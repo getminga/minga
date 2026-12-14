@@ -29,6 +29,27 @@ defmodule MingaAgent.SessionQueueTest do
     end
   end
 
+  defmodule RejectingContinueFollowUp do
+    alias Minga.Test.ProviderRequest
+    alias Minga.Test.SessionSlowMockProvider
+
+    defdelegate start_link(opts), to: SessionSlowMockProvider
+    defdelegate continue(pid, request), to: SessionSlowMockProvider
+    defdelegate abort(pid, request_id), to: SessionSlowMockProvider
+    defdelegate new_session(pid), to: SessionSlowMockProvider
+    defdelegate get_state(pid), to: SessionSlowMockProvider
+    defdelegate set_model(pid, model), to: SessionSlowMockProvider
+
+    @spec send_prompt(pid(), MingaAgent.Session.Request.t()) ::
+            :ok | {:error, :cost_limit_reached}
+    def send_prompt(pid, request) do
+      case ProviderRequest.text(request) do
+        "second" -> {:error, :cost_limit_reached}
+        _ -> SessionSlowMockProvider.send_prompt(pid, request)
+      end
+    end
+  end
+
   describe "combine_queue_entries_to_text/1" do
     test "formats string and content-part queues" do
       text_parts = [
@@ -728,6 +749,36 @@ defmodule MingaAgent.SessionQueueTest do
 
       Session.clear_queues(session)
       SessionSlowMockProvider.proceed(Session.get_provider(session))
+    end
+
+    test "send now clears continue_target and leaves stopped status when dispatching the popped prompt fails on a continue-capable provider",
+         %{tmp_dir: dir} do
+      session =
+        start_test_session(
+          provider: RejectingContinueFollowUp,
+          persist?: true,
+          session_store_dir: dir
+        )
+
+      Session.subscribe(session)
+      id = Session.session_id(session)
+      assert :ok = Session.send_prompt(session, "first")
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, "second")
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, "third")
+
+      assert :ok = Session.send_queued_input_now(session, id, {1, 1})
+
+      assert_receive {:agent_event, ^session, {:continue_target_changed, {^id, _stopped_req}}}
+      assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}
+      assert_receive {:agent_event, ^session, {:display_status_changed, :error}}
+      assert_receive {:agent_event, ^session, {:status_changed, :error}}
+
+      assert %{continue_target: nil, status: :error, display_status: :error} =
+               Session.editor_snapshot(session)
+
+      assert Session.get_queued_messages(session) == {[], ["third"]}
     end
 
     test "the queue's contents list what waits and what was removed, newest removal first", %{

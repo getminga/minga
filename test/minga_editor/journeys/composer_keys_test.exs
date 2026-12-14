@@ -242,12 +242,33 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
 
     send_gui_action(ctx, {:agent_queue_action, {workspace, record}, :send_now, identity, nil})
 
-    wait_until(ctx, fn _state ->
+    wait_until(ctx, fn state ->
+      agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
       Session.get_queued_messages(session) == {[], ["second"]} and
-        user_messages(session) == ["start", "first", "third"]
+        user_messages(session) == ["start", "first", "third"] and
+        agent.continue_target == nil and
+        agent.runtime.status == :thinking
     end)
 
+    assert %{continue_target: nil} = Session.editor_snapshot(session)
     assert Enum.count(Session.messages(session), &match?({:system, "Stopped", :info}, &1)) == 2
+
+    # Finish the active turn cleanly, clearing the remaining sibling, then verify a normal submit works.
+    Session.clear_queues(session)
+    Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(session))
+
+    wait_until(ctx, fn state ->
+      agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+      agent.runtime.status == :idle and agent.continue_target == nil
+    end)
+
+    send_keys_async(ctx, "after send now")
+    send_key_sync(ctx, 13, 0)
+
+    wait_until(ctx, fn _state ->
+      user_messages(session) == ["start", "first", "third", "after send now"]
+    end)
   end
 
   test "queue keys remove, place and recall one message without sending it", %{

@@ -6557,17 +6557,22 @@ defmodule MingaAgent.Session do
 
   @spec queued_send_failed(state(), TurnExecution.t(), term()) :: state()
   defp queued_send_failed(state, proposed_execution, reason) do
-    {:ok, execution} = TurnExecution.queued_send_failed(proposed_execution)
-    state = %{state | turn_execution: execution}
+    {:ok, idle_execution} = TurnExecution.queued_send_failed(proposed_execution)
 
     case reason do
       {:conversation_persistence_failed, _} ->
-        state = notify_hooks(state, :error, @boundary_save_failure_message)
-        {:reply, {:error, ^reason}, state} = reply_to_prompt_admission_failure(state, reason)
-        state
+        execution = TurnExecution.report_error(idle_execution, @boundary_save_failure_message)
+
+        state =
+          state
+          |> notify_hooks(:error, @boundary_save_failure_message)
+          |> announce_turn_status(execution)
+
+        %{state | turn_execution: execution}
 
       _ ->
-        report_turn_error(state, "Could not start the queued turn: #{format_error(reason)}")
+        message = "Could not start the queued turn: #{format_error(reason)}"
+        apply_turn_error(state, TurnExecution.report_error(idle_execution, message), message)
     end
   end
 
@@ -7192,9 +7197,12 @@ defmodule MingaAgent.Session do
   end
 
   @spec report_turn_error(state(), String.t()) :: state()
-  defp report_turn_error(state, message) do
-    execution = TurnExecution.report_error(state.turn_execution, message)
+  defp report_turn_error(state, message),
+    do:
+      apply_turn_error(state, TurnExecution.report_error(state.turn_execution, message), message)
 
+  @spec apply_turn_error(state(), TurnExecution.t(), String.t()) :: state()
+  defp apply_turn_error(state, execution, message) do
     state =
       state
       |> notify_hooks(:error, message)
@@ -8379,14 +8387,19 @@ defmodule MingaAgent.Session do
 
       case send_admitted_prompt(admitted, request, started_execution) do
         {:ok, started} ->
-          started = %{started | stopped_request_id: nil}
+          started =
+            %{started | stopped_request_id: nil}
+            |> announce_turn_status(started_execution)
 
-          {:reply, :ok,
-           broadcast(started, {:queue_target_changed, displayed_queue_target(started)})}
+          {:reply, :ok, started}
 
         {:error, reason, failed} ->
-          failed = queued_send_failed(failed, started_execution, reason)
-          {:reply, :ok, %{failed | stopped_request_id: nil}}
+          failed =
+            failed
+            |> queued_send_failed(started_execution, reason)
+            |> Map.put(:stopped_request_id, nil)
+
+          {:reply, :ok, failed}
       end
     else
       {:error, reason} ->
