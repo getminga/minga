@@ -1,0 +1,11 @@
+# Agent Session lifecycle, resource ownership, connection fencing, tool-effect admission, and ledger owners.
+lib/minga_agent/session.ex
+lib/minga_agent/session/provider_lifecycle.ex
+lib/minga_agent/session/persistence.ex
+lib/minga_agent/session/connection.ex
+lib/minga_agent/session/continuation.ex
+lib/minga_agent/session/dispatch.ex
+lib/minga_agent/session/job_ledger.ex
+lib/minga_agent/session/job_ledger/record.ex
+lib/minga_agent/session/child_ledger.ex
+lib/minga_agent/session/child_ledger/record.ex
