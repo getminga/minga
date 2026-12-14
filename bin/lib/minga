@@ -36,9 +36,12 @@ if [ "$purpose" = mcp ]; then
   if [ -z "$mcp_bin" ]; then
     mcp_bin="$PROJECT_DIR/priv/minga-mcp"
     if [ ! -x "$mcp_bin" ]; then
-      if [ "${MINGA_SKIP_NATIVE_LAUNCH_BUILD:-}" != "1" ] && command -v go >/dev/null 2>&1; then
+      if [ "${MINGA_SKIP_NATIVE_LAUNCH_BUILD:-}" != "1" ] && command -v cargo >/dev/null 2>&1; then
         mkdir -p "$PROJECT_DIR/priv"
-        (cd "$PROJECT_DIR/go" && go build -o "$mcp_bin" ./mcp/cmd/minga-mcp) >&2
+        (cd "$PROJECT_DIR/rust" && cargo build --locked -p minga-mcp) >&2
+        target_dir="${CARGO_TARGET_DIR:-$PROJECT_DIR/rust/target}"
+        cp "$target_dir/debug/minga-mcp" "$mcp_bin"
+        chmod 755 "$mcp_bin"
       else
         printf 'minga: MCP bridge binary not found at %s. Run `make native.mcp` from the source tree.\n' "$mcp_bin" >&2
         exit 1

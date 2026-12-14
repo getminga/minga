@@ -575,7 +575,7 @@ defmodule Minga.MixProject do
     language = ~w(mix/language_alias_generator.ex)
     zig = ~w(mix/compilers/minga_zig.ex)
     go = ~w(mix/compilers/minga_go_tui.ex)
-    go_mcp = ~w(mix/compilers/minga_go_mcp.ex)
+    rust_mcp = ~w(mix/compilers/minga_rust_mcp.ex)
     native = ~w(mix/tasks/native_build/result.ex)
     apple = ~w(mix/tasks/native_build_apple.ex)
     dialyzer = ~w(mix/tasks/dialyzer.incremental.runner.ex mix/tasks/dialyzer.incremental.ex)
@@ -601,7 +601,7 @@ defmodule Minga.MixProject do
       "compile.minga_zig": build_task(Mix.Tasks.Compile.MingaZig, zig),
       "zig.lint": build_task(Mix.Tasks.Zig.Lint, zig ++ ~w(mix/tasks/zig.lint.ex)),
       "compile.minga_go_tui": build_task(Mix.Tasks.Compile.MingaGoTui, go),
-      "compile.minga_go_mcp": build_task(Mix.Tasks.Compile.MingaGoMcp, go_mcp),
+      "compile.minga_mcp": build_task(Mix.Tasks.Compile.MingaRustMcp, rust_mcp),
       "native.build.apple": build_task(Mix.Tasks.Native.Build.Apple, apple),
       "native.build.support":
         build_task(
@@ -613,15 +613,15 @@ defmodule Minga.MixProject do
           Mix.Tasks.Native.Build.GoTui,
           native ++ go ++ ~w(mix/tasks/native_build_go_tui.ex)
         ),
-      "native.build.go_mcp":
+      "native.build.mcp":
         build_task(
-          Mix.Tasks.Native.Build.GoMcp,
-          native ++ go_mcp ++ ~w(mix/tasks/native_build_go_mcp.ex)
+          Mix.Tasks.Native.Build.Mcp,
+          native ++ rust_mcp ++ ~w(mix/tasks/native_build_mcp.ex)
         ),
       "native.build.tui":
         build_task(
           Mix.Tasks.Native.Build.Tui,
-          native ++ zig ++ go ++ go_mcp ++ apple ++ ~w(mix/tasks/native_build_tui.ex)
+          native ++ zig ++ go ++ rust_mcp ++ apple ++ ~w(mix/tasks/native_build_tui.ex)
         ),
       "release.tui": build_task(Mix.Tasks.Release.Tui, @tui_release_files),
       "dialyzer.incremental": [

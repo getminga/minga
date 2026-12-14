@@ -5,7 +5,7 @@ defmodule Mix.Tasks.Native.Build.Tui do
   The packaged TUI ships:
 
     - the Go/Bubble Tea renderer (`minga-renderer-go`), the terminal frontend;
-    - the Go MCP stdio bridge (`minga-mcp`);
+    - the Rust MCP stdio bridge (`minga-mcp`);
     - the Zig parser (`minga-parser`), hook runner (`minga-hook-runner`),
       demand-driven shell output reader (`minga-shell-output-reader`),
       language server guard (`minga-lsp-guard`), and PTY run helper (`minga-run`).
@@ -31,8 +31,8 @@ defmodule Mix.Tasks.Native.Build.Tui do
     )
 
     Result.raise_on_error(
-      Mix.Tasks.Compile.MingaGoMcp.run([]),
-      "Go MCP bridge build failed"
+      Mix.Tasks.Compile.MingaRustMcp.run([]),
+      "Rust MCP bridge build failed"
     )
 
     Mix.Task.run("native.build.apple")
