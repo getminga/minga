@@ -594,6 +594,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "minga-parser-core"
+version = "0.0.0"
+
+[[package]]
 name = "minga-reference"
 version = "0.0.0"
 dependencies = [
