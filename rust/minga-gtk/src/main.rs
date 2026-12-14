@@ -6,6 +6,7 @@ extern crate gtk4 as gtk;
 mod app;
 mod frame;
 mod overlay;
+mod storyboard;
 mod window;
 mod wordmark;
 
@@ -16,6 +17,9 @@ fn main() -> gtk::glib::ExitCode {
     if let Err(reason) = gtk::init() {
         eprintln!("{}", no_display_message(&reason.to_string()));
         return gtk::glib::ExitCode::FAILURE;
+    }
+    if let Some(jobs) = std::env::var_os("MINGA_STORYBOARD_JOBS").filter(|v| !v.is_empty()) {
+        return storyboard::run(std::path::Path::new(&jobs));
     }
     app::run()
 }

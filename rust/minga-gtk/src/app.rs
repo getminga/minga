@@ -56,9 +56,7 @@ const PRIMARY_FAMILY: &str = "monospace";
 
 /// Runs the application until the BEAM ends it.
 pub fn run() -> glib::ExitCode {
-    glib::set_application_name("Minga");
-    // The X11 window class is the program name, so the app ID is the window class on X11 too, as it is on Wayland.
-    glib::set_prgname(Some(APP_ID));
+    init_process_identity();
     // Every BEAM starts its own frontend, so a second one must not hand its window to the first.
     let app = gtk::Application::builder()
         .application_id(APP_ID)
@@ -77,7 +75,13 @@ pub fn run() -> glib::ExitCode {
     app.run_with_args::<&str>(&[])
 }
 
-fn startup(_app: &gtk::Application) {
+pub(crate) fn init_process_identity() {
+    glib::set_application_name("Minga");
+    // The X11 window class is the program name, so the app ID is the window class on X11 too, as it is on Wayland.
+    glib::set_prgname(Some(APP_ID));
+}
+
+pub(crate) fn startup(_app: &gtk::Application) {
     // The icon an X11 window manager reads from the window itself; a Wayland compositor finds it through the desktop entry instead.
     gtk::Window::set_default_icon_name(APP_ID);
     // GTK capitalizes the program name for the class half of WM_CLASS; set it whole, so both halves are the app ID the remapper notes give.
@@ -120,7 +124,16 @@ impl Default for FontState {
     }
 }
 
-struct Shell {
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReplayStats {
+    pub frames_committed: u64,
+    pub frames_rejected: u64,
+    pub decode_failures: Vec<String>,
+    pub rejection_reasons: Vec<String>,
+    pub protocol_errors: Vec<String>,
+}
+
+pub(crate) struct Shell {
     app: gtk::Application,
     window: MingaWindow,
     connection: Rc<RefCell<Option<Connection>>>,
@@ -149,6 +162,10 @@ struct Shell {
     halted: Cell<bool>,
     /// Set by `renderer_shutdown`; the app exits once the current delivery returns.
     exit_requested: Cell<bool>,
+    /// True during offline Storyboard transcript replay: disables live stdin/stdout connections and desktop notifications.
+    storyboard_mode: bool,
+    /// Replay metrics accumulated for the current Storyboard transcript.
+    storyboard_stats: RefCell<ReplayStats>,
     /// The text last put on the primary selection, so an unchanged selection is not set again.
     primary: RefCell<Option<String>>,
     /// Coalesces the connection's wakes: true while a pump is scheduled.
@@ -162,9 +179,29 @@ thread_local! {
 
 impl Shell {
     fn build(app: &gtk::Application) -> Rc<Shell> {
+        Shell::build_with(app, None)
+    }
+
+    pub(crate) fn build_for_storyboard(
+        app: &gtk::Application,
+        width: i32,
+        height: i32,
+    ) -> Rc<Shell> {
+        Shell::build_with(app, Some((width, height)))
+    }
+
+    pub(crate) fn window(&self) -> &MingaWindow {
+        &self.window
+    }
+
+    fn build_with(app: &gtk::Application, storyboard_size: Option<(i32, i32)>) -> Rc<Shell> {
+        let storyboard_mode = storyboard_size.is_some();
         let default_roles = default_theme_roles();
         let stylesheet = gdk::Display::default().map(|d| Stylesheet::install(&d, &default_roles));
         let window = MingaWindow::new(app);
+        if let Some((width, height)) = storyboard_size {
+            window.fix_size(width, height);
+        }
         let connection: Rc<RefCell<Option<Connection>>> = Rc::new(RefCell::new(None));
         let sink = {
             let connection = Rc::clone(&connection);
@@ -250,24 +287,28 @@ impl Shell {
             ime: OnceCell::new(),
             halted: Cell::new(false),
             exit_requested: Cell::new(false),
+            storyboard_mode,
+            storyboard_stats: RefCell::new(ReplayStats::default()),
             primary: RefCell::new(None),
             wake_pending: Arc::new(AtomicBool::new(false)),
         });
-        PUMP.with(|pump| *pump.borrow_mut() = Some(Rc::downgrade(&shell)));
-        let open_shell = Rc::downgrade(&shell);
-        DesktopNotifications::install_action(app, move |identity| {
-            let Some(shell) = open_shell.upgrade() else {
-                return;
-            };
-            shell.window.present();
-            if let Some(identity) = identity {
-                shell
-                    .sink
-                    .action(GuiAction::AgentNotificationOpen { identity });
-            }
-        });
         shell.install_keys();
-        shell.install_window_signals();
+        if !storyboard_mode {
+            PUMP.with(|pump| *pump.borrow_mut() = Some(Rc::downgrade(&shell)));
+            let open_shell = Rc::downgrade(&shell);
+            DesktopNotifications::install_action(app, move |identity| {
+                let Some(shell) = open_shell.upgrade() else {
+                    return;
+                };
+                shell.window.present();
+                if let Some(identity) = identity {
+                    shell
+                        .sink
+                        .action(GuiAction::AgentNotificationOpen { identity });
+                }
+            });
+            shell.install_window_signals();
+        }
         let weak = Rc::downgrade(&shell);
         shell.editor.connect_grid(move |grid| {
             if let Some(shell) = weak.upgrade() {
@@ -288,6 +329,9 @@ impl Shell {
         }
         self.task_review
             .set_pane_metrics(self.editor.cell_metrics(), Some(grid));
+        if self.storyboard_mode {
+            return;
+        }
         if self.connection.borrow().is_some() {
             self.send(&Outbound::Resize(Resize {
                 width: grid.cols,
@@ -365,11 +409,9 @@ impl Shell {
             return Handled::with_effects(None, Box::new(move || shell.run_effects(effects)));
         }
         if let Delivery::Failed(failure) = &item {
-            glib::g_warning!(
-                "minga",
-                "could not decode from the BEAM: {:?}",
-                failure.cause
-            );
+            let msg = format!("{:?}", failure.cause);
+            glib::g_warning!("minga", "could not decode from the BEAM: {msg}");
+            self.storyboard_stats.borrow_mut().decode_failures.push(msg);
         }
         let chrome = self.chrome.borrow().clone();
         let (status, staged) = self
@@ -382,6 +424,11 @@ impl Shell {
                 rejected.frame_seq, rejected.generation, rejected.reason
             );
             glib::g_warning!("minga", "{message}");
+            {
+                let mut stats = self.storyboard_stats.borrow_mut();
+                stats.frames_rejected += 1;
+                stats.rejection_reasons.push(message.clone());
+            }
             self.send(&Outbound::LogMessage(LogMessage {
                 level: 1,
                 message: message.into_bytes(),
@@ -390,6 +437,7 @@ impl Shell {
         let Some(staged) = staged else {
             return Handled::with_effects(status, Box::new(|| {}));
         };
+        self.storyboard_stats.borrow_mut().frames_committed += 1;
         *self.chrome.borrow_mut() = staged.chrome;
         let effects = staged.effects;
         let shell = Rc::clone(self);
@@ -434,6 +482,10 @@ impl Shell {
                 }
                 Effect::ProtocolError(message) => {
                     self.halted.set(true);
+                    self.storyboard_stats
+                        .borrow_mut()
+                        .protocol_errors
+                        .push(message.clone());
                     self.error.show(&message);
                 }
                 Effect::QuitResponse(response) => {
@@ -443,9 +495,11 @@ impl Shell {
                     }
                 }
                 Effect::AgentDesktopNotification(notification) => {
-                    self.notifications
-                        .borrow_mut()
-                        .receive(&notification, Some(&self.app));
+                    if !self.storyboard_mode {
+                        self.notifications
+                            .borrow_mut()
+                            .receive(&notification, Some(&self.app));
+                    }
                 }
                 Effect::NeedsYouCount(count) => {
                     self.notifications.borrow_mut().set_needs_you_count(count);
@@ -586,8 +640,70 @@ impl Shell {
         *self.primary.borrow_mut() = Some(text);
     }
 
+    /// Replays a BEAM-recorded length-prefixed packet stream offline and returns frame statistics.
+    pub(crate) fn replay_storyboard(
+        self: &Rc<Self>,
+        bytes: Vec<u8>,
+    ) -> Result<ReplayStats, String> {
+        let context = glib::MainContext::default();
+        let map_deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let wake_timer = glib::timeout_add_local(std::time::Duration::from_millis(50), || {
+            glib::ControlFlow::Continue
+        });
+        while !self.window.widget().is_mapped() || self.editor.grid().is_none() {
+            if Instant::now() >= map_deadline {
+                wake_timer.remove();
+                return Err("timed out waiting for Storyboard window initial grid".to_string());
+            }
+            context.iteration(true);
+        }
+        wake_timer.remove();
+
+        *self.storyboard_stats.borrow_mut() = ReplayStats::default();
+        let grid = self
+            .editor
+            .grid()
+            .unwrap_or(GridSize { cols: 80, rows: 24 });
+        let connection = Connection::open(
+            std::io::Cursor::new(bytes),
+            std::io::sink(),
+            ready(grid),
+            || glib::MainContext::default().invoke_with_priority(glib::Priority::DEFAULT, || {}),
+        )
+        .map_err(|e| format!("could not open replay stream: {e}"))?;
+
+        let replay_deadline = Instant::now() + std::time::Duration::from_secs(15);
+        let guard_timer = glib::timeout_add_local(std::time::Duration::from_millis(50), || {
+            glib::ControlFlow::Continue
+        });
+        let result = loop {
+            match connection.deliver(|item| self.handle(item)) {
+                Step::Handled => continue,
+                Step::Idle => {
+                    if Instant::now() >= replay_deadline {
+                        break Err("timed out replaying Storyboard packet stream".to_string());
+                    }
+                    context.iteration(true);
+                }
+                Step::Ended(TransportEnd::InputEnded) => {
+                    connection.finish();
+                    break Ok(self.storyboard_stats.borrow().clone());
+                }
+                Step::Ended(other) => {
+                    break Err(format!("replay stream ended unexpectedly: {other:?}"));
+                }
+            }
+        };
+        guard_timer.remove();
+        while context.iteration(false) {}
+        result
+    }
+
     /// The connection ended, or the BEAM asked the app to stop: exit, as the macOS app does.
     fn end(&self, end: Option<TransportEnd>) {
+        if self.storyboard_mode {
+            return;
+        }
         self.notifications
             .borrow_mut()
             .retire_connection(Some(&self.app));

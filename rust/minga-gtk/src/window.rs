@@ -109,6 +109,16 @@ impl MingaWindow {
         self.window.present();
     }
 
+    /// Fixes the initial window size for deterministic Storyboard captures.
+    pub fn fix_size(&self, width: i32, height: i32) {
+        self.window.set_default_size(width, height);
+    }
+
+    /// Closes the underlying GTK window.
+    pub fn close(&self) {
+        self.window.close();
+    }
+
     /// Replaces the window's content.
     pub fn set_content(&self, content: &gtk::Widget) {
         content.add_css_class("minga-content");
