@@ -99,7 +99,7 @@ runs:
       run: mix compile.minga_rust_helpers
 
     - name: Save built Rust helpers
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-helpers.outputs.cache-hit != 'true'
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-helpers.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: |
@@ -131,7 +131,7 @@ runs:
       run: scripts/test_macos_unit --output-dir macos-unit-evidence
 
     - name: Save SwiftPM packages
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true'
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: macos/DerivedData/SourcePackages

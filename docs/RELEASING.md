@@ -8,7 +8,7 @@ Stable preparation and independent verification only upload GitHub Actions artif
 
 When protected-main CI passes release coverage, its completion starts preparation for the exact qualified revision. Preparation builds the Apple Silicon macOS TUI archive, the signed and notarized GUI DMG, and both Linux TUI archives. It uploads an immutable candidate handle and a separate `homebrew-recipes` artifact.
 
-To cut a rolling release on demand without waiting for the hourly CI schedule or supplying a SHA, run the **Cut Release** workflow (`.github/workflows/cut-release.yml`) on `main`. It reuses a passing CI run on `main` HEAD if one already exists, otherwise dispatches `CI` on `main` and waits for it to pass, then runs `Prepare Release Candidate` with `publish=true` for that exact tested SHA.
+To cut a rolling release on demand without waiting for the hourly CI schedule or supplying a SHA, run the **Cut Release** workflow (`.github/workflows/cut-release.yml`) on `main`. It reuses a passing CI run on `main` HEAD if one already exists, otherwise dispatches `CI` on `main` and waits for it to pass, then runs `Prepare Release Candidate` with `publish=true` for that exact tested SHA (publishing the GitHub release, Homebrew tap, AUR, and Linux package repositories).
 
 A qualified revision may still prepare after main advances. Rolling versions use `0.1.0-dev.N`, where `N` is the release workflow's run number plus a fixed offset so new builds sort after the older commit-numbered builds. Retrying a release run keeps its number. Failed or skipped runs can leave gaps. Publication skips a candidate that would move the version or source backwards, or give the same source a second version. An exact retry can still finish publishing the existing release.
 
@@ -71,8 +71,7 @@ Every preparation uses this complete inventory:
 
 | Final payload | Native target | Preparation runner |
 |---|---|---|
-| `Minga.dmg` | Apple Silicon macOS GUI, declared minimum macOS 26.0 | `xcode-27` |
-| `minga_macos_aarch64.tar.gz` | Apple Silicon macOS TUI | `xcode-27` |
+| `Minga.dmg` and `minga_macos_aarch64.tar.gz` | Apple Silicon macOS GUI (declared minimum macOS 26.0) and standalone tarball | `xcode-27` (single shared runner) |
 | `minga_linux_x86_64.tar.gz` | Linux x86_64 TUI, Ubuntu 24.04 glibc baseline | `ubuntu-24.04` |
 | `minga_linux_aarch64.tar.gz` | Linux ARM64 TUI, Ubuntu 24.04 glibc baseline | `ubuntu-24.04-arm` |
 

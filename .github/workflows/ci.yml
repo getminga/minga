@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -269,7 +269,7 @@ jobs:
           # The Aeneas and Anneal proofs run when the proofs themselves change (their trial crates, scripts and pinned tool versions in rust/proofs/tools.env), when the workspace's build inputs change, or when a Rust source they are checked against changes. Each proof lists those sources in rust/proofs/<proof>/sources.txt, so pointing a proof at a new crate there also selects these jobs for it. A change only to a crate no proof reads, such as minga-gtk, skips them.
           RUST_PROOFS = [
               ".github/workflows/ci.yml", "rust/proofs/**", "rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/*/Cargo.toml",
-              "rust/*/build.rs", "rust/.cargo/**",
+              "rust/*/build.rs", "rust/.cargo/**", "scripts/aeneas_results.py", "test/scripts/aeneas_results_test.py",
           ]
 
           def proof_sources():
@@ -376,7 +376,7 @@ jobs:
               "gtk": required_without_rust_generators(GTK),
               "swift_performance": swift_performance_enabled and required(SWIFT_PERFORMANCE),
               "recovery": recovery,
-              "release": event != "schedule" and required(RELEASE),
+              "release": event == "pull_request" and required(RELEASE),
               "rust_proofs": required(RUST_PROOFS + proof_sources()),
               "rust_fuzz": required(RUST_FUZZ),
               "rust": required(RUST),
@@ -878,11 +878,11 @@ jobs:
 
   swift-tests:
     name: Swift (macOS worker)
-    needs: [changes, lint, elixir-conformance]
-    # Fail fast: the macOS lane waits only for lint and elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
+    needs: [changes, elixir-conformance]
+    # Fail fast: the macOS lane waits only for elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
     if: >-
-      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' ||
-        needs.lint.result == 'success' && needs.elixir-conformance.result == 'success') &&
+      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+        needs.elixir-conformance.result == 'success') &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' }}
     runs-on: xcode-27
     # Leave room for shared setup and cleanup outside the two step timeouts.
@@ -952,13 +952,16 @@ jobs:
         if: ${{ !cancelled() && steps.beam-deps.outcome == 'success' }}
         timeout-minutes: 15
         uses: ./.github/actions/swift-integration
+      - name: Native release prerequisites
+        if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
+        uses: ./.github/actions/native-release-prerequisites
 
   swift-performance:
     name: Swift (macOS performance)
     needs: [changes, lint, elixir-conformance]
     # Fail fast: the macOS lane waits only for lint and elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
     if: >-
-      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' ||
+      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
         needs.lint.result == 'success' && needs.elixir-conformance.result == 'success') &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift_performance == 'true' }}
     runs-on: xcode-27
@@ -1084,12 +1087,12 @@ jobs:
   release-prerequisites-macos:
     # Retain the existing check name; it no longer describes the worker's runner label.
     name: Native release prerequisites (macos-15)
-    needs: [changes, lint, elixir-conformance]
-    # Fail fast: the macOS lane waits only for lint and elixir-conformance while ci-gate still enforces every job. Pushes and nightly runs stay the backstop.
+    needs: [changes, elixir-conformance]
+    # Run standalone only when swift-tests is not already running; otherwise swift-tests runs these prerequisites on the same Mac runner.
     if: >-
-      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' ||
-        needs.lint.result == 'success' && needs.elixir-conformance.result == 'success') &&
-        needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' }}
+      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+        needs.elixir-conformance.result == 'success') &&
+        needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' && needs.changes.outputs.swift != 'true' }}
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -1147,9 +1150,8 @@ jobs:
 
       # A model that main's CI already proved on the same input is not checked again (docs/agents/protocol-models.md).
       # Only main writes records, and a record is reused only after the GitHub API and git confirm what it claims.
-      # The nightly run ignores recorded results, checks every model, and records fresh ones.
+      # The daily 07 UTC scheduled run ignores recorded results, checks every model, and records fresh ones.
       - name: Restore recorded model results
-        if: ${{ github.event_name != 'schedule' }}
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/minga/tla-results
@@ -1164,7 +1166,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           results="$HOME/.cache/minga/tla-results"
-          if [ "$EVENT_NAME" = schedule ]; then
+          if [ "$EVENT_NAME" = schedule ] && [ "$(date -u +%H)" = "07" ]; then
             results=""
           fi
           scripts/tla_results.py select --models "$TLA_MODELS" --results "$results" --github-output "$GITHUB_OUTPUT"
@@ -1267,7 +1269,7 @@ jobs:
         with:
           path: rust/target
           key: &rust-target-key rust-target-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock') }}
-          restore-keys: ${{ github.event_name != 'push' && format('rust-target-v1-{0}-{1}-{2}-', steps.linux-deps-platform.outputs.image, runner.arch, hashFiles('rust/rust-toolchain.toml')) || '' }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-target-v1-{0}-{1}-{2}-', steps.linux-deps-platform.outputs.image, runner.arch, hashFiles('rust/rust-toolchain.toml')) || '' }}
 
       # minga-gtk links GTK4 and Pango, and its stylesheet tests render the widget sample under Xvfb with the software renderer (no GPU).
       - name: Install GTK4 and Xvfb
@@ -1320,38 +1322,96 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      # The reuse check reads the run that recorded a result.
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
+      - name: Check Aeneas result reuse
+        run: python3 -m unittest discover -s test/scripts -p aeneas_results_test.py
+
+      - *linux-deps-platform
+
+      - name: Restore recorded Aeneas results
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/minga/aeneas-results
+          key: aeneas-results-main-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: aeneas-results-main-
+
+      - name: Decide whether Aeneas proofs must run
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          results="$HOME/.cache/minga/aeneas-results"
+          if [ "$EVENT_NAME" = schedule ] && [ "$(date -u +%H)" = "07" ]; then
+            results=""
+          fi
+          scripts/aeneas_results.py select --results "$results" --github-output "$GITHUB_OUTPUT"
+
+      - name: Restore elan toolchain
+        id: elan-cache
+        if: steps.select.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.elan
+          key: &elan-key elan-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain') }}
+
       - name: Install Aeneas, Charon's rustc and elan
+        if: steps.select.outputs.run == 'true'
         run: |
           rust/proofs/check install aeneas
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Format-check, lint and test the trial crates
+        if: steps.select.outputs.run == 'true'
         run: rust/proofs/check tests
 
-      # The Aeneas Lean library at the pinned revision, built: about three minutes of every cold run. Mathlib (several gigabytes) still comes from its own download cache, and the proofs under MingaProofs and MingaModelProofs are rebuilt from the fresh translation every time.
-      - *linux-deps-platform
+      # The Aeneas Lean library and downloaded Mathlib cache under .lake/packages.
       - name: Restore the built Aeneas Lean library
         id: aeneas-lean
+        if: steps.select.outputs.run == 'true'
         uses: actions/cache/restore@v6
-        with: &aeneas-lean-cache
-          path: rust/proofs/aeneas/lean/.lake/packages/aeneas
-          key: aeneas-lean-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
+        with:
+          path: &aeneas-lean-path rust/proofs/aeneas/lean/.lake/packages
+          key: &aeneas-lean-key aeneas-lean-v2-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
 
       # `all` translates minga-wire, minga-model and the trial crate; `model` translates minga-model alone, for a pull request that changes only the state crate (see `aeneas_part` in the classifier).
       - name: Translate the Rust to Lean and check the Lean proofs
+        id: check
+        if: steps.select.outputs.run == 'true'
         env:
           AENEAS_PART: ${{ needs.changes.outputs.rust_proofs_aeneas_part }}
         run: rust/proofs/check aeneas "${AENEAS_PART:-all}"
 
-      - name: Save the built Aeneas Lean library
-        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'
+      - name: Save elan toolchain
+        if: steps.select.outputs.run == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.elan-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
-        with: *aeneas-lean-cache
+        with:
+          path: ~/.elan
+          key: *elan-key
+
+      - name: Save the built Aeneas Lean library
+        if: steps.select.outputs.run == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *aeneas-lean-path
+          key: *aeneas-lean-key
+
+      - name: Record Aeneas proof result on main
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        run: scripts/aeneas_results.py record --results "$HOME/.cache/minga/aeneas-results"
+
+      - name: Save recorded Aeneas results
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/minga/aeneas-results
+          key: aeneas-results-main-${{ github.run_id }}-${{ github.run_attempt }}
 
   rust-proofs-anneal:
     name: Rust proofs (Anneal)
@@ -1483,8 +1543,8 @@ jobs:
               "test-gtk4": native_valid and decisions.get("gtk") == "false",
               "swift-performance": no_swift_performance,
               **dict.fromkeys(linux_release_jobs, no_release),
-              # Rust-only PRs skip lint and elixir-conformance, which skips macOS release prerequisites while Linux release prerequisites still run.
-              "release-prerequisites-macos": no_release or (event == "pull_request" and rust_only),
+              # Rust-only PRs skip lint and elixir-conformance, which skips macOS release prerequisites while Linux release prerequisites still run. Swift PRs run release prerequisites inside swift-tests instead of claiming a second Mac runner.
+              "release-prerequisites-macos": no_release or (event == "pull_request" and rust_only) or (native_valid and decisions.get("swift") == "true"),
               "tla-models": no_tla,
               "rust-proofs-aeneas": no_rust_proofs,
               "rust-proofs-anneal": no_rust_proofs,
@@ -1498,7 +1558,7 @@ jobs:
               if details.get("result") != "success"
               and not (details.get("result") == "skipped" and skippable.get(job, False))
           }
-          if not no_release and event == "push":
+          if not no_release and event in ("push", "schedule", "workflow_dispatch"):
               attempt = os.environ["GITHUB_RUN_ATTEMPT"]
               for job in linux_release_jobs:
                   if needs[job].get("outputs", {}).get("run_attempt") != attempt:
