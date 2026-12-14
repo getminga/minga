@@ -420,6 +420,12 @@ theorem model.Model.apply.keyframe_ignores_windows (m1 m2 m1' m2' : model.Model)
 
 open MingaProofs in
 prove_total minga_model.minga_wire
+-- `status` returns a value on every input, stated as `total_of%` and tagged for `step`, so `prove_total` can step through a function that calls it. `frame.status.spec` above is not tagged, and `prove_total` uses only tagged theorems.
+open MingaProofs in
+@[step] theorem frame.status.total : total_of% frame.status := by
+  intros
+  unfold frame.status
+  total_steps
 open MingaProofs in
 prove_total minga_model.frame "ending"
 open MingaProofs in
