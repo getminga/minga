@@ -307,9 +307,9 @@ jobs:
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
           ]
 
-          # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, and the Elixir suite checks the theme role fixture against the themes.
+          # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, the Elixir suite checks the theme role fixture against the themes, and native Elixir/macOS helpers come from rust/minga-helpers.
           RUST_ONLY = ["rust/**"]
-          RUST_ONLY_EXCEPT = ["rust/*/src/generated/**", "rust/*/fixtures/**"]
+          RUST_ONLY_EXCEPT = ["rust/*/src/generated/**", "rust/*/fixtures/**", "rust/minga-helpers/**"]
 
           def only_rust(paths):
               return bool(paths) and all(
@@ -1479,11 +1479,11 @@ jobs:
           )
           linux_release_jobs = ("release-prerequisites-linux-x64", "release-prerequisites-linux-arm64")
           skippable = {
-              "swift-tests": no_swift,
+              # Rust-only PRs skip lint and elixir-conformance, which skips macOS swift-tests and macOS release prerequisites while Linux checks still run.
+              "swift-tests": no_swift or (event == "pull_request" and rust_only),
               "test-gtk4": native_valid and decisions.get("gtk") == "false",
               "swift-performance": no_swift_performance,
               **dict.fromkeys(linux_release_jobs, no_release),
-              # Rust-only PRs skip lint and elixir-conformance, which skips macOS release prerequisites while Linux release prerequisites still run.
               "release-prerequisites-macos": no_release or (event == "pull_request" and rust_only),
               "tla-models": no_tla,
               "rust-proofs-aeneas": no_rust_proofs,
