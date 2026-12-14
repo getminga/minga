@@ -1,0 +1,7 @@
+# Pure provable subset: no interior mutability and no shared pointers in this crate.
+disallowed-types = [
+  { path = "std::rc::Rc", reason = "minga-parser-core stays inside the pure provable subset" },
+  { path = "std::sync::Arc", reason = "minga-parser-core stays inside the pure provable subset" },
+  { path = "std::cell::Cell", reason = "minga-parser-core stays inside the pure provable subset" },
+  { path = "std::cell::RefCell", reason = "minga-parser-core stays inside the pure provable subset" },
+]

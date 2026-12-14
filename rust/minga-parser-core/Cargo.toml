@@ -1,0 +1,13 @@
+[package]
+name = "minga-parser-core"
+description = "Pure, Aeneas-friendly parser Port protocol framing, decoders, encoders, and lifecycle state machine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# No dependencies, including dev-dependencies: stays inside the provable subset.
+[dependencies]
+
+[lints]
+workspace = true
