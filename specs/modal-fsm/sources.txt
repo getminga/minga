@@ -1,0 +1,19 @@
+# Source files this model describes, one glob per line, relative to the repository root. A change to any of them runs this model in CI.
+docs/KEYMAP-SCOPES.md
+lib/minga/mode.ex
+lib/minga/mode/**
+lib/minga/keymap/scope.ex
+lib/minga_editor/vim_state.ex
+lib/minga_editor/focus_owner.ex
+lib/minga_editor/state/session.ex
+lib/minga_editor/state/whichkey.ex
+lib/minga_editor/state/modal_overlay.ex
+lib/minga_editor/state/modal_overlay/**
+lib/minga_editor/input/router.ex
+lib/minga_editor/input/mode_fsm.ex
+lib/minga_editor/input/scoped.ex
+lib/minga_editor/input/which_key.ex
+lib/minga_editor/input/conflict_prompt.ex
+lib/minga_editor/input/picker.ex
+lib/minga_editor/input/prompt.ex
+lib/minga_editor/input/completion.ex
