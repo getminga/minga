@@ -73,7 +73,7 @@ A tool runs a command with `run_command`, naming the command and its arguments. 
 | `queue_open` | | Opens and focuses the conversation's queue. |
 | `queue_next`, `queue_previous` | | Moves the queue selection. |
 | `queue_edit` | | Takes the selected queued input back into the composer to edit. |
-| `queue_send_now` | | Sends the selected queued input now, so Minga reads it after its current step. Does nothing when no turn is running. |
+| `queue_send_now` | | Interrupts the current turn and sends the selected queued input immediately. Does nothing when no turn is running. |
 | `queue_remove` | | Removes the selected queued input. |
 | `queue_put_back_after`, `queue_put_back_before` | | Puts the last removed input back after or before the selection. |
 | `queue_close` | | Closes the queue. |

@@ -280,7 +280,7 @@ struct AgentQueueTests {
         #expect(removedTexts.contains("second queued draft"))
 
         let sendNowBtn = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
-            (try? btn.accessibilityLabel().string()) == "Send now: Minga reads it after its current step"
+            (try? btn.accessibilityLabel().string()) == "Send now: interrupts the current turn and sends immediately"
         }
         let sendNowTexts = sendNowBtn.findAll(ViewType.Text.self).compactMap { try? $0.string() }
         #expect(sendNowTexts.contains("Send now"))

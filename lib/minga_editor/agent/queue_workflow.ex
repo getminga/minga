@@ -130,9 +130,9 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   end
 
   @doc """
-  Sends the first message that waits for the turn to end now, so Minga reads it after its current step: what a second `↩` on an empty composer does while Minga works.
+  Interrupts the active turn and sends the first pending queued message immediately: what a second `↩` on an empty composer does while Minga works.
 
-  Returns `:none` when nothing waits for the turn to end.
+  Returns `:none` when nothing is queued.
   """
   @spec send_first_now(State.t()) :: {:ok, State.t()} | :none
   def send_first_now(state) do
@@ -296,7 +296,7 @@ defmodule MingaEditor.Agent.QueueWorkflow do
          state,
          %{origin: origin},
          :queue_send_now,
-         %QueuedInputSummary{identity: identity, kind: :follow_up}
+         %QueuedInputSummary{identity: identity}
        ),
        do: change(state, origin, {:send_queued_input_now, identity})
 
@@ -487,7 +487,7 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   end
 
   defp apply_result(state, %{operation: {:send_queued_input_now, _}}, :completed, :placed),
-    do: NoticeWorkflow.publish(state, "Sent now. Minga reads it after its current step.")
+    do: NoticeWorkflow.publish(state, "Stopped the current turn and sent the queued message.")
 
   defp apply_result(state, %{operation: {:place_queued_input, _, _}}, :completed, :placed),
     do: NoticeWorkflow.publish(state, "Put the message back in the queue.")
@@ -585,6 +585,16 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   defp refusal(:already_consumed), do: "That message already left the queue."
   defp refusal(:not_removed), do: "That message is already back in the queue."
   defp refusal(:turn_not_active), do: "Minga is not working, so the message stays queued."
+
+  defp refusal(:provider_not_ready),
+    do: "The provider is not ready yet. The message stays queued."
+
+  defp refusal(:draining), do: "The conversation is shutting down. The message stays queued."
+
+  defp refusal(:effect_reconciliation_required),
+    do:
+      "Stopped the turn, but an interrupted tool effect could not be settled. Reload before sending."
+
   defp refusal(:queued_input_not_found), do: "That queued message no longer exists."
 
   defp refusal(:stale_queue_revision),

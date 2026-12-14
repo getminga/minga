@@ -236,8 +236,9 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   defp transport_reply(owner, calls, opts, model, messages, options) do
     count = :atomics.add_get(calls, 1, 1)
     send(owner, {:transport_request, count, messages, options})
+    held = Keyword.get(opts, :hold_transport)
 
-    if Keyword.get(opts, :hold_transport) == count do
+    if held == count or (is_list(held) and count in held) do
       send(owner, {:transport_held, count, self()})
 
       receive do

@@ -31,30 +31,35 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
       title: @visual_title
     }
 
-    present_contents(model, queue, stopped?(ctx))
+    present_contents(model, queue, stopped?(ctx), working?(ctx))
   end
 
-  @spec present_contents(Queue.t(), QueueSurface.t(), boolean()) :: Queue.t()
-  defp present_contents(model, %{contents: nil}, _stopped),
+  @spec present_contents(Queue.t(), QueueSurface.t(), boolean(), boolean()) :: Queue.t()
+  defp present_contents(model, %{contents: nil}, _stopped, _working),
     do: %{model | summary: "Loading queue…", hints: [@close_hint]}
 
-  defp present_contents(model, %{contents: :unavailable}, _stopped),
+  defp present_contents(model, %{contents: :unavailable}, _stopped, _working),
     do: %{model | summary: "Queue unavailable", hints: [@close_hint]}
 
-  defp present_contents(model, %{contents: %{pending: [], removed: []}}, _stopped) do
+  defp present_contents(model, %{contents: %{pending: [], removed: []}}, _stopped, _working) do
     empty = EmptyStateBuilder.empty_list("Nothing queued", "", [])
 
     %{model | summary: "0 queued", hints: [@close_hint], empty: empty}
   end
 
-  defp present_contents(model, %{contents: contents, selected_id: selected} = queue, stopped) do
+  defp present_contents(
+         model,
+         %{contents: contents, selected_id: selected} = queue,
+         stopped,
+         working
+       ) do
     %{
       model
       | summary: summary(length(contents.pending), stopped),
         removed_note: removed_note(contents.removed),
         selected_id: selected,
-        hints: row_hints(model.focused?, queue, stopped),
-        pending: Enum.with_index(contents.pending, &row(&1, &2 + 1, send_now?(&1, stopped))),
+        hints: row_hints(model.focused?, queue, working),
+        pending: Enum.with_index(contents.pending, &row(&1, &2 + 1, send_now?(&1, working))),
         removed: Enum.with_index(contents.removed, &row(&1, &2 + 1, false))
     }
   end
@@ -64,6 +69,14 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
     do: TraditionalState.agent(shell).runtime.status == :stopped
 
   defp stopped?(%Context{}), do: false
+
+  @spec working?(Context.t()) :: boolean()
+  defp working?(%Context{intent: %{frame: %{shell_state: %TraditionalState{} = shell}}}) do
+    agent = TraditionalState.agent(shell)
+    agent.stop_target != nil or MingaAgent.RuntimeState.busy?(agent.runtime)
+  end
+
+  defp working?(%Context{}), do: true
 
   @spec summary(non_neg_integer(), boolean()) :: String.t()
   defp summary(0, _stopped), do: "Nothing queued"
@@ -76,11 +89,11 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
 
   # Put back is offered only when the newest removal can go beside the selection.
   @spec row_hints(boolean(), QueueSurface.t(), boolean()) :: [Queue.hint()]
-  defp row_hints(false, _queue, _stopped), do: []
+  defp row_hints(false, _queue, _working), do: []
 
-  defp row_hints(true, queue, stopped) do
+  defp row_hints(true, queue, working) do
     selected = QueueSurface.selected(queue)
-    send_now = if send_now?(selected, stopped), do: [@send_now_hint], else: []
+    send_now = if send_now?(selected, working), do: [@send_now_hint], else: []
 
     case {selected, QueueSurface.restorable(queue)} do
       {nil, nil} ->
@@ -104,11 +117,11 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
     end
   end
 
-  # Send now is offered while Minga works on a message that waits for the turn to end; a steering message is already
-  # sent now, and with the turn stopped nothing would read it.
+  # Send now is offered for every pending queued message while Minga is working; pressing it
+  # interrupts the active turn and dispatches the message immediately.
   @spec send_now?(QueuedInputSummary.t() | nil, boolean()) :: boolean()
-  defp send_now?(%QueuedInputSummary{kind: :follow_up}, false), do: true
-  defp send_now?(_row, _stopped), do: false
+  defp send_now?(%QueuedInputSummary{}, true), do: true
+  defp send_now?(_row, _working), do: false
 
   @spec row(QueuedInputSummary.t(), pos_integer(), boolean()) :: Queue.row()
   defp row(%QueuedInputSummary{identity: {id, revision}} = entry, index, send_now?) do

@@ -1849,11 +1849,11 @@ list = true
 empty_state = "minga.queue.empty"
 exits = [
   { key = "dd", click = "remove", to = "minga.queue.removed" },
-  { key = "s", click = "send now", to = "minga.queue", note = "Only on a message waiting for the turn to end while Minga works; Minga reads it after its current step, inside its reply, and the queue keeps focus on the next message." },
+  { key = "s", click = "send now", to = "minga.queue", note = "Available on every pending queued message while Minga works; interrupts the current turn and sends it immediately, keeping focus on the next message." },
   { key = "↩", click = "edit", to = "minga.conversation" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret. Each row shows the message's first four lines as typed, then \"N more lines\" when it is longer, and its attachments by name. On macOS, unfocused queues collapse into a single dashed capsule outbox strip (with a 5 pt peek layer when multiple drafts wait) and expanded focused cards offer send now (↑ Send pill on selection, ↑ circle otherwise), edit (pencil) and remove (×) 24 pt buttons; in the terminal the selected message is marked at the start of its row and shows its lines, and the header's keys are clicks. Nothing has been removed, so the header offers no put-back keys. With the composer empty, ↩ sends the first queued message now (#5433)."
+notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret. Each row shows the message's first four lines as typed, then \"N more lines\" when it is longer, and its attachments by name. On macOS, unfocused queues collapse into a single dashed capsule outbox strip (with a 5 pt peek layer when multiple drafts wait) and expanded focused cards offer send now (↑ Send now pill on selection and collapsed strip, ↑ circle on other pending rows), edit (pencil) and remove (×) 24 pt buttons; in the terminal the selected message is marked at the start of its row and shows its lines, and the header's keys are clicks. Nothing has been removed, so the header offers no put-back keys. With the composer empty, ↩ interrupts the current turn and sends the first queued message immediately (#5433, #5591)."
 
 [[scenario]]
 id = "minga.queue.removed"

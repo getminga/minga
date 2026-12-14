@@ -1811,9 +1811,9 @@ defmodule MingaAgent.Session do
   end
 
   @doc """
-  Sends the displayed pending entry now: Minga reads it after the running turn's current step, inside that reply.
+  Interrupts the running turn and sends the displayed pending entry immediately as the next prompt.
 
-  Refused with `:turn_not_active` when no turn is running, because nothing would read it.
+  Stops the active turn cleanly, removes the matching entry from its queue while preserving remaining queued siblings in order, and dispatches the entry right away. Refused with `:turn_not_active` when no turn is running.
   """
   @spec send_queued_input_now(GenServer.server(), String.t(), {pos_integer(), pos_integer()}) ::
           :ok | {:error, term()}
@@ -6557,17 +6557,22 @@ defmodule MingaAgent.Session do
 
   @spec queued_send_failed(state(), TurnExecution.t(), term()) :: state()
   defp queued_send_failed(state, proposed_execution, reason) do
-    {:ok, execution} = TurnExecution.queued_send_failed(proposed_execution)
-    state = %{state | turn_execution: execution}
+    {:ok, idle_execution} = TurnExecution.queued_send_failed(proposed_execution)
 
     case reason do
       {:conversation_persistence_failed, _} ->
-        state = notify_hooks(state, :error, @boundary_save_failure_message)
-        {:reply, {:error, ^reason}, state} = reply_to_prompt_admission_failure(state, reason)
-        state
+        execution = TurnExecution.report_error(idle_execution, @boundary_save_failure_message)
+
+        state =
+          state
+          |> notify_hooks(:error, @boundary_save_failure_message)
+          |> announce_turn_status(execution)
+
+        %{state | turn_execution: execution}
 
       _ ->
-        report_turn_error(state, "Could not start the queued turn: #{format_error(reason)}")
+        message = "Could not start the queued turn: #{format_error(reason)}"
+        apply_turn_error(state, TurnExecution.report_error(idle_execution, message), message)
     end
   end
 
@@ -7192,9 +7197,12 @@ defmodule MingaAgent.Session do
   end
 
   @spec report_turn_error(state(), String.t()) :: state()
-  defp report_turn_error(state, message) do
-    execution = TurnExecution.report_error(state.turn_execution, message)
+  defp report_turn_error(state, message),
+    do:
+      apply_turn_error(state, TurnExecution.report_error(state.turn_execution, message), message)
 
+  @spec apply_turn_error(state(), TurnExecution.t(), String.t()) :: state()
+  defp apply_turn_error(state, execution, message) do
     state =
       state
       |> notify_hooks(:error, message)
@@ -8301,18 +8309,105 @@ defmodule MingaAgent.Session do
           {:reply, :ok | {:error, term()}, state()}
   defp send_queued_input_now_reply(state, record_id, identity) do
     with :ok <- validate_composer_record(state, record_id),
+         :ok <- require_not_draining(state),
          :ok <- require_active_turn(state.turn_execution),
-         {:ok, execution} <- TurnExecution.send_queued_now(state.turn_execution, identity),
-         {:ok, committed} <- commit_effect_snapshot(state, %{state | turn_execution: execution}) do
-      {:reply, :ok, broadcast(committed, :queues_recalled)}
+         :ok <- require_attached_provider(state.provider),
+         {:ok, _entry, _popped} <- TurnExecution.send_queued_now(state.turn_execution, identity) do
+      interrupt_and_send_queued_now(state, identity)
     else
       {:error, _reason} = error -> {:reply, error, state}
     end
   end
 
+  @spec require_not_draining(state()) :: :ok | {:error, :draining}
+  defp require_not_draining(%{drain_mode: nil}), do: :ok
+  defp require_not_draining(_state), do: {:error, :draining}
+
   @spec require_active_turn(TurnExecution.t()) :: :ok | {:error, :turn_not_active}
   defp require_active_turn(turn_execution) do
     if TurnExecution.active?(turn_execution), do: :ok, else: {:error, :turn_not_active}
+  end
+
+  @spec require_attached_provider(ProviderLifecycle.t()) :: :ok | {:error, :provider_not_ready}
+  defp require_attached_provider(provider) when ProviderLifecycle.is_detached(provider),
+    do: {:error, :provider_not_ready}
+
+  defp require_attached_provider(_provider), do: :ok
+
+  @spec interrupt_and_send_queued_now(state(), {pos_integer(), pos_integer()}) ::
+          {:reply, :ok | {:error, term()}, state()}
+  defp interrupt_and_send_queued_now(state, identity) do
+    stopped = abort_turn(state, :stopped)
+
+    if is_map(stopped.continuation.tool_checkpoint) do
+      {:reply, {:error, :effect_reconciliation_required}, stopped}
+    else
+      {:ok, {_id, _rev, content, _attachments, source}, popped_execution} =
+        TurnExecution.send_queued_now(stopped.turn_execution, identity)
+
+      {:ok, started_execution} = TurnExecution.begin_turn(popped_execution)
+      authored_text = queued_entry_authored_text(content, source)
+
+      dispatch_sent_now_turn(
+        stopped,
+        %{stopped | turn_execution: popped_execution},
+        started_execution,
+        content,
+        authored_text
+      )
+    end
+  end
+
+  @spec queued_entry_authored_text(TurnExecution.content(), TurnExecution.queued_source()) ::
+          String.t() | nil
+  defp queued_entry_authored_text(content, true) when is_binary(content), do: content
+  defp queued_entry_authored_text(_content, source) when is_binary(source), do: source
+  defp queued_entry_authored_text(_content, _source), do: nil
+
+  @spec dispatch_sent_now_turn(
+          state(),
+          state(),
+          TurnExecution.t(),
+          TurnExecution.content(),
+          String.t() | nil
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp dispatch_sent_now_turn(stopped, popped_state, started_execution, content, authored_text) do
+    prepared_source = apply_queued_model(popped_state)
+    {user_message, send_content} = build_user_message(content)
+
+    with {:ok, prepared} <- prepare_provider_request(prepared_source),
+         candidate = append_msg(prepared, user_message),
+         {:ok, request, admitted} <-
+           admit_provider_request(prepared, candidate, {send_content, authored_text}) do
+      admitted =
+        admitted
+        |> record_user_message_event(user_message)
+        |> notify_messages_changed()
+        |> broadcast(:queues_recalled)
+
+      case send_admitted_prompt(admitted, request, started_execution) do
+        {:ok, started} ->
+          started =
+            %{started | stopped_request_id: nil}
+            |> announce_turn_status(started_execution)
+
+          {:reply, :ok, started}
+
+        {:error, reason, failed} ->
+          failed =
+            failed
+            |> queued_send_failed(started_execution, reason)
+            |> Map.put(:stopped_request_id, nil)
+
+          {:reply, :ok, failed}
+      end
+    else
+      {:error, reason} ->
+        {:reply, {:error, reason}, stopped}
+
+      {:error, reason, failed} ->
+        {:reply, {:error, reason}, %{failed | turn_execution: stopped.turn_execution}}
+    end
   end
 
   @spec recall_composer_draft(

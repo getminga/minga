@@ -560,25 +560,42 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     assert TurnExecution.queues(cleared) == {[], []}
   end
 
-  test "sending a waiting follow-up now moves it after the queued steering at a new revision" do
+  test "sending any pending queued input now withdraws it at the displayed revision and preserves siblings in order" do
     source = state(:exec, :thinking)
     {:queued, first} = TurnExecution.admit_prompt(source, :steering, "steer")
     {:queued, second} = TurnExecution.admit_prompt(first, :follow_up, "later")
-    {:queued, queued} = TurnExecution.admit_prompt(second, :follow_up, "last")
+    {:queued, third} = TurnExecution.admit_prompt(second, :follow_up, "last")
+    {:queued, queued} = TurnExecution.admit_prompt(third, :steering, "steer-two")
 
-    [{steer_id, steer_rev, _, _, _}] = queued.steering_queue
-    [{later_id, later_rev, _, _, _}, _last] = queued.follow_up_queue
+    [{steer_id, steer_rev, _, _, _} = steer_entry, _steer_two] = queued.steering_queue
+    [{later_id, later_rev, _, _, _} = later_entry, _last] = queued.follow_up_queue
 
-    assert {:ok, sent} = TurnExecution.send_queued_now(queued, {later_id, later_rev})
-    assert TurnExecution.queues(sent) == {["steer", "later"], ["last"]}
-    assert [_, {^later_id, moved_rev, _, _, _}] = sent.steering_queue
-    assert moved_rev == later_rev + 1
+    assert {:ok, ^later_entry, without_later} =
+             TurnExecution.send_queued_now(queued, {later_id, later_rev})
+
+    assert TurnExecution.queues(without_later) == {["steer", "steer-two"], ["last"]}
+
+    assert {:error, :already_consumed} =
+             TurnExecution.send_queued_now(without_later, {later_id, later_rev})
+
+    assert {:ok, ^steer_entry, without_steer} =
+             TurnExecution.send_queued_now(without_later, {steer_id, steer_rev})
+
+    assert TurnExecution.queues(without_steer) == {["steer-two"], ["last"]}
+
+    assert {:ok, edited_steer} =
+             TurnExecution.change_queued_input(
+               without_steer,
+               steer_id + 3,
+               1,
+               {:replace_text, "revised"}
+             )
 
     assert {:error, :stale_queue_revision} =
-             TurnExecution.send_queued_now(sent, {later_id, later_rev})
+             TurnExecution.send_queued_now(edited_steer, {steer_id + 3, 1})
 
-    assert {:ok, ^sent} = TurnExecution.send_queued_now(sent, {steer_id, steer_rev})
-    assert {:error, :queued_input_not_found} = TurnExecution.send_queued_now(sent, {999, 1})
+    assert {:error, :queued_input_not_found} =
+             TurnExecution.send_queued_now(without_steer, {999, 1})
   end
 
   test "plan mode remains independent from every active runtime phase" do

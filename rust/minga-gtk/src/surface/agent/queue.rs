@@ -624,7 +624,7 @@ impl AgentQueueView {
                 first,
                 WireQueueAction::SendNow,
                 QueueIcon::ArrowUp,
-                "Send now: Minga reads it after its current step",
+                "Send now: interrupts the current turn and sends immediately",
                 true,
             ));
         }
@@ -1014,7 +1014,7 @@ impl AgentQueueView {
                     row,
                     WireQueueAction::SendNow,
                     QueueIcon::ArrowUp,
-                    "Send now: Minga reads it after its current step",
+                    "Send now: interrupts the current turn and sends immediately",
                     true,
                 ));
             }
@@ -1070,7 +1070,7 @@ impl AgentQueueView {
             .can_focus(false)
             .css_classes(["minga-agent-queue-send-pill"])
             .build();
-        let help = "Send now: Minga reads it after its current step";
+        let help = "Send now: interrupts the current turn and sends immediately";
         btn.set_tooltip_text(Some(help));
         btn.update_property(&[gtk::accessible::Property::Label(help)]);
         if let Some(action) = request_for_row(queue, WireQueueAction::SendNow, row) {
