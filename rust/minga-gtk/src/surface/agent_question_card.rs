@@ -1,10 +1,10 @@
 //! Inline agent clarification card (`gui_agent_chat` section `0x0B`, `docs/design/surfaces.md`, "Questions", `macos/Sources/Views/Agent/AgentQuestionCard.swift`).
 //!
-//! Pinned between the transcript and composer (`question_slot`), never floating over files. Shows `"Minga asks"` in the `needs_you` role, multi-question step strip (`✓` / `○`, clickable tabs, `"N of M"` counter), fully wrapped prompt and option rows (`1` to `9` fixed key column, bold labels, hanging indent, neutral bordered `"Recommended"` pill glued to the label's final word), multi-select checkboxes, a typed answer field growing up to 6 lines before scrolling inside itself, clickable footer hints + Submit button, and the 300 ms single-key guard on card appearance.
+//! Pinned between the transcript and composer (`question_slot`), never floating over files. Shows `"Minga asks"` in the `needs_you` role, multi-question step strip (`✓` / `○`, clickable tabs, `"N of M"` counter), fully wrapped prompt and option rows (`1` to `9` fixed key column, bold labels, hanging indent, neutral bordered `"Recommended"` pill glued to the label's final word), multi-select checkboxes, a typed answer field growing up to 6 lines before scrolling inside itself, and clickable footer hints + Submit button.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -19,12 +19,8 @@ use super::agent_approval_card::{WrapFlow, build_halo_dot};
 use crate::editor::accessible::{AccessibleModel, changed_middle};
 use crate::editor::columns::checked_text;
 use crate::editor::motion::Blink;
-use crate::shell::keys::mods;
 use crate::style::{self, Rgb, RoleColors, bundled_themes, metrics};
 use crate::surface::minibuffer::{grapheme_byte_offset, grapheme_char_offset};
-
-/// Duration after a question card opens during which single-key answers are ignored (`PendingQuestion.@guard_ms`, `surfaces.md#questions`).
-pub const GUARD_DURATION: Duration = Duration::from_millis(300);
 
 /// Maximum lines the typed answer field grows to before scrolling inside itself (`surfaces.md#questions`, `AgentQuestionCard.swift:494`).
 pub const MAX_TYPED_LINES: i32 = 6;
@@ -42,68 +38,6 @@ pub mod action_id {
     pub const NEXT_ROW: u8 = 6;
     pub const TYPE: u8 = 7;
     pub const CONFIRM: u8 = 8;
-}
-
-/// Guards single-key answer shortcuts for 300 ms after a question card appears so typing cannot accidentally answer it.
-#[derive(Clone, Debug, Default)]
-pub struct SingleKeyGuard {
-    active_offer: Option<u64>,
-    opened_at: Option<Instant>,
-}
-
-impl SingleKeyGuard {
-    pub fn new() -> SingleKeyGuard {
-        SingleKeyGuard::default()
-    }
-
-    /// Updates the tracked offer. Transitioning from `None` or a different `offer` starts a fresh 300 ms window.
-    pub fn record_card(&mut self, offer: Option<u64>, now: Instant) {
-        match offer {
-            None => {
-                self.active_offer = None;
-                self.opened_at = None;
-            }
-            Some(id) => {
-                if self.active_offer != Some(id) {
-                    self.active_offer = Some(id);
-                    self.opened_at = Some(now);
-                }
-            }
-        }
-    }
-
-    /// Returns `true` when `codepoint` + `modifiers` is a single-key answer that must be ignored during the initial 300 ms guard window.
-    ///
-    /// Navigation (`j`, `k`, `i`, `esc`, `Tab`, `Shift-Tab`, arrows) and non-answer keys are never guarded.
-    pub fn is_guarded(
-        &self,
-        codepoint: char,
-        modifiers: u8,
-        editing: bool,
-        multi_select: bool,
-        now: Instant,
-    ) -> bool {
-        let Some(opened_at) = self.opened_at else {
-            return false;
-        };
-        if now.saturating_duration_since(opened_at) >= GUARD_DURATION {
-            return false;
-        }
-        if editing {
-            return codepoint == '\r' && (modifiers == 0 || modifiers == mods::SUPER);
-        }
-        match (codepoint, modifiers) {
-            ('1'..='9', 0) => true,
-            ('n', 0) => true,
-            ('\r', m) if m == 0 || m == mods::SUPER => true,
-            (' ', 0) => multi_select,
-            _ => false,
-        }
-    }
-
-    pub fn active_offer(&self) -> Option<u64> {
-        self.active_offer
-    }
 }
 
 fn default_role_rgb(role: ColorRole, fallback: Rgb) -> Rgb {
@@ -750,7 +684,6 @@ pub struct AgentQuestionCard {
     sink: IntentSink,
     current: RefCell<Option<QuestionCard>>,
     last_roles: RefCell<Option<RoleColors>>,
-    guard: Rc<RefCell<SingleKeyGuard>>,
     row_widgets: Rc<RefCell<Vec<gtk::Widget>>>,
     pending_highlight_scroll: Rc<Cell<Option<usize>>>,
     scroll_tick_active: Rc<Cell<bool>>,
@@ -870,7 +803,6 @@ impl AgentQuestionCard {
             sink,
             current: RefCell::new(None),
             last_roles: RefCell::new(None),
-            guard: Rc::new(RefCell::new(SingleKeyGuard::new())),
             row_widgets,
             pending_highlight_scroll,
             scroll_tick_active,
@@ -880,10 +812,6 @@ impl AgentQuestionCard {
 
     pub fn widget(&self) -> gtk::Widget {
         self.root.clone().upcast()
-    }
-
-    pub fn guard(&self) -> &Rc<RefCell<SingleKeyGuard>> {
-        &self.guard
     }
 
     pub fn answer_view(&self) -> &QuestionAnswerView {
@@ -913,10 +841,6 @@ impl AgentQuestionCard {
 
     /// Updates the card for `question`. Hides the card when `None`.
     pub fn set_question(&self, question: Option<&QuestionCard>, roles: Option<&RoleColors>) {
-        self.guard
-            .borrow_mut()
-            .record_card(question.map(|q| q.offer), Instant::now());
-
         let roles_changed = match roles {
             Some(r) if self.last_roles.borrow().as_ref() != Some(r) => {
                 *self.last_roles.borrow_mut() = Some(r.clone());
@@ -1695,51 +1619,6 @@ mod tests {
             },
             queue_note: Vec::new(),
         }
-    }
-
-    #[test]
-    fn single_key_guard_blocks_answer_keys_for_300ms_and_allows_navigation() {
-        let mut guard = SingleKeyGuard::new();
-        let t0 = Instant::now();
-        guard.record_card(Some(100), t0);
-
-        let t_before = t0 + Duration::from_millis(299);
-        assert!(guard.is_guarded('1', 0, false, false, t_before));
-        assert!(guard.is_guarded('9', 0, false, false, t_before));
-        assert!(guard.is_guarded('n', 0, false, false, t_before));
-        assert!(guard.is_guarded('\r', 0, false, false, t_before));
-        assert!(guard.is_guarded('\r', mods::SUPER, false, false, t_before));
-        // Space is guarded in multi-select, passthrough otherwise.
-        assert!(guard.is_guarded(' ', 0, false, true, t_before));
-        assert!(!guard.is_guarded(' ', 0, false, false, t_before));
-
-        // Navigation and edit entry are never guarded.
-        assert!(!guard.is_guarded('j', 0, false, false, t_before));
-        assert!(!guard.is_guarded('k', 0, false, false, t_before));
-        assert!(!guard.is_guarded('i', 0, false, false, t_before));
-        assert!(!guard.is_guarded('\u{1b}', 0, false, false, t_before));
-        assert!(!guard.is_guarded('\t', 0, false, false, t_before));
-
-        // While editing typed text, digits and 'n' are allowed; only Return is guarded.
-        assert!(!guard.is_guarded('1', 0, true, false, t_before));
-        assert!(!guard.is_guarded('n', 0, true, false, t_before));
-        assert!(guard.is_guarded('\r', 0, true, false, t_before));
-
-        // At 300 ms the guard expires.
-        let t_after = t0 + Duration::from_millis(300);
-        assert!(!guard.is_guarded('1', 0, false, false, t_after));
-        assert!(!guard.is_guarded('n', 0, false, false, t_after));
-        assert!(!guard.is_guarded('\r', 0, false, false, t_after));
-
-        // Re-recording the same offer keeps the original timestamp; a new offer resets it.
-        guard.record_card(Some(100), t_after);
-        assert!(!guard.is_guarded('1', 0, false, false, t_after));
-
-        guard.record_card(Some(101), t_after);
-        assert!(guard.is_guarded('1', 0, false, false, t_after + Duration::from_millis(50)));
-
-        guard.record_card(None, t_after + Duration::from_millis(100));
-        assert_eq!(guard.active_offer(), None);
     }
 
     #[test]

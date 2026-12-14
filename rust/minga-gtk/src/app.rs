@@ -22,7 +22,6 @@ use minga_gtk::shell::keys::{self, Commit, CommitOwner, KeyRoute};
 use minga_gtk::shell::notifications::DesktopNotifications;
 use minga_gtk::shell::quit::{QuitHandshake, QuitOutcome};
 use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
-use minga_gtk::surface::agent_question_card::SingleKeyGuard;
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, agent, drawers, file_tree, minibuffer, modeline, panels, picker,
@@ -34,7 +33,6 @@ use minga_model::design_tokens::ColorRole;
 use minga_model::model::Theme;
 use minga_wire::generated::opcodes::PROTOCOL_VERSION;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
-use minga_wire::hand::gui_agent_chat::QuestionCard;
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
     ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground, GuiAction,
@@ -152,7 +150,6 @@ pub(crate) struct Shell {
     font: RefCell<FontState>,
     quit: RefCell<QuitHandshake>,
     notifications: RefCell<DesktopNotifications>,
-    question_guard: RefCell<SingleKeyGuard>,
     error: ErrorOverlay,
     notice: Notice,
     im: gtk::IMMulticontext,
@@ -280,7 +277,6 @@ impl Shell {
             font: RefCell::new(FontState::default()),
             quit: RefCell::new(QuitHandshake::default()),
             notifications: RefCell::new(DesktopNotifications::new()),
-            question_guard: RefCell::new(SingleKeyGuard::new()),
             error,
             notice,
             im: gtk::IMMulticontext::new(),
@@ -568,15 +564,6 @@ impl Shell {
                 committed: model.committed(),
                 chrome: &chrome,
             };
-            let chat = model.committed().conversation().chat();
-            let offer = if chat.visible {
-                chat.question.as_ref().map(|q| q.offer)
-            } else {
-                None
-            };
-            self.question_guard
-                .borrow_mut()
-                .record_card(offer, Instant::now());
             for surface in &self.surfaces {
                 surface.present(presented);
             }
@@ -977,7 +964,7 @@ impl Shell {
         Some((offer, target_visible))
     }
 
-    /// Sends a key press unless the 300 ms question-card single-key guard rejects it.
+    /// Sends a key press immediately to the BEAM.
     fn send_key(&self, codepoint: char, modifiers: u8) -> bool {
         if let Some((offer, target_visible)) = self.tasks_key_offer() {
             return self.sink.action(GuiAction::TasksDrawerAction {
@@ -994,26 +981,10 @@ impl Shell {
         {
             return true;
         }
-        let composer_focused = self.composer_focused();
-        let model = self.model.borrow();
-        let chat = model.committed().conversation().chat();
-        let question = chat
-            .visible
-            .then_some(&chat.question)
-            .and_then(|q| q.as_ref());
-        let guard = self.question_guard.borrow();
-        send_key_with_guard(
-            &self.sink,
-            &guard,
-            composer_focused,
-            question,
-            codepoint,
-            modifiers,
-            Instant::now(),
-        )
+        self.sink.key(codepoint, modifiers)
     }
 
-    /// Sends input method text as `Ime` routed it, honoring the 300 ms question-card guard on `Commit::Keys`.
+    /// Sends input method text as `Ime` routed it, with no local key delay or filter.
     fn commit(&self, routed: Commit) {
         let routed = if let Commit::Keys(ref chars) = routed {
             if let Some((offer, target_visible)) = self.tasks_key_offer() {
@@ -1045,61 +1016,17 @@ impl Shell {
         } else {
             routed
         };
-        let composer_focused = self.composer_focused();
         let chrome = self.chrome.borrow();
         let peek_target = chrome.active_subagent_peek_insert_target();
-        let model = self.model.borrow();
-        let chat = model.committed().conversation().chat();
-        let question = chat
-            .visible
-            .then_some(&chat.question)
-            .and_then(|q| q.as_ref());
-        let guard = self.question_guard.borrow();
-        commit_with_guard(
-            &self.sink,
-            &guard,
-            composer_focused,
-            question,
-            peek_target,
-            routed,
-            Instant::now(),
-        );
+        send_commit(&self.sink, peek_target, routed);
     }
 }
 
-fn send_key_with_guard(
-    sink: &IntentSink,
-    guard: &SingleKeyGuard,
-    composer_focused: bool,
-    question: Option<&QuestionCard>,
-    codepoint: char,
-    modifiers: u8,
-    now: Instant,
-) -> bool {
-    let guarded = !composer_focused
-        && question.is_some_and(|q| {
-            q.focused && guard.is_guarded(codepoint, modifiers, q.editing, q.multi_select, now)
-        });
-    if guarded {
-        false
-    } else {
-        sink.key(codepoint, modifiers)
-    }
-}
-
-fn commit_with_guard(
-    sink: &IntentSink,
-    guard: &SingleKeyGuard,
-    composer_focused: bool,
-    question: Option<&QuestionCard>,
-    peek_target: Option<(u16, &[u8])>,
-    routed: Commit,
-    now: Instant,
-) {
+fn send_commit(sink: &IntentSink, peek_target: Option<(u16, &[u8])>, routed: Commit) {
     match routed {
         Commit::Keys(chars) => {
             for c in chars {
-                send_key_with_guard(sink, guard, composer_focused, question, c, 0, now);
+                sink.key(c, 0);
             }
         }
         Commit::Ordered(text) => {
@@ -1231,90 +1158,39 @@ fn layout(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
-    fn recording_sink() -> (IntentSink, Rc<RefCell<Vec<char>>>) {
+    type RecordedKeys = Rc<RefCell<Vec<(char, u8)>>>;
+
+    fn recording_sink() -> (IntentSink, RecordedKeys) {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let log = Rc::clone(&sent);
         let sink = IntentSink::new(move |msg| {
             if let Outbound::KeyPress(key) = msg {
-                log.borrow_mut().push(key.codepoint);
+                log.borrow_mut().push((key.codepoint, key.modifiers));
             }
             true
         });
         (sink, sent)
     }
 
-    fn focused_question(multi_select: bool) -> QuestionCard {
-        QuestionCard {
-            offer: 77,
-            focused: true,
-            step: 0,
-            steps: Vec::new(),
-            prompt: b"Pick one".to_vec(),
-            multi_select,
-            options: Vec::new(),
-            highlight: 0,
-            typed: Vec::new(),
-            editing: false,
-            cursor: 0,
-            submit_label: Vec::new(),
-            queue_note: Vec::new(),
-        }
-    }
-
     #[test]
-    fn commit_keys_and_route_keys_both_honor_300ms_single_key_guard() {
+    fn commit_keys_and_sink_key_pass_through_immediately_with_no_local_guard() {
         let (sink, sent) = recording_sink();
-        let mut guard = SingleKeyGuard::new();
-        let t0 = Instant::now();
-        guard.record_card(Some(77), t0);
-        let question = focused_question(true);
-
-        // Within 300 ms: IM-committed answer keys ('1', 'n', ' ') are dropped; navigation ('j') passes.
-        let before = t0 + Duration::from_millis(150);
-        commit_with_guard(
-            &sink,
-            &guard,
-            false,
-            Some(&question),
-            None,
-            Commit::Keys(vec!['1', 'n', ' ', 'j']),
-            before,
+        send_commit(&sink, None, Commit::Keys(vec!['1', 'n', ' ', 'j']));
+        sink.key('\r', 0);
+        sink.key('\r', keys::mods::SUPER);
+        assert_eq!(
+            sent.borrow().as_slice(),
+            &[
+                ('1', 0),
+                ('n', 0),
+                (' ', 0),
+                ('j', 0),
+                ('\r', 0),
+                ('\r', keys::mods::SUPER),
+            ]
         );
-        send_key_with_guard(&sink, &guard, false, Some(&question), '\r', 0, before);
-        assert_eq!(sent.borrow().as_slice(), &['j']);
-
-        // While composer_focused is true, typing '1', 'n', ' ' passes straight through even inside 300 ms.
-        sent.borrow_mut().clear();
-        commit_with_guard(
-            &sink,
-            &guard,
-            true,
-            Some(&question),
-            None,
-            Commit::Keys(vec!['1', 'n', ' ']),
-            before,
-        );
-        send_key_with_guard(&sink, &guard, true, Some(&question), '\r', 0, before);
-        assert_eq!(sent.borrow().as_slice(), &['1', 'n', ' ', '\r']);
-
-        // At >= 300 ms: IM-committed answer keys and Return pass through.
-        sent.borrow_mut().clear();
-        let after = t0 + Duration::from_millis(300);
-        commit_with_guard(
-            &sink,
-            &guard,
-            false,
-            Some(&question),
-            None,
-            Commit::Keys(vec!['1', 'n', ' ']),
-            after,
-        );
-        send_key_with_guard(&sink, &guard, false, Some(&question), '\r', 0, after);
-        assert_eq!(sent.borrow().as_slice(), &['1', 'n', ' ', '\r']);
     }
 
     #[test]
@@ -1325,21 +1201,15 @@ mod tests {
             log.borrow_mut().push(msg.clone());
             true
         });
-        let guard = SingleKeyGuard::new();
-        let now = Instant::now();
 
         // Active surface == 2 peek target sends InsertText.
-        commit_with_guard(
+        send_commit(
             &sink,
-            &guard,
-            false,
-            None,
             Some((2, b"roaster-3")),
             Commit::SubagentPeek {
                 window_id: 2,
                 text: "\u{732b}".to_string(),
             },
-            now,
         );
         assert_eq!(
             recorded.borrow().as_slice(),
@@ -1354,17 +1224,13 @@ mod tests {
 
         // When a modal overlay took focus (peek_target == None), a stale SubagentPeek commit is dropped.
         recorded.borrow_mut().clear();
-        commit_with_guard(
+        send_commit(
             &sink,
-            &guard,
-            false,
-            None,
             None,
             Commit::SubagentPeek {
                 window_id: 2,
                 text: "\u{732b}".to_string(),
             },
-            now,
         );
         assert!(recorded.borrow().is_empty());
     }

@@ -18,7 +18,9 @@ use gtk::{gdk, glib, graphene};
 use gtk4 as gtk;
 use minga_gtk::editor::EditorTheme;
 use minga_gtk::shell::chrome::Chrome;
+use minga_gtk::shell::composition::Ime;
 use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::shell::keys::{self, Commit, KeyRoute};
 use minga_gtk::style::{Stylesheet, bundled_themes};
 use minga_gtk::surface::agent::AgentSurface;
 use minga_gtk::surface::agent_approval_card::AgentApprovalCard;
@@ -30,7 +32,9 @@ use minga_reference::build::theme_slots;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::AgentApprovalDecision;
-use minga_wire::generated::messages::{GuiAgentChatConversationTitle, GuiAgentChatHeader};
+use minga_wire::generated::messages::{
+    GuiAgentChatConversationTitle, GuiAgentChatHeader, GuiFocusOwner,
+};
 use minga_wire::hand::agent_conversation::{
     ApprovalAction, ApprovalCard, MessageBody, PreviewKind, Transcript, TranscriptMessage,
     TranscriptUpdate,
@@ -41,7 +45,7 @@ use minga_wire::hand::gui_agent_chat::{
 };
 use minga_wire::hand::gui_theme::GuiTheme;
 use minga_wire::outbound::{
-    ApprovalDecision, GuiAction, Outbound, QuestionActionId, QuestionIndex, QuestionStep,
+    ApprovalDecision, GuiAction, KeyPress, Outbound, QuestionActionId, QuestionIndex, QuestionStep,
 };
 
 const CHILD: &str = "MINGA_APPROVAL_QUESTION_CHILD";
@@ -762,7 +766,7 @@ fn child() {
         })
     };
     sheet.set_roles(&frappe.roles);
-    let surface = AgentSurface::new(SurfaceKind::AgentChat, mounted_sink);
+    let surface = AgentSurface::new(SurfaceKind::AgentChat, mounted_sink.clone());
     surface.set_theme(frappe.roles.clone(), EditorTheme::from_roles(&frappe.roles));
     let chat_impl = surface.as_chat().expect("agent chat impl").clone();
 
@@ -772,11 +776,59 @@ fn child() {
         .build();
     mounted_window.set_child(Some(&surface.widget()));
     mounted_window.present();
+    settle(&mounted_window);
 
-    let mut model = Model::new();
-    let mut chrome = Chrome::default();
-    let publish_chat = |model: &mut Model,
-                        chrome: &mut Chrome,
+    let gdk_surface = mounted_window
+        .surface()
+        .expect("mapped window has a GDK surface");
+    let mounted_display = WidgetExt::display(&mounted_window);
+    let keyboard = mounted_display
+        .default_seat()
+        .and_then(|seat| seat.keyboard())
+        .expect("Xvfb has a keyboard");
+    let im = gtk::IMContextSimple::new();
+    im.set_client_widget(Some(&mounted_window));
+    im.focus_in();
+
+    let model = Rc::new(RefCell::new(Model::new()));
+    let chrome = Rc::new(RefCell::new(Chrome::default()));
+    let ime_chrome = Rc::clone(&chrome);
+    let ime_sink = mounted_sink.clone();
+    let ime = Ime::connect(
+        &im,
+        move || ime_chrome.borrow().commit_owner(),
+        |_| {},
+        move |routed| {
+            if let Some(Commit::Keys(chars)) = routed {
+                for ch in chars {
+                    ime_sink.key(ch, 0);
+                }
+            }
+        },
+    );
+    let dispatch_key = |keyval: gdk::Key, state: gdk::ModifierType| {
+        let code = mounted_display
+            .map_keyval(keyval)
+            .and_then(|keys| keys.first().map(|k| k.keycode()))
+            .unwrap_or_else(|| panic!("US keymap has {keyval:?}"));
+        let handled = ime.key_pressed_with(|ctx| {
+            ctx.filter_key(true, &gdk_surface, &keyboard, 0, code, state, 0)
+        });
+        let _ = ime
+            .context()
+            .filter_key(false, &gdk_surface, &keyboard, 0, code, state, 0);
+        if !handled
+            && let KeyRoute::Key {
+                codepoint,
+                modifiers,
+            } = keys::route(keyval, Some(keyval), state)
+        {
+            mounted_sink.key(codepoint, modifiers);
+        }
+    };
+
+    let publish_chat = |model: &RefCell<Model>,
+                        chrome: &RefCell<Chrome>,
                         seq: u32,
                         question: Option<QuestionCard>,
                         lifecycle: Option<ChatLifecycle>,
@@ -829,6 +881,10 @@ fn child() {
             0,
             vec![
                 frappe_theme_cmd,
+                Command::GuiFocusOwner(GuiFocusOwner {
+                    surface: 2,
+                    ..GuiFocusOwner::default()
+                }),
                 Command::GuiAgentChat(GuiAgentChat { sections }),
                 Command::GuiAgentTranscript(Transcript {
                     epoch: 1,
@@ -849,23 +905,47 @@ fn child() {
             commands: rf.commands(),
             end: FrameEnd::Commit(commit),
         };
-        let (status, staged) = model.apply_checked(&frame, |next, f| chrome.stage(next, f));
+        let (status, staged) = model
+            .borrow_mut()
+            .apply_checked(&frame, |next, f| chrome.borrow().stage(next, f));
         assert!(matches!(status, Some(minga_model::Status::Applied(_))));
-        *chrome = staged.expect("frame staged").chrome;
+        *chrome.borrow_mut() = staged.expect("frame staged").chrome;
+        let model_ref = model.borrow();
+        let chrome_ref = chrome.borrow();
         surface.present(Presented {
-            committed: model.committed(),
-            chrome,
+            committed: model_ref.committed(),
+            chrome: &chrome_ref,
         });
     };
 
-    publish_chat(
-        &mut model,
-        &mut chrome,
-        1,
-        Some(single_q.clone()),
-        None,
-        true,
+    publish_chat(&model, &chrome, 1, Some(single_q.clone()), None, true);
+    // Keys pressed immediately upon presenting the question card reach the outbound queue with zero local delay.
+    assert!(chat_impl.question_slot().is_visible());
+    let empty_mods = gdk::ModifierType::empty();
+    dispatch_key(gdk::Key::_1, empty_mods);
+    dispatch_key(gdk::Key::n, empty_mods);
+    dispatch_key(gdk::Key::space, empty_mods);
+    dispatch_key(gdk::Key::Return, empty_mods);
+    dispatch_key(gdk::Key::Return, gdk::ModifierType::SUPER_MASK);
+    let immediate_keys: Vec<(char, u8)> = mounted_sent
+        .borrow()
+        .iter()
+        .map(|msg| match msg {
+            Outbound::KeyPress(KeyPress {
+                codepoint,
+                modifiers,
+                ..
+            }) => (*codepoint, *modifiers),
+            other => panic!("expected immediate KeyPress, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        immediate_keys,
+        vec![('1', 0), ('n', 0), (' ', 0), ('\r', 0), ('\r', 0x08)],
+        "question card keys must reach the outbound queue immediately upon presentation"
     );
+    mounted_sent.borrow_mut().clear();
+
     let mounted_png = render_png(&mounted_window, &surface.widget(), 720, 780);
     maybe_save(
         capture_dir.as_deref(),
@@ -917,8 +997,8 @@ fn child() {
 
     // Lifecycle disables interactive actions on both transcript approval card and question_slot.
     publish_chat(
-        &mut model,
-        &mut chrome,
+        &model,
+        &chrome,
         2,
         Some(single_q),
         Some(ChatLifecycle {
@@ -946,7 +1026,7 @@ fn child() {
     assert!(!disabled_approve.is_sensitive());
 
     // Closing chat hides question_slot and clears the question card.
-    publish_chat(&mut model, &mut chrome, 3, None, None, false);
+    publish_chat(&model, &chrome, 3, None, None, false);
     settle(&mounted_window);
     assert!(!chat_impl.question_slot().is_visible());
 
