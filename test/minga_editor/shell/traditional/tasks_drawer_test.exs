@@ -617,7 +617,11 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       assert %{title: ^title, focused: true, offer: old_offer, stream_instance: stream} =
                output_drawer(ctx)
 
-      send_gui_action_sync(ctx, {:output_drawer_action, old_offer, stream, {:viewport, anchor, 0}})
+      send_gui_action_sync(
+        ctx,
+        {:output_drawer_action, old_offer, stream, {:viewport, anchor, 0}}
+      )
+
       send_keys_sync(ctx, "H")
 
       assert %{anchor_id: ^anchor, follow: false} = output_drawer(ctx)
@@ -974,7 +978,11 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
          }}
       )
 
-      send_gui_action_sync(ctx, {:tasks_drawer_action, {:key, ?y, 0}, {gone.approval_offer, true}})
+      send_gui_action_sync(
+        ctx,
+        {:tasks_drawer_action, {:key, ?y, 0}, {gone.approval_offer, true}}
+      )
+
       refute_received {:fake_task_answered, _, _, _}
     end
 
