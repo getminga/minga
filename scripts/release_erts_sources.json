@@ -20,7 +20,7 @@
       "aarch64": "/lib/ld-linux-aarch64.so.1",
       "x86_64": "/lib64/ld-linux-x86-64.so.2"
     },
-    "libraries": ["libc.so.6", "libdl.so.2", "libm.so.6", "libpthread.so.0", "libresolv.so.2", "librt.so.1", "libutil.so.1"]
+    "libraries": ["libc.so.6", "libdl.so.2", "libgcc_s.so.1", "libm.so.6", "libpthread.so.0", "libresolv.so.2", "librt.so.1", "libutil.so.1"]
   },
   "minimum_macos": "26.0",
   "macos_build_environment": {

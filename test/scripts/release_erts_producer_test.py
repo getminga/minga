@@ -355,6 +355,31 @@ class ProducerTest(unittest.TestCase):
                     with self.assertRaisesRegex(PRODUCER.BuildError, error):
                         PRODUCER.linux_closure(commands, self.root, [nif], baseline, "x86_64")
 
+    def test_linux_closure_allows_libgcc_s_for_native_binaries(self):
+        baseline = MANIFEST["linux_build_environment"]
+        interpreter = baseline["interpreters"]["x86_64"]
+        binary = self.root / "priv/minga-mcp"
+        elf = (
+            f"[Requesting program interpreter: {interpreter}]\n"
+            " (NEEDED) Shared library: [libgcc_s.so.1]\n"
+            " (NEEDED) Shared library: [libc.so.6]\n"
+        )
+        trace = (
+            "libc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6 (0x1000)\n"
+            "libgcc_s.so.1 => /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 (0x2000)\n"
+            f"{interpreter} (0x3000)\n"
+        )
+        commands = mock.Mock()
+        commands.run.side_effect = [elf, trace]
+
+        def realpath(path, *, strict):
+            self.assertTrue(strict)
+            return Path("/usr/lib/x86_64-linux-gnu", path.name)
+
+        with mock.patch.object(Path, "resolve", autospec=True, side_effect=realpath):
+            inventory = PRODUCER.linux_closure(commands, self.root, [binary], baseline, "x86_64")
+        self.assertEqual(inventory, [{"file": "priv/minga-mcp", "libraries": ["libc.so.6", "libgcc_s.so.1"]}])
+
     def test_unavailable_pinned_xcode_never_emits_a_receipt(self):
         manifest = json.loads(json.dumps(MANIFEST))
         manifest["macos_build_environment"]["developer_dir"] = str(self.root / "unavailable-Xcode")
