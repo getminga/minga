@@ -836,6 +836,7 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
         modified: false,
         label_visible: true
       },
+      file_icon: {"\uE62D", 0x9B59B6},
       review_source: %{path: "/project/lib/test.ex", ordinal: 2, total: 3},
       review_frame: %{title: "Review", footer: "y Keep", keys: "y", focused: true},
       minga_cursor: %{
