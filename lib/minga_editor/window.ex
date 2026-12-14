@@ -30,6 +30,7 @@ defmodule MingaEditor.Window do
           content: Content.t(),
           viewport: Viewport.t(),
           content_fit: {pos_integer(), pos_integer()} | nil,
+          row_fit: {pos_integer(), pos_integer(), boolean(), pos_integer()} | nil,
           cursor: Buffer.position(),
           cursor_sequence: ChangeLog.sequence() | nil,
           last_jump_pos: Buffer.position() | nil,
@@ -56,6 +57,7 @@ defmodule MingaEditor.Window do
     :viewport,
     :launched_from,
     :content_fit,
+    :row_fit,
     accessibility_generation: 0,
     cursor: {0, 0},
     cursor_sequence: nil,
@@ -177,7 +179,8 @@ defmodule MingaEditor.Window do
       window
       | content: Content.empty(),
         accessibility_generation: new_accessibility_generation(),
-        content_fit: nil
+        content_fit: nil,
+        row_fit: nil
     }
   end
 
@@ -193,6 +196,7 @@ defmodule MingaEditor.Window do
         cursor: {0, 0},
         cursor_sequence: nil,
         content_fit: nil,
+        row_fit: nil,
         fold_map: FoldMap.new(),
         extension_fold_ranges: [],
         suspended_folds: []
@@ -273,20 +277,34 @@ defmodule MingaEditor.Window do
 
   A frontend reports its grid again whenever its row fit or chrome changes, so a resize keeps the committed top line.
   """
-  @spec resize(t(), non_neg_integer(), non_neg_integer()) :: t()
-  def resize(%__MODULE__{content_fit: {cols, rows}} = window, _rows, _cols),
+  @spec resize(t(), non_neg_integer(), non_neg_integer(), boolean() | nil) :: t()
+  def resize(window, rows, cols, label_visible? \\ nil)
+
+  def resize(%__MODULE__{content_fit: {cols, rows}} = window, _rows, _cols, _label_visible?),
     do: set_viewport(window, Viewport.fit_content(window.viewport, cols, rows))
 
-  def resize(%__MODULE__{} = window, rows, cols)
+  def resize(
+        %__MODULE__{row_fit: {cols, rows, fit_label?, measured_rows}} = window,
+        rows,
+        cols,
+        label_visible?
+      )
+      when is_integer(rows) and rows > 0 and is_integer(cols) and cols > 0 and
+             (is_nil(label_visible?) or fit_label? == label_visible?) do
+    set_viewport(window, Viewport.fit_content(window.viewport, cols, measured_rows))
+  end
+
+  def resize(%__MODULE__{} = window, rows, cols, _label_visible?)
       when is_integer(rows) and rows > 0 and is_integer(cols) and cols > 0 do
-    set_viewport(window, Viewport.resize(window.viewport, rows, cols))
+    %{window | row_fit: nil}
+    |> set_viewport(Viewport.resize(window.viewport, rows, cols))
   end
 
   # When a window is squeezed to zero dimensions (e.g., terminal resized
   # too small with splits active), clamp to 1x1 to avoid downstream crashes.
-  def resize(%__MODULE__{} = window, rows, cols)
+  def resize(%__MODULE__{} = window, rows, cols, label_visible?)
       when is_integer(rows) and is_integer(cols) do
-    resize(window, max(rows, 1), max(cols, 1))
+    resize(window, max(rows, 1), max(cols, 1), label_visible?)
   end
 
   @doc "Installs the frontend-measured content fit for this pane, retaining its scroll anchor."
@@ -304,20 +322,57 @@ defmodule MingaEditor.Window do
     %{window | content_fit: {cols, rows}, viewport: viewport}
   end
 
+  @doc """
+  Installs the frontend-measured vertical row capacity for this pane, keyed on the
+  allocated content dimensions and split-header visibility so stale measurements invalidate.
+  """
+  @spec report_row_fit(t(), pos_integer(), pos_integer(), boolean(), pos_integer()) :: t()
+  def report_row_fit(
+        %__MODULE__{row_fit: {cols, rows, label_visible?, measured_rows}} = window,
+        cols,
+        rows,
+        label_visible?,
+        measured_rows
+      ),
+      do: window
+
+  def report_row_fit(%__MODULE__{} = window, cols, rows, label_visible?, measured_rows)
+      when cols > 0 and rows > 0 and is_boolean(label_visible?) and measured_rows > 0 do
+    viewport =
+      window.viewport
+      |> Viewport.resize(measured_rows, cols)
+      |> Viewport.fit_content(cols, measured_rows)
+
+    %{window | row_fit: {cols, rows, label_visible?, measured_rows}, viewport: viewport}
+  end
+
   @doc "Fits content using the measured pane metrics when present, otherwise the allocated grid."
   @spec fit_content(
           %{
             required(:viewport) => Viewport.t(),
             required(:content_fit) => {pos_integer(), pos_integer()} | nil,
+            optional(:row_fit) => {pos_integer(), pos_integer(), boolean(), pos_integer()} | nil,
             optional(atom()) => term()
           },
           pos_integer(),
-          pos_integer()
+          pos_integer(),
+          boolean() | nil
         ) :: Viewport.t()
-  def fit_content(%{content_fit: {cols, rows}, viewport: viewport}, _width, _height),
+  def fit_content(window, width, height, label_visible? \\ nil)
+
+  def fit_content(%{content_fit: {cols, rows}, viewport: viewport}, _width, _height, _label),
     do: Viewport.fit_content(viewport, cols, rows)
 
-  def fit_content(%{content_fit: nil, viewport: viewport}, width, height),
+  def fit_content(
+        %{row_fit: {width, height, fit_label?, measured_rows}, viewport: viewport},
+        width,
+        height,
+        label_visible?
+      )
+      when is_nil(label_visible?) or fit_label? == label_visible?,
+      do: Viewport.fit_content(viewport, width, measured_rows)
+
+  def fit_content(%{viewport: viewport}, width, height, _label_visible?),
     do: Viewport.fit_content(viewport, width, height)
 
   # ── Scroll helpers ──────────────────────────────────────────────────────────

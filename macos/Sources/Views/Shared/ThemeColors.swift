@@ -344,6 +344,13 @@ private struct MotionPausedKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+extension ThemeColors {
+    /// Converts a 24-bit RGB integer sent over the protocol into a SwiftUI `Color`.
+    public func rgbColor(_ rgb: UInt32) -> Color {
+        color(rgb)
+    }
+}
+
 public extension EnvironmentValues {
     /// True when the host needs frames that do not move. The storyboard and preview captures compare frames until three are identical, and a mark that turns never settles. A view pauses continuous motion when this or Reduce Motion is on.
     var motionPaused: Bool {

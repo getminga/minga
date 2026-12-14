@@ -204,6 +204,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_agent_prompt_fit Opcodes.gui_action_agent_prompt_fit()
   @gui_action_agent_prompt_scroll Opcodes.gui_action_agent_prompt_scroll()
   @gui_action_agent_tool_approval Opcodes.gui_action_agent_tool_approval()
+  @gui_action_pane_row_fit Opcodes.gui_action_pane_row_fit()
 
   @search_flag_replace_mode 0x01
   @search_flag_case_sensitive 0x02
@@ -351,6 +352,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:fold_toggle_at_line, window_id :: non_neg_integer(),
              generation :: non_neg_integer(), buffer_line :: non_neg_integer()}
           | {:focus_window, window_id :: non_neg_integer(), generation :: non_neg_integer()}
+          | {:pane_row_fit, window_id :: non_neg_integer(), generation :: non_neg_integer(),
+             rows :: pos_integer()}
           | {:scroll_to_line, window_id :: non_neg_integer(), generation :: non_neg_integer(),
              line :: non_neg_integer()}
           | {:scroll_to_visual_rank, window_id :: non_neg_integer(),
@@ -1173,6 +1176,10 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   def decode_gui_action(@gui_action_focus_window, <<window_id::16, generation::64>>),
     do: {:ok, {:focus_window, window_id, generation}}
+
+  def decode_gui_action(@gui_action_pane_row_fit, <<window_id::16, generation::64, rows::16>>)
+      when window_id > 0 and rows > 0,
+      do: {:ok, {:pane_row_fit, window_id, generation, rows}}
 
   def decode_gui_action(
         @gui_action_semantic_item_activate,

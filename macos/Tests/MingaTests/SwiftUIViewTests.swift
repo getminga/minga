@@ -166,6 +166,35 @@ struct CompletionOverlayViewTests {
 
         #expect(recorder.actions == [.select(generation: 9, itemID: "stable-item")])
     }
+
+    @Test("Completion overlay uses 28 pt rows, 20 pt badges, 12 pt details, and synced maxHeight")
+    @MainActor func completionChromeScale() throws {
+        func makeOverlay(count: Int) -> some View {
+            let state = CompletionState()
+            state.update(
+                visible: true, anchorRow: 5, anchorCol: 10, selectedIndex: 0,
+                rawItems: (0..<count).map { Wire.CompletionItem(kind: 7, label: "item_\($0)", detail: "keyword", id: "id-\($0)") },
+                documentation: []
+            )
+            return CompletionOverlay(state: state, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+        }
+
+        let sut = makeOverlay(count: 5)
+        let inspected = try sut.inspect()
+
+        let detailText = try inspected.find(text: "keyword")
+        #expect(try detailText.attributes().font() == Typography.font(.body))
+
+        let badgeFrame = try inspected.find(where: { (try? $0.fixedFrame().width) == 20 }).fixedFrame()
+        #expect(badgeFrame.width == 20 && badgeFrame.height == 20)
+
+        let fittingFive = NSHostingView(rootView: sut).fittingSize
+        let fittingSix = NSHostingView(rootView: makeOverlay(count: 6)).fittingSize
+        // 5 rows * 28 pt + 8 pt vertical list padding + 8 pt outer padding = 156 pt.
+        #expect(abs(fittingFive.height - 156) < 2)
+        #expect(abs((fittingSix.height - fittingFive.height) - 28) < 1)
+    }
 }
 
 // MARK: - Semantic Popups
@@ -410,17 +439,61 @@ struct SemanticPopupViewTests {
             Wire.Signature(label: "call(value)", documentation: "function docs", parameters: [
                 Wire.SignatureParameter(label: "value", documentation: "Current parameter docs"),
             ]),
+            Wire.Signature(label: "call(value, extra)", documentation: "", parameters: [
+                Wire.SignatureParameter(label: "value", documentation: ""),
+            ]),
         ])
 
-        let strings = try SignatureHelpOverlay(state: state)
+        let inspected = try SignatureHelpOverlay(state: state)
             .environment(\.themeColors, ThemeColors())
             .inspect()
+        let strings = inspected
             .findAll(ViewInspectorQuery.text)
             .compactMap { try? $0.string() }
 
         #expect(strings.contains("Argument 1 · value"))
         #expect(strings.contains("call(value)"))
+        #expect(strings.contains("1/2"))
         #expect(strings.contains("Current parameter docs"))
+        #expect(try inspected.find(text: "Argument 1 · value").attributes().font() == Typography.font(.emphasis, weight: .semibold, design: .monospaced))
+        #expect(try inspected.find(text: "call(value)").attributes().font() == Typography.font(.emphasis, design: .monospaced))
+        #expect(try inspected.find(text: "1/2").attributes().font() == Typography.font(.body, design: .monospaced))
+        #expect(try inspected.find(text: "Current parameter docs").attributes().font() == Typography.font(.body))
+    }
+
+    @Test("Hover popup uses 12 pt focused guidance and footer actions and keys")
+    @MainActor func hoverChromeTypography() throws {
+        let state = HoverPopupState()
+        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Documentation line"),
+            ]),
+        ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: false, openLabel: ""))
+
+        let inspected = try HoverPopupOverlay(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+
+        #expect(try inspected.find(text: "Focused · j/k scroll").attributes().font() == Typography.font(.body))
+        #expect(try inspected.find(text: "Copy").attributes().font() == Typography.font(.body))
+        #expect(try inspected.find(text: "y").attributes().font() == Typography.font(.body, design: .monospaced))
+        #expect(try inspected.find(text: "Close").attributes().font() == Typography.font(.body))
+        #expect(try inspected.find(text: "q/Esc").attributes().font() == Typography.font(.body, design: .monospaced))
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let host = NSHostingView(rootView: HoverPopupOverlay(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors()))
+        host.frame = CGRect(x: 0, y: 0, width: 420, height: 180)
+        host.layoutSubtreeIfNeeded()
+        for pair in [("hover.copyAction", "hover.copyActionKey"), ("hover.closeAction", "hover.closeActionKey")] {
+            let label = try #require(recorder.frames.first { $0.name == pair.0 })
+            let key = try #require(recorder.frames.first { $0.name == pair.1 })
+            let labelBaseline = try #require(label.baseline)
+            let keyBaseline = try #require(key.baseline)
+            #expect(abs(labelBaseline - keyBaseline) <= 0.5)
+        }
     }
 
     @Test("Float popup renders current title and lines")
@@ -437,6 +510,49 @@ struct SemanticPopupViewTests {
         #expect(strings.contains("Current help"))
         #expect(strings.contains("first"))
         #expect(strings.contains("second"))
+    }
+}
+
+// MARK: - SearchToolbar
+
+@Suite("SearchToolbar View Structure")
+struct SearchToolbarViewTests {
+    @Test("Search toolbar uses 28 pt fields, >= 24 pt controls, 12 to 13 pt text, and no 1 pt border rules")
+    @MainActor func searchToolbarChromeScale() throws {
+        let state = SearchState()
+        state.update(active: true, matchCount: 12, currentIndex: 3, flags: SearchFlags.caseSensitive, query: "needle", sessionID: 1, acknowledgedEditSeq: 0)
+
+        let sut = SearchToolbar(searchState: state, sendAction: { _ in })
+            .environment(\.themeColors, ThemeColors())
+
+        let inspected = try sut.inspect()
+        let stack = try inspected.find(ViewType.VStack.self)
+        #expect(stack.count == 2)
+
+        let buttons = inspected.findAll(ViewType.Button.self)
+        #expect(buttons.count == 7)
+        for button in buttons {
+            let size = try button.labelView().fixedFrame()
+            #expect(size.width >= 26 && size.height >= 26)
+        }
+
+        let matchText = try inspected.find(text: "3 of 12")
+        #expect(try matchText.attributes().font() == Typography.font(.body))
+
+        let caseToggle = try inspected.find(text: "Aa")
+        #expect(try caseToggle.attributes().font() == Typography.font(.body, weight: .semibold, design: .monospaced))
+
+        let host = NSHostingView(rootView: sut)
+        host.frame = CGRect(x: 0, y: 0, width: 800, height: 80)
+        host.layoutSubtreeIfNeeded()
+        #expect(abs(host.fittingSize.height - 40) < 1)
+
+        func findSearchField(in view: NSView) -> SearchNSTextField? {
+            if let field = view as? SearchNSTextField { return field }
+            return view.subviews.lazy.compactMap { findSearchField(in: $0) }.first
+        }
+        let queryField = try #require(findSearchField(in: host))
+        #expect(queryField.font?.pointSize == Typography.Step.emphasis.rawValue)
     }
 }
 
@@ -1833,6 +1949,63 @@ struct MinibufferViewAccessibilityTests {
     }
 }
 
+// MARK: - ActMenuOverlay
+
+@Suite("ActMenuOverlay structure and actions")
+struct ActMenuOverlayViewTests {
+    @Test("ActMenuOverlay renders decisions, sections, rows, direct keys, and dispatches taps")
+    @MainActor func rendersAndDispatches() throws {
+        let state = ActMenuState()
+        state.update(.init(
+            offerID: 77,
+            role: .minga,
+            anchorRow: 2,
+            anchorColumn: 4,
+            selectedID: 1,
+            title: "Minga's change",
+            query: "",
+            lead: [
+                .init(id: 1, key: "y", label: "Keep change", hint: "SPC a y", detail: "Accept 1 line", section: "", destructive: false),
+                .init(id: 2, key: "n", label: "Reject change", hint: "SPC a d", detail: "Restore original", section: "", destructive: true),
+            ],
+            rows: [
+                .init(id: 3, key: "=", label: "Show diff", hint: "", detail: "", section: "This change", destructive: false),
+                .init(id: 4, key: "a", label: "Ask Minga", hint: "SPC a ?", detail: "Explain this change", section: "Anywhere", destructive: false),
+            ],
+            boundKeys: false
+        ))
+
+        var dispatched: [ActMenuOverlay.Action] = []
+        let sut = ActMenuOverlay(
+            state: state,
+            editorBounds: nil,
+            editorGeometry: { EditorGeometry(cellWidth: 8, cellHeight: 16, viewportWidth: 800, gutterCol: 0, gutterLeftMargin: 0, gutterRightGap: 0) },
+            sendAction: { dispatched.append($0) }
+        )
+        .environment(\.themeColors, PreviewFixtures.theme())
+
+        let body = try sut.inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("Minga's change"))
+        #expect(strings.contains("Keep change"))
+        #expect(strings.contains("Accept 1 line"))
+        #expect(strings.contains("SPC a y"))
+        #expect(strings.contains("This change"))
+        #expect(strings.contains("Show diff"))
+        #expect(strings.contains("Anywhere"))
+        #expect(strings.contains("SPC a ?"))
+
+        let buttons = body.findAll(ViewType.Button.self)
+        let showDiff = try #require(buttons.first {
+            (try? $0.accessibilityLabel().string()) == "Show diff"
+        })
+        try showDiff.tap()
+        #expect(dispatched.count == 1)
+        #expect(dispatched.first?.offerID == 77)
+        #expect(dispatched.first?.actionID == 3)
+    }
+}
+
 // MARK: - PickerOverlay
 
 @Suite("PickerOverlay semantic activation")
@@ -2217,16 +2390,19 @@ struct AgentToolOutcomeViewTests {
         #expect(body.findAll(ViewType.ProgressView.self).isEmpty)
     }
 
-    @Test("The conversation's label names Minga and its goal, with the state mark, and only beside another window")
+    @Test("The conversation's label names Session and its goal, with the state mark, and only beside another window")
     func paneLabelNamesTheConversation() throws {
         let state = AgentChatState(status: .thinking, model: "test")
         state.setTitle("Make the retry delay back off")
         state.setPaneLabel(.focused)
-        let label = try AgentPaneLabelView(state: state).environment(\.themeColors, ThemeColors()).inspect()
+        let label = try SplitPaneHeaderView(
+            kind: .agent(status: state.status, title: state.title),
+            focused: state.paneLabel == .focused
+        ).environment(\.themeColors, ThemeColors()).inspect()
         let strings = label.findAll(ViewType.Text.self).compactMap { try? $0.string() }
-        #expect(strings.contains("Minga"))
+        #expect(strings.contains("Session"))
         #expect(strings.contains("Make the retry delay back off"))
-        #expect(strings.firstIndex(of: "Minga")! < strings.firstIndex(of: "Make the retry delay back off")!)
+        #expect(strings.firstIndex(of: "Session")! < strings.firstIndex(of: "Make the retry delay back off")!)
         #expect(label.findAll(StateMark.self).count == 1)
         #expect(label.findAll(ViewType.Button.self).isEmpty, "a label is a name, not a row of controls")
     }

@@ -63,6 +63,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Shared/GUIState.swift#GUIThemeBacking": "observable theme backing",
         "Sources/Views/Shared/GUIState.swift#GUIWindowContentBacking": "observable resident-window backing",
         "Sources/Views/Shared/GUIState.swift#GUIState": "aggregate observable state",
+        "Sources/Views/Shared/GUIState.swift#SplitPaneHeaderState": "protocol presentation owner",
         "Sources/Views/Shared/LocalPresentationStore.swift#LocalPresentationStore": "local presentation identity owner",
         "Sources/Views/Shared/ThemeColors.swift#ThemeColors": "observable theme slots",
         "Sources/Views/Sidebar/FileTreeState.swift#FileTreeState": "protocol presentation owner",

@@ -132,25 +132,23 @@ defmodule MingaEditor.RenderPipeline.ViewportRowAccountingTest do
       end
     end
 
-    test "splits: each pane fills its share minus exactly one label row" do
+    test "splits on native GUI: pane content keeps its full share while pane_header is reported out-of-band" do
       rows = 40
 
-      # Vertical split: both panes span the full editor height (no horizontal
-      # separator), so each pane fills the reported viewport minus its label.
       vstate =
         gui_state(rows: rows, cols: 120, content: long_content(rows * 3))
         |> Movement.execute(:split_vertical)
 
-      {vmodels, _} = emitted_models(vstate)
+      {vmodels, vlayout} = emitted_models(vstate)
       assert map_size(vmodels) == 2
 
-      for {_id, model} <- vmodels do
-        assert content_height(model.rect) == rows - 1
-        assert_fills_content(model, rows - 1)
+      for {id, model} <- vmodels do
+        assert content_height(model.rect) == rows
+        assert vlayout.window_layouts[id].pane_header == true
+        refute Map.has_key?(vlayout.window_layouts[id], :file_label)
+        assert_fills_content(model, rows)
       end
 
-      # Horizontal split: the two panes plus the 1-row separator tile the full
-      # viewport after counting both label rows and the separator.
       hstate =
         gui_state(rows: rows, cols: 120, content: long_content(rows * 3))
         |> Movement.execute(:split_horizontal)
@@ -162,7 +160,69 @@ defmodule MingaEditor.RenderPipeline.ViewportRowAccountingTest do
         hmodels |> Map.values() |> Enum.map(&content_height(&1.rect)) |> Enum.sum()
 
       separator_rows = length(hlayout.horizontal_separators)
-      assert total_pane_rows + 2 + separator_rows == rows
+      assert total_pane_rows + separator_rows == rows
+
+      for {id, model} <- hmodels do
+        win_layout = hlayout.window_layouts[id]
+        %{pane_header: true, total: total, content: content} = win_layout
+        {row, _, _, height} = content
+
+        refute Map.has_key?(win_layout, :file_label)
+        assert content == total
+
+        assert %{total_rect: ^total, content_rect: ^content, viewport: %{rows: ^height}} =
+                 model.geometry
+
+        assert {^row, _, _, ^height} = model.geometry.text_rect
+        assert {^row, _, _, ^height} = model.geometry.gutter_rect
+        assert model.geometry.clip_rect == model.geometry.text_rect
+        assert model.gutter.content_row == row
+        assert_fills_content(model, height)
+
+        decoded = model |> WindowEncoder.encode_window_content() |> GUIWindowDecoder.decode()
+        refute Enum.any?(decoded.geometry.hit_regions, &(&1.kind == :file_label))
+      end
+    end
+
+    test "splits on TUI: each pane fills its share minus exactly one label row" do
+      rows = 40
+      tui_caps = %Capabilities{frontend_type: :tui, semantic_ui: true}
+
+      with_tui = fn s ->
+        %{s | frontend: MingaEditor.State.Frontend.accept_capabilities(s.frontend, tui_caps)}
+      end
+
+      # Vertical split: both panes span the full editor height (no horizontal
+      # separator), so each pane fills the reported viewport minus its label.
+      vstate =
+        gui_state(rows: rows, cols: 120, content: long_content(rows * 3))
+        |> with_tui.()
+        |> Movement.execute(:split_vertical)
+
+      {vmodels, _} = emitted_models(vstate)
+      assert map_size(vmodels) == 2
+
+      for {_id, model} <- vmodels do
+        # On TUI, minibuffer takes 1 row and the split file label takes 1 row.
+        assert content_height(model.rect) == rows - 2
+        assert_fills_content(model, rows - 2)
+      end
+
+      # Horizontal split: the two panes plus the 1-row separator tile the full
+      # TUI editor_area (rows - 1) after counting both label rows and the separator.
+      hstate =
+        gui_state(rows: rows, cols: 120, content: long_content(rows * 3))
+        |> with_tui.()
+        |> Movement.execute(:split_horizontal)
+
+      {hmodels, hlayout} = emitted_models(hstate)
+      assert map_size(hmodels) == 2
+
+      total_pane_rows =
+        hmodels |> Map.values() |> Enum.map(&content_height(&1.rect)) |> Enum.sum()
+
+      separator_rows = length(hlayout.horizontal_separators)
+      assert total_pane_rows + 2 + separator_rows == rows - 1
 
       for {id, model} <- hmodels do
         %{file_label: label, total: total, content: content} = hlayout.window_layouts[id]
@@ -208,8 +268,24 @@ defmodule MingaEditor.RenderPipeline.ViewportRowAccountingTest do
                label_visible: true
              } = models[right].file_identity
 
-      %{file_label: {label_row, label_col, _width, 1}} = split_layout.window_layouts[right]
-      assert HitTest.resolve_buffer(state, label_row, label_col) == :miss
+      assert split_layout.window_layouts[right].pane_header == true
+      refute Map.has_key?(split_layout.window_layouts[right], :file_label)
+
+      assert split_layout.window_layouts[right].content ==
+               split_layout.window_layouts[right].total
+
+      tui_caps = %Capabilities{frontend_type: :tui, semantic_ui: true}
+
+      tui_state =
+        %{
+          state
+          | frontend: MingaEditor.State.Frontend.accept_capabilities(state.frontend, tui_caps)
+        }
+        |> RenderPipeline.compute_layout()
+
+      tui_layout = Layout.get(tui_state)
+      %{file_label: {label_row, label_col, _width, 1}} = tui_layout.window_layouts[right]
+      assert HitTest.resolve_buffer(tui_state, label_row, label_col) == :miss
 
       generation = Window.accessibility_generation(right_window)
       assert models[right].accessibility_generation == generation

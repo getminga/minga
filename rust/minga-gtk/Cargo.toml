@@ -45,5 +45,13 @@ harness = false
 name = "agent_wave4c"
 harness = false
 
+[[test]]
+name = "task_review"
+harness = false
+
+[[test]]
+name = "tasks_drawer"
+harness = false
+
 [lints]
 workspace = true

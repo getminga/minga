@@ -909,13 +909,39 @@ struct GitStatusViewSectionTests {
     }
 }
 
+// MARK: - ObservatoryView
+
+@Suite("ObservatoryView Structure")
+struct ObservatoryViewTests {
+
+    @Test("Header and process rows render readable labels and metrics")
+    @MainActor func headerAndRowsRenderMetrics() throws {
+        let state = ObservatoryState()
+        state.update(visible: true, rawNodes: [
+            Wire.ObservatoryNode(pid: "<0.100.0>", parentPid: "", name: "Elixir.Minga.Application", processClass: 0, depth: 0, memory: 184_320, messageQueueLen: 0, reductions: 91_204, sparkline: [0.1, 0.2]),
+            Wire.ObservatoryNode(pid: "<0.101.0>", parentPid: "<0.100.0>", name: "Elixir.MingaEditor", processClass: 5, depth: 1, memory: 214_016, messageQueueLen: 3, reductions: 182_394, sparkline: [0.2, 0.4])
+        ])
+
+        let sut = ObservatoryView(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let strings = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+
+        #expect(strings.contains("BEAM Observatory"))
+        #expect(strings.contains("2"))
+        #expect(strings.contains("389.0 KB"))
+        #expect(strings.contains("Minga.Application"))
+        #expect(strings.contains("supervisor · <0.100.0>"))
+        #expect(strings.contains("180.0 KB"))
+    }
+}
+
 @MainActor
 private func fileTreeRowView(entry: FileTreeEntry, isHovered: Bool = false, isDropTarget: Bool = false) -> FileTreeRowView {
     FileTreeRowView(
         entry: entry,
-        rowHeight: 22,
+        rowHeight: FileTreeView.rowHeight,
         indentWidth: 14,
-        chevronWidth: 12,
+        chevronWidth: 14,
         isHovered: isHovered,
         isDropTarget: isDropTarget,
         animDuration: 0,

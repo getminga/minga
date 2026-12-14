@@ -46,9 +46,11 @@ defmodule MingaEditor.Layout do
   - `content` — the text area within the window
   - `sidebar` — optional info panel (agent chat dashboard)
   - `file_label` — the reserved top row, present in each file or conversation pane when two or more such panes are visible
+  - `pane_header`: true when a native GUI pane header sits over the top of a split pane without reserving a BEAM grid row
   """
   @type window_layout :: %{
           optional(:file_label) => rect(),
+          optional(:pane_header) => true,
           optional(:review_frame) => true,
           optional(:review_text) => true,
           total: rect(),
@@ -132,7 +134,17 @@ defmodule MingaEditor.Layout do
 
     Enum.reduce(get(state).window_layouts, state, fn {id, window_layout}, acc ->
       {_row, _col, width, height} = window_layout.content
-      windows = MingaEditor.State.Windows.resize(acc.workspace.windows, id, height, width)
+      label_visible? = pane_header_visible?(window_layout)
+
+      windows =
+        MingaEditor.State.Windows.resize(
+          acc.workspace.windows,
+          id,
+          height,
+          width,
+          label_visible?
+        )
+
       %{acc | workspace: MingaEditor.Session.State.set_windows(acc.workspace, windows)}
     end)
   end
@@ -235,6 +247,12 @@ defmodule MingaEditor.Layout do
     %{layout | content: {row + 1, col, width, height - 1}}
     |> Map.put(:file_label, {row, col, width, 1})
   end
+
+  @doc "Returns true when the pane layout shows a split pane header (TUI file_label or native GUI pane_header)."
+  @spec pane_header_visible?(window_layout()) :: boolean()
+  def pane_header_visible?(%{file_label: _}), do: true
+  def pane_header_visible?(%{pane_header: true}), do: true
+  def pane_header_visible?(_layout), do: false
 
   @doc """
   Splits a window layout's content rect to carve out a sidebar.

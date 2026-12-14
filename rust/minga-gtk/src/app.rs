@@ -26,7 +26,7 @@ use minga_gtk::surface::agent_question_card::SingleKeyGuard;
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, agent, drawers, file_tree, minibuffer, modeline, panels, picker,
-    popups, which_key,
+    popups, task_review, tasks_drawer, which_key,
 };
 use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
@@ -38,7 +38,8 @@ use minga_wire::hand::gui_agent_chat::QuestionCard;
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
     ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground, GuiAction,
-    LogMessage, Outbound, Ready, ReadyBody, Resize, SubagentPeekAction, TextCommit,
+    LogMessage, Outbound, Ready, ReadyBody, Resize, SubagentPeekAction, TasksDrawerInput,
+    TextCommit,
 };
 
 use crate::overlay::{ErrorOverlay, Notice};
@@ -129,6 +130,8 @@ struct Shell {
     editor: Rc<EditorSurface>,
     agent_chat: Option<agent::AgentSurface>,
     agent_peek: Option<agent::AgentSurface>,
+    task_review: Rc<task_review::TaskReviewSurface>,
+    tasks_drawer: Rc<tasks_drawer::TasksDrawer>,
     surfaces: Vec<Box<dyn Surface>>,
     stylesheet: Option<Stylesheet>,
     default_roles: RoleColors,
@@ -186,6 +189,8 @@ impl Shell {
         for kind in drawers::KINDS {
             surfaces.push(Box::new(drawers::Drawer::new(kind, sink.clone())));
         }
+        let tasks_drawer = Rc::new(tasks_drawer::TasksDrawer::new(sink.clone()));
+        surfaces.push(Box::new(Rc::clone(&tasks_drawer)));
         let mut agent_chat = None;
         let mut agent_peek = None;
         for kind in agent::KINDS {
@@ -205,6 +210,9 @@ impl Shell {
             }
             surfaces.push(Box::new(surface));
         }
+        let task_review = Rc::new(task_review::TaskReviewSurface::new(sink.clone()));
+        task_review.set_theme(default_roles.clone());
+        surfaces.push(Box::new(Rc::clone(&task_review)));
         for kind in popups::KINDS {
             surfaces.push(Box::new(popups::Popup::new(kind, sink.clone())));
         }
@@ -214,7 +222,7 @@ impl Shell {
 
         let error = ErrorOverlay::new();
         let notice = Notice::new();
-        window.set_content(&layout(&surfaces, &error, &notice));
+        window.set_content(&layout(&surfaces, &tasks_drawer, &error, &notice));
 
         let shell = Rc::new(Shell {
             app: app.clone(),
@@ -226,6 +234,8 @@ impl Shell {
             editor,
             agent_chat,
             agent_peek,
+            task_review,
+            tasks_drawer,
             surfaces,
             stylesheet,
             default_roles,
@@ -276,6 +286,8 @@ impl Shell {
         if let Some(peek) = &self.agent_peek {
             peek.set_pane_metrics(self.editor.cell_metrics(), Some(grid));
         }
+        self.task_review
+            .set_pane_metrics(self.editor.cell_metrics(), Some(grid));
         if self.connection.borrow().is_some() {
             self.send(&Outbound::Resize(Resize {
                 width: grid.cols,
@@ -472,12 +484,15 @@ impl Shell {
         };
         self.editor.set_font(font_spec.clone());
         if let Some(chat) = &self.agent_chat {
-            chat.set_font(font_spec);
+            chat.set_font(font_spec.clone());
             chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         }
         if let Some(peek) = &self.agent_peek {
             peek.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         }
+        self.task_review.set_font(font_spec);
+        self.task_review
+            .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
     }
 
     /// Presents the published model to every surface.
@@ -490,6 +505,8 @@ impl Shell {
         if let Some(peek) = &self.agent_peek {
             peek.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         }
+        self.task_review
+            .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
@@ -546,6 +563,7 @@ impl Shell {
         };
         let editor_theme = EditorTheme::from_gui_theme(&roles, &slots);
         self.editor.set_theme(editor_theme.clone());
+        self.task_review.set_theme(roles.clone());
         if let Some(chat) = &self.agent_chat {
             chat.set_theme(roles.clone(), editor_theme.clone());
         }
@@ -810,8 +828,56 @@ impl Shell {
         self.chrome.borrow().commit_owner()
     }
 
+    fn focused_review_decision_window(&self) -> Option<u32> {
+        let chrome = self.chrome.borrow();
+        if chrome.is_open(minga_gtk::surface::SurfaceKind::WhichKey) {
+            return None;
+        }
+        let bar = chrome.status_bar()?;
+        let mode = bar.identity.as_ref().map_or(0, |id| id.mode);
+        let pending_empty = bar.pending_keys.as_ref().is_none_or(|p| p.keys.is_empty());
+        if mode != 0 || !pending_empty {
+            return None;
+        }
+        let focus = chrome.focus()?;
+        if focus.responder != 0 || focus.surface != 0 {
+            return None;
+        }
+        self.task_review
+            .accepts_keyboard_decision(focus.window_id)
+            .then_some(focus.window_id)
+    }
+
+    /// Returns `(offer, target_visible)` when the tasks drawer owns keyboard focus (`surface == 14`).
+    fn tasks_key_offer(&self) -> Option<(u64, bool)> {
+        let chrome = self.chrome.borrow();
+        let focus_is_tasks = chrome.focus().is_some_and(|f| f.surface == 14);
+        let drawer = chrome.tasks_drawer()?;
+        if !focus_is_tasks || drawer.visible == 0 {
+            return None;
+        }
+        let offer = drawer.key_offer;
+        let target_visible = offer != 0 && self.tasks_drawer.request_visible(offer);
+        Some((offer, target_visible))
+    }
+
     /// Sends a key press unless the 300 ms question-card single-key guard rejects it.
     fn send_key(&self, codepoint: char, modifiers: u8) -> bool {
+        if let Some((offer, target_visible)) = self.tasks_key_offer() {
+            return self.sink.action(GuiAction::TasksDrawerAction {
+                offer,
+                target_visible,
+                input: TasksDrawerInput::Key {
+                    codepoint,
+                    modifiers,
+                },
+            });
+        }
+        if self.focused_review_decision_window().is_some()
+            && self.task_review.decide_key(codepoint, modifiers)
+        {
+            return true;
+        }
         let composer_focused = self.composer_focused();
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();
@@ -833,6 +899,36 @@ impl Shell {
 
     /// Sends input method text as `Ime` routed it, honoring the 300 ms question-card guard on `Commit::Keys`.
     fn commit(&self, routed: Commit) {
+        let routed = if let Commit::Keys(ref chars) = routed {
+            if let Some((offer, target_visible)) = self.tasks_key_offer() {
+                for &codepoint in chars {
+                    self.sink.action(GuiAction::TasksDrawerAction {
+                        offer,
+                        target_visible,
+                        input: TasksDrawerInput::Key {
+                            codepoint,
+                            modifiers: 0,
+                        },
+                    });
+                }
+                return;
+            }
+            if self.focused_review_decision_window().is_some() {
+                let rest: Vec<char> = chars
+                    .iter()
+                    .copied()
+                    .filter(|&c| !self.task_review.decide_key(c, 0))
+                    .collect();
+                if rest.is_empty() {
+                    return;
+                }
+                Commit::Keys(rest)
+            } else {
+                routed
+            }
+        } else {
+            routed
+        };
         let composer_focused = self.composer_focused();
         let chrome = self.chrome.borrow();
         let peek_target = chrome.active_subagent_peek_insert_target();
@@ -952,19 +1048,31 @@ fn ready(grid: GridSize) -> Ready {
     }
 }
 
-/// The window's content: the panes over the modeline, the surfaces' fallbacks over the panes, and the notice and protocol error over everything.
-fn layout(surfaces: &[Box<dyn Surface>], error: &ErrorOverlay, notice: &Notice) -> gtk::Widget {
+/// The window's content: the panes and bottom drawers above the modeline, the overlays over the panes, and the notice and protocol error over everything.
+fn layout(
+    surfaces: &[Box<dyn Surface>],
+    tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
+    error: &ErrorOverlay,
+    notice: &Notice,
+) -> gtk::Widget {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)
         .vexpand(true)
         .build();
+    let split_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
     let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    let mut drawers = Vec::new();
     let mut bottom = Vec::new();
     for surface in surfaces {
         let widget = surface.widget();
         match surface.kind().placement() {
             Placement::Editor => panes.set_child(Some(&widget)),
+            Placement::Drawer => drawers.push(widget),
             Placement::Bottom => bottom.push(widget),
             Placement::Over { halign, valign } => {
                 widget.set_halign(halign);
@@ -973,7 +1081,28 @@ fn layout(surfaces: &[Box<dyn Surface>], error: &ErrorOverlay, notice: &Notice) 
             }
         }
     }
-    column.append(&panes);
+    split_box.append(&panes);
+    for widget in drawers {
+        split_box.append(&widget);
+    }
+    let split_overlay = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    split_overlay.set_child(Some(&split_box));
+    let split_sizer = gtk::DrawingArea::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .can_target(false)
+        .focusable(false)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    let drawer_weak = Rc::downgrade(tasks_drawer);
+    split_sizer.connect_resize(move |_, _w, h| {
+        if let Some(drawer) = drawer_weak.upgrade() {
+            drawer.set_available_height(h);
+        }
+    });
+    split_overlay.add_overlay(&split_sizer);
+
+    column.append(&split_overlay);
     for widget in bottom {
         column.append(&widget);
     }

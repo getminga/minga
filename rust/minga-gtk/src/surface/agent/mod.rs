@@ -1,6 +1,5 @@
 //! The agent surfaces: the conversation, transcript, and outbox queue (`SurfaceKind::AgentChat` /
-//! `AgentQueue`), Agent Help (`SurfaceKind::AgentHelp`), Subagent Peek (`SurfaceKind::SubagentPeek`),
-//! and placeholder for Task Review until Wave 4C-4.
+//! `AgentQueue`), Agent Help (`SurfaceKind::AgentHelp`), and Subagent Peek (`SurfaceKind::SubagentPeek`).
 
 pub mod help;
 pub mod markdown;
@@ -45,11 +44,10 @@ pub const SURFACE_ID_AGENT_CHAT_CONTENT: u16 = 4;
 
 /// The top-level overlay surfaces this module owns (`AgentQueue` mounts inside `AgentChatSurface::queue_slot()`).
 /// Ordered bottom-to-top for `gtk::Overlay`: `AgentHelp` sits above `SubagentPeek` and `AgentChat`.
-pub const KINDS: [SurfaceKind; 4] = [
+pub const KINDS: [SurfaceKind; 3] = [
     SurfaceKind::AgentChat,
     SurfaceKind::SubagentPeek,
     SurfaceKind::AgentHelp,
-    SurfaceKind::TaskReview,
 ];
 
 /// Computed pixel rectangles for the conversation pane label and body.

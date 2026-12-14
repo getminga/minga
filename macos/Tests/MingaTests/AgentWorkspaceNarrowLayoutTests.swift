@@ -38,7 +38,7 @@ struct AgentWorkspaceNarrowLayoutTests {
         #expect(minimumWidth(AgentChatControls(state: chat, sendAction: nil)) <= narrowWindowWidth)
         chat.model = "Claude (subscription):claude-haiku-4-5"
         #expect(minimumWidth(AgentChatControls(state: chat, sendAction: nil)) <= pane)
-        #expect(minimumWidth(AgentPaneLabelView(state: chat)) <= pane)
+        #expect(minimumWidth(SplitPaneHeaderView(kind: .agent(status: chat.status, title: chat.title), focused: chat.paneLabel == .focused)) <= pane)
         #expect(minimumWidth(AgentPromptView(state: chat, isInsertMode: true, sendAction: nil)) <= pane)
         #expect(minimumWidth(AgentChatView(state: chat, isInsertMode: true, sendAction: nil)) <= pane)
         #expect(minimumWidth(EditTimelineView(state: gui.editTimelineState, sendAction: nil)) <= pane)
@@ -92,10 +92,9 @@ struct AgentWorkspaceNarrowLayoutTests {
         let cols = UInt16((editorWidth - cellWidth) / cellWidth)
         let rows = UInt16((height - 70) / pitch)
         let col = split ? cols / 2 + 1 : 0
-        // Beside a file the BEAM reserves row 0 for both panes' labels; a conversation that fills the window has none.
-        let top: UInt16 = split ? 1 : 0
+        // On native GUI, the pane rect starts at row 0 and SplitPaneHeaderView sits in the top 32 pt rail when split.
         gui.agentChatState.setPaneLabel(split ? .focused : .none)
-        gui.agentChatState.placeConversation(.init(row: top, col: col, width: cols - col, height: rows - top))
+        gui.agentChatState.placeConversation(.init(row: 0, col: col, width: cols - col, height: rows))
         gui.agentChatState.publishConversationPaneGeometry(.init(
             cellWidth: cellWidth, rowPitch: pitch, columns: cols, rows: rows,
             verticalSeparators: split ? [.init(col: col - 1, startRow: 0, endRow: rows - 1)] : []
@@ -137,14 +136,14 @@ struct AgentWorkspaceNarrowLayoutTests {
         let left = split ? viewport.minX + CGFloat(col - 1) * cellWidth + 0.5 : viewport.minX
         #expect(abs(pane.minX - left) < 1)
         #expect(abs(pane.maxX - viewport.maxX) < 1)
-        #expect(abs(pane.minY - viewport.minY - CGFloat(top) * pitch) < 1)
+        #expect(abs(pane.minY - viewport.minY - (split ? PaneHeaderMetrics.height : 0)) < 1)
         #expect(abs(pane.maxY - viewport.maxY) < 1)
         #expect(abs(pane.minY - transcript.minY) < 1, "the conversation has no header of its own")
         if split {
-            // The label is one row at the row pitch, exactly where a file pane's label sits.
+            // The split header sits in the shared 32 pt rail above the conversation body.
             let header = try part("conversation.header")
             #expect(abs(header.minY - viewport.minY) < 1)
-            #expect(abs(header.height - pitch) < 1)
+            #expect(abs(header.height - PaneHeaderMetrics.height) < 1)
             #expect(abs(header.maxY - pane.minY) < 1)
             #expect(abs(header.minX - pane.minX) < 1)
         } else {

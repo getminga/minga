@@ -33,11 +33,7 @@ public struct OutputDrawerView: View {
                     header(presented, compact: false)
                     header(presented, compact: true)
                 }
-                .padding(.horizontal, Spacing.xl)
-                .frame(maxWidth: .infinity, minHeight: OutputDrawerMetrics.headerHeight, alignment: .leading)
-                // The header is set apart by a subtle fill, not a rule.
-                .background(theme.editorFg.opacity(OutputDrawerFill.header))
-                .anatomyPart("drawer.header")
+                .listDrawerHeader(surfaceFg: theme.editorFg, fixedHeight: false)
 
                 OutputDrawerRows(state: state, presentation: presented) {
                     emit($0, from: presented)
@@ -100,7 +96,7 @@ public struct OutputDrawerView: View {
 
     /// Title, then the filters as pills that read in words with their real keys, then following and close.
     private func header(_ presented: OutputDrawerState.Presentation, compact: Bool) -> some View {
-        HStack(spacing: OutputDrawerMetrics.headerGap) {
+        HStack(spacing: ListDrawerMetrics.headerGap) {
             Text(presented.title)
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .lineLimit(1)
@@ -291,7 +287,7 @@ private struct OutputDrawerRows: View {
             let target = Target(presentation: presentation, first: state.rows.first?.id, newest: state.rows.last?.id)
             ScrollView {
                 // A hairline of the drawer's background between rows keeps each row's fill separate.
-                LazyVStack(alignment: .leading, spacing: Spacing.hairline) {
+                LazyVStack(alignment: .leading, spacing: ListDrawerMetrics.rowGap) {
                     ForEach(state.rows) { row in
                         rowView(row)
                     }
@@ -364,7 +360,7 @@ private struct OutputDrawerRows: View {
         let subsystem = OutputDrawerView.label(for: row.subsystem)
         let time = String(format: "%02d:%02d:%02d", Int(row.tsSecs / 3600), Int((row.tsSecs / 60) % 60), Int(row.tsSecs % 60))
         let text = OutputDrawerText(row.text)
-        let edge = OutputDrawerFill.marksEdge(row.level) || selected
+        let edge = OutputDrawerMetrics.marksEdge(row.level) || selected
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: Spacing.lg) {
                 Button {
@@ -374,7 +370,7 @@ private struct OutputDrawerRows: View {
                         Image(systemName: severitySymbol(row.level))
                             .font(Typography.font(.title, weight: .semibold))
                             .foregroundStyle(levelColor(row.level))
-                            .frame(width: OutputDrawerMetrics.iconWidth)
+                            .frame(width: ListDrawerMetrics.iconWidth)
                             .accessibilityHidden(true)
                         // A long message wraps within its own column, so every line of it starts under its first word.
                         messageText(text.message)
@@ -402,9 +398,9 @@ private struct OutputDrawerRows: View {
                     .help("Open where this came from (Enter)")
                 }
             }
-            .padding(.horizontal, Spacing.xl)
+            .padding(.horizontal, ListDrawerMetrics.sideInset)
             .padding(.vertical, Spacing.sm)
-            .frame(minHeight: OutputDrawerMetrics.rowHeight)
+            .frame(minHeight: ListDrawerMetrics.rowHeight)
             if let trace = text.trace {
                 // The block starts under the message text: the row inset, the icon column and the gap after it.
                 Button {
@@ -413,8 +409,8 @@ private struct OutputDrawerRows: View {
                     traceBlock(trace)
                 }
                 .buttonStyle(.plain)
-                .padding(.leading, Spacing.xl + OutputDrawerMetrics.iconWidth + Spacing.lg)
-                .padding(.trailing, Spacing.xl)
+                .padding(.leading, ListDrawerMetrics.sideInset + ListDrawerMetrics.iconWidth + Spacing.lg)
+                .padding(.trailing, ListDrawerMetrics.sideInset)
                 .padding(.bottom, OutputDrawerMetrics.traceBottom)
             }
         }
@@ -423,7 +419,7 @@ private struct OutputDrawerRows: View {
             ZStack {
                 Rectangle().fill(rowFill(row.level))
                 if selected {
-                    Rectangle().fill(theme.treeSelectionBg.opacity(OutputDrawerFill.selected))
+                    Rectangle().fill(theme.treeSelectionBg.opacity(ListDrawerFill.selected))
                 }
             }
         }
@@ -431,7 +427,7 @@ private struct OutputDrawerRows: View {
             if edge {
                 Rectangle()
                     .fill(levelColor(row.level))
-                    .frame(width: TasksDrawerMetrics.selectionEdgeWidth)
+                    .frame(width: ListDrawerMetrics.selectionEdgeWidth)
                     .allowsHitTesting(false)
             }
         }
@@ -444,9 +440,9 @@ private struct OutputDrawerRows: View {
         HStack(alignment: .center, spacing: Spacing.lg) {
             Text(subsystem)
                 .font(Typography.font(.small))
-                .padding(.horizontal, OutputDrawerMetrics.chipSide)
+                .padding(.horizontal, ListDrawerMetrics.chipSide)
                 .padding(.vertical, Spacing.hairline)
-                .background(theme.editorFg.opacity(OutputDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.sm))
+                .background(theme.editorFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.sm))
             Text(time)
                 .font(Typography.font(.body))
                 .monospacedDigit()
@@ -467,22 +463,22 @@ private struct OutputDrawerRows: View {
     private func traceBlock(_ trace: String) -> some View {
         Text(trace)
             .font(Typography.font(.body, design: .monospaced))
-            .lineSpacing(OutputDrawerMetrics.traceLineSpacing)
-            .foregroundStyle(theme.editorFg.opacity(OutputDrawerFill.traceText))
+            .lineSpacing(ListDrawerMetrics.monoLineSpacing)
+            .foregroundStyle(theme.editorFg.opacity(ListDrawerFill.traceText))
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Spacing.lg)
             .padding(.vertical, Spacing.md)
-            .background(theme.editorBg.opacity(OutputDrawerFill.traceBlock), in: RoundedRectangle(cornerRadius: Radius.md))
+            .background(theme.editorBg.opacity(ListDrawerFill.traceBlock), in: RoundedRectangle(cornerRadius: Radius.md))
             .accessibilityLabel("Stack trace")
             .accessibilityValue(trace)
     }
 
     private func rowFill(_ level: MessageLevel) -> Color {
         switch level {
-        case .warning: return theme.gutterWarningFg.opacity(OutputDrawerFill.tint)
-        case .error: return theme.gutterErrorFg.opacity(OutputDrawerFill.tint)
-        default: return theme.editorFg.opacity(OutputDrawerFill.row)
+        case .warning: return theme.gutterWarningFg.opacity(ListDrawerFill.tint)
+        case .error: return theme.gutterErrorFg.opacity(ListDrawerFill.tint)
+        default: return theme.editorFg.opacity(ListDrawerFill.row)
         }
     }
 
@@ -518,46 +514,13 @@ struct OutputDrawerText: Equatable {
     }
 }
 
-/// The opacities of the drawer's fills over the editor background, from faintest to strongest.
-enum OutputDrawerFill {
-    static let row = 0.035
-    static let header = 0.045
-    static let chip = 0.08
-    static let tint = 0.12
-    static let selected = 0.45
-    static let traceBlock = 0.6
-    static let traceText = 0.85
+/// Output-drawer-specific measurements beyond `ListDrawerMetrics`.
+enum OutputDrawerMetrics {
+    /// 10pt under a stack trace block.
+    static let traceBottom = Spacing.md + Spacing.hairline
     static func marksEdge(_ level: MessageLevel) -> Bool {
         level == .warning || level == .error
     }
-}
-
-/// The drawer's measurements from the Chrome_Type proposal (docs/design/anatomy.md, "Output row").
-/// Heights are frame metrics with no token; the side insets that fall between two Spacing steps are built from tokens.
-enum OutputDrawerMetrics {
-    /// 42pt: the header band, room for a 24pt pill with 9pt above and below.
-    static let headerHeight: CGFloat = 42
-    /// 10pt between header items, between the `md` and `lg` steps.
-    static let headerGap = Spacing.md + Spacing.hairline
-    /// 24pt: every pill, wide or compact; its 12pt corners (`Radius.xl`) make it fully round.
-    static let pillHeight: CGFloat = 24
-    /// 11pt each side of a pill's contents.
-    static let pillSide = Spacing.lg - Spacing.pixel
-    /// 32pt: the shortest row; a wrapped message grows it.
-    static let rowHeight: CGFloat = 32
-    /// 14pt: the severity icon's column, the `title` step.
-    static let iconWidth = Typography.Step.title.rawValue
-    /// 7pt each side of the source chip's word.
-    static let chipSide = Spacing.md - Spacing.pixel
-    /// 10pt under a stack trace block.
-    static let traceBottom = Spacing.md + Spacing.hairline
-    /// 18pt from one trace line to the next.
-    static let traceLineHeight: CGFloat = 18
-    /// The extra space SwiftUI adds between trace lines to reach `traceLineHeight` from the font's own line height.
-    static let traceLineSpacing: CGFloat = {
-        let font = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
-        return max(0, traceLineHeight - (font.ascender - font.descender + font.leading))
-    }()
 }
 
 /// One filter or action in the drawer header: an icon, its words and its real key, with a tooltip.
@@ -598,9 +561,9 @@ private struct OutputDrawerPill: View {
                     .accessibilityHidden(true)
             }
             .font(Typography.font(.body))
-            .padding(.horizontal, OutputDrawerMetrics.pillSide)
-            .frame(height: OutputDrawerMetrics.pillHeight)
-            .background(theme.editorFg.opacity(OutputDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.xl))
+            .padding(.horizontal, ListDrawerMetrics.pillSide)
+            .frame(height: ListDrawerMetrics.pillHeight)
+            .background(theme.editorFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.xl))
             .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
         }
         .buttonStyle(.plain)

@@ -35,7 +35,7 @@ It keeps the Spine's rule that state is said once, and it closes the gap with th
 
 - `docs/design/surfaces.md` changes: the sentence about each split's modeline is replaced, and the label is described next to the title bar.
 - `docs/design/anatomy.md` gains the label's metrics when it is built (on macOS, moving to a shared `32 pt` split header rail under #5571; in the terminal, one row at the row pitch with the leading inset of the text).
-- The frontend reports the physical grid fit once (ADR-0001). The BEAM divides that grid into panes and reserves the label's first row before laying out buffer text. The frontend does not subtract it a second time. The label stays fixed while the text scrolls.
-- Opening the first split moves text down by one row in the window that was already there, and closing the last split moves it back. The change happens on a key you pressed.
+- On the terminal frontend, the BEAM divides the reported physical grid into panes and reserves row 0 of each split pane for its label before laying out buffer text, so opening the first split moves text down by one row and closing the last split moves it back.
+- On native GUI (macOS), the `32 pt` split header rail sits outside the editor text grid (`#5571`), so the BEAM sets `pane_header` without reserving a text row and the frontend reports each pane's `pane_row_fit` after subtracting the `32 pt` header height from that pane's pixel bounds (ADR-0001).
 - Designs that put a segment "in the modeline" need no change: there is one, and it follows focus. The run drawer design relies on this.
-- A buffer drawer has a header and no label, so opening or closing one never adds or removes a label row in a file window.
+- A buffer drawer has a header and no label, so opening or closing one never adds or removes a split header row in a file window.

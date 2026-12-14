@@ -13,7 +13,7 @@ use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
     GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSubagentPeek,
-    GuiSurfaceLayout, GutterEntry, Rect,
+    GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GutterEntry, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -72,11 +72,14 @@ pub struct Chrome {
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
     which_key: Option<Rc<WhichKeyPanel>>,
+    which_key_panel: Option<Rc<GuiWhichKeyPanel>>,
     minibuffer: Option<Rc<MinibufferPanel>>,
+    tasks_drawer: Option<Rc<GuiTasksDrawer>>,
     surface_layout: Option<Rc<GuiSurfaceLayout>>,
     agent_queue: Option<Rc<GuiAgentQueue>>,
     agent_help: Option<Rc<GuiAgentHelp>>,
     subagent_peek: Option<Rc<GuiSubagentPeek>>,
+    task_review: Option<Rc<GuiTaskReview>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -147,12 +150,24 @@ impl Chrome {
         self.which_key.as_deref()
     }
 
+    pub fn which_key_panel(&self) -> Option<&GuiWhichKeyPanel> {
+        self.which_key_panel.as_deref()
+    }
+
     pub fn minibuffer(&self) -> Option<&MinibufferPanel> {
         self.minibuffer.as_deref()
     }
 
+    pub fn tasks_drawer(&self) -> Option<&GuiTasksDrawer> {
+        self.tasks_drawer.as_deref()
+    }
+
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
         self.surface_layout.as_deref()
+    }
+
+    pub fn task_review(&self) -> Option<&GuiTaskReview> {
+        self.task_review.as_deref()
     }
 
     pub fn agent_queue(&self) -> Option<&GuiAgentQueue> {
@@ -293,12 +308,23 @@ impl Chrome {
                     GuiWhichKey::Hidden => {
                         chrome.open.insert(SurfaceKind::WhichKey, false);
                         chrome.which_key = None;
+                        chrome.which_key_panel = None;
                     }
                     GuiWhichKey::Visible(panel) => {
                         chrome.open.insert(SurfaceKind::WhichKey, true);
                         chrome.which_key = Some(Rc::new(panel.clone()));
                     }
                 },
+                Command::GuiWhichKeyPanel(panel) => {
+                    if panel.visible == 0 {
+                        chrome.open.insert(SurfaceKind::WhichKey, false);
+                        chrome.which_key_panel = None;
+                        chrome.which_key = None;
+                    } else {
+                        chrome.open.insert(SurfaceKind::WhichKey, true);
+                        chrome.which_key_panel = Some(Rc::new(panel.clone()));
+                    }
+                }
                 Command::GuiMinibuffer(minibuffer) => match minibuffer {
                     GuiMinibuffer::Hidden => {
                         chrome.open.insert(SurfaceKind::Minibuffer, false);
@@ -309,6 +335,11 @@ impl Chrome {
                         chrome.minibuffer = Some(Rc::new(panel.clone()));
                     }
                 },
+                Command::GuiTasksDrawer(drawer) => {
+                    let open = drawer.visible != 0;
+                    chrome.open.insert(SurfaceKind::TasksDrawer, open);
+                    chrome.tasks_drawer = open.then(|| Rc::new(drawer.clone()));
+                }
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Rc::new(layout.clone()));
                 }
@@ -331,6 +362,30 @@ impl Chrome {
                     let open = !peek.panes.is_empty() || !peek.steps.is_empty();
                     chrome.open.insert(SurfaceKind::SubagentPeek, open);
                     chrome.subagent_peek = open.then(|| Rc::new(peek.clone()));
+                }
+                Command::GuiTaskReview(review) => {
+                    if review.generation == 0 {
+                        chrome.open.insert(SurfaceKind::TaskReview, false);
+                        chrome.task_review = None;
+                    } else if review.replace_nodes != 0 {
+                        chrome.open.insert(SurfaceKind::TaskReview, true);
+                        chrome.task_review = Some(Rc::new(review.clone()));
+                    } else {
+                        let prev = chrome
+                            .task_review
+                            .as_ref()
+                            .filter(|prev| {
+                                prev.window_id == review.window_id
+                                    && prev.generation == review.generation
+                                    && review.nodes.is_empty()
+                            })
+                            .ok_or(FrameRejectionReason::MissingWindowReference)?;
+                        let mut merged = review.clone();
+                        merged.nodes = prev.nodes.clone();
+                        merged.replace_nodes = 1;
+                        chrome.open.insert(SurfaceKind::TaskReview, true);
+                        chrome.task_review = Some(Rc::new(merged));
+                    }
                 }
                 other => {
                     if let Some((kind, open)) = SurfaceKind::of(other) {

@@ -40,6 +40,9 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 	case "GuiAgentChatPaneLabel":
 		v, n, err := DecodeGuiAgentChatPaneLabel(payload, 0, len(payload))
 		return v, n, err
+	case "GuiAgentChatPaneTarget":
+		v, n, err := DecodeGuiAgentChatPaneTarget(payload, 0, len(payload))
+		return v, n, err
 	case "GuiAgentChatPendingModelChange":
 		v, n, err := DecodeGuiAgentChatPendingModelChange(payload, 0, len(payload))
 		return v, n, err
@@ -262,6 +265,9 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 	case "GuiWindowContentDocumentHighlights":
 		v, n, err := DecodeGuiWindowContentDocumentHighlights(payload, 0, len(payload))
 		return v, n, err
+	case "GuiWindowContentFileIcon":
+		v, n, err := DecodeGuiWindowContentFileIcon(payload, 0, len(payload))
+		return v, n, err
 	case "GuiWindowContentFileIdentity":
 		v, n, err := DecodeGuiWindowContentFileIdentity(payload, 0, len(payload))
 		return v, n, err
@@ -301,6 +307,9 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 	case "GuiWindowRowsDeltaAccessibility":
 		v, n, err := DecodeGuiWindowRowsDeltaAccessibility(payload, 0, len(payload))
 		return v, n, err
+	case "GuiWindowRowsDeltaFileIcon":
+		v, n, err := DecodeGuiWindowRowsDeltaFileIcon(payload, 0, len(payload))
+		return v, n, err
 	case "GuiWindowRowsDeltaFileIdentity":
 		v, n, err := DecodeGuiWindowRowsDeltaFileIdentity(payload, 0, len(payload))
 		return v, n, err
@@ -327,6 +336,9 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 		return v, n, err
 	case "GuiWindowViewportDeltaAccessibility":
 		v, n, err := DecodeGuiWindowViewportDeltaAccessibility(payload, 0, len(payload))
+		return v, n, err
+	case "GuiWindowViewportDeltaFileIcon":
+		v, n, err := DecodeGuiWindowViewportDeltaFileIcon(payload, 0, len(payload))
 		return v, n, err
 	case "GuiWindowViewportDeltaFileIdentity":
 		v, n, err := DecodeGuiWindowViewportDeltaFileIdentity(payload, 0, len(payload))

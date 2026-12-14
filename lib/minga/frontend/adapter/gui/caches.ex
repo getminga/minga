@@ -52,6 +52,7 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           last_window_pane_labels: %{
             non_neg_integer() =>
               {Minga.RenderModel.Window.file_identity() | nil,
+               Minga.RenderModel.Window.file_icon() | nil,
                Minga.RenderModel.Window.review_source() | nil,
                Minga.RenderModel.Window.review_frame() | nil,
                Minga.RenderModel.Window.minga_cursor() | nil,
@@ -174,10 +175,10 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
     id = window.window_id
 
     labels =
-      {window.file_identity, window.review_source, window.review_frame, window.minga_cursor,
-       window.minga_cursors}
+      {window.file_identity, window.file_icon, window.review_source, window.review_frame,
+       window.minga_cursor, window.minga_cursors}
 
-    absent = {nil, nil, nil, nil, []}
+    absent = {nil, nil, nil, nil, nil, []}
     previous = Map.get(caches.last_window_pane_labels, id, absent)
 
     if labels == previous and not MapSet.member?(caches.pending_pane_label_ids, id) do

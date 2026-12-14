@@ -78,6 +78,16 @@ defmodule MingaEditor.Frontend.Protocol.GUIProtocolUnitTest do
     end
   end
 
+  describe "decode_gui_action for pane_row_fit" do
+    test "decodes window_id, generation, and measured row capacity" do
+      assert {:ok, {:pane_row_fit, 4, 77, 22}} ==
+               ProtocolGUI.decode_gui_action(0x86, <<4::16, 77::64, 22::16>>)
+
+      assert :error == ProtocolGUI.decode_gui_action(0x86, <<4::16, 77::64>>)
+      assert :error == ProtocolGUI.decode_gui_action(0x86, <<4::16, 77::64, 22::16, 0>>)
+    end
+  end
+
   test "scroll targets the observed window generation rather than the active window" do
     assert {:ok, {:scroll_to_line, 7, 91, 42}} ==
              ProtocolGUI.decode_gui_action(0x2F, <<7::16, 91::64, 42::32>>)

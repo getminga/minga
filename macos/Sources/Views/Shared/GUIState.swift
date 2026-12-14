@@ -42,6 +42,9 @@ public final class GUIState {
         pickerState = PickerState(localPresentationStore: localPresentationStore)
     }
 
+    /// Labelled split buffer pane headers published only when pane identity/rect/icon/review changes.
+    public let splitPaneHeaderState = SplitPaneHeaderState()
+
     /// Stable shell-scoped input created and owned by this GUI state.
     @ObservationIgnored public lazy private(set) var shellInput: ShellHostInput = ShellHostInput(
         theme: themeBacking,
@@ -61,6 +64,7 @@ public final class GUIState {
     /// Stable editor-scoped input created and owned by this GUI state.
     @ObservationIgnored public lazy private(set) var editorInput = EditorHostInput(
         theme: themeBacking, windows: windowContentBacking,
+        splitPaneHeaderState: splitPaneHeaderState,
         taskReviewPaneState: taskReviewPaneState,
         statusBarState: statusBarState, agentChatState: agentChatState,
         agentQueueState: agentQueueState,
@@ -102,6 +106,7 @@ public final class GUIState {
         themeBacking.current = ThemeColors()
         windowContentBacking.current = [:]
         taskReviewPaneState.publish([])
+        splitPaneHeaderState.publish([])
         presentFocusedFile(nil)
         settingsState.replaceConnection()
         notificationCenterState.update(rawNotifications: [])
@@ -320,10 +325,44 @@ public final class ShellHostInput {
     }
 }
 
+/// Committed metadata for one split file pane header (file identity, Devicon, and review position).
+public struct SplitPaneHeaderEntry: Identifiable, Equatable, Sendable {
+    public let id: UInt16
+    public let generation: UInt64
+    public let totalRect: GUICellRect
+    public let fileIdentity: GUIFileIdentity
+    public let fileIcon: GUIFileIcon?
+    public let reviewSource: GUIReviewSource?
+
+    public init(id: UInt16, generation: UInt64, totalRect: GUICellRect,
+                fileIdentity: GUIFileIdentity, fileIcon: GUIFileIcon? = nil,
+                reviewSource: GUIReviewSource? = nil) {
+        self.id = id
+        self.generation = generation
+        self.totalRect = totalRect
+        self.fileIdentity = fileIdentity
+        self.fileIcon = fileIcon
+        self.reviewSource = reviewSource
+    }
+}
+
+/// Observable list of labelled split buffer pane headers, isolated from cursor/scroll invalidation.
+@Observable
+public final class SplitPaneHeaderState {
+    public private(set) var headers: [SplitPaneHeaderEntry] = []
+
+    public init() {}
+
+    public func publish(_ next: [SplitPaneHeaderEntry]) {
+        if headers != next { headers = next }
+    }
+}
+
 /// Stable explicit references used only by the resident editor surface.
 public final class EditorHostInput {
     fileprivate let theme: GUIThemeBacking
     fileprivate let windows: GUIWindowContentBacking
+    public let splitPaneHeaderState: SplitPaneHeaderState
     public let taskReviewPaneState: TaskReviewPaneState
     public let statusBarState: StatusBarState
     public let agentChatState: AgentChatState
@@ -340,6 +379,7 @@ public final class EditorHostInput {
 
     fileprivate init(
         theme: GUIThemeBacking, windows: GUIWindowContentBacking,
+        splitPaneHeaderState: SplitPaneHeaderState,
         taskReviewPaneState: TaskReviewPaneState,
         statusBarState: StatusBarState, agentChatState: AgentChatState,
         agentQueueState: AgentQueueState, agentHelpState: AgentHelpState,
@@ -348,6 +388,7 @@ public final class EditorHostInput {
     ) {
         self.theme = theme
         self.windows = windows
+        self.splitPaneHeaderState = splitPaneHeaderState
         self.taskReviewPaneState = taskReviewPaneState
         self.statusBarState = statusBarState
         self.agentChatState = agentChatState

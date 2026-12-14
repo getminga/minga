@@ -511,17 +511,6 @@ package struct EditorSnapshotMetadata: Sendable {
     package static let empty = EditorSnapshotMetadata()
 }
 
-/// Fixed editor chrome whose cell coordinates are independent of document scroll.
-package struct PresentedFileLabel {
-    let identity: GUIFileIdentity
-    let cells: GUICellRect
-
-    package func rect(cellWidth: CGFloat, rowPitch: CGFloat) -> CGRect {
-        CGRect(x: CGFloat(cells.col) * cellWidth, y: CGFloat(cells.row) * rowPitch,
-               width: CGFloat(cells.width) * cellWidth, height: CGFloat(cells.height) * rowPitch)
-    }
-}
-
 /// One complete editor pane surface captured at transaction publication.
 package struct PresentedWindowSurface: Sendable {
     package let review: Wire.TaskReviewDocument?
@@ -542,16 +531,6 @@ package struct PresentedWindowSurface: Sendable {
     }
 
     package var windowId: UInt16 { content.windowId }
-
-    package var fileLabel: PresentedFileLabel? { Self.fileLabel(in: content, geometry: paneGeometry) }
-
-    package static func fileLabel(in content: GUIWindowContent, geometry: GUIPaneGeometry) -> PresentedFileLabel? {
-        guard let identity = content.fileIdentity, identity.showsLabel,
-              let region = geometry.hitRegions.first(where: {
-                  $0.kind == .fileLabel && $0.windowId == content.windowId && $0.rect.height == 1 && $0.rect.width > 0
-              }) else { return nil }
-        return PresentedFileLabel(identity: identity, cells: region.rect)
-    }
 
     /// Renderer compatibility projection for code that needs a concrete gutter geometry value.
     /// `.none` stays semantic in the snapshot; this value is derived only after freeze accepted explicit zero-width gutter geometry.

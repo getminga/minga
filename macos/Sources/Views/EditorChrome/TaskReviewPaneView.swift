@@ -59,8 +59,7 @@ public struct TaskReviewPaneView: View {
                         }
                     }
                 }
-                .background(theme.roleColor(.surfaceRaised))
-                .overlay(alignment: .bottom) { Rectangle().fill(theme.roleColor(.border)).frame(height: Spacing.pixel) }
+                .background(theme.editorFg.opacity(ListDrawerFill.header))
                 .anatomyPart("review.header")
 
                 ForEach(rows) { bodyRow in
@@ -146,22 +145,22 @@ public struct TaskReviewPaneView: View {
                 }
                 if selectedChange {
                     Text("current")
-                        .font(Typography.font(.small))
+                        .font(Typography.font(.body))
                         .foregroundStyle(theme.roleColor(.minga))
-                        .anatomyPart("review.current", text: "current", font: .small)
+                        .anatomyPart("review.current", text: "current", font: .body)
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.leading, node.kind == .change || node.kind == .diff || node.kind == .summary ? Spacing.section : Spacing.lg)
-        .padding(.trailing, Spacing.lg)
+        .padding(.leading, rowLeadingPadding(for: node.kind))
+        .padding(.trailing, Spacing.xl)
         .frame(height: TaskReviewFit.rowPitch)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if selectedFile || selectedEmptyAction {
                 RoundedRectangle(cornerRadius: Radius.sm)
                     .fill(theme.roleColor(.mingaShade).opacity(focused ? 1 : 0.5))
-                    .padding(.horizontal, Spacing.xs)
+                    .padding(.horizontal, Spacing.md)
                     .anatomyPart("review.emptySelection", enabled: selectedEmptyAction)
             } else if node.kind == .diff, let sign = node.fields.first(where: { $0.role == .added || $0.role == .removed }) {
                 Rectangle().fill(ink(sign).opacity(0.10))
@@ -259,21 +258,21 @@ public struct TaskReviewPaneView: View {
             return essentialHint(field) || field.isReviewBulkDecision
         } : allKeys
         let overflow = allKeys.filter { !keys.contains($0) }
-        return HStack(spacing: compact ? Spacing.sm : Spacing.md) {
+        return HStack(spacing: minimal ? Spacing.xs : (compact ? Spacing.sm : Spacing.md)) {
             ForEach(keys, id: \.self) { index in
                 let key = node.fields[index]
                 let label = actionLabel(node, keyIndex: index)
                 Button { press(node, index: index) } label: {
-                    HStack(spacing: Spacing.xs) {
+                    HStack(spacing: minimal ? Spacing.hairline : Spacing.xs) {
                         Text(key.text)
-                            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                            .font(Typography.font(.body, weight: .semibold, design: .monospaced))
                             .foregroundStyle(ink(key))
-                            .anatomyPart("review.hintKey", text: key.text, font: .small)
+                            .anatomyPart("review.hintKey", text: key.text, font: .body)
                         if (!compact || essentialHint(key)), let label {
                             Text(label.text.trimmingCharacters(in: .whitespaces))
-                                .font(Typography.font(.small))
+                                .font(Typography.font(.body))
                                 .foregroundStyle(theme.roleColor(.textMuted))
-                                .anatomyPart("review.hintLabel", text: label.text, font: .small)
+                                .anatomyPart("review.hintLabel", text: label.text, font: .body)
                         }
                     }
                     .lineLimit(1)
@@ -305,17 +304,18 @@ public struct TaskReviewPaneView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(Typography.font(.small))
+                        .font(Typography.font(.body))
                         .foregroundStyle(theme.roleColor(.textMuted))
                 }
                 .menuStyle(.borderlessButton)
-                .fixedSize()
+                .menuIndicator(.hidden)
+                .frame(width: ConversationMetrics.composerControlHeight, height: TaskReviewFit.rowPitch)
                 .accessibilityLabel("More Review actions")
                 .id(document.offer)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Spacing.lg)
+        .padding(.horizontal, Spacing.xl)
         .frame(height: TaskReviewFit.rowPitch)
         .clipped()
     }
@@ -368,10 +368,21 @@ public struct TaskReviewPaneView: View {
         }
     }
 
+    private func rowLeadingPadding(for kind: Wire.TaskReview.Kind) -> CGFloat {
+        switch kind {
+        case .change: Spacing.section
+        case .diff, .summary: Spacing.xl + Spacing.lg + Spacing.sm
+        default: Spacing.xl
+        }
+    }
+
     private func fontStep(_ field: Wire.TaskReview.Field, node: Wire.TaskReview.Node) -> Typography.Step {
         if node.kind == .outcome && field.role == .done { return .completion }
         if (node.kind == .task || node.kind == .outcome) && field.role == .title { return .title }
-        if [.meta, .action].contains(field.role) || node.kind == .summary { return .small }
+        if [.title, .section, .file, .current, .primaryAction].contains(field.role)
+            || (node.kind == .emptyAction && field.role == .action) {
+            return .emphasis
+        }
         return .body
     }
 
@@ -380,7 +391,7 @@ public struct TaskReviewPaneView: View {
     }
 
     private func mono(_ field: Wire.TaskReview.Field, node: Wire.TaskReview.Node) -> Bool {
-        [.file, .hunk, .position, .current, .added, .removed, .diffCode, .connector].contains(field.role)
+        [.file, .hunk, .position, .added, .removed, .diffCode, .connector].contains(field.role)
             || isKey(field.role) || node.kind == .header
     }
 

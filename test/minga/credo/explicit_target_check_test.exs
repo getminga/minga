@@ -158,8 +158,31 @@ defmodule Minga.Credo.ExplicitTargetCheckTest do
     for {payload, triggers} <- cases do
       issues =
         """
+          defmodule MingaEditor.Frontend.Protocol.GUI do
+            def decode_gui_action(@gui_action_picker_fit, #{payload}), do: :ok
+        end
+        """
+        |> check()
+
+      assert Enum.sort(Enum.map(issues, & &1.trigger)) == triggers
+    end
+  end
+
+  test "pane row fit accepts only its window id, generation, and measured rows" do
+    cases = [
+      {"<<window_id::16, generation::64, rows::16>>", []},
+      {"<<window_id::unsigned-size(16), generation::unsigned-size(64), rows::unsigned-size(16)>>",
+       []},
+      {"<<window_id::16, rows::16>>", ["rows", "window_id"]},
+      {"<<window_id::16, generation::32, rows::16>>", ["rows", "window_id"]},
+      {"<<window_id::16, generation::64, index::16>>", ["index", "window_id"]}
+    ]
+
+    for {payload, triggers} <- cases do
+      issues =
+        """
         defmodule MingaEditor.Frontend.Protocol.GUI do
-          def decode_gui_action(@gui_action_picker_fit, #{payload}), do: :ok
+          def decode_gui_action(@gui_action_pane_row_fit, #{payload}), do: :ok
         end
         """
         |> check()

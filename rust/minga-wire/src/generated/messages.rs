@@ -127,6 +127,13 @@ pub struct PaneFileIdentity {
     pub qualifier: Vec<u8>,
 }
 
+/// The `pane_file_icon` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaneFileIcon {
+    pub icon: Vec<u8>,
+    pub color: u32,
+}
+
 /// The `pane_review_source` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PaneReviewSource {
@@ -711,6 +718,12 @@ pub struct GuiWindowContentMingaCursor {
     pub cursor: PaneMingaCursor,
 }
 
+/// Section 19 (`file_icon`) of `gui_window_content`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiWindowContentFileIcon {
+    pub icon: PaneFileIcon,
+}
+
 /// Section 1 (`identity`) of `gui_status_bar`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiStatusBarIdentity {
@@ -911,6 +924,12 @@ pub struct GuiWindowViewportDeltaMingaCursor {
     pub cursor: PaneMingaCursor,
 }
 
+/// Section 19 (`file_icon`) of `gui_window_viewport_delta`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiWindowViewportDeltaFileIcon {
+    pub icon: PaneFileIcon,
+}
+
 /// Section 1 (`header`) of `gui_window_rows_delta`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWindowRowsDeltaHeader {
@@ -955,6 +974,12 @@ pub struct GuiWindowRowsDeltaReviewFrame {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWindowRowsDeltaMingaCursor {
     pub cursor: PaneMingaCursor,
+}
+
+/// Section 19 (`file_icon`) of `gui_window_rows_delta`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiWindowRowsDeltaFileIcon {
+    pub icon: PaneFileIcon,
 }
 
 /// Section 1 (`header`) of `gui_picker`.
@@ -1094,6 +1119,13 @@ pub struct GuiAgentChatPaneLabel {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiAgentChatModelPill {
     pub label: Vec<u8>,
+}
+
+/// Section 24 (`pane_target`) of `gui_agent_chat`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiAgentChatPaneTarget {
+    pub window_id: u16,
+    pub generation: u64,
 }
 
 /// The leading fields of the `gui_theme` command; the rest is decoded by hand in `crate::hand::gui_theme`.

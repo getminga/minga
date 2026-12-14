@@ -1680,6 +1680,35 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   defp power_thermal_events_registry do
     :"power_thermal_events_#{System.unique_integer([:positive])}"
   end
+
+  test "pane_row_fit updates window row_fit when generation matches and ignores stale reports", %{
+    sidebar_registry: table
+  } do
+    capabilities = %Capabilities{frontend_type: :native_gui, semantic_ui: true}
+    state = base_state(table, backend: :gui, capabilities: capabilities)
+    state = MingaEditor.RenderPipeline.compute_layout(state)
+    win_id = state.workspace.windows.active
+    win = Map.fetch!(state.workspace.windows.map, win_id)
+
+    stale =
+      GuiActionHandler.dispatch(
+        state,
+        {:pane_row_fit, win_id, win.accessibility_generation + 1, 18}
+      )
+
+    assert stale.workspace == state.workspace
+    assert Map.fetch!(stale.workspace.windows.map, win_id).row_fit == nil
+
+    handled =
+      GuiActionHandler.dispatch(
+        state,
+        {:pane_row_fit, win_id, win.accessibility_generation, 18}
+      )
+
+    updated = Map.fetch!(handled.workspace.windows.map, win_id)
+    assert {_cols, _rows, false, 18} = updated.row_fit
+    assert updated.viewport.rows == 18
+  end
 end
 
 defmodule MingaEditor.Handlers.GuiActionHandlerPublicTargetTest do

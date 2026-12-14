@@ -243,6 +243,48 @@ defmodule Minga.SessionTest do
       assert {:ok, %Snapshot{layout: nil, buffers: [%BufferEntry{file: "/tmp/x.ex"}]}} =
                Session.load(opts)
     end
+
+    test "fills_editor round-trips on saved panes and defaults to false when omitted", %{
+      tmp_dir: tmp_dir
+    } do
+      root = Path.join(tmp_dir, "project")
+      opts = [session_dir: tmp_dir, project_root: root]
+      file_pane = %Pane{file: Path.join(root, "lib/a.ex"), cursor_line: 3, cursor_col: 1, top: 0}
+
+      filled_chat = %Pane{
+        session_id: "session-filled",
+        launcher_pane: 0,
+        fills_editor: true
+      }
+
+      remote_filled = %Pane{
+        session_id: "session-remote",
+        server_name: "work",
+        last_seen_event_id: 9,
+        launcher_pane: 0,
+        fills_editor: true
+      }
+
+      refute Map.has_key?(Pane.to_map(file_pane), "fills_editor")
+      assert Pane.to_map(filled_chat)["fills_editor"] == true
+      assert Pane.to_map(remote_filled)["fills_editor"] == true
+      assert {:ok, ^remote_filled} = remote_filled |> Pane.to_map() |> Pane.from_map()
+
+      assert {:ok, %Pane{session_id: "legacy", fills_editor: false}} =
+               Pane.from_map(%{"session_id" => "legacy"})
+
+      snapshot = %Snapshot{
+        version: 3,
+        project_root: root,
+        buffers: [%BufferEntry{file: file_pane.file, cursor_line: 3, cursor_col: 1}],
+        active_file: file_pane.file,
+        layout: {:split, :vertical, {:pane, file_pane}, {:pane, filled_chat}, 0},
+        active_pane: 1
+      }
+
+      :ok = Session.save(snapshot, opts)
+      assert {:ok, ^snapshot} = Session.load(opts)
+    end
   end
 
   describe "Layout.build/2" do

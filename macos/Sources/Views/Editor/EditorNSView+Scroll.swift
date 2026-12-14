@@ -343,10 +343,6 @@ extension EditorNSView {
         }
         let startsGesture = event.hasPreciseScrollingDeltas && startsTrackpadGesture(event)
         let continuesPaneGesture = event.hasPreciseScrollingDeltas && !startsGesture && trackpadGesture?.windowId != nil
-        if !continuesPaneGesture, fileLabel(at: convert(event.locationInWindow, from: nil)) != nil {
-            if startsGesture, trackpadGesture != nil { resetSmoothScrollState() }
-            return
-        }
         endFoldTransition()
         if !continuesPaneGesture, sendAgentPromptScroll(event) {
             if startsGesture, trackpadGesture != nil { resetSmoothScrollState() }

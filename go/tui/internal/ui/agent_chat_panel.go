@@ -455,14 +455,34 @@ func (m Model) renderAgentSuggestionAction(command string, label string, width i
 }
 
 // renderAgentPaneLabel draws the conversation's header in the label row the BEAM
-// reserved above its pane, on the same fill as a file pane's label.
+// reserved above its pane, using the ADR-0009 state glyph, "Minga", and goal title
+// on the same surface as a file pane's label.
 func (m Model) renderAgentPaneLabel(chat protocol.AgentChat, width int) string {
-	fill := lipgloss.NewStyle().Background(m.windowLabelSurface(chat.PaneLabel == protocol.PaneLabelFocused))
+	focused := chat.PaneLabel == protocol.PaneLabelFocused
+	palette := m.palette()
+	bg := m.windowLabelSurface(focused)
+	fill := lipgloss.NewStyle().Background(bg)
 	if width <= 2 {
 		return fill.Width(max(width, 0)).Render("")
 	}
+	base := textBody.style(palette).Background(bg)
+	muted := palette.slotOr(byte(generated.ColorRoleTextMuted), themeTabInactiveFG)
+	nameStyle := base.Foreground(muted)
+	if focused {
+		nameStyle = base.Bold(true).Foreground(palette.slotOr(byte(generated.ColorRoleText), themeEditorFG))
+	}
+	mark := ""
+	if state, ok := generated.SpineStateForAgentStatus(chat.Status); ok {
+		token := state.Token()
+		mark = base.Foreground(palette.Role(token.Role)).Render(token.Glyph) + base.Render(gap(spaceSM))
+	}
+	title := ""
+	if chat.Title != "" {
+		title = base.Foreground(muted).Render(gap(windowLabelGap) + sanitizeTerminalText(chat.Title))
+	}
 	inset := fill.Render(" ")
-	return fill.Width(width).Render(fitStyled(inset+m.renderAgentHeaderOn(chat, width-2, fill.GetBackground())+inset, width))
+	body := fitStyled(mark+nameStyle.Render("Minga")+title, width-2)
+	return fill.Width(width).Render(fitStyled(inset+body+inset, width))
 }
 
 func (m Model) renderAgentHeader(chat protocol.AgentChat, width int) string {

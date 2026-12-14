@@ -39,7 +39,8 @@ struct SubagentPeekViewTests {
 
     @Test("Draft viewport leaves room for a complete padded line with either native scrollbar style")
     @MainActor func draftViewportFitsLine() {
-        let font = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+        let font = SubagentPeekView.draftFont
+        #expect(font.pointSize == Typography.Step.emphasis.rawValue)
         let measuredLine = NSAttributedString(string: "Saved draft", attributes: [.font: font]).size().height
         let paddedLine = ceil(measuredLine) + Spacing.sm * 2
         let legacyScroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)

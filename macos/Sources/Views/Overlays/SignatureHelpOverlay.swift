@@ -59,7 +59,10 @@ public struct SignatureHelpOverlay: View {
                     if let parameter {
                         argumentLabel(parameter, index: content.activeParameter)
                     } else {
-                        Text(signature.label).lineLimit(1)
+                        Text(signature.label)
+                            .font(Typography.font(.emphasis, design: .monospaced))
+                            .foregroundStyle(theme.popupFg)
+                            .lineLimit(1)
                     }
                     if hasDetails {
                         detailsHint
@@ -89,18 +92,18 @@ public struct SignatureHelpOverlay: View {
     }
 
     private func card(_ content: SignatureHelpContent, signature: SignatureInfo, parameter: SignatureParameter?, compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
             if let parameter {
                 argumentLabel(parameter, index: content.activeParameter)
             }
             Text(signature.label)
-                .font(Typography.font(.body, design: .monospaced))
+                .font(Typography.font(.emphasis, design: .monospaced))
                 .foregroundStyle(theme.popupFg)
                 .lineLimit(compact ? 1 : nil)
             if content.signatures.count > 1 {
                 Text("\(content.activeSignature + 1)/\(content.signatures.count)")
-                    .font(Typography.font(.caption, design: .monospaced))
-                    .foregroundStyle(theme.popupFg)
+                    .font(Typography.font(.body, design: .monospaced))
+                    .foregroundStyle(theme.popupMutedFg)
             }
             if compact {
                 if !(parameter?.documentation ?? "").isEmpty || !signature.documentation.isEmpty {
@@ -122,15 +125,15 @@ public struct SignatureHelpOverlay: View {
     private func argumentLabel(_ parameter: SignatureParameter, index: Int) -> some View {
         let ordinal = "Argument \(index + 1)"
         return Text(parameter.label.isEmpty ? ordinal : "\(ordinal) · \(parameter.label)")
-            .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+            .font(Typography.font(.emphasis, weight: .semibold, design: .monospaced))
             .foregroundStyle(theme.accent)
             .lineLimit(1)
     }
 
     private var detailsHint: some View {
         Text("PgDn details")
-            .font(Typography.font(.caption))
-            .foregroundStyle(theme.popupFg)
+            .font(Typography.font(.body))
+            .foregroundStyle(theme.popupMutedFg)
     }
 
     private func documentation(_ text: String) -> some View {
