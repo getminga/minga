@@ -121,7 +121,7 @@ jobs:
               check(source == workflow, "Rolling candidate must build the exact main push")
               check(context["version"].endswith(f'-dev.{run["run_number"]}'), "Wrong rolling build number")
               context["channel"] = "homebrew"
-          if run["event"] == "workflow_run":
+          if run["event"] == "workflow_run" or (run["event"] == "workflow_dispatch" and (os.environ["COVERAGE_RUN"] or os.environ["COVERAGE_ATTEMPT"])):
               for key in ("COVERAGE_RUN", "COVERAGE_ATTEMPT"):
                   check(re.fullmatch(r"[1-9][0-9]*", os.environ[key]), "Expected qualifying CI run and attempt")
               coverage_id = int(os.environ["COVERAGE_RUN"])

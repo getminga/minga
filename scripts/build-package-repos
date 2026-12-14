@@ -100,127 +100,193 @@ cat > "$work/minga.conf" <<EOF
 Server = $base_url/arch/\$arch
 EOF
 
-# apt and dnf: Ubuntu 24.04, the same image family as the release runners.
-docker run --rm --platform linux/amd64 \
-  -v "$assets:/assets:ro" -v "$key:/key.asc:ro" -v "$work:/work" \
-  -e VERSION="$version" -e SOURCE_SHA="$source_sha" -e EXPECTED="$fingerprint" -e OWNER="$(id -u):$(id -g)" -e GTK="$gtk" \
-  "$ubuntu_image" bash -euo pipefail -c '
-    apt-get update -qq >/dev/null
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-      apt-utils createrepo-c rpm gnupg >/dev/null
-    export GNUPGHOME=$(mktemp -d)
-    gpg --batch --quiet --import /key.asc
-    fpr=$(gpg --list-secret-keys --with-colons | awk -F: "/^fpr/ { print \$10; exit }")
-    [ "$fpr" = "$EXPECTED" ] || { echo "signing key $fpr is not the published key $EXPECTED" >&2; exit 1; }
-    sign() { gpg --batch --yes --quiet --pinentry-mode loopback --passphrase "" --local-user "$fpr" "$@"; }
-    tree=/work/tree
-    gpg --armor --export "$fpr" > "$tree/minga.asc"
-    printf "{\"version\": \"%s\", \"source_sha\": \"%s\", \"fingerprint\": \"%s\"}\n" "$VERSION" "$SOURCE_SHA" "$fpr" > "$tree/repo.json"
+# apt and dnf on Ubuntu 24.04 run in parallel with pacman on Arch. Each container
+# writes and chowns only its own subdirectories under /work/tree.
+mkdir -p "$work/tree"/{apt,rpm,arch}
 
-    apt=$tree/apt
-    mkdir -p "$apt/pool/main"
-    cp /assets/minga-headless_${VERSION}_amd64.deb /assets/minga-headless_${VERSION}_arm64.deb "$apt/pool/main/"
-    if [ "$GTK" = true ]; then
-      for arch in amd64 arm64; do
-        package="/assets/minga_${VERSION}_${arch}.deb"
-        test "$(dpkg-deb -f "$package" Package)" = minga
-        test "$(dpkg-deb -f "$package" Version)" = "${VERSION/-dev./~dev.}"
-        test "$(dpkg-deb -f "$package" Architecture)" = "$arch"
-        cp "$package" "$apt/pool/main/"
-        dpkg-deb -x "$package" "/work/gtk-$arch"
-      done
-    fi
-    cp /work/minga.sources "$apt/"
-    cd "$apt"
-    for arch in amd64 arm64; do
-      mkdir -p "dists/stable/main/binary-$arch"
-      apt-ftparchive --arch "$arch" packages pool > "dists/stable/main/binary-$arch/Packages"
-      grep -q "^Architecture: $arch\$" "dists/stable/main/binary-$arch/Packages"
-      gzip -9 -n -k "dists/stable/main/binary-$arch/Packages"
-    done
-    apt-ftparchive \
-      -o APT::FTPArchive::Release::Origin=Minga -o APT::FTPArchive::Release::Label=Minga \
-      -o APT::FTPArchive::Release::Suite=stable -o APT::FTPArchive::Release::Codename=stable \
-      -o APT::FTPArchive::Release::Architectures="amd64 arm64" -o APT::FTPArchive::Release::Components=main \
-      -o APT::FTPArchive::Release::Description="Minga rolling builds" \
-      -o APT::FTPArchive::DoByHash=true \
-      release dists/stable > /tmp/Release
-    mv /tmp/Release dists/stable/Release
-    sign --clearsign -o dists/stable/InRelease dists/stable/Release
-    sign --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
+(
+  docker run --rm --platform linux/amd64 \
+    -v "$assets:/assets:ro" -v "$key:/key.asc:ro" -v "$work:/work" \
+    -e VERSION="$version" -e SOURCE_SHA="$source_sha" -e EXPECTED="$fingerprint" -e OWNER="$(id -u):$(id -g)" -e GTK="$gtk" \
+    "$ubuntu_image" bash -euo pipefail -c '
+      apt-get update -qq >/dev/null
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        apt-utils createrepo-c rpm gnupg >/dev/null
+      export GNUPGHOME=$(mktemp -d)
+      gpg --batch --quiet --import /key.asc
+      fpr=$(gpg --list-secret-keys --with-colons | awk -F: "/^fpr/ { print \$10; exit }")
+      [ "$fpr" = "$EXPECTED" ] || { echo "signing key $fpr is not the published key $EXPECTED" >&2; exit 1; }
+      gpgconf --kill gpg-agent || true
+      tree=/work/tree
+      gpg --armor --export "$fpr" > "$tree/minga.asc"
+      gpgconf --kill gpg-agent || true
+      printf "{\"version\": \"%s\", \"source_sha\": \"%s\", \"fingerprint\": \"%s\"}\n" "$VERSION" "$SOURCE_SHA" "$fpr" > "$tree/repo.json"
 
-    cp /work/minga.repo "$tree/rpm.repo.tmp"
-    mkdir -p "$tree/rpm"
-    mv "$tree/rpm.repo.tmp" "$tree/rpm/minga.repo"
-    for arch in x86_64 aarch64; do
-      dir=$tree/rpm/$arch
-      mkdir -p "$dir"
-      cp "/assets/minga-headless-$VERSION.$arch.rpm" "$dir/"
-      if [ "$GTK" = true ]; then
-        cp "/assets/minga-$VERSION.$arch.rpm" "$dir/"
-      fi
-      rpmsign --define "__gpg /usr/bin/gpg" --define "_gpg_name $fpr" --define "_gpg_path $GNUPGHOME" \
-        --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback" \
-        --addsign "$dir/"*.rpm >/dev/null
-      createrepo_c --quiet --unique-md-filenames "$dir"
-      sign --armor --detach-sign -o "$dir/repodata/repomd.xml.asc" "$dir/repodata/repomd.xml"
-    done
-    # Hand the files back to the caller; on a Linux host they would otherwise stay owned by root.
-    chown -R "$OWNER" /work
-  '
+      build_apt() {
+        local apt=$tree/apt
+        local apt_gpg
+        apt_gpg=$(mktemp -d)
+        chmod 700 "$apt_gpg"
+        cp -a "$GNUPGHOME/." "$apt_gpg/"
+        sign() { GNUPGHOME="$apt_gpg" gpg --batch --yes --quiet --pinentry-mode loopback --passphrase "" --local-user "$fpr" "$@"; }
+        mkdir -p "$apt/pool/main"
+        cp /assets/minga-headless_${VERSION}_amd64.deb /assets/minga-headless_${VERSION}_arm64.deb "$apt/pool/main/"
+        if [ "$GTK" = true ]; then
+          for arch in amd64 arm64; do
+            package="/assets/minga_${VERSION}_${arch}.deb"
+            test "$(dpkg-deb -f "$package" Package)" = minga
+            test "$(dpkg-deb -f "$package" Version)" = "${VERSION/-dev./~dev.}"
+            test "$(dpkg-deb -f "$package" Architecture)" = "$arch"
+            cp "$package" "$apt/pool/main/"
+          done
+        fi
+        cp /work/minga.sources "$apt/"
+        (
+          cd "$apt"
+          for arch in amd64 arm64; do
+            mkdir -p "dists/stable/main/binary-$arch"
+            apt-ftparchive --arch "$arch" packages pool > "dists/stable/main/binary-$arch/Packages"
+            grep -q "^Architecture: $arch\$" "dists/stable/main/binary-$arch/Packages"
+            gzip -9 -n -k "dists/stable/main/binary-$arch/Packages"
+          done
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin=Minga -o APT::FTPArchive::Release::Label=Minga \
+            -o APT::FTPArchive::Release::Suite=stable -o APT::FTPArchive::Release::Codename=stable \
+            -o APT::FTPArchive::Release::Architectures="amd64 arm64" -o APT::FTPArchive::Release::Components=main \
+            -o APT::FTPArchive::Release::Description="Minga rolling builds" \
+            -o APT::FTPArchive::DoByHash=true \
+            release dists/stable > /tmp/Release
+          mv /tmp/Release dists/stable/Release
+          sign --clearsign -o dists/stable/InRelease dists/stable/Release
+          sign --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
+        )
+      }
+
+      build_rpm_arch() {
+        local arch=$1
+        local dir=$tree/rpm/$arch
+        local arch_gpg
+        arch_gpg=$(mktemp -d)
+        chmod 700 "$arch_gpg"
+        cp -a "$GNUPGHOME/." "$arch_gpg/"
+        mkdir -p "$dir"
+        cp "/assets/minga-headless-$VERSION.$arch.rpm" "$dir/"
+        if [ "$GTK" = true ]; then
+          cp "/assets/minga-$VERSION.$arch.rpm" "$dir/"
+        fi
+        rpmsign --define "__gpg /usr/bin/gpg" --define "_gpg_name $fpr" --define "_gpg_path $arch_gpg" \
+          --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback" \
+          --addsign "$dir/"*.rpm >/dev/null
+        createrepo_c --quiet --unique-md-filenames "$dir"
+        GNUPGHOME="$arch_gpg" gpg --batch --yes --quiet --pinentry-mode loopback --passphrase "" \
+          --local-user "$fpr" --armor --detach-sign -o "$dir/repodata/repomd.xml.asc" "$dir/repodata/repomd.xml"
+      }
+
+      cp /work/minga.repo "$tree/rpm.repo.tmp"
+      mv "$tree/rpm.repo.tmp" "$tree/rpm/minga.repo"
+
+      build_apt &
+      pid_apt=$!
+      build_rpm_arch x86_64 &
+      pid_rpm_x86=$!
+      build_rpm_arch aarch64 &
+      pid_rpm_arm=$!
+      status=0
+      wait "$pid_apt" || status=$?
+      wait "$pid_rpm_x86" || status=$?
+      wait "$pid_rpm_arm" || status=$?
+      test "$status" -eq 0
+
+      # Hand the files back to the caller; on a Linux host they would otherwise stay owned by root.
+      chown -R "$OWNER" "$tree/minga.asc" "$tree/repo.json" "$tree/apt" "$tree/rpm"
+    '
+) > "$work/ubuntu.log" 2>&1 &
+pid_ubuntu=$!
 
 # pacman: Arch itself builds, signs and indexes the packages.
-docker run --rm --platform linux/amd64 \
-  -v "$assets:/assets:ro" -v "$key:/key.asc:ro" -v "$work:/work" \
-  -e VERSION="$version" -e EXPECTED="$fingerprint" -e OWNER="$(id -u):$(id -g)" -e GTK="$gtk" \
-  "$arch_image" bash -euo pipefail -c '
-    export GNUPGHOME=$(mktemp -d)
-    gpg --batch --quiet --import /key.asc
-    fpr=$(gpg --list-secret-keys --with-colons | awk -F: "/^fpr/ { print \$10; exit }")
-    [ "$fpr" = "$EXPECTED" ] || { echo "signing key $fpr is not the published key $EXPECTED" >&2; exit 1; }
-    useradd -m builder
-    mkdir -p /work/tree/arch
-    cp /work/minga.conf /work/tree/arch/
-    for arch in x86_64 aarch64; do
-      build=/home/builder/$arch
-      install -d -o builder "$build"
-      cp /work/PKGBUILD "/work/LICENSE-$VERSION" \
-        "/assets/minga_${VERSION}_linux_$arch.tar.gz" "$build/"
-      chown -R builder "$build"
-      # The payload is prebuilt, so building for another CPU only changes the package label.
-      sed "s/^CARCH=.*/CARCH=\"$arch\"/" /etc/makepkg.conf > "$build/makepkg.conf"
-      (cd "$build" && runuser -u builder -- makepkg --config "$build/makepkg.conf" --nodeps --noconfirm >/dev/null)
-      out=/work/tree/arch/$arch
-      mkdir -p "$out"
-      cp "$build"/minga-headless-*-"$arch".pkg.tar.zst "$out/"
-      if [ "$GTK" = true ]; then
-        deb_arch=amd64
-        if [ "$arch" = aarch64 ]; then deb_arch=arm64; fi
-        gtk_build=/home/builder/gtk-$arch
-        install -d -o builder "$gtk_build"
-        cp /work/PKGBUILD.gtk "$gtk_build/PKGBUILD"
-        cp -a "/work/gtk-$deb_arch" "$gtk_build/debian"
-        chown -R builder "$gtk_build"
-        read -r _ core_version < <(pacman -Qp "$out"/minga-headless-*-"$arch".pkg.tar.zst)
-        (cd "$gtk_build" && runuser -u builder -- env VERSION="$VERSION" CORE_PACKAGE_VERSION="$core_version" \
-          makepkg --config "$build/makepkg.conf" --nodeps --noconfirm >/dev/null)
-        renderer="usr/lib/minga/lib/minga-$VERSION/priv/minga-renderer-gtk"
-        bsdtar -xOf "$gtk_build"/minga-*-"$arch".pkg.tar.zst "$renderer" | cmp - "$gtk_build/debian/$renderer"
-        cp "$gtk_build"/minga-*-"$arch".pkg.tar.zst "$out/"
-      fi
-      for package in "$out"/*.pkg.tar.zst; do
-        gpg --batch --quiet --pinentry-mode loopback --passphrase "" --local-user "$fpr" --detach-sign --no-armor "$package"
-      done
-      (cd "$out" && repo-add --quiet --sign --key "$fpr" minga.db.tar.gz ./*.pkg.tar.zst)
-      # Static hosting serves files, not symlinks; replace them with copies.
-      for link in minga.db minga.db.sig minga.files minga.files.sig; do
-        target=$(readlink "$out/$link")
-        rm "$out/$link"
-        cp "$out/$target" "$out/$link"
-      done
-    done
-    chown -R "$OWNER" /work
-  '
+(
+  docker run --rm --platform linux/amd64 \
+    -v "$assets:/assets:ro" -v "$key:/key.asc:ro" -v "$work:/work" \
+    -e VERSION="$version" -e EXPECTED="$fingerprint" -e OWNER="$(id -u):$(id -g)" -e GTK="$gtk" \
+    "$arch_image" bash -euo pipefail -c '
+      export GNUPGHOME=$(mktemp -d)
+      gpg --batch --quiet --import /key.asc
+      fpr=$(gpg --list-secret-keys --with-colons | awk -F: "/^fpr/ { print \$10; exit }")
+      [ "$fpr" = "$EXPECTED" ] || { echo "signing key $fpr is not the published key $EXPECTED" >&2; exit 1; }
+      gpgconf --kill gpg-agent || true
+      useradd -m builder
+      mkdir -p /work/tree/arch
+      cp /work/minga.conf /work/tree/arch/
+
+      build_arch_repo() {
+        local arch=$1
+        local arch_gpg
+        arch_gpg=$(mktemp -d)
+        chmod 700 "$arch_gpg"
+        cp -a "$GNUPGHOME/." "$arch_gpg/"
+        local build=/home/builder/$arch
+        install -d -o builder "$build"
+        cp /work/PKGBUILD "/work/LICENSE-$VERSION" \
+          "/assets/minga_${VERSION}_linux_$arch.tar.gz" "$build/"
+        chown -R builder "$build"
+        # The payload is prebuilt, so building for another CPU only changes the package label.
+        sed "s/^CARCH=.*/CARCH=\"$arch\"/" /etc/makepkg.conf > "$build/makepkg.conf"
+        (cd "$build" && runuser -u builder -- makepkg --config "$build/makepkg.conf" --nodeps --noconfirm >/dev/null)
+        local out=/work/tree/arch/$arch
+        mkdir -p "$out"
+        cp "$build"/minga-headless-*-"$arch".pkg.tar.zst "$out/"
+        if [ "$GTK" = true ]; then
+          local deb_arch=amd64
+          if [ "$arch" = aarch64 ]; then deb_arch=arm64; fi
+          local deb="/assets/minga_${VERSION}_${deb_arch}.deb"
+          local data_member
+          data_member=$(bsdtar -tf "$deb" | grep -E "^data\.tar\." | head -n 1)
+          [ -n "$data_member" ] || { echo "missing data.tar in $deb" >&2; exit 1; }
+          local gtk_build=/home/builder/gtk-$arch
+          install -d -o builder "$gtk_build/debian"
+          cp /work/PKGBUILD.gtk "$gtk_build/PKGBUILD"
+          bsdtar -xOf "$deb" "$data_member" | bsdtar -xf - -C "$gtk_build/debian"
+          chown -R builder "$gtk_build"
+          local _ core_version
+          read -r _ core_version < <(pacman -Qp "$out"/minga-headless-*-"$arch".pkg.tar.zst)
+          (cd "$gtk_build" && runuser -u builder -- env VERSION="$VERSION" CORE_PACKAGE_VERSION="$core_version" \
+            makepkg --config "$build/makepkg.conf" --nodeps --noconfirm >/dev/null)
+          local renderer="usr/lib/minga/lib/minga-$VERSION/priv/minga-renderer-gtk"
+          bsdtar -xOf "$gtk_build"/minga-*-"$arch".pkg.tar.zst "$renderer" | cmp - "$gtk_build/debian/$renderer"
+          cp "$gtk_build"/minga-*-"$arch".pkg.tar.zst "$out/"
+        fi
+        for package in "$out"/*.pkg.tar.zst; do
+          GNUPGHOME="$arch_gpg" gpg --batch --quiet --pinentry-mode loopback --passphrase "" --local-user "$fpr" --detach-sign --no-armor "$package"
+        done
+        (cd "$out" && GNUPGHOME="$arch_gpg" repo-add --quiet --sign --key "$fpr" minga.db.tar.gz ./*.pkg.tar.zst)
+        # Static hosting serves files, not symlinks; replace them with copies.
+        for link in minga.db minga.db.sig minga.files minga.files.sig; do
+          local target
+          target=$(readlink "$out/$link")
+          rm "$out/$link"
+          cp "$out/$target" "$out/$link"
+        done
+      }
+
+      build_arch_repo x86_64 &
+      pid_arch_x86=$!
+      build_arch_repo aarch64 &
+      pid_arch_arm=$!
+      status=0
+      wait "$pid_arch_x86" || status=$?
+      wait "$pid_arch_arm" || status=$?
+      test "$status" -eq 0
+      chown -R "$OWNER" /work/tree/arch
+    '
+) > "$work/arch.log" 2>&1 &
+pid_arch=$!
+
+status=0
+wait "$pid_ubuntu" || status=$?
+wait "$pid_arch" || status=$?
+cat "$work/ubuntu.log"
+cat "$work/arch.log"
+test "$status" -eq 0
 
 mv "$work/tree" "$output"
 find "$output" -type f | sort | sed "s#^$output/##"
