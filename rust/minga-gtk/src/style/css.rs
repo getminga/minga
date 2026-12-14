@@ -1739,18 +1739,48 @@ button.minga-subagent-send-btn:disabled label {{ color: inherit; }}
 }
 
 fn task_review() -> String {
-    let pitch = metrics::ROW_PITCH;
-    let (hairline, xs, sm, md, lg, section) = (
+    let ph = (
+        metrics::pane_header::HEIGHT_PX,
+        metrics::pane_header::HAIRLINE_HEIGHT_PX,
+        metrics::pane_header::FOCUS_UNDERLINE_HEIGHT_PX,
+        metrics::pane_header::FOCUSED_SURFACE_BAR_TINT_OPACITY,
+        metrics::pane_header::UNFOCUSED_REVIEW_OPACITY,
+        metrics::pane_header::UNFOCUSED_HAIRLINE_OPACITY,
+    );
+    let tr = (
+        metrics::task_review::ROW_PITCH_PX,
+        metrics::task_review::HEADER_PADDING_H_PX,
+        metrics::task_review::CARD_OUTER_MARGIN_H_PX,
+        metrics::task_review::CARD_OUTER_MARGIN_TOP_PX,
+        metrics::task_review::CARD_PADDING_H_PX,
+        metrics::task_review::CARD_PADDING_V_PX,
+        metrics::task_review::CARD_RADIUS_PX,
+        metrics::task_review::PILL_HEIGHT_PX,
+        metrics::task_review::PILL_PADDING_H_PX,
+        metrics::task_review::PILL_GAP_PX,
+        metrics::task_review::OVERFLOW_BUTTON_SIZE_PX,
+        metrics::task_review::KEYCAP_MIN_WIDTH_PX,
+        metrics::task_review::KEYCAP_HEIGHT_PX,
+        metrics::task_review::KEYCAP_PADDING_H_PX,
+        metrics::task_review::KEYCAP_RADIUS_PX,
+        metrics::task_review::HUNK_LEADING_PX,
+        metrics::task_review::DIFF_CONTAINER_RADIUS_PX,
+        metrics::task_review::DIFF_LINE_HEIGHT_PX,
+        metrics::task_review::PILL_BAR_MARGIN_BOTTOM_PX,
+    );
+    let (pixel, hairline, xs, sm, md, lg) = (
+        spacing::PIXEL,
         spacing::HAIRLINE,
         spacing::XS,
         spacing::SM,
         spacing::MD,
         spacing::LG,
-        spacing::SECTION,
     );
-    let row_pad_lead = lg - xs;
-    let row_pad_indent = section - xs;
     let radius_sm = radius::SM;
+    let row_pad_lead = tr.1 - md;
+    let row_pad_change = tr.15 - md;
+    let caption = TypeStep::Caption.px();
+    let small = TypeStep::Small.px();
     let completion = TypeStep::Completion.px();
     format!(
         "
@@ -1759,57 +1789,64 @@ fn task_review() -> String {
   color: @minga_text;
 }}
 .minga-task-review.minga-review-split-right {{
-  border-right: 1px solid alpha(@minga_border, 0.55);
+  border-right: {pixel}px solid alpha(@minga_border, 0.55);
 }}
 .minga-task-review.minga-review-split-left {{
-  border-left: 1px solid alpha(@minga_border, 0.55);
+  border-left: {pixel}px solid alpha(@minga_border, 0.55);
 }}
 .minga-task-review:backdrop {{
   background-color: @minga_surface;
   color: @minga_text_muted;
 }}
-.minga-review-focus-bar {{
-  min-height: 2px;
+.minga-review-header {{
   background-color: transparent;
 }}
-.minga-review-focused .minga-review-focus-bar {{
-  background-color: @minga_focus;
+.minga-review-header-rail {{
+  min-height: {rail_h}px;
+  background-color: @minga_surface_bar;
 }}
-.minga-review-focused:backdrop .minga-review-focus-bar {{
-  background-color: alpha(@minga_border, 0.45);
+.minga-review-focused .minga-review-header-rail {{
+  background-color: mix(@minga_surface, @minga_surface_bar, {focused_tint});
 }}
-.minga-review-header {{
-  background-color: @minga_surface_raised;
-}}
-.minga-review-header:backdrop {{
+.minga-task-review:backdrop .minga-review-header-rail {{
   background-color: @minga_surface;
 }}
-.minga-review-body {{
-  padding: {sm}px 0;
+.minga-review-header-rail-content {{
+  min-height: {rail_h}px;
+  padding: 0 {rail_pad_h}px;
 }}
-.minga-review-body.minga-review-body-empty {{
-  padding: {lg}px {lg}px;
+.minga-review-rail-underline {{
+  min-height: {hairline_h}px;
+  background-color: alpha(@minga_border, {hairline_op});
 }}
-.minga-review-header-title-row,
-.minga-review-header-actions-row,
-.minga-review-inline-header {{
-  min-height: {pitch}px;
-  padding: 0 {lg}px;
+.minga-review-focused .minga-review-rail-underline {{
+  min-height: {focus_h}px;
+  background-color: @minga_minga;
 }}
-button.minga-review-action-btn {{
-  min-height: {pitch}px;
-  padding: 0 {hairline}px;
-  border-radius: {radius_sm}px;
-  background-color: transparent;
-  background-image: none;
-  box-shadow: none;
+.minga-review-focused:backdrop .minga-review-rail-underline {{
+  background-color: alpha(@minga_border, 0.45);
 }}
-button.minga-review-action-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
-button.minga-review-action-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
-button.minga-review-action-btn:disabled {{ background-color: transparent; opacity: 0.42; }}
+.minga-review-header-icon {{
+  color: @minga_text_muted;
+}}
+.minga-review-focused .minga-review-header-icon {{
+  color: @minga_minga;
+}}
+.minga-review-focused:backdrop .minga-review-header-icon {{
+  color: alpha(@minga_minga, 0.72);
+}}
+.minga-review-header-title {{
+  color: alpha(@minga_text, {unfocused_title_op});
+}}
+.minga-review-focused .minga-review-header-title {{
+  color: @minga_text;
+}}
+.minga-task-review:backdrop .minga-review-header-title {{
+  color: @minga_text_muted;
+}}
 menubutton.minga-review-overflow > button {{
-  min-width: {pitch}px;
-  min-height: {pitch}px;
+  min-width: {overflow_sz}px;
+  min-height: {overflow_sz}px;
   padding: 0;
   border-radius: {radius_sm}px;
   background-color: transparent;
@@ -1817,26 +1854,173 @@ menubutton.minga-review-overflow > button {{
   box-shadow: none;
   color: @minga_text_muted;
 }}
-menubutton.minga-review-overflow > button:hover {{ background-color: alpha(@minga_text, 0.08); color: @minga_text; }}
-.minga-review-overflow-menu {{ min-width: 180px; }}
+menubutton.minga-review-overflow > button:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+.minga-review-overflow-menu {{ min-width: 196px; }}
 button.minga-review-overflow-item {{
-  min-height: {pitch}px;
+  min-height: {row_pitch}px;
   padding: 0 {md}px;
   border-radius: {radius_sm}px;
   background-color: transparent;
+  background-image: none;
+  box-shadow: none;
   color: @minga_text;
 }}
 button.minga-review-overflow-item:hover {{ background-color: alpha(@minga_focus, 0.16); }}
 button.minga-review-overflow-item:disabled {{ opacity: 0.42; }}
+button.minga-review-overflow-item.minga-review-overflow-destructive {{
+  color: @minga_failure;
+}}
+separator.minga-review-overflow-sep {{
+  min-height: {pixel}px;
+  background-color: alpha(@minga_border, 0.35);
+  margin: {xs}px 0;
+}}
+button.minga-review-close-pill {{
+  min-width: 0;
+  min-height: {overflow_sz}px;
+  padding: 0 {pill_pad_h}px;
+  border-radius: {pill_r}px;
+  background-color: alpha(@minga_surface, 0.85);
+  background-image: none;
+  box-shadow: none;
+  border: {pixel}px solid alpha(@minga_border, 0.45);
+  color: @minga_text_muted;
+}}
+button.minga-review-close-pill:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+button.minga-review-close-pill:active {{
+  background-color: alpha(@minga_text, 0.14);
+}}
+.minga-review-keycap {{
+  min-width: {keycap_w}px;
+  min-height: {keycap_h}px;
+  padding: 0 {keycap_pad_h}px;
+  border-radius: {keycap_r}px;
+  background-color: @minga_surface_bar;
+  border: {pixel}px solid alpha(@minga_border, 0.45);
+  color: @minga_text_muted;
+  font-size: {caption}px;
+  font-weight: 600;
+}}
+.minga-task-review:backdrop .minga-review-keycap {{
+  color: alpha(@minga_text_muted, 0.72);
+}}
+.minga-review-summary-card {{
+  margin: {card_top}px {card_outer_h}px 0 {card_outer_h}px;
+  padding: {card_pad_v}px {card_pad_h}px;
+  border-radius: {card_r}px;
+  background-color: alpha(@minga_surface_bar, 0.85);
+  border: {pixel}px solid alpha(@minga_border, 0.40);
+}}
+.minga-task-review:backdrop .minga-review-summary-card {{
+  background-color: alpha(@minga_surface_bar, 0.65);
+  border-color: alpha(@minga_border, 0.28);
+}}
+.minga-review-pill-bar {{
+  margin: {pill_gap}px {card_outer_h}px {pill_bottom}px {card_outer_h}px;
+}}
+button.minga-review-decision-pill {{
+  min-width: 0;
+  min-height: {pill_h}px;
+  padding: 0 {pill_pad_h}px;
+  border-radius: {pill_r}px;
+  background-color: @minga_surface;
+  background-image: none;
+  box-shadow: none;
+  border: {pixel}px solid alpha(@minga_border, 0.45);
+  color: @minga_text;
+}}
+button.minga-review-decision-pill:hover {{
+  background-color: alpha(@minga_text, 0.08);
+}}
+button.minga-review-decision-pill:active {{
+  background-color: alpha(@minga_text, 0.14);
+}}
+button.minga-review-decision-pill.minga-review-pill-keep {{
+  background-color: alpha(@minga_done, 0.14);
+  border-color: alpha(@minga_done, 0.35);
+  color: @minga_done;
+}}
+button.minga-review-decision-pill.minga-review-pill-keep:hover {{
+  background-color: alpha(@minga_done, 0.22);
+}}
+button.minga-review-decision-pill.minga-review-pill-diff-active {{
+  background-color: alpha(@minga_minga, 0.16);
+  border-color: alpha(@minga_minga, 0.45);
+  color: @minga_minga;
+}}
+button.minga-review-decision-pill.minga-review-pill-diff-active:hover {{
+  background-color: alpha(@minga_minga, 0.24);
+}}
+button.minga-review-decision-pill:disabled {{
+  opacity: 0.55;
+}}
+button.minga-review-decision-pill:disabled label {{
+  color: inherit;
+}}
+.minga-review-pinned-divider {{
+  min-height: {hairline_h}px;
+  background-color: alpha(@minga_border, {hairline_op});
+}}
+.minga-review-body {{
+  padding: {xs}px 0;
+}}
+.minga-review-body.minga-review-body-empty {{
+  padding: {lg}px 0;
+}}
+.minga-review-space-divider {{
+  min-height: {hairline_h}px;
+  margin: {sm}px {rail_pad_h}px;
+  background-color: alpha(@minga_border, {hairline_op});
+}}
+.minga-review-hint {{
+  margin: {card_top}px {rail_pad_h}px 0 {rail_pad_h}px;
+  color: @minga_text_muted;
+  font-size: {small}px;
+}}
+.minga-review-diff-box {{
+  margin: {hairline}px {card_outer_h}px;
+  border-radius: {pill_r}px;
+  background-color: @minga_surface_bar;
+  border: {pixel}px solid alpha(@minga_border, {hairline_op});
+}}
+.minga-review-diff-inner {{
+  padding: {hairline}px 0 {sm}px 0;
+}}
+.minga-review-diff-line {{
+  min-height: {diff_line_h}px;
+  padding: 0 {md}px;
+  color: @minga_text;
+}}
+.minga-review-diff-added {{
+  background-color: alpha(@minga_done, 0.11);
+}}
+.minga-review-diff-removed {{
+  background-color: alpha(@minga_failure, 0.11);
+}}
+.minga-review-diff-hunk {{
+  background-color: alpha(@minga_minga, 0.06);
+}}
+.minga-task-review:backdrop .minga-review-diff-added {{
+  background-color: alpha(@minga_done, 0.05);
+}}
+.minga-task-review:backdrop .minga-review-diff-removed {{
+  background-color: alpha(@minga_failure, 0.05);
+}}
 .minga-review-row {{
-  min-height: {pitch}px;
-  margin-left: {xs}px;
-  margin-right: {xs}px;
+  min-height: {row_pitch}px;
+  margin-left: {md}px;
+  margin-right: {md}px;
   padding-left: {row_pad_lead}px;
   padding-right: {row_pad_lead}px;
 }}
-.minga-review-row.minga-review-row-indented {{
-  padding-left: {row_pad_indent}px;
+.minga-review-row.minga-review-row-change {{
+  padding-left: {row_pad_change}px;
 }}
 .minga-review-row-selected {{
   background-color: @minga_minga_shade;
@@ -1848,20 +2032,9 @@ button.minga-review-overflow-item:disabled {{ opacity: 0.42; }}
 .minga-task-review:backdrop .minga-review-row-selected {{
   background-color: alpha(@minga_minga_shade, 0.35);
 }}
-.minga-review-diff-added {{
-  background-color: alpha(@minga_done, 0.10);
-}}
-.minga-review-diff-removed {{
-  background-color: alpha(@minga_failure, 0.10);
-}}
-.minga-task-review:backdrop .minga-review-diff-added {{
-  background-color: alpha(@minga_done, 0.05);
-}}
-.minga-task-review:backdrop .minga-review-diff-removed {{
-  background-color: alpha(@minga_failure, 0.05);
-}}
 button.minga-review-row-btn {{
-  min-height: {pitch}px;
+  min-height: {row_pitch}px;
+  min-width: 0;
   padding: 0;
   border-radius: {radius_sm}px;
   background-color: transparent;
@@ -1882,6 +2055,15 @@ button.minga-review-row-btn:disabled {{ background-color: transparent; opacity: 
 .minga-review-title {{ font-weight: 600; color: @minga_text; }}
 .minga-task-review:backdrop .minga-review-title {{ color: @minga_text_muted; }}
 .minga-review-section {{ font-weight: 600; color: @minga_text_muted; }}
+.minga-review-file-badge {{
+  font-size: {caption}px;
+  font-weight: 600;
+  padding: {pixel}px {xs}px;
+  border-radius: {radius_sm}px;
+  color: @minga_done;
+  background-color: alpha(@minga_done, 0.14);
+}}
+.minga-review-pending-dot {{ color: @minga_minga; }}
 .minga-review-key, .minga-review-marker {{ font-weight: 600; color: @minga_minga; }}
 .minga-review-keep-key {{ font-weight: 600; color: @minga_done; }}
 .minga-review-reject-key {{ font-weight: 600; color: @minga_failure; }}
@@ -1889,12 +2071,37 @@ button.minga-review-row-btn:disabled {{ background-color: transparent; opacity: 
 .minga-review-current-badge {{ color: @minga_minga; }}
 .minga-task-review:backdrop .minga-review-key,
 .minga-task-review:backdrop .minga-review-marker,
+.minga-task-review:backdrop .minga-review-pending-dot,
 .minga-task-review:backdrop .minga-review-current-badge {{ color: alpha(@minga_minga, 0.72); }}
 .minga-task-review:backdrop .minga-review-keep-key {{ color: alpha(@minga_done, 0.72); }}
 .minga-task-review:backdrop .minga-review-reject-key {{ color: alpha(@minga_failure, 0.72); }}
 .minga-task-review:backdrop .minga-review-blocked {{ color: alpha(@minga_needs_you, 0.72); }}
 .minga-review-instant {{ transition: none; }}
-"
+",
+        rail_h = ph.0,
+        hairline_h = ph.1,
+        focus_h = ph.2,
+        focused_tint = ph.3,
+        unfocused_title_op = ph.4,
+        hairline_op = ph.5,
+        row_pitch = tr.0,
+        rail_pad_h = tr.1,
+        card_outer_h = tr.2,
+        card_top = tr.3,
+        card_pad_h = tr.4,
+        card_pad_v = tr.5,
+        card_r = tr.6,
+        pill_h = tr.7,
+        pill_pad_h = tr.8,
+        pill_gap = tr.9,
+        overflow_sz = tr.10,
+        keycap_w = tr.11,
+        keycap_h = tr.12,
+        keycap_pad_h = tr.13,
+        keycap_r = tr.14,
+        pill_r = tr.16,
+        diff_line_h = tr.17,
+        pill_bottom = tr.18,
     )
 }
 
@@ -2363,6 +2570,30 @@ mod tests {
             ".minga-tasks-row-wrap.minga-tasks-row-unfocused {",
             ".minga-tasks-edge-needs_you {",
             ".minga-tasks-prompt {",
+        ] {
+            assert!(rules.contains(selector), "missing CSS rule `{selector}`");
+        }
+    }
+
+    #[test]
+    fn task_review_direction_a_rules_cover_rail_card_pills_and_diff_box() {
+        let rules = rules();
+        for selector in [
+            ".minga-review-header-rail {",
+            ".minga-review-focused .minga-review-header-rail {",
+            ".minga-review-rail-underline {",
+            "button.minga-review-close-pill {",
+            ".minga-review-keycap {",
+            ".minga-review-summary-card {",
+            ".minga-review-pill-bar {",
+            "button.minga-review-decision-pill {",
+            "button.minga-review-decision-pill.minga-review-pill-keep {",
+            "button.minga-review-decision-pill.minga-review-pill-diff-active {",
+            ".minga-review-pinned-divider {",
+            ".minga-review-diff-box {",
+            ".minga-review-diff-line {",
+            ".minga-review-diff-hunk {",
+            ".minga-review-file-badge {",
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }

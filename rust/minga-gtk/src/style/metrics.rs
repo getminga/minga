@@ -95,6 +95,82 @@ pub mod list_drawer {
     pub const FILL_SELECTED: f64 = 0.45;
 }
 
+/// Shared measurements for the 32 px split pane header rail (`PaneHeaderMetrics` in `ChromeTokens.swift`).
+pub mod pane_header {
+    use super::{TypeStep, spacing};
+
+    /// `PaneHeaderMetrics.height`: 32 px flat Xcode-style Jump Bar height.
+    pub const HEIGHT_PX: u32 = spacing::SECTION;
+    /// `PaneHeaderMetrics.railPaddingH`: 16 px horizontal rail inset.
+    pub const RAIL_PADDING_H_PX: u32 = spacing::XL;
+    /// `PaneHeaderMetrics.iconSize`: 14 px header icon size.
+    pub const ICON_SIZE_PX: u32 = TypeStep::Title.px();
+    /// `PaneHeaderMetrics.iconToTitleGap`: 8 px gap between icon and title.
+    pub const ICON_TO_TITLE_GAP_PX: u32 = spacing::MD;
+    /// `PaneHeaderMetrics.modifiedDotSize`: 5 px dot diameter.
+    pub const MODIFIED_DOT_SIZE_PX: u32 = 5;
+    /// `PaneHeaderMetrics.hairlineHeight`: 1 px hairline divider height.
+    pub const HAIRLINE_HEIGHT_PX: u32 = spacing::PIXEL;
+    /// `PaneHeaderMetrics.focusUnderlineHeight`: 2 px bottom focus underline height.
+    pub const FOCUS_UNDERLINE_HEIGHT_PX: u32 = spacing::HAIRLINE;
+    /// `PaneHeaderMetrics.focusedSurfaceBarTintOpacity`: 60% surface bar tint over surface when focused.
+    pub const FOCUSED_SURFACE_BAR_TINT_OPACITY: f64 = 0.60;
+    /// `PaneHeaderMetrics.unfocusedReviewOpacity`: 75% title text opacity when unfocused.
+    pub const UNFOCUSED_REVIEW_OPACITY: f64 = 0.75;
+    /// `PaneHeaderMetrics.unfocusedHairlineOpacity`: 35% border opacity for bottom hairlines.
+    pub const UNFOCUSED_HAIRLINE_OPACITY: f64 = 0.35;
+}
+
+/// Direction A Review sidebar measurements (`TaskReviewMetrics` in `ChromeTokens.swift` and `TaskReviewFit.rowPitch` in `TaskReviewPaneState.swift`).
+pub mod task_review {
+    use super::{pane_header, radius, spacing};
+
+    /// `TaskReviewFit.rowPitch`: 28 px native list row pitch.
+    pub const ROW_PITCH_PX: u32 = 28;
+    /// `TaskReviewMetrics.headerPaddingH`: 16 px horizontal inset for the 32 px Review header rail.
+    pub const HEADER_PADDING_H_PX: u32 = pane_header::RAIL_PADDING_H_PX;
+    /// `TaskReviewMetrics.cardOuterMarginH`: 12 px horizontal outer inset around the Task Summary card and Decision Pill Bar.
+    pub const CARD_OUTER_MARGIN_H_PX: u32 = spacing::LG;
+    /// `TaskReviewMetrics.cardOuterMarginTop`: 10 px top inset above the Task Summary card.
+    pub const CARD_OUTER_MARGIN_TOP_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `TaskReviewMetrics.cardPaddingH`: 12 px inner horizontal padding inside the Task Summary card.
+    pub const CARD_PADDING_H_PX: u32 = spacing::LG;
+    /// `TaskReviewMetrics.cardPaddingV`: 10 px inner vertical padding inside the Task Summary card.
+    pub const CARD_PADDING_V_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `TaskReviewMetrics.cardRadius`: 8 px corner radius of the recessed Task Summary card.
+    pub const CARD_RADIUS_PX: u32 = radius::LG;
+    /// `TaskReviewMetrics.progressBarHeight`: 3 px slim segmented progress bar height.
+    pub const PROGRESS_BAR_HEIGHT_PX: u32 = 3;
+    /// `TaskReviewMetrics.pillHeight`: 25 px height of clickable decision pills in the pinned action bar.
+    pub const PILL_HEIGHT_PX: u32 = 25;
+    /// `TaskReviewMetrics.pillPaddingH`: 8 px horizontal inner padding of decision pills.
+    pub const PILL_PADDING_H_PX: u32 = spacing::MD;
+    /// `TaskReviewMetrics.pillGap`: 6 px gap between decision pills.
+    pub const PILL_GAP_PX: u32 = spacing::SM;
+    /// `TaskReviewMetrics.overflowButtonSize`: 22 px hit size for the overflow menu button and Close pill in the header rail.
+    pub const OVERFLOW_BUTTON_SIZE_PX: u32 = 22;
+    /// `TaskReviewMetrics.keycapMinWidth`: 17 px minimum width of a recessed monospaced shortcut keycap.
+    pub const KEYCAP_MIN_WIDTH_PX: u32 = 17;
+    /// `TaskReviewMetrics.keycapHeight`: 16 px height of a recessed monospaced shortcut keycap.
+    pub const KEYCAP_HEIGHT_PX: u32 = 16;
+    /// `TaskReviewMetrics.keycapPaddingH`: 4 px horizontal padding inside a recessed keycap.
+    pub const KEYCAP_PADDING_H_PX: u32 = spacing::XS;
+    /// `TaskReviewMetrics.keycapRadius`: 4 px corner radius of a recessed keycap.
+    pub const KEYCAP_RADIUS_PX: u32 = radius::SM;
+    /// `TaskReviewMetrics.pendingDotSize`: 5 px pending dot diameter on unreviewed hunk rows.
+    pub const PENDING_DOT_SIZE_PX: u32 = pane_header::MODIFIED_DOT_SIZE_PX;
+    /// `TaskReviewMetrics.hunkLeading`: 32 px leading indent for hunk rows beneath a file row.
+    pub const HUNK_LEADING_PX: u32 = spacing::SECTION;
+    /// `TaskReviewMetrics.diffContainerRadius`: 6 px corner radius of the recessed inline diff container and pills.
+    pub const DIFF_CONTAINER_RADIUS_PX: u32 = radius::MD;
+    /// `TaskReviewMetrics.diffLineHeight`: 20 px height of one diff line inside the grouped horizontal scroll box.
+    pub const DIFF_LINE_HEIGHT_PX: u32 = 20;
+    /// `TaskReviewMetrics.pillBarMarginBottom`: 10 px outer margin below the Decision Pill Bar before the pinned bottom hairline.
+    pub const PILL_BAR_MARGIN_BOTTOM_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `TaskReviewMetrics.estimatedPinnedHeight`: 172 px conservative pinned-top height fallback before the first geometry measurement pass.
+    pub const ESTIMATED_PINNED_HEIGHT_PX: u32 = 172;
+}
+
 /// A named chrome text size, from `Typography.Step`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeStep {
@@ -300,5 +376,90 @@ mod tests {
         ] {
             assert!(metrics.contains(&line), "ListDrawerMetrics has no `{line}`");
         }
+    }
+
+    #[test]
+    fn values_match_task_review_tokens_swift() {
+        let swift = include_str!("../../../../macos/Sources/Views/Shared/ChromeTokens.swift");
+        let pane_state =
+            include_str!("../../../../macos/Sources/Views/EditorChrome/TaskReviewPaneState.swift");
+
+        let pane_header_block = block(swift, "public enum PaneHeaderMetrics", "");
+        for line in [
+            "static let height: CGFloat = Spacing.section\n".to_string(),
+            "static let railPaddingH: CGFloat = Spacing.xl\n".to_string(),
+            "static let iconSize: CGFloat = Typography.Step.title.rawValue\n".to_string(),
+            "static let iconToTitleGap: CGFloat = Spacing.md\n".to_string(),
+            format!(
+                "static let modifiedDotSize: CGFloat = {}\n",
+                pane_header::MODIFIED_DOT_SIZE_PX
+            ),
+            "static let hairlineHeight: CGFloat = Spacing.pixel\n".to_string(),
+            "static let focusUnderlineHeight: CGFloat = Spacing.hairline\n".to_string(),
+            format!(
+                "static let focusedSurfaceBarTintOpacity = {:.2}\n",
+                pane_header::FOCUSED_SURFACE_BAR_TINT_OPACITY
+            ),
+            format!(
+                "static let unfocusedReviewOpacity = {:.2}\n",
+                pane_header::UNFOCUSED_REVIEW_OPACITY
+            ),
+            format!(
+                "static let unfocusedHairlineOpacity = {:.2}\n",
+                pane_header::UNFOCUSED_HAIRLINE_OPACITY
+            ),
+        ] {
+            assert!(
+                pane_header_block.contains(&line),
+                "PaneHeaderMetrics has no `{line}`"
+            );
+        }
+
+        let tr_block = block(swift, "public enum TaskReviewMetrics", "");
+        for line in [
+            format!(
+                "static let progressBarHeight: CGFloat = {}\n",
+                task_review::PROGRESS_BAR_HEIGHT_PX
+            ),
+            format!(
+                "static let pillHeight: CGFloat = {}\n",
+                task_review::PILL_HEIGHT_PX
+            ),
+            format!(
+                "static let overflowButtonSize: CGFloat = {}\n",
+                task_review::OVERFLOW_BUTTON_SIZE_PX
+            ),
+            format!(
+                "static let keycapMinWidth: CGFloat = {}\n",
+                task_review::KEYCAP_MIN_WIDTH_PX
+            ),
+            format!(
+                "static let keycapHeight: CGFloat = {}\n",
+                task_review::KEYCAP_HEIGHT_PX
+            ),
+            format!(
+                "static let diffLineHeight: CGFloat = {}\n",
+                task_review::DIFF_LINE_HEIGHT_PX
+            ),
+            format!(
+                "static let estimatedPinnedHeight: CGFloat = {}\n",
+                task_review::ESTIMATED_PINNED_HEIGHT_PX
+            ),
+        ] {
+            assert!(
+                tr_block.contains(&line),
+                "TaskReviewMetrics has no `{line}`"
+            );
+        }
+
+        let fit_block = block(pane_state, "public struct TaskReviewFit", "");
+        let row_pitch_line = format!(
+            "static let rowPitch: CGFloat = {}\n",
+            task_review::ROW_PITCH_PX
+        );
+        assert!(
+            fit_block.contains(&row_pitch_line),
+            "TaskReviewFit has no `{row_pitch_line}`"
+        );
     }
 }
