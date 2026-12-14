@@ -486,31 +486,66 @@ structure TotalRun where
   noForward : Array Name := #[]
   failed : Array Name := #[]
 
-/-- Proves `f.total` for each function under `ns` that has neither `f.total` nor `f.spec`, leaving out the sub-namespaces in `skipped`. With `stopAtFailure` the first function it cannot prove ends the run with that error; otherwise it goes on and returns the functions it could not prove. -/
+/-- Functions under `ns` called by at least one other function under `ns`, so sharded files can prove them once in a shared base module. -/
+meta def sharedFunctions (ns : Name) : MetaM NameSet := do
+  let fns ← translatedFunctions ns none
+  let root := ns.getRoot
+  let mut shared : NameSet := {}
+  for fn in fns do
+    let below ← calledBy root fn
+    for c in below do
+      if c != fn && ns.isPrefixOf c then
+        shared := shared.insert c
+  return shared
+
+/-- Proves `f.total` for each function under `ns` that has neither `f.total` nor `f.spec`, leaving out the sub-namespaces in `skipped`. Optional `only` and `shard?` select a deterministic subset for parallel Lean module builds. -/
 meta def proveTotal (ns : Name) (part : Option String) (skipped : Array Name) (stopAtFailure : Bool)
-    (calleesOf : Option Name := none) : CommandElabM TotalRun := do
+    (calleesOf : Option Name := none) (only : Option (Name → Bool) := none)
+    (shard? : Option (Nat × Nat) := none) : CommandElabM TotalRun := do
   let fns ← liftTermElabM (translatedFunctions ns part)
   let fns ← match calleesOf with
     | none => pure fns
     | some f => do
       let below ← liftCoreM (calledBy ns.getRoot f)
       pure (fns.filter fun fn => fn != f && below.contains fn)
-  let mut run : TotalRun := {}
+  let env ← getEnv
+  let mut unproven : Array Name := #[]
   for fn in fns do
-    let env ← getEnv
     if env.contains (fn ++ `total) || env.contains (fn ++ `spec) then continue
     if skipped.any (fun sub => (ns ++ sub).isPrefixOf fn) then continue
+    if let some pred := only then
+      unless pred fn do continue
+    unproven := unproven.push fn
+  let selected ← match shard? with
+    | none => pure unproven
+    | some (shardPart, shardTotal) =>
+      if shardTotal == 0 || shardPart == 0 || shardPart > shardTotal then
+        throwError m!"invalid shard {shardPart}/{shardTotal}, expected 1 ≤ part ≤ total"
+      else
+        let mut out : Array Name := #[]
+        let mut idx := 0
+        for fn in unproven do
+          if idx % shardTotal == shardPart - 1 then
+            out := out.push fn
+          idx := idx + 1
+        pure out
+  let mut run : TotalRun := {}
+  for fn in selected do
+    let curEnv ← getEnv
+    if curEnv.contains (fn ++ `total) || curEnv.contains (fn ++ `spec) then continue
     let saved ← get
-    elabCommand (← totalTheorem fn)
+    let weakerOnly := weakerStatementAllowed.contains fn
+    let firstWeaker := if weakerOnly then 2 else 0
+    elabCommand (← totalTheorem fn firstWeaker)
     let mut ok := !((← get).messages.hasErrors && !saved.messages.hasErrors)
-    let mut weaker := 0
-    if !ok && (← liftTermElabM (minAdvance fn)).getD 0 != 0 then
+    let mut weaker := firstWeaker
+    if !ok && !weakerOnly && (← liftTermElabM (minAdvance fn)).getD 0 != 0 then
       -- The guess at the fewest bytes was wrong, or true but out of the stepper's reach: state the function without it.
       set saved
       elabCommand (← totalTheorem fn 1)
       ok := !((← get).messages.hasErrors && !saved.messages.hasErrors)
       weaker := 1
-    if !ok && (← liftTermElabM (takesCursor fn)) then
+    if !ok && !weakerOnly && (← liftTermElabM (takesCursor fn)) then
       -- Some functions do move their cursor back on `Ok` when it starts past the end: state only where it stays.
       set saved
       elabCommand (← totalTheorem fn 2)
@@ -558,6 +593,19 @@ elab_rules : command
 elab "prove_total_callees " ns:ident f:ident : command => do
   let fn ← liftCoreM (realizeGlobalConstNoOverloadWithInfo f)
   let run ← proveTotal ns.getId none #[] true (some fn)
+  run.report
+  unless run.failed.isEmpty do logError m!"could not prove that {run.failed} never panics"
+
+/-- `prove_total_shared ns` proves every function under `ns` that another function under `ns` calls, preparing a shared base for parallel shards. -/
+elab "prove_total_shared " ns:ident : command => do
+  let shared ← liftTermElabM (sharedFunctions ns.getId)
+  let run ← proveTotal ns.getId none #[] true none (some shared.contains)
+  run.report
+  unless run.failed.isEmpty do logError m!"could not prove that {run.failed} never panics"
+
+/-- `prove_total_shard ns part total` proves shard `part` of `total` (1-indexed) of the unproven functions under `ns`. -/
+elab "prove_total_shard " ns:ident part:num total:num : command => do
+  let run ← proveTotal ns.getId none #[] true none none (some (part.getNat, total.getNat))
   run.report
   unless run.failed.isEmpty do logError m!"could not prove that {run.failed} never panics"
 

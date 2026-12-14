@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       lane:
-        description: 'Mix partition (1 or 2), isolated, or highlight'
+        description: 'Mix partition (1..4), isolated, lynx-1, lynx-2, or highlight'
         required: true
         type: string
       changed_tests:
@@ -53,7 +53,7 @@ jobs:
         run: tar -xf "$RUNNER_TEMP/elixir-test-build.tar"
       # The sandbox enforcement tests run the real Bubblewrap backend. Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, which Bubblewrap needs.
       - name: Install Bubblewrap for sandbox enforcement tests
-        if: inputs.lane != 'highlight' && inputs.lane != 'isolated'
+        if: inputs.lane == '1' || inputs.lane == '2' || inputs.lane == '3' || inputs.lane == '4'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap
@@ -61,12 +61,12 @@ jobs:
           # Bind the whole root read-only as Minga's backend does: on newer runners /usr/bin/true can resolve outside /usr.
           bwrap --ro-bind / / --proc /proc --dev /dev --unshare-net -- true
       - name: Run Elixir test partition
-        if: inputs.lane != 'isolated' && inputs.lane != 'highlight'
+        if: inputs.lane == '1' || inputs.lane == '2' || inputs.lane == '3' || inputs.lane == '4'
         env:
           MIX_TEST_PARTITION: ${{ inputs.lane }}
         run: |
           status=0
-          mix test --no-compile --partitions 2 --formatter Minga.Test.LLMFormatter --warnings-as-errors --timeout 120000 \
+          mix test --no-compile --partitions 4 --formatter Minga.Test.LLMFormatter --warnings-as-errors --timeout 120000 \
             --exclude system_clipboard --exclude conformance --exclude extension_compile_cache --exclude storyboard \
             2>"$RUNNER_TEMP/elixir-test-stderr.log" || status=$?
           if [ "$status" -ne 0 ]; then
@@ -80,7 +80,7 @@ jobs:
             --exclude system_clipboard --exclude conformance --exclude extension_compile_cache --exclude storyboard \
             ${{ inputs.changed_tests }}
       - name: Retain Elixir test stderr
-        if: ${{ !cancelled() && inputs.lane != 'isolated' && inputs.lane != 'highlight' }}
+        if: ${{ !cancelled() && (inputs.lane == '1' || inputs.lane == '2' || inputs.lane == '3' || inputs.lane == '4') }}
         uses: actions/upload-artifact@v4
         with:
           name: elixir-test-stderr-${{ inputs.lane }}-${{ github.run_attempt }}
@@ -94,7 +94,7 @@ jobs:
         run: python3 test/scripts/lsp_process_cleanup_test.py
       - name: Restore Elan and Lynx cache
         id: lynx-cache
-        if: inputs.lane == 'isolated'
+        if: inputs.lane == 'lynx-1' || inputs.lane == 'lynx-2'
         uses: actions/cache/restore@v6
         with:
           path: &lynx-cache-paths |
@@ -102,15 +102,20 @@ jobs:
             ~/.cache/mix/installs
           key: &lynx-cache-key lynx-lean-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'lean-toolchain', 'scripts/lynx/check.exs') }}
       - name: Install Elan for the Lean proofs
-        if: inputs.lane == 'isolated'
+        if: inputs.lane == 'lynx-1' || inputs.lane == 'lynx-2'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends elan
       - name: Verify Lynx laws against the test build
-        if: inputs.lane == 'isolated'
-        run: elixir scripts/lynx/check.exs
+        if: inputs.lane == 'lynx-1' || inputs.lane == 'lynx-2'
+        run: |
+          case "${{ inputs.lane }}" in
+            lynx-1) elixir scripts/lynx/check.exs --partition 1/2 ;;
+            lynx-2) elixir scripts/lynx/check.exs --partition 2/2 ;;
+            *) echo "Unexpected Lynx lane: ${{ inputs.lane }}" >&2; exit 1 ;;
+          esac
       - name: Save Elan and Lynx cache
-        if: inputs.lane == 'isolated' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.lynx-cache.outputs.cache-hit != 'true'
+        if: inputs.lane == 'lynx-1' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.lynx-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: *lynx-cache-paths

@@ -312,8 +312,15 @@ class RepositoryTest(unittest.TestCase):
         self.assertRegex(aeneas.fingerprint(aeneas.ROOT), r"^[0-9a-f]{64}$")
         block = aeneas.job_block((aeneas.ROOT / ".github/workflows/ci.yml").read_text())
         self.assertIn("name: Rust proofs (Aeneas)", block)
+        self.assertIn("rust-proofs-aeneas-prep:", block)
+        self.assertIn("rust-proofs-aeneas-shard-1:", block)
         self.assertIn("scripts/aeneas_results.py select", block)
         self.assertNotIn("name: Rust proofs (Anneal)", block)
+
+    def test_shard_job_changes_are_included_in_job_block(self):
+        workflow = WORKFLOW + "\n  rust-proofs-aeneas-shard-1:\n    steps:\n      - run: echo shard\n"
+        self.assertIn("echo shard", aeneas.job_block(workflow))
+        self.assertNotEqual(aeneas.job_block(WORKFLOW), aeneas.job_block(workflow))
 
 
 if __name__ == "__main__":

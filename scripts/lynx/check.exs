@@ -1,5 +1,30 @@
 # From the repository root, with Elan on PATH:
 # MIX_ENV=test mix deps.get && MIX_ENV=test mix compile && elixir scripts/lynx/check.exs
+# Optionally run a deterministic slice with `--partition K/N` (e.g., `--partition 1/2`).
+partition =
+  case System.argv() do
+    [] ->
+      nil
+
+    ["--partition", spec] ->
+      case String.split(spec, "/", parts: 2) do
+        [part_str, total_str] ->
+          with {part, ""} <- Integer.parse(part_str),
+               {total, ""} <- Integer.parse(total_str),
+               true <- total >= 1 and part >= 1 and part <= total do
+            {part, total}
+          else
+            _ -> raise ArgumentError, "invalid --partition #{inspect(spec)}, expected K/N with 1 <= K <= N"
+          end
+
+        _ ->
+          raise ArgumentError, "invalid --partition #{inspect(spec)}, expected K/N"
+      end
+
+    other ->
+      raise ArgumentError, "unexpected arguments: #{inspect(other)}"
+  end
+
 root = Path.expand("../..", __DIR__)
 toolchain = root |> Path.join("lean-toolchain") |> File.read!() |> String.trim()
 
@@ -12,7 +37,25 @@ for ebin <- Path.wildcard(Path.join(root, "_build/test/lib/*/ebin")), do: Code.a
 
 ExUnit.start()
 
-case Path.wildcard(Path.join(root, "test/**/*_laws.exs")) do
+files =
+  root
+  |> Path.join("test/**/*_laws.exs")
+  |> Path.wildcard()
+  |> Enum.sort()
+
+selected =
+  case partition do
+    nil ->
+      files
+
+    {part, total} ->
+      files
+      |> Enum.with_index()
+      |> Enum.filter(fn {_file, idx} -> rem(idx, total) == part - 1 end)
+      |> Enum.map(&elem(&1, 0))
+  end
+
+case selected do
   [] -> raise "no Lynx laws found under test/"
-  files -> Enum.each(files, &Code.require_file/1)
+  _ -> Enum.each(selected, &Code.require_file/1)
 end

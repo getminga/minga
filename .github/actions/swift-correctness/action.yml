@@ -40,6 +40,14 @@ runs:
         key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/project.yml', 'macos/Packages/MingaProtocol/Package.swift', 'macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
         restore-keys: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-
 
+    - name: Restore built MingaProtocol package
+      id: swift-protocol-build
+      uses: actions/cache/restore@v6
+      with:
+        path: macos/Packages/MingaProtocol/.build
+        key: swift-protocol-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/Packages/MingaProtocol/**', 'docs/protocol_schema.toml') }}
+        restore-keys: swift-protocol-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-
+
     - name: Configure compiler cache for correctness builds
       shell: bash
       run: |
@@ -136,6 +144,13 @@ runs:
       with:
         path: macos/DerivedData/SourcePackages
         key: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
+
+    - name: Save built MingaProtocol package
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.swift-protocol-build.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: macos/Packages/MingaProtocol/.build
+        key: ${{ steps.swift-protocol-build.outputs.cache-primary-key }}
 
     # Run after native units, which also use the worker's general pasteboard.
     - name: Test native system clipboard exact text
