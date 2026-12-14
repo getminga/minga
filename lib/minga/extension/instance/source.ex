@@ -13,6 +13,7 @@ defmodule Minga.Extension.Instance.Source do
   alias Minga.Extension.Entry
   alias Minga.Extension.Instance.Artifact
   alias Minga.Extension.Manifest
+  alias Minga.Extension.Sdk
 
   @doc "Prepares the exact admitted artifact for one declaration."
   @spec prepare(atom(), Entry.t(), keyword()) :: {:ok, Artifact.t()} | {:error, term()}
@@ -22,6 +23,7 @@ defmodule Minga.Extension.Instance.Source do
 
     with {:ok, module, owned_modules} <- resolve(name, declaration, source, admission, opts),
          :ok <- validate_behaviour(module, name),
+         :ok <- check_module_sdk_requirement(name, declaration, module),
          {:ok, manifest} <- manifest(module, Entry.source_type(declaration)) do
       Artifact.build(name, module, manifest, owned_modules, declaration.config)
     end
@@ -121,7 +123,9 @@ defmodule Minga.Extension.Instance.Source do
     expanded = Path.expand(path)
 
     if File.dir?(expanded) do
-      compile_path(name, expanded, source, admission, opts)
+      with :ok <- check_mix_exs_sdk_requirement(name, expanded) do
+        compile_path(name, expanded, source, admission, opts)
+      end
     else
       {:error, "extension path does not exist: #{expanded}"}
     end
@@ -411,6 +415,27 @@ defmodule Minga.Extension.Instance.Source do
       message = Map.get(diagnostic, :message, "")
       Minga.Log.warning(:editor, "[ext] #{message}")
     end)
+  end
+
+  @spec check_mix_exs_sdk_requirement(atom(), String.t()) :: :ok | {:error, String.t()}
+  defp check_mix_exs_sdk_requirement(name, expanded) do
+    case Sdk.read_mix_exs_requirement(expanded) do
+      nil -> :ok
+      req -> Sdk.check_requirement(name, req)
+    end
+  end
+
+  @spec check_module_sdk_requirement(atom(), Entry.t(), module()) :: :ok | {:error, String.t()}
+  defp check_module_sdk_requirement(name, declaration, module) do
+    if Entry.source_type(declaration) in [:path, :git] and
+         function_exported?(module, :sdk_version, 0) do
+      case module.sdk_version() do
+        req when is_binary(req) -> Sdk.check_requirement(name, req)
+        _other -> :ok
+      end
+    else
+      :ok
+    end
   end
 
   @spec admission(keyword()) :: GenServer.server()

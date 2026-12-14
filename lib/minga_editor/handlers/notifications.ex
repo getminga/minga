@@ -329,6 +329,50 @@ defmodule MingaEditor.Handlers.Notifications do
   end
 
   @doc """
+  Shows one dismissible notification with an Update action and logs one `*Messages*` entry
+  when one or more extensions have newer compatible releases available.
+  """
+  @spec extension_updates_available(
+          state(),
+          [Minga.Mode.ExtensionConfirmState.update_entry()]
+        ) :: state()
+  def extension_updates_available(%EditorState{} = state, []), do: state
+
+  def extension_updates_available(%EditorState{} = state, updates) when is_list(updates) do
+    summary = Enum.map_join(updates, ", ", fn u -> "#{u.name} (#{u.old_ref} -> #{u.new_ref})" end)
+
+    title =
+      case updates do
+        [_single] -> "Extension update available"
+        many -> "#{Enum.count(many)} extension updates available"
+      end
+
+    Minga.API.message("Extension updates available: #{summary}")
+
+    notification =
+      Notification.new(
+        id: "extensions:update_available",
+        level: :info,
+        title: title,
+        body: summary,
+        source: "Extensions",
+        dismissable: true,
+        actions: [
+          %{
+            id: "update_extensions",
+            label: "Update",
+            dispatch: {:command, {:apply_extension_updates, updates}}
+          }
+        ]
+      )
+
+    %{
+      state
+      | feedback: Feedback.upsert_notification(state.feedback, notification)
+    }
+  end
+
+  @doc """
   Shows one dismissible notification per `{host, remote_version, local_version}` pair when a connected remote host runs a different Minga version than local.
   """
   @spec remote_version_drift(state(), String.t(), String.t(), String.t()) :: state()

@@ -669,6 +669,10 @@ defmodule MingaEditor.Commands do
     ExtCommands.update(state)
   end
 
+  def execute(state, {:apply_extension_updates, updates}) when is_list(updates) do
+    ExtCommands.apply_notified_updates(state, updates)
+  end
+
   def execute(state, {:execute_ex_command, {:describe_command, []}}) do
     Help.execute(state, :describe_command)
   end
