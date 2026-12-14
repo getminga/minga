@@ -301,7 +301,8 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     send_review_decision(ctx, "y")
     assert ^review = await_review(ctx, :decide)
-    assert Buffer.content(review) =~ "Nothing left to decide."
+    assert Buffer.content(review) =~ "Kept · 1 change"
+    refute Buffer.content(review) =~ "Unreviewed"
 
     send_keys_sync(ctx, "<CR>")
 

@@ -390,6 +390,17 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     assert task_line >= 0xFFFFFFF0
     assert summary_line == task_line + 1
     assert Map.has_key?(pinned.groups, {:section, :kept})
+
+    assert {:ok, [_]} = Buffer.decide_review(last, elem(TaskReview.selected(review), 3), :reject)
+    settled = TaskReview.refresh(review, files.(), [])
+    settled_pinned = Presentation.build(settled, pin_summary?: true)
+    refute settled_pinned.text =~ "Nothing left to decide."
+    refute settled_pinned.text =~ "Passt."
+    assert settled_pinned.text =~ "Kept · 1 change"
+    assert settled_pinned.text =~ "Rejected · 1 change"
+    assert settled_pinned.text =~ "Kept lines stay marked until your next commit."
+    task_node = Enum.find(settled_pinned.nodes, &(&1.kind == :task))
+    assert Enum.any?(task_node.fields, &(&1.role == :done and &1.text =~ "Passt."))
   end
 
   defp changed_buffer(text) do

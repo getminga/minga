@@ -91,15 +91,32 @@ public struct TaskReviewPaneView: View {
                 ForEach(segments) { segment in
                     switch segment {
                     case .row(let bodyRow):
-                        row(bodyRow.node, bodyRow: bodyRow, selectionVisible: selectionVisible)
-                            .background {
-                                if document.selectedLine == bodyRow.node.line,
-                                   let presentation = state.presentation(for: pane.id) {
-                                    ApprovalKeyboardDrawProbe(state: presentation.selection, offer: document.offer, ownsKeyboard: focused)
-                                        .id(ReviewDrawIdentity(generation: document.generation, offer: document.offer))
-                                        .allowsHitTesting(false)
+                        if bodyRow.node.kind == .space {
+                            Rectangle()
+                                .fill(theme.roleColor(.border).opacity(PaneHeaderMetrics.unfocusedHairlineOpacity))
+                                .frame(height: PaneHeaderMetrics.hairlineHeight)
+                                .padding(.horizontal, TaskReviewMetrics.headerPaddingH)
+                                .padding(.vertical, Spacing.sm)
+                        } else if bodyRow.node.kind == .hint {
+                            let hintText = bodyRow.node.fields.map(\.text).joined().trimmingCharacters(in: .whitespaces)
+                            Text(hintText)
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, TaskReviewMetrics.headerPaddingH)
+                                .padding(.top, TaskReviewMetrics.cardOuterMarginTop)
+                        } else {
+                            row(bodyRow.node, bodyRow: bodyRow, selectionVisible: selectionVisible)
+                                .background {
+                                    if document.selectedLine == bodyRow.node.line,
+                                       let presentation = state.presentation(for: pane.id) {
+                                        ApprovalKeyboardDrawProbe(state: presentation.selection, offer: document.offer, ownsKeyboard: focused)
+                                            .id(ReviewDrawIdentity(generation: document.generation, offer: document.offer))
+                                            .allowsHitTesting(false)
+                                    }
                                 }
-                            }
+                        }
 
                     case .diffBlock(_, let diffRows):
                         inlineDiffBox(diffRows, availableWidth: max(0, geo.size.width - TaskReviewMetrics.cardOuterMarginH * 2))
@@ -355,11 +372,13 @@ public struct TaskReviewPaneView: View {
     @ViewBuilder
     private func kickerLabel(for data: ReviewSummaryData) -> some View {
         if data.allSettled {
+            let label = data.celebrationWord.flatMap { $0.isEmpty ? nil : "\($0) · All changes reviewed" }
+                ?? "All changes reviewed"
             HStack(spacing: Spacing.xs) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(Typography.font(.small, weight: .semibold))
                     .foregroundStyle(theme.roleColor(.done))
-                Text("All changes reviewed")
+                Text(label)
                     .font(Typography.font(.small, weight: .semibold))
                     .foregroundStyle(theme.roleColor(.done))
                     .lineLimit(1)
@@ -544,7 +563,7 @@ public struct TaskReviewPaneView: View {
                 RoundedRectangle(cornerRadius: TaskReviewMetrics.diffContainerRadius)
                     .strokeBorder(strokeColor, lineWidth: Spacing.pixel)
             }
-            .opacity(enabled ? 1 : 0.40)
+            .opacity(enabled ? 1 : 0.55)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -694,6 +713,12 @@ public struct TaskReviewPaneView: View {
             Spacer(minLength: Spacing.xs)
 
             HStack(spacing: Spacing.xs) {
+                if node.kind == .section, let countLabel = sectionFileCountLabel(for: node) {
+                    Text(countLabel)
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                }
                 if node.kind == .file && node.newFile {
                     fileStatusBadge("new", color: theme.roleColor(.done))
                 }
@@ -728,10 +753,23 @@ public struct TaskReviewPaneView: View {
         .anatomyPart("review.row")
     }
 
+    private func sectionFileCountLabel(for node: Wire.TaskReview.Node) -> String? {
+        let count = document.nodes.values.filter { $0.parentID == node.id && $0.kind == .file }.count
+        if count > 0 {
+            return count == 1 ? "1 file" : "\(count) files"
+        }
+        if let meta = node.fields.first(where: { $0.role == .meta })?.text {
+            let trimmed = meta.replacingOccurrences(of: " / ", with: "").trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return nil
+    }
+
     private func visibleFieldIndices(in node: Wire.TaskReview.Node, settledFile: Bool) -> [Int] {
         node.fields.indices.filter { index in
             let field = node.fields[index]
             if field.role == .plain && field.text.allSatisfy(\.isWhitespace) { return false }
+            if node.kind == .section && field.role == .meta { return false }
             if node.kind == .change && field.role == .connector { return false }
             if node.kind == .emptyAction && (field.role == .action || field.role == .primaryAction) { return false }
             if settledFile && isSettledStatusText(field.text) { return false }
@@ -870,6 +908,15 @@ public struct TaskReviewPaneView: View {
                 .foregroundStyle(theme.roleColor(.textMuted))
                 .lineLimit(1)
                 .anatomyPart(part(field, node: node), text: field.text, font: .small)
+        } else if node.kind == .emptyAction && isKey(field.role) {
+            ReviewKeycapView(text: field.text, theme: theme)
+                .anatomyPart("review.hintKey", text: field.text, font: .small)
+        } else if node.kind == .emptyAction && (field.role == .action || field.role == .primaryAction) {
+            Text(field.text.trimmingCharacters(in: .whitespaces))
+                .font(Typography.font(.emphasis, weight: .medium))
+                .foregroundStyle(theme.roleColor(.text))
+                .lineLimit(1)
+                .anatomyPart(part(field, node: node), text: field.text, font: .emphasis)
         } else {
             let step = fontStep(field, node: node)
             Text(attributed(field, bodyRow: bodyRow))
@@ -1079,33 +1126,26 @@ private struct MiddleTruncatedPathView: View {
         if let slashIndex = path.lastIndex(of: "/") {
             let dir = String(path[..<slashIndex])
             let leaf = String(path[path.index(after: slashIndex)...])
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) {
-                    if !dir.isEmpty {
-                        Text(dir)
-                            .font(font)
-                            .foregroundStyle(dirColor)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .layoutPriority(0)
-                    }
-                    Text("/")
+            HStack(spacing: 0) {
+                if !dir.isEmpty {
+                    Text(dir)
                         .font(font)
                         .foregroundStyle(dirColor)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
-                    Text(leaf)
-                        .font(font)
-                        .foregroundStyle(leafColor)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .layoutPriority(0)
                 }
-
-                Text(path)
+                Text("/")
+                    .font(font)
+                    .foregroundStyle(dirColor)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+                Text(leaf)
                     .font(font)
                     .foregroundStyle(leafColor)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .layoutPriority(2)
             }
         } else {
             Text(path)
@@ -1121,6 +1161,7 @@ private struct MiddleTruncatedPathView: View {
 private struct ReviewSummaryData: Equatable {
     let state: SpineState?
     let title: String
+    let celebrationWord: String?
     let metaSummary: String
     let addedText: String?
     let removedText: String?
@@ -1137,6 +1178,7 @@ private struct ReviewSummaryData: Equatable {
 
         self.state = taskNode?.fields.first(where: { $0.role == .state }).flatMap { SpineState(wire: $0.state) }
         self.title = taskNode?.fields.first(where: { $0.role == .title })?.text.trimmingCharacters(in: .whitespaces) ?? ""
+        self.celebrationWord = taskNode?.fields.first(where: { $0.role == .done })?.text.trimmingCharacters(in: .whitespaces)
 
         let fields = summaryNode?.fields ?? []
         self.addedText = fields.first(where: { $0.role == .addition })?.text.trimmingCharacters(in: .whitespaces)

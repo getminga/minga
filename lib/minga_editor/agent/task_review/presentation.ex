@@ -120,7 +120,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
         [{"*minga-review*", :title}, {" · SPC a r", :meta}]
       end
 
-    task_chrome = task_rows(review, paths)
+    task_chrome = task_rows(review, paths, pin_summary?)
 
     chrome_rows =
       [
@@ -141,10 +141,10 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     body_rows =
       List.flatten([
         if(pin_summary?, do: [], else: task_chrome),
-        tag_rows({:outcome}, nil, :outcome, outcome(review, outcomes)),
+        tag_rows({:outcome}, nil, :outcome, outcome(review, outcomes, pin_summary?)),
         pending_rows(review, pending_files),
         unavailable_rows(review),
-        decision_rows(review, outcomes)
+        decision_rows(review, outcomes, pin_summary?)
       ])
 
     rows = if pin_summary?, do: drop_leading_blank(body_rows), else: body_rows
@@ -332,10 +332,11 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     end
   end
 
-  @spec task_rows(TaskReview.t(), MapSet.t(Path.t())) :: [row()]
-  defp task_rows(%TaskReview{pending: [], decisions: [], unavailable: []}, _paths), do: []
+  @spec task_rows(TaskReview.t(), MapSet.t(Path.t()), boolean()) :: [row()]
+  defp task_rows(%TaskReview{pending: [], decisions: [], unavailable: []}, _paths, _pin_summary?),
+    do: []
 
-  defp task_rows(review, paths) do
+  defp task_rows(review, paths, pin_summary?) do
     {mark, status} =
       case review.status do
         {nil, _elapsed} ->
@@ -349,6 +350,14 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
           {[], nil}
       end
 
+    celebration =
+      if pin_summary? and review.celebrate? and review.pending == [] and
+           review.unavailable == [] and review.decisions != [] do
+        [{" " <> Tokens.voice(:done), :done}]
+      else
+        []
+      end
+
     summary = Enum.reject([status, count(MapSet.size(paths), "file")], &is_nil/1)
     summary = [{"  " <> Enum.join(summary, " · "), :meta} | summary_totals(review)]
 
@@ -357,7 +366,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
         {:task},
         nil,
         :task,
-        {[{"  ", :plain} | mark] ++ [{title(review, paths), :title}], false, nil}
+        {[{"  ", :plain} | mark] ++ [{title(review, paths), :title}] ++ celebration, false, nil}
       ),
       tag({:summary}, {:task}, :summary, {summary ++ progress(review), false, nil})
     ]
@@ -446,13 +455,13 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     Enum.reduce(files, {0, 0}, fn {_, kept, rejected, _}, {k, r} -> {k + kept, r + rejected} end)
   end
 
-  @spec outcome(TaskReview.t(), {non_neg_integer(), non_neg_integer()}) :: [row()]
-  defp outcome(%TaskReview{pending: [_ | _]}, _decisions), do: []
+  @spec outcome(TaskReview.t(), {non_neg_integer(), non_neg_integer()}, boolean()) :: [row()]
+  defp outcome(%TaskReview{pending: [_ | _]}, _decisions, _pin_summary?), do: []
 
-  defp outcome(%TaskReview{unavailable: [_ | _]}, _decisions),
+  defp outcome(%TaskReview{unavailable: [_ | _]}, _decisions, _pin_summary?),
     do: [blank(), row("Review incomplete", :blocked, nil, true)]
 
-  defp outcome(%TaskReview{decisions: []}, _decisions) do
+  defp outcome(%TaskReview{decisions: []}, _decisions, _pin_summary?) do
     [
       row("Nothing to review.", :title),
       row("Minga’s changes appear here when an agent finishes or asks you to look.", :meta),
@@ -462,8 +471,10 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     ]
   end
 
-  defp outcome(review, {kept, rejected}) do
-    message = if review.celebrate?, do: "Passt.", else: "All changes reviewed."
+  defp outcome(_review, _decisions, true), do: []
+
+  defp outcome(review, {kept, rejected}, false) do
+    message = if review.celebrate?, do: Tokens.voice(:done), else: "All changes reviewed."
 
     [
       blank(),
@@ -714,10 +725,29 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     ]
   end
 
-  @spec decision_rows(TaskReview.t(), {non_neg_integer(), non_neg_integer()}) :: [row()]
-  defp decision_rows(%TaskReview{decisions: []}, _totals), do: []
+  @spec decision_rows(TaskReview.t(), {non_neg_integer(), non_neg_integer()}, boolean()) ::
+          [row()]
+  defp decision_rows(%TaskReview{decisions: []}, _totals, _pin_summary?), do: []
 
-  defp decision_rows(%TaskReview{pending: [], unavailable: []} = review, {kept, _}) do
+  defp decision_rows(%TaskReview{pending: [], unavailable: []} = review, {kept, rejected}, true) do
+    groups = decision_bucket_groups(review, {kept, rejected})
+
+    strand =
+      if kept > 0,
+        do: [
+          tag(
+            {:strand, 0},
+            {:task},
+            :hint,
+            row("Kept lines stay marked until your next commit.", :meta, nil, false, "")
+          )
+        ],
+        else: []
+
+    groups ++ strand
+  end
+
+  defp decision_rows(%TaskReview{pending: [], unavailable: []} = review, {kept, _}, false) do
     outcomes =
       Enum.flat_map(review.decisions, fn {path, kept, rejected,
                                           {kept_lines, {known, rej_added, rej_removed}}} ->
@@ -742,7 +772,11 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     [blank() | outcomes] ++ tag_rows({:strand}, {:task}, :hint, strand)
   end
 
-  defp decision_rows(review, {kept, rejected}) do
+  defp decision_rows(review, {kept, rejected}, _pin_summary?),
+    do: decision_bucket_groups(review, {kept, rejected})
+
+  @spec decision_bucket_groups(TaskReview.t(), {non_neg_integer(), non_neg_integer()}) :: [row()]
+  defp decision_bucket_groups(review, {kept, rejected}) do
     kept_rows =
       for {path, n, _, {lines, _}} <- review.decisions, n > 0 do
         {path, [{Integer.to_string(n), :meta} | line_totals(lines, " · ")]}
