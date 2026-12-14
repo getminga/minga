@@ -163,6 +163,15 @@ fn button_has_label(btn: &gtk::Button, needle: &str) -> bool {
     labels.iter().any(|l| l.text().as_str() == needle)
 }
 
+fn find_header_button(header_root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+    if let Some(btn) = find_descendant(header_root, |b: &gtk::Button| button_has_label(b, label)) {
+        return Some(btn);
+    }
+    let menu_btn: gtk::MenuButton = find_descendant(header_root, |_: &gtk::MenuButton| true)?;
+    let pop_child = menu_btn.popover()?.child()?;
+    find_descendant(&pop_child, |b: &gtk::Button| button_has_label(b, label))
+}
+
 fn field(
     role: TaskReviewFieldRole,
     state: u8,
@@ -1038,18 +1047,10 @@ fn child() {
         button_has_label(b, "Reject")
     })
     .expect("Reject button");
-    let diff_btn = find_descendant(&header_root, |b: &gtk::Button| {
-        button_has_label(b, "Hide diff")
-    })
-    .expect("Hide diff button");
-    let keep_all_btn = find_descendant(&header_root, |b: &gtk::Button| {
-        button_has_label(b, "Keep all")
-    })
-    .expect("Keep all button");
-    let next_btn = find_descendant(&header_root, |b: &gtk::Button| button_has_label(b, "Next"))
-        .expect("Next button");
-    let close_btn = find_descendant(&header_root, |b: &gtk::Button| button_has_label(b, "Close"))
-        .expect("Close button");
+    let diff_btn = find_header_button(&header_root, "Hide diff").expect("Hide diff button");
+    let keep_all_btn = find_header_button(&header_root, "Keep all").expect("Keep all button");
+    let next_btn = find_header_button(&header_root, "Next").expect("Next button");
+    let close_btn = find_header_button(&header_root, "Close").expect("Close button");
 
     assert!(keep_btn.is_sensitive());
     assert!(reject_btn.is_sensitive());
@@ -1242,8 +1243,7 @@ fn child() {
             .expect("Keep button when offer=0");
     assert!(!keep_disabled.is_sensitive());
     let close_enabled =
-        find_descendant(&header_root, |b: &gtk::Button| button_has_label(b, "Close"))
-            .expect("Close button when offer=0");
+        find_header_button(&header_root, "Close").expect("Close button when offer=0");
     assert!(close_enabled.is_sensitive());
     assert!(review_surface.decide_key('y', 0));
     assert!(sent.borrow().is_empty());
