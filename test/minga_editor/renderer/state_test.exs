@@ -7,11 +7,15 @@ defmodule MingaEditor.Renderer.StateTest do
   alias MingaEditor.Mouse.Target.Text, as: TextTarget
   alias MingaEditor.RenderModel.Window.SourceOffsetMap
   alias MingaEditor.RenderModel.Window.VisualRow
+  alias MingaEditor.Frontend.ResourcePolicy
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.RenderPipeline.TestHelpers
+  alias MingaEditor.Renderer.AckHandler
   alias MingaEditor.Renderer.AckLease
+  alias MingaEditor.Renderer.Caches
   alias MingaEditor.Renderer.FrameAttempt
   alias MingaEditor.Renderer.RecoveryHandler
+  alias MingaEditor.Renderer.RejectionState
   alias MingaEditor.Renderer.State
   alias MingaEditor.Renderer.TextInteractionIndex.Reader
   alias MingaEditor.Renderer.TextPresentation
@@ -164,6 +168,111 @@ defmodule MingaEditor.Renderer.StateTest do
 
     :ets.insert(table, {{:node_header, root}, {1, nil, nil, nil, nil, nil, nil, 0}})
     assert {:error, :row_not_found} = Reader.resolve(reader, %{event | row_index: 1})
+  end
+
+  test "AckHandler ignores adapted_retry when last_applied diverges from lease base even if state caches match" do
+    base_input = %{
+      input()
+      | caches: %Caches{recovery_generation: 1, last_acknowledged_frame_seq: 19}
+    }
+
+    lease = AckLease.start(attempt(20), base_input, 60_000)
+    on_exit(fn -> AckLease.cancel_timer(lease) end)
+
+    state = %{
+      State.new(recovery_reserver: fn -> {2, 21} end)
+      | frame_credit: {:awaiting_ack, lease, nil},
+        caches: %Caches{recovery_generation: 1, last_acknowledged_frame_seq: 18}
+    }
+
+    assert {:noreply, ^state} =
+             AckHandler.handle(
+               state,
+               {:frame_rejected, 1, 20, 18, :resource_policy, :adapted_retry}
+             )
+
+    assert state.frame_credit == {:awaiting_ack, lease, nil}
+    assert State.terminal_failure(state) == nil
+    refute_received {:do_render, _token}
+
+    assert {:noreply, terminal_state} =
+             AckHandler.handle(
+               state,
+               {:frame_rejected, 1, 20, 19, :resource_policy, :adapted_retry}
+             )
+
+    assert terminal_state.frame_credit == :idle
+
+    assert %{frame_seq: 20, last_good_frame_seq: 19, reason: :resource_policy} =
+             State.terminal_failure(terminal_state)
+
+    refute_received {:do_render, _token}
+  end
+
+  test "State.record_adaptation rejects no-op and non-positive descriptors" do
+    base_input = input()
+    policy = ResourcePolicy.new(1, 64 * 1_048_576, 0, 0)
+
+    rejected = %{
+      base_input.intent
+      | frame: %{
+          base_input.intent.frame
+          | capabilities: %{base_input.intent.frame.capabilities | resource_policy: policy}
+        }
+    }
+
+    adapted = %{
+      rejected
+      | frame: %{
+          rejected.frame
+          | capabilities: %{rejected.frame.capabilities | semantic_ui: true}
+        }
+    }
+
+    lease =
+      AckLease.start(
+        FrameAttempt.new(rejected, 20, 0),
+        %{base_input | caches: %Caches{recovery_generation: 1}},
+        60_000
+      )
+
+    on_exit(fn -> AckLease.cancel_timer(lease) end)
+
+    state = %{State.new([]) | frame_credit: {:awaiting_ack, lease, nil}}
+
+    for invalid <- [
+          %{dimension: :frame_bytes, rejected_value: 1_000, adapted_value: 1_000},
+          %{dimension: :frame_bytes, rejected_value: 0, adapted_value: 800},
+          %{dimension: :frame_bytes, rejected_value: 1_000, adapted_value: 0},
+          %{dimension: :frame_bytes, rejected_value: -1, adapted_value: 800}
+        ] do
+      assert {:error, returned} = State.record_adaptation(state, 1, 20, invalid, adapted)
+      assert returned == state
+      assert returned.rejection_state.adaptation == nil
+    end
+
+    assert {:ok, updated} =
+             State.record_adaptation(
+               state,
+               1,
+               20,
+               %{dimension: :frame_bytes, rejected_value: 1_000, adapted_value: 800},
+               adapted
+             )
+
+    assert updated.rejection_state.adaptation.adapted_value == 800
+  end
+
+  test "RejectionState.adapt raises FunctionClauseError on no-op descriptor" do
+    assert_raise FunctionClauseError, fn ->
+      RejectionState.adapt(
+        RejectionState.new(),
+        1,
+        20,
+        %{dimension: :frame_bytes, rejected_value: 1_000, adapted_value: 1_000},
+        intent()
+      )
+    end
   end
 
   defp presentation(window_id, row_id, line, text) do

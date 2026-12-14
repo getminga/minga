@@ -342,10 +342,14 @@ defmodule MingaEditor.Renderer.State do
         %__MODULE__{frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor}} = state,
         generation,
         frame_seq,
-        %{dimension: dimension} = descriptor,
+        %{dimension: dimension, rejected_value: rejected_value, adapted_value: adapted_value} =
+          descriptor,
         %Intent{} = adapted
       )
-      when lease.generation == generation and lease.attempt.seq == frame_seq do
+      when lease.generation == generation and lease.attempt.seq == frame_seq and
+             dimension in [:frame_bytes, :frame_commands, :window_rows] and
+             is_integer(rejected_value) and is_integer(adapted_value) and
+             rejected_value > 0 and adapted_value > 0 and rejected_value != adapted_value do
     rejected = lease.attempt.intent
     # An adapted retry renders the original attempt's transcript root, never a fresh update.
     adapted =
