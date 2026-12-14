@@ -10,7 +10,7 @@ use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
     GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow,
-    GuiSurfaceLayout, GutterEntry, Rect, SurfacePlacement,
+    GuiSurfaceLayout, GuiWhichKeyPanel, GutterEntry, Rect, SurfacePlacement, WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
@@ -477,6 +477,77 @@ fn which_key_and_minibuffer_payloads_retain_across_deltas_and_clear_on_hidden_or
     )
     .unwrap();
     assert_eq!(chrome.minibuffer(), None);
+}
+
+#[test]
+fn gui_which_key_panel_stores_retains_and_clears_on_hidden_or_keyframe() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let panel = GuiWhichKeyPanel {
+        visible: 1,
+        path: b"SPC a".to_vec(),
+        entries: vec![WhichKeyPanelEntry {
+            kind: 0,
+            key: b"l".to_vec(),
+            codepoint: 'l' as u32,
+            label: b"Agents".to_vec(),
+            icon: b"list".to_vec(),
+            ..WhichKeyPanelEntry::default()
+        }],
+        ..GuiWhichKeyPanel::default()
+    };
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![resident_window(1), Command::GuiWhichKeyPanel(panel.clone())],
+        ),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::WhichKey));
+    assert_eq!(chrome.which_key_panel(), Some(&panel));
+
+    // A delta without GuiWhichKeyPanel retains both open state and payload.
+    publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
+    assert!(chrome.is_open(SurfaceKind::WhichKey));
+    assert_eq!(chrome.which_key_panel(), Some(&panel));
+
+    // Sending visible == 0 closes and clears.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            3,
+            vec![Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+                visible: 0,
+                ..GuiWhichKeyPanel::default()
+            })],
+        ),
+    )
+    .unwrap();
+    assert!(!chrome.is_open(SurfaceKind::WhichKey));
+    assert_eq!(chrome.which_key_panel(), None);
+
+    // Reopen then verify keyframe without GuiWhichKeyPanel clears via Chrome::default().
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(4, vec![Command::GuiWhichKeyPanel(panel.clone())]),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::WhichKey));
+    assert_eq!(chrome.which_key_panel(), Some(&panel));
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(5, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert!(!chrome.is_open(SurfaceKind::WhichKey));
+    assert_eq!(chrome.which_key_panel(), None);
 }
 
 #[test]
