@@ -22,13 +22,26 @@ version=$2
 check='out=$(cd / && minga --version) && [ "$out" = "minga $VERSION" ] || { echo "unexpected minga --version output: ${out:-}" >&2; exit 1; }'
 removed='if [ -e /usr/lib/minga ] || [ -e /usr/bin/minga ]; then echo "package removal left files behind" >&2; exit 1; fi'
 
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+pids=()
+images=()
+log_files=()
+
 run() {
   local image=$1 script=$2
-  echo "::group::$image"
-  docker run --rm --platform linux/amd64 -v "$dir:/packages:ro" -e VERSION="$version" "$image" \
-    bash -euo pipefail -c "$script"
-  echo "::endgroup::"
-  echo "passed: $image"
+  local index=${#images[@]}
+  local log="$logs/smoke-$index.log"
+  images+=("$image")
+  log_files+=("$log")
+  (
+    echo "::group::$image"
+    docker run --rm --platform linux/amd64 -v "$dir:/packages:ro" -e VERSION="$version" "$image" \
+      bash -euo pipefail -c "$script"
+    echo "::endgroup::"
+    echo "passed: $image"
+  ) >"$log" 2>&1 &
+  pids+=("$!")
 }
 
 for image in ubuntu:24.04 debian:13; do
@@ -58,3 +71,15 @@ run archlinux:base-devel "
   $check
   pacman -R --noconfirm minga-bin
   $removed"
+
+status=0
+for i in "${!pids[@]}"; do
+  rc=0
+  wait "${pids[$i]}" || rc=$?
+  cat "${log_files[$i]}"
+  if [[ $rc -ne 0 ]]; then
+    echo "FAILED: ${images[$i]} (exit $rc)" >&2
+    status=$rc
+  fi
+done
+exit "$status"

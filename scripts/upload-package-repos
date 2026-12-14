@@ -13,6 +13,7 @@ CLOUDFLARE_ACCOUNT_ID. Requires the AWS CLI.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -115,17 +116,18 @@ def publish(tree, now):
     manifest["files"] = keys
     (tree / "repo.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     keep = set(keys) | set(previous.get("files", []) if previous else [])
-    for number in range(4):
-        for key in keys:
-            if wave(key) == number:
-                upload(tree, key)
-    stale = []
-    for item in remote_objects():
-        modified = datetime.fromisoformat(item["LastModified"].replace("Z", "+00:00"))
-        if item["Key"] not in keep and now - modified > GRACE:
-            stale.append(item["Key"])
-    for key in stale:
-        aws("s3api", "delete-object", "--bucket", BUCKET, "--key", key, capture=True)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for number in range(4):
+            wave_keys = [key for key in keys if wave(key) == number]
+            for future in [pool.submit(upload, tree, key) for key in wave_keys]:
+                future.result()
+        stale = []
+        for item in remote_objects():
+            modified = datetime.fromisoformat(item["LastModified"].replace("Z", "+00:00"))
+            if item["Key"] not in keep and now - modified > GRACE:
+                stale.append(item["Key"])
+        for future in [pool.submit(aws, "s3api", "delete-object", "--bucket", BUCKET, "--key", key, capture=True) for key in stale]:
+            future.result()
     print(f"Published {manifest['version']} to {PUBLIC_URL}: {len(keys)} files, {len(stale)} stale removed.")
     return True
 

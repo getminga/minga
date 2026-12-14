@@ -7,6 +7,7 @@ on that for the core packages it rebuilds after install testing.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import os
 from pathlib import Path
@@ -130,7 +131,7 @@ RPM_DEFINES = {
     "__os_install_post": "%{nil}",
     "__arch_install_post": "%{nil}",
     "_build_id_links": "none",
-    "_binary_payload": "w19.zstdio",
+    "_binary_payload": "w6.zstdio",
     "_buildhost": "minga.invalid",
     "source_date_epoch_from_changelog": "0",
     "use_source_date_epoch_as_buildtime": "1",
@@ -356,13 +357,16 @@ def build(source, release_version, arch, output, gtk_renderer=None, deb_only=Fal
         # Publish only completed packages, keeping any previous output intact on failure.
         with tempfile.TemporaryDirectory(prefix=".minga-packages-", dir=output) as build_dir:
             staged = Path(build_dir)
-            build_deb(tree, version, deb_arch, epoch, staged / deb)
-            if not deb_only:
-                build_rpm(tree, version, rpm_arch, epoch, staged / rpm)
-            if gtk_renderer is not None:
-                build_gtk_deb(gtk_renderer, release_version, version, deb_arch, epoch, staged / gtk_deb)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(build_deb, tree, version, deb_arch, epoch, staged / deb)]
                 if not deb_only:
-                    build_gtk_rpm(gtk_renderer, release_version, version, rpm_arch, epoch, staged / gtk_rpm)
+                    futures.append(pool.submit(build_rpm, tree, version, rpm_arch, epoch, staged / rpm))
+                if gtk_renderer is not None:
+                    futures.append(pool.submit(build_gtk_deb, gtk_renderer, release_version, version, deb_arch, epoch, staged / gtk_deb))
+                    if not deb_only:
+                        futures.append(pool.submit(build_gtk_rpm, gtk_renderer, release_version, version, rpm_arch, epoch, staged / gtk_rpm))
+                for future in futures:
+                    future.result()
             for final in finals:
                 path = staged / final.name
                 path.replace(final)

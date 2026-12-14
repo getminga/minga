@@ -2,6 +2,7 @@
 """Publish the verified rolling macOS and Linux assets as a prerelease."""
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -188,13 +189,22 @@ def publish(bundle, version, sha, with_gtk=False):
     check_tag(tag, sha, missing_ok=release["draft"])
     missing = missing_assets(release_id, expected, draft_tag=tag if release["draft"] else None, sha=sha)
     if release["draft"]:
-        for name in missing:
+        workers = max(1, int(os.environ.get("MINGA_RELEASE_UPLOAD_WORKERS", "4")))
+        def upload_asset(name):
             # Upload by the checked numeric ID, without deleting or replacing any asset.
             gh(
                 "api", f"https://uploads.github.com/{RELEASES}/{release_id}/assets?name={name}",
                 "--hostname", "github.com", "--method", "POST", "--input", str(bundle / name),
                 "--header", "Content-Type: application/octet-stream", "--silent",
             )
+        if workers == 1 or len(missing) <= 1:
+            for name in missing:
+                upload_asset(name)
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(missing))) as pool:
+                futures = [pool.submit(upload_asset, name) for name in missing]
+                for future in futures:
+                    future.result()
         if missing:
             current = api(f"{RELEASES}/{release_id}")
             require(check_release(current, tag, sha) == release_id and current["draft"],

@@ -24,9 +24,15 @@ server=minga-repo-server-$$
 test_url=http://packages.test:8000
 production_url=https://packages.mingacode.dev
 
+logs=$(mktemp -d)
+pids=()
+images=()
+log_files=()
+
 cleanup() {
   docker rm -f "$server" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
+  rm -rf "$logs"
 }
 trap cleanup EXIT
 docker network create "$network" >/dev/null
@@ -38,14 +44,21 @@ fetch='fetch() { for attempt in 1 2 3 4 5; do curl -fsSL "$1" && return; sleep 1
 
 run() {
   local image=$1 script=$2
-  echo "::group::$image"
-  docker run --rm --platform linux/amd64 --network "$network" \
-    -v "$scripts/smoke-installed-linux-gtk:/smoke-gtk:ro" \
-    -e VERSION="$version" -e FINGERPRINT="$fingerprint" -e TEST_URL="$test_url" -e PRODUCTION_URL="$production_url" -e GTK="$gtk" \
-    "$image" bash -euo pipefail -c "$fetch
+  local index=${#images[@]}
+  local log="$logs/repo-test-$index.log"
+  images+=("$image")
+  log_files+=("$log")
+  (
+    echo "::group::$image"
+    docker run --rm --platform linux/amd64 --network "$network" \
+      -v "$scripts/smoke-installed-linux-gtk:/smoke-gtk:ro" \
+      -e VERSION="$version" -e FINGERPRINT="$fingerprint" -e TEST_URL="$test_url" -e PRODUCTION_URL="$production_url" -e GTK="$gtk" \
+      "$image" bash -euo pipefail -c "$fetch
 $script"
-  echo "::endgroup::"
-  echo "passed: $image"
+    echo "::endgroup::"
+    echo "passed: $image"
+  ) >"$log" 2>&1 &
+  pids+=("$!")
 }
 
 for image in ubuntu:24.04 debian:13; do
@@ -107,3 +120,15 @@ run archlinux:base-devel "
     test ! -e \"/usr/lib/minga/lib/minga-\$VERSION/priv/minga-renderer-gtk\"
     test \"\$(minga --version)\" = \"minga \$VERSION\"
   fi"
+
+status=0
+for i in "${!pids[@]}"; do
+  rc=0
+  wait "${pids[$i]}" || rc=$?
+  cat "${log_files[$i]}"
+  if [[ $rc -ne 0 ]]; then
+    echo "FAILED: ${images[$i]} (exit $rc)" >&2
+    status=$rc
+  fi
+done
+exit "$status"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline CLI fixtures: the publisher's gh subprocess only sees a local server model."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -49,6 +50,13 @@ def asset(name, data=None, **fields):
 
 def fixture_gh(args):
     state_path = Path(os.environ["MINGA_RELEASE_FIXTURE_STATE"])
+    lock_path = state_path.with_suffix(".lock")
+    with lock_path.open("w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        _fixture_gh_locked(args, state_path)
+
+
+def _fixture_gh_locked(args, state_path):
     state = json.loads(state_path.read_text())
     current = state["release"]
     assets = state["assets"]
@@ -152,6 +160,7 @@ class PublishHomebrewReleaseTest(unittest.TestCase):
             "GH_HOST": "example.invalid",
             "GITHUB_REPOSITORY": REPO,
             "MINGA_RELEASE_FIXTURE_STATE": str(self.state_path),
+            "MINGA_RELEASE_UPLOAD_WORKERS": "1",
         }
         self.seed()
 
@@ -193,6 +202,16 @@ class PublishHomebrewReleaseTest(unittest.TestCase):
         repeated = self.run_publisher()
         self.assertEqual(repeated.returncode, 0, repeated.stderr)
         self.assertEqual(self.mutations(), ["create-draft", *UPLOADS, "publish"])
+
+    def test_parallel_upload_uploads_every_asset_and_publishes(self):
+        result = self.run_publisher(MINGA_RELEASE_UPLOAD_WORKERS="4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"https://github.com/{REPO}/releases/tag/{TAG}", result.stdout)
+        mutations = self.mutations()
+        self.assertEqual(mutations[0], "create-draft")
+        self.assertEqual(mutations[-1], "publish")
+        self.assertCountEqual(mutations[1:-1], UPLOADS)
+        self.assertCountEqual(self.state()["assets"], [asset(name) for name in ALL])
 
     def test_gtk_release_requires_both_architectures_before_contacting_github(self):
         (self.bundle / f"minga_{VERSION}_amd64.deb").write_bytes(b"qualified gtk package")
