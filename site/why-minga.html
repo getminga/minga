@@ -87,7 +87,7 @@
           <ul>
             <li><strong>Approval and review answer different questions.</strong> Approval lets the agent make the edit. Afterwards, review lets you keep or reject just what Minga wrote. <span data-status="planned" data-since="v0.1.0">A review buffer you can reshape for the task is planned.</span></li>
             <li><strong>Undo has two histories.</strong> The agent's writes are not in your editor's undo history, so you take them back with Git or with the agent's own rewind command, where it has one. In Minga, undo is split by author: <kbd>u</kbd> undoes only your edits. <kbd>SPC a u</kbd> names the latest Minga task in the current buffer and asks whether to reject all its pending changes, in every file it edited. Your edits stay. Use <kbd>SPC a d</kbd> to reject a pending change at the cursor or <kbd>SPC a y</kbd> to keep it. A reject restores the file on disk; when you have unsaved edits, Minga asks to save them first. In Visual mode, both keys act on the selected changes. If a blocked undo notice names a change, its Reject and Keep actions target that exact change.</li>
-            <li><strong>Review where you edit.</strong> The gutter marks Minga's pending changes on macOS and in the terminal. Press <kbd>]h</kbd> to move to the next one. Keep leaves the text alone, and the dim mark stays until a later commit includes that saved change.</li>
+            <li><strong>Review where you edit.</strong> The gutter marks Minga's pending changes on macOS and Linux. Press <kbd>]h</kbd> to move to the next one. Keep leaves the text alone, and the dim mark stays until a later commit includes that saved change.</li>
             <li><strong>Scripting stops at the pane.</strong> A multiplexer works on panes: it can start them and send them keys, but a file or an agent's tool call is outside its reach. Your editor config, your agent's hooks and your pane layout live in three places. In Minga, key bindings, editor commands and agent hooks (commands that run before an agent's tool call and can veto it) are set in one Elixir file. <span data-status="planned" data-since="v0.1.0">Task workflows, which let you or Minga write a review surface or a task board for one job, build on that (<a href="/extending#layer-workflows">Extending Minga</a>).</span></li>
           </ul>
         </section>
@@ -195,9 +195,9 @@
                   <td data-label="Otherwise">Use Zed's Agent Client Protocol to host them inside one editor, or keep them in your terminal and pair them with Minga over MCP.</td>
                 </tr>
                 <tr>
-                  <td>Windows, or a desktop app on Linux</td>
-                  <td data-label="Minga today">No. There is a macOS app and a terminal client for macOS and Linux.</td>
-                  <td data-label="Otherwise">VS Code, Cursor and Zed ship desktop apps for Windows, Linux and macOS.</td>
+                  <td>Windows</td>
+                  <td data-label="Minga today">No. Minga ships native desktop apps for macOS and Linux, plus <code>minga-headless</code> for remote Linux servers.</td>
+                  <td data-label="Otherwise">VS Code, Cursor and Zed also ship native apps for Windows.</td>
                 </tr>
                 <tr>
                   <td>AI suggestions as you type</td>
@@ -222,7 +222,7 @@
           <ul class="spec-ledger">
             <li class="spec-row">
               <span class="spec-key spec-key-strong">Transfers</span>
-              <span class="spec-detail">Modal editing: motions, operators, counts, text objects such as <code>iw</code> and <code>a{</code>, registers, macros and <kbd>.</kbd> repeat. Language servers, tree-sitter highlighting and a terminal client that runs over SSH.</span>
+              <span class="spec-detail">Modal editing: motions, operators, counts, text objects such as <code>iw</code> and <code>a{</code>, registers, macros and <kbd>.</kbd> repeat. Language servers, tree-sitter highlighting, and remote headless sessions you attach to over SSH.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key spec-key-strong">Changes</span>
@@ -262,7 +262,7 @@
             </li>
             <li class="spec-row">
               <span class="spec-key spec-key-strong">Stay if</span>
-              <span class="spec-detail">You rely on AI suggestions as you type, a debugger, an extension you cannot replace, or a desktop app on Windows or Linux. Stay on Cursor if you hand work to its cloud agents.</span>
+              <span class="spec-detail">You rely on AI suggestions as you type, a debugger, an extension you cannot replace, or a native app on Windows. Stay on Cursor if you hand work to its cloud agents.</span>
             </li>
           </ul>
 
@@ -270,7 +270,7 @@
           <ul class="spec-ledger">
             <li class="spec-row">
               <span class="spec-key spec-key-strong">Transfers</span>
-              <span class="spec-detail">The keyboard-first habit, and a client that runs in your terminal. Sessions that outlive your connection: <code>minga detach</code> leaves the agent's turn running on the server. Hooks that veto a tool call, and MCP servers (Model Context Protocol, the common way to give an agent extra tools).</span>
+              <span class="spec-detail">The keyboard-first habit. Remote headless sessions (<code>minga-headless</code>) that outlive your connection: <code>minga detach</code> leaves the agent's turn running on the server. Hooks that veto a tool call, and MCP servers (Model Context Protocol, the common way to give an agent extra tools).</span>
             </li>
             <li class="spec-row">
               <span class="spec-key spec-key-strong">Changes</span>

@@ -98,11 +98,7 @@
               <div class="code-tab-noscript">Apple Silicon macOS · Homebrew</div>
               <pre><code id="gs-brew"># Desktop app (Minga.app)
 brew install --cask getminga/minga/minga-mac
-open -a Minga
-
-# Terminal client (or install both)
-brew install getminga/minga/minga
-minga path/to/project</code></pre>
+open -a Minga</code></pre>
             </div>
 
             <div class="code-tab-panel" role="tabpanel" id="panel-gs-arch" aria-labelledby="tab-gs-arch" data-copy-id="gs-arch">
@@ -112,7 +108,7 @@ curl -fsSL https://packages.mingacode.dev/minga.asc | sudo pacman-key --add -
 sudo pacman-key --lsign-key 2C5D2396B82C1278D4596A0965711C0C3853857B
 curl -fsSL https://packages.mingacode.dev/arch/minga.conf | sudo tee -a /etc/pacman.conf &gt; /dev/null
 sudo pacman -Syu minga</code></pre>
-              <p>For a desktop window, install <code>sudo pacman -Syu minga-gtk</code>. Use <code>minga --tui</code> to stay in the terminal.</p>
+              <p>Open Minga from your app menu or run <code>minga</code> on Wayland or X11. For headless servers or <code>distrobox</code> containers without GTK4 dependencies, install <code>sudo pacman -Syu minga-headless</code>.</p>
             </div>
 
             <div class="code-tab-panel" role="tabpanel" id="panel-gs-deb" aria-labelledby="tab-gs-deb" data-copy-id="gs-deb">
@@ -121,14 +117,14 @@ sudo pacman -Syu minga</code></pre>
 curl -fsSL https://packages.mingacode.dev/minga.asc | sudo tee /etc/apt/keyrings/minga.asc &gt; /dev/null
 curl -fsSL https://packages.mingacode.dev/apt/minga.sources | sudo tee /etc/apt/sources.list.d/minga.sources &gt; /dev/null
 sudo apt update &amp;&amp; sudo apt install minga</code></pre>
-              <p>For a desktop window on Ubuntu or Debian, install <code>sudo apt install minga-gtk</code>. Open Minga from your app menu or run <code>minga</code> on Wayland or X11. Use <code>minga --tui</code> to stay in the terminal.</p>
+              <p>Open Minga from your app menu or run <code>minga</code> on Wayland or X11. For headless servers or <code>distrobox</code> containers without GTK4 dependencies, install <code>sudo apt install minga-headless</code>.</p>
             </div>
 
             <div class="code-tab-panel" role="tabpanel" id="panel-gs-rpm" aria-labelledby="tab-gs-rpm" data-copy-id="gs-rpm">
               <div class="code-tab-noscript">Fedora · dnf</div>
               <pre><code id="gs-rpm">sudo curl -fsSLo /etc/yum.repos.d/minga.repo https://packages.mingacode.dev/rpm/minga.repo
 sudo dnf install minga</code></pre>
-              <p>For a desktop window, install <code>sudo dnf install minga-gtk</code>. Use <code>minga --tui</code> to stay in the terminal.</p>
+              <p>Open Minga from your app menu or run <code>minga</code> on Wayland or X11. For headless servers or <code>distrobox</code> containers without GTK4 dependencies, install <code>sudo dnf install minga-headless</code>.</p>
             </div>
 
             <div class="code-tab-panel" role="tabpanel" id="panel-gs-source" aria-labelledby="tab-gs-source" data-copy-id="gs-source">
@@ -138,25 +134,26 @@ cd minga
 mise install          # or: asdf install
 mix deps.get
 mix compile &amp;&amp; make native.support
-bin/minga --tui        # builds and starts the terminal client</code></pre>
+bin/minga             # builds and starts the native GUI</code></pre>
+              <p>On Linux, build the GTK4 renderer first with <code>make native.gtk</code> before running <code>bin/minga</code> in your graphical session. On macOS, Xcode is required to build the native GUI.</p>
             </div>
           </div>
 
           <div class="callout">
             <span class="callout-title">What you should see</span>
             <ul>
-              <li><strong>macOS app:</strong> <code>open -a Minga</code> opens a window with Minga's start screen, a short list of actions (open file, file tree, command palette) with the key for each.</li>
-              <li><strong>Terminal client:</strong> <code>minga --version</code> prints <code>minga</code> and a version number, such as <code>minga 0.1.0-dev.412</code>.</li>
+              <li><strong>Desktop window:</strong> <code>open -a Minga</code> on macOS, or launching Minga from your app menu or running <code>minga</code> on Linux, opens a window with Minga's start screen, a short list of actions (open file, file tree, command palette) with the key for each.</li>
+              <li><strong>Command line:</strong> On Linux (or with <code>minga-headless</code>), <code>minga --version</code> prints <code>minga</code> and a version number, such as <code>minga 0.1.0-dev.412</code>.</li>
             </ul>
           </div>
 
-          <p class="start-note">The core package includes its own runtime and updates through your package manager. Linux packages are signed with the key <code>2C5D 2396 B82C 1278 D459 6A09 6571 1C0C 3853 857B</code>. On Fedora, <code>dnf</code> asks you to confirm that key on first install: check that it shows this fingerprint before you accept.</p>
+          <p class="start-note">Each package includes its own runtime and updates through your package manager. Linux packages are signed with the key <code>2C5D 2396 B82C 1278 D459 6A09 6571 1C0C 3853 857B</code>. On Fedora, <code>dnf</code> asks you to confirm that key on first install: check that it shows this fingerprint before you accept.</p>
 
           <details class="essay-details">
             <summary>Direct downloads, upgrades and building from source</summary>
             <div class="essay-details-body">
               <p><strong>Without adding a repository.</strong> Download a standalone <code>.deb</code> or <code>.rpm</code> from <a href="https://github.com/getminga/minga/releases">GitHub Releases</a> and install it with <code>sudo apt install ./minga_*.deb</code> or <code>sudo dnf install ./minga-*.rpm</code>. Linux packages need x86_64 or ARM64 and glibc 2.39 or newer.</p>
-              <p><strong>Upgrades.</strong> Upgrade Homebrew installs with <code>brew upgrade minga</code> or <code>brew upgrade --cask minga-mac</code>. Linux repository installs update with your normal system upgrades.</p>
+              <p><strong>Upgrades.</strong> Upgrade Homebrew installs with <code>brew upgrade --cask minga-mac</code>. Linux repository installs update with your normal system upgrades.</p>
               <p><strong>From source.</strong> Source builds use the toolchains pinned in <code>.tool-versions</code> (Erlang, Elixir, Go, Zig; prefer <code>mise</code>). On Linux, build the GUI with <code>make native.gtk</code> after installing GTK 4.14+ and GObject Introspection development packages. Then run <code>bin/minga</code> in your graphical session. On macOS, the source GUI build needs Xcode.</p>
             </div>
           </details>
@@ -166,8 +163,11 @@ bin/minga --tui        # builds and starts the terminal client</code></pre>
           <h2>2. Open a project</h2>
           <p>Use a project you know, so you can judge the change you ask for later.</p>
 
-          <h3>Terminal client</h3>
-          <p>Start Minga in the project folder:</p>
+          <h3>From the desktop app</h3>
+          <p>On macOS, choose <strong>File → Open…</strong> and pick any file in the project. Minga finds the project from that file: it walks up to the nearest folder that holds a marker such as <code>.git</code>, and scopes file finding and search to that folder. Press <kbd>SPC a v</kbd> to open the conversation and its composer beside your code.</p>
+
+          <h3>From a shell (Linux)</h3>
+          <p>Start the Minga window in the project folder:</p>
           <div class="code-card">
             <div class="code-header">
               <span>Terminal</span>
@@ -176,10 +176,7 @@ bin/minga --tui        # builds and starts the terminal client</code></pre>
             <pre><code id="gs-open">cd path/to/project
 minga .</code></pre>
           </div>
-          <p>Replace <code>path/to/project</code> with your folder. Minga opens in the editor at that folder: the files you had open last time, or the project home. Press <kbd>SPC a v</kbd> to open the conversation and its composer beside your code.</p>
-
-          <h3>macOS app</h3>
-          <p>Choose <strong>File → Open…</strong> and pick any file in the project. Minga finds the project from that file: it walks up to the nearest folder that holds a marker such as <code>.git</code>, and scopes file finding and search to that folder.</p>
+          <p>Replace <code>path/to/project</code> with your folder. Minga opens a window at that folder: the files you had open last time, or the project home. Press <kbd>SPC a v</kbd> to open the conversation and its composer beside your code.</p>
 
           <h3>Two things to know about keys</h3>
           <p>Minga uses Vim keys by default, so a file is always in one of two modes. In <strong>Normal mode</strong> keys are commands. In <strong>Insert mode</strong> keys type text. Press <kbd>i</kbd> to enter Insert mode and <kbd>esc</kbd> to return to Normal mode.</p>
@@ -188,7 +185,7 @@ minga .</code></pre>
 
         <section class="essay-section" id="connect-model">
           <h2>3. Connect a model</h2>
-          <p>The agent needs a model to run on. The shortest path is an API key in an environment variable, set in the terminal that starts Minga:</p>
+          <p>The agent needs a model to run on. When launching Minga from a shell (or running <code>minga-headless</code>), the shortest path is an API key in an environment variable:</p>
           <div class="code-card">
             <div class="code-header">
               <span>Terminal</span>
@@ -200,8 +197,8 @@ minga .</code></pre>
           <p>Replace <code>your-key</code> with a key from your provider's dashboard. Minga gets the variable when it starts. If Minga is already running, quit it first: press <kbd>esc</kbd> twice to leave the composer, then <kbd>SPC q q</kbd>.</p>
           <p>The other providers work the same way: <code>OPENAI_API_KEY</code>, <code>GOOGLE_API_KEY</code>, <code>OPENROUTER_API_KEY</code>, <code>GROQ_API_KEY</code>, <code>MISTRAL_API_KEY</code>, <code>DEEPSEEK_API_KEY</code>.</p>
 
-          <h3>If you have no key set, or you use the macOS app</h3>
-          <p>An app started from Finder or the Dock does not get variables you exported in a terminal. Save the key in Minga instead, from your conversation with the agent: press <kbd>SPC a v</kbd> in Normal mode to open it. The cursor starts in the composer, so type this and press <kbd>↩</kbd>:</p>
+          <h3>Save the key in Minga</h3>
+          <p>An app started from Finder, the Dock, or your Linux desktop menu does not get variables you exported in a shell. Save the key in Minga instead, from your conversation with the agent: press <kbd>SPC a v</kbd> in Normal mode to open it. The cursor starts in the composer, so type this and press <kbd>↩</kbd>:</p>
           <div class="code-card">
             <div class="code-header">
               <span>Composer</span>
@@ -214,7 +211,6 @@ minga .</code></pre>
           <h3>Choose the model</h3>
           <p>Run <code>/model</code> in the composer (press <kbd>i</kbd> first if the cursor is not in it). It lists the models your key can reach. Choose one, and the conversation uses it from then on.</p>
           <p>The composer keeps the model, its thinking level and the conversation's other controls together at its foot. The modeline tells you when Minga is working or needs your answer. Open Agents to see which agent needs you and what it is asking.</p>
-          <p>Terminal alerts are off by default. Set <code>:agent_notify_terminal</code> to <code>:desktop</code> for a generic background notification on a directly connected foot terminal, <code>:bell</code> for the terminal bell, or <code>:bell_and_desktop</code> for both. Run <code>:checkhealth terminal</code> to see if desktop attention is supported. Other terminals keep in-app attention and any bell you enabled; without focus reporting, no background alert is sent.</p>
           <p>To sign in with a ChatGPT subscription instead of an API key, run <code>/login</code>. <a href="/docs/agent-model-selection.html">Choosing a model</a> covers a default model for new conversations and every provider.</p>
         </section>
 
@@ -243,7 +239,7 @@ minga .</code></pre>
                   <pre><code id="gs-ask">Add a short Troubleshooting section to the end of README.md.</code></pre>
                 </div>
                 <p>If you stop this turn, choose <strong>Continue</strong> to resume it without sending any text you have drafted since then.</p>
-                <p>To show the model a screenshot, drag it onto the conversation in the macOS app, paste the image file's path into the composer, or drop the file on the terminal window. It becomes a marker such as <code>[Image 1]</code> where you pasted it, and the model sees the image at that point in your message. PNG, JPEG, GIF and WebP files up to 5 MB work, with a model that accepts images. Click a marker to open the image, or click its × in the macOS app to remove it.</p>
+                <p>To show the model a screenshot, drag it onto the conversation in the macOS app or paste the image file's path into the composer. It becomes a marker such as <code>[Image 1]</code> where you pasted it, and the model sees the image at that point in your message. PNG, JPEG, GIF and WebP files up to 5 MB work, with a model that accepts images. Click a marker to open the image, or click its × in the macOS app to remove it.</p>
               </div>
             </li>
             <li class="step-item">
@@ -313,8 +309,8 @@ minga .</code></pre>
               <span class="spec-detail"><strong>Send, or start a new line.</strong> <kbd>↩</kbd> sends from Insert and Normal mode, and while the agent works it queues your message for after its turn, as in Claude Code; a second <kbd>↩</kbd> on the empty composer sends the first queued message now. <kbd>⌥↩</kbd> adds a line while you type. Prefer <kbd>↩</kbd> for a new line? Add <code>set :chat_enter_sends, false</code> to your config.</span>
             </li>
             <li class="spec-row">
-              <span class="spec-key"><kbd>⌃↩</kbd> / <kbd>⌃X ⌃S</kbd></span>
-              <span class="spec-detail"><strong>Send now.</strong> While the agent works, it reads your message after its current step instead of waiting for the turn to end. A terminal without the Kitty keyboard protocol sends <kbd>⌃↩</kbd> as <kbd>↩</kbd>, which queues; <kbd>⌃X ⌃S</kbd> works in every terminal.</span>
+              <span class="spec-key"><kbd>⌃↩</kbd></span>
+              <span class="spec-detail"><strong>Send now.</strong> While the agent works, it reads your message after its current step instead of waiting for the turn to end.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>/</kbd> / <kbd>@</kbd></span>
@@ -345,7 +341,7 @@ minga .</code></pre>
           <details class="essay-details">
             <summary>Prefer desktop shortcuts to Vim keys?</summary>
             <div class="essay-details-body">
-              <p>Add one line to <code>~/.config/minga/config.exs</code>, then reload with <kbd>SPC h r</kbd>. In a review, desktop shortcuts use Alt+Down and Alt+Up to step through changes, Cmd+Enter (Ctrl+Enter in the terminal) to accept and Cmd+Backspace (Ctrl+Backspace in the terminal) to reject.</p>
+              <p>Add one line to <code>~/.config/minga/config.exs</code>, then reload with <kbd>SPC h r</kbd>. In a review, desktop shortcuts use Alt+Down and Alt+Up to step through changes, Cmd+Enter (Ctrl+Enter on Linux) to accept and Cmd+Backspace (Ctrl+Backspace on Linux) to reject.</p>
               <div class="code-card is-frappe" style="margin-bottom:0;">
                 <div class="code-header">
                   <span>~/.config/minga/config.exs</span>
@@ -361,7 +357,7 @@ set <span class="tok-atom">:editing_model</span>, <span class="tok-atom">:cua</s
           <details class="essay-details">
             <summary>Other ways to open a file</summary>
             <div class="essay-details-body">
-              <p>In a terminal, <code>minga path/to/file</code> opens that file, and <code>minga</code> on its own opens the start screen.</p>
+              <p>From a shell on Linux, <code>minga path/to/file</code> opens that file in a Minga window, and <code>minga</code> on its own opens the start screen. On macOS, use <code>open -a Minga path/to/file</code>.</p>
               <p>On macOS, Minga appears under <strong>Open With</strong> in Finder for any file, including dotfiles and scripts without an extension. To make it the default editor for a kind of file, select one in Finder, choose <strong>File → Get Info</strong>, pick Minga under <strong>Open with</strong>, and click <strong>Change All…</strong>.</p>
             </div>
           </details>
