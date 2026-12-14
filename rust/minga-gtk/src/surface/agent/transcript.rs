@@ -3,7 +3,7 @@
 //! (`AgentChatView.swift`, `TranscriptFollow.swift`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -13,10 +13,11 @@ use gtk::{cairo, gdk, glib, graphene, gsk};
 use gtk4 as gtk;
 use minga_model::conversation::HeldTranscript;
 use minga_model::design_tokens::SpineState;
+use minga_wire::generated::messages::{GuiSubagentPeek, SubagentPeekStep};
 use minga_wire::hand::agent_conversation::{
     ApprovalCard, MessageBody, SystemLevel, TranscriptMessage, Usage,
 };
-use minga_wire::outbound::GuiAction;
+use minga_wire::outbound::{GuiAction, SubagentPeekAction};
 
 use super::markdown;
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
@@ -245,6 +246,7 @@ struct ItemSnapshot {
     live_thinking: bool,
     expanded_group: bool,
     actions_enabled: bool,
+    peek_step: Option<(u16, SubagentPeekStep)>,
 }
 
 impl ItemSnapshot {
@@ -252,6 +254,7 @@ impl ItemSnapshot {
         if self.live_thinking != other.live_thinking
             || self.expanded_group != other.expanded_group
             || self.actions_enabled != other.actions_enabled
+            || self.peek_step != other.peek_step
         {
             return false;
         }
@@ -417,6 +420,12 @@ struct FollowState {
     scroll_anim_tick: Option<gtk::TickCallbackId>,
 }
 
+struct PeekStepsState {
+    window_id: u16,
+    steps: Vec<SubagentPeekStep>,
+    by_entry_id: HashMap<u32, SubagentPeekStep>,
+}
+
 /// Scrollable transcript surface with turn boxes, incremental patching, and Follow output pill.
 pub struct TranscriptView {
     root: gtk::Overlay,
@@ -431,6 +440,8 @@ pub struct TranscriptView {
     rendered_turns: RefCell<Vec<RenderedTurn>>,
     expanded_groups: Rc<RefCell<HashSet<u32>>>,
     approval_hook: RefCell<Option<ApprovalCardHook>>,
+    peek_steps: RefCell<Option<PeekStepsState>>,
+    peek_steps_dirty: Cell<bool>,
     follow: Rc<RefCell<FollowState>>,
     pending_catch_up: Rc<Cell<bool>>,
     pill_hide_timer: Rc<RefCell<Option<glib::SourceId>>>,
@@ -514,6 +525,8 @@ impl TranscriptView {
             rendered_turns: RefCell::new(Vec::new()),
             expanded_groups: Rc::new(RefCell::new(HashSet::new())),
             approval_hook: RefCell::new(None),
+            peek_steps: RefCell::new(None),
+            peek_steps_dirty: Cell::new(false),
             follow: Rc::new(RefCell::new(FollowState {
                 following: true,
                 last_geometry: None,
@@ -536,6 +549,51 @@ impl TranscriptView {
 
     pub fn set_approval_hook(&self, hook: ApprovalCardHook) {
         *self.approval_hook.borrow_mut() = Some(hook);
+    }
+
+    /// Configures this transcript for embedding inside a compact pane such as Subagent Peek.
+    pub fn set_compact(&self, compact: bool) {
+        if compact {
+            self.list_box.set_valign(gtk::Align::Start);
+            self.list_box
+                .remove_css_class("minga-agent-transcript-list");
+            self.list_box
+                .add_css_class("minga-agent-transcript-embedded");
+        } else {
+            self.list_box.set_valign(gtk::Align::End);
+            self.list_box
+                .remove_css_class("minga-agent-transcript-embedded");
+            self.list_box.add_css_class("minga-agent-transcript-list");
+        }
+    }
+
+    /// Updates `Started` step offers from the active `GuiSubagentPeek`.
+    pub fn set_peek_steps(&self, peek: Option<&GuiSubagentPeek>) {
+        let next = peek
+            .filter(|p| !p.steps.is_empty())
+            .map(|p| (p.parent_window_id, p.steps.as_slice()));
+        let unchanged = match (&*self.peek_steps.borrow(), next) {
+            (None, None) => true,
+            (Some(prev), Some((next_win, next_steps))) => {
+                prev.window_id == next_win && prev.steps.as_slice() == next_steps
+            }
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        *self.peek_steps.borrow_mut() = next.map(|(win, steps)| {
+            let mut by_entry_id = HashMap::with_capacity(steps.len());
+            for step in steps {
+                by_entry_id.insert(step.entry_id, step.clone());
+            }
+            PeekStepsState {
+                window_id: win,
+                steps: steps.to_vec(),
+                by_entry_id,
+            }
+        });
+        self.peek_steps_dirty.set(true);
     }
 
     pub fn is_following(&self) -> bool {
@@ -831,6 +889,7 @@ impl TranscriptView {
         }
 
         let same = !epoch_changed
+            && !self.peek_steps_dirty.get()
             && self.last_turn_active.get() == turn_active
             && self.last_actions_enabled.get() == actions_enabled
             && self
@@ -841,6 +900,7 @@ impl TranscriptView {
         if same {
             return;
         }
+        self.peek_steps_dirty.set(false);
 
         let prev_count = self
             .last_transcript
@@ -876,6 +936,7 @@ impl TranscriptView {
     ) {
         let turns = build_turns(transcript.messages());
         let expanded = self.expanded_groups.borrow().clone();
+        let peek_steps = self.peek_steps.borrow();
         let mut rendered = self.rendered_turns.borrow_mut();
 
         let make_snapshot = |item: DisplayItem| -> ItemSnapshot {
@@ -888,11 +949,19 @@ impl TranscriptView {
                 DisplayItem::ToolGroup { id, .. } => expanded.contains(id),
                 DisplayItem::Single { .. } => false,
             };
+            let peek_step = match (&item, peek_steps.as_ref()) {
+                (DisplayItem::Single { msg, .. }, Some(state)) => state
+                    .by_entry_id
+                    .get(&msg.id)
+                    .map(|step| (state.window_id, step.clone())),
+                _ => None,
+            };
             ItemSnapshot {
                 item,
                 live_thinking,
                 expanded_group,
                 actions_enabled,
+                peek_step,
             }
         };
 
@@ -1087,7 +1156,11 @@ impl TranscriptView {
                 .upcast()
             }
             DisplayItem::Single { msg, .. } => {
-                self.build_message_widget(msg, snap.live_thinking, snap.actions_enabled)
+                if let Some((window_id, step)) = &snap.peek_step {
+                    build_started_step_row(*window_id, step, msg, snap.actions_enabled, &self.sink)
+                } else {
+                    self.build_message_widget(msg, snap.live_thinking, snap.actions_enabled)
+                }
             }
         }
     }
@@ -1551,6 +1624,83 @@ fn build_arrow_down_icon() -> gtk::DrawingArea {
         let _ = cr.restore();
     });
     area
+}
+
+fn build_started_step_row(
+    window_id: u16,
+    step: &SubagentPeekStep,
+    msg: &TranscriptMessage,
+    actions_enabled: bool,
+    sink: &IntentSink,
+) -> gtk::Widget {
+    let wire_state = extract_tool_parts(&msg.body).map_or(0, |parts| parts.header.state);
+    let spine = SpineState::from_wire(wire_state).unwrap_or(SpineState::Working);
+    let label_text = checked_text(&step.label);
+    let report_text = checked_text(&step.report);
+
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::SM as i32)
+        .hexpand(true)
+        .css_classes(["minga-agent-started-row"])
+        .build();
+
+    let btn_content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::SM as i32)
+        .valign(gtk::Align::Center)
+        .build();
+    btn_content.append(&build_state_mark(spine, MARK_SIZE_PX));
+    let lbl = gtk::Label::builder()
+        .label(label_text.as_ref())
+        .xalign(0.0)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .css_classes(["minga-text-body"])
+        .build();
+    btn_content.append(&lbl);
+
+    let btn = gtk::Button::builder()
+        .child(&btn_content)
+        .focus_on_click(false)
+        .can_focus(false)
+        .sensitive(actions_enabled)
+        .css_classes(["minga-agent-started-btn"])
+        .build();
+    btn.set_cursor_from_name(Some("pointer"));
+    if !label_text.is_empty() {
+        btn.set_tooltip_text(Some(label_text.as_ref()));
+    }
+    let accessible = if report_text.is_empty() {
+        format!("{}: {label_text}", spine.token().word)
+    } else {
+        format!("{}: {label_text}, {report_text}", spine.token().word)
+    };
+    btn.update_property(&[gtk::accessible::Property::Label(&accessible)]);
+    let target = step.token.clone();
+    let sink_click = sink.clone();
+    btn.connect_clicked(move |_| {
+        sink_click.action(GuiAction::SubagentPeekAction(SubagentPeekAction::Started {
+            window_id,
+            target: target.clone(),
+        }));
+    });
+    row.append(&btn);
+
+    let spacer = gtk::Box::builder().hexpand(true).build();
+    row.append(&spacer);
+
+    if !report_text.is_empty() {
+        let report_lbl = gtk::Label::builder()
+            .label(report_text.as_ref())
+            .single_line_mode(true)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-text-small", "minga-muted"])
+            .build();
+        row.append(&report_lbl);
+    }
+
+    row.upcast()
 }
 
 #[cfg(test)]

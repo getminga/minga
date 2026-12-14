@@ -38,7 +38,8 @@ use minga_wire::hand::gui_agent_chat::QuestionCard;
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
     ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground, GuiAction,
-    LogMessage, Outbound, Ready, ReadyBody, Resize, TasksDrawerInput, TextCommit,
+    LogMessage, Outbound, Ready, ReadyBody, Resize, SubagentPeekAction, TasksDrawerInput,
+    TextCommit,
 };
 
 use crate::overlay::{ErrorOverlay, Notice};
@@ -128,6 +129,7 @@ struct Shell {
     sink: IntentSink,
     editor: Rc<EditorSurface>,
     agent_chat: Option<agent::AgentSurface>,
+    agent_peek: Option<agent::AgentSurface>,
     task_review: Rc<task_review::TaskReviewSurface>,
     tasks_drawer: Rc<tasks_drawer::TasksDrawer>,
     surfaces: Vec<Box<dyn Surface>>,
@@ -190,6 +192,7 @@ impl Shell {
         let tasks_drawer = Rc::new(tasks_drawer::TasksDrawer::new(sink.clone()));
         surfaces.push(Box::new(Rc::clone(&tasks_drawer)));
         let mut agent_chat = None;
+        let mut agent_peek = None;
         for kind in agent::KINDS {
             let surface = agent::AgentSurface::new(kind, sink.clone());
             if kind == minga_gtk::surface::SurfaceKind::AgentChat {
@@ -198,6 +201,12 @@ impl Shell {
                     EditorTheme::from_roles(&default_roles),
                 );
                 agent_chat = Some(surface.clone());
+            } else if kind == minga_gtk::surface::SurfaceKind::SubagentPeek {
+                surface.set_theme(
+                    default_roles.clone(),
+                    EditorTheme::from_roles(&default_roles),
+                );
+                agent_peek = Some(surface.clone());
             }
             surfaces.push(Box::new(surface));
         }
@@ -224,6 +233,7 @@ impl Shell {
             sink,
             editor,
             agent_chat,
+            agent_peek,
             task_review,
             tasks_drawer,
             surfaces,
@@ -272,6 +282,9 @@ impl Shell {
     fn grid_changed(self: &Rc<Self>, grid: GridSize) {
         if let Some(chat) = &self.agent_chat {
             chat.set_pane_metrics(self.editor.cell_metrics(), Some(grid));
+        }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_pane_metrics(self.editor.cell_metrics(), Some(grid));
         }
         self.task_review
             .set_pane_metrics(self.editor.cell_metrics(), Some(grid));
@@ -474,6 +487,9 @@ impl Shell {
             chat.set_font(font_spec.clone());
             chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        }
         self.task_review.set_font(font_spec);
         self.task_review
             .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
@@ -485,6 +501,9 @@ impl Shell {
         self.apply_font();
         if let Some(chat) = &self.agent_chat {
             chat.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
+        }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         }
         self.task_review
             .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
@@ -546,7 +565,10 @@ impl Shell {
         self.editor.set_theme(editor_theme.clone());
         self.task_review.set_theme(roles.clone());
         if let Some(chat) = &self.agent_chat {
-            chat.set_theme(roles, editor_theme);
+            chat.set_theme(roles.clone(), editor_theme.clone());
+        }
+        if let Some(peek) = &self.agent_peek {
+            peek.set_theme(roles, editor_theme);
         }
         *self.theme.borrow_mut() = Some(theme.clone());
     }
@@ -755,6 +777,12 @@ impl Shell {
 
     fn composer_focused(&self) -> bool {
         let chrome = self.chrome.borrow();
+        let peek_focused = chrome
+            .subagent_peek()
+            .is_some_and(|p| p.panes.first().is_some_and(|pane| pane.flags & 0x01 != 0));
+        if peek_focused {
+            return false;
+        }
         let focus_is_agent = chrome.focus().is_some_and(|f| f.surface == 2);
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();
@@ -797,21 +825,7 @@ impl Shell {
 
     /// Who owns input method text now, from the committed focus owner (`IMEComposition.CommitOwner`).
     fn commit_owner(&self) -> CommitOwner {
-        let chrome = self.chrome.borrow();
-        match chrome.focus() {
-            None => CommitOwner::Unknown,
-            Some(focus) if focus.surface == 0 => {
-                let window_id = u16::try_from(focus.window_id).ok();
-                let presentation_id = window_id
-                    .and_then(|id| chrome.window(id))
-                    .and_then(|w| w.presentation_id);
-                CommitOwner::Document {
-                    window_id,
-                    presentation_id,
-                }
-            }
-            Some(_) => CommitOwner::Other,
-        }
+        self.chrome.borrow().commit_owner()
     }
 
     fn focused_review_decision_window(&self) -> Option<u32> {
@@ -916,6 +930,8 @@ impl Shell {
             routed
         };
         let composer_focused = self.composer_focused();
+        let chrome = self.chrome.borrow();
+        let peek_target = chrome.active_subagent_peek_insert_target();
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();
         let question = chat
@@ -928,6 +944,7 @@ impl Shell {
             &guard,
             composer_focused,
             question,
+            peek_target,
             routed,
             Instant::now(),
         );
@@ -959,6 +976,7 @@ fn commit_with_guard(
     guard: &SingleKeyGuard,
     composer_focused: bool,
     question: Option<&QuestionCard>,
+    peek_target: Option<(u16, &[u8])>,
     routed: Commit,
     now: Instant,
 ) {
@@ -983,6 +1001,19 @@ fn commit_with_guard(
                 presentation_id,
                 text: text.into_bytes(),
             });
+        }
+        Commit::SubagentPeek { window_id, text } => {
+            if let Some((target_window, displayed)) = peek_target
+                && target_window == window_id
+            {
+                sink.action(GuiAction::SubagentPeekAction(
+                    SubagentPeekAction::InsertText {
+                        window_id,
+                        displayed: displayed.to_vec(),
+                        text: text.into_bytes(),
+                    },
+                ));
+            }
         }
         Commit::Discard => {}
     }
@@ -1133,6 +1164,7 @@ mod tests {
             &guard,
             false,
             Some(&question),
+            None,
             Commit::Keys(vec!['1', 'n', ' ', 'j']),
             before,
         );
@@ -1146,6 +1178,7 @@ mod tests {
             &guard,
             true,
             Some(&question),
+            None,
             Commit::Keys(vec!['1', 'n', ' ']),
             before,
         );
@@ -1160,10 +1193,63 @@ mod tests {
             &guard,
             false,
             Some(&question),
+            None,
             Commit::Keys(vec!['1', 'n', ' ']),
             after,
         );
         send_key_with_guard(&sink, &guard, false, Some(&question), '\r', 0, after);
         assert_eq!(sent.borrow().as_slice(), &['1', 'n', ' ', '\r']);
+    }
+
+    #[test]
+    fn subagent_peek_ime_commit_routes_only_when_active_target_matches() {
+        let recorded = Rc::new(RefCell::new(Vec::<Outbound>::new()));
+        let log = Rc::clone(&recorded);
+        let sink = IntentSink::new(move |msg| {
+            log.borrow_mut().push(msg.clone());
+            true
+        });
+        let guard = SingleKeyGuard::new();
+        let now = Instant::now();
+
+        // Active surface == 2 peek target sends InsertText.
+        commit_with_guard(
+            &sink,
+            &guard,
+            false,
+            None,
+            Some((2, b"roaster-3")),
+            Commit::SubagentPeek {
+                window_id: 2,
+                text: "\u{732b}".to_string(),
+            },
+            now,
+        );
+        assert_eq!(
+            recorded.borrow().as_slice(),
+            &[Outbound::GuiAction(GuiAction::SubagentPeekAction(
+                SubagentPeekAction::InsertText {
+                    window_id: 2,
+                    displayed: b"roaster-3".to_vec(),
+                    text: "\u{732b}".as_bytes().to_vec(),
+                }
+            ))]
+        );
+
+        // When a modal overlay took focus (peek_target == None), a stale SubagentPeek commit is dropped.
+        recorded.borrow_mut().clear();
+        commit_with_guard(
+            &sink,
+            &guard,
+            false,
+            None,
+            None,
+            Commit::SubagentPeek {
+                window_id: 2,
+                text: "\u{732b}".to_string(),
+            },
+            now,
+        );
+        assert!(recorded.borrow().is_empty());
     }
 }

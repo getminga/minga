@@ -42,6 +42,10 @@ name = "agent_conversation"
 harness = false
 
 [[test]]
+name = "agent_wave4c"
+harness = false
+
+[[test]]
 name = "task_review"
 harness = false
 
