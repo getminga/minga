@@ -1,4 +1,4 @@
-//! Registry of the 49 built-in tree-sitter grammars compiled from `zig/vendor/grammars/`.
+//! Registry of the 49 built-in tree-sitter grammars compiled from `vendor/grammars/`.
 
 use crate::Language;
 use crate::ffi::TSLanguage;
@@ -56,7 +56,7 @@ unsafe extern "C" {
     fn tree_sitter_perl() -> *const TSLanguage;
 }
 
-/// Canonical names of all 49 compiled-in grammars, matching `zig/build.zig` and `zig/src/highlighter.zig`.
+/// Canonical names of all 49 compiled-in grammars.
 pub const BUILTIN_LANGUAGES: &[&str] = &[
     "elixir",
     "heex",

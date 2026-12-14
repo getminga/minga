@@ -12,13 +12,13 @@
 #
 # What it does:
 #   1. Clones the repo (shallow) into a temp directory
-#   2. Copies src/ to zig/vendor/grammars/<name>/src/
+#   2. Copies src/ to rust/minga-treesitter-sys/vendor/grammars/<name>/src/
 #   3. Writes a VERSION file with repo@tag
-#   4. Copies highlights.scm to zig/src/queries/<name>/ if found in the repo
+#   4. Copies highlights.scm to priv/queries/<name>/ if found in the repo
 #
 # After running, you still need to:
-#   - Add the grammar to the `grammars` array in zig/build.zig
-#   - Add extern fn + entry in zig/src/highlighter.zig
+#   - Add the grammar to GRAMMARS in rust/minga-treesitter-sys/build.rs
+#   - Add extern fn + entry in rust/minga-treesitter-sys/src/languages.rs
 #   - Add filetype detection in lib/minga/filetype.ex (if not already there)
 
 set -euo pipefail
@@ -29,8 +29,8 @@ TAG="${3:-main}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-GRAMMAR_DIR="$PROJECT_DIR/zig/vendor/grammars/$NAME"
-QUERY_DIR="$PROJECT_DIR/zig/src/queries/$NAME"
+GRAMMAR_DIR="$PROJECT_DIR/rust/minga-treesitter-sys/vendor/grammars/$NAME"
+QUERY_DIR="$PROJECT_DIR/priv/queries/$NAME"
 TMPDIR="$(mktemp -d)"
 
 cleanup() { rm -rf "$TMPDIR"; }

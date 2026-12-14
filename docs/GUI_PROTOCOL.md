@@ -1956,9 +1956,9 @@ Note: GUI chrome commands are sent after `batch_end`. They are separate from the
 | Opcode generator | `mix/protocol_generator.ex` and `mix/tasks/protocol.gen.ex` | Elixir |
 | Generated Elixir opcodes | `generated/elixir/opcodes.ex` | Elixir |
 | Generated Swift opcodes | `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift` | Swift |
-| Generated Zig opcodes | `zig/src/generated/protocol_opcodes.zig` | Zig |
+| Generated Rust opcodes | `rust/minga-wire/src/generated/mod.rs` | Rust |
 
-`docs/protocol_schema.toml` is the source of truth. After editing it, run `mix codegen` and commit the refreshed Elixir, Go, and Zig files, including any changes to Zig's public `OP_*` and `GUI_ACTION_*` exports. Swift protocol build inputs remain ignored. A fresh checkout can run `(cd zig && zig build test)` without code generation. Review the schema, generator, tests, and consumer code instead of editing generated files by hand.
+`docs/protocol_schema.toml` is the source of truth. After editing it, run `mix codegen` and commit the refreshed Elixir and Rust files. Swift protocol build inputs remain ignored. A fresh checkout can run `(cd rust && cargo test --locked --workspace)` without code generation. Review the schema, generator, tests, and consumer code instead of editing generated files by hand.
 
 ### BEAM GUI protocol implementation
 

@@ -238,7 +238,7 @@ defmodule Minga.Parser.SyntaxOffBinaryTest do
   end
 
   defp build_hostile_toml(dir, name, flags) do
-    toml = Path.expand("../../../zig/vendor/grammars/toml/src", __DIR__)
+    toml = Path.expand("../../../rust/minga-treesitter-sys/vendor/grammars/toml/src", __DIR__)
 
     scanner =
       Path.expand("../../support/fixtures/parser_fault_grammars/hostile_scanner.c", __DIR__)

@@ -21,7 +21,7 @@ changed_files() {
 
 # Predicates consume a newline-delimited snapshot so all stages use the same paths.
 elixir_changed() {
-  grep -q -E '\.(ex|exs|erl|lock)$|^config/|^extensions/|^credo/|^docs/protocol_schema\.toml$|^zig/src/protocol\.zig$' <<<"$1"
+  grep -q -E '\.(ex|exs|erl|lock)$|^config/|^extensions/|^credo/|^docs/protocol_schema\.toml$' <<<"$1"
 }
 
 macos_changed() {

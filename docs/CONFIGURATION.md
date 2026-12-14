@@ -734,7 +734,7 @@ For example, to customize Elixir highlighting:
 ~/.config/minga/queries/elixir/highlights.scm
 ```
 
-Your custom query completely replaces the built-in one for that language. Start by copying the default query from the Minga source (`zig/src/queries/{language}/highlights.scm`) and modifying it.
+Your custom query completely replaces the built-in one for that language. Start by copying the default query from the Minga source (`priv/queries/{language}/highlights.scm`) and modifying it.
 
 Queries use tree-sitter's [query syntax](https://tree-sitter.github.io/tree-sitter/syntax-highlighting/). The capture names Minga recognizes include: `@keyword`, `@string`, `@comment`, `@function`, `@type`, `@number`, `@operator`, `@punctuation`, `@variable`, `@constant`, and more. Each maps to a color slot in the active theme.
 
@@ -807,13 +807,13 @@ This tells Minga the filetype, but highlighting only works if a grammar for that
 
 Adding a grammar for a language Minga doesn't ship requires building from source. This involves five steps:
 
-1. **Vendor the grammar**: copy the tree-sitter grammar's `src/` directory into `zig/vendor/grammars/{lang}/src/`. You need `parser.c` and optionally `scanner.c`.
-2. **Add a highlight query**: place a `highlights.scm` at `zig/src/queries/{lang}/highlights.scm`. The grammar's upstream repo usually has one you can start from.
-3. **Register in the Zig build**: add an entry to the `grammars` array in `zig/build.zig` with `has_scanner` set appropriately.
-4. **Register in the highlighter**: in `zig/src/highlighter.zig`, add an `extern fn tree_sitter_{lang}()` declaration and an entry in the `languages` array.
+1. **Vendor the grammar**: copy the tree-sitter grammar's `src/` directory into `rust/minga-treesitter-sys/vendor/grammars/{lang}/src/`. You need `parser.c` and optionally `scanner.c`.
+2. **Add a highlight query**: place a `highlights.scm` at `priv/queries/{lang}/highlights.scm`. The grammar's upstream repo usually has one you can start from.
+3. **Register in the build**: add an entry to the `GRAMMARS` array in `rust/minga-treesitter-sys/build.rs` with `has_scanner` set appropriately.
+4. **Register in the FFI table**: in `rust/minga-treesitter-sys/src/languages.rs`, add an `extern "C"` `fn tree_sitter_{lang}()` declaration and an entry in `BUILTIN_LANGUAGES` and `builtin_language`.
 5. **Register the language in a pack**: create a language module that returns `%Minga.Language{}` with its extensions, filenames, shebangs, grammar name, icon, formatter, and LSP defaults, then add that module to the bundled language pack's `language_modules/0` list.
 
-After rebuilding (`mix compile`), the grammar is compiled into the binary and the language pack makes it available immediately.
+After rebuilding (`mix native.build.support`), the grammar is compiled into the binary and the language pack makes it available immediately.
 
 If you add a grammar for a popular language, consider opening a PR so everyone gets it.
 

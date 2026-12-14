@@ -202,41 +202,22 @@ defmodule Minga.Bench.HighlightPipeline do
        do: {Path.expand(parser), Path.expand(bench)}
 
   defp ensure_binaries(options) do
-    prefix = Path.join(@build_dir, "ReleaseSafe")
+    args = ["build", "--locked", "--release", "-p", "minga-parser", "--features", "work-counters"]
 
-    args =
-      [
-        "build",
-        "install",
-        "highlight-bench-install",
-        "-Doptimize=ReleaseSafe",
-        "--prefix",
-        prefix
-      ] ++
-        zig_target_args()
+    IO.puts("Building release Rust parser and highlight benchmark: cargo #{Enum.join(args, " ")}")
 
-    IO.puts("Building ReleaseSafe parser and highlight benchmark: zig #{Enum.join(args, " ")}")
-
-    case System.cmd("zig", args,
-           cd: Path.join(@root, "zig"),
-           env: Mix.Tasks.Compile.MingaZig.zig_env(),
+    case System.cmd("cargo", args,
+           cd: Path.join(@root, "rust"),
            stderr_to_stdout: true
          ) do
       {_output, 0} -> :ok
-      {output, status} -> raise "zig build failed (#{status}):\n#{output}"
+      {output, status} -> raise "cargo build failed (#{status}):\n#{output}"
     end
 
-    {Path.expand(options.parser || Path.join([prefix, "bin", "minga-parser"])),
-     Path.expand(options.bench_binary || Path.join([prefix, "bin", "highlight-bench"]))}
-  end
+    target_release = Path.join([@root, "rust", "target", "release"])
 
-  # The same target pin as the Mix Zig compiler: Zig 0.16 cannot detect newer macOS versions as a native target.
-  defp zig_target_args do
-    case {:os.type(), :erlang.system_info(:system_architecture) |> to_string()} do
-      {{:unix, :darwin}, "aarch64" <> _rest} -> ["-Dtarget=aarch64-macos.26.0"]
-      {{:unix, :darwin}, "x86_64" <> _rest} -> ["-Dtarget=x86_64-macos.26.0"]
-      _other -> []
-    end
+    {Path.expand(options.parser || Path.join(target_release, "minga-parser")),
+     Path.expand(options.bench_binary || Path.join(target_release, "highlight-bench"))}
   end
 
   # ── Parser layer ─────────────────────────────────────────────────────────────

@@ -467,8 +467,8 @@ fn dynamic_language_load_errors_and_lifecycle() {
     let lib_path = temp_dir.join(format!("libts_ini.{ext}"));
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let parser_c = manifest_dir.join("../../zig/vendor/grammars/ini/src/parser.c");
-    let ts_inc = manifest_dir.join("../../zig/vendor/tree-sitter/include");
+    let parser_c = manifest_dir.join("vendor/grammars/ini/src/parser.c");
+    let ts_inc = manifest_dir.join("vendor/tree-sitter/include");
     let cc = env::var("CC").unwrap_or_else(|_| "cc".to_owned());
 
     let status = Command::new(&cc)

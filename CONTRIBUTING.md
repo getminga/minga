@@ -4,14 +4,13 @@ Thanks for your interest! Minga is in early development and contributions are we
 
 ## Build from source
 
-Minga combines an Elixir/BEAM core with a Swift/Metal macOS GUI, a Rust/GTK4 Linux GUI, and Zig native binaries (tree-sitter parser and process helpers). Install the pinned toolchains from `.tool-versions` with [asdf](https://asdf-vm.com/) or [mise](https://mise.jdx.dev/):
+Minga combines an Elixir/BEAM core with a Swift/Metal macOS GUI, a Rust/GTK4 Linux GUI, and Rust native binaries (tree-sitter parser, POSIX process helpers, and MCP bridge). Install the pinned toolchains from `.tool-versions` with [asdf](https://asdf-vm.com/) or [mise](https://mise.jdx.dev/) and install Rust via `rustup`:
 
 ### Install the toolchain
 
 ```bash
 asdf plugin add erlang
 asdf plugin add elixir
-asdf plugin add zig
 ```
 
 ### Clone and build
@@ -19,17 +18,17 @@ asdf plugin add zig
 ```bash
 git clone https://github.com/getminga/minga.git
 cd minga
-asdf install          # Installs pinned Erlang, Elixir, and Zig from .tool-versions
+asdf install          # Installs pinned Erlang and Elixir from .tool-versions
 mix deps.get
 mix compile           # Compiles Elixir
-make native.support   # Builds the Zig tree-sitter parser and helper binaries
+make native.support   # Builds the Rust tree-sitter parser and helper binaries
 ```
 
-The first build takes a few minutes while Zig compiles 50 tree-sitter grammars. After that, rebuilds are incremental and fast.
+The first build takes a few minutes while Cargo compiles tree-sitter and its 49 bundled grammars. After that, rebuilds are incremental and fast.
 
 ### Refresh generated sources
 
-Run `mix codegen` after changing `docs/protocol_schema.toml`, `config/language_aliases.json`, or either generator. Commit the refreshed Elixir, Go, and Zig files, including any changes to the Zig export block. Swift protocol build inputs remain ignored. CI regenerates the sources and rejects drift, including missing or obsolete files in `generated/elixir/` and `zig/src/generated/`. A fresh checkout can run Zig tests without Elixir or Mix.
+Run `mix codegen` after changing `docs/protocol_schema.toml`, `config/language_aliases.json`, `docs/design_tokens.toml`, or any generator. Commit the refreshed Elixir and Rust files. Swift protocol build inputs remain ignored. CI regenerates the sources and rejects drift, including missing or obsolete files in `generated/elixir/`. A fresh checkout can run Rust workspace tests without Elixir or Mix.
 
 ### Run it
 
@@ -52,7 +51,7 @@ In a fresh worktree, run `mix native.build.support` before running tests that ne
 
 ```bash
 mix test.llm test/minga/buffer/document_test.exs # Example: focused Elixir tests
-cd zig && zig build test       # Zig parser and helper tests
+(cd rust && cargo test --locked --workspace)  # Rust parser, helpers, MCP, and GTK tests
 ```
 
 The test environment disables language server auto-start, including after an options reset. Tests that exercise auto-start should enable `:lsp_auto_start` on a private options server and use a controlled language server fixture. To check cleanup with your installed Expert, run `python3 test/scripts/lsp_process_cleanup_test.py --expert` separately.
@@ -222,7 +221,7 @@ Ten accepted real sessions satisfy the frequency sample, including complete sess
 type(scope): short description
 ```
 
-**Types:** `feat`, `fix`, `refactor`, `test`, `docs`, `chore` **Scopes:** `buffer`, `port`, `editor`, `mode`, `keymap`, `zig`, `cli`
+**Types:** `feat`, `fix`, `refactor`, `test`, `docs`, `chore` **Scopes:** `buffer`, `port`, `editor`, `mode`, `keymap`, `rust`, `cli`
 
 Examples:
 - `feat(buffer): implement gap buffer with cursor movement`

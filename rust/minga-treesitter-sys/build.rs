@@ -11,7 +11,7 @@ struct GrammarSpec {
     scanner_extra_flags: &'static [&'static str],
 }
 
-/// Exact 49-grammar table matching `zig/build.zig`.
+/// Exact 49-grammar table compiled from `vendor/grammars/`.
 const GRAMMARS: &[GrammarSpec] = &[
     GrammarSpec {
         name: "elixir",
@@ -354,7 +354,7 @@ fn main() {
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
 
-    let vendor_dir = manifest_dir.join("../../zig/vendor");
+    let vendor_dir = manifest_dir.join("vendor");
     let ts_src_dir = vendor_dir.join("tree-sitter/src");
     let ts_include_dir = vendor_dir.join("tree-sitter/include");
     let grammars_dir = vendor_dir.join("grammars");
@@ -378,7 +378,7 @@ fn main() {
 
     let mut units = Vec::with_capacity(2 + GRAMMARS.len() * 2);
 
-    // Tree-sitter C runtime (`-O3 -DNDEBUG` to match zig/build.zig ReleaseFast, plus intra-unit inlining).
+    // Tree-sitter C runtime (`-O3 -DNDEBUG`, plus intra-unit inlining).
     let mut runtime_flags = vec!["-std=c11", "-D_GNU_SOURCE"];
     runtime_flags.extend_from_slice(&opt_flags);
     units.push(CompileUnit {

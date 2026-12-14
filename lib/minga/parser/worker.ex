@@ -1258,7 +1258,7 @@ defmodule Minga.Parser.Worker do
     if File.exists?(priv_path) do
       priv_path
     else
-      Path.join([File.cwd!(), "zig", "zig-out", "bin", "minga-parser"])
+      Path.join([File.cwd!(), "rust", "target", "release", "minga-parser"])
     end
   end
 end

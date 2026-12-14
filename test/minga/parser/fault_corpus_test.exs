@@ -738,7 +738,7 @@ defmodule Minga.Parser.FaultCorpusTest do
     end
 
     # A real grammar under a name the parser has not compiled in, loaded the way a user-installed grammar is.
-    json = Path.expand("../../../zig/vendor/grammars/json/src", __DIR__)
+    json = Path.expand("../../../rust/minga-treesitter-sys/vendor/grammars/json/src", __DIR__)
 
     compile_library!(dir, "jsondyn", [
       "-Dtree_sitter_json=tree_sitter_jsondyn",

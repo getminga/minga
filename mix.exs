@@ -574,7 +574,6 @@ defmodule Minga.MixProject do
   defp build_aliases do
     protocol = ~w(mix/protocol_generator.ex)
     language = ~w(mix/language_alias_generator.ex)
-    zig = ~w(mix/compilers/minga_zig.ex)
     rust_parser = ~w(mix/compilers/minga_rust_parser.ex)
     rust_helpers = ~w(mix/compilers/minga_rust_helpers.ex)
     rust_mcp = ~w(mix/compilers/minga_rust_mcp.ex)
@@ -600,9 +599,7 @@ defmodule Minga.MixProject do
           Mix.Tasks.LanguageAliases.Gen,
           language ++ ~w(mix/tasks/language_aliases.gen.ex)
         ),
-      "compile.minga_zig": build_task(Mix.Tasks.Compile.MingaZig, zig),
       "compile.minga_rust_parser": build_task(Mix.Tasks.Compile.MingaRustParser, rust_parser),
-      "zig.lint": build_task(Mix.Tasks.Zig.Lint, zig ++ ~w(mix/tasks/zig.lint.ex)),
       "compile.minga_rust_helpers": build_task(Mix.Tasks.Compile.MingaRustHelpers, rust_helpers),
       "compile.minga_mcp": build_task(Mix.Tasks.Compile.MingaRustMcp, rust_mcp),
       "native.build.apple": build_task(Mix.Tasks.Native.Build.Apple, apple),
